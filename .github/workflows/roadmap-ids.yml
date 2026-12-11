@@ -1,0 +1,71 @@
+name: Roadmap IDs
+
+# Reads each pull request for "completes 2.3" / "progresses 2.3" and leaves one
+# comment listing the roadmap items it touches. Free: no API keys, no AI.
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  roadmap-ids:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: roadmap/ROADMAP.md
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const SHEET = 'https://docs.google.com/spreadsheets/d/1l3vC3fzGQ8yTNv7I6H_Fz1G2FC3Sd-_C2ZJ96Js2KHk/edit';
+            const MARK = '<!-- roadmap-ids -->';
+            const pr = context.payload.pull_request;
+
+            // Known IDs come from the index in roadmap/ROADMAP.md: lines like "- `2.3` Title (Pivotal)"
+            const known = {};
+            for (const m of fs.readFileSync('roadmap/ROADMAP.md', 'utf8').matchAll(/^- `([0-9F]\.\d+)` (.+?) \((Pivotal|Non-pivotal|Optional)\)$/gm)) {
+              known[m[1]] = { title: m[2], tag: m[3] };
+            }
+
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              owner: context.repo.owner, repo: context.repo.repo, pull_number: pr.number, per_page: 100,
+            });
+            const text = [pr.title, pr.body || '', ...commits.map(c => c.commit.message)].join('\n');
+
+            const found = { completes: new Set(), progresses: new Set() };
+            const re = /\b(completes|progresses)\s+((?:[0-9F]\.\d+)(?:\s*(?:,|and)\s*[0-9F]\.\d+)*)/gi;
+            for (const m of text.matchAll(re)) {
+              for (const id of m[2].match(/[0-9F]\.\d+/g)) found[m[1].toLowerCase()].add(id.toUpperCase());
+            }
+            for (const id of found.completes) found.progresses.delete(id);
+
+            const line = id => known[id]
+              ? `- \`${id}\` ${known[id].title} (${known[id].tag})`
+              : `- \`${id}\` is not a roadmap ID. Check the number in [roadmap/ROADMAP.md](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/blob/main/roadmap/ROADMAP.md).`;
+            const sort = s => [...s].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+            let body = `${MARK}\n### Roadmap check\n\n`;
+            if (!found.completes.size && !found.progresses.size) {
+              body += 'No roadmap IDs found. If this PR finishes or advances a roadmap item, add `completes 2.3` or `progresses 2.3` to the title or description.';
+            } else {
+              if (found.completes.size) body += `**Completes**\n${sort(found.completes).map(line).join('\n')}\n\n`;
+              if (found.progresses.size) body += `**Progresses**\n${sort(found.progresses).map(line).join('\n')}\n\n`;
+              body += `After review and merge, set the completed rows to **Complete** in the [progress sheet](${SHEET}).`;
+            }
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner: context.repo.owner, repo: context.repo.repo, issue_number: pr.number, per_page: 100,
+            });
+            const mine = comments.find(c => c.body && c.body.startsWith(MARK));
+            if (mine) {
+              await github.rest.issues.updateComment({ owner: context.repo.owner, repo: context.repo.repo, comment_id: mine.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner: context.repo.owner, repo: context.repo.repo, issue_number: pr.number, body });
+            }
