@@ -6,9 +6,7 @@ BetterStudio is a Roblox-specific capability pack for AI coding agents such as C
 
 ## Roadmap
 
-[![BetterStudio roadmap: every phase sized by its number of subphases](roadmap/preview.png)](https://claude.ai/artifact/7q5Tv5DxAAWDhxBjHE8j4D)
-
-- **Interactive roadmap:** [treemap view](https://claude.ai/artifact/7q5Tv5DxAAWDhxBjHE8j4D) · [house view](https://claude.ai/artifact/G9WqMm9BMgJFs1Je9966rb). Click a phase to see its subphases, gates and priorities.
+- **Interactive roadmap:** [BetterStudio build roadmap](https://claude.ai/artifact/7q5Tv5DxAAWDhxBjHE8j4D), with a treemap view and a house view. Click a phase to see its subphases, gates, priorities and status.
 - **Progress checklist:** [BetterStudio roadmap progress](https://docs.google.com/spreadsheets/d/1l3vC3fzGQ8yTNv7I6H_Fz1G2FC3Sd-_C2ZJ96Js2KHk/edit) (Google Sheets). This is where status lives: what's in progress, waiting for review or complete, and which phases are unlocked.
 - **Roadmap for agents:** [`roadmap/ROADMAP.md`](roadmap/ROADMAP.md), with one file per phase in [`roadmap/phases/`](roadmap/phases/).
 
@@ -34,7 +32,6 @@ BetterStudio_AI_Capability_Platform.md   the spec (source of truth)
 roadmap/
   ROADMAP.md                             agent-facing roadmap summary and ID index
   phases/                                one detailed file per phase
-  preview.png                            the image above
 .github/
   workflows/roadmap-ids.yml              comments roadmap IDs found in each PR
   pull_request_template.md
