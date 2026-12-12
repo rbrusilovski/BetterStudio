@@ -122,3 +122,33 @@ export function median(xs) {
 export function round(x) {
   return Math.round(x * 10) / 10;
 }
+
+// Maps one call result to a named spike error code, and to the spec §23 category where one fits.
+// The server returns no machine-readable error codes, so this matches on message text. That is
+// brittle, which is itself a finding: Phase 1 should not depend on these strings without a test.
+export function classify(r) {
+  if (!r) return { code: "NO_RESULT", spec23: "can't tell" };
+  if (r.error) {
+    const m = r.error.message ?? "";
+    if (r.error.code === "TIMEOUT") return { code: "TIMEOUT", spec23: "not connected (can't tell from a hang)" };
+    if (r.error.code === "ENOENT" || /ENOENT|spawn/i.test(m)) return { code: "SERVER_BINARY_MISSING", spec23: "capability unavailable" };
+    if (/closed|EPIPE|not connected/i.test(m)) return { code: "TRANSPORT_CLOSED", spec23: "not connected" };
+    return { code: "PROTOCOL_ERROR", spec23: "can't tell" };
+  }
+  const t = r.text ?? "";
+  if (/studio_id.*not connected/i.test(t)) return { code: "STUDIO_NOT_CONNECTED", spec23: "not connected" };
+  if (/no .*studio|no roblox studio/i.test(t)) return { code: "NO_STUDIO_INSTANCES", spec23: "not connected" };
+  if (/^Error: Could not find/i.test(t)) return { code: "INSTANCE_NOT_FOUND", spec23: "none (input error: target missing)" };
+  if (/is not a valid member of/i.test(t)) return { code: "MEMBER_NOT_FOUND", spec23: "none (input error: child or property missing, can't tell which)" };
+  if (/lacking capability|permission/i.test(t)) return { code: "PERMISSION_DENIED", spec23: "permission denied" };
+  if (r.isError) return { code: "LUAU_RUNTIME_ERROR", spec23: "can't tell (partial failure possible, not reported)" };
+  return { code: "OK", spec23: null };
+}
+
+// list_roblox_studios returns {"studios":[...]}; returns the array, or null if the text is not that shape.
+export function parseStudios(text) {
+  const p = tryJson(text ?? "");
+  if (Array.isArray(p)) return p;
+  if (p && Array.isArray(p.studios)) return p.studios;
+  return null;
+}
