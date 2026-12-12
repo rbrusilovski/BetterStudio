@@ -42,21 +42,32 @@ pub fn render(entries: &[SchemaEntry]) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Reads every `*.schema.json` file in `dir` exactly as stored: a copy saved with CRLF
-/// line endings reads as stale.
-pub fn read_dir(dir: &Path) -> io::Result<BTreeMap<String, String>> {
-    let mut files = BTreeMap::new();
+/// Reads every `*.schema.json` file in `dir` byte for byte, so a copy saved with CRLF line
+/// endings, a byte-order mark or another encoding reads as stale instead of failing.
+pub fn read_dir(dir: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
+    schema_file_names(dir)?
+        .into_iter()
+        .map(|name| {
+            let contents = fs::read(dir.join(&name))
+                .map_err(|err| io::Error::new(err.kind(), format!("{name}: {err}")))?;
+            Ok((name, contents))
+        })
+        .collect()
+}
+
+/// Names of the `*.schema.json` files in `dir`, without reading them.
+fn schema_file_names(dir: &Path) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
         if name.ends_with(SCHEMA_SUFFIX) && entry.file_type()?.is_file() {
-            let contents = fs::read_to_string(entry.path())?;
-            files.insert(name, contents);
+            names.push(name);
         }
     }
-    Ok(files)
+    Ok(names)
 }
 
 /// One way a schema folder differs from what the registry produces.
@@ -80,15 +91,21 @@ impl fmt::Display for Drift {
     }
 }
 
-/// Compares the expected files with the actual ones, sorted by file name.
-pub fn diff(expected: &BTreeMap<String, String>, actual: &BTreeMap<String, String>) -> Vec<Drift> {
+/// Compares the expected files with the actual ones byte for byte, sorted by file name.
+pub fn diff<E, A>(expected: &BTreeMap<String, E>, actual: &BTreeMap<String, A>) -> Vec<Drift>
+where
+    E: AsRef<[u8]>,
+    A: AsRef<[u8]>,
+{
     let names: BTreeSet<&String> = expected.keys().chain(actual.keys()).collect();
     names
         .into_iter()
         .filter_map(|name| match (expected.get(name), actual.get(name)) {
             (Some(_), None) => Some(Drift::Missing(name.clone())),
             (None, Some(_)) => Some(Drift::Extra(name.clone())),
-            (Some(want), Some(have)) if want != have => Some(Drift::Stale(name.clone())),
+            (Some(want), Some(have)) if want.as_ref() != have.as_ref() => {
+                Some(Drift::Stale(name.clone()))
+            }
             _ => None,
         })
         .collect()
@@ -98,9 +115,10 @@ pub fn diff(expected: &BTreeMap<String, String>, actual: &BTreeMap<String, Strin
 /// produces. Other files, such as `README.md`, are left alone.
 pub fn write(dir: &Path, expected: &BTreeMap<String, String>) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    for name in read_dir(dir)?.keys() {
-        if !expected.contains_key(name) {
-            fs::remove_file(dir.join(name))?;
+    // Remove before writing: on Windows and macOS a case-only rename names the same file.
+    for name in schema_file_names(dir)? {
+        if !expected.contains_key(&name) {
+            fs::remove_file(dir.join(&name))?;
         }
     }
     for (name, contents) in expected {
@@ -205,14 +223,48 @@ mod tests {
         assert_eq!(diff(&expected, &actual), vec![]);
     }
 
-    #[test]
-    fn write_removes_only_stale_schema_files() {
-        let dir = std::env::temp_dir().join(format!(
-            "betterstudio-sdk-write_removes_only_stale_schema_files-{}",
-            std::process::id()
-        ));
+    /// A fresh, empty folder under the system temp dir, unique to this test and process.
+    fn test_dir(test: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("betterstudio-sdk-{test}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// `{}` as UTF-16LE with a byte-order mark: what Windows PowerShell 5.1's `>` writes.
+    const UTF16_BRACES: [u8; 6] = [0xFF, 0xFE, b'{', 0, b'}', 0];
+
+    #[test]
+    fn read_dir_reports_a_non_utf8_file_as_stale() {
+        let dir = test_dir("read_dir_reports_a_non_utf8_file_as_stale");
+        fs::write(dir.join("probe.schema.json"), UTF16_BRACES).unwrap();
+
+        let actual = read_dir(&dir).unwrap();
+
+        assert_eq!(
+            diff(&files(&[("probe.schema.json", "{}\n")]), &actual),
+            vec![Drift::Stale("probe.schema.json".to_string())]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_replaces_and_removes_non_utf8_schema_files() {
+        let dir = test_dir("write_replaces_and_removes_non_utf8_schema_files");
+        fs::write(dir.join("kept.schema.json"), UTF16_BRACES).unwrap();
+        fs::write(dir.join("gone.schema.json"), UTF16_BRACES).unwrap();
+
+        write(&dir, &files(&[("kept.schema.json", "{}\n")])).unwrap();
+
+        assert_eq!(fs::read(dir.join("kept.schema.json")).unwrap(), b"{}\n");
+        assert!(!dir.join("gone.schema.json").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_removes_only_stale_schema_files() {
+        let dir = test_dir("write_removes_only_stale_schema_files");
         fs::write(dir.join("old.schema.json"), "{}\n").unwrap();
         fs::write(dir.join("README.md"), "keep me\n").unwrap();
 
