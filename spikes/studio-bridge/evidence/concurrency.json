@@ -1,0 +1,47 @@
+{
+  "script": "concurrency",
+  "startedAt": "2026-12-12T03:51:25.668Z",
+  "durationS": 25,
+  "ownPid": 11240,
+  "processesBefore": [
+    {
+      "pid": 9852,
+      "ppid": 9829,
+      "parent": "claude"
+    }
+  ],
+  "processesDuring": [
+    {
+      "pid": 9852,
+      "ppid": 9829,
+      "parent": "claude"
+    },
+    {
+      "pid": 11247,
+      "ppid": 11240,
+      "parent": "node"
+    },
+    {
+      "pid": 11248,
+      "ppid": 11240,
+      "parent": "node"
+    }
+  ],
+  "studioId": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+  "client_a": {
+    "calls": 477,
+    "failures": 0,
+    "medianMs": 50.1,
+    "maxMs": 115.7,
+    "firstFailure": null
+  },
+  "client_b": {
+    "calls": 475,
+    "failures": 0,
+    "medianMs": 50.1,
+    "maxMs": 116.6,
+    "firstFailure": null
+  },
+  "finishedAt": "2026-12-12T03:51:51.392Z",
+  "exitCode": 0
+}
