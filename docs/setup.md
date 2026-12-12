@@ -20,10 +20,10 @@ CI builds and tests on macOS for every PR; these two steps haven't been written 
 
 ## Both
 
-From the repo root, install the toolchain that `rust-toolchain.toml` pins (Rust 1.100.1 with `rustfmt` and `clippy`):
+From the repo root, install the toolchain that `rust-toolchain.toml` pins (Rust 1.100.1 with `rustfmt` and `clippy`). The command works the same in Windows PowerShell, Command Prompt and macOS shells, with rustup 1.28 or later; rustup.rs installs a current version.
 
 ```sh
-rustup show active-toolchain || rustup toolchain install
+rustup toolchain install
 ```
 
 Then `rustup show` should report the active toolchain as `1.100.1-<host>`, overridden by `rust-toolchain.toml`. On Windows the host must be `x86_64-pc-windows-msvc`. Finish with the three commands in "Verify your work" in [`AGENTS.md`](../AGENTS.md).
