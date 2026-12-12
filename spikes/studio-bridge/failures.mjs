@@ -1,5 +1,5 @@
 // Phase 3.4 cases C, D, E, F: how does the bridge fail?
-// Usage: node failures.mjs <C|D|E|F|all>
+// Usage: node failures.mjs <C|D|E|F|S|all>   (S = case B follow-up, run only after case B; "all" is C-F)
 // Cases A and B (MCP server off, Studio quit) are run with preflight.mjs / roundtrip.mjs
 // and --out failures/<case>.json while Rik changes Studio's state.
 import { connect, call, pickStudio, saveEvidence, nowIso, round, tryJson, classify, DEFAULT_TIMEOUT_MS } from "./lib.mjs";
@@ -81,6 +81,22 @@ const cases = {
         errorSeen: !l.ok || /error/i.test(l.text ?? ""),
         exitCode: 7,
       };
+    }),
+  // Case B follow-up: call tools with the studio_id of a Studio that was quit, and compare the
+  // reply with case C's (a made-up id). Run only after case B; OLD_STUDIO_ID names the closed one.
+  S: () =>
+    runCase("B-followup-stale-studio-id", "The studio_id of a Studio that was quit and reopened", async () => {
+      const old = process.env.OLD_STUDIO_ID ?? "5f128d87-096c-46e9-a198-ce9c62711b1b";
+      const i = view(await inspect("Workspace.Baseplate", old));
+      const l = view(await luau("return 1", old));
+      const s = view(await call(conn.client, "get_studio_state", { studio_id: old }));
+      const c = tryJson(readFileSync(join(EVIDENCE, "failures/C-unknown-studio-id.json"), "utf8"));
+      const sameAsC = {
+        inspect_instance: i.text === c.inspect_instance.text && i.isError === c.inspect_instance.isError,
+        execute_luau: l.text === c.execute_luau.text && l.isError === c.execute_luau.isError,
+        get_studio_state: s.text === c.get_studio_state.text && s.isError === c.get_studio_state.isError,
+      };
+      return { staleStudioId: old, currentStudioId: SID, inspect_instance: i, execute_luau: l, get_studio_state: s, sameReplyAsCaseC: sameAsC, distinguishableFromMadeUpId: !Object.values(sameAsC).every(Boolean), errorSeen: !i.ok && !l.ok && !s.ok, exitCode: 8 };
     }),
 };
 
