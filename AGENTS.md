@@ -12,7 +12,18 @@ Progress lives in the [progress sheet](https://docs.google.com/spreadsheets/d/1l
 
 ## Verify your work
 
-The toolchain isn't set up yet (roadmap 0.4 and 0.5). Until it is, say in the PR exactly how you checked your work. When 0.5 lands, this section lists the exact format, lint, type-check and test commands.
+Run these from the repo root before you open a PR. CI runs the same three on Windows and macOS for every PR. Clippy also type-checks.
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+- **Tests that need Studio** are marked `#[ignore]`. Run them with `cargo test --workspace --locked -- --ignored`, with Studio open, its MCP server on and a fixture place loaded, never a real project.
+- **Generated schemas:** after changing a type in the schema registry, run `cargo run -p betterstudio-sdk --bin gen-schemas` and commit `sdk/schemas/`.
+- **Changes with no Rust in them** (docs, spikes): say in the PR exactly how you checked them.
+- First-time setup: [`docs/setup.md`](docs/setup.md).
 
 ## Before you start
 

@@ -2,7 +2,7 @@
 
 BetterStudio is a Roblox-specific capability pack for AI coding agents such as Claude Code and Codex. It gives an existing agent production skills, version-aware Roblox knowledge, executable tools, and Blender and Three.js porting pipelines, so the same model builds better Roblox games. It ships alongside a modified Studio application, which is a separate track.
 
-**Status:** planning. Nothing is built yet.
+**Status:** Phase 0. The repo skeleton and CI exist; no product code yet.
 
 ## Roadmap
 
@@ -19,27 +19,45 @@ The plan runs in eight phases plus a separate native-app track: 85 subphases, 56
 ## How we work
 
 1. Pick an item from an unlocked phase in the progress sheet, set it to **In progress** and put your name in **Owner**.
-2. Work on a branch and open a pull request into `main`.
+2. Work on a branch named `rik/<id>-<short-name>` or `tay/<id>-<short-name>` and open a pull request into `main`.
 3. Name the roadmap IDs in the PR title, description or commits: `completes 2.3` when it's done, `progresses 2.3` when it's partial.
-4. A GitHub check comments on the PR with the IDs it found.
+4. GitHub checks run on the PR: CI formats, lints and tests the Rust workspace on Windows and macOS, and another check comments with the IDs it found.
 5. If an agent made the commit, the row goes to **Agent committed (waiting for review)**.
-6. Whoever reviews and merges sets the row to **Complete** in the sheet.
+6. The other person reviews the PR and approves it on GitHub before it merges ([decision 0004](docs/decisions/0004-repo-layout-and-conventions.md)).
+7. Whoever reviews and merges sets the row to **Complete** in the sheet.
 
 Agents follow the rules in [`AGENTS.md`](AGENTS.md). Significant decisions are recorded in [`docs/decisions/`](docs/decisions/).
 
 ## Repository layout
 
+The folders follow spec §26; [decision 0004](docs/decisions/0004-repo-layout-and-conventions.md) has the full table, with each folder's language.
+
 ```text
 BetterStudio_AI_Capability_Platform.md   the spec (source of truth)
 AGENTS.md                                rules for every AI agent working in the repo
 CLAUDE.md                                points Claude Code at AGENTS.md
+Cargo.toml, Cargo.lock                   Rust workspace
+rust-toolchain.toml                      pins Rust 1.100.1 with rustfmt and clippy
+core/                                    local service, registry, permissions, project identity (Rust)
+sdk/                                     CLI, MCP, client integration (Rust)
+  schemas/                               generated JSON Schemas; never edited by hand
+adapters/
+  studio/                                supported Studio operations, capability probing (Rust)
+  blender/ threejs/ filesystem/          the other adapters, empty for now
+native/ knowledge/ skills/ toolkit/      the other §26 folders, each with a README until work lands
+directives/ verification/ interface/
+fixtures/ benchmarks/ packaging/
 docs/
   decisions/                             decision records, with a template
+  survey/                                Phase 0 findings
+  setup.md                               setting up a Windows or macOS machine
 roadmap/
   ROADMAP.md                             agent-facing roadmap summary and ID index
   phases/                                one detailed file per phase
   plans/                                 execution plans for groups of subphases, one folder each
+spikes/                                  throwaway Phase 0 evidence, removed as Phase 1 replaces it
 .github/
+  workflows/ci.yml                       format, lint and tests on Windows and macOS
   workflows/roadmap-ids.yml              comments roadmap IDs found in each PR
   pull_request_template.md
 ```
