@@ -42,19 +42,7 @@ Phases run in order. A phase unlocks when every **pivotal** item in the phase be
 
 ## Working rules for agents
 
-These hold until a full agent rules file is added.
-
-1. Before starting work, read this file, then the phase file for the IDs you're working on, then the spec sections that phase file lists.
-2. Work only on IDs in an unlocked phase (check the sheet). Don't start pivotal work in a locked phase.
-3. Work on a branch and open a pull request. Never push to `main`.
-4. Name roadmap IDs in the pull request title, description or commit messages:
-   - `completes 2.3` when the work fully meets that subphase's description;
-   - `progresses 2.3` when it's partial.
-   
-   You can list several: `completes 2.3, 2.4`.
-5. After pushing, set those rows in the sheet to **Agent committed (waiting for review)** if you have access to it. Only a person sets **Complete**, after review and merge.
-6. Don't edit this file or the phase files to mark progress. Status belongs in the sheet.
-7. Don't claim something works without evidence (tests, captures, readback). The spec's honesty rules apply to roadmap progress too.
+The rules for agents live in [`AGENTS.md`](../AGENTS.md) at the repo root. Follow that file; this one doesn't repeat it.
 
 A GitHub check reads pull requests for these phrases and comments with the IDs it found, so the reviewer knows which rows to update.
 

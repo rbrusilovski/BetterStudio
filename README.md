@@ -25,10 +25,16 @@ The plan runs in eight phases plus a separate native-app track: 85 subphases, 56
 5. If an agent made the commit, the row goes to **Agent committed (waiting for review)**.
 6. Whoever reviews and merges sets the row to **Complete** in the sheet.
 
+Agents follow the rules in [`AGENTS.md`](AGENTS.md). Significant decisions are recorded in [`docs/decisions/`](docs/decisions/).
+
 ## Repository layout
 
 ```text
 BetterStudio_AI_Capability_Platform.md   the spec (source of truth)
+AGENTS.md                                rules for every AI agent working in the repo
+CLAUDE.md                                points Claude Code at AGENTS.md
+docs/
+  decisions/                             decision records, with a template
 roadmap/
   ROADMAP.md                             agent-facing roadmap summary and ID index
   phases/                                one detailed file per phase
