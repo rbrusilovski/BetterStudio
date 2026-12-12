@@ -1,0 +1,115 @@
+{
+  "command": "\"C:\\\\Users\\\\<user>\\\\AppData\\\\Local\\\\Roblox\\\\mcp.bat\"",
+  "connectMs": 37.8,
+  "exitCode": 0,
+  "finishedAtUnixMs": 1797066981207,
+  "launch": "bat",
+  "listStudios": {
+    "isError": false,
+    "ms": 18.8,
+    "parsed": {
+      "studios": [
+        {
+          "file": "<redacted place>",
+          "id": "<redacted studio id>",
+          "mode": "Edit",
+          "name": "<redacted place>",
+          "persistedToCloud": false,
+          "state": "- Current Studio Mode: Edit\n- Available DataModels: Edit\n- Focused DataModel in the viewport: Edit"
+        }
+      ]
+    },
+    "text": "{\"studios\":[{\"file\":\"<redacted place>\",\"id\":\"<redacted studio id>\",\"mode\":\"Edit\",\"name\":\"<redacted place>\",\"persistedToCloud\":false,\"state\":\"- Current Studio Mode: Edit\\n- Available DataModels: Edit\\n- Focused DataModel in the viewport: Edit\"}]}"
+  },
+  "processCheck": "StudioMCP.exe processes listed with PowerShell before, during and after the run",
+  "question": "Can rmcp's client reproduce 0.2's preflight.mjs on Windows? (decision 0001, consequences for 0.4, item 1)",
+  "script": "rmcp-preflight",
+  "sdk": "rmcp 3.13.0 (features: client, transport-child-process)",
+  "serverInfo": {
+    "capabilities": {
+      "tools": {
+        "listChanged": true
+      }
+    },
+    "instructions": "Roblox Studio tools. Much of Roblox is newer than your training: look things up instead of relying on memory. Before any Roblox task, call list_roblox_skills and load each skill that fits with get_roblox_skill. Roblox already has most systems a game needs, like Server Authority and the Input Action System: use them instead of writing your own. Then call get_best_practices for what's new and what it replaces. Before planning on a feature no skill covers, read its guide page in full with http_get (no query).",
+    "protocolVersion": "2025-11-25",
+    "serverInfo": {
+      "name": "RobloxStudio",
+      "version": "1.0.0"
+    }
+  },
+  "shutdown": {
+    "ms": 201.6,
+    "quitReason": "Ok(Cancelled)"
+  },
+  "startedAtUnixMs": 1797066977780,
+  "stderr": "",
+  "studioMcpBefore": [
+    {
+      "parentPid": 1780,
+      "pid": 24348
+    },
+    {
+      "parentPid": 12736,
+      "pid": 7796
+    }
+  ],
+  "studioMcpLeftAfterShutdown": [],
+  "studioMcpStartedByThisRun": [
+    {
+      "parentPid": 30324,
+      "pid": 9248
+    }
+  ],
+  "toolCount": 47,
+  "toolNames": [
+    "auto_setup_avatar",
+    "capture_plugin_gui",
+    "character_navigation",
+    "close_place",
+    "create_skill",
+    "edit_skill",
+    "execute_luau",
+    "generate_animation",
+    "generate_avatar",
+    "generate_material",
+    "generate_mesh",
+    "generate_procedural_model",
+    "generate_scene",
+    "generate_texture",
+    "get_best_practices",
+    "get_console_output",
+    "get_roblox_skill",
+    "get_studio_state",
+    "http_get",
+    "insert_asset",
+    "inspect_instance",
+    "list_place",
+    "list_plugin_actions",
+    "list_plugin_guis",
+    "list_roblox_skills",
+    "list_roblox_studios",
+    "multi_edit",
+    "open_cloud_invoke",
+    "open_place",
+    "open_plugin",
+    "save_place",
+    "screen_capture",
+    "script_grep",
+    "script_read",
+    "script_search",
+    "search_asset",
+    "search_game_tree",
+    "segment_mesh",
+    "start_stop_play",
+    "store_image",
+    "subagent",
+    "submit_feedback",
+    "upload_image",
+    "user_keyboard_input",
+    "user_mouse_input",
+    "video_capture",
+    "wait_job_finished"
+  ],
+  "toolsListMs": 4.3
+}
