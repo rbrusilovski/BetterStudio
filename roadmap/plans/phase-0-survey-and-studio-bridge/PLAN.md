@@ -11,7 +11,7 @@
 
 When this plan is done, three pull requests are waiting for Tay's review:
 
-1. **0.1:** a short inventory that records whether Motion, Grade and Forge exist anywhere. If they don't, it lists the outside tools worth building on and proposes changing the plan from "import" to "build".
+1. **0.1:** an inventory of Tay's existing Motion, Grade and Forge: what each does, its tools, formats, dependencies and licenses, and how it lines up with the spec. It comes with a proposed decision on how to bring them into BetterStudio without rewriting them.
 2. **0.2:** a script, run from outside Studio, that reads the instance tree of a test place, changes one property and reads the change back through a supported route. Evidence includes repeated runs and the failure modes.
 3. **0.3:** a proposed decision record comparing Roblox's built-in Studio MCP server with a custom plugin bridge. It ends in one recommendation that Tay can build 0.4 (stack) on.
 
@@ -32,7 +32,7 @@ The 0.2 result is half of the Phase 0 exit gate. Tay's 0.4, 0.5 and 0.6 make up 
 | # | End-user goal | Testing layer | Phases | Depends on |
 |---|---|---|---|---|
 | 1 | Rik can start a boss session that launches a worker in its own worktree, and the worker can see Studio | HUMAN-INTERRUPTED (1.1, 1.2) | 4 | none |
-| 2 | Rik and Tay can read what exists of Motion, Grade and Forge, what to build on instead, and a proposed plan change (0.1) | HUMAN-INTERRUPTED (2.1) | 4 | 1 |
+| 2 | Rik and Tay can read what Tay's Motion, Grade and Forge already do and how to bring them in (0.1) | HUMAN-INTERRUPTED (2.1, and 2.2 if tools are run) | 4 | 1 |
 | 3 | Anyone can run one script that reads, edits and reads back a property in a Studio place from outside Studio (0.2) | HUMAN-INTERRUPTED (3.1, 3.4) | 6 | 1 |
 | 4 | Rik and Tay can accept or reject one written recommendation on how BetterStudio talks to Studio (0.3) | HUMAN-INTERRUPTED (4.4, optional) | 5 | 1; phases 4.4 and 4.5 also need stage 3 |
 | 5 | Tay has three reviewed-ready PRs, the sheet is current, and 0.4 has its input | HUMAN-INTERRUPTED (5.2, 5.3) | 4 | 2, 3, 4 |
@@ -67,9 +67,9 @@ The boss updates this table and the matching phase in the stage file in the same
 | 1.2 | Connect Claude Code to Studio's MCP server | [ ] | |
 | 1.3 | Prepare the main checkout | [ ] | |
 | 1.4 | Boss dry run with one worker | [ ] | |
-| 2.1 | Confirm what exists | [ ] | |
-| 2.2 | Survey reusable outside capabilities | [ ] | |
-| 2.3 | Propose the plan change (decision 0002) | [ ] | |
+| 2.1 | Locate Tay's code and pin a version | [ ] | |
+| 2.2 | Inventory each skill | [ ] | |
+| 2.3 | Compare with the spec and propose how to import (decision 0002) | [ ] | |
 | 2.4 | Open the 0.1 PR | [ ] | |
 | 3.1 | Preflight: an outside script reaches Studio | [ ] | |
 | 3.2 | Read the instance tree | [ ] | |
@@ -93,7 +93,8 @@ The boss updates this table and the matching phase in the stage file in the same
 |---|---|---|
 | 1.1 | Installs the `claude` command | `claude --version` prints a version |
 | 1.2 | Connects Studio's MCP server to Claude Code | `/mcp` lists the Studio server; Claude names the open place |
-| 2.1 | Asks Tay whether he has any Motion, Grade or Forge code, and tells the boss the answer | The inventory records Tay's answer instead of "pending" |
+| 2.1 | Tells the boss where Tay's Motion, Grade and Forge code lives, and makes sure his GitHub account can read it | The worker pins a version of each skill |
+| 2.2 | Optional: approves running Tay's tools or tests locally | Run output appears in the inventory |
 | 3.1 | Opens Studio with the throwaway place and leaves it open | The worker's preflight lists the place |
 | 3.4 | Toggles the MCP server off and on, and closes and reopens Studio, when the worker asks through the boss | Each failure gives a different, named error |
 | 4.4 | Optional: approves installing a test plugin into Studio's local plugins folder | Plugin shows in Studio's Plugins tab; no publishing |
@@ -106,16 +107,16 @@ The boss updates this table and the matching phase in the stage file in the same
   - Write-ups: `docs/survey/0.1-inventory.md`, `docs/survey/0.2-studio-bridge-spike.md`, `docs/survey/0.3-build-vs-reuse.md`
   - Throwaway spike code: `spikes/studio-bridge/`, with a README saying it is not production code and gets replaced once 0.4 and 0.5 land
   - Evidence files from runs: `spikes/studio-bridge/evidence/`
-- **Decision numbers:** `0001` is reserved for 0.3 (Studio bridge route) and `0002` for 0.1 (build Motion, Grade and Forge new). Tay's 0.4 and 0.5 decisions start at `0003`.
+- **Decision numbers:** `0001` is reserved for 0.3 (Studio bridge route) and `0002` for 0.1 (how Motion, Grade and Forge are imported). Tay's 0.4 and 0.5 decisions start at `0003`.
 - **Branches:** `rik/<id>-<short-name>`, for example `rik/0.2-studio-bridge-spike`. One PR per roadmap ID.
 - **PR titles:** `0.2: Studio bridge spike` style, with `completes 0.2` or `progresses 0.2` in the description as [`AGENTS.md`](../../../AGENTS.md) requires.
 - **Plan files:** workers never edit them. The boss keeps the status board and phase checklists current in its own checkout and commits them in one close-out PR (Phase 5.4).
-- **Status:** the sheet tracks roadmap IDs; this plan's checkboxes only log execution steps. See [`../README.md`](../README.md).
+- **Status:** the progress sheet is the only authority on whether a roadmap ID is in progress, waiting for review or complete. This plan's checkboxes only log which steps have run and what they proved.
 - **Studio safety:** no saving or publishing to Roblox, no asset uploads, no purchases. Edits happen only in the throwaway place. Studio's own save dialog can upload to Roblox, so workers never use it.
 
 ## Assumptions
 
-- Motion, Grade and Forge don't exist yet. Rik has none; Tay's answer is collected in Phase 2.1. If Tay has them, stage 2 is revised to inventory his copies instead.
+- Tay has existing Motion, Grade and Forge implementations; Rik has none. Their location and read access come from Rik and Tay in Phase 2.1. The inventory reads them in place and copies nothing into BetterStudio.
 - Roblox Studio's built-in MCP server is the first supported route to try for 0.2. Its binary on macOS is `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP` and its tools are documented at <https://create.roblox.com/docs/studio/mcp>. Roblox no longer develops the older standalone `studio-rust-mcp-server`.
 - Claude Code subagents run in their own context windows, can run in parallel, can be isolated in a git worktree with `isolation: worktree`, inherit the main session's MCP tools, pass permission prompts through to Rik, and cannot ask him questions directly (<https://code.claude.com/docs/en/sub-agents.md>). The boss asks for them.
 - Claude Code on Rik's Mac probably can't reach the Google progress sheet. If so, the boss prints the exact row changes for Rik.
@@ -125,3 +126,5 @@ The boss updates this table and the matching phase in the stage file in the same
 | Date | Change | Reason |
 |---|---|---|
 | 2026-12-11 | Plan created | Rik took 0.1, 0.2 and 0.3; Tay took 0.4, 0.5 and 0.6 |
+| 2026-12-11 | Stage 2 rewritten (all phases still `[ ]`): inventory Tay's existing code instead of assuming none exists; decision 0002 is now about how to import them | Tay confirmed he has Motion, Grade and Forge |
+| 2026-12-11 | Removed `roadmap/plans/README.md` | It repeated what `PLAN.md` and `AGENTS.md` already say |
