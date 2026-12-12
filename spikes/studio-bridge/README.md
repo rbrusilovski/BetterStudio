@@ -33,6 +33,9 @@ node roundtrip.mjs 10         # 3.3: 10 read/write/read-back/restore cycles -> e
 node history-probe.mjs        # 3.3: undo history and float precision -> evidence/history-probe.json
 node failures.mjs all         # 3.4 cases C-F -> evidence/failures/*.json
 node watch.mjs <case> 180 3   # 3.4 cases A and B: poll while Studio's state changes
+node failures.mjs S           # after case B: old studio_id vs case C's made-up id
+node tooldiff.mjs --out <f>   # tool list drift vs evidence/preflight.json, plus Studio build
+node playtest.mjs             # 3.5: start and stop a playtest -> evidence/playtest-probe.json
 ```
 
 Every script exits 0 on success and non-zero on failure, and prints where it saved its evidence.
@@ -47,4 +50,6 @@ default `Workspace.Baseplate` / `Transparency`).
   restore the original value. Run them only on a throwaway place.
 - Each `execute_luau` call adds an "Assistant" waypoint to Studio's undo history. Pressing Undo in
   Studio after a run replays the spike's changes, so don't.
+- `playtest.mjs` starts a playtest and always tries to stop it before exiting. Tell whoever is
+  at Studio first.
 - No script saves, publishes, uploads or inserts assets.
