@@ -1,0 +1,2204 @@
+{
+  "case": "A-mcp-server-toggle",
+  "startedAt": "2026-12-12T04:04:44.507Z",
+  "lastTick": "2026-12-12T04:07:40.516Z",
+  "intervalS": 3,
+  "transitions": [
+    {
+      "t": "2026-12-12T04:04:44.507Z",
+      "key": "OK|OK|OK|5f128d87-096c-46e9-a198-ce9c62711b1b"
+    },
+    {
+      "t": "2026-12-12T04:06:48.901Z",
+      "key": "NO_STUDIO_INSTANCES|NO_STUDIO_INSTANCES|-|"
+    },
+    {
+      "t": "2026-12-12T04:07:07.970Z",
+      "key": "OK|OK|OK|5f128d87-096c-46e9-a198-ce9c62711b1b"
+    }
+  ],
+  "ticks": [
+    {
+      "t": "2026-12-12T04:04:44.507Z",
+      "fresh": {
+        "ms": 111,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 80.9,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.6,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:04:47.742Z",
+      "fresh": {
+        "ms": 94.5,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 75.4,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.6,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:04:50.958Z",
+      "fresh": {
+        "ms": 112.1,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 75.6,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.3,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:04:54.199Z",
+      "fresh": {
+        "ms": 104.8,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 84.9,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.5,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:04:57.433Z",
+      "fresh": {
+        "ms": 103.5,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 82.9,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 66.5,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:00.675Z",
+      "fresh": {
+        "ms": 281.9,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 269.5,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 55.8,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:04.142Z",
+      "fresh": {
+        "ms": 92.2,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 73.3,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50.1,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:07.357Z",
+      "fresh": {
+        "ms": 95.2,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 76.1,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.9,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:10.578Z",
+      "fresh": {
+        "ms": 223,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 204.9,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50.4,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:13.915Z",
+      "fresh": {
+        "ms": 86.3,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 68.8,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.8,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:17.116Z",
+      "fresh": {
+        "ms": 102.4,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 84.5,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 48.8,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:20.363Z",
+      "fresh": {
+        "ms": 106.1,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 69,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50.8,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:23.600Z",
+      "fresh": {
+        "ms": 101.3,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 83.2,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.5,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:26.843Z",
+      "fresh": {
+        "ms": 125.5,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 87.2,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50.1,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:30.118Z",
+      "fresh": {
+        "ms": 98.7,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 80.4,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50.4,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:33.339Z",
+      "fresh": {
+        "ms": 95,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 77.3,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:36.556Z",
+      "fresh": {
+        "ms": 94.6,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 75.9,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50.2,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:39.786Z",
+      "fresh": {
+        "ms": 522.9,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 502.3,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 444.6,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:43.735Z",
+      "fresh": {
+        "ms": 100,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 80.6,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50.3,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:46.972Z",
+      "fresh": {
+        "ms": 96.1,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 78,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:50.209Z",
+      "fresh": {
+        "ms": 91.8,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 73.2,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.9,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:53.430Z",
+      "fresh": {
+        "ms": 105.2,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 70,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.6,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:56.668Z",
+      "fresh": {
+        "ms": 99.1,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 81,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50.5,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:05:59.884Z",
+      "fresh": {
+        "ms": 101,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 81.8,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50.2,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:03.132Z",
+      "fresh": {
+        "ms": 102.5,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 84.4,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50.4,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:06.377Z",
+      "fresh": {
+        "ms": 223.5,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 205.5,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.9,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:09.984Z",
+      "fresh": {
+        "ms": 100.6,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 82.1,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50.7,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:13.205Z",
+      "fresh": {
+        "ms": 95.1,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 77.5,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.6,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:16.432Z",
+      "fresh": {
+        "ms": 119.7,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 84.3,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.6,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:19.673Z",
+      "fresh": {
+        "ms": 94.6,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 76.8,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.9,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:22.907Z",
+      "fresh": {
+        "ms": 111.7,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 76,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:26.153Z",
+      "fresh": {
+        "ms": 97.4,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 80.5,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.9,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:29.371Z",
+      "fresh": {
+        "ms": 96.8,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 76.7,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50.4,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:32.649Z",
+      "fresh": {
+        "ms": 101.8,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 83,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.9,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:35.892Z",
+      "fresh": {
+        "ms": 109.7,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 73.2,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50.6,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:39.149Z",
+      "fresh": {
+        "ms": 101.2,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 83,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.3,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:42.406Z",
+      "fresh": {
+        "ms": 94.5,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 60.5,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 48.7,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:45.647Z",
+      "fresh": {
+        "ms": 120.1,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 83.3,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.9,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:48.901Z",
+      "fresh": {
+        "ms": 23.6,
+        "classification": {
+          "code": "NO_STUDIO_INSTANCES",
+          "spec23": "not connected"
+        },
+        "studios": [],
+        "error": null
+      },
+      "long": {
+        "listMs": 2.5,
+        "studios": [],
+        "listClassification": {
+          "code": "NO_STUDIO_INSTANCES",
+          "spec23": "not connected"
+        },
+        "listError": null
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:52.070Z",
+      "fresh": {
+        "ms": 25.4,
+        "classification": {
+          "code": "NO_STUDIO_INSTANCES",
+          "spec23": "not connected"
+        },
+        "studios": [],
+        "error": null
+      },
+      "long": {
+        "listMs": 1.2,
+        "studios": [],
+        "listClassification": {
+          "code": "NO_STUDIO_INSTANCES",
+          "spec23": "not connected"
+        },
+        "listError": null
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:55.230Z",
+      "fresh": {
+        "ms": 14.7,
+        "classification": {
+          "code": "NO_STUDIO_INSTANCES",
+          "spec23": "not connected"
+        },
+        "studios": [],
+        "error": null
+      },
+      "long": {
+        "listMs": 0.6,
+        "studios": [],
+        "listClassification": {
+          "code": "NO_STUDIO_INSTANCES",
+          "spec23": "not connected"
+        },
+        "listError": null
+      }
+    },
+    {
+      "t": "2026-12-12T04:06:58.391Z",
+      "fresh": {
+        "ms": 22.1,
+        "classification": {
+          "code": "NO_STUDIO_INSTANCES",
+          "spec23": "not connected"
+        },
+        "studios": [],
+        "error": null
+      },
+      "long": {
+        "listMs": 1,
+        "studios": [],
+        "listClassification": {
+          "code": "NO_STUDIO_INSTANCES",
+          "spec23": "not connected"
+        },
+        "listError": null
+      }
+    },
+    {
+      "t": "2026-12-12T04:07:01.570Z",
+      "fresh": {
+        "ms": 22.7,
+        "classification": {
+          "code": "NO_STUDIO_INSTANCES",
+          "spec23": "not connected"
+        },
+        "studios": [],
+        "error": null
+      },
+      "long": {
+        "listMs": 0.7,
+        "studios": [],
+        "listClassification": {
+          "code": "NO_STUDIO_INSTANCES",
+          "spec23": "not connected"
+        },
+        "listError": null
+      }
+    },
+    {
+      "t": "2026-12-12T04:07:04.729Z",
+      "fresh": {
+        "ms": 23.5,
+        "classification": {
+          "code": "NO_STUDIO_INSTANCES",
+          "spec23": "not connected"
+        },
+        "studios": [],
+        "error": null
+      },
+      "long": {
+        "listMs": 1.8,
+        "studios": [],
+        "listClassification": {
+          "code": "NO_STUDIO_INSTANCES",
+          "spec23": "not connected"
+        },
+        "listError": null
+      }
+    },
+    {
+      "t": "2026-12-12T04:07:07.970Z",
+      "fresh": {
+        "ms": 146.2,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 127,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50.5,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:07:11.246Z",
+      "fresh": {
+        "ms": 86.4,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 68.8,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 66.8,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:07:14.469Z",
+      "fresh": {
+        "ms": 96.3,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 78.7,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 66.6,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:07:17.762Z",
+      "fresh": {
+        "ms": 104.2,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 85.4,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:07:21.005Z",
+      "fresh": {
+        "ms": 94.1,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 75,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50.2,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:07:24.250Z",
+      "fresh": {
+        "ms": 99.6,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 80.9,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 67.1,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:07:27.493Z",
+      "fresh": {
+        "ms": 107.6,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 71.6,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.3,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:07:30.742Z",
+      "fresh": {
+        "ms": 89.7,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 71.7,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 51,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:07:33.961Z",
+      "fresh": {
+        "ms": 105.6,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 68.7,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50.8,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:07:37.278Z",
+      "fresh": {
+        "ms": 103.6,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 84.6,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 50,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    },
+    {
+      "t": "2026-12-12T04:07:40.516Z",
+      "fresh": {
+        "ms": 99.3,
+        "classification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "error": null
+      },
+      "long": {
+        "listMs": 80.5,
+        "studios": [
+          {
+            "id": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+            "name": "Place1",
+            "mode": "Edit"
+          }
+        ],
+        "listClassification": {
+          "code": "OK",
+          "spec23": null
+        },
+        "listError": null,
+        "inspect": {
+          "ms": 49.6,
+          "classification": {
+            "code": "OK",
+            "spec23": null
+          },
+          "transparency": 0,
+          "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5"
+        }
+      }
+    }
+  ]
+}

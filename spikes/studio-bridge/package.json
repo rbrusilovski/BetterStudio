@@ -1,0 +1,11 @@
+{
+  "name": "studio-bridge-spike",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Throwaway spike for roadmap 0.2: an outside process talks to Roblox Studio's built-in MCP server.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  }
+}

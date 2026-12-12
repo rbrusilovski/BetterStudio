@@ -1,0 +1,56 @@
+{
+  "script": "roundtrip",
+  "startedAt": "2026-12-12T04:12:56.134Z",
+  "n": 1,
+  "target": "Workspace.Baseplate",
+  "property": "Transparency",
+  "readTool": "inspect_instance",
+  "writeTool": "execute_luau (Edit)",
+  "studioId": "44af69ed-5e62-43a2-8908-468bb2192e48",
+  "original": {
+    "ms": 47.42950000000002,
+    "ok": true,
+    "value": 0,
+    "uniqueId": "2251f7fa-0fbb-e57e-0b2e-62ba000003f5",
+    "error": null
+  },
+  "cycles": [
+    {
+      "i": 1,
+      "before": 0,
+      "wrote": 0.25,
+      "luauAck": 0.25,
+      "readBack": 0.25,
+      "match": true,
+      "restoredTo": 0,
+      "restored": true,
+      "uniqueIdStable": true,
+      "ms": {
+        "cycle": 316.2,
+        "readBefore": 49,
+        "write": 83.7,
+        "readBack": 49.6,
+        "restore": 83.4,
+        "restoreRead": 49.7
+      }
+    }
+  ],
+  "summary": {
+    "matches": "1/1",
+    "restored": true,
+    "originalValue": 0,
+    "finalValue": 0,
+    "cycleMs": {
+      "median": 316.2,
+      "max": 316.2,
+      "min": 316.2
+    },
+    "singleCallMs": {
+      "median": 49.7,
+      "max": 83.7
+    }
+  },
+  "stderr": null,
+  "finishedAt": "2026-12-12T04:12:56.889Z",
+  "exitCode": 0
+}

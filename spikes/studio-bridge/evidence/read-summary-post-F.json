@@ -1,0 +1,31 @@
+{
+  "script": "read",
+  "tag": "-post-F",
+  "startedAt": "2026-12-12T03:53:40.924Z",
+  "target": "Workspace.Baseplate",
+  "studioId": "5f128d87-096c-46e9-a198-ce9c62711b1b",
+  "checks": {
+    "treeOk": true,
+    "hasWorkspace": true,
+    "hasLighting": true,
+    "hasServerScriptService": true,
+    "baseplateOk": true,
+    "hasTransparency": true,
+    "hasSize": true
+  },
+  "summary": {
+    "transparency": 0,
+    "size": "2048, 16, 2048",
+    "uniqueId": "69dcc82c-56e5-fb59-0b2e-4410000003f5",
+    "path": "Workspace.Baseplate",
+    "propertyCount": 36
+  },
+  "timingsMs": {
+    "treeTop": 49.9,
+    "treeWorkspace": 48.9,
+    "inspect": 50.1,
+    "probe": 84
+  },
+  "finishedAt": "2026-12-12T03:53:41.438Z",
+  "exitCode": 0
+}
