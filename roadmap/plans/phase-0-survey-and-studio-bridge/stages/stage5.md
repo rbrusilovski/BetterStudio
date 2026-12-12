@@ -18,7 +18,7 @@
 
 **Test case (Claude-driven):**
 - *Setup:* PRs for 0.1, 0.2 and 0.3 open.
-- *Action:* for each PR run `gh pr view <n> --json title,body,files,commits,comments` and check the list in [`BOSS.md`](BOSS.md#review-checklist).
+- *Action:* for each PR run `gh pr view <n> --json title,body,files,commits,comments` and check the list in [`boss/BOSS.md`](../boss/BOSS.md#review-checklist).
 - *Expected:* every item passes, or has been sent back and fixed.
 - *Pass signal:* for each PR the review note shows every checklist item as PASS, and the Roadmap IDs bot comment is present.
 

@@ -7,7 +7,7 @@
 - **Workers:**
   - `worker-0.3a` does Phases 4.1 and 4.3 in wave 1. Desk research only; it must not call Studio tools.
   - `worker-0.3b` does Phases 4.2, 4.4 and 4.5 in wave 2.
-  - Both use branch `rik/0.3-build-vs-reuse`. Brief: [`briefs/0.3.md`](briefs/0.3.md).
+  - Both use branch `rik/0.3-build-vs-reuse`. Brief: [`boss/briefs/0.3.md`](../boss/briefs/0.3.md).
 
 ---
 

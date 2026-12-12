@@ -4,7 +4,7 @@
 - **Validation:** the 0.1 PR contains `docs/survey/0.1-inventory.md` and `docs/decisions/0002-import-motion-grade-forge.md`. Every capability in the inventory points to a file path at a pinned commit of Tay's code and says whether it was read in code or actually run. The decision record is `proposed` and changes no spec or roadmap file.
 - **Testing layer:** HUMAN-INTERRUPTED. Phase 2.1 needs Rik and Tay to say where the code lives and give read access. Running any of Tay's tools (Phase 2.2) needs Rik's approval through the boss.
 - **Depends on:** stage 1.
-- **Worker:** `worker-0.1`, branch `rik/0.1-inventory`. Brief: [`briefs/0.1.md`](briefs/0.1.md).
+- **Worker:** `worker-0.1`, branch `rik/0.1-inventory`. Brief: [`boss/briefs/0.1.md`](../boss/briefs/0.1.md).
 
 ---
 
@@ -73,7 +73,7 @@
 **Deliverables:**
 - A `## Coverage against the spec` table in `docs/survey/0.1-inventory.md`. Columns: Skill · Spec capability (for example `rig.inspect`, `grade.apply`, `mesh.inspect`, `asset.import`) · Present / partial / missing · Evidence (path or run output)
 - A `## Package contract gaps` list: what each skill needs to fit the §13.4 package (manifest, `SKILL.md` entry point, tool manifest, license and compatibility files) as a thin wrapper, without changing its code
-- `docs/decisions/0002-import-motion-grade-forge.md` from [`docs/decisions/0000-template.md`](../../../docs/decisions/0000-template.md), status `proposed`, Roadmap IDs `0.1, 3.7, 5.1`. Options considered, at least:
+- `docs/decisions/0002-import-motion-grade-forge.md` from [`docs/decisions/0000-template.md`](../../../../docs/decisions/0000-template.md), status `proposed`, Roadmap IDs `0.1, 3.7, 5.1`. Options considered, at least:
   - Tay's repo stays separate and BetterStudio pins a version (for example a git submodule or package dependency)
   - Copy the code into `skills/` with its history
   - Rewrite (listed to explain why not, given §15)

@@ -13,19 +13,19 @@ claude
 
 Then type:
 
-> Act as the boss for `roadmap/plans/phase-0-survey-and-studio-bridge/BOSS.md`. Start with Stage 1.
+> Act as the boss for `roadmap/plans/phase-0-survey-and-studio-bridge/boss/BOSS.md`. Start with Stage 1.
 
 Keep Roblox Studio open with the throwaway place the whole time.
 
 ## The boss's job
 
-1. Read [`PLAN.md`](PLAN.md), every `stage#.md`, the three files in [`briefs/`](briefs/) and the repo's [`AGENTS.md`](../../../AGENTS.md).
-2. Run Stage 1 with Rik ([`stage1.md`](stage1.md)). Don't start any worker until Phase 1.4 passes.
+1. Read [`PLAN.md`](../PLAN.md), every `stage#.md`, the three files in [`briefs/`](briefs/) and the repo's [`AGENTS.md`](../../../../AGENTS.md).
+2. Run Stage 1 with Rik ([`stages/stage1.md`](../stages/stage1.md)). Don't start any worker until Phase 1.4 passes.
 3. Start **wave 1**: `worker-0.1`, `worker-0.2` and `worker-0.3a`, in the background, in parallel.
 4. While they run, relay permission prompts and questions between them and Rik (see "Talking to Rik").
 5. When `worker-0.2` reports its PR open, start **wave 2**: `worker-0.3b`.
 6. Review each returned report and PR against the [review checklist](#review-checklist). Send failures back.
-7. Run Stage 5 ([`stage5.md`](stage5.md)) yourself.
+7. Run Stage 5 ([`stages/stage5.md`](../stages/stage5.md)) yourself.
 8. Keep `PLAN.md`'s status board and the stage files' statuses current in your checkout as phases finish, each with an evidence link (PR URL, file path or command output). Don't commit them until Phase 5.4.
 
 ## What the boss must never do

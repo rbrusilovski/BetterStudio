@@ -5,7 +5,7 @@
 - **Phase file:** [`roadmap/phases/phase-0-survey.md`](../../phases/phase-0-survey.md)
 - **Spec sections:** §13.1–13.3, §13.6, §15, §23, §24, §26, §27.1 of [the spec](../../../BetterStudio_AI_Capability_Platform.md)
 - **Created:** 2026-12-11
-- **How it runs:** a boss Claude Code session on Rik's Mac starts one worker subagent per roadmap ID, each in its own context window and git worktree. See [`BOSS.md`](BOSS.md).
+- **How it runs:** a boss Claude Code session on Rik's Mac starts one worker subagent per roadmap ID, each in its own context window and git worktree. See [`boss/BOSS.md`](boss/BOSS.md).
 
 ## Goal
 
@@ -37,7 +37,7 @@ The 0.2 result is half of the Phase 0 exit gate. Tay's 0.4, 0.5 and 0.6 make up 
 | 4 | Rik and Tay can accept or reject one written recommendation on how BetterStudio talks to Studio (0.3) | HUMAN-INTERRUPTED (4.4, optional) | 5 | 1; phases 4.4 and 4.5 also need stage 3 |
 | 5 | Tay has three reviewed-ready PRs, the sheet is current, and 0.4 has its input | HUMAN-INTERRUPTED (5.2, 5.3) | 4 | 2, 3, 4 |
 
-**First phase to run:** Phase 1.1 in [`stage1.md`](stage1.md), installing the `claude` command on Rik's Mac.
+**First phase to run:** Phase 1.1 in [`stages/stage1.md`](stages/stage1.md), installing the `claude` command on Rik's Mac.
 
 ## Execution order
 

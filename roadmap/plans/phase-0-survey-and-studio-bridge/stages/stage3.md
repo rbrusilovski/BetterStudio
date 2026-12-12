@@ -4,7 +4,7 @@
 - **Validation:** `spikes/studio-bridge/roundtrip` (in whichever language the worker picks) runs 10 read → write → independent read-back cycles against the throwaway place, with 10/10 matches and the original value restored. The failure-mode runs in Phase 3.4 each produce a distinct, named error. All raw output is saved under `spikes/studio-bridge/evidence/` and summarized in `docs/survey/0.2-studio-bridge-spike.md`.
 - **Testing layer:** HUMAN-INTERRUPTED. Phase 3.1: Rik opens Studio with the throwaway place. Phase 3.4: Rik toggles the MCP server and closes and reopens Studio when asked. The rest the worker runs and checks itself.
 - **Depends on:** stage 1.
-- **Worker:** `worker-0.2`, branch `rik/0.2-studio-bridge-spike`. Brief: [`briefs/0.2.md`](briefs/0.2.md).
+- **Worker:** `worker-0.2`, branch `rik/0.2-studio-bridge-spike`. Brief: [`boss/briefs/0.2.md`](../boss/briefs/0.2.md).
 - **Safety:** edits only in the throwaway place, never saved and never published. No asset uploads, no `insert_asset`, no `upload_image`, no Studio save dialog.
 
 ---
