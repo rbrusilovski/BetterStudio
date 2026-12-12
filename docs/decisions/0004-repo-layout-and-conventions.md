@@ -54,7 +54,7 @@ Inputs:
 
 7. **Branches:** `rik/<id>-<short-name>` or `tay/<id>-<short-name>`, for example `tay/0.5-repo-layout`. Work with no roadmap ID uses `<person>/<short-name>`. Nobody pushes to `main`.
 
-8. **Review:** every PR into `main` gets an approving GitHub review from the other person before it merges. After that approval either person may merge. If the reviewer is away, the PR waits; nothing merges unreviewed.
+8. **Review:** every PR into `main` gets an approving GitHub review from the other person before it merges. The reviewer then merges it and sets its sheet rows to **Complete**, as `AGENTS.md` and `README.md` already describe. If the reviewer is away, the PR waits; nothing merges unreviewed.
 
 9. **Enforcement:** on the current plan, rules 7 and 8 are written down, not enforced, because GitHub offers this private repo no protected branches, rulesets or code owners (see Context). If the owner account moves to GitHub Pro, protect `main`: require a PR, one approving review, and the checks `rust (windows-latest)` and `rust (macos-latest)`.
 
