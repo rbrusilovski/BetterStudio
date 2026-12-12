@@ -1,0 +1,57 @@
+name: CI
+
+# Format, lint and test the Rust workspace on Windows (MSVC) and macOS, as decisions 0003 and
+# 0004 describe. Tests that need a live Studio are #[ignore]d and never run here.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Windows and macOS runners use more of a private repo's Actions allowance, so a newer push
+# cancels the run it replaces.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      # rustup 1.28+ no longer installs the toolchain named in rust-toolchain.toml on first use.
+      # This form works with older and newer rustup alike.
+      - name: Install the toolchain pinned in rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Check Windows builds use the MSVC toolchain
+        if: runner.os == 'Windows'
+        run: |
+          rustc -vV
+          rustc -vV | tr -d '\r' | grep -qx 'host: x86_64-pc-windows-msvc'
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Spike crates still resolve outside the workspace
+        run: cargo metadata --manifest-path spikes/stack-0.4/rmcp-preflight/Cargo.toml --locked --format-version 1 --no-deps > /dev/null
