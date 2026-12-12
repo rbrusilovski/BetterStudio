@@ -1,0 +1,9 @@
+[package]
+name = "betterstudio-sdk"
+version = "0.0.0"
+description = "BetterStudio SDK: CLI, MCP, client integration and the generated JSON Schemas (spec §26)."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
