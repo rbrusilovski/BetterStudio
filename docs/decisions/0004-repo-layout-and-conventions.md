@@ -50,7 +50,7 @@ Inputs:
 
 5. **Tests that need Studio** are marked `#[ignore = "needs live Studio"]`, run with `cargo test --workspace --locked -- --ignored`, and only against fixture places (0001 R28). The default `cargo test` never needs Studio.
 
-6. **CI:** `.github/workflows/ci.yml` runs on every PR and every push to `main`, on `windows-latest` and `macos-latest`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked`, plus checks that Windows builds use the MSVC toolchain and that the 0.4 spike still resolves on its own. The `roadmap-ids` workflow is unchanged.
+6. **CI:** `.github/workflows/ci.yml` runs on every PR and every push to `main`, on `windows-latest` and `macos-latest`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked`, plus checks that Windows builds use the MSVC toolchain and that the 0.4 spike still resolves on its own. Each job is capped at 15 minutes. The `roadmap-ids` workflow is unchanged.
 
 7. **Branches:** `rik/<id>-<short-name>` or `tay/<id>-<short-name>`, for example `tay/0.5-repo-layout`. Work with no roadmap ID uses `<person>/<short-name>`. Nobody pushes to `main`.
 
@@ -77,7 +77,7 @@ Inputs:
 - **Easier:** both of you and every agent work from one layout and one set of commands; schema drift fails the tests; CI covers Windows and macOS before review.
 - **Harder:**
   - Thirteen folders hold only a README until their phase starts.
-  - Windows and macOS runners use more of a private repo's Actions allowance than Linux would.
+  - **CI spends the owner's Actions allowance.** For a private repo, GitHub charges Actions usage to the repository owner, whoever triggered the run. GitHub Free includes $12 of Actions compute a month; Windows and macOS minutes cost more than Linux ones; and without a payment method on file, Actions stops once the allowance is used, `roadmap-ids` included. So each CI job is capped at 15 minutes (GitHub's default is 360), and the PR that added CI records how long its first runs took. If cost becomes a problem: run macOS only on pushes to `main`, or add a payment method with a budget.
   - Rules 7 and 8 depend on the two of you while GitHub doesn't enforce them.
 
 ## What would make us revisit
