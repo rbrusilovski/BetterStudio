@@ -1,0 +1,28 @@
+# Phase 4.2 read-only Studio checks (worker-0.3b)
+# Run: 2026-12-11 (local), through the Claude Code session's own Roblox_Studio MCP connection.
+# Only read-only tools were called: list_roblox_studios, get_studio_state, search_game_tree, inspect_instance.
+# No execute_luau, multi_edit, open_place, close_place, save_place or any other writing tool was called.
+
+## list_roblox_studios
+{"studios":[{"id":"44af69ed-5e62-43a2-8908-468bb2192e48","mode":"Edit","name":"Place1","persistedToCloud":false,"state":"- Current Studio Mode: Edit\n- Available DataModels: Edit\n- Focused DataModel in the viewport: Edit"}]}
+Note: same studio_id as 0.2's post-restart session (failures/AB-recovery-preflight.json), so the throwaway place is still the one 0.2 used.
+
+## get_studio_state (studio_id 44af69ed-...)
+- Current Studio Mode: Edit
+- Available DataModels: Edit
+- Focused DataModel in the viewport: Edit
+Note: free text, not a structured field.
+
+## search_game_tree (datamodel_type Edit, path Workspace, max_depth 1)
+[{"parentName":"Place1","fullPath":"Workspace","name":"Workspace","className":"Workspace"},{"parentName":"Workspace","fullPath":"Workspace.Camera","name":"Camera","className":"Camera"},{"name":"Baseplate","className":"Part","unexploredChildCount":1,"childSummary":"1 children (1 Texture)","fullPath":"Workspace.Baseplate","parentName":"Workspace"},{"parentName":"Workspace","fullPath":"Workspace.Terrain","name":"Terrain","className":"Terrain"},{"name":"SpawnLocation","className":"SpawnLocation","unexploredChildCount":1,"childSummary":"1 children (1 Decal)","fullPath":"Workspace.SpawnLocation","parentName":"Workspace"}]
+Note: tree entries carry name, className and a name-based fullPath. No uniqueId and no revision in tree results.
+
+## inspect_instance (path Workspace.Baseplate), abridged to the identity fields
+"path":"Workspace.Baseplate","className":"Part","uniqueId":"2251f7fa-0fbb-e57e-0b2e-62ba000003f5", properties include "UniqueId":"2251f7fa-0fbb-e57e-0b2e-62ba000003f5","Transparency":0,"Size":"2048, 16, 2048","CFrame.Position":"0, -8, 0"
+Note: uniqueId equals the value 0.2 recorded for this Baseplate after the restart (read-summary-after-B.json), hours earlier in the same session: stable within one Studio session.
+Note: the result has no revision, version or change-counter field. Values such as CFrame and Size come back as strings.
+
+## Doc and repo reads for the Built-in section (2026-12-11)
+create.roblox.com/docs/studio/mcp.md -> front matter: last_updated: 2026-12-11T01:48:36Z
+github.com/Roblox/studio-rust-mcp-server: archived=true license=MIT pushed_at=2026-04-03T17:36:12Z
+README grep -inE 'open.?source' -> 0 matches (no stated plan to open-source the built-in server)

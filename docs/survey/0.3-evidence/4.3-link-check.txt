@@ -1,0 +1,26 @@
+# Link check for docs/survey/0.3-build-vs-reuse.md
+# Command: curl -s -o /dev/null -L --max-time 60 -w '%{http_code}' -A 'Mozilla/5.0 link-check' <url>; final status after redirects; up to 3 tries per URL, every try recorded
+# Excluded: http://localhost:44755/request (an address inside the reference plugin's code, not a source)
+# Note: the HTML AssetService reference (.../classes/AssetService) returned 502 on 3 tries in an earlier run; the write-up now cites its .md copy instead
+# Run: 2026-12-12T03:54:46Z
+https://create.roblox.com/docs/art/modeling/3d-importer -> 200 (tries: 200)
+https://create.roblox.com/docs/cloud-services/http-service -> 200 (tries: 200)
+https://create.roblox.com/docs/reference/engine/classes/AssetService.md -> 200 (tries: 200)
+https://create.roblox.com/docs/reference/engine/classes/CaptureService -> 200 (tries: 200)
+https://create.roblox.com/docs/reference/engine/classes/ChangeHistoryService -> 200 (tries: 200)
+https://create.roblox.com/docs/reference/engine/classes/InsertService -> 200 (tries: 200)
+https://create.roblox.com/docs/reference/engine/classes/ScriptEditorService -> 200 (tries: 200)
+https://create.roblox.com/docs/reference/engine/classes/StudioTestService -> 200 (tries: 200)
+https://create.roblox.com/docs/reference/engine/globals/RobloxGlobals -> 200 (tries: 200)
+https://create.roblox.com/docs/scripting/sync -> 200 (tries: 200)
+https://create.roblox.com/docs/studio/mcp -> 200 (tries: 200)
+https://create.roblox.com/docs/studio/plugins -> 200 (tries: 200)
+https://create.roblox.com/docs/studio/properties -> 200 (tries: 200)
+https://devforum.roblox.com/t/introducing-plugin-http-permissions/493269 -> 200 (tries: 200)
+https://docs.rs/crate/roblox_install/latest/source/src/lib.rs -> 200 (tries: 200)
+https://github.com/Roblox/studio-rust-mcp-server -> 200 (tries: 200)
+https://github.com/Roblox/studio-rust-mcp-server/blob/main/LICENSE -> 200 (tries: 200)
+https://github.com/Roblox/studio-rust-mcp-server/blob/main/plugin/src/Main.server.luau -> 200 (tries: 200)
+https://github.com/Roblox/studio-rust-mcp-server/blob/main/src/install.rs -> 200 (tries: 200)
+https://rojo.space/docs/v7/ -> 200 (tries: 200)
+RESULT: PASS (all 200)
