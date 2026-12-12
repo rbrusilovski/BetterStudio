@@ -19,7 +19,7 @@ Keep Roblox Studio open with the throwaway place the whole time.
 
 ## The boss's job
 
-1. Read [`PLAN.md`](../PLAN.md), every `stage#.md`, the three files in [`briefs/`](briefs/) and the repo's [`AGENTS.md`](../../../../AGENTS.md).
+1. Read [`PLAN.md`](../PLAN.md) and the repo's [`AGENTS.md`](../../../../AGENTS.md). Open a stage file in [`../stages/`](../stages/) only when you run that stage, start its worker or review its results, and a brief in [`briefs/`](briefs/) only when you start that worker.
 2. Run Stage 1 with Rik ([`stages/stage1.md`](../stages/stage1.md)). Don't start any worker until Phase 1.4 passes.
 3. Start **wave 1**: `worker-0.1`, `worker-0.2` and `worker-0.3a`, in the background, in parallel.
 4. While they run, relay permission prompts and questions between them and Rik (see "Talking to Rik").

@@ -5,7 +5,24 @@
 - **Phase file:** [`roadmap/phases/phase-0-survey.md`](../../phases/phase-0-survey.md)
 - **Spec sections:** §13.1–13.3, §13.6, §15, §23, §24, §26, §27.1 of [the spec](../../../BetterStudio_AI_Capability_Platform.md)
 - **Created:** 2026-12-11
-- **How it runs:** a boss Claude Code session on Rik's Mac starts one worker subagent per roadmap ID, each in its own context window and git worktree. See [`boss/BOSS.md`](boss/BOSS.md).
+- **How it runs:** a boss Claude Code session on Rik's Mac starts one worker subagent per roadmap ID, each in its own context window and git worktree.
+
+## How to read this plan
+
+This file is enough to understand the scope, order, owners, status and human checkpoints. Open the deeper files only when you need what the table below says is in them.
+
+| File | What's in it | Read it when |
+|---|---|---|
+| `PLAN.md` (this file) | Goal, owners, stage summaries, execution order, status board, checkpoints, conventions | Always first. Reviewing the plan, or checking where things stand |
+| [`stages/stage1.md`](stages/stage1.md) | Setup: installing Claude Code, connecting Studio, boss dry run | Running setup, or setup failed |
+| [`stages/stage2.md`](stages/stage2.md) | 0.1 step by step: each phase's deliverables, test and completion checklist | Running, reviewing or checking the evidence for 0.1 |
+| [`stages/stage3.md`](stages/stage3.md) | 0.2 step by step | Running, reviewing or checking the evidence for 0.2 |
+| [`stages/stage4.md`](stages/stage4.md) | 0.3 step by step | Running, reviewing or checking the evidence for 0.3 |
+| [`stages/stage5.md`](stages/stage5.md) | Final review, sheet update, handoff to Tay, cleanup | Closing the plan out |
+| [`boss/BOSS.md`](boss/BOSS.md) | How the boss session runs the plan: starting workers, talking to Rik, the review checklist, the rules every worker gets | Running the boss, or judging whether an agent PR passed review |
+| [`boss/briefs/`](boss/briefs/) | One brief per worker: what it must read, what's known, its limits | Starting or debugging that one worker |
+
+A reviewer checking a worker's PR needs this file, that ID's stage file and the review checklist in `boss/BOSS.md`, and nothing else.
 
 ## Goal
 
@@ -31,11 +48,11 @@ The 0.2 result is half of the Phase 0 exit gate. Tay's 0.4, 0.5 and 0.6 make up 
 
 | # | End-user goal | Testing layer | Phases | Depends on |
 |---|---|---|---|---|
-| 1 | Rik can start a boss session that launches a worker in its own worktree, and the worker can see Studio | HUMAN-INTERRUPTED (1.1, 1.2) | 4 | none |
-| 2 | Rik and Tay can read what Tay's Motion, Grade and Forge already do and how to bring them in (0.1) | HUMAN-INTERRUPTED (2.1, and 2.2 if tools are run) | 4 | 1 |
-| 3 | Anyone can run one script that reads, edits and reads back a property in a Studio place from outside Studio (0.2) | HUMAN-INTERRUPTED (3.1, 3.4) | 6 | 1 |
-| 4 | Rik and Tay can accept or reject one written recommendation on how BetterStudio talks to Studio (0.3) | HUMAN-INTERRUPTED (4.4, optional) | 5 | 1; phases 4.4 and 4.5 also need stage 3 |
-| 5 | Tay has three reviewed-ready PRs, the sheet is current, and 0.4 has its input | HUMAN-INTERRUPTED (5.2, 5.3) | 4 | 2, 3, 4 |
+| [1](stages/stage1.md) | Rik can start a boss session that launches a worker in its own worktree, and the worker can see Studio | HUMAN-INTERRUPTED (1.1, 1.2) | 4 | none |
+| [2](stages/stage2.md) | Rik and Tay can read what Tay's Motion, Grade and Forge already do and how to bring them in (0.1) | HUMAN-INTERRUPTED (2.1, and 2.2 if tools are run) | 4 | 1 |
+| [3](stages/stage3.md) | Anyone can run one script that reads, edits and reads back a property in a Studio place from outside Studio (0.2) | HUMAN-INTERRUPTED (3.1, 3.4) | 6 | 1 |
+| [4](stages/stage4.md) | Rik and Tay can accept or reject one written recommendation on how BetterStudio talks to Studio (0.3) | HUMAN-INTERRUPTED (4.4, optional) | 5 | 1; phases 4.4 and 4.5 also need stage 3 |
+| [5](stages/stage5.md) | Tay has three reviewed-ready PRs, the sheet is current, and 0.4 has its input | HUMAN-INTERRUPTED (5.2, 5.3) | 4 | 2, 3, 4 |
 
 **First phase to run:** Phase 1.1 in [`stages/stage1.md`](stages/stage1.md), installing the `claude` command on Rik's Mac.
 
@@ -59,7 +76,7 @@ Only worker-0.2 may change anything in Studio, and only in the throwaway place. 
 
 ## Status board
 
-The boss updates this table and the matching phase in the stage file in the same edit, with an evidence link. Status tokens: `[ ]` not started · `[~]` in progress · `[x]` done · `[!]` blocked.
+The boss updates this table and the matching phase in `stages/stage#.md` in the same edit, with an evidence link. Read the stage file only for a phase whose status or evidence you need to check. Status tokens: `[ ]` not started · `[~]` in progress · `[x]` done · `[!]` blocked.
 
 | Phase | Title | Status | Evidence |
 |---|---|---|---|
@@ -128,3 +145,4 @@ The boss updates this table and the matching phase in the stage file in the same
 | 2026-12-11 | Plan created | Rik took 0.1, 0.2 and 0.3; Tay took 0.4, 0.5 and 0.6 |
 | 2026-12-11 | Stage 2 rewritten (all phases still `[ ]`): inventory Tay's existing code instead of assuming none exists; decision 0002 is now about how to import them | Tay confirmed he has Motion, Grade and Forge |
 | 2026-12-11 | Removed `roadmap/plans/README.md` | It repeated what `PLAN.md` and `AGENTS.md` already say |
+| 2026-12-11 | Moved stage files to `stages/` and the boss instructions and briefs to `boss/`; added "How to read this plan" | So a reviewer can start from this file and open only what it needs |
