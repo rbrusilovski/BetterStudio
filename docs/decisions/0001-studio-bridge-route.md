@@ -1,6 +1,6 @@
 # 0001. Studio bridge route: built-in Studio MCP behind a BetterStudio adapter
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-11
 - **Proposed by:** Rik's agent
 - **Roadmap IDs:** 0.3, 1.3
