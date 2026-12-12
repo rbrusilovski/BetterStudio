@@ -9,6 +9,9 @@
 CLAUDE.local.md
 .claude/settings.local.json
 
+# Claude Code worktrees for parallel agent sessions
+.claude/worktrees/
+
 # OS clutter
 .DS_Store
 Thumbs.db

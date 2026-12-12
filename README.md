@@ -38,6 +38,7 @@ docs/
 roadmap/
   ROADMAP.md                             agent-facing roadmap summary and ID index
   phases/                                one detailed file per phase
+  plans/                                 execution plans for groups of subphases, one folder each
 .github/
   workflows/roadmap-ids.yml              comments roadmap IDs found in each PR
   pull_request_template.md
