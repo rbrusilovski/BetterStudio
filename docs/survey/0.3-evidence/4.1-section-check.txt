@@ -1,0 +1,31 @@
+# Section-reference check for docs/survey/0.3-build-vs-reuse.md against headings in BetterStudio_AI_Capability_Platform.md
+# Command: extract every §N(.N) in the Requirements table, grep '^#' spec for a heading starting with that number
+# Run: 2026-12-12T03:53:46Z
+Requirement rows: 30
+PASS §10 -> ## 10. How we actually develop it
+PASS §13.1 -> ### 13.1 What an agent consumes and when
+PASS §13.2 -> ### 13.2 Installation and onboarding
+PASS §13.3 -> ### 13.3 Proposed agent-facing interfaces
+PASS §13.6 -> ### 13.6 Failure recovery and safe boundaries
+PASS §19.8 -> ### 19.8 Observation and capture
+PASS §19.9 -> ### 19.9 Asset integration and validation
+PASS §23 -> ## 23. Source authority and reliable synchronization
+PASS §24 -> ## 24. Observation and verification contracts
+PASS §26 -> ## 26. Repository architecture
+RESULT: PASS
+
+# Script used (sh), kept here so the check can be rerun:
+    #!/bin/sh
+    # Usage: sectioncheck.sh <writeup> <spec>
+    W="$1"; S="$2"
+    echo "# Section-reference check for $W against headings in $S"
+    echo "# Command: extract every §N(.N) in the Requirements table, grep '^#' spec for a heading starting with that number"
+    echo "# Run: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    ROWS=$(awk '/^## Requirements/{f=1;next} /^## /{f=0} f && /^\| R[0-9]/' "$W" | wc -l | tr -d ' ')
+    echo "Requirement rows: $ROWS"
+    fail=0
+    for n in $(awk '/^## Requirements/{f=1;next} /^## /{f=0} f' "$W" | grep -o '§[0-9][0-9.]*' | sed 's/§//; s/\.$//' | sort -t. -k1,1n -k2,2n -u); do
+      h=$(grep '^#' "$S" | grep -E "^#+ ${n}([. ]|$)" | head -1)
+      if [ -n "$h" ]; then echo "PASS §$n -> $h"; else echo "FAIL §$n -> no heading"; fail=1; fi
+    done
+    [ "$fail" = 0 ] && [ "$ROWS" -ge 15 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
