@@ -1,0 +1,39 @@
+# Secrets and local config (see AGENTS.md: no secrets in the repo)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Personal agent files
+CLAUDE.local.md
+.claude/settings.local.json
+
+# OS clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor clutter
+.idea/
+*.swp
+
+# Roblox Studio lock files
+*.rbxl.lock
+*.rbxlx.lock
+
+# Blender backup saves
+*.blend1
+*.blend2
+
+# Build output and dependencies (refine in roadmap 0.5)
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+target/
+dist/
+
+# Logs and scratch
+*.log
+tmp/

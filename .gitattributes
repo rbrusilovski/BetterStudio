@@ -1,0 +1,24 @@
+# Store text files with LF line endings, whatever OS the person or agent is on.
+* text=auto eol=lf
+
+# Windows batch files need CRLF to run.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files: never convert line endings or show text diffs.
+*.rbxl binary
+*.rbxm binary
+*.blend binary
+*.fbx binary
+*.obj binary
+*.glb binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.tga binary
+*.psd binary
+*.wav binary
+*.ogg binary
+*.mp3 binary
+*.mp4 binary
+*.zip binary
