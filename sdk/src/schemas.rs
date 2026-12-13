@@ -13,7 +13,8 @@ use std::path::Path;
 /// File name suffix of every generated schema file.
 pub const SCHEMA_SUFFIX: &str = ".schema.json";
 
-/// One published schema: its file name stem and the schema itself.
+/// One published schema: its file name stem and the schema itself. This shape and
+/// [`registry`] are provisional until roadmap 1.1 settles them (decision 0004 rule 4).
 pub struct SchemaEntry {
     /// Lowercase kebab-case; the file is `<name>.schema.json`.
     pub name: &'static str,
