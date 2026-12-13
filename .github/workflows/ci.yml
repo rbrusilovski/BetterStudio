@@ -39,7 +39,9 @@ jobs:
       - name: Install the toolchain pinned in rust-toolchain.toml
         run: rustup toolchain install
 
-      - uses: Swatinem/rust-cache@v2
+      # A third-party action runs with the private source checked out, so it's pinned to a
+      # full commit (tag v2.9.3) that a moved tag can't change. It's LGPL-3.0 and runs only here.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Format
         run: cargo fmt --all --check
