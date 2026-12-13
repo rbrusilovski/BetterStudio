@@ -3262,7 +3262,8 @@ local expect: Expect = {
 	end,
 	near = function(actual: number, expected: number, tolerance: number?)
 		local limit = tolerance or 1e-5
-		if math.abs(actual - expected) > limit then
+		-- Written this way round so NaN fails: every comparison with NaN is false.
+		if not (math.abs(actual - expected) <= limit) then
 			error(`expected {expected} within {limit}, got {actual}`, 2)
 		end
 	end,
@@ -3749,61 +3750,6 @@ WF9PcmlnaW5hbFRlY2hub2xvZ3lPbkZpbGVMb2FkBAMAAAA=]]></BinaryString>
 			<SharedString name="Tags">yuZpQdnvvUBOTYh1jqZ2cA==</SharedString>
 			<UniqueId name="UniqueId">54312ab6a00e6fc00b3090f9000003e7</UniqueId>
 		</Properties>
-		<Item class="ModuleScript" referent="RBX64A932969F2F4C6E81DA66FBC444EF43">
-			<Properties>
-				<Content name="LinkedSource"><null></null></Content>
-				<ProtectedString name="Source"><![CDATA[--- Configuration for the Luau Language Server
---- https://devforum.roblox.com/t/luau-language-server-for-external-editors/2185389
---- Make sure that `luau-lsp.studioPlugin.enabled` is set to `true` in VSCode for the plugin to connect
-
-return {
-	--- The host to connect to the language server.
-	host = "http://localhost",
-
-	--- The port to connect to the language server.
-	--- In VSCode, this is configured using `luau-lsp.studioPlugin.port`
-	--- Note, this port is *different* to your Rojo port
-	port = 3667,
-
-	--- Whether the plugin should automatically connect to the language server when Studio starts up
-	startAutomatically = false,
-
-	--- A list of Instances to track for changes.
-	--- When any descendants of these instances change, an update event is sent to the language server
-	include = {
-		game:GetService("Workspace"),
-		game:GetService("Players"),
-		game:GetService("Lighting"),
-		game:GetService("ReplicatedFirst"),
-		game:GetService("ReplicatedStorage"),
-		game:GetService("ServerScriptService"),
-		game:GetService("ServerStorage"),
-		game:GetService("StarterGui"),
-		game:GetService("StarterPack"),
-		game:GetService("StarterPlayer"),
-		game:GetService("SoundService"),
-		game:GetService("Chat"),
-		game:GetService("LocalizationService"),
-		game:GetService("TestService"),
-	},
-
-	--- The log level to use for the language server.
-	--- Valid values are "DEBUG", "INFO", "WARN", "ERROR"
-	logLevel = "INFO",
-}
-]]></ProtectedString>
-				<string name="ScriptGuid">{401A59E2-E7EB-4FAD-B0CE-F64A4CE754C0}</string>
-				<BinaryString name="AttributesSerialize"></BinaryString>
-				<SecurityCapabilities name="Capabilities">0</SecurityCapabilities>
-				<bool name="DefinesCapabilities">false</bool>
-				<UniqueId name="HistoryId">00000000000000000000000000000000</UniqueId>
-				<string name="Name">LuauLSP_Settings</string>
-				<BinaryString name="SerializedOverrides"></BinaryString>
-				<int64 name="SourceAssetId">-1</int64>
-				<SharedString name="Tags">yuZpQdnvvUBOTYh1jqZ2cA==</SharedString>
-				<UniqueId name="UniqueId">54312ab6a00e6fc00b3090f9000004b8</UniqueId>
-			</Properties>
-		</Item>
 	</Item>
 	<Item class="UGCAvatarService" referent="RBX035EEEB0CAA34EFDAC243FD300811C23">
 		<Properties>
