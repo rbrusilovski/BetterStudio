@@ -132,7 +132,19 @@ where
 
 /// Writes every expected file into `dir` and deletes the `*.schema.json` files it no longer
 /// produces. Other files, such as `README.md`, are left alone.
+///
+/// Every name must be `<lowercase-kebab-case>.schema.json` (decision 0004 rule 4), so none can
+/// point outside `dir`. If one isn't, this fails with [`io::ErrorKind::InvalidInput`] before
+/// changing anything.
 pub fn write(dir: &Path, expected: &BTreeMap<String, String>) -> io::Result<()> {
+    for name in expected.keys() {
+        if !name.strip_suffix(SCHEMA_SUFFIX).is_some_and(is_kebab_case) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{name}: a schema file name must be <lowercase-kebab-case>{SCHEMA_SUFFIX}"),
+            ));
+        }
+    }
     fs::create_dir_all(dir)?;
     // Remove before writing: on Windows and macOS a case-only rename names the same file.
     for name in schema_file_names(dir)? {
@@ -144,6 +156,16 @@ pub fn write(dir: &Path, expected: &BTreeMap<String, String>) -> io::Result<()> 
         fs::write(dir.join(name), contents)?;
     }
     Ok(())
+}
+
+/// Lowercase kebab-case: ASCII lowercase letters and digits, in parts joined by single hyphens.
+fn is_kebab_case(name: &str) -> bool {
+    name.split('-').all(|part| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
 }
 
 #[cfg(test)]
@@ -171,15 +193,6 @@ mod tests {
             .iter()
             .map(|(name, contents)| (name.to_string(), contents.to_string()))
             .collect()
-    }
-
-    fn is_kebab_case(name: &str) -> bool {
-        name.split('-').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        })
     }
 
     #[test]
@@ -320,6 +333,42 @@ mod tests {
         assert_eq!(
             diff(&files(&[("probe.schema.json", "{}\n")]), &actual),
             vec![Drift::Missing("probe.schema.json".to_string())]
+        );
+        fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[test]
+    fn write_refuses_unsafe_names_before_changing_anything() {
+        let parent = test_dir("write_refuses_unsafe_names_before_changing_anything");
+        let dir = parent.join("schemas");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("old.schema.json"), "{}\n").unwrap();
+
+        for bad in [
+            "../escaped.schema.json",
+            "..\\escaped.schema.json",
+            "sub/x.schema.json",
+            "Upper.schema.json",
+            "a--b.schema.json",
+            ".schema.json",
+            "x.json",
+        ] {
+            let err =
+                write(&dir, &files(&[("good.schema.json", "{}\n"), (bad, "{}\n")])).expect_err(bad);
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{bad}: {err}");
+        }
+
+        assert!(
+            !parent.join("escaped.schema.json").exists(),
+            "a file was written outside the folder"
+        );
+        assert!(
+            dir.join("old.schema.json").exists(),
+            "a refused write deleted a file"
+        );
+        assert!(
+            !dir.join("good.schema.json").exists(),
+            "a refused write wrote a file"
         );
         fs::remove_dir_all(&parent).unwrap();
     }
