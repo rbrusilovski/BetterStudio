@@ -1,0 +1,19 @@
+# Table and file checks for 0.1, run 2026-12-13T01:35:32Z
+$ python3 -I (inline): count rows and empty cells in the three inventory tables
+## Where we looked: columns=['Where', 'Method', 'Result'] rows=4 empty_cells=[]
+## Reusable starting points: columns=['#', 'Name', 'What it covers', 'Helps Motion/Grade/Forge', 'Knowledge-only or working tool', 'License (SPDX)', 'Link', 'How checked'] rows=15 empty_cells=[]
+## Coverage against the spec: columns=['Skill', 'Capability', 'Starting point that helps (or none)', 'Build effort (estimate)'] rows=17 empty_cells=[]
+licenses: ['none', 'none', 'none', 'MIT', 'MIT', 'MIT', 'Apache-2.0', 'MIT', 'GPL-2.0-or-later', 'GPL-3.0', 'MIT', 'MIT', 'MIT', 'MIT OR Apache-2.0', 'CC-BY-4.0']
+flagged rows: ['1', '2', '3', '9', '10']
+coverage per skill: {'Motion': 6, 'Grade': 5, 'Forge': 6}
+all efforts labelled estimate: True
+
+$ grep -n 'Status:\*\* proposed' docs/decisions/0002-*.md
+3:- **Status:** proposed
+[exit 0]
+
+$ git diff --stat origin/main -- BetterStudio_AI_Capability_Platform.md roadmap/
+[exit 0, no output = untouched]
+
+$ grep -c -- '- Current' docs/decisions/0002-build-motion-grade-forge.md   (count of current -> proposed pairs)
+9

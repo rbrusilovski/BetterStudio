@@ -51,7 +51,7 @@ A GitHub check reads pull requests for these phrases and comments with the IDs i
 
 **Phase 0 · Survey and setup**
 
-- `0.1` Inventory existing Motion, Grade and Forge (Pivotal)
+- `0.1` Inventory starting points for Motion, Grade and Forge (Pivotal)
 - `0.2` Studio bridge spike (Pivotal)
 - `0.3` Build vs. reuse Roblox’s Studio MCP (Pivotal)
 - `0.4` Stack decision (Pivotal)
@@ -98,7 +98,7 @@ A GitHub check reads pull requests for these phrases and comments with the IDs i
 - `3.4` Material translation (Pivotal)
 - `3.5` Import with readback (Pivotal)
 - `3.6` Re-import tracking (Pivotal)
-- `3.7` Forge packaged as a skill (Pivotal)
+- `3.7` Forge built as a skill (Pivotal)
 - `3.8` MVP vertical slice (Pivotal)
 - `3.9` Baseline comparison (Pivotal)
 - `3.10` Rig and animation export (Non-pivotal)

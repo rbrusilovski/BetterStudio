@@ -32,7 +32,7 @@ The six-skill core bundle is stable. Every later skill ships as a preview until 
 
 **Pivotal** · Asset side
 
-Finish directive 004: rig-aware animation and reference-driven lighting, each with its tools.
+Finish directive 004: build rig-aware animation (Motion) and reference-driven lighting (Grade) from the 0.1 starting points, each with its tools.
 
 ### 5.2 Port, Test and Debug
 
