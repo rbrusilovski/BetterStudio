@@ -1,0 +1,78 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { compareValue, checkInstance, countNamedChildren, checkManifest, compareIds, isOriginalFixture } from "./fixture-lib.mjs";
+
+test("compareValue accepts float32 noise on a number", () => assert.equal(compareValue(0.3, 0.30000001192092896).ok, true));
+test("compareValue rejects a number outside tolerance", () => assert.equal(compareValue(0, 0.0001).ok, false));
+test("compareValue scales the tolerance with magnitude", () => assert.equal(compareValue(123.45, 123.44999694824219).ok, true));
+test("compareValue compares number lists per component and treats -0 as 0", () => {
+  assert.equal(compareValue("0.8660254, 0, 0.5, 0, 1, 0, -0.5, 0, 0.8660254", "0.866025388240814, -0, 0.49999997, 0, 1, 0, -0.5, 0, 0.866025388240814").ok, true);
+  assert.equal(compareValue("0, 0.5, -20", "0, 0.5, -19.9").ok, false);
+});
+test("compareValue rejects a list with a different number of components", () => assert.equal(compareValue("1, 2, 3", "1, 2").ok, false));
+test("compareValue compares enums and plain strings exactly", () => {
+  assert.equal(compareValue("Enum.Material.Plastic", "Enum.Material.Plastic").ok, true);
+  assert.equal(compareValue("Enum.Material.Plastic", "Enum.Material.Wood").ok, false);
+  assert.equal(compareValue("fixture-place/1", "fixture-place/2").ok, false);
+});
+test("compareValue rejects a type mismatch", () => {
+  assert.equal(compareValue(true, "true").ok, false);
+  assert.equal(compareValue(1, "1").ok, false);
+});
+test("compareValue reports a missing property", () => assert.deepEqual(compareValue(5, undefined), { ok: false, reason: "missing" }));
+
+const part = { path: "Workspace.FixtureLab.RoundTrip", className: "Part", properties: { Transparency: 0, Size: "4, 1, 4" } };
+const twinsRead = { path: "Workspace.FixtureLab.Twins", className: "Folder", children: { immediateChildren: [
+  { path: "Workspace.FixtureLab.Twins.Twin", className: "Part" },
+  { path: "Workspace.FixtureLab.Twins.Twin", className: "Part" },
+  { path: "Workspace.FixtureLab.Twins.BigTwin", className: "Part" } ] } };
+
+test("checkInstance reports a missing instance when Studio's reply was not JSON", () => {
+  const r = checkInstance(part, null);
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.failures.map((f) => f.reason), ["missing"]);
+});
+test("checkInstance reports a wrong className and a missing property", () => {
+  const r = checkInstance(part, { path: part.path, className: "MeshPart", properties: { Transparency: 0 } });
+  assert.deepEqual(r.failures.map((f) => [f.property, f.reason]).sort(), [["Size", "missing"], ["className", "mismatch"]]);
+});
+test("checkInstance passes a matching instance and ignores extra properties", () => {
+  const r = checkInstance(part, { path: part.path, className: "Part", properties: { Transparency: 0, Size: "4, 1, 4", Anchored: true } });
+  assert.deepEqual(r, { path: part.path, ok: true, failures: [] });
+});
+test("countNamedChildren counts same-name children through their parent", () => {
+  assert.equal(countNamedChildren(twinsRead, "Twin"), 2);
+  assert.equal(countNamedChildren(twinsRead, "Nope"), 0);
+  assert.equal(countNamedChildren(null, "Twin"), 0);
+});
+
+const manifest = {
+  marker: { path: "Workspace.BetterStudioFixture", className: "StringValue", value: "fixture-place/1" },
+  instances: [part],
+  duplicates: [{ parent: "Workspace.FixtureLab.Twins", name: "Twin", count: 2 }],
+};
+const markerRead = { path: "Workspace.BetterStudioFixture", className: "StringValue", properties: { Value: "fixture-place/1" } };
+const goodReads = { [markerRead.path]: markerRead, [part.path]: { path: part.path, className: "Part", properties: { Transparency: 0, Size: "4, 1, 4" } }, [twinsRead.path]: twinsRead };
+
+test("checkManifest passes a complete matching read set", () => assert.equal(checkManifest(manifest, goodReads).ok, true));
+test("checkManifest fails when the marker value differs", () => {
+  const r = checkManifest(manifest, { ...goodReads, [markerRead.path]: { ...markerRead, properties: { Value: "fixture-place/0" } } });
+  assert.equal(r.ok, false);
+  assert.equal(r.marker.ok, false);
+});
+test("checkManifest fails when a same-name count is wrong", () => {
+  const one = { ...twinsRead, children: { immediateChildren: twinsRead.children.immediateChildren.slice(1) } };
+  const r = checkManifest(manifest, { ...goodReads, [twinsRead.path]: one });
+  assert.deepEqual(r.duplicates, [{ parent: twinsRead.path, name: "Twin", expected: 2, actual: 1, ok: false }]);
+});
+test("compareIds sorts ids into same, changed and missing", () => {
+  assert.deepEqual(compareIds({ A: "1", B: "2", C: "3" }, { A: "1", B: "9", D: "4" }),
+    { same: ["A"], changed: [{ path: "B", a: "2", b: "9" }], missing: ["C", "D"] });
+});
+test("isOriginalFixture matches the original file name in any case or folder, and nothing else", () => {
+  assert.equal(isOriginalFixture("fixture-place.rbxlx"), true);
+  assert.equal(isOriginalFixture("FIXTURE-PLACE.RBXLX"), true);
+  assert.equal(isOriginalFixture("C:\\x\\fixture-place.rbxlx"), true);
+  assert.equal(isOriginalFixture("fixture-run-a.rbxlx"), false);
+  assert.equal(isOriginalFixture(undefined), false);
+});
