@@ -13,7 +13,7 @@ Roadmap 0.5 asks for "the §26 folder skeleton, branch rules, review between the
 Inputs:
 
 - **Spec §26** lists the top-level folders and asks for one source of truth for schemas. **§20** says which language does which job, and asks for a small fixture corpus in the repo plus a larger opt-in benchmark set.
-- **Decision 0003** (merged, status proposed) chose a Rust core and lists seven things 0.5 must provide ("Consequences for 0.5").
+- **Decision 0003** (accepted) chose a Rust core and lists seven things 0.5 must provide ("Consequences for 0.5").
 - **Rik's Phase 0 plan** used `docs/survey/` and `spikes/` as placeholders until 0.5 sets the real layout.
 - **What exists today:** the spec, `AGENTS.md`, `README.md`, `roadmap/`, `docs/decisions/`, `docs/survey/`, `spikes/studio-bridge/` (Node, from 0.2), `spikes/stack-0.4/` (Rust, from 0.4), the `roadmap-ids` workflow and the PR template. No product code yet.
 - **GitHub plan:** the repo is private. GitHub's documentation lists protected branches and code owners in private repositories as features of GitHub Pro, Team and Enterprise only, and the rulesets API answers this repo with "Upgrade to GitHub Pro or make this repository public to enable this feature."
