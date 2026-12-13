@@ -13,7 +13,8 @@ UVs and the label image's pixel hash. Tests compare against the JSON, so the num
 ## Blender version
 
 Blender 5.2 LTS. The committed files were generated with 5.2.5. Blender is needed only to regenerate or verify these
-files, not to use them in tests that read the JSON (spec §20).
+files, not to use them in tests that read the JSON (spec §20). Blender 4.x can't open them: Blender 5 changed the file
+format, and 4.2 reports `not a blend file`.
 
 ## Commands
 
@@ -48,6 +49,9 @@ python3 -m unittest discover -s fixtures/blender -p "test_*.py" -v
 - The JSON is the contract. Never edit it by hand.
 - To change a fixture: edit `generate_fixtures.py`, regenerate, verify, and commit the generated files in their own
   commit labelled mechanical.
+- Regenerating rewrites a few bytes in each `.blend` even when nothing else changed (values that depend on the run),
+  while the JSON and the PNG come out identical. Commit a regenerated `.blend` only together with a change to its
+  JSON: the verifier, not a byte comparison, decides whether a `.blend` is right.
 - The `.blend` files hold only the scene and the data it uses, uncompressed. A normal save would also store
   Blender's UI state, which includes local folders such as the file browser's default path. Before committing
   regenerated files, search them for your user name. Because they hold no UI, Blender prints
