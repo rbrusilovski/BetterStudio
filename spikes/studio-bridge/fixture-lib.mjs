@@ -99,3 +99,14 @@ export function isOriginalFixture(fileName) {
   const last = String(fileName).split(/[\\/]/).pop().toLowerCase();
   return last === ORIGINAL_FIXTURE_FILE;
 }
+
+// Which kind of Studio window a list_roblox_studios entry is, from its file and persistedToCloud fields:
+// "original" (never check or write it), "copy" (fixture-run-<x>.rbxl/.rbxlx), "unsaved" (no file: a new place
+// while the fixture is being built) or "other" (anything else, such as the person's own or a cloud place).
+export function fixtureWindowKind(fileName, persistedToCloud = false) {
+  if (persistedToCloud) return "other";
+  if (!fileName) return "unsaved";
+  if (isOriginalFixture(fileName)) return "original";
+  const last = String(fileName).split(/[\\/]/).pop();
+  return /^fixture-run-.+\.rbxlx?$/i.test(last) ? "copy" : "other";
+}

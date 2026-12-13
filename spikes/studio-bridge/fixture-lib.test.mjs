@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compareValue, checkInstance, countNamedChildren, checkManifest, compareIds, isOriginalFixture } from "./fixture-lib.mjs";
+import { compareValue, checkInstance, countNamedChildren, checkManifest, compareIds, isOriginalFixture, fixtureWindowKind } from "./fixture-lib.mjs";
 
 test("compareValue accepts float32 noise on a number", () => assert.equal(compareValue(0.3, 0.30000001192092896).ok, true));
 test("compareValue rejects a number outside tolerance", () => assert.equal(compareValue(0, 0.0001).ok, false));
@@ -75,4 +75,17 @@ test("isOriginalFixture matches the original file name in any case or folder, an
   assert.equal(isOriginalFixture("C:\\x\\fixture-place.rbxlx"), true);
   assert.equal(isOriginalFixture("fixture-run-a.rbxlx"), false);
   assert.equal(isOriginalFixture(undefined), false);
+});
+test("fixtureWindowKind sorts Studio windows by file name, so scripts stay off places that aren't fixture copies", () => {
+  assert.equal(fixtureWindowKind("fixture-place.rbxlx"), "original");
+  assert.equal(fixtureWindowKind("C:\\x\\Fixture-Place.rbxlx"), "original");
+  assert.equal(fixtureWindowKind("fixture-run-a.rbxlx"), "copy");
+  assert.equal(fixtureWindowKind("FIXTURE-RUN-B.RBXL"), "copy");
+  assert.equal(fixtureWindowKind(undefined), "unsaved");
+  assert.equal(fixtureWindowKind(""), "unsaved");
+  assert.equal(fixtureWindowKind("MyGame.rbxlx"), "other");
+  assert.equal(fixtureWindowKind("fixture-run-.rbxlx"), "other");
+  assert.equal(fixtureWindowKind("fixture-run-a.rbxlx.bak"), "other");
+  assert.equal(fixtureWindowKind(undefined, true), "other");
+  assert.equal(fixtureWindowKind("fixture-run-a.rbxlx", true), "other");
 });
