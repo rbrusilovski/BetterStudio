@@ -17,7 +17,7 @@ An outside script can read a test place, change one property and read the change
 
 | ID | Subphase | Priority | Track |
 |---|---|---|---|
-| 0.1 | Inventory existing Motion, Grade and Forge | Pivotal | Asset side |
+| 0.1 | Inventory starting points for Motion, Grade and Forge | Pivotal | Asset side |
 | 0.2 | Studio bridge spike | Pivotal | Studio side |
 | 0.3 | Build vs. reuse Roblox’s Studio MCP | Pivotal | Studio side |
 | 0.4 | Stack decision | Pivotal | Shared |
@@ -25,11 +25,11 @@ An outside script can read a test place, change one property and read the change
 | 0.6 | Fixture place and test assets | Pivotal | Shared |
 | 0.7 | Baseline capture | Non-pivotal | Shared |
 
-### 0.1 Inventory existing Motion, Grade and Forge
+### 0.1 Inventory starting points for Motion, Grade and Forge
 
 **Pivotal** · Asset side
 
-List what each already does, its tools, formats and licenses, so they get imported rather than rewritten (§15).
+Confirm whether any implementation exists, list the licensed tools and knowledge each skill can be built on, and estimate the effort for each capability in §14.01–14.03 (§15).
 
 ### 0.2 Studio bridge spike
 

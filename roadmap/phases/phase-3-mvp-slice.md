@@ -23,7 +23,7 @@ Blender prop → Roblox → one interaction → a real test → matched captures
 | 3.4 | Material translation | Pivotal | Asset side |
 | 3.5 | Import with readback | Pivotal | Studio side |
 | 3.6 | Re-import tracking | Pivotal | Shared |
-| 3.7 | Forge packaged as a skill | Pivotal | Asset side |
+| 3.7 | Forge built as a skill | Pivotal | Asset side |
 | 3.8 | MVP vertical slice | Pivotal | Shared |
 | 3.9 | Baseline comparison | Pivotal | Shared |
 | 3.10 | Rig and animation export | Non-pivotal | Asset side |
@@ -65,11 +65,11 @@ Use the supported importer, then confirm real bounds, hierarchy and asset IDs be
 
 Update only the changed asset, matched by source identity and hash, keeping placement and manual overrides.
 
-### 3.7 Forge packaged as a skill
+### 3.7 Forge built as a skill
 
 **Pivotal** · Asset side
 
-Bring the existing Forge into the package format with fixtures and negative cases.
+Build Forge in the package format from the 0.1 starting points, with fixtures and negative cases. Upload-based import stays off unless Rik approves it.
 
 ### 3.8 MVP vertical slice
 
