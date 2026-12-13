@@ -47,7 +47,7 @@ Build Motion, Grade and Forge as **new** BetterStudio skill packages (§13.4), s
 
 Rik or Tay make these edits; this PR changes none of them. Spec line numbers are from `origin/main` at `c676d19`.
 
-**Applied:** after Rik accepted this decision, all eight changes below were made in [PR #6](https://github.com/rbrusilovski/BetterStudio/pull/6) (2026-12-12). The "Current" text quoted below no longer exists.
+**Applied:** after Rik accepted this decision, items 1–7 were made later in the same PR ([PR #6](https://github.com/rbrusilovski/BetterStudio/pull/6), commit `1ac1a24`) and item 8 in the progress sheet, both on 2026-12-12. The "Current" text quoted below no longer exists.
 
 ### Spec (`BetterStudio_AI_Capability_Platform.md`)
 
