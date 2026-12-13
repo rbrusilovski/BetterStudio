@@ -1,4 +1,5 @@
 # Store text files with LF line endings, whatever OS the person or agent is on.
+# sdk/schemas/ relies on this: its drift test compares files byte for byte (decision 0004 rule 4).
 * text=auto eol=lf
 
 # Windows batch files need CRLF to run.
