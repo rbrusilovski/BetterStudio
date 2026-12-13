@@ -19,7 +19,9 @@ Inputs:
 - **0.2 spike** ([PR #2](https://github.com/rbrusilovski/BetterStudio/pull/2), branch `rik/0.2-studio-bridge-spike`): a Node process drove the built-in server over stdio. 10/10 write and readback round trips (median about 317 ms), 3 concurrent clients with 0 failures, playtest start/stop/console/capture all worked. It also found: no set-property tool (writes go through `execute_luau`), no revision counter, no machine-readable errors, partial failures not reported, "server off", "Studio closed" and "Studio restarting" indistinguishable, and the tool list changing from 44 to 47 after a restart on the same build and server version.
 - **Constraints:** spec §26, "Keep the local service independent of undocumented native interfaces". AGENTS.md: no Studio executable patching before F.1; installing a plugin needs Rik's approval (not given, so no plugin was tested).
 
-Evidence keys used below: **[0.2] `file`** = `spikes/studio-bridge/evidence/<file>` on `main`; **[docs]** = the Studio MCP docs page, read 2026-12-11; **[RO]** = [`docs/survey/0.3-evidence/4.2-readonly-checks.txt`](../survey/0.3-evidence/4.2-readonly-checks.txt); **[schemas]** = tool texts captured in [0.2] `failures/AB-recovery-preflight.json`; **design** = Phase 4.3 desk design, not tested.
+Evidence keys used below: **[0.2] `file`** = `spikes/studio-bridge/evidence/<file>` on `rik/0.2-studio-bridge-spike`; **[docs]** = the Studio MCP docs page, read 2026-12-11; **[RO]** = [`docs/survey/0.3-evidence/4.2-readonly-checks.txt`](../survey/0.3-evidence/4.2-readonly-checks.txt); **[schemas]** = tool texts captured in [0.2] `failures/AB-recovery-preflight.json`; **design** = Phase 4.3 desk design, not tested.
+
+Note (2026-12-12, PR #8): `rik/0.2-studio-bridge-spike` was deleted after PR #2 merged. The same [0.2] files are at commit `bbb6a23` (PR #2's merge); read one with `git show bbb6a23:spikes/studio-bridge/evidence/<file>`.
 
 ### Requirement-by-requirement summary
 
