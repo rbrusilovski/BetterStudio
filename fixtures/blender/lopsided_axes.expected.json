@@ -1,0 +1,512 @@
+{
+  "blender": "5.2",
+  "fixture": "lopsided_axes",
+  "images": [],
+  "materials": [
+    {
+      "base_color": [
+        1.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "images": [],
+      "metallic": 0.0,
+      "name": "Axis_X_Red",
+      "nodes": [
+        "ShaderNodeBsdfPrincipled",
+        "ShaderNodeOutputMaterial"
+      ],
+      "procedural": false,
+      "roughness": 0.5
+    },
+    {
+      "base_color": [
+        0.0,
+        1.0,
+        0.0,
+        1.0
+      ],
+      "images": [],
+      "metallic": 0.0,
+      "name": "Axis_Y_Green",
+      "nodes": [
+        "ShaderNodeBsdfPrincipled",
+        "ShaderNodeOutputMaterial"
+      ],
+      "procedural": false,
+      "roughness": 0.5
+    },
+    {
+      "base_color": [
+        0.0,
+        0.0,
+        1.0,
+        1.0
+      ],
+      "images": [],
+      "metallic": 0.0,
+      "name": "Axis_Z_Blue",
+      "nodes": [
+        "ShaderNodeBsdfPrincipled",
+        "ShaderNodeOutputMaterial"
+      ],
+      "procedural": false,
+      "roughness": 0.5
+    },
+    {
+      "base_color": [
+        0.5,
+        0.5,
+        0.5,
+        1.0
+      ],
+      "images": [],
+      "metallic": 0.0,
+      "name": "Lopsided_Grey",
+      "nodes": [
+        "ShaderNodeBsdfPrincipled",
+        "ShaderNodeOutputMaterial"
+      ],
+      "procedural": false,
+      "roughness": 0.5
+    }
+  ],
+  "objects": [
+    {
+      "bounds_local": {
+        "max": [
+          1.1,
+          0.05,
+          0.05
+        ],
+        "min": [
+          0.0,
+          -0.05,
+          -0.05
+        ]
+      },
+      "bounds_world": {
+        "max": [
+          1.1,
+          0.05,
+          0.05
+        ],
+        "min": [
+          0.0,
+          -0.05,
+          -0.05
+        ]
+      },
+      "faces": 12,
+      "faces_per_material": {
+        "Axis_X_Red": 12
+      },
+      "location": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "material_slots": [
+        "Axis_X_Red"
+      ],
+      "matrix_parent_inverse": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "matrix_world": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "name": "Axis_X",
+      "parent": null,
+      "rotation_euler_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_mode": "XYZ",
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "triangles": 24,
+      "type": "MESH",
+      "uv_layers": [],
+      "vertices": 16
+    },
+    {
+      "bounds_local": {
+        "max": [
+          0.05,
+          2.25,
+          0.05
+        ],
+        "min": [
+          -0.05,
+          0.0,
+          -0.05
+        ]
+      },
+      "bounds_world": {
+        "max": [
+          0.05,
+          2.25,
+          0.05
+        ],
+        "min": [
+          -0.05,
+          0.0,
+          -0.05
+        ]
+      },
+      "faces": 18,
+      "faces_per_material": {
+        "Axis_Y_Green": 18
+      },
+      "location": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "material_slots": [
+        "Axis_Y_Green"
+      ],
+      "matrix_parent_inverse": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "matrix_world": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "name": "Axis_Y",
+      "parent": null,
+      "rotation_euler_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_mode": "XYZ",
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "triangles": 36,
+      "type": "MESH",
+      "uv_layers": [],
+      "vertices": 24
+    },
+    {
+      "bounds_local": {
+        "max": [
+          0.05,
+          0.05,
+          3.4
+        ],
+        "min": [
+          -0.05,
+          -0.05,
+          0.0
+        ]
+      },
+      "bounds_world": {
+        "max": [
+          0.05,
+          0.05,
+          3.4
+        ],
+        "min": [
+          -0.05,
+          -0.05,
+          0.0
+        ]
+      },
+      "faces": 24,
+      "faces_per_material": {
+        "Axis_Z_Blue": 24
+      },
+      "location": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "material_slots": [
+        "Axis_Z_Blue"
+      ],
+      "matrix_parent_inverse": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "matrix_world": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "name": "Axis_Z",
+      "parent": null,
+      "rotation_euler_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_mode": "XYZ",
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "triangles": 48,
+      "type": "MESH",
+      "uv_layers": [],
+      "vertices": 32
+    },
+    {
+      "bounds_local": {
+        "max": [
+          2.0,
+          1.0,
+          2.0
+        ],
+        "min": [
+          0.0,
+          -0.5,
+          0.0
+        ]
+      },
+      "bounds_world": {
+        "max": [
+          3.0,
+          3.0,
+          2.0
+        ],
+        "min": [
+          1.0,
+          1.5,
+          0.0
+        ]
+      },
+      "faces": 18,
+      "faces_per_material": {
+        "Lopsided_Grey": 18
+      },
+      "location": [
+        1.0,
+        2.0,
+        0.0
+      ],
+      "material_slots": [
+        "Lopsided_Grey"
+      ],
+      "matrix_parent_inverse": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "matrix_world": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          1.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          2.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "name": "Lopsided",
+      "parent": null,
+      "rotation_euler_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_mode": "XYZ",
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "triangles": 36,
+      "type": "MESH",
+      "uv_layers": [],
+      "vertices": 24
+    }
+  ],
+  "schema_version": 1,
+  "units": {
+    "length_unit": "METERS",
+    "scale_length": 1.0,
+    "system": "METRIC",
+    "up": "Z"
+  }
+}
