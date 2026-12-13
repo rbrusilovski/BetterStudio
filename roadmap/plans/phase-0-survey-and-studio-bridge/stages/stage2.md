@@ -1,100 +1,100 @@
 # Stage 2 · 0.1 Inventory of Motion, Grade and Forge
 
-- **End-user goal:** Rik and Tay can read, in one page per skill, what Tay's existing Motion, Grade and Forge already do: their tools, the formats they read and write, their dependencies and licenses, and how each lines up with the spec. Phases 3.7 and 5.1 can then bring them in without rewriting them (§15).
-- **Validation:** the 0.1 PR contains `docs/survey/0.1-inventory.md` and `docs/decisions/0002-import-motion-grade-forge.md`. Every capability in the inventory points to a file path at a pinned commit of Tay's code and says whether it was read in code or actually run. The decision record is `proposed` and changes no spec or roadmap file.
-- **Testing layer:** HUMAN-INTERRUPTED. Phase 2.1 needs Rik and Tay to say where the code lives and give read access. Running any of Tay's tools (Phase 2.2) needs Rik's approval through the boss.
+- **End-user goal:** Rik and Tay can read, in one page, that no Motion, Grade or Forge implementation exists, what licensed tools and knowledge they can build the three skills on instead, how much each of the 17 spec capabilities would take to build, and the exact spec and roadmap wording to change because of it.
+- **Validation:** the 0.1 PR contains `docs/survey/0.1-inventory.md` and `docs/decisions/0002-build-motion-grade-forge.md` (status `proposed`). The inventory has a 4-row "Where we looked" table, a "Reusable starting points" table of 8 or more rows with a license and a checked link in every row, and a 17-row coverage table. The decision proposes current → proposed wording for the spec and roadmap and changes no spec, roadmap or sheet content itself.
+- **Testing layer:** AUTONOMOUS. Rik and Tay confirmed on 2026-12-12 that no code exists, so the worker needs no one during the stage. Tay is asked in the PR to confirm the "nothing exists" row and review decision 0002.
 - **Depends on:** stage 1.
 - **Worker:** `worker-0.1`, branch `rik/0.1-inventory`. Brief: [`boss/briefs/0.1.md`](../boss/briefs/0.1.md).
 
 ---
 
-## Phase 2.1 · Locate Tay's code and pin a version
+## Phase 2.1 · Confirm nothing exists
 
-**Goal:** the worker can read Tay's Motion, Grade and Forge at one fixed commit or snapshot, and the write-up records exactly which.
+**Goal:** a recorded, checkable answer to "do Motion, Grade or Forge implementations exist anywhere we can import from?"
 
 **Deliverables:**
-- `docs/survey/0.1-inventory.md` with a `## Source` section: where each skill lives (repo URL, branch or folder), the commit hash or snapshot date, how access was given, and who owns the code
+- `docs/survey/0.1-inventory.md` with a `## Where we looked` table. Columns: Where · Method · Result. Rows:
+  - this repo: the `git grep` command run and its output
+  - Rik: none
+  - Tay: none, confirmed 2026-12-12
+  - Roblox Assistant's built-in skills: docs only
+- A one-sentence result under the table saying no implementations exist
 
-**Test case (Claude-driven, after Rik supplies the location):**
-- *Setup:* Rik has told the boss where the code is, and Rik's GitHub account (or the worktree) can read it.
-- *Action:* clone or fetch it read-only outside the BetterStudio worktree (for example to a temporary folder), then run `git rev-parse HEAD` (or record the snapshot date) and a file listing per skill.
-- *Expected:* one pinned version per skill and a top-level file listing for each.
-- *Pass signal:* the `## Source` table has a row for Motion, Grade and Forge, each with a location and a commit hash or date, and the listing output is pasted into the PR.
+**Test case (Claude-driven):**
+- *Setup:* worktree on `rik/0.1-inventory`, branched from `origin/main`.
+- *Action:* run `git grep -n -i -E "motion|grade|forge" -- ':!BetterStudio_AI_Capability_Platform.md' ':!roadmap/' ':!docs/'` (or a tighter variant, recorded exactly) and paste the command and output; read the Roblox docs page that describes Assistant's built-in skills.
+- *Expected:* no implementation of any of the three skills turns up.
+- *Pass signal:* the table has those 4 rows, each with a method and a result, and the one-sentence result is present.
 
 **Completion criteria:**
-- [ ] All three skills located, or the missing one named
-- [ ] Version pinned for each
-- [ ] Tay's code not copied into the BetterStudio repo. The inventory reads it in place; importing is roadmap 3.7 and 5.1
-- [ ] Tay named as owner, with whatever license or terms he states
+- [x] 4 rows, each with method and result
+- [x] The `git grep` command and its output pasted
+- [x] One-sentence result: no implementations exist
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:** If the code isn't somewhere the worker can read (for example only on Tay's computer), return `NEEDS RIK:` asking Tay to push it to a repo Rik can read.
+**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/6 (commit 2c14393).
 
 ---
 
-## Phase 2.2 · Inventory each skill
+## Phase 2.2 · Survey what we can build on
 
-**Goal:** a factual capability inventory for each of the three skills, the "establish a capability inventory" step that §15 asks for.
+**Goal:** a licensed, checked list of tools and knowledge the three skills can start from instead of an existing implementation.
 
 **Deliverables:**
-- One section per skill in `docs/survey/0.1-inventory.md` with these subsections:
-  - **What it does:** in Tay's words, from its docs or README
-  - **Entry points:** how a person or agent starts it
-  - **Tools:** each executable tool or script, with its path, inputs, outputs and side effects
-  - **Formats:** in and out
-  - **Dependencies:** with licenses
-  - **Tests and fixtures**
-  - **Standalone use:** can it be used outside BetterStudio today?
-  - **Read or run:** for each capability, whether it was read in code or actually run, with output
+- A `## Reusable starting points` table in the inventory. Columns: Name · What it covers · Helps Motion/Grade/Forge · Knowledge-only or working tool · License (SPDX) · Link · How checked. At least these rows:
+  - Studio's built-in MCP tools (`generate_mesh`, `generate_material`, `screen_capture` and others)
+  - Studio's 3D Importer
+  - Roblox Assistant's built-in skills
+  - `nonlooped/roblox-suite` (roblox-animation)
+  - `TabooHarmony/roblox-brain` (roblox-lighting, roblox-building)
+  - `roble3/cc-blender-skill` (blender-export)
+  - two or more Blender-side tools for rigs or export
 
 **Test case (Claude-driven):**
 - *Setup:* Phase 2.1 done.
-- *Action:* read each skill's docs and code at the pinned version. Run its own tests or tools only if Rik approves through the boss and they run locally with no uploads, publishing or network writes.
-- *Expected:* every tool listed has a source path that exists at the pinned commit.
-- *Pass signal:* a check script confirms that every path cited in the inventory exists at the pinned commit (`git cat-file -e <commit>:<path>` per path), with zero misses; its output is pasted into the PR.
+- *Action:* read each repository's LICENSE file and each source page; check every link and record URL → status.
+- *Expected:* every row has a license, or "none: can't reuse" (flagged), and a link that returned 200.
+- *Pass signal:* 8 or more rows; no empty License or Link cell; the link-check output (URL → status) is saved and pasted into the PR.
 
 **Completion criteria:**
-- [ ] All eight subsections filled for each of the three skills
-- [ ] Every cited path exists at the pinned commit
-- [ ] Every dependency has a license, or `unknown` (flagged)
-- [ ] Nothing described as working unless it was run; the rest marked "read in code"
+- [x] 8 or more rows
+- [x] Every License cell an SPDX ID, or "none: can't reuse", flagged
+- [x] Only MIT, Apache-2.0, BSD or similar called reusable
+- [x] Link-check output saved for the PR
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/6 (commit 2c14393).
 
 ---
 
-## Phase 2.3 · Compare with the spec and propose how to import (decision 0002)
+## Phase 2.3 · Spec coverage and decision 0002
 
-**Goal:** show what each skill already covers against spec §14.01–14.03 and §13.4, and propose how BetterStudio brings them in without rewriting them or breaking their standalone use (§15).
+**Goal:** show what each spec capability would take to build, and propose how to build the three skills and how to fix the spec and roadmap.
 
 **Deliverables:**
-- A `## Coverage against the spec` table in `docs/survey/0.1-inventory.md`. Columns: Skill · Spec capability (for example `rig.inspect`, `grade.apply`, `mesh.inspect`, `asset.import`) · Present / partial / missing · Evidence (path or run output)
-- A `## Package contract gaps` list: what each skill needs to fit the §13.4 package (manifest, `SKILL.md` entry point, tool manifest, license and compatibility files) as a thin wrapper, without changing its code
-- `docs/decisions/0002-import-motion-grade-forge.md` from [`docs/decisions/0000-template.md`](../../../../docs/decisions/0000-template.md), status `proposed`, Roadmap IDs `0.1, 3.7, 5.1`. Options considered, at least:
-  - Tay's repo stays separate and BetterStudio pins a version (for example a git submodule or package dependency)
-  - Copy the code into `skills/` with its history
-  - Rewrite (listed to explain why not, given §15)
-
-  Each option is judged on keeping standalone distribution, licensing, and how updates flow
+- A `## Coverage against the spec` table in the inventory: one row for each of the 17 executable capabilities in spec §14.01–14.03 (Motion 6, Grade 5, Forge 6). Columns: Skill · Capability · Starting point that helps (or none) · Build effort (S/M/L, labelled as an estimate)
+- `docs/decisions/0002-build-motion-grade-forge.md` from [`docs/decisions/0000-template.md`](../../../../docs/decisions/0000-template.md), status `proposed`, Roadmap IDs `0.1, 3.7, 5.1`, with:
+  - options: build from scratch / build on licensed open-source knowledge / wait
+  - how it fits decision 0001 (Studio through the built-in MCP) and decision 0003 (Rust core, Blender Python for geometry), saying whether each is accepted or proposed
+  - a `## Proposed text changes` section, current → proposed wording, for: the spec overview line "Motion, Grade, and Forge are the starting point", §15's "Existing Motion, Grade and Forge implementations must be inspected and imported…", §27 directive 004's row, roadmap items 0.1, 3.7 and 5.1, and the matching progress-sheet descriptions
 
 **Test case (Claude-driven):**
 - *Setup:* Phase 2.2 done.
-- *Action:* fill the coverage table from the inventory, write the decision, then run `grep -n 'Status:\*\* proposed' docs/decisions/0002-*.md && grep -c '^## ' docs/decisions/0002-*.md && git diff --stat origin/main -- BetterStudio_AI_Capability_Platform.md roadmap/`.
-- *Expected:* every capability listed in spec §14.01–14.03 for the three skills has a row; the decision is `proposed` with at least 4 sections; the spec and roadmap are untouched.
-- *Pass signal:* the coverage table has a row for each of the 17 capabilities named in §14.01–14.03 (Motion 6, Grade 5, Forge 6); the first grep prints a line; the section count is ≥ 4; the diff stat is empty.
+- *Action:* write the table and the decision, then run `grep -n 'Status:\*\* proposed' docs/decisions/0002-*.md && git diff --stat origin/main -- BetterStudio_AI_Capability_Platform.md roadmap/`.
+- *Expected:* 17 rows; the decision is `proposed`; the spec, roadmap and sheet are untouched.
+- *Pass signal:* 17 coverage rows; the grep prints a line; the diff stat prints nothing.
 
 **Completion criteria:**
-- [ ] All 17 spec capabilities rated with evidence
-- [ ] Wrapper gaps listed per skill
-- [ ] Decision `proposed`, leaving acceptance to Rik and Tay (Tay owns the code, so his view is recorded)
-- [ ] Spec and roadmap files untouched
+- [x] 17 capabilities rated, efforts labelled as estimates
+- [x] Decision `proposed`, with the three options and fit with 0001 and 0003
+- [x] Proposed text changes cover all the listed places
+- [x] Spec, roadmap files and sheet untouched
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/6 (commit 2c14393).
 
 ---
 
@@ -108,16 +108,16 @@
 **Test case (Claude-driven):**
 - *Setup:* Phases 2.1–2.3 done.
 - *Action:* push, open the PR with `gh pr create --base main --head rik/0.1-inventory --title ... --body-file ...`, then `gh pr view --json body,url`.
-- *Expected:* body has every template section filled (What this does, Roadmap, Evidence, Made by: "Rik's agent"); Roadmap says `completes 0.1` if all three skills were inventoried, otherwise `progresses 0.1`; Evidence lists each check as PASS, FAIL, NOT RUN, BLOCKED or INCONCLUSIVE.
-- *Pass signal:* `gh pr view` returns a URL, and the body contains `0.1`, `Evidence` and `Rik's agent`.
+- *Expected:* every template section filled (What this does, Roadmap, Evidence, Made by: "Rik's agent"); Roadmap says `completes 0.1`; Evidence lists each check as PASS, FAIL, NOT RUN, BLOCKED or INCONCLUSIVE.
+- *Pass signal:* `gh pr view` returns a URL, and the body contains `0.1`, `Evidence`, `0002` and `Rik's agent`.
 
 **Completion criteria:**
-- [ ] PR open into `main`; nothing pushed to `main`
-- [ ] Template fully filled; no new dependencies, and none of Tay's code copied in
-- [ ] The Roadmap IDs check comments on the PR
-- [ ] PR asks Tay to check the inventory of his own code for accuracy
-- [ ] PR URL returned to the boss
+- [x] PR open into `main`; nothing pushed to `main`
+- [x] Template fully filled; no new dependencies; no third-party text copied in
+- [x] The Roadmap IDs check comments on the PR
+- [x] PR asks Tay to confirm the "nothing exists" row and review decision 0002
+- [x] PR URL returned to the boss
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/6 (commit 2c14393).
