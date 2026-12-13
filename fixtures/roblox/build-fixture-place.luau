@@ -153,7 +153,8 @@ local expect: Expect = {
 	end,
 	near = function(actual: number, expected: number, tolerance: number?)
 		local limit = tolerance or 1e-5
-		if math.abs(actual - expected) > limit then
+		-- Written this way round so NaN fails: every comparison with NaN is false.
+		if not (math.abs(actual - expected) <= limit) then
 			error(`expected {expected} within {limit}, got {actual}`, 2)
 		end
 	end,

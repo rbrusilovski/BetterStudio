@@ -53,9 +53,14 @@ cp fixtures/roblox/fixture-place.rbxlx /tmp/bs-fixture/fixture-run-a.rbxlx
 ## Check a copy
 
 `spikes/studio-bridge/fixture-check.mjs` reads the open copy through Studio's MCP server and compares it with the
-manifest. It only reads. It refuses any window that isn't a `fixture-run-*` copy, so it can't touch your own places.
-It exits 0 when everything matches, 1 on a mismatch, 2 when there's no Studio, no connection, no fixture window, or a
-missing or malformed manifest, and 3 when the original `fixture-place.rbxlx` is open.
+manifest. It only reads. It refuses any window that isn't a `fixture-run-*` copy, so it can't touch your own places;
+a window with no file (a new place) is refused too, unless you pass `--allow-unsaved`, which is only for the Rebuild
+steps. It exits 0 when everything matches, 1 on a mismatch, 2 when there's no Studio, no connection, no fixture copy,
+or a missing or malformed manifest, and 3 when the original `fixture-place.rbxlx` is open.
+
+The saved file itself is checked without Studio by `python -m unittest discover -s fixtures/roblox -p "test_*.py"`
+(`python3` on macOS): it fails if the file holds anything the build script and the Baseplate template didn't make,
+lacks a manifest path, or has a script whose source differs from the build script's.
 
 Windows PowerShell, from the repo root:
 
@@ -94,20 +99,30 @@ On a copy, in a playtest:
    to (0, 3, -37), then `user_keyboard_input` (Client) with a `keyPress` of `E`.
 5. Stop the playtest and close the copy without saving.
 
+Studio plugins can add instances to any place you open, copies included: on Tay's PC the Luau LSP companion plugin
+adds `TestService.LuauLSP_Settings`. Tests should ignore what they didn't expect outside the paths they check.
+
 ## Rebuild
 
 1. In its own Studio window, create a new Baseplate place (File > New, or Studio MCP `open_place` with the Baseplate
    template's id from `list_place`). Leave your other places alone, and don't connect Rojo in this window.
 2. Run `build-fixture-place.luau` there: the whole file through Studio MCP `execute_luau` with
    `datamodel_type: "Edit"`, or pasted into the Command Bar (View > Command Bar). Expected: `built fixture-place/1`.
-3. Check it with `fixture-check.mjs`, setting `STUDIO_ID` to the new window's id. A window with no file yet is
-   allowed. Expected: exit 0.
-4. Save with File > Save to File As.... The dialog opens in the folder you used last, and its file type starts as
+3. Check it with `node fixture-check.mjs --allow-unsaved`, setting `STUDIO_ID` to the new window's id. Expected:
+   exit 0.
+4. Remove anything a plugin added. List the place's scripts and the children of `TestService`, for example with
+   Studio MCP `search_game_tree`, and delete whatever the build didn't make (on Tay's PC,
+   `TestService.LuauLSP_Settings`), or turn such plugins off before step 1.
+5. Save with File > Save to File As.... The dialog opens in the folder you used last, and its file type starts as
    binary `.rbxl`: set "Save as type" to "Roblox XML Place Files (*.rbxlx)", and paste the full path of
    `fixtures/roblox/fixture-place.rbxlx` into "File name". The window's title then ends in `fixture-place.rbxlx`.
-5. Run the check again on that window. Expected: exit 3, because the original is now open.
-6. Search the saved file for your user name. Expected: nothing.
-7. Close the window.
+6. Run the check again on that window. Expected: exit 3, because the original is now open.
+7. Check the saved file without Studio:
+   - `python -m unittest discover -s fixtures/roblox -p "test_*.py"` passes (`python3` on macOS);
+   - a search for your user name finds nothing:
+     `Select-String -Path fixtures\roblox\fixture-place.rbxlx -Pattern $env:USERNAME -SimpleMatch` prints nothing
+     (PowerShell), or `grep -c "$USER" fixtures/roblox/fixture-place.rbxlx` prints 0 (macOS).
+8. Close the window.
 
 ## Change the fixture
 
