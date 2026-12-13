@@ -2,7 +2,7 @@
 
 BetterStudio is a Roblox-specific capability pack for AI coding agents such as Claude Code and Codex. It gives an existing agent production skills, version-aware Roblox knowledge, executable tools, and Blender and Three.js porting pipelines, so the same model builds better Roblox games. It ships alongside a modified Studio application, which is a separate track.
 
-**Status:** in development, not released. The [progress checklist](https://docs.google.com/spreadsheets/d/1l3vC3fzGQ8yTNv7I6H_Fz1G2FC3Sd-_C2ZJ96Js2KHk/edit) tracks what's done.
+**Status:** in development, not released. The [progress sheet](https://docs.google.com/spreadsheets/d/1l3vC3fzGQ8yTNv7I6H_Fz1G2FC3Sd-_C2ZJ96Js2KHk/edit) tracks what's done.
 
 ## Roadmap
 

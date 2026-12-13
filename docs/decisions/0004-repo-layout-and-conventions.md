@@ -42,7 +42,7 @@ Inputs:
    | `packaging/` | Installer, lockfiles, updates, rollback | Decided with the installer work | README |
    | `docs/` | Specifications and implementation findings | Markdown | already exists |
 
-2. **Kept outside §26:** `roadmap/` (planning, below the spec in authority), `docs/survey/` (Phase 0 findings, which §26 places under `docs/`), `spikes/` (throwaway evidence; each spike stays until the Phase 1 PR that replaces it deletes it, as 0003 asks) and `.github/`. Nothing moves, so links in merged PRs and decision records keep working.
+2. **Kept outside §26:** `roadmap/` (planning, below the spec in authority), `spikes/` (throwaway evidence; each spike stays until the Phase 1 PR that replaces it deletes it, as 0003 asks) and `.github/`. `docs/survey/` (Phase 0 findings) isn't outside §26: it sits in §26's `docs/` (implementation findings) and stays there. Nothing moves, so links in merged PRs and decision records keep working.
 
 3. **Cargo workspace:** the root `Cargo.toml` lists `core`, `sdk` and `adapters/studio` as members and excludes `spikes`, so spike crates keep their own lockfiles. It uses `resolver = "3"`, edition 2024, `rust-version = "1.100"` and `publish = false`, with shared versions in `[workspace.dependencies]`. `rust-toolchain.toml` pins `1.100.1` with `rustfmt` and `clippy`. `Cargo.lock` is committed. Crate names start with `betterstudio-` (a crate called `core` would shadow Rust's built-in one). Every crate's root module (`src/lib.rs`, or `src/main.rs` in a crate with no library) starts with the same `compile_error!` guard, which stops any build for a non-MSVC Windows target (0003), whether that target comes from the default host or from `--target`. A folder becomes a crate when its first code lands; until then it holds only a README. Splitting a crate into several inside its own §26 folder needs no new record; moving work into a different §26 folder does.
 
@@ -63,7 +63,7 @@ Inputs:
 - **Layout**
   - **A. §26 folders at the repo root, empty ones holding a README. Chosen.** Agents can see where work belongs before it exists, which `AGENTS.md` ("search before you create") relies on.
   - **B. Create folders only when work lands.** Fewer files, but the phase file asks for the skeleton, and agents would guess at locations until then.
-  - **C. Move `docs/survey/` and `spikes/` into §26 folders now.** Breaks links in merged PRs and in decisions 0001, 0002 and 0003, and 0003 asks to keep the spikes until Phase 1.
+  - **C. Move `docs/survey/` and `spikes/` into the §26 folders their subjects belong to, now.** Breaks links in merged PRs and in decisions 0001, 0002 and 0003, and 0003 asks to keep the spikes until Phase 1.
 - **Schema check**
   - **A. An ordinary `cargo test`. Chosen.** It runs inside the command every agent already runs, and CI needs no extra step.
   - **B. A `--check` mode run only in CI.** Catches drift only after a push.
