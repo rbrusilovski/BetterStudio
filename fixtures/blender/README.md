@@ -41,7 +41,12 @@ python3 -m unittest discover -s fixtures/blender -p "test_*.py" -v
   `textures/fixture_label.png`.
 - `verify_fixtures.py -- --dir <folder>` opens each `.blend` in the folder and compares it with the committed JSON
   in this folder. It prints `OK <fixture>` or the differences, and exits 1 if any fixture differs or is missing.
-  Numbers may differ by up to 1e-5, so another 5.2.x patch or another OS passes.
+  Numbers may differ by up to 1e-5, so another 5.2.x patch or another OS should pass. So far it has run only on
+  Windows with 5.2.5.
+- To check that your Blender reproduces the committed fixtures without changing them, run the commands above with
+  `--out <scratch>` for the generator and `--dir <scratch>` for the verifier, where `<scratch>` is a folder outside
+  the repo. The verifier always compares with the JSON committed here, so generating into `fixtures/blender` first
+  would overwrite that JSON and leave the verifier comparing the new files with themselves.
 - The unit tests cover the JSON helpers and need no Blender.
 
 ## Rules
@@ -51,7 +56,8 @@ python3 -m unittest discover -s fixtures/blender -p "test_*.py" -v
   commit labelled mechanical.
 - Regenerating rewrites a few bytes in each `.blend` even when nothing else changed (values that depend on the run),
   while the JSON and the PNG come out identical. Commit a regenerated `.blend` only together with a change to its
-  JSON: the verifier, not a byte comparison, decides whether a `.blend` is right.
+  JSON: the verifier, not a byte comparison, decides whether a `.blend` is right. Don't commit JSON changes that are
+  only last-digit float noise.
 - The `.blend` files hold only the scene and the data it uses, uncompressed. A normal save would also store
   Blender's UI state, which includes local folders such as the file browser's default path. Before committing
   regenerated files, search them for your user name. Because they hold no UI, Blender prints
