@@ -25,13 +25,13 @@
 - *Pass signal:* at least 15 rows, and every cited `§` number appears as a heading in the spec. The check is a short script that greps each cited number against `grep '^#' BetterStudio_AI_Capability_Platform.md`, with its output pasted into the PR.
 
 **Completion criteria:**
-- [ ] At least 15 requirement rows, each with a spec section
-- [ ] Must and nice-to-have marked, with nice-to-have only where the spec allows it
-- [ ] Section-reference check output saved for the PR
+- [x] At least 15 requirement rows, each with a spec section
+- [x] Must and nice-to-have marked, with nice-to-have only where the spec allows it
+- [x] Section-reference check output saved for the PR
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** worker-0.3a, in https://github.com/rbrusilovski/BetterStudio/pull/3 (merged as 4adfa15). 30 rows (R01–R30). Only R29 is nice-to-have; R12 is Must but scheduled non-pivotal. Section check: `docs/survey/0.3-evidence/4.1-section-check.txt`.
 
 ---
 
@@ -50,14 +50,14 @@
 - *Pass signal:* a check that every table row has a non-empty Built-in MCP cell and evidence cell passes; the output goes into the PR.
 
 **Completion criteria:**
-- [ ] Every requirement row has a built-in answer and evidence
-- [ ] Anything marked "yes" is backed by a 0.2 evidence file or a doc quote; tested behaviour is labelled as tested
-- [ ] Gaps listed plainly, for example no expected-revision support or no dedicated property-write tool, if the evidence shows them
-- [ ] No Studio writes made
+- [x] Every requirement row has a built-in answer and evidence
+- [x] Anything marked "yes" is backed by a 0.2 evidence file or a doc quote; tested behaviour is labelled as tested
+- [x] Gaps listed plainly, for example no expected-revision support or no dedicated property-write tool, if the evidence shows them
+- [x] No Studio writes made
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** worker-0.3b, in https://github.com/rbrusilovski/BetterStudio/pull/3 (merged as 4adfa15). Table check 30/30 PASS; read-only Studio calls in `docs/survey/0.3-evidence/4.2-readonly-checks.txt`. The data-sharing notice was not seen first-hand.
 
 ---
 
@@ -83,14 +83,14 @@
 - *Pass signal:* the plugin column has no empty cells, and the link-check output (URL → status) is pasted into the PR.
 
 **Completion criteria:**
-- [ ] Every requirement row answered for the plugin bridge
-- [ ] Licenses of any reference code named
-- [ ] Rough effort estimate (small, medium or large per requirement), labelled as an estimate
-- [ ] No Studio tools called in this phase
+- [x] Every requirement row answered for the plugin bridge
+- [x] Licenses of any reference code named
+- [x] Rough effort estimate (small, medium or large per requirement), labelled as an estimate
+- [x] No Studio tools called in this phase
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** worker-0.3a, in https://github.com/rbrusilovski/BetterStudio/pull/3 (merged as 4adfa15). Reference repo is MIT and archived. R16, R17 and R19 are rated L with no documented plugin route; R14 (our service as the bridge client) is likely the deciding row. The macOS plugin path is unverified. Links: `docs/survey/0.3-evidence/4.3-link-check.txt`.
 
 ---
 
@@ -109,13 +109,13 @@
 - *Pass signal:* `plugin-probe.json` contains the reported value and a timestamp, and the plugin file is gone from the plugins folder afterwards.
 
 **Completion criteria:**
-- [ ] Run only with Rik's explicit approval; otherwise NOT RUN with the reason
-- [ ] Plugin removed afterwards; place not saved or published
-- [ ] Result written into the requirements table as tested
+- [x] Run only with Rik's explicit approval; otherwise NOT RUN with the reason
+- [x] Plugin removed (n/a) afterwards; place not saved or published
+- [x] Result written into the requirements table as tested
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** NOT RUN (optional): no must-have row needs a plugin to settle it, and Rik did not approve an install. Nothing was installed.
 
 ---
 
@@ -139,12 +139,12 @@
 - *Pass signal:* both greps print a line, and `gh pr view` returns a URL whose body contains `0.3`, `0001` and `Rik's agent`.
 
 **Completion criteria:**
-- [ ] One recommendation, stated so an agent can follow it
-- [ ] Every requirement row traced to evidence or marked "not tested"
-- [ ] "Consequences for 0.4" names what the stack must support (for example a maintained MCP client library, if the recommendation uses the built-in server)
-- [ ] Decision left `proposed`; the PR asks Rik and Tay to accept or reject
-- [ ] PR URL returned to the boss
+- [x] One recommendation, stated so an agent can follow it
+- [x] Every requirement row traced to evidence or marked "not tested"
+- [x] "Consequences for 0.4" names what the stack must support (for example a maintained MCP client library, if the recommendation uses the built-in server)
+- [x] Decision left `proposed`; the PR asks Rik and Tay to accept or reject
+- [x] PR URL returned to the boss
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** https://github.com/rbrusilovski/BetterStudio/pull/3. Option C is recommended. Both greps matched (lines 3 and 89). Rik accepted decision 0001 on 2026-12-11.

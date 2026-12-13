@@ -63,8 +63,7 @@ Workers can't ask Rik questions. They return a report with `NEEDS RIK:` lines in
 
 Known points where Rik is needed:
 
-- **Phase 2.1:** where Tay's Motion, Grade and Forge code lives, and read access to it. Ask this before starting `worker-0.1`, and pass the answer in its prompt.
-- **Phase 2.2:** optional approval to run Tay's tools or tests locally.
+- **Phase 2.4:** relay to Tay that the 0.1 PR asks him to confirm the "nothing exists" row and review decision 0002. (Stage 2 itself needs no one: Rik and Tay confirmed on 2026-12-12 that no Motion, Grade or Forge code exists.)
 - **Phase 3.1:** confirm Studio is open with the throwaway place.
 - **Phase 3.3:** glance at the Baseplate after the round trip.
 - **Phase 3.4:** toggle the MCP server off and on; quit and reopen Studio.
