@@ -30,7 +30,7 @@ Inputs:
    | `knowledge/` | Ingestion, normalization, indexes, source manifests | Rust (local indexes) | README |
    | `skills/` | Versioned shipped packages | Skill files; each tool in the language §20 gives its domain | README |
    | `toolkit/` | Shared executable production operations | Rust, except mature algorithms kept in their own language | README |
-   | `adapters/studio/` | Supported operations and capability probing | Rust, with Luau templates embedded as data (0003 rule 4) | crate `betterstudio-adapter-studio` |
+   | `adapters/studio/` | Supported operations and capability probing | Rust, with Luau templates embedded as data (0001 rule 4) | crate `betterstudio-adapter-studio` |
    | `adapters/blender/` | Exporter, import manifests, source fixtures | Python (Blender) | README |
    | `adapters/threejs/` | Analysis, capture, translation registry | TypeScript | README |
    | `adapters/filesystem/` | Ownership, sync and Git integration | Rust (service infrastructure) | README |
@@ -44,7 +44,7 @@ Inputs:
 
 2. **Kept outside §26:** `roadmap/` (planning, below the spec in authority), `docs/survey/` (Phase 0 findings, which §26 places under `docs/`), `spikes/` (throwaway evidence; each spike stays until the Phase 1 PR that replaces it deletes it, as 0003 asks) and `.github/`. Nothing moves, so links in merged PRs and decision records keep working.
 
-3. **Cargo workspace:** the root `Cargo.toml` lists `core`, `sdk` and `adapters/studio` as members and excludes `spikes`, so spike crates keep their own lockfiles. It uses `resolver = "3"`, edition 2024, `rust-version = "1.100"` and `publish = false`, with shared versions in `[workspace.dependencies]`. `rust-toolchain.toml` pins `1.100.1` with `rustfmt` and `clippy`. `Cargo.lock` is committed. Crate names start with `betterstudio-` (a crate called `core` would shadow Rust's built-in one). Every crate root starts with the same `compile_error!` guard, which stops any build for a non-MSVC Windows target (0003), whether that target comes from the default host or from `--target`. A folder becomes a crate when its first code lands; until then it holds only a README. Splitting a crate into several inside its own §26 folder needs no new record; moving work into a different §26 folder does.
+3. **Cargo workspace:** the root `Cargo.toml` lists `core`, `sdk` and `adapters/studio` as members and excludes `spikes`, so spike crates keep their own lockfiles. It uses `resolver = "3"`, edition 2024, `rust-version = "1.100"` and `publish = false`, with shared versions in `[workspace.dependencies]`. `rust-toolchain.toml` pins `1.100.1` with `rustfmt` and `clippy`. `Cargo.lock` is committed. Crate names start with `betterstudio-` (a crate called `core` would shadow Rust's built-in one). Every crate's root module (`src/lib.rs`, or `src/main.rs` in a crate with no library) starts with the same `compile_error!` guard, which stops any build for a non-MSVC Windows target (0003), whether that target comes from the default host or from `--target`. A folder becomes a crate when its first code lands; until then it holds only a README. Splitting a crate into several inside its own §26 folder needs no new record; moving work into a different §26 folder does.
 
 4. **Generated schemas:** one `sdk/schemas/<name>.schema.json` per type in the registry in `betterstudio_sdk::schemas`, written by `cargo run -p betterstudio-sdk --bin gen-schemas`. Names are lowercase kebab-case. The files are never edited by hand. The folder holds only what `gen-schemas` writes, and `gen-schemas` deletes any other `*.schema.json` there. Schemas captured from elsewhere, such as the checked-in snapshot of Roblox's tool schemas for 0001 rule 3's contract check, live with the code that uses them: for that snapshot, under `adapters/studio/`. `cargo test` fails while they differ from what the Rust types produce, so the check runs wherever tests run, CI included.
 
@@ -69,7 +69,7 @@ Inputs:
   - **B. A `--check` mode run only in CI.** Catches drift only after a push.
 - **Enforcement**
   - **A. Written rules now, enforcement when the plan allows. Chosen**, pending Rik's view as the owner.
-  - **B. GitHub Pro on the owner account.** Enforces rules 7 to 9, at the cost of a subscription. The owner's call.
+  - **B. GitHub Pro on the owner account.** Enforces rule 8, rule 7's "nobody pushes to `main`" and the CI checks, at the cost of a subscription. The owner's call.
   - **C. Make the repo public.** Unlocks protection on the free plan, but publishes unreleased work. Not proposed.
 
 ## Consequences

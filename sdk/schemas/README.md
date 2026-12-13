@@ -1,6 +1,6 @@
 # sdk/schemas
 
-JSON Schema files generated from the Rust types in `betterstudio_sdk::schemas`. Do not edit them by hand.
+JSON Schema files generated from the Rust types registered in `betterstudio_sdk::schemas`. Do not edit them by hand.
 
 Only `gen-schemas` writes here, and it deletes any other `*.schema.json` it finds. Schemas captured from elsewhere, such as the snapshot of Roblox's tool schemas that decision 0001 rule 3 checks against, belong under `adapters/studio/`.
 

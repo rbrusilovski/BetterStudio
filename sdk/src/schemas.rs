@@ -17,14 +17,16 @@ pub const SCHEMA_SUFFIX: &str = ".schema.json";
 pub struct SchemaEntry {
     /// Lowercase kebab-case; the file is `<name>.schema.json`.
     pub name: &'static str,
-    /// Built with `schemars::schema_for!(Type)`.
+    /// The type's JSON Schema. Generate it with the settings rmcp uses for MCP tools
+    /// (`SchemaSettings::draft2020_12()`, plus `.for_serialize()` for results), so the file
+    /// matches what MCP clients see; roadmap 1.1 makes the final call.
     pub schema: schemars::Schema,
 }
 
 /// Every type whose JSON Schema is published in `sdk/schemas/`.
 ///
-/// Empty until roadmap 1.1 adds the request and result envelope types (spec §13.3),
-/// each as `SchemaEntry { name: "...", schema: schemars::schema_for!(Type) }`.
+/// Empty until roadmap 1.1 adds the request and result envelope types (spec §13.3). See
+/// [`SchemaEntry::schema`] for how to generate each schema.
 pub fn registry() -> Vec<SchemaEntry> {
     Vec::new()
 }

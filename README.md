@@ -21,7 +21,7 @@ The plan runs in eight phases plus a separate native-app track: 85 subphases, 56
 1. Pick an item from an unlocked phase in the progress sheet, set it to **In progress** and put your name in **Owner**.
 2. Work on a branch named `rik/<id>-<short-name>` or `tay/<id>-<short-name>` (`<person>/<short-name>` for work with no roadmap ID) and open a pull request into `main`.
 3. Name the roadmap IDs in the PR title, description or commits: `completes 2.3` when it's done, `progresses 2.3` when it's partial.
-4. GitHub checks run on the PR: CI formats, lints and tests the Rust workspace on Windows and macOS, and another check comments with the IDs it found.
+4. GitHub checks run on the PR: CI checks formatting, lints and tests the Rust workspace on Windows and macOS, and another check comments with the IDs it found.
 5. If an agent made the commit, the row goes to **Agent committed (waiting for review)**.
 6. The other person reviews the PR and approves it on GitHub before it merges ([decision 0004](docs/decisions/0004-repo-layout-and-conventions.md)).
 7. Whoever reviews and merges sets the row to **Complete** in the sheet.
