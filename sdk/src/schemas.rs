@@ -54,7 +54,8 @@ pub fn render(entries: &[SchemaEntry]) -> BTreeMap<String, String> {
 }
 
 /// Reads every `*.schema.json` file in `dir` byte for byte, so a copy saved with CRLF line
-/// endings, a byte-order mark or another encoding reads as stale instead of failing.
+/// endings, a byte-order mark or another encoding reads as stale instead of failing. A folder
+/// that doesn't exist reads as empty, so [`diff`] reports every expected file as missing.
 pub fn read_dir(dir: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
     schema_file_names(dir)?
         .into_iter()
@@ -66,10 +67,16 @@ pub fn read_dir(dir: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
         .collect()
 }
 
-/// Names of the `*.schema.json` files in `dir`, without reading them.
+/// Names of the `*.schema.json` files in `dir`, without reading them. None if `dir` doesn't
+/// exist.
 fn schema_file_names(dir: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
     let mut names = Vec::new();
-    for entry in fs::read_dir(dir)? {
+    for entry in entries {
         let entry = entry?;
         let Ok(name) = entry.file_name().into_string() else {
             continue;
@@ -300,6 +307,20 @@ mod tests {
             vec![Drift::Stale("probe.schema.json".to_string())]
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn read_dir_treats_a_missing_folder_as_empty() {
+        let parent = test_dir("read_dir_treats_a_missing_folder_as_empty");
+        let dir = parent.join("schemas");
+
+        let actual = read_dir(&dir).expect("a missing folder reads as empty");
+
+        assert_eq!(
+            diff(&files(&[("probe.schema.json", "{}\n")]), &actual),
+            vec![Drift::Missing("probe.schema.json".to_string())]
+        );
+        fs::remove_dir_all(&parent).unwrap();
     }
 
     #[test]
