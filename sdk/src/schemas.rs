@@ -35,7 +35,16 @@ pub fn render(entries: &[SchemaEntry]) -> BTreeMap<String, String> {
     entries
         .iter()
         .map(|entry| {
-            let json = serde_json::to_string_pretty(&entry.schema)
+            // Sort every object's keys first. Without serde_json's `preserve_order` feature its
+            // maps are sorted anyway, but Cargo can switch that feature on for one build (say
+            // `cargo test --workspace`) and not another (`cargo run --bin gen-schemas`), and the
+            // two would then write different files. Printing through `Schema` keeps schemars'
+            // readable order for keywords such as `title` and `type`.
+            let mut value = entry.schema.clone().to_value();
+            value.sort_all_objects();
+            let schema =
+                schemars::Schema::try_from(value).expect("sorting keys keeps a valid schema");
+            let json = serde_json::to_string_pretty(&schema)
                 .expect("a JSON Schema value always serializes");
             (format!("{}{SCHEMA_SUFFIX}", entry.name), json + "\n")
         })
@@ -199,6 +208,48 @@ mod tests {
         assert!(
             text.lines().count() > 1,
             "schema files are pretty-printed so diffs stay readable"
+        );
+    }
+
+    #[test]
+    fn render_orders_keys_the_same_with_or_without_preserve_order() {
+        // Keys go in out of order. Without serde_json's `preserve_order` feature its maps sort
+        // them anyway; with it, the output must still come out in this order.
+        let schema = schemars::Schema::try_from(serde_json::json!({
+            "type": "object",
+            "required": ["zeta"],
+            "properties": {
+                "zeta": { "type": "integer" },
+                "alpha": { "type": "string" }
+            },
+            "title": "Probe",
+            "additionalProperties": false
+        }))
+        .expect("an object is a valid schema");
+        let rendered = render(&[SchemaEntry {
+            name: "probe",
+            schema,
+        }]);
+        assert_eq!(
+            rendered["probe.schema.json"],
+            concat!(
+                "{\n",
+                "  \"title\": \"Probe\",\n",
+                "  \"type\": \"object\",\n",
+                "  \"properties\": {\n",
+                "    \"alpha\": {\n",
+                "      \"type\": \"string\"\n",
+                "    },\n",
+                "    \"zeta\": {\n",
+                "      \"type\": \"integer\"\n",
+                "    }\n",
+                "  },\n",
+                "  \"additionalProperties\": false,\n",
+                "  \"required\": [\n",
+                "    \"zeta\"\n",
+                "  ]\n",
+                "}\n"
+            )
         );
     }
 
