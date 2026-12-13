@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { compareValue, checkInstance, countNamedChildren, checkManifest, compareIds, isOriginalFixture, fixtureWindowKind, manifestProblems } from "./fixture-lib.mjs";
+import { compareValue, checkInstance, countNamedChildren, checkManifest, compareIds, isOriginalFixture, fixtureWindowKind, manifestProblems, windowFileName, windowDecision } from "./fixture-lib.mjs";
 
 test("compareValue accepts float32 noise on a number", () => assert.equal(compareValue(0.3, 0.30000001192092896).ok, true));
 test("compareValue rejects a number outside tolerance", () => assert.equal(compareValue(0, 0.0001).ok, false));
@@ -124,4 +124,28 @@ test("manifestProblems names what is wrong with a manifest's shape, so the check
     const problems = manifestProblems(m);
     assert.ok(problems.some((p) => want.test(p)), `${String(JSON.stringify(m)).slice(0, 90)} → ${JSON.stringify(problems)}`);
   }
+});
+test("windowFileName falls back to a name that is a place file, so the guard still sees the original if `file` goes missing", () => {
+  assert.equal(windowFileName({ file: "fixture-run-a.rbxlx", name: "fixture-run-a.rbxlx" }), "fixture-run-a.rbxlx");
+  assert.equal(windowFileName({ name: "fixture-place.rbxlx" }), "fixture-place.rbxlx");
+  assert.equal(windowFileName({ name: "FIXTURE-RUN-B.RBXL" }), "FIXTURE-RUN-B.RBXL");
+  assert.equal(windowFileName({ name: "Place1" }), undefined);
+  assert.equal(windowFileName({ name: null }), undefined);
+  assert.equal(windowFileName({}), undefined);
+  assert.equal(windowFileName(undefined), undefined);
+});
+test("windowDecision refuses the original and other places, and a window with no file unless --allow-unsaved", () => {
+  const d = (entry, opts) => {
+    const r = windowDecision(entry, opts);
+    return [r.kind, r.exit];
+  };
+  assert.deepEqual(d({ file: "fixture-run-a.rbxlx" }), ["copy", null]);
+  assert.deepEqual(d({ file: "fixture-place.rbxlx" }), ["original", 3]);
+  assert.deepEqual(d({ name: "fixture-place.rbxlx" }), ["original", 3]);
+  assert.deepEqual(d({ name: "fixture-place.rbxlx" }, { allowUnsaved: true }), ["original", 3]);
+  assert.deepEqual(d({ file: "MyGame.rbxlx" }), ["other", 2]);
+  assert.deepEqual(d({ name: "My Game", persistedToCloud: true }), ["other", 2]);
+  assert.deepEqual(d({ name: "Place1" }), ["unsaved", 2]);
+  assert.deepEqual(d({ name: "Place1" }, { allowUnsaved: true }), ["unsaved", null]);
+  assert.match(windowDecision({ name: "Place1" }).message, /--allow-unsaved/);
 });

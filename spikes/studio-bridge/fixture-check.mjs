@@ -2,16 +2,17 @@
 // list_roblox_studios and inspect_instance, and refuses any window that isn't a fixture copy.
 //
 // Usage:
-//   node fixture-check.mjs [--manifest <path>] [--out <file under EVIDENCE>]
+//   node fixture-check.mjs [--manifest <path>] [--out <file under EVIDENCE>] [--allow-unsaved]
 //   node fixture-check.mjs --compare-ids <a.json> <b.json> [--out <file>]   (reports under EVIDENCE; no Studio)
-// Pick the window with STUDIO_ID (or PLACE_NAME); see fixtures/roblox/README.md.
-// Exit: 0 all match; 1 mismatch; 2 no Studio, no connection, a missing or malformed manifest, not a fixture window,
+// Pick the window with STUDIO_ID (or PLACE_NAME); see fixtures/roblox/README.md. A window with no file is refused
+// unless --allow-unsaved, which is only for checking a new place while the fixture is being built.
+// Exit: 0 all match; 1 mismatch; 2 no Studio, no connection, a missing or malformed manifest, not a fixture copy,
 //       or (with --compare-ids) a report it can't read; 3 the original fixture-place.rbxlx is open.
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { connect, call, pickStudio, saveEvidence, tryJson, nowIso, EVIDENCE, HERE } from "./lib.mjs";
-import { checkManifest, compareIds, fixtureWindowKind, manifestProblems } from "./fixture-lib.mjs";
+import { checkManifest, compareIds, manifestProblems, windowDecision, windowFileName } from "./fixture-lib.mjs";
 
 const argv = process.argv.slice(2);
 const option = (name, fallback) => {
@@ -73,12 +74,9 @@ if (!listResult.ok || !studio) await finish(2, "no Studio window to check: open 
 // Look the window up even when STUDIO_ID is set: its file name decides whether it may be read at all.
 const entry = (list ?? []).find((s) => s.id === studio.id);
 if (!entry) await finish(2, `Studio window ${studio.id} isn't in list_roblox_studios`);
-const kind = fixtureWindowKind(entry.file, entry.persistedToCloud === true);
-report.studio = { id: studio.id, file: kind === "other" ? "<other-place>" : entry.file ?? null };
-if (kind === "original") {
-  await finish(3, "the original fixture-place.rbxlx is open: open a copy named fixture-run-<x>.rbxlx instead");
-}
-if (kind === "other") await finish(2, "this window isn't a fixture copy: open one named fixture-run-<x>.rbxlx");
+const decision = windowDecision(entry, { allowUnsaved: argv.includes("--allow-unsaved") });
+report.studio = { id: studio.id, file: decision.kind === "other" ? "<other-place>" : windowFileName(entry) ?? null };
+if (decision.exit !== null) await finish(decision.exit, decision.message);
 
 const paths = new Set([manifest.marker.path, ...manifest.instances.map((e) => e.path), ...(manifest.duplicates ?? []).map((d) => d.parent)]);
 const reads = {};

@@ -159,3 +159,25 @@ export function fixtureWindowKind(fileName, persistedToCloud = false) {
   const last = String(fileName).split(/[\\/]/).pop();
   return /^fixture-run-.+\.rbxlx?$/i.test(last) ? "copy" : "other";
 }
+
+// The file a list_roblox_studios entry has open: its `file`, or else its `name` when that is a place file name (Studio
+// names a window opened from a file after the file). `file` isn't in the tool's documented fields, so the guard must
+// still find the original if the server ever stops sending it.
+export function windowFileName(entry) {
+  if (entry?.file) return entry.file;
+  const name = entry?.name;
+  return typeof name === "string" && /\.rbxlx?$/i.test(name) ? name : undefined;
+}
+
+// What fixture-check may do with a window: { kind, exit, message }, where exit null means it may read the window.
+// A window with no file (a new place while the fixture is being built) is refused unless allowUnsaved, so the guard
+// fails closed when it can't tell what is open.
+export function windowDecision(entry, { allowUnsaved = false } = {}) {
+  const kind = fixtureWindowKind(windowFileName(entry), entry?.persistedToCloud === true);
+  if (kind === "original") return { kind, exit: 3, message: "the original fixture-place.rbxlx is open: open a copy named fixture-run-<x>.rbxlx instead" };
+  if (kind === "other") return { kind, exit: 2, message: "this window isn't a fixture copy: open one named fixture-run-<x>.rbxlx" };
+  if (kind === "unsaved" && !allowUnsaved) {
+    return { kind, exit: 2, message: "this window has no file: open a fixture copy, or pass --allow-unsaved while building the fixture in a new place" };
+  }
+  return { kind, exit: null, message: null };
+}
