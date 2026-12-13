@@ -1,7 +1,7 @@
 # Plan: Phase 0 survey and Studio bridge (0.1, 0.2, 0.3)
 
 - **Owner:** Rik (work done by Rik's agents)
-- **Roadmap IDs:** `0.1` Inventory existing Motion, Grade and Forge · `0.2` Studio bridge spike · `0.3` Build vs. reuse Roblox's Studio MCP
+- **Roadmap IDs:** `0.1` Inventory starting points for Motion, Grade and Forge · `0.2` Studio bridge spike · `0.3` Build vs. reuse Roblox's Studio MCP
 - **Phase file:** [`roadmap/phases/phase-0-survey.md`](../../phases/phase-0-survey.md)
 - **Spec sections:** §13.1–13.3, §13.6, §15, §23, §24, §26, §27.1 of [the spec](../../../BetterStudio_AI_Capability_Platform.md)
 - **Created:** 2026-12-11
@@ -28,7 +28,7 @@ A reviewer checking a worker's PR needs this file, that ID's stage file and the 
 
 When this plan is done, three pull requests are waiting for Tay's review:
 
-1. **0.1:** an inventory of Tay's existing Motion, Grade and Forge: what each does, its tools, formats, dependencies and licenses, and how it lines up with the spec. It comes with a proposed decision on how to bring them into BetterStudio without rewriting them.
+1. **0.1:** a record that no Motion, Grade or Forge implementation exists, a licensed list of tools and knowledge the three skills can be built on, and an effort estimate for each of the 17 spec capabilities. It comes with a proposed decision (0002) on how to build them, with exact wording to fix the spec and roadmap, which assume the code exists.
 2. **0.2:** a script, run from outside Studio, that reads the instance tree of a test place, changes one property and reads the change back through a supported route. Evidence includes repeated runs and the failure modes.
 3. **0.3:** a proposed decision record comparing Roblox's built-in Studio MCP server with a custom plugin bridge. It ends in one recommendation that Tay can build 0.4 (stack) on.
 
@@ -49,7 +49,7 @@ The 0.2 result is half of the Phase 0 exit gate. Tay's 0.4, 0.5 and 0.6 make up 
 | # | End-user goal | Testing layer | Phases | Depends on |
 |---|---|---|---|---|
 | [1](stages/stage1.md) | Rik can start a boss session that launches a worker in its own worktree, and the worker can see Studio | HUMAN-INTERRUPTED (1.1, 1.2) | 4 | none |
-| [2](stages/stage2.md) | Rik and Tay can read what Tay's Motion, Grade and Forge already do and how to bring them in (0.1) | HUMAN-INTERRUPTED (2.1, and 2.2 if tools are run) | 4 | 1 |
+| [2](stages/stage2.md) | Rik and Tay can read that Motion, Grade and Forge don't exist yet, what they can be built on, and how to fix the spec and roadmap (0.1) | AUTONOMOUS | 4 | 1 |
 | [3](stages/stage3.md) | Anyone can run one script that reads, edits and reads back a property in a Studio place from outside Studio (0.2) | HUMAN-INTERRUPTED (3.1, 3.4) | 6 | 1 |
 | [4](stages/stage4.md) | Rik and Tay can accept or reject one written recommendation on how BetterStudio talks to Studio (0.3) | HUMAN-INTERRUPTED (4.4, optional) | 5 | 1; phases 4.4 and 4.5 also need stage 3 |
 | [5](stages/stage5.md) | Tay has three reviewed-ready PRs, the sheet is current, and 0.4 has its input | HUMAN-INTERRUPTED (5.2, 5.3) | 4 | 2, 3, 4 |
@@ -80,29 +80,29 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 
 | Phase | Title | Status | Evidence |
 |---|---|---|---|
-| 1.1 | Install the Claude Code CLI on Rik's Mac | [ ] | |
-| 1.2 | Connect Claude Code to Studio's MCP server | [ ] | |
-| 1.3 | Prepare the main checkout | [ ] | |
-| 1.4 | Boss dry run with one worker | [ ] | |
-| 2.1 | Locate Tay's code and pin a version | [ ] | |
-| 2.2 | Inventory each skill | [ ] | |
-| 2.3 | Compare with the spec and propose how to import (decision 0002) | [ ] | |
-| 2.4 | Open the 0.1 PR | [ ] | |
-| 3.1 | Preflight: an outside script reaches Studio | [ ] | |
-| 3.2 | Read the instance tree | [ ] | |
-| 3.3 | Edit one property and read it back | [ ] | |
-| 3.4 | Failure modes | [ ] | |
-| 3.5 | Playtest probe (optional) | [ ] | |
-| 3.6 | Write up and open the 0.2 PR | [ ] | |
-| 4.1 | What BetterStudio needs from a Studio bridge | [ ] | |
-| 4.2 | Map the built-in Studio MCP server against those needs | [ ] | |
-| 4.3 | Assess a custom plugin bridge | [ ] | |
-| 4.4 | Minimal plugin bridge prototype (optional) | [ ] | |
-| 4.5 | Write decision 0001 and open the 0.3 PR | [ ] | |
-| 5.1 | Boss review of the three PRs | [ ] | |
-| 5.2 | Update the progress sheet | [ ] | |
-| 5.3 | Hand the 0.3 result to Tay for 0.4 | [ ] | |
-| 5.4 | Clean up and close out the plan | [ ] | |
+| 1.1 | Install the Claude Code CLI on Rik's Mac | [x] | `claude --version` → 2.1.346 (Claude Code), exit 0 |
+| 1.2 | Connect Claude Code to Studio's MCP server | [x] | `list_roblox_studios` → Place1, Edit, persistedToCloud false |
+| 1.3 | Prepare the main checkout | [x] | on `main` at ae8c786 (plan merged in #1), clean; `.gitignore:13` ignores worktrees; `gh` logged in |
+| 1.4 | Boss dry run with one worker | [x] | worker-dryrun: pwd under `.claude/worktrees/`, AGENTS_OK, saw Place1; main clean; worktree removed |
+| 2.1 | Confirm nothing exists | [x] | [PR #6](https://github.com/rbrusilovski/BetterStudio/pull/6) (merged as b44d5b7): `docs/survey/0.1-evidence/2.1-git-grep.txt`; 4 rows; nothing exists |
+| 2.2 | Survey what we can build on | [x] | [PR #6](https://github.com/rbrusilovski/BetterStudio/pull/6) (merged as b44d5b7): 15 rows, 5 flagged; `docs/survey/0.1-evidence/2.2-link-check.txt` 31/31 returned 200 |
+| 2.3 | Spec coverage and decision 0002 | [x] | [PR #6](https://github.com/rbrusilovski/BetterStudio/pull/6) (merged as b44d5b7): 17 coverage rows; decision 0002 proposed by the worker with the spec and roadmap untouched, then accepted by Rik (2026-12-12) and its wording applied to the spec, roadmap and sheet in the same PR |
+| 2.4 | Open the 0.1 PR | [x] | [PR #6](https://github.com/rbrusilovski/BetterStudio/pull/6) (merged as b44d5b7), completes 0.1; boss review 11/11 PASS |
+| 3.1 | Preflight: an outside script reaches Studio | [x] | [PR #2](https://github.com/rbrusilovski/BetterStudio/pull/2) (merged as bbb6a23): `spikes/studio-bridge/evidence/preflight.json` (44 tools, Place1); `spikes/studio-bridge/evidence/concurrency.json` 0 failures |
+| 3.2 | Read the instance tree | [x] | [PR #2](https://github.com/rbrusilovski/BetterStudio/pull/2) (merged as bbb6a23): `spikes/studio-bridge/evidence/read-tree-run1.json`, `spikes/studio-bridge/evidence/read-baseplate-diff.txt` (empty); uniqueId stable; no revision counter |
+| 3.3 | Edit one property and read it back | [x] | [PR #2](https://github.com/rbrusilovski/BetterStudio/pull/2) (merged as bbb6a23): `spikes/studio-bridge/evidence/roundtrip-10.json` 10/10, restored, median 317 ms; Rik confirmed the Baseplate looked normal (2026-12-11) |
+| 3.4 | Failure modes | [x] | [PR #2](https://github.com/rbrusilovski/BetterStudio/pull/2) (merged as bbb6a23): `spikes/studio-bridge/evidence/failures/` cases A–G and S; server off, Studio closed and a stale id all look like "not connected" or an empty list; F (partial failure) isn't reported |
+| 3.5 | Playtest probe (optional) | [x] | [PR #2](https://github.com/rbrusilovski/BetterStudio/pull/2) (merged as bbb6a23): `spikes/studio-bridge/evidence/playtest-probe.json` Edit → Play → Edit; capture returned (202k base64 chars, not stored) |
+| 3.6 | Write up and open the 0.2 PR | [x] | [PR #2](https://github.com/rbrusilovski/BetterStudio/pull/2) (merged as bbb6a23), completes 0.2; boss review 11/11 PASS |
+| 4.1 | What BetterStudio needs from a Studio bridge | [x] | [PR #3](https://github.com/rbrusilovski/BetterStudio/pull/3) (merged as 4adfa15): 30 rows; `docs/survey/0.3-evidence/4.1-section-check.txt` RESULT: PASS |
+| 4.2 | Map the built-in Studio MCP server against those needs | [x] | [PR #3](https://github.com/rbrusilovski/BetterStudio/pull/3) (merged as 4adfa15): built-in column 30/30; `docs/survey/0.3-evidence/4.2-table-check.txt` PASS; read-only Studio calls only |
+| 4.3 | Assess a custom plugin bridge | [x] | [PR #3](https://github.com/rbrusilovski/BetterStudio/pull/3) (merged as 4adfa15): plugin column filled, design only; `docs/survey/0.3-evidence/4.3-link-check.txt` all 200 |
+| 4.4 | Minimal plugin bridge prototype (optional) | [x] | NOT RUN (optional): no must-have row needs a plugin to settle it; Rik did not approve an install |
+| 4.5 | Write decision 0001 and open the 0.3 PR | [x] | [PR #3](https://github.com/rbrusilovski/BetterStudio/pull/3) (merged as 4adfa15), completes 0.3; decision 0001 (option C) proposed by the worker, then accepted by Rik (2026-12-11); boss review 11/11 PASS |
+| 5.1 | Boss review of the three PRs | [x] | PRs #2, #3 and #6: each 11/11 PASS on the first round |
+| 5.2 | Update the progress sheet | [x] | Boss wrote via the Sheets connector, reading each write back: 0.3 (2026-12-11, on Rik's yes) and 0.1 (2026-12-12) set to Agent committed with PR link and date; 0.2 link and date only (already merged). For decision 0002, the titles and descriptions of rows 0.1, 3.7 and 5.1 were changed (2026-12-12). The boss set nothing to Complete; the reviewer did for 0.2 and 0.3 |
+| 5.3 | Hand the 0.3 result to Tay for 0.4 | [x] | note drafted by the boss; Rik confirmed he sent it to Tay (2026-12-11) |
+| 5.4 | Clean up and close out the plan | [x] | `git worktree list` → main checkout only; close-out [PR #7](https://github.com/rbrusilovski/BetterStudio/pull/7) |
 
 ## Human checkpoints
 
@@ -110,8 +110,6 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 |---|---|---|
 | 1.1 | Installs the `claude` command | `claude --version` prints a version |
 | 1.2 | Connects Studio's MCP server to Claude Code | `/mcp` lists the Studio server; Claude names the open place |
-| 2.1 | Tells the boss where Tay's Motion, Grade and Forge code lives, and makes sure his GitHub account can read it | The worker pins a version of each skill |
-| 2.2 | Optional: approves running Tay's tools or tests locally | Run output appears in the inventory |
 | 3.1 | Opens Studio with the throwaway place and leaves it open | The worker's preflight lists the place |
 | 3.4 | Toggles the MCP server off and on, and closes and reopens Studio, when the worker asks through the boss | Each failure gives a different, named error |
 | 4.4 | Optional: approves installing a test plugin into Studio's local plugins folder | Plugin shows in Studio's Plugins tab; no publishing |
@@ -124,7 +122,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
   - Write-ups: `docs/survey/0.1-inventory.md`, `docs/survey/0.2-studio-bridge-spike.md`, `docs/survey/0.3-build-vs-reuse.md`
   - Throwaway spike code: `spikes/studio-bridge/`, with a README saying it is not production code and gets replaced once 0.4 and 0.5 land
   - Evidence files from runs: `spikes/studio-bridge/evidence/`
-- **Decision numbers:** `0001` is reserved for 0.3 (Studio bridge route) and `0002` for 0.1 (how Motion, Grade and Forge are imported). Tay's 0.4 and 0.5 decisions start at `0003`.
+- **Decision numbers:** `0001` is reserved for 0.3 (Studio bridge route) and `0002` for 0.1 (how Motion, Grade and Forge are built, since none exist). Tay's 0.4 and 0.5 decisions start at `0003`.
 - **Branches:** `rik/<id>-<short-name>`, for example `rik/0.2-studio-bridge-spike`. One PR per roadmap ID.
 - **PR titles:** `0.2: Studio bridge spike` style, with `completes 0.2` or `progresses 0.2` in the description as [`AGENTS.md`](../../../AGENTS.md) requires.
 - **Plan files:** workers never edit them. The boss keeps the status board and phase checklists current in its own checkout and commits them in one close-out PR (Phase 5.4).
@@ -133,7 +131,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 
 ## Assumptions
 
-- Tay has existing Motion, Grade and Forge implementations; Rik has none. Their location and read access come from Rik and Tay in Phase 2.1. The inventory reads them in place and copies nothing into BetterStudio.
+- No Motion, Grade or Forge implementation exists: Tay confirmed on 2026-12-12 that he has none, and Rik has none. The spec (overview, §15, §27 directive 004) and roadmap items 0.1, 3.7 and 5.1 assume they exist; 0.1 records this and proposes wording fixes in decision 0002 without editing the spec or roadmap.
 - Roblox Studio's built-in MCP server is the first supported route to try for 0.2. Its binary on macOS is `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP` and its tools are documented at <https://create.roblox.com/docs/studio/mcp>. Roblox no longer develops the older standalone `studio-rust-mcp-server`.
 - Claude Code subagents run in their own context windows, can run in parallel, can be isolated in a git worktree with `isolation: worktree`, inherit the main session's MCP tools, pass permission prompts through to Rik, and cannot ask him questions directly (<https://code.claude.com/docs/en/sub-agents.md>). The boss asks for them.
 - Claude Code on Rik's Mac probably can't reach the Google progress sheet. If so, the boss prints the exact row changes for Rik.
@@ -146,3 +144,9 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 2026-12-11 | Stage 2 rewritten (all phases still `[ ]`): inventory Tay's existing code instead of assuming none exists; decision 0002 is now about how to import them | Tay confirmed he has Motion, Grade and Forge |
 | 2026-12-11 | Removed `roadmap/plans/README.md` | It repeated what `PLAN.md` and `AGENTS.md` already say |
 | 2026-12-11 | Moved stage files to `stages/` and the boss instructions and briefs to `boss/`; added "How to read this plan" | So a reviewer can start from this file and open only what it needs |
+| 2026-12-12 | Stage 2 rewritten: no Motion, Grade or Forge code exists | Rik and Tay confirmed |
+| 2026-12-11 | Ran from `main`, not `rik/plan-phase-0-0.1-0.3` | The plan was merged (#1) before the boss started; Phase 1.3 allows `main` |
+| 2026-12-11 | The boss ran worker-0.2's own `watch.mjs` for Phase 3.4 cases A and B; worker-0.2 was restarted with its earlier report | So the timing worked for Rik; the first worker's transcript couldn't be resumed (BOSS.md's fallback) |
+| 2026-12-11 | Decision 0001 set to `accepted` on PR #3's branch at Rik's instruction | Rik accepted it; only Rik or Tay may |
+| 2026-12-12 | BOSS.md: the Phase 2.1 and 2.2 points where Rik is needed were replaced with a 2.4 note to relay the PR to Tay | They described the old Stage 2 |
+| 2026-12-12 | 0.1's title and description updated to match decision 0002 (accepted by Rik and applied to the spec, roadmap and sheet in PR #6) | Keeps the plan's wording in line with the roadmap |

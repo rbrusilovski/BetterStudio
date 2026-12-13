@@ -28,7 +28,7 @@ These are the product categories. Everything else is supporting infrastructure.
 
 BetterStudio should ship with a comprehensive library of premade Roblox development skills. These must contain specialist knowledge, executable tools, examples, references, production workflows, and verification methods—not generic Markdown instructions that merely tell agents to write clean code or create high-quality assets.
 
-Motion, Grade, and Forge are the starting point for this library.
+Motion, Grade, and Forge are the first skills built for this library. No earlier implementation exists (roadmap 0.1, decision 0002); they are built new on the shared toolkit, Studio's built-in MCP tools and permissively licensed knowledge and libraries.
 
 ### Initial 30 skills
 
@@ -323,7 +323,7 @@ Divide the project into twelve initiatives.
 | 001 | Agent connection, SDK, and synchronization foundation |
 | 002 | Roblox knowledge library and retrieval engine |
 | 003 | Universal skill runtime and packaging specification |
-| 004 | Motion, Grade, and Forge integration |
+| 004 | Motion, Grade, and Forge build |
 | 005 | Blender-to-Roblox production pipeline |
 | 006 | Three.js-to-Roblox porting harness |
 | 007 | Advanced executable authoring capabilities |
@@ -970,7 +970,7 @@ A skill must preserve the project's existing architecture unless a directive exp
 
 ## 15. Skill library release strategy
 
-Ship an early internally usable bundle of Motion, Grade, Forge, Port, Test and Debug with actual tools before expanding the catalog. Existing Motion, Grade and Forge implementations must be inspected and imported rather than discarded or rewritten solely to fit a new folder convention. Establish a capability inventory and compatibility wrappers. Preserve their standalone distribution where practical. The remaining skills are the target complete library, not a reason to delay the first usable build.
+Ship an early internally usable bundle of Motion, Grade, Forge, Port, Test and Debug with actual tools before expanding the catalog. No earlier Motion, Grade or Forge implementation exists (roadmap 0.1). Build them as new packages on the shared toolkit, reusing only permissively licensed tools and knowledge from the 0.1 capability inventory and recording each source in the package's license manifest. Keep the inventory current; compatibility wrappers apply to third-party tools a skill wraps. Design each of the three so it can also be distributed standalone where practical. The remaining skills are the target complete library, not a reason to delay the first usable build.
 
 Group subsequent releases into asset/environment, gameplay/simulation, interface/presentation, systems/production and reliability packs. A skill becomes stable after its fixtures, held-out evaluation and at least one real-project integration pass. A version may regress on new engine builds; keep known-good versions pinned. Retire duplicate tools only after consumers migrate. Every new skill should identify which existing toolkit capabilities it consumes and which genuinely new capability it adds.
 
@@ -1413,7 +1413,7 @@ The original 000–011 roadmap remains the numbering authority. The following ex
 | 001 | Local daemon, project connection, capability probing, CLI/MCP, basic script synchronization and readback. | Two compatible external agent clients complete a read/edit/test loop on a fixture; disconnect and conflict tests pass. |
 | 002 | Approved source ingestion, API metadata normalization, exact lookup and task retrieval. | Held-out lookup and context questions; provenance and version conflicts handled; offline snapshot installs. |
 | 003 | Skill manifest, packaging, catalog, activation, dependency resolution and tool schema runtime. | Install a pinned package, activate it on a directive, execute a tool, detect missing dependencies and roll back an update. |
-| 004 | Integrate existing Motion, Grade and Forge without removing their useful standalone capabilities. | Each produces an actual target artifact, passes negative fixtures and improves a held-out task relative to baseline. |
+| 004 | Build Motion, Grade and Forge as new packages on the shared toolkit from the 0.1 inventory's licensed starting points; keep each usable standalone where practical. | Each produces an actual target artifact, passes negative fixtures and improves a held-out task relative to baseline. |
 | 005 | Blender exporter, transformation/material/rig processing, import tracking and reimport. | Asymmetric, multi-material and rig fixtures transfer; source changes update correct targets; limitations disclosed. |
 | 006 | Three.js source scanner, runtime capture, converter registry, translation workflow and fidelity reports. | Small complete game port plus unsupported feature fixture; source/target scenario comparison and verified core loop. |
 | 007 | Shared advanced toolkit, geometry, spatial, animation, material, terrain, UI and runtime utilities. | Typed operations execute on real fixtures, error paths and resource limits tested; reuse across multiple skills. |

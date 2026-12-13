@@ -15,8 +15,6 @@ If they disagree, the spec wins. Report the conflict instead of picking one sile
 
 Progress is tracked in the [progress sheet](https://docs.google.com/spreadsheets/d/1l3vC3fzGQ8yTNv7I6H_Fz1G2FC3Sd-_C2ZJ96Js2KHk/edit), not in this repo. The sheet is the source of truth for what is not started, in progress, waiting for review, complete or blocked, and which phases are unlocked.
 
-**Status snapshot (December 11, 2026):** nothing has started. Phase 0 and Track F are available; phases 1–7 are locked.
-
 ## How a phase unlocks
 
 Phases run in order. A phase unlocks when every **pivotal** item in the phase before it is Complete. Non-pivotal and optional items can be finished later without blocking anything. Track F is separate: nothing in phases 0–7 depends on it, and it starts only after F.1.
@@ -45,13 +43,13 @@ Phases run in order. A phase unlocks when every **pivotal** item in the phase be
 
 The rules for agents live in [`AGENTS.md`](../AGENTS.md) at the repo root. Follow that file; this one doesn't repeat it.
 
-A GitHub check reads pull requests for these phrases and comments with the IDs it found, so the reviewer knows which rows to update.
+A GitHub check reads pull requests for `completes 2.3` and `progresses 2.3` and comments with the IDs it found, so the reviewer knows which rows to update.
 
 ## ID index
 
 **Phase 0 · Survey and setup**
 
-- `0.1` Inventory existing Motion, Grade and Forge (Pivotal)
+- `0.1` Inventory starting points for Motion, Grade and Forge (Pivotal)
 - `0.2` Studio bridge spike (Pivotal)
 - `0.3` Build vs. reuse Roblox’s Studio MCP (Pivotal)
 - `0.4` Stack decision (Pivotal)
@@ -98,7 +96,7 @@ A GitHub check reads pull requests for these phrases and comments with the IDs i
 - `3.4` Material translation (Pivotal)
 - `3.5` Import with readback (Pivotal)
 - `3.6` Re-import tracking (Pivotal)
-- `3.7` Forge packaged as a skill (Pivotal)
+- `3.7` Forge built as a skill (Pivotal)
 - `3.8` MVP vertical slice (Pivotal)
 - `3.9` Baseline comparison (Pivotal)
 - `3.10` Rig and animation export (Non-pivotal)

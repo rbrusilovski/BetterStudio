@@ -22,13 +22,13 @@
 - *Pass signal:* `claude --version` exits 0 and prints a version.
 
 **Completion criteria:**
-- [ ] `claude --version` prints a version
-- [ ] `claude` started once in `~/Claude Code/BetterRobloxStudio` and the workspace-trust prompt accepted
-- [ ] Rik signed in when prompted
+- [x] `claude --version` prints a version
+- [x] `claude` started once in `~/Claude Code/BetterRobloxStudio` and the workspace-trust prompt accepted
+- [x] Rik signed in when prompted
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** 2026-12-11: `claude --version` → 2.1.346. Install and sign-in were already done before the boss session started.
 
 ---
 
@@ -47,12 +47,12 @@
 - *Pass signal:* the answer includes the throwaway place's name and a Studio instance ID.
 
 **Completion criteria:**
-- [ ] `/mcp` lists the Studio server as connected
-- [ ] `list_roblox_studios` returns the throwaway place
-- [ ] Studio shows at least one connected client
-- [ ] Nothing in the place was changed or saved
+- [x] `/mcp` lists the Studio server as connected
+- [x] `list_roblox_studios` returns the throwaway place
+- [x] Studio shows at least one connected client
+- [x] Nothing in the place was changed or saved
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:** If the Studio tools don't appear, turn on "Claude Code CLI" under Quick connect in Studio's Assistant settings and restart Claude Code. Record which method worked; the 0.2 write-up needs it.
 
@@ -73,12 +73,12 @@
 - *Pass signal:* all four commands exit 0.
 
 **Completion criteria:**
-- [ ] Main checkout clean and on the right branch
-- [ ] `.claude/worktrees/` is ignored
-- [ ] `gh auth status` exits 0
-- [ ] `roadmap/plans/phase-0-survey-and-studio-bridge/` is readable from the main checkout
+- [x] Main checkout clean and on the right branch
+- [x] `.claude/worktrees/` is ignored
+- [x] `gh auth status` exits 0
+- [x] `roadmap/plans/phase-0-survey-and-studio-bridge/` is readable from the main checkout
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:** The file `.git/bootstrap.bundle` is a leftover from copying the repo onto the Mac. It's inside `.git`, so git ignores it; leave it or delete it by hand.
 
@@ -98,12 +98,12 @@
 - *Pass signal:* the report contains a `.claude/worktrees/` path, `AGENTS_OK`, and the place name, and `git status --short` in the main checkout prints nothing.
 
 **Completion criteria:**
-- [ ] Worker ran in a worktree under `.claude/worktrees/`
-- [ ] Worker could read `AGENTS.md`
-- [ ] Worker could call a read-only Studio tool
-- [ ] Main checkout unchanged
-- [ ] Dry-run worktree removed (clean worktrees are removed automatically; check with `git worktree list`)
+- [x] Worker ran in a worktree under `.claude/worktrees/`
+- [x] Worker could read `AGENTS.md`
+- [x] Worker could call a read-only Studio tool
+- [x] Main checkout unchanged
+- [x] Dry-run worktree removed (clean worktrees are removed automatically; check with `git worktree list`)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** 2026-12-11 dry-run report: pwd `/Users/rikbrus/Claude Code/BetterRobloxStudio/.claude/worktrees/agent-add8bfe0384541792`, branch `worktree-agent-add8bfe0384541792`, AGENTS_OK, Studio Place1 (id 5f128d87…, Edit, persistedToCloud false), changes none. Then `git status --short` in main printed nothing and `git worktree list` showed only main.

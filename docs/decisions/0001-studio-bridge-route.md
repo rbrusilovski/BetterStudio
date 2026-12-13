@@ -21,6 +21,8 @@ Inputs:
 
 Evidence keys used below: **[0.2] `file`** = `spikes/studio-bridge/evidence/<file>` on `rik/0.2-studio-bridge-spike`; **[docs]** = the Studio MCP docs page, read 2026-12-11; **[RO]** = [`docs/survey/0.3-evidence/4.2-readonly-checks.txt`](../survey/0.3-evidence/4.2-readonly-checks.txt); **[schemas]** = tool texts captured in [0.2] `failures/AB-recovery-preflight.json`; **design** = Phase 4.3 desk design, not tested.
 
+Note (2026-12-12, PR #8): `rik/0.2-studio-bridge-spike` was deleted after PR #2 merged. The same [0.2] files are at commit `bbb6a23` (PR #2's merge); read one with `git show bbb6a23:spikes/studio-bridge/evidence/<file>`.
+
 ### Requirement-by-requirement summary
 
 | ID | Requirement (spec) | Built-in Studio MCP | Evidence (built-in) | Plugin bridge | Evidence (plugin) |
