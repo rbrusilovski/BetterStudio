@@ -50,5 +50,6 @@ python3 -m unittest discover -s fixtures/blender -p "test_*.py" -v
   commit labelled mechanical.
 - The `.blend` files hold only the scene and the data it uses, uncompressed. A normal save would also store
   Blender's UI state, which includes local folders such as the file browser's default path. Before committing
-  regenerated files, search them for your user name.
+  regenerated files, search them for your user name. Because they hold no UI, Blender prints
+  `Library file, loading empty scene` when it opens one; it then opens the file's scene as usual.
 - Keep `textures/` next to the `.blend` files: the image path is relative.
