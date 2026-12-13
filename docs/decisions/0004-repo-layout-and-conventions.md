@@ -50,7 +50,7 @@ Inputs:
 
 5. **Tests that need Studio** are marked `#[ignore = "needs live Studio"]`, run with `cargo test --workspace --locked -- --ignored`, and only against fixture places (0001 R28). The default `cargo test` never needs Studio.
 
-6. **CI:** `.github/workflows/ci.yml` runs on every PR and every push to `main`, on `windows-latest` and `macos-latest`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked`, plus two narrower checks: schema key order with serde_json's `preserve_order` on (the sdk's test-only `test-preserve-order` feature, rule 4), and that the 0.4 spike's manifest still loads outside the workspace. On Windows, rule 3's guard fails the build unless the runner's toolchain is MSVC. Each job is capped at 15 minutes. The `roadmap-ids` workflow is unchanged.
+6. **CI:** `.github/workflows/ci.yml` runs on every PR and every push to `main`, on `windows-latest` and `macos-latest`: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked`, plus two narrower checks: schema key order with serde_json's `preserve_order` on (the sdk's test-only `test-preserve-order` feature, rule 4), and that the 0.4 spike's manifest still loads outside the workspace. On Windows, rule 3's guard fails the build unless the runner's toolchain is MSVC. Each job is capped at 15 minutes, and a newer push to a PR cancels that PR's older run; a run on `main` that has started always finishes. The `roadmap-ids` workflow is unchanged.
 
 7. **Branches:** `rik/<id>-<short-name>` or `tay/<id>-<short-name>`, for example `tay/0.5-repo-layout`. Work with no roadmap ID uses `<person>/<short-name>`. Nobody pushes to `main`.
 

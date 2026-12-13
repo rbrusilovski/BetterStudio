@@ -11,11 +11,11 @@ on:
 permissions:
   contents: read
 
-# Windows and macOS runners use more of a private repo's Actions allowance, so a newer push
-# cancels the run it replaces.
+# Windows and macOS runners use more of a private repo's Actions allowance, so a newer push to
+# a PR cancels the run it replaces. A run on main that has started always finishes.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   rust:
@@ -32,7 +32,11 @@ jobs:
       run:
         shell: bash
     steps:
+      # No later step needs git credentials, so the token isn't left in .git/config for the
+      # third-party action and build scripts that run after this.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # With no arguments, rustup 1.28+ installs the toolchain and components that
       # rust-toolchain.toml names. Letting rustup install it on first use is deprecated.
