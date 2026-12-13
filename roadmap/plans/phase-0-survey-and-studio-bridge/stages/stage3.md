@@ -32,7 +32,7 @@
 
 **Status:** [x]
 
-**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/2 (branch `rik/0.2-studio-bridge-spike`).
+**Notes:** Evidence in https://github.com/rbrusilovski/BetterStudio/pull/2, merged to `main` as bbb6a23. Files under `spikes/studio-bridge/evidence/`; write-up `docs/survey/0.2-studio-bridge-spike.md`.
 
 ---
 
@@ -57,7 +57,7 @@
 
 **Status:** [x]
 
-**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/2 (branch `rik/0.2-studio-bridge-spike`).
+**Notes:** Evidence in https://github.com/rbrusilovski/BetterStudio/pull/2, merged to `main` as bbb6a23. Files under `spikes/studio-bridge/evidence/`; write-up `docs/survey/0.2-studio-bridge-spike.md`.
 
 ---
 
@@ -83,7 +83,7 @@
 
 **Status:** [x]
 
-**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/2 (branch `rik/0.2-studio-bridge-spike`).
+**Notes:** Evidence in https://github.com/rbrusilovski/BetterStudio/pull/2, merged to `main` as bbb6a23. Files under `spikes/studio-bridge/evidence/`; write-up `docs/survey/0.2-studio-bridge-spike.md`.
 
 ---
 
@@ -115,7 +115,7 @@
 
 **Status:** [x]
 
-**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/2 (branch `rik/0.2-studio-bridge-spike`).
+**Notes:** Evidence in https://github.com/rbrusilovski/BetterStudio/pull/2, merged to `main` as bbb6a23. Files under `spikes/studio-bridge/evidence/`; write-up `docs/survey/0.2-studio-bridge-spike.md`.
 
 ---
 
@@ -140,7 +140,7 @@
 
 **Status:** [x]
 
-**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/2 (branch `rik/0.2-studio-bridge-spike`).
+**Notes:** Evidence in https://github.com/rbrusilovski/BetterStudio/pull/2, merged to `main` as bbb6a23. Files under `spikes/studio-bridge/evidence/`; write-up `docs/survey/0.2-studio-bridge-spike.md`.
 
 ---
 
@@ -166,4 +166,4 @@
 
 **Status:** [x]
 
-**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/2 (branch `rik/0.2-studio-bridge-spike`).
+**Notes:** Evidence in https://github.com/rbrusilovski/BetterStudio/pull/2, merged to `main` as bbb6a23. Files under `spikes/studio-bridge/evidence/`; write-up `docs/survey/0.2-studio-bridge-spike.md`.

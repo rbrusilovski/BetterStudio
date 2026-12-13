@@ -33,7 +33,7 @@
 
 **Status:** [x]
 
-**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/6 (commit 2c14393).
+**Notes:** Evidence in https://github.com/rbrusilovski/BetterStudio/pull/6, merged to `main` as b44d5b7.
 
 ---
 
@@ -65,7 +65,7 @@
 
 **Status:** [x]
 
-**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/6 (commit 2c14393).
+**Notes:** Evidence in https://github.com/rbrusilovski/BetterStudio/pull/6, merged to `main` as b44d5b7.
 
 ---
 
@@ -94,7 +94,7 @@
 
 **Status:** [x]
 
-**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/6 (commit 2c14393).
+**Notes:** Rik accepted decision 0002 on 2026-12-12. Its proposed wording was applied to the spec, the roadmap (0.1, 3.7, 5.1) and the sheet in the same PR, after the worker's checks passed. Evidence in https://github.com/rbrusilovski/BetterStudio/pull/6, merged to `main` as b44d5b7.
 
 ---
 
@@ -120,4 +120,4 @@
 
 **Status:** [x]
 
-**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/6 (commit 2c14393).
+**Notes:** Evidence in https://github.com/rbrusilovski/BetterStudio/pull/6, merged to `main` as b44d5b7.

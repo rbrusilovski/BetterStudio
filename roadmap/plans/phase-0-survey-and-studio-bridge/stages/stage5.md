@@ -55,7 +55,7 @@
 
 **Status:** [x]
 
-**Notes:** The Sheets connector could reach the sheet. The boss wrote row 0.3 on 2026-12-11 (on Rik's yes) and row 0.1 on 2026-12-12 (per Rik's instruction): status "Agent committed (waiting for review)", PR link and date. Row 0.2 got only its link and date, because PR #2 was already merged. Each write was read back. The reviewer later set 0.2 and 0.3 to Complete; the boss set nothing to Complete. Rows 0.4–0.7 untouched.
+**Notes:** The Sheets connector could reach the sheet. The boss wrote row 0.3 on 2026-12-11 (on Rik's yes) and row 0.1 on 2026-12-12 (per Rik's instruction): status "Agent committed (waiting for review)", PR link and date. Row 0.2 got only its link and date, because PR #2 was already merged. Each write was read back. The reviewer later set 0.2 and 0.3 to Complete; the boss set nothing to Complete. Rows 0.4–0.7 untouched. Later, for accepted decision 0002, the boss changed the titles and descriptions of rows 0.1, 3.7 and 5.1 (2026-12-12, read back).
 
 ---
 
@@ -110,4 +110,4 @@
 
 **Status:** [x]
 
-**Notes:** 2026-12-12: four clean agent worktrees removed, after checking that their content is on `main` (0.2 and 0.3 were squash-merged) or pushed (0.1, PR #6). The merged local branches were deleted; `rik/0.1-inventory` is kept until PR #6 merges. `git worktree list` shows only the main checkout. The close-out PR is on branch `rik/plan-phase-0-closeout`.
+**Notes:** 2026-12-12: four clean agent worktrees removed, after checking that their content is on `main` (0.2 and 0.3 were squash-merged) or pushed (0.1, PR #6). The merged local branches were deleted; `rik/0.1-inventory` is kept until PR #6 merges. `git worktree list` shows only the main checkout. Close-out PR: https://github.com/rbrusilovski/BetterStudio/pull/7 (branch `rik/plan-phase-0-closeout`).

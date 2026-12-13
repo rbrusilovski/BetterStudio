@@ -84,25 +84,25 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 1.2 | Connect Claude Code to Studio's MCP server | [x] | `list_roblox_studios` → Place1, Edit, persistedToCloud false |
 | 1.3 | Prepare the main checkout | [x] | on `main` at ae8c786 (plan merged in #1), clean; `.gitignore:13` ignores worktrees; `gh` logged in |
 | 1.4 | Boss dry run with one worker | [x] | worker-dryrun: pwd under `.claude/worktrees/`, AGENTS_OK, saw Place1; main clean; worktree removed |
-| 2.1 | Confirm nothing exists | [x] | PR #6: `docs/survey/0.1-evidence/2.1-git-grep.txt`; 4 rows; nothing exists |
-| 2.2 | Survey what we can build on | [x] | PR #6: 15 rows, 5 flagged; `docs/survey/0.1-evidence/2.2-link-check.txt` 31/31 200 |
-| 2.3 | Spec coverage and decision 0002 | [x] | PR #6: 17 coverage rows; decision 0002 proposed; spec/roadmap diff empty |
-| 2.4 | Open the 0.1 PR | [x] | https://github.com/rbrusilovski/BetterStudio/pull/6, completes 0.1; boss review 11/11 PASS |
-| 3.1 | Preflight: an outside script reaches Studio | [x] | `rik/0.2-studio-bridge-spike` deef3d7: `evidence/preflight.json` (44 tools, Place1); `evidence/concurrency.json` 0 failures |
-| 3.2 | Read the instance tree | [x] | deef3d7: `evidence/read-tree.json`, `read-baseplate.json`; diff empty; uniqueId stable; no revision counter |
-| 3.3 | Edit one property and read it back | [x] | d0c1246: `evidence/roundtrip-10.json` 10/10, restored, median 317 ms; boss read Transparency 0; Rik confirmed Baseplate looks normal (2026-12-11) |
-| 3.4 | Failure modes | [x] | PR #2 (4823961, 3ad41ee): `evidence/failures/` A–G + S; A/B/stale id all look like "not connected" or empty list; F partial not reported |
-| 3.5 | Playtest probe (optional) | [x] | PR #2: `evidence/playtest-probe.json` Edit → Play → Edit, capture 202k base64 chars (not stored) |
-| 3.6 | Write up and open the 0.2 PR | [x] | https://github.com/rbrusilovski/BetterStudio/pull/2, completes 0.2; boss review 11/11 PASS |
-| 4.1 | What BetterStudio needs from a Studio bridge | [x] | `rik/0.3-build-vs-reuse` 8f934da: 30 rows; `docs/survey/0.3-evidence/4.1-section-check.txt` RESULT: PASS |
-| 4.2 | Map the built-in Studio MCP server against those needs | [x] | PR #3 (591e0b5): built-in column 30/30; `docs/survey/0.3-evidence/4.2-table-check.txt` PASS; read-only calls only |
-| 4.3 | Assess a custom plugin bridge | [x] | `rik/0.3-build-vs-reuse` 8f934da: plugin column filled, design only; `docs/survey/0.3-evidence/4.3-link-check.txt` all 200 |
+| 2.1 | Confirm nothing exists | [x] | [PR #6](https://github.com/rbrusilovski/BetterStudio/pull/6) (merged as b44d5b7): `docs/survey/0.1-evidence/2.1-git-grep.txt`; 4 rows; nothing exists |
+| 2.2 | Survey what we can build on | [x] | [PR #6](https://github.com/rbrusilovski/BetterStudio/pull/6) (merged as b44d5b7): 15 rows, 5 flagged; `docs/survey/0.1-evidence/2.2-link-check.txt` 31/31 returned 200 |
+| 2.3 | Spec coverage and decision 0002 | [x] | [PR #6](https://github.com/rbrusilovski/BetterStudio/pull/6) (merged as b44d5b7): 17 coverage rows; decision 0002 proposed by the worker with the spec and roadmap untouched, then accepted by Rik (2026-12-12) and its wording applied to the spec, roadmap and sheet in the same PR |
+| 2.4 | Open the 0.1 PR | [x] | [PR #6](https://github.com/rbrusilovski/BetterStudio/pull/6) (merged as b44d5b7), completes 0.1; boss review 11/11 PASS |
+| 3.1 | Preflight: an outside script reaches Studio | [x] | [PR #2](https://github.com/rbrusilovski/BetterStudio/pull/2) (merged as bbb6a23): `spikes/studio-bridge/evidence/preflight.json` (44 tools, Place1); `spikes/studio-bridge/evidence/concurrency.json` 0 failures |
+| 3.2 | Read the instance tree | [x] | [PR #2](https://github.com/rbrusilovski/BetterStudio/pull/2) (merged as bbb6a23): `spikes/studio-bridge/evidence/read-tree-run1.json`, `spikes/studio-bridge/evidence/read-baseplate-diff.txt` (empty); uniqueId stable; no revision counter |
+| 3.3 | Edit one property and read it back | [x] | [PR #2](https://github.com/rbrusilovski/BetterStudio/pull/2) (merged as bbb6a23): `spikes/studio-bridge/evidence/roundtrip-10.json` 10/10, restored, median 317 ms; Rik confirmed the Baseplate looked normal (2026-12-11) |
+| 3.4 | Failure modes | [x] | [PR #2](https://github.com/rbrusilovski/BetterStudio/pull/2) (merged as bbb6a23): `spikes/studio-bridge/evidence/failures/` cases A–G and S; server off, Studio closed and a stale id all look like "not connected" or an empty list; F (partial failure) isn't reported |
+| 3.5 | Playtest probe (optional) | [x] | [PR #2](https://github.com/rbrusilovski/BetterStudio/pull/2) (merged as bbb6a23): `spikes/studio-bridge/evidence/playtest-probe.json` Edit → Play → Edit; capture returned (202k base64 chars, not stored) |
+| 3.6 | Write up and open the 0.2 PR | [x] | [PR #2](https://github.com/rbrusilovski/BetterStudio/pull/2) (merged as bbb6a23), completes 0.2; boss review 11/11 PASS |
+| 4.1 | What BetterStudio needs from a Studio bridge | [x] | [PR #3](https://github.com/rbrusilovski/BetterStudio/pull/3) (merged as 4adfa15): 30 rows; `docs/survey/0.3-evidence/4.1-section-check.txt` RESULT: PASS |
+| 4.2 | Map the built-in Studio MCP server against those needs | [x] | [PR #3](https://github.com/rbrusilovski/BetterStudio/pull/3) (merged as 4adfa15): built-in column 30/30; `docs/survey/0.3-evidence/4.2-table-check.txt` PASS; read-only Studio calls only |
+| 4.3 | Assess a custom plugin bridge | [x] | [PR #3](https://github.com/rbrusilovski/BetterStudio/pull/3) (merged as 4adfa15): plugin column filled, design only; `docs/survey/0.3-evidence/4.3-link-check.txt` all 200 |
 | 4.4 | Minimal plugin bridge prototype (optional) | [x] | NOT RUN (optional): no must-have row needs a plugin to settle it; Rik did not approve an install |
-| 4.5 | Write decision 0001 and open the 0.3 PR | [x] | https://github.com/rbrusilovski/BetterStudio/pull/3, decision 0001 proposed (option C); boss review 11/11 PASS |
-| 5.1 | Boss review of the three PRs | [x] | PR #2, #3, #6 each 11/11 PASS |
-| 5.2 | Update the progress sheet | [x] | Boss wrote via the Sheets connector: 0.3 (2026-12-11, on Rik's yes) and 0.1 (2026-12-12, per Rik's instruction) → Agent committed + PR link; 0.2 link only. Read back; 0.2 and 0.3 since set Complete by the reviewer |
+| 4.5 | Write decision 0001 and open the 0.3 PR | [x] | [PR #3](https://github.com/rbrusilovski/BetterStudio/pull/3) (merged as 4adfa15), completes 0.3; decision 0001 (option C) proposed by the worker, then accepted by Rik (2026-12-11); boss review 11/11 PASS |
+| 5.1 | Boss review of the three PRs | [x] | PRs #2, #3 and #6: each 11/11 PASS on the first round |
+| 5.2 | Update the progress sheet | [x] | Boss wrote via the Sheets connector, reading each write back: 0.3 (2026-12-11, on Rik's yes) and 0.1 (2026-12-12) set to Agent committed with PR link and date; 0.2 link and date only (already merged). For decision 0002, the titles and descriptions of rows 0.1, 3.7 and 5.1 were changed (2026-12-12). The boss set nothing to Complete; the reviewer did for 0.2 and 0.3 |
 | 5.3 | Hand the 0.3 result to Tay for 0.4 | [x] | note drafted by the boss; Rik confirmed he sent it to Tay (2026-12-11) |
-| 5.4 | Clean up and close out the plan | [x] | `git worktree list` → main only; close-out PR from `rik/plan-phase-0-closeout` |
+| 5.4 | Clean up and close out the plan | [x] | `git worktree list` → main checkout only; close-out [PR #7](https://github.com/rbrusilovski/BetterStudio/pull/7) |
 
 ## Human checkpoints
 

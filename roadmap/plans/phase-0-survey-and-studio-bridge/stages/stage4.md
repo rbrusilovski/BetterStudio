@@ -31,7 +31,7 @@
 
 **Status:** [x]
 
-**Notes:** worker-0.3a, commit 8f934da. 30 rows (R01–R30). Only R29 is nice-to-have; R12 is Must but scheduled non-pivotal. Section check: `docs/survey/0.3-evidence/4.1-section-check.txt`.
+**Notes:** worker-0.3a, in https://github.com/rbrusilovski/BetterStudio/pull/3 (merged as 4adfa15). 30 rows (R01–R30). Only R29 is nice-to-have; R12 is Must but scheduled non-pivotal. Section check: `docs/survey/0.3-evidence/4.1-section-check.txt`.
 
 ---
 
@@ -57,7 +57,7 @@
 
 **Status:** [x]
 
-**Notes:** worker-0.3b, PR #3 commit 591e0b5. Table check 30/30 PASS; read-only Studio calls in `docs/survey/0.3-evidence/4.2-readonly-checks.txt`. The data-sharing notice was not seen first-hand.
+**Notes:** worker-0.3b, in https://github.com/rbrusilovski/BetterStudio/pull/3 (merged as 4adfa15). Table check 30/30 PASS; read-only Studio calls in `docs/survey/0.3-evidence/4.2-readonly-checks.txt`. The data-sharing notice was not seen first-hand.
 
 ---
 
@@ -90,7 +90,7 @@
 
 **Status:** [x]
 
-**Notes:** worker-0.3a, commit 8f934da. Reference repo is MIT and archived. R16, R17 and R19 are rated L with no documented plugin route; R14 (our service as the bridge client) is likely the deciding row. The macOS plugin path is unverified. Links: `docs/survey/0.3-evidence/4.3-link-check.txt`.
+**Notes:** worker-0.3a, in https://github.com/rbrusilovski/BetterStudio/pull/3 (merged as 4adfa15). Reference repo is MIT and archived. R16, R17 and R19 are rated L with no documented plugin route; R14 (our service as the bridge client) is likely the deciding row. The macOS plugin path is unverified. Links: `docs/survey/0.3-evidence/4.3-link-check.txt`.
 
 ---
 
@@ -147,4 +147,4 @@
 
 **Status:** [x]
 
-**Notes:** https://github.com/rbrusilovski/BetterStudio/pull/3. Option C is recommended. Both greps matched (lines 3 and 89).
+**Notes:** https://github.com/rbrusilovski/BetterStudio/pull/3. Option C is recommended. Both greps matched (lines 3 and 89). Rik accepted decision 0001 on 2026-12-11.
