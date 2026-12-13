@@ -11,6 +11,6 @@ schemars.workspace = true
 serde_json.workspace = true
 
 [features]
-# Test-only: turns on serde_json's `preserve_order`, so CI can check that schema files come out
-# the same with it on (decision 0004 rule 4). Only CI's key-order step uses it.
+# Test-only: turns on serde_json's `preserve_order`, so CI can run this crate's tests with it and
+# check that schema files come out the same (decision 0004 rule 4). Only that CI step uses it.
 test-preserve-order = ["serde_json/preserve_order"]
