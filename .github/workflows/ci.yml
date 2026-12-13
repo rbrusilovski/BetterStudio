@@ -52,6 +52,12 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+      # Cargo can turn on serde_json's preserve_order for one build and not another; schema
+      # files must come out the same either way (decision 0004 rule 4). Without the feature
+      # this test can't fail, so it runs again with it on.
+      - name: Schema key order with serde_json's preserve_order on
+        run: cargo test -p betterstudio-sdk --locked --features test-preserve-order --lib render_orders
+
       # Fails if the root Cargo.toml stops excluding spikes/ (decision 0004 rule 3).
       - name: The 0.4 spike's manifest still loads outside the workspace
         run: cargo metadata --manifest-path spikes/stack-0.4/rmcp-preflight/Cargo.toml --format-version 1 --no-deps > /dev/null
