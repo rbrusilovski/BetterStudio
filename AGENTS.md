@@ -20,7 +20,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-- **Tests that need Studio** are marked `#[ignore]`. Run them with `cargo test --workspace --locked -- --ignored`, with Studio open, its MCP server on and a fixture place loaded, never a real project.
+- **Tests that need Studio** are marked `#[ignore = "needs live Studio"]`. Run them with `cargo test --workspace --locked -- --ignored`, with Studio open, its MCP server on and a fixture place loaded, never a real project.
 - **Generated schemas:** after changing a type in the schema registry, run `cargo run -p betterstudio-sdk --bin gen-schemas` and commit `sdk/schemas/`.
 - **Changes with no Rust in them** (docs, spikes): say in the PR exactly how you checked them.
 - First-time setup: [`docs/setup.md`](docs/setup.md).
