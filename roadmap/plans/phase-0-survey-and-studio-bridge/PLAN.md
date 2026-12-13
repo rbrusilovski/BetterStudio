@@ -1,7 +1,7 @@
 # Plan: Phase 0 survey and Studio bridge (0.1, 0.2, 0.3)
 
 - **Owner:** Rik (work done by Rik's agents)
-- **Roadmap IDs:** `0.1` Inventory existing Motion, Grade and Forge · `0.2` Studio bridge spike · `0.3` Build vs. reuse Roblox's Studio MCP
+- **Roadmap IDs:** `0.1` Inventory starting points for Motion, Grade and Forge · `0.2` Studio bridge spike · `0.3` Build vs. reuse Roblox's Studio MCP
 - **Phase file:** [`roadmap/phases/phase-0-survey.md`](../../phases/phase-0-survey.md)
 - **Spec sections:** §13.1–13.3, §13.6, §15, §23, §24, §26, §27.1 of [the spec](../../../BetterStudio_AI_Capability_Platform.md)
 - **Created:** 2026-12-11
@@ -149,3 +149,4 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 2026-12-11 | The boss ran worker-0.2's own `watch.mjs` for Phase 3.4 cases A and B; worker-0.2 was restarted with its earlier report | So the timing worked for Rik; the first worker's transcript couldn't be resumed (BOSS.md's fallback) |
 | 2026-12-11 | Decision 0001 set to `accepted` on PR #3's branch at Rik's instruction | Rik accepted it; only Rik or Tay may |
 | 2026-12-12 | BOSS.md: the Phase 2.1 and 2.2 points where Rik is needed were replaced with a 2.4 note to relay the PR to Tay | They described the old Stage 2 |
+| 2026-12-12 | 0.1's title and description updated to match decision 0002 (accepted by Rik and applied to the spec, roadmap and sheet in PR #6) | Keeps the plan's wording in line with the roadmap |
