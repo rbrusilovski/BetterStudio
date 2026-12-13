@@ -1,6 +1,6 @@
 # 0002. Build Motion, Grade and Forge as new skills on licensed starting points
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-12
 - **Proposed by:** Rik's agent
 - **Roadmap IDs:** 0.1, 3.7, 5.1
