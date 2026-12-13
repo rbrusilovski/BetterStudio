@@ -39,12 +39,6 @@ jobs:
       - name: Install the toolchain pinned in rust-toolchain.toml
         run: rustup toolchain install
 
-      - name: Check Windows builds use the MSVC toolchain
-        if: runner.os == 'Windows'
-        run: |
-          rustc -vV
-          rustc -vV | tr -d '\r' | grep -qx 'host: x86_64-pc-windows-msvc'
-
       - uses: Swatinem/rust-cache@v2
 
       - name: Format
