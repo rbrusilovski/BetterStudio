@@ -54,8 +54,8 @@ cp fixtures/roblox/fixture-place.rbxlx /tmp/bs-fixture/fixture-run-a.rbxlx
 
 `spikes/studio-bridge/fixture-check.mjs` reads the open copy through Studio's MCP server and compares it with the
 manifest. It only reads. It refuses any window that isn't a `fixture-run-*` copy, so it can't touch your own places.
-It exits 0 when everything matches, 1 on a mismatch, 2 when there's no Studio, no connection or no fixture window,
-and 3 when the original `fixture-place.rbxlx` is open.
+It exits 0 when everything matches, 1 on a mismatch, 2 when there's no Studio, no connection, no fixture window, or a
+missing or malformed manifest, and 3 when the original `fixture-place.rbxlx` is open.
 
 Windows PowerShell, from the repo root:
 

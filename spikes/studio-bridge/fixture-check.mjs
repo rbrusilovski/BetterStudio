@@ -5,13 +5,13 @@
 //   node fixture-check.mjs [--manifest <path>] [--out <file under EVIDENCE>]
 //   node fixture-check.mjs --compare-ids <a.json> <b.json> [--out <file>]   (reports under EVIDENCE; no Studio)
 // Pick the window with STUDIO_ID (or PLACE_NAME); see fixtures/roblox/README.md.
-// Exit: 0 all match; 1 mismatch; 2 no Studio, no connection, manifest unreadable or not a fixture window;
-//       3 the original fixture-place.rbxlx is open.
+// Exit: 0 all match; 1 mismatch; 2 no Studio, no connection, a missing or malformed manifest, not a fixture window,
+//       or (with --compare-ids) a report it can't read; 3 the original fixture-place.rbxlx is open.
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { connect, call, pickStudio, saveEvidence, tryJson, nowIso, EVIDENCE, HERE } from "./lib.mjs";
-import { checkManifest, compareIds, fixtureWindowKind } from "./fixture-lib.mjs";
+import { checkManifest, compareIds, fixtureWindowKind, manifestProblems } from "./fixture-lib.mjs";
 
 const argv = process.argv.slice(2);
 const option = (name, fallback) => {
@@ -26,7 +26,14 @@ if (argv.includes("--compare-ids")) {
     console.error("usage: node fixture-check.mjs --compare-ids <a.json> <b.json> [--out <file>]");
     process.exit(2);
   }
-  const ids = (name) => JSON.parse(readFileSync(join(EVIDENCE, name), "utf8")).ids ?? {};
+  const ids = (name) => {
+    try {
+      return JSON.parse(readFileSync(join(EVIDENCE, name), "utf8")).ids ?? {};
+    } catch (e) {
+      console.error(`can't read ${name}: ${e.message}`);
+      process.exit(2);
+    }
+  };
   const result = { script: "fixture-check --compare-ids", startedAt: nowIso(), a, b, ...compareIds(ids(a), ids(b)) };
   saveEvidence(option("--out", "ids-compare.json"), result);
   console.log(`same ${result.same.length}, changed ${result.changed.length}, missing ${result.missing.length}`);
@@ -48,10 +55,12 @@ async function finish(code, message) {
 let manifest;
 try {
   manifest = JSON.parse(readFileSync(resolve(HERE, option("--manifest", "../../fixtures/roblox/fixture-place.manifest.json")), "utf8"));
-  report.fixture = manifest.fixture;
 } catch (e) {
   await finish(2, `manifest unreadable: ${e.message}`);
 }
+const problems = manifestProblems(manifest);
+if (problems.length) await finish(2, `manifest unreadable: ${problems.join("; ")}`);
+report.fixture = manifest.fixture ?? null;
 
 try {
   conn = await connect();

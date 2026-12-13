@@ -64,6 +64,55 @@ export function countNamedChildren(parsedParent, name) {
 }
 
 const byPath = (x, y) => x.path.localeCompare(y.path);
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const isText = (v) => typeof v === "string" && v.length > 0;
+
+// What is wrong with a manifest's shape, one readable line per problem; empty when checkManifest can use it.
+// fixture-check exits 2 on any of these before reading Studio, so a broken manifest never looks like a broken place.
+export function manifestProblems(manifest) {
+  if (!isObject(manifest)) return ["the manifest must be a JSON object"];
+  const problems = [];
+  const m = manifest.marker;
+  if (!isObject(m)) problems.push("marker: missing or not an object");
+  else {
+    if (!isText(m.path)) problems.push("marker.path: missing");
+    if (!isText(m.className)) problems.push("marker.className: missing");
+    if (typeof m.value !== "string") problems.push("marker.value: missing or not a string");
+  }
+  if (!Array.isArray(manifest.instances)) problems.push("instances: missing or not a list");
+  else {
+    const seen = new Map();
+    manifest.instances.forEach((e, i) => {
+      if (!isObject(e)) {
+        problems.push(`instances[${i}]: not an object`);
+        return;
+      }
+      if (!isText(e.path)) problems.push(`instances[${i}].path: missing`);
+      else if (seen.has(e.path)) problems.push(`instances[${i}].path: repeats instances[${seen.get(e.path)}]`);
+      else seen.set(e.path, i);
+      if (!isText(e.className)) problems.push(`instances[${i}].className: missing`);
+      if (e.properties !== undefined && !isObject(e.properties)) problems.push(`instances[${i}].properties: not an object`);
+      for (const [k, v] of Object.entries(isObject(e.properties) ? e.properties : {})) {
+        if (!["number", "string", "boolean"].includes(typeof v)) problems.push(`instances[${i}].properties.${k}: must be a number, string or boolean`);
+      }
+    });
+  }
+  if (manifest.duplicates !== undefined) {
+    if (!Array.isArray(manifest.duplicates)) problems.push("duplicates: not a list");
+    else {
+      manifest.duplicates.forEach((d, i) => {
+        if (!isObject(d)) {
+          problems.push(`duplicates[${i}]: not an object`);
+          return;
+        }
+        if (!isText(d.parent)) problems.push(`duplicates[${i}].parent: missing`);
+        if (!isText(d.name)) problems.push(`duplicates[${i}].name: missing`);
+        if (!Number.isInteger(d.count) || d.count < 0) problems.push(`duplicates[${i}].count: must be a whole number`);
+      });
+    }
+  }
+  return problems;
+}
 
 // reads maps each path to its parsed inspect_instance reply (null when unreadable).
 export function checkManifest(manifest, reads) {

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compareValue, checkInstance, countNamedChildren, checkManifest, compareIds, isOriginalFixture, fixtureWindowKind } from "./fixture-lib.mjs";
+import { readFileSync } from "node:fs";
+import { compareValue, checkInstance, countNamedChildren, checkManifest, compareIds, isOriginalFixture, fixtureWindowKind, manifestProblems } from "./fixture-lib.mjs";
 
 test("compareValue accepts float32 noise on a number", () => assert.equal(compareValue(0.3, 0.30000001192092896).ok, true));
 test("compareValue rejects a number outside tolerance", () => assert.equal(compareValue(0, 0.0001).ok, false));
@@ -88,4 +89,39 @@ test("fixtureWindowKind sorts Studio windows by file name, so scripts stay off p
   assert.equal(fixtureWindowKind("fixture-run-a.rbxlx.bak"), "other");
   assert.equal(fixtureWindowKind(undefined, true), "other");
   assert.equal(fixtureWindowKind("fixture-run-a.rbxlx", true), "other");
+});
+test("manifestProblems accepts the committed manifest", () => {
+  const m = JSON.parse(readFileSync(new URL("../../fixtures/roblox/fixture-place.manifest.json", import.meta.url), "utf8"));
+  assert.deepEqual(manifestProblems(m), []);
+});
+test("manifestProblems names what is wrong with a manifest's shape, so the check can refuse it instead of reporting a mismatch", () => {
+  const good = {
+    fixture: "f/1",
+    marker: { path: "Workspace.M", className: "StringValue", value: "f/1" },
+    instances: [{ path: "Workspace.A", className: "Part", properties: { Anchored: true, Size: "1, 2, 3", Transparency: 0 } }],
+    duplicates: [{ parent: "Workspace.A", name: "B", count: 2 }],
+  };
+  assert.deepEqual(manifestProblems(good), []);
+  assert.deepEqual(manifestProblems({ ...good, duplicates: undefined }), []);
+  const cases = [
+    [null, /manifest/],
+    [[], /manifest/],
+    [{ ...good, marker: undefined }, /marker/],
+    [{ ...good, marker: { className: "StringValue", value: "x" } }, /marker\.path/],
+    [{ ...good, marker: { path: "Workspace.M", value: "x" } }, /marker\.className/],
+    [{ ...good, marker: { path: "Workspace.M", className: "StringValue" } }, /marker\.value/],
+    [{ ...good, instances: undefined }, /instances/],
+    [{ ...good, instances: {} }, /instances/],
+    [{ ...good, instances: [{ className: "Part" }] }, /instances\[0\]\.path/],
+    [{ ...good, instances: [{ path: "Workspace.A" }] }, /instances\[0\]\.className/],
+    [{ ...good, instances: [{ path: "Workspace.A", className: "Part", properties: { Size: { x: 1 } } }] }, /instances\[0\]\.properties\.Size/],
+    [{ ...good, instances: [good.instances[0], good.instances[0]] }, /instances\[1\]\.path/],
+    [{ ...good, duplicates: {} }, /duplicates/],
+    [{ ...good, duplicates: [{ parent: "Workspace.A", name: "B", count: 1.5 }] }, /duplicates\[0\]\.count/],
+    [{ ...good, duplicates: [{ name: "B", count: 2 }] }, /duplicates\[0\]\.parent/],
+  ];
+  for (const [m, want] of cases) {
+    const problems = manifestProblems(m);
+    assert.ok(problems.some((p) => want.test(p)), `${String(JSON.stringify(m)).slice(0, 90)} → ${JSON.stringify(problems)}`);
+  }
 });
