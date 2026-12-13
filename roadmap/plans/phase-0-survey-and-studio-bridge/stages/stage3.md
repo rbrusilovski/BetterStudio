@@ -25,14 +25,14 @@
 - *Pass signal:* exit code 0, and `evidence/preflight.json` contains `"execute_luau"` and the throwaway place's name.
 
 **Completion criteria:**
-- [ ] Script exits 0 and saves `preflight.json`
-- [ ] Tool list and Studio build or version (if exposed) recorded
-- [ ] Recorded whether the script can connect while Rik's Claude Code session is also connected
-- [ ] New dependency named with purpose and license in the README (for the PR)
+- [x] Script exits 0 and saves `preflight.json`
+- [x] Tool list and Studio build or version (if exposed) recorded
+- [x] Recorded whether the script can connect while Rik's Claude Code session is also connected
+- [x] New dependency named with purpose and license in the README (for the PR)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/2 (branch `rik/0.2-studio-bridge-spike`).
 
 ---
 
@@ -51,13 +51,13 @@
 - *Pass signal:* exit 0 both times, and a diff of the two Baseplate reads, ignoring timestamps, is empty.
 
 **Completion criteria:**
-- [ ] Tree and property reads saved as evidence
-- [ ] Recorded which identifiers come back for instances (path, debug ID, other), since Phase 1 needs stable IDs (§23)
-- [ ] Recorded whether any revision or change counter is exposed (§13.3 needs an expected revision)
+- [x] Tree and property reads saved as evidence
+- [x] Recorded which identifiers come back for instances (path, debug ID, other), since Phase 1 needs stable IDs (§23)
+- [x] Recorded whether any revision or change counter is exposed (§13.3 needs an expected revision)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/2 (branch `rik/0.2-studio-bridge-spike`).
 
 ---
 
@@ -76,14 +76,14 @@
 - *Pass signal:* the summary line reports `matches: 10/10` and `restored: true`, and the script exits 0.
 
 **Completion criteria:**
-- [ ] 10/10 matches and original value restored
-- [ ] Median and maximum cycle time recorded
-- [ ] The write goes through `execute_luau`, since there is no dedicated set-property tool, and the write-up says so
-- [ ] Rik's view in Studio unchanged at the end (the boss asks him to glance at the Baseplate)
+- [x] 10/10 matches and original value restored
+- [x] Median and maximum cycle time recorded
+- [x] The write goes through `execute_luau`, since there is no dedicated set-property tool, and the write-up says so
+- [x] Rik's view in Studio unchanged at the end (the boss asks him to glance at the Baseplate)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/2 (branch `rik/0.2-studio-bridge-spike`).
 
 ---
 
@@ -108,14 +108,14 @@
 - *Pass signal:* 6 files in `evidence/failures/`, each with a non-zero exit code or an error field, and no case runs longer than its timeout.
 
 **Completion criteria:**
-- [ ] All six cases run, or marked BLOCKED with a reason
-- [ ] Each case mapped to a §23 category, or "can't tell"
-- [ ] The throwaway place is back to its original state after case F
-- [ ] Studio left open with the MCP server on
+- [x] All six cases run, or marked BLOCKED with a reason
+- [x] Each case mapped to a §23 category, or "can't tell"
+- [x] The throwaway place is back to its original state after case F
+- [x] Studio left open with the MCP server on
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/2 (branch `rik/0.2-studio-bridge-spike`).
 
 ---
 
@@ -134,13 +134,13 @@
 - *Pass signal:* the saved JSON shows the edit → play → edit transitions and a non-empty capture.
 
 **Completion criteria:**
-- [ ] Probe run, or marked NOT RUN with a reason (this phase doesn't block 0.2)
-- [ ] Studio back in edit mode
-- [ ] Findings feed Phase 4.2
+- [x] Probe run, or marked NOT RUN with a reason (this phase doesn't block 0.2)
+- [x] Studio back in edit mode
+- [x] Findings feed Phase 4.2
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/2 (branch `rik/0.2-studio-bridge-spike`).
 
 ---
 
@@ -159,11 +159,11 @@
 - *Pass signal:* `gh pr view` returns a URL; the body contains `0.2`, `Evidence`, the dependency's license and `Rik's agent`; `git grep -n -i -E "token|cookie|password|secret" -- spikes/` finds nothing sensitive.
 
 **Completion criteria:**
-- [ ] PR open into `main`; template fully filled
-- [ ] Mechanical files (lockfiles, generated output) in their own commit, labelled mechanical
-- [ ] Write-up says the test ran on a throwaway place and must be re-run on the 0.6 fixture place
-- [ ] PR URL returned to the boss
+- [x] PR open into `main`; template fully filled
+- [x] Mechanical files (lockfiles, generated output) in their own commit, labelled mechanical
+- [x] Write-up says the test ran on a throwaway place and must be re-run on the 0.6 fixture place
+- [x] PR URL returned to the boss
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Evidence in PR https://github.com/rbrusilovski/BetterStudio/pull/2 (branch `rik/0.2-studio-bridge-spike`).

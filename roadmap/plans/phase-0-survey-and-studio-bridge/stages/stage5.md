@@ -23,14 +23,14 @@
 - *Pass signal:* for each PR the review note shows every checklist item as PASS, and the Roadmap IDs bot comment is present.
 
 **Completion criteria:**
-- [ ] 0.1 PR passes the checklist
-- [ ] 0.2 PR passes the checklist
-- [ ] 0.3 PR passes the checklist
-- [ ] Anything that could not be fixed in two rounds escalated to Rik with the exact failing item
+- [x] 0.1 PR passes the checklist
+- [x] 0.2 PR passes the checklist
+- [x] 0.3 PR passes the checklist
+- [x] Anything that could not be fixed in two rounds escalated to Rik with the exact failing item
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Boss review, every item PASS on the first round: PR #2 (0.2) 11/11, PR #3 (0.3) 11/11, PR #6 (0.1) 11/11. Nothing was sent back. The worker-0.2 restart was a lost transcript, not a review failure.
 
 ---
 
@@ -49,13 +49,13 @@
 - *Pass signal:* Rik confirms, or a read of the sheet shows the three rows with the new status and PR links.
 
 **Completion criteria:**
-- [ ] Three rows updated
-- [ ] No row set to Complete (only the reviewer who merges does that)
-- [ ] Rows for 0.4–0.7 untouched
+- [x] Three rows updated
+- [x] No row set to Complete (only the reviewer who merges does that)
+- [x] Rows for 0.4–0.7 untouched
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** The Sheets connector could reach the sheet. The boss wrote row 0.3 on 2026-12-11 (on Rik's yes) and row 0.1 on 2026-12-12 (per Rik's instruction): status "Agent committed (waiting for review)", PR link and date. Row 0.2 got only its link and date, because PR #2 was already merged. Each write was read back. The reviewer later set 0.2 and 0.3 to Complete; the boss set nothing to Complete. Rows 0.4–0.7 untouched.
 
 ---
 
@@ -79,12 +79,12 @@
 - *Pass signal:* Rik confirms it was sent.
 
 **Completion criteria:**
-- [ ] Note drafted with all items above
-- [ ] Rik confirms it was sent
+- [x] Note drafted with all items above
+- [x] Rik confirms it was sent
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** 2026-12-11: the boss drafted the note (PR links, option C in brief, the seven 0.4 consequences, decision numbering, placeholder folders, re-running on the 0.6 fixture), and Rik confirmed he sent it.
 
 ---
 
@@ -103,11 +103,11 @@
 - *Pass signal:* `git worktree list | wc -l` equals 1 plus the number of kept worktrees, and `grep -c '| \[ \] |' roadmap/plans/phase-0-survey-and-studio-bridge/PLAN.md` prints 0. An optional phase that was skipped is marked `[x]` with `NOT RUN (optional): <reason>` in its evidence cell.
 
 **Completion criteria:**
-- [ ] Worktrees cleaned up
-- [ ] Every phase has a final status and evidence link
-- [ ] Close-out PR open into `main`
-- [ ] Rik told that the plan is closed and what is waiting on Tay
+- [x] Worktrees cleaned up
+- [x] Every phase has a final status and evidence link
+- [x] Close-out PR open into `main`
+- [x] Rik told that the plan is closed and what is waiting on Tay
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** 2026-12-12: four clean agent worktrees removed, after checking that their content is on `main` (0.2 and 0.3 were squash-merged) or pushed (0.1, PR #6). The merged local branches were deleted; `rik/0.1-inventory` is kept until PR #6 merges. `git worktree list` shows only the main checkout. The close-out PR is on branch `rik/plan-phase-0-closeout`.
