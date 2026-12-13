@@ -63,7 +63,7 @@ Inputs:
 - **Layout**
   - **A. §26 folders at the repo root, empty ones holding a README. Chosen.** Agents can see where work belongs before it exists, which `AGENTS.md` ("search before you create") relies on.
   - **B. Create folders only when work lands.** Fewer files, but the phase file asks for the skeleton, and agents would guess at locations until then.
-  - **C. Move `docs/survey/` and `spikes/` into §26 folders now.** Breaks links in merged PRs and in decisions 0001 and 0003, and 0003 asks to keep the spikes until Phase 1.
+  - **C. Move `docs/survey/` and `spikes/` into §26 folders now.** Breaks links in merged PRs and in decisions 0001, 0002 and 0003, and 0003 asks to keep the spikes until Phase 1.
 - **Schema check**
   - **A. An ordinary `cargo test`. Chosen.** It runs inside the command every agent already runs, and CI needs no extra step.
   - **B. A `--check` mode run only in CI.** Catches drift only after a push.

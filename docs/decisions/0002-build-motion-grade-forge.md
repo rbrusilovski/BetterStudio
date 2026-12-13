@@ -41,7 +41,7 @@ Build Motion, Grade and Forge as **new** BetterStudio skill packages (§13.4), s
 ## Fit with other decisions
 
 - **0001 (accepted): Studio only through the built-in Studio MCP, behind a BetterStudio adapter.** Fits. Every Studio-side capability in the inventory's coverage table uses built-in tools (`inspect_instance`, `execute_luau`, `screen_capture`, `video_capture`, `start_stop_play`, `insert_asset`, `generate_animation`), called through the adapter, never directly from a skill. 0001's gaps carry over: writes such as `grade.apply` go through `execute_luau` with a separate readback, and there is no revision counter, so the adapter's conflict check applies.
-- **0003 (proposed, not yet accepted): Rust core service, Blender Python for geometry.** Fits as proposed: rbx-dom and `image` are Rust; meshoptimizer and xatlas are C/C++ libraries usable from Rust (a binding crate would be a new dependency, named when added); mesh, UV, rig and bake work runs as Blender Python. If 0003 is changed before acceptance, only the core-side libraries in rows #11–#14 need replacing; the Blender-side and Studio-side plans are unaffected.
+- **0003 (accepted in [PR #5](https://github.com/rbrusilovski/BetterStudio/pull/5)): Rust core service, Blender Python for geometry.** Fits: rbx-dom and `image` are Rust; meshoptimizer and xatlas are C/C++ libraries usable from Rust (a binding crate would be a new dependency, named when added); mesh, UV, rig and bake work runs as Blender Python. If a later record supersedes 0003, only the core-side libraries in rows #11–#14 need replacing; the Blender-side and Studio-side plans are unaffected.
 
 ## Proposed text changes
 
@@ -89,4 +89,4 @@ Rik or Tay make these edits; this PR changes none of them. Spec line numbers are
 - Easier: the plan matches reality. 3.7 and 5.1 become build tasks with named starting points and estimates instead of import tasks with nothing to import. Every reused source is permissively licensed and recorded.
 - Harder: three skills are built rather than wrapped, so Phase 3 and Phase 5 carry more work than the roadmap implied, especially the L items (`animation.retarget`, `animation.contact_analysis`, `asset.import`).
 - `asset.import` depends on an approval question: every automated route found uploads permanent assets to Roblox.
-- Revisit if: an implementation turns up after all (then §15's import rule applies again), Roblox ships built-in skills that cover these capabilities, or 0003 is not accepted as proposed.
+- Revisit if: an implementation turns up after all (then §15's import rule applies again), Roblox ships built-in skills that cover these capabilities, or a later record supersedes 0003 (accepted unchanged in PR #5).
