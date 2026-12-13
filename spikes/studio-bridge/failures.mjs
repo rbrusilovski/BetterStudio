@@ -2,10 +2,9 @@
 // Usage: node failures.mjs <C|D|E|F|S|all>   (S = case B follow-up, run only after case B; "all" is C-F)
 // Cases A and B (MCP server off, Studio quit) are run with preflight.mjs / roundtrip.mjs
 // and --out failures/<case>.json while Rik changes Studio's state.
-import { connect, call, pickStudio, saveEvidence, nowIso, round, tryJson, classify, DEFAULT_TIMEOUT_MS } from "./lib.mjs";
+import { connect, call, pickStudio, saveEvidence, nowIso, round, tryJson, classify, DEFAULT_TIMEOUT_MS, EVIDENCE } from "./lib.mjs";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { EVIDENCE } from "./lib.mjs";
 
 const which = (process.argv[2] ?? "all").toUpperCase();
 const conn = await connect();

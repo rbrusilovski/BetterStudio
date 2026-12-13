@@ -1,6 +1,6 @@
 // Phase 3.1: start StudioMCP over stdio, list its tools and the open Studio instances.
 // Usage: node preflight.mjs [--out <relative evidence path>]
-import { connect, call, pickStudio, saveEvidence, nowIso, round, tryJson, STUDIO_MCP } from "./lib.mjs";
+import { connect, pickStudio, saveEvidence, nowIso, round, tryJson, STUDIO_MCP } from "./lib.mjs";
 
 const outIdx = process.argv.indexOf("--out");
 const out = outIdx > 0 ? process.argv[outIdx + 1] : "preflight.json";
