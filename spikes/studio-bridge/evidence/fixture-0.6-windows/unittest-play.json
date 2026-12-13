@@ -1,0 +1,38 @@
+{
+  "capturedAt": "2026-12-13T20:11:09.598Z",
+  "steps": [
+    {
+      "tool": "start_stop_play",
+      "args": {
+        "studio_id": "<studio-id-3>",
+        "is_start": true
+      },
+      "ms": 2651.6,
+      "isError": false,
+      "text": "Game Started",
+      "error": null
+    },
+    {
+      "tool": "execute_luau",
+      "args": {
+        "studio_id": "<studio-id-3>",
+        "datamodel_type": "Server",
+        "code": "return require(game:GetService(\"ServerStorage\").UnitTest.RunUnitTest)(nil, 5)"
+      },
+      "ms": 20,
+      "isError": false,
+      "text": "{\"run\":5,\"failed\":0,\"passed\":5}",
+      "error": null
+    },
+    {
+      "tool": "get_console_output",
+      "args": {
+        "studio_id": "<studio-id-3>"
+      },
+      "ms": 11.6,
+      "isError": false,
+      "text": "ContentId: rbxassetid://203785492 failed due to: Asset type does not match requested type\nContentId: rbxassetid://203785492 failed due to: Asset type does not match requested type\nContentId: rbxassetid://203785492 failed due to: Asset type does not match requested type\n[PASS] FixtureDoorLogic_Test > openCFrame lifts the door and keeps its rotation\n[PASS] FixtureDoorLogic_Test > openCFrame rejects a non-positive lift\n[PASS] FixtureDoorLogic_Test > canUse allows the boundary distance\n[PASS] FixtureDoorLogic_Test > canUse refuses just outside the distance\n[PASS] FixtureDoorLogic_Test > canUse refuses a missing player position\n[SUMMARY] 5 run, 5 passed, 0 failed",
+      "error": null
+    }
+  ]
+}
