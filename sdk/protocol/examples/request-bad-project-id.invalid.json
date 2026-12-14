@@ -1,0 +1,9 @@
+{
+  "envelope_version": 1,
+  "project": "../outside",
+  "session": "agent-a",
+  "operation": {
+    "name": "sync.status",
+    "version": 1
+  }
+}

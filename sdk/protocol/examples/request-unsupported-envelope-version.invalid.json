@@ -1,0 +1,9 @@
+{
+  "envelope_version": 2,
+  "project": "fixture-place",
+  "session": "agent-a",
+  "operation": {
+    "name": "sync.status",
+    "version": 1
+  }
+}

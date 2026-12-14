@@ -13,6 +13,10 @@ The local service every other part plugs into: project identity, the agent conne
 
 Two agent clients each complete a read → edit → test loop on the fixture place, and disconnect and conflict tests pass.
 
+## Before deleting a spike
+
+Decision 0004 rule 2 has the Phase 1 PR that replaces a spike delete it. `spikes/studio-bridge/` still holds the fixture checker, and decision 0001 and the 0.2 survey link to its 0.6 evidence on `main`. Read [its README's "Before deleting this folder"](../../spikes/studio-bridge/README.md#before-deleting-this-folder) first.
+
 ## Subphases
 
 | ID | Subphase | Priority | Track |
@@ -76,6 +80,8 @@ Stop a change if the expected revision moved; after a disconnect, read back the 
 **Pivotal** · Shared
 
 Immutable records tied to a revision. Any new change marks older evidence stale.
+
+**Note for the 1.8 PR review:** check that a `verified` change is backed by a test or readback evidence record of that change (decision 0005, R7). Until 1.8, R7 accepts any evidence ID on the result. Consider per-change evidence IDs.
 
 ### 1.9 Second agent client
 

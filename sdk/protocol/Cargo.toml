@@ -1,0 +1,12 @@
+[package]
+name = "betterstudio-protocol"
+version = "0.0.0"
+description = "BetterStudio operation envelope: the request and result types every part shares (spec §13.3, decision 0005)."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true

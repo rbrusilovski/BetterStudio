@@ -1,0 +1,14 @@
+{
+  "envelope_version": 1,
+  "operation": {
+    "name": "sync.write_script",
+    "version": 1
+  },
+  "dry_run": false,
+  "status": "failed",
+  "acknowledgement": "none",
+  "changes": [],
+  "warnings": [],
+  "evidence_ids": [],
+  "errors": []
+}

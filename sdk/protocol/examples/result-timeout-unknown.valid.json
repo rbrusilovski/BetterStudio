@@ -1,0 +1,34 @@
+{
+  "envelope_version": 1,
+  "operation": {
+    "name": "sync.write_script",
+    "version": 1
+  },
+  "dry_run": false,
+  "status": "failed",
+  "revision_before": "r41",
+  "acknowledgement": "none",
+  "changes": [
+    {
+      "resource": {
+        "kind": "studio_instance",
+        "id": "src/Server/Main.server.luau"
+      },
+      "kind": "modified",
+      "state": "unknown"
+    }
+  ],
+  "warnings": [],
+  "evidence_ids": [],
+  "errors": [
+    {
+      "code": "timeout",
+      "message": "Studio did not answer within 30 s after the write was sent; read the script back before retrying",
+      "resource": {
+        "kind": "studio_instance",
+        "id": "src/Server/Main.server.luau"
+      },
+      "retriable": false
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "envelope_version": 1,
+  "operation": {
+    "name": "sync.write_script",
+    "version": 1
+  },
+  "dry_run": false,
+  "status": "partially_applied",
+  "acknowledgement": "none",
+  "changes": [
+    {
+      "resource": {
+        "kind": "file",
+        "id": "src/Server/Main.server.luau"
+      },
+      "kind": "modified",
+      "state": "planned"
+    }
+  ],
+  "warnings": [],
+  "evidence_ids": [],
+  "errors": [
+    {
+      "code": "timeout",
+      "message": "Studio did not answer",
+      "retriable": false
+    }
+  ]
+}

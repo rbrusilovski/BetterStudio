@@ -2,6 +2,13 @@
 
 JSON Schema files generated from the Rust types registered in `betterstudio_sdk::schemas`. Do not edit them by hand.
 
+| File | Type | What it describes |
+|---|---|---|
+| `request-envelope.schema.json` | `betterstudio_protocol::Request` | An operation request, as BetterStudio accepts it |
+| `result-envelope.schema.json` | `betterstudio_protocol::OperationResult` | An operation result, as BetterStudio writes it |
+
+The types live in [`sdk/protocol/`](../protocol/), with valid and invalid example envelopes in [`sdk/protocol/examples/`](../protocol/examples/). [Decision 0005](../../docs/decisions/0005-operation-envelope.md) explains every field, and lists the rules these files can't check, which need the Rust `validate()`.
+
 Only `gen-schemas` writes here, and it deletes any other `*.schema.json` it finds. Schemas captured from elsewhere, such as the snapshot of Roblox's tool schemas that decision 0001 rule 3 checks against, belong under `adapters/studio/`.
 
 File names are `<lowercase-kebab-case>.schema.json`, and `gen-schemas` refuses any other. The drift check compares files byte for byte, so they must keep LF line endings in every checkout. The repo's `.gitattributes` (`* text=auto eol=lf`) does that on every OS, so keep that line.

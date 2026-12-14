@@ -1,0 +1,429 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OperationResult",
+  "description": "The result of one operation (spec §13.3, §23).",
+  "type": "object",
+  "properties": {
+    "acknowledgement": {
+      "description": "How the changes were confirmed.",
+      "$ref": "#/$defs/Acknowledgement",
+      "default": "none"
+    },
+    "changes": {
+      "description": "Every change planned or made. In a partial or failed real run, the `planned` ones are the\nones that didn't happen and the `unknown` ones may or may not have happened.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Change"
+      }
+    },
+    "dry_run": {
+      "description": "Whether this was a dry run, in which case nothing was applied.",
+      "type": "boolean",
+      "default": false
+    },
+    "envelope_version": {
+      "description": "Envelope format version; `1` today.",
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1
+    },
+    "errors": {
+      "description": "What went wrong, if anything.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/OperationError"
+      }
+    },
+    "evidence_ids": {
+      "description": "Evidence records this operation produced (spec §24). No duplicates.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/EvidenceId"
+      },
+      "uniqueItems": true
+    },
+    "operation": {
+      "description": "The operation that ran.",
+      "$ref": "#/$defs/Operation"
+    },
+    "output": {
+      "description": "The operation's own output, described by its own schema, when it returns data."
+    },
+    "revision_after": {
+      "description": "The new revision, present only when the destination acknowledged the change (spec §23)\nand no change is `unknown` (spec §13.6: until a readback, the last revision known for\nsure is `revision_before`).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Revision"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "revision_before": {
+      "description": "The revision the operation started from, when known.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Revision"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "status": {
+      "description": "How it ended.",
+      "$ref": "#/$defs/Status"
+    },
+    "warnings": {
+      "description": "Things the agent should know that didn't stop the operation.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Warning"
+      }
+    }
+  },
+  "required": [
+    "envelope_version",
+    "operation",
+    "status",
+    "dry_run",
+    "acknowledgement",
+    "changes",
+    "warnings",
+    "evidence_ids",
+    "errors"
+  ],
+  "$defs": {
+    "Acknowledgement": {
+      "description": "How the destination confirmed the changes (spec §23).",
+      "oneOf": [
+        {
+          "description": "`none`: not confirmed.",
+          "type": "string",
+          "const": "none"
+        },
+        {
+          "description": "`destination`: the destination confirmed it received the write.",
+          "type": "string",
+          "const": "destination"
+        },
+        {
+          "description": "`readback`: an independent read of the destination confirmed the state.",
+          "type": "string",
+          "const": "readback"
+        }
+      ]
+    },
+    "Change": {
+      "description": "One change an operation planned or made.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "What kind of change.",
+          "$ref": "#/$defs/ChangeKind"
+        },
+        "resource": {
+          "description": "The resource changed.",
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "state": {
+          "description": "How far the change got.",
+          "$ref": "#/$defs/ChangeState"
+        }
+      },
+      "required": [
+        "resource",
+        "kind",
+        "state"
+      ]
+    },
+    "ChangeKind": {
+      "description": "What kind of change was made to a resource.",
+      "oneOf": [
+        {
+          "description": "`created`: the resource was created.",
+          "type": "string",
+          "const": "created"
+        },
+        {
+          "description": "`modified`: the resource's content or properties changed.",
+          "type": "string",
+          "const": "modified"
+        },
+        {
+          "description": "`deleted`: the resource was deleted.",
+          "type": "string",
+          "const": "deleted"
+        },
+        {
+          "description": "`moved`: the resource moved or was renamed, keeping its ID.",
+          "type": "string",
+          "const": "moved"
+        }
+      ]
+    },
+    "ChangeState": {
+      "description": "How far a change got: one of spec §23's stages, in order `planned`, `written`, `synced`,\n`integrated`, `verified`, or `unknown` when the daemon can't tell.\n\nThe type deliberately has no ordering: `unknown` is not a step on that ladder, so code can't\ncompare it as applied by accident; ask `is_applied()` instead.",
+      "oneOf": [
+        {
+          "description": "`planned`: not applied; planned in a dry run, or not reached in a failed or partial run.",
+          "type": "string",
+          "const": "planned"
+        },
+        {
+          "description": "`written`: reached its first destination, such as a file on disk.",
+          "type": "string",
+          "const": "written"
+        },
+        {
+          "description": "`synced`: the destination it must reach, such as Studio, received it.",
+          "type": "string",
+          "const": "synced"
+        },
+        {
+          "description": "`integrated`: connected to the things that use it.",
+          "type": "string",
+          "const": "integrated"
+        },
+        {
+          "description": "`verified`: an independent read or test confirmed it.",
+          "type": "string",
+          "const": "verified"
+        },
+        {
+          "description": "`unknown`: the daemon can't tell whether the change reached the destination, for example\nafter a `timeout` or `not_connected` partway through the operation (spec §13.6). The agent\nmust read back the actual state before retrying or building on it. Never applied, never\nin a dry run or a `succeeded` result, and never with a `revision_after` (0005 R4, R12).",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "ErrorCode": {
+      "description": "What kind of error (0005 rule 5). Partial failure is not a code: it is status\n`partially_applied` plus an error saying what stopped it.",
+      "oneOf": [
+        {
+          "description": "`capability_unavailable`: the destination can't do this, for example a missing tool or\nan older Studio build (§23).",
+          "type": "string",
+          "const": "capability_unavailable"
+        },
+        {
+          "description": "`permission_denied`: the session, the project settings or the destination refused (§23).",
+          "type": "string",
+          "const": "permission_denied"
+        },
+        {
+          "description": "`not_connected`: the destination isn't reachable (§23). If the connection dropped\npartway, a change that may or may not have landed is `unknown`.",
+          "type": "string",
+          "const": "not_connected"
+        },
+        {
+          "description": "`stale_revision`: `expected_revision` didn't match: a conflict, and the mutation stopped;\n`changes` says what landed before it was found\n(§13.6, §23).",
+          "type": "string",
+          "const": "stale_revision"
+        },
+        {
+          "description": "`invalid_request`: the envelope or the operation's input is malformed (§13.6).",
+          "type": "string",
+          "const": "invalid_request"
+        },
+        {
+          "description": "`unknown_operation`: no operation has this name.",
+          "type": "string",
+          "const": "unknown_operation"
+        },
+        {
+          "description": "`unsupported_version`: the operation or envelope version isn't supported.",
+          "type": "string",
+          "const": "unsupported_version"
+        },
+        {
+          "description": "`path_outside_project`: a path resolves outside the project's configured roots (§13.6).",
+          "type": "string",
+          "const": "path_outside_project"
+        },
+        {
+          "description": "`approval_required`: the action needs a person's separate approval, such as an upload or\npublish (§13.6).",
+          "type": "string",
+          "const": "approval_required"
+        },
+        {
+          "description": "`timeout`: the operation ran out of time; `changes` says what happened, and a change\nthat may or may not have landed is `unknown` (§13.6).",
+          "type": "string",
+          "const": "timeout"
+        },
+        {
+          "description": "`internal`: a bug or unexpected failure inside BetterStudio.",
+          "type": "string",
+          "const": "internal"
+        }
+      ]
+    },
+    "EvidenceId": {
+      "description": "An evidence record an operation produced (spec §24): 1–128 ASCII letters, digits, `_` and `-`, starting with a letter or digit.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])"
+    },
+    "Operation": {
+      "description": "Which operation, at which version.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The operation's name, such as `sync.status`.",
+          "$ref": "#/$defs/OperationName"
+        },
+        "version": {
+          "description": "The version of the operation's input and output.",
+          "$ref": "#/$defs/OperationVersion"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version"
+      ]
+    },
+    "OperationError": {
+      "description": "A structured error (0005 rule 5).",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "What kind of error, for programs.",
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "details": {
+          "description": "Anything more the operation adds, as JSON."
+        },
+        "message": {
+          "description": "What happened, for people.",
+          "type": "string"
+        },
+        "resource": {
+          "description": "The resource it concerns, if any.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResourceRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retriable": {
+          "description": "Whether sending the same request again might succeed.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "retriable"
+      ]
+    },
+    "OperationName": {
+      "description": "An operation's name: two or more dot-separated lowercase segments, each starting with a letter, such as `sync.status` or `animation.contact_analysis`; at most 128 characters.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+(?![\\s\\S])"
+    },
+    "OperationVersion": {
+      "description": "An operation's version: a positive integer. Each operation numbers its own versions.",
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1
+    },
+    "ResourceId": {
+      "description": "A resource's stable ID within its kind (spec §23), not a display name: 1–1024 characters, no control characters or invisible formatting characters (Unicode category Cf, U+2028, U+2029).",
+      "type": "string",
+      "maxLength": 1024,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u0600-\\u0605\\u061C\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u180E\\u200B-\\u200F\\u2028-\\u202E\\u2060-\\u2064\\u2066-\\u206F\\uFEFF\\uFFF9-\\uFFFB\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*(?![\\s\\S])"
+    },
+    "ResourceKind": {
+      "description": "The domain a resource ID lives in, such as `file` or `studio_instance`: 1–64 lowercase letters, digits and `_`, starting with a letter.",
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9_]*(?![\\s\\S])"
+    },
+    "ResourceRef": {
+      "description": "A resource, named by its stable ID within a domain rather than by a display name (spec §23).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The resource's stable ID within that domain.",
+          "$ref": "#/$defs/ResourceId"
+        },
+        "kind": {
+          "description": "The domain the ID lives in, such as `file` or `studio_instance`.",
+          "$ref": "#/$defs/ResourceKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id"
+      ]
+    },
+    "Revision": {
+      "description": "A revision of a project or resource. Opaque: compare exactly, never parse. 1–256 characters, no control characters or invisible formatting characters (Unicode category Cf, U+2028, U+2029).",
+      "type": "string",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u0600-\\u0605\\u061C\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u180E\\u200B-\\u200F\\u2028-\\u202E\\u2060-\\u2064\\u2066-\\u206F\\uFEFF\\uFFF9-\\uFFFB\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*(?![\\s\\S])"
+    },
+    "Status": {
+      "description": "How an operation ended (0005 rule 4).",
+      "oneOf": [
+        {
+          "description": "`succeeded`: everything asked for was done, with no errors.",
+          "type": "string",
+          "const": "succeeded"
+        },
+        {
+          "description": "`partially_applied`: some changes were applied and then something failed; `changes`\nsays which happened.",
+          "type": "string",
+          "const": "partially_applied"
+        },
+        {
+          "description": "`failed`: nothing is known to have been applied. A change the daemon can't account\nfor is reported `unknown`.",
+          "type": "string",
+          "const": "failed"
+        }
+      ]
+    },
+    "Warning": {
+      "description": "Something the agent should know that didn't stop the operation.",
+      "type": "object",
+      "properties": {
+        "message": {
+          "description": "What happened, for people.",
+          "type": "string"
+        },
+        "resource": {
+          "description": "The resource it concerns, if any.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResourceRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "message"
+      ]
+    }
+  }
+}

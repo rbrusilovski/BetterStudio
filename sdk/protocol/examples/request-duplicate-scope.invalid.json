@@ -1,0 +1,30 @@
+{
+  "envelope_version": 1,
+  "project": "fixture-place",
+  "session": "agent-a",
+  "operation": {
+    "name": "sync.write_script",
+    "version": 1
+  },
+  "input": {
+    "path": "src/Server/Main.server.luau",
+    "source": "print(\"hello\")\n"
+  },
+  "expected_revision": "r41",
+  "scope": [
+    {
+      "kind": "file",
+      "id": "src/Server/Main.server.luau"
+    },
+    {
+      "kind": "file",
+      "id": "src/Client/Ui.client.luau"
+    },
+    {
+      "kind": "file",
+      "id": "src/Server/Main.server.luau"
+    }
+  ],
+  "dry_run": false,
+  "idempotency_key": "01J9Z3K8Q2W5RETRY"
+}

@@ -1,0 +1,54 @@
+{
+  "envelope_version": 1,
+  "operation": {
+    "name": "sync.write_scripts",
+    "version": 1
+  },
+  "dry_run": false,
+  "status": "partially_applied",
+  "revision_before": "r41",
+  "acknowledgement": "none",
+  "changes": [
+    {
+      "resource": {
+        "kind": "file",
+        "id": "src/Server/Main.server.luau"
+      },
+      "kind": "modified",
+      "state": "written"
+    },
+    {
+      "resource": {
+        "kind": "file",
+        "id": "src/Shared/Util.luau"
+      },
+      "kind": "modified",
+      "state": "written"
+    },
+    {
+      "resource": {
+        "kind": "file",
+        "id": "src/Client/Ui.client.luau"
+      },
+      "kind": "modified",
+      "state": "planned"
+    }
+  ],
+  "warnings": [],
+  "evidence_ids": [],
+  "errors": [
+    {
+      "resource": {
+        "kind": "file",
+        "id": "src/Client/Ui.client.luau"
+      },
+      "code": "stale_revision",
+      "message": "Expected revision r41, found r43 after two of three scripts were written; the third was not",
+      "details": {
+        "expected": "r41",
+        "found": "r43"
+      },
+      "retriable": false
+    }
+  ]
+}

@@ -7,6 +7,14 @@ the BetterStudio service, and the runtime choice is not the stack decision (that
 
 Results and the write-up: [`docs/survey/0.2-studio-bridge-spike.md`](../../docs/survey/0.2-studio-bridge-spike.md).
 
+## Before deleting this folder
+
+Decision 0004 rule 2 says this spike stays until the Phase 1 PR that replaces it deletes it. Part of it is still in use, so that PR must first:
+
+1. **Move the fixture checker.** `fixture-check.mjs`, `fixture-lib.mjs` and their tests (`fixture-check.test.mjs`, `fixture-lib.test.mjs`) are the only way to check the fixture place against a running Studio, and [`fixtures/roblox/README.md`](../../fixtures/roblox/README.md) tells people to run them from here. `fixture-check.mjs` also imports `lib.mjs` and needs this folder's `package.json`. Move them next to `fixtures/roblox/`, or into whatever replaces this spike, and update that README's commands.
+2. **Repoint the 0.6 evidence links.** [Decision 0001](../../docs/decisions/0001-studio-bridge-route.md)'s 2026-12-13 note and [the 0.2 survey's 0.6 section](../../docs/survey/0.2-studio-bridge-spike.md#results-on-the-06-fixture-windows-2026-12-13) link to `evidence/fixture-0.6-windows/` on `main`. Change those links to a fixed commit before deleting, or they break. The older 0.2 evidence links already point at `bbb6a23` and keep working.
+3. **Add the fixture tests to CI in the same PR.** CI runs only the Rust workspace today. Add one `ubuntu-latest` job to [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml), limited by a paths filter to `fixtures/**` and the checker's new folder, that runs `python -m unittest discover -s fixtures/roblox -p "test_*.py"`, the same for `fixtures/blender`, and `npm ci && node --test` in the checker's folder. The Python tests use only the standard library, and the three suites take about a second. Do this when the checker moves, not before, so the job never points at a folder that's about to be deleted.
+
 ## Requirements
 
 - macOS with Roblox Studio installed at `/Applications/RobloxStudio.app` (override the server path with `STUDIO_MCP_PATH`). On Windows, set `STUDIO_MCP_PATH` to Studio's `StudioMCP.exe`, as [`fixtures/roblox/README.md`](../../fixtures/roblox/README.md) shows.

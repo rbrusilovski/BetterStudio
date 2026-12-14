@@ -10,30 +10,59 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use betterstudio_protocol::{OperationResult, Request};
+use schemars::JsonSchema;
+use schemars::generate::SchemaSettings;
+
 /// File name suffix of every generated schema file.
 pub const SCHEMA_SUFFIX: &str = ".schema.json";
 
-/// One published schema: its file name stem and the schema itself. This shape and
-/// [`registry`] are provisional until roadmap 1.1 settles them (decision 0004 rule 4).
+/// One published schema: its file name stem and the schema itself (decision 0004 rule 4,
+/// shape settled by decision 0005).
 pub struct SchemaEntry {
     /// Lowercase kebab-case; the file is `<name>.schema.json`.
     pub name: &'static str,
-    /// The type's JSON Schema. Generate it with the settings rmcp uses for MCP tools
-    /// (`SchemaSettings::draft2020_12()`, plus `.for_serialize()` for results), so the file
-    /// matches what MCP clients see; roadmap 1.1 makes the final call.
+    /// The type's JSON Schema, made with [`input_schema`] for what BetterStudio reads or
+    /// [`output_schema`] for what it writes, so the file matches what MCP clients see.
     pub schema: schemars::Schema,
 }
 
-/// Every type whose JSON Schema is published in `sdk/schemas/`.
-///
-/// Empty until roadmap 1.1 adds the request and result envelope types (spec §13.3). See
-/// [`SchemaEntry::schema`] for how to generate each schema.
+/// Every type whose JSON Schema is published in `sdk/schemas/`: the request and result envelope
+/// (spec §13.3, decision 0005).
 pub fn registry() -> Vec<SchemaEntry> {
-    Vec::new()
+    vec![
+        SchemaEntry {
+            name: "request-envelope",
+            schema: input_schema::<Request>(),
+        },
+        SchemaEntry {
+            name: "result-envelope",
+            schema: output_schema::<OperationResult>(),
+        },
+    ]
+}
+
+/// The schema of what `T` accepts when deserialized: draft 2020-12, the settings rmcp 3.13.0
+/// uses for MCP tool input schemas (decision 0005 rule 9).
+pub fn input_schema<T: JsonSchema>() -> schemars::Schema {
+    SchemaSettings::draft2020_12()
+        .into_generator()
+        .into_root_schema_for::<T>()
+}
+
+/// The schema of what `T` writes when serialized: draft 2020-12 with `for_serialize`, the
+/// settings rmcp 3.13.0 uses for MCP tool output schemas (decision 0005 rule 9). A field with a
+/// default that is always written is `required` here, though readers may treat it as optional.
+pub fn output_schema<T: JsonSchema>() -> schemars::Schema {
+    SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<T>()
 }
 
 /// Renders entries as file name → contents: pretty-printed JSON with LF line endings and
-/// exactly one trailing newline, so the files compare equal on every OS.
+/// exactly one trailing newline, so the files compare equal on every OS. Characters outside the
+/// Basic Multilingual Plane are written as JSON `\uXXXX\uXXXX` escapes (see `escape_astral`).
 pub fn render(entries: &[SchemaEntry]) -> BTreeMap<String, String> {
     entries
         .iter()
@@ -49,9 +78,31 @@ pub fn render(entries: &[SchemaEntry]) -> BTreeMap<String, String> {
                 schemars::Schema::try_from(value).expect("sorting keys keeps a valid schema");
             let json = serde_json::to_string_pretty(&schema)
                 .expect("a JSON Schema value always serializes");
-            (format!("{}{SCHEMA_SUFFIX}", entry.name), json + "\n")
+            (
+                format!("{}{SCHEMA_SUFFIX}", entry.name),
+                escape_astral(&json) + "\n",
+            )
         })
         .collect()
+}
+
+/// Rewrites every character above U+FFFF as a JSON UTF-16 escape pair, which reads back as the
+/// same character. Opaque ID patterns (decision 0005 rule 6) hold astral characters literally,
+/// because no escape for them means the same in Rust, Python and ECMAScript regular expressions;
+/// some of those are invisible tag characters, and the escape keeps them visible in the file.
+/// Outside strings, JSON is ASCII, so this only touches string contents.
+fn escape_astral(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if u32::from(c) <= 0xFFFF {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    out
 }
 
 /// Reads every `*.schema.json` file in `dir` byte for byte, so a copy saved with CRLF line
@@ -193,6 +244,16 @@ mod tests {
             .iter()
             .map(|(name, contents)| (name.to_string(), contents.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn render_escapes_astral_characters() {
+        assert_eq!(
+            escape_astral("\"a\u{E0001}😀é\""),
+            r#""a\udb40\udc01\ud83d\ude00é""#
+        );
+        let back: String = serde_json::from_str(&escape_astral("\"\u{E0001}😀\"")).unwrap();
+        assert_eq!(back, "\u{E0001}😀");
     }
 
     #[test]
