@@ -8,6 +8,8 @@ JSON Schema files generated from the Rust types registered in `betterstudio_sdk:
 | `result-envelope.schema.json` | `betterstudio_protocol::OperationResult` | An operation result, as BetterStudio writes it |
 | `project-file.schema.json` | `betterstudio_protocol::ProjectFile` | The project identity file, `.betterstudio/project.json`, as BetterStudio accepts it ([decision 0006](../../docs/decisions/0006-core-daemon-and-channel.md) rule 6) |
 | `operation-descriptor.schema.json` | `betterstudio_protocol::OperationDescriptor` | One operation as the daemon's registry lists it: side effects, access, duration, cost and its input and output schemas ([decision 0006](../../docs/decisions/0006-core-daemon-and-channel.md) rule 9) |
+| `channel-hello.schema.json` | `betterstudio_protocol::channel::Hello` | The first frame a client sends on the daemon's channel: protocol version, client, project folder, access and scope ([decision 0006](../../docs/decisions/0006-core-daemon-and-channel.md) rule 4) |
+| `channel-welcome.schema.json` | `betterstudio_protocol::channel::HelloReply` | The daemon's answer to a hello: a `welcome` with the new session, or `refused` with a 0005 error ([decision 0006](../../docs/decisions/0006-core-daemon-and-channel.md) rule 4) |
 
 The types live in [`sdk/protocol/`](../protocol/), with valid and invalid example envelopes in [`sdk/protocol/examples/`](../protocol/examples/). [Decision 0005](../../docs/decisions/0005-operation-envelope.md) explains every field, and lists the rules these files can't check, which need the Rust `validate()`.
 
