@@ -28,8 +28,8 @@ use crate::state::DaemonState;
 pub const DEFAULT_IDEMPOTENCY_CAP: usize = 1000;
 
 /// The operation a result names when the request's own `operation` can't be read (decision 0006
-/// rule 4).
-pub const UNREADABLE_OPERATION: &str = "daemon.unreadable_request";
+/// rule 4). Defined in `betterstudio_protocol::channel`, so clients can recognise it.
+pub const UNREADABLE_OPERATION: &str = betterstudio_protocol::channel::UNREADABLE_OPERATION;
 
 /// Runs requests for sessions against a registry.
 #[derive(Debug)]

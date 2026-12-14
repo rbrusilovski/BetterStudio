@@ -28,6 +28,11 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// The most bytes one frame may hold, not counting its `\n`: 16 MiB (decision 0006 rule 4).
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
+/// The operation a result names when the daemon couldn't read the request's own `operation`
+/// (a frame over the cap, a malformed line), or when the request stopped unexpectedly, version 1
+/// (decision 0006 rule 4).
+pub const UNREADABLE_OPERATION: &str = "daemon.unreadable_request";
+
 /// The environment variable that replaces the daemon's address, read by the daemon and by
 /// clients: a socket path on Unix, a full pipe name (`\\.\pipe\…`) on Windows (decision 0006
 /// rule 2).

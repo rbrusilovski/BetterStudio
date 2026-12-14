@@ -31,7 +31,7 @@ use std::time::Duration;
 use betterstudio_protocol::channel::ADDRESS_ENV;
 use betterstudio_protocol::channel::{
     Address, AddressEnv, AddressError, AddressOs, AddressUser, FrameDecoder, Hello, HelloReply,
-    MAX_FRAME_BYTES, Welcome, encode_frame, resolve_address,
+    MAX_FRAME_BYTES, UNREADABLE_OPERATION, Welcome, encode_frame, resolve_address,
 };
 use betterstudio_protocol::{
     ENVELOPE_VERSION, EnvelopeError, Operation, OperationError, OperationName, OperationResult,
@@ -55,7 +55,8 @@ pub enum ClientError {
     Io(io::Error),
     /// The daemon didn't answer in time.
     Timeout,
-    /// The daemon closed the connection.
+    /// The daemon closed the connection, or an earlier timeout, channel failure, frame over the
+    /// cap or out-of-step result left this connection unusable. Reconnect to go on.
     Closed,
     /// The daemon sent a frame longer than the cap.
     FrameTooLong,
@@ -63,6 +64,14 @@ pub enum ClientError {
     Refused(OperationError),
     /// The daemon sent something that isn't a valid frame of the kind expected.
     Malformed(String),
+    /// The daemon answered a request with a result for another operation, so the connection is
+    /// out of step and is closed.
+    WrongResult {
+        /// The operation the request named.
+        expected: Operation,
+        /// The operation the result named.
+        got: Operation,
+    },
 }
 
 impl fmt::Display for ClientError {
@@ -83,6 +92,15 @@ impl fmt::Display for ClientError {
                 )
             }
             ClientError::Malformed(reason) => write!(f, "the daemon sent a bad frame: {reason}"),
+            ClientError::WrongResult { expected, got } => write!(
+                f,
+                "the daemon answered {} version {} with a result for {} version {}; the \
+                 connection is closed",
+                expected.name.as_str(),
+                expected.version.get(),
+                got.name.as_str(),
+                got.version.get()
+            ),
         }
     }
 }
@@ -130,17 +148,24 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
 /// A raw connection to the daemon: frames in and out, no handshake. Most callers want
 /// [`Client`]; this is for tools and tests that need to send what a [`Client`] wouldn't.
+///
+/// After a [`ClientError::Timeout`], [`ClientError::Io`], [`ClientError::FrameTooLong`] or
+/// [`ClientError::Closed`], the connection is broken: half a frame may be on the wire, or a late
+/// answer may still come and be taken for the next one. Every later call returns
+/// [`ClientError::Closed`]; reconnect to go on.
 pub struct Connection {
     stream: Pin<Box<dyn Stream>>,
     decoder: FrameDecoder,
     chunk: Vec<u8>,
     timeout: Duration,
+    broken: bool,
 }
 
 impl fmt::Debug for Connection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Connection")
             .field("timeout", &self.timeout)
+            .field("broken", &self.broken)
             .finish_non_exhaustive()
     }
 }
@@ -156,7 +181,34 @@ impl Connection {
             decoder: FrameDecoder::new(MAX_FRAME_BYTES),
             chunk: vec![0; READ_CHUNK],
             timeout,
+            broken: false,
         })
+    }
+
+    /// Whether an earlier error left this connection unusable; every call then returns
+    /// [`ClientError::Closed`].
+    pub fn is_broken(&self) -> bool {
+        self.broken
+    }
+
+    /// Marks the connection unusable: later calls return [`ClientError::Closed`].
+    fn break_off(&mut self) {
+        self.broken = true;
+    }
+
+    /// Passes `result` through, marking the connection broken if it is an error after which
+    /// the stream can't be trusted to be in step.
+    fn check<T>(&mut self, result: Result<T, ClientError>) -> Result<T, ClientError> {
+        if let Err(
+            ClientError::Timeout
+            | ClientError::Io(_)
+            | ClientError::FrameTooLong
+            | ClientError::Closed,
+        ) = &result
+        {
+            self.break_off();
+        }
+        result
     }
 
     /// Sends `bytes` and a `\n` as one frame. The bytes must not hold a `\n`.
@@ -167,17 +219,32 @@ impl Connection {
 
     /// Sends `bytes` exactly as given, with no `\n` added, for a caller that frames them itself.
     pub async fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), ClientError> {
-        tokio::time::timeout(self.timeout, async {
+        if self.broken {
+            return Err(ClientError::Closed);
+        }
+        let sent = tokio::time::timeout(self.timeout, async {
             self.stream.write_all(bytes).await?;
             self.stream.flush().await
         })
-        .await
-        .map_err(|_| ClientError::Timeout)??;
-        Ok(())
+        .await;
+        let sent = match sent {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => Err(ClientError::Io(err)),
+            Err(_) => Err(ClientError::Timeout),
+        };
+        self.check(sent)
     }
 
     /// Reads the next frame, without its `\n`, waiting at most the timeout.
     pub async fn read_frame(&mut self) -> Result<Vec<u8>, ClientError> {
+        if self.broken {
+            return Err(ClientError::Closed);
+        }
+        let read = self.read_frame_inner().await;
+        self.check(read)
+    }
+
+    async fn read_frame_inner(&mut self) -> Result<Vec<u8>, ClientError> {
         let deadline = tokio::time::Instant::now() + self.timeout;
         loop {
             match self.decoder.next_frame() {
@@ -316,10 +383,26 @@ impl Client {
     }
 
     /// Sends `request` and reads its result, checked with `OperationResult::from_json`.
+    ///
+    /// The result must name the request's operation and version, or
+    /// `daemon.unreadable_request` version 1 (the daemon couldn't read it, decision 0006 rule
+    /// 4); anything else means the connection is out of step, so it is broken and this returns
+    /// [`ClientError::WrongResult`]. After a timeout the connection is broken too, so a late
+    /// answer is never taken for the next request's.
     pub async fn call(&mut self, request: &Request) -> Result<OperationResult, ClientError> {
         let bytes = encode_frame(request).map_err(|err| ClientError::Malformed(err.to_string()))?;
         self.connection.send_bytes(&bytes).await?;
-        self.connection.read_result().await
+        let result = self.connection.read_result().await?;
+        let unreadable = result.operation.name.as_str() == UNREADABLE_OPERATION
+            && result.operation.version.get() == 1;
+        if result.operation != request.operation && !unreadable {
+            self.connection.break_off();
+            return Err(ClientError::WrongResult {
+                expected: request.operation.clone(),
+                got: result.operation,
+            });
+        }
+        Ok(result)
     }
 
     /// The raw connection, to send frames a [`Request`] can't hold.
@@ -382,6 +465,115 @@ mod tests {
             std::future::pending::<()>().await;
         });
         (socket, address)
+    }
+
+    const WELCOME: &str = "{\"type\":\"welcome\",\"protocol_version\":1,\"session\":\"s1\",\
+        \"project\":\"p1\",\"access\":\"read_only\",\"envelope_version\":1,\
+        \"daemon_version\":\"0.0.0\",\"max_frame_bytes\":16777216,\"roots_outside_project\":[]}\n";
+
+    /// A succeeded result for operation `name`, version 1, as one frame.
+    fn result_frame(name: &str) -> String {
+        let status = if name == UNREADABLE_OPERATION {
+            "\"status\":\"failed\",\"errors\":[{\"code\":\"invalid_request\",\"message\":\"x\"}]"
+        } else {
+            "\"status\":\"succeeded\""
+        };
+        format!(
+            "{{\"envelope_version\":1,\"operation\":{{\"name\":\"{name}\",\"version\":1}},\
+             \"dry_run\":false,{status},\"acknowledgement\":\"none\"}}\n"
+        )
+    }
+
+    /// A fake daemon that answers the hello with a welcome, then answers each request line,
+    /// in order, with the next of `replies` after waiting its delay. Keeps the connection open
+    /// until the test ends.
+    async fn scripted_daemon(replies: Vec<(Duration, String)>) -> (TempSocket, Address) {
+        use tokio::io::AsyncBufReadExt;
+        let socket = TempSocket::new();
+        let listener = UnixListener::bind(&socket.0).unwrap();
+        let address = socket.address();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let mut lines = tokio::io::BufReader::new(read).lines();
+            let _hello = lines.next_line().await;
+            write.write_all(WELCOME.as_bytes()).await.unwrap();
+            for (delay, reply) in replies {
+                if !matches!(lines.next_line().await, Ok(Some(_))) {
+                    break;
+                }
+                tokio::time::sleep(delay).await;
+                if write.write_all(reply.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+            std::future::pending::<()>().await;
+        });
+        (socket, address)
+    }
+
+    #[tokio::test]
+    async fn a_late_answer_breaks_the_connection_instead_of_answering_the_next_call() {
+        // The first answer comes after the client gave up; the second would be on time.
+        let (_dir, address) = scripted_daemon(vec![
+            (Duration::from_millis(600), result_frame("project.info")),
+            (Duration::ZERO, result_frame("daemon.status")),
+        ])
+        .await;
+        let mut client = Client::connect(&address, &hello(), Duration::from_millis(200))
+            .await
+            .unwrap();
+        let first = client.request("project.info", 1, serde_json::json!({}));
+        let err = client.call(&first).await.unwrap_err();
+        assert!(matches!(err, ClientError::Timeout), "{err}");
+        assert!(client.connection().is_broken());
+
+        // Wait until the late answer has surely arrived: it must not become this call's result.
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        let second = client.request("daemon.status", 1, serde_json::json!({}));
+        let err = client.call(&second).await.unwrap_err();
+        assert!(matches!(err, ClientError::Closed), "{err}");
+        let err = client.connection().read_frame().await.unwrap_err();
+        assert!(matches!(err, ClientError::Closed), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_result_for_another_operation_breaks_the_connection() {
+        let (_dir, address) = scripted_daemon(vec![
+            (Duration::ZERO, result_frame("daemon.status")),
+            (Duration::ZERO, result_frame("project.info")),
+        ])
+        .await;
+        let mut client = Client::connect(&address, &hello(), DEFAULT_TIMEOUT)
+            .await
+            .unwrap();
+        let request = client.request("project.info", 1, serde_json::json!({}));
+        let err = client.call(&request).await.unwrap_err();
+        let ClientError::WrongResult { expected, got } = &err else {
+            panic!("expected WrongResult, got {err}");
+        };
+        assert_eq!(expected.name.as_str(), "project.info");
+        assert_eq!(got.name.as_str(), "daemon.status");
+        let err = client.call(&request).await.unwrap_err();
+        assert!(matches!(err, ClientError::Closed), "{err}");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_request_result_answers_any_call() {
+        let (_dir, address) = scripted_daemon(vec![
+            (Duration::ZERO, result_frame(UNREADABLE_OPERATION)),
+            (Duration::ZERO, result_frame("project.info")),
+        ])
+        .await;
+        let mut client = Client::connect(&address, &hello(), DEFAULT_TIMEOUT)
+            .await
+            .unwrap();
+        let request = client.request("project.info", 1, serde_json::json!({}));
+        let result = client.call(&request).await.unwrap();
+        assert_eq!(result.operation.name.as_str(), UNREADABLE_OPERATION);
+        assert!(!client.connection().is_broken());
+        let result = client.call(&request).await.unwrap();
+        assert_eq!(result.operation.name.as_str(), "project.info");
     }
 
     #[tokio::test]
