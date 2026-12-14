@@ -24,6 +24,8 @@ Only the current OS user can connect (0006 rule 3). Clients check the other way 
 
 `BETTERSTUDIO_DAEMON_ADDR` replaces the address, for the daemon and for clients: a socket path on macOS and Linux, a full pipe name (`\\.\pipe\…`) on Windows. On Unix the socket's folder must be the user's own with mode 0700; the daemon creates it if it is missing, and holds a lock on `<socket name>.lock` there (`daemon.sock.lock`) while it runs, so two daemons starting at once can't both take the address.
 
+On Windows, SDK clients (`betterstudio_sdk::client`) need `BETTERSTUDIO_DAEMON_ADDR` set to the daemon's pipe name for now: the default pipe name holds the user's SID, which the SDK can't read until it has a Windows API dependency, and adding `windows-sys` to the SDK is waiting on a decision. The daemon computes the default pipe name itself.
+
 The channel carries newline-delimited JSON: a `hello` (schema `sdk/schemas/channel-hello.schema.json`), the daemon's `welcome` or `refused` (`channel-welcome.schema.json`), then request and result envelopes (decision 0005), at most 16 MiB per frame. The `welcome` lists the project's roots outside its folder in `roots_outside_project`; a client shows them to the person, since a project file from someone else's repository chooses them.
 
 ## Operations
