@@ -74,7 +74,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 1.2 | Check the draft against the spec, 0003 rule 7 and 0005 rule 10 | [x] | Boss re-check: 22/22 terms found; Questions table present; no diff to spec, ROADMAP, phases or 0000-0005 vs main 44491aa. |
 | 2.1 | Core crate dependencies (mechanical) | [x] | df3cd35 mechanical (Cargo.toml, core/Cargo.toml, Cargo.lock only). New lock names: uuid, tempfile and their trees (futures-* via uuid's wasm getrandom/js-sys, rustix/errno/linux-raw-sys/fastrand, windows-sys via tempfile). tokio and windows-sys added by worker-1.2b. |
 | 2.2 | Project identity file | [x] | cargo test -p betterstudio-core --locked project:: → 14 passed, 0 failed. Schema in mechanical ebe0ba4; sdk drift test passes. |
-| 2.3 | Path scoping | [~] | Linux: cargo test -p betterstudio-core --locked paths:: → 21 passed, 0 failed. Windows (17 paths::windows::) and macOS (3 paths::macos::) cases waiting on the draft PR's CI. |
+| 2.3 | Path scoping | [x] | Linux: paths:: → 21 passed. CI run 49247194059 at 36d1a9a: windows-latest job 151507953552 shows all 17 paths::windows:: tests ok plus the 4 shared symlink tests ok; macos-latest job 151507953820 shows all 3 paths::macos:: tests ok. Both jobs success. |
 | 3.1 | Operation registry | [x] | registry:: → 6 passed. Schema in mechanical 371974a. |
 | 3.2 | Sessions and permission checks | [x] | session:: → 5 passed; permissions:: → 11 passed (run as two filters; cargo takes one). |
 | 3.3 | Dispatcher: dry run, idempotency, result validation | [x] | dispatch:: → 22 passed. Boss full chain: fmt OK, clippy -D warnings clean, workspace 166 passed 0 failed, sdk preserve_order 22 passed. |

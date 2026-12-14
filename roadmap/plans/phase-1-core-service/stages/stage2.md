@@ -79,9 +79,9 @@ This is the stage most likely to go wrong (path handling differs per OS and is a
 
 **Completion criteria:**
 - [x] Local tests pass
-- [ ] CI shows the Windows and macOS cases by name, all `ok` (recorded by the boss after the draft PR's first CI run)
+- [x] CI shows the Windows and macOS cases by name, all `ok` (recorded by the boss after the draft PR's first CI run)
 - [x] No operation in the crate reads or writes a project path without going through `resolve` (`git grep -n "std::fs::" core/src` lists only `project.rs` and `paths.rs`, and the worker explains each)
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Linux: cargo test -p betterstudio-core --locked paths:: → 21 passed, 0 failed. Windows (17 paths::windows::) and macOS (3 paths::macos::) cases waiting on the draft PR's CI.
+**Notes:** Linux: paths:: → 21 passed. CI run 49247194059 at 36d1a9a: windows-latest job 151507953552 shows all 17 paths::windows:: tests ok plus the 4 shared symlink tests ok; macos-latest job 151507953820 shows all 3 paths::macos:: tests ok. Both jobs success.
