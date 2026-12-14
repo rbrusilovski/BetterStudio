@@ -2,7 +2,8 @@
 //! Linux ([`unix`]), a named pipe on Windows ([`windows`]), both open only to the same OS user,
 //! and one connection loop shared by both.
 //!
-//! On each connection: the first frame must be a [`Hello`]; the daemon opens the project and a
+//! On each connection: the first frame must be a [`Hello`], sent within
+//! [`ChannelOptions::hello_timeout`]; the daemon opens the project and a
 //! session and answers [`Welcome`], or answers `refused` and closes. Then each request line gets
 //! one result line, in order, one request at a time. A line that isn't a valid request gets an
 //! `invalid_request` result and the connection stays open; a frame longer than the cap gets an
@@ -57,6 +58,9 @@ const LINGER: Duration = Duration::from_secs(1);
 /// How many bytes one read takes from a connection.
 const READ_CHUNK: usize = 64 * 1024;
 
+/// How long a new connection may take to send its hello before it is refused and closed.
+pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Settings for [`serve`].
 #[derive(Debug, Clone, Copy)]
 pub struct ChannelOptions {
@@ -64,6 +68,8 @@ pub struct ChannelOptions {
     pub max_frame_bytes: usize,
     /// How long in-flight requests may run once the daemon is stopping: [`DRAIN_TIMEOUT`].
     pub drain_timeout: Duration,
+    /// How long a new connection may take to send its hello: [`HELLO_TIMEOUT`].
+    pub hello_timeout: Duration,
 }
 
 impl Default for ChannelOptions {
@@ -71,6 +77,7 @@ impl Default for ChannelOptions {
         Self {
             max_frame_bytes: MAX_FRAME_BYTES,
             drain_timeout: DRAIN_TIMEOUT,
+            hello_timeout: HELLO_TIMEOUT,
         }
     }
 }
@@ -336,7 +343,18 @@ async fn connection<S>(
     let first = tokio::select! {
         biased;
         _ = stopped(&mut stop) => return,
-        frame = reader.next(&mut stream) => frame,
+        frame = tokio::time::timeout(options.hello_timeout, reader.next(&mut stream)) => frame,
+    };
+    let Ok(first) = first else {
+        let refusal = refused(error(
+            ErrorCode::InvalidRequest,
+            &format!(
+                "no hello within {} s of connecting",
+                options.hello_timeout.as_secs_f64()
+            ),
+        ));
+        write_last(stream, &refusal).await;
+        return;
     };
     let frame = match first {
         Ok(Some(frame)) => frame,

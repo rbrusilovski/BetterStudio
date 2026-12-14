@@ -240,6 +240,31 @@ async fn a_relative_project_root_or_another_protocol_version_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_sends_no_hello_in_time_is_refused_and_closed() {
+    let options = ChannelOptions {
+        hello_timeout: Duration::from_millis(200),
+        ..ChannelOptions::default()
+    };
+    let server = TestServer::start_with(Registry::builtin(), options).await;
+    let mut connection = raw(&server).await;
+    let reply: Value = serde_json::from_slice(&connection.read_frame().await.unwrap()).unwrap();
+    assert_eq!(reply["type"], "refused");
+    assert_eq!(reply["error"]["code"], "invalid_request");
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no hello"),
+        "{reply}"
+    );
+    assert!(matches!(
+        connection.read_frame().await,
+        Err(ClientError::Closed | ClientError::Io(_))
+    ));
+    assert_eq!(server.sessions(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_frame_of_exactly_the_cap_is_read() {
     let server = TestServer::start().await;
     let project = project_dir(AccessLevel::ReadWrite);
