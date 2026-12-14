@@ -6,4 +6,5 @@
 mod connection;
 mod contract;
 mod fake;
+mod probe;
 mod support;

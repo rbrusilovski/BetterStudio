@@ -74,3 +74,17 @@ pub fn process_exists(pid: u32) -> bool {
             .success()
     }
 }
+
+/// An adapter whose server is the fake, in `scenario`, logging to `log`.
+pub fn adapter(scenario: &str, log: &LogDir) -> betterstudio_adapter_studio::StudioAdapter {
+    use betterstudio_adapter_studio::connection::{ConnectionConfig, LaunchCommand, LaunchPlan};
+    let mut config = ConnectionConfig::new(LaunchPlan::Command(
+        LaunchCommand::program(fake_bin()).with_args(fake_args(scenario, log)),
+    ));
+    config.call_timeout = std::time::Duration::from_secs(5);
+    config.init_timeout = std::time::Duration::from_secs(5);
+    betterstudio_adapter_studio::StudioAdapter::new(config)
+}
+
+/// The fake's one Studio.
+pub const STUDIO: &str = "<studio-id-1>";
