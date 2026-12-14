@@ -56,9 +56,10 @@ pub enum RuleViolation {
     /// (spec §23: "Record a new revision only when the destination acknowledges the change or
     /// independent inspection confirms it").
     UnacknowledgedRevision,
-    /// R7: a `verified` change needs `acknowledgement` `readback` (spec §23: verified means
-    /// confirmed by an independent read, not just written).
-    VerifiedWithoutReadback,
+    /// R7: a `verified` change needs `acknowledgement` `readback` or at least one evidence ID
+    /// (spec §23: verified means an independent read or a test confirmed it, not just that it
+    /// was written; a test's record is evidence, §24).
+    VerifiedWithoutConfirmation,
     /// R8: `evidence_ids` has no duplicates (spec §24).
     DuplicateEvidenceId {
         /// The ID listed more than once.
@@ -86,7 +87,7 @@ impl RuleViolation {
             RuleViolation::DryRunApplied => "dry_run_applied",
             RuleViolation::SucceededWithPlannedChanges => "succeeded_with_planned_changes",
             RuleViolation::UnacknowledgedRevision => "unacknowledged_revision",
-            RuleViolation::VerifiedWithoutReadback => "verified_without_readback",
+            RuleViolation::VerifiedWithoutConfirmation => "verified_without_confirmation",
             RuleViolation::DuplicateEvidenceId { .. } => "duplicate_evidence_id",
             RuleViolation::StaleRevisionNotStopped => "stale_revision_not_stopped",
             RuleViolation::AcknowledgedWithoutAppliedChange => {
@@ -133,9 +134,10 @@ impl fmt::Display for RuleViolation {
             RuleViolation::UnacknowledgedRevision => {
                 write!(f, "revision_after needs an acknowledgement other than none")
             }
-            RuleViolation::VerifiedWithoutReadback => {
-                write!(f, "a verified change needs acknowledgement readback")
-            }
+            RuleViolation::VerifiedWithoutConfirmation => write!(
+                f,
+                "a verified change needs acknowledgement readback or at least one evidence ID"
+            ),
             RuleViolation::DuplicateEvidenceId { id } => {
                 write!(f, "evidence_ids lists {id} more than once")
             }
@@ -254,9 +256,12 @@ impl OperationResult {
         if self.revision_after.is_some() && self.acknowledgement == Acknowledgement::None {
             violations.push(RuleViolation::UnacknowledgedRevision);
         }
-        // R7: verified means read back.
-        if any_in(ChangeState::Verified) && self.acknowledgement != Acknowledgement::Readback {
-            violations.push(RuleViolation::VerifiedWithoutReadback);
+        // R7: verified means read back or tested, with evidence.
+        if any_in(ChangeState::Verified)
+            && self.acknowledgement != Acknowledgement::Readback
+            && self.evidence_ids.is_empty()
+        {
+            violations.push(RuleViolation::VerifiedWithoutConfirmation);
         }
         // R8: each evidence ID once.
         let mut seen = HashSet::new();
@@ -583,10 +588,20 @@ mod result {
     }
 
     #[test]
-    fn r7_verified_without_readback() {
+    fn valid_verified_by_a_test_with_evidence() {
+        // Confirmed by a scenario test: a destination acknowledgement and the test's evidence.
         let mut result = succeeded();
         result.changes = vec![change(ChangeState::Verified)];
-        assert_breaks(&result, RuleViolation::VerifiedWithoutReadback);
+        assert!(!result.evidence_ids.is_empty());
+        assert_eq!(result.validate(), Ok(()));
+    }
+
+    #[test]
+    fn r7_verified_without_confirmation() {
+        let mut result = succeeded();
+        result.changes = vec![change(ChangeState::Verified)];
+        result.evidence_ids.clear();
+        assert_breaks(&result, RuleViolation::VerifiedWithoutConfirmation);
     }
 
     #[test]

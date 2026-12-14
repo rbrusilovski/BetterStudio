@@ -65,7 +65,7 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
    | `evidence_ids` | array of `EvidenceId` strings | always | Evidence records this operation produced (§24). No duplicates |
    | `errors` | array of errors | always | Structured errors (rule 5) |
 
-   The §23 states are ordered: `planned` (not applied), `written` (the change reached its first destination, such as a file on disk), `synced` (the destination it must reach, such as Studio, received it), `integrated` (it is connected to the things that use it), `verified` (an independent read or test confirmed it). A change is **applied** once it is `written` or later. In a partial or failed real run, the `planned` changes are the ones that didn't happen; that is how a partially applied result "says which changes occurred".
+   The §23 states are ordered: `planned` (not applied), `written` (the change reached its first destination, such as a file on disk), `synced` (the destination it must reach, such as Studio, received it), `integrated` (it is connected to the things that use it), `verified` (an independent read or test confirmed it: the result has a `readback` acknowledgement, or names the test's evidence in `evidence_ids`, R7). A change is **applied** once it is `written` or later. In a partial or failed real run, the `planned` changes are the ones that didn't happen; that is how a partially applied result "says which changes occurred".
 
    `output` is not in the plan for 1.1 and was added here: without it a read-only operation such as `sync.status` has nowhere to put its answer. The envelope doesn't look inside it, as with `input`.
 
@@ -79,7 +79,7 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
    | R4 | `dry_run` ⇒ every change is `planned` and `revision_after` is absent | `dry_run_applied` | §13.3 dry-run preference |
    | R5 | a real run that `succeeded` has no `planned` change | `succeeded_with_planned_changes` | §13.3: a successful real run reports what happened |
    | R6 | `revision_after` present ⇒ `acknowledgement` is not `none` | `unacknowledged_revision` | §23 "only when the destination acknowledges" |
-   | R7 | a change in state `verified` ⇒ `acknowledgement` is `readback` | `verified_without_readback` | §23: verified means confirmed, not just written |
+   | R7 | a change in state `verified` ⇒ `acknowledgement` is `readback` or `evidence_ids` is not empty | `verified_without_confirmation` | §23: verified means an independent read or a test confirmed it, not just that it was written; a test's record is evidence (§24) |
    | R8 | `evidence_ids` has no duplicates | `duplicate_evidence_id` | §24 |
    | R9 | an error with code `stale_revision` ⇒ status `failed` and no change is applied | `stale_revision_not_stopped` | §13.6 "stop the mutation" |
    | R10 | `envelope_version` is one this crate supports | `unsupported_envelope_version` | rule 8 |
@@ -178,7 +178,7 @@ The schema files check every field's type, the ID formats in rule 6, required fi
 | R4 | `dry_run_applied` | `result-dry-run-applied`, `result-dry-run-with-revision-after` |
 | R5 | `succeeded_with_planned_changes` | `result-succeeded-with-planned-change` |
 | R6 | `unacknowledged_revision` | `result-unacknowledged-revision` |
-| R7 | `verified_without_readback` | `result-verified-without-readback` |
+| R7 | `verified_without_confirmation` | `result-verified-without-confirmation` |
 | R9 | `stale_revision_not_stopped` | `result-stale-revision-not-stopped` |
 | R11 | `acknowledged_without_applied_change` | `result-failed-with-revision-after`, `result-dry-run-acknowledged` |
 

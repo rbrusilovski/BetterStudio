@@ -92,8 +92,8 @@ const INVALID: &[(&str, Expect)] = &[
         Rule("unacknowledged_revision"),
     ),
     (
-        "result-verified-without-readback.invalid.json",
-        Rule("verified_without_readback"),
+        "result-verified-without-confirmation.invalid.json",
+        Rule("verified_without_confirmation"),
     ),
     (
         "result-duplicate-evidence-id.invalid.json",
