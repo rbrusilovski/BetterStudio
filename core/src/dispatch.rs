@@ -623,12 +623,23 @@ mod tests {
     #[derive(Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     struct FlakyInput {
-        /// Whether one change was written before the retriable error.
-        partial: bool,
+        mode: FlakyMode,
     }
 
-    /// `test.flaky`: counts its calls and fails with a retriable `timeout`, after writing one
-    /// change when `partial` is set.
+    /// What `test.flaky` leaves behind before its retriable error.
+    #[derive(Clone, Copy, Deserialize, JsonSchema)]
+    #[serde(rename_all = "snake_case")]
+    enum FlakyMode {
+        /// No change: the handler returns only the error.
+        Clean,
+        /// One change `written`, so the result is `partially_applied`.
+        Partial,
+        /// One change whose state is `unknown`, so the result is `failed`.
+        Unknown,
+    }
+
+    /// `test.flaky`: counts its calls and fails with a retriable `timeout`, after leaving one
+    /// change as its `mode` says.
     struct Flaky(Arc<AtomicUsize>);
 
     impl Handler for Flaky {
@@ -645,9 +656,11 @@ mod tests {
                 retriable: true,
                 ..error(ErrorCode::Timeout, "the destination didn't answer in time")
             };
-            if !input.partial {
-                return Err(timeout);
-            }
+            let state = match input.mode {
+                FlakyMode::Clean => return Err(timeout),
+                FlakyMode::Partial => ChangeState::Written,
+                FlakyMode::Unknown => ChangeState::Unknown,
+            };
             Ok(Outcome {
                 changes: vec![Change {
                     resource: ResourceRef {
@@ -655,7 +668,7 @@ mod tests {
                         id: ResourceId::parse("src/main.luau").unwrap(),
                     },
                     kind: ChangeKind::Modified,
-                    state: ChangeState::Written,
+                    state,
                 }],
                 errors: vec![timeout],
                 ..Outcome::empty()
@@ -1080,7 +1093,7 @@ mod tests {
         let h = harness();
         let request = h.request(
             "test.flaky",
-            json!({ "input": { "partial": false }, "idempotency_key": "k1" }),
+            json!({ "input": { "mode": "clean" }, "idempotency_key": "k1" }),
         );
         let first = h.send(request.clone());
         let err = only_error(&first);
@@ -1094,11 +1107,29 @@ mod tests {
         let h = harness();
         let request = h.request(
             "test.flaky",
-            json!({ "input": { "partial": true }, "idempotency_key": "k1" }),
+            json!({ "input": { "mode": "partial" }, "idempotency_key": "k1" }),
         );
         let first = h.send(request.clone());
         assert_eq!(first.status, Status::PartiallyApplied);
         assert!(first.errors.iter().all(|err| err.retriable));
+        let second = h.send(request);
+        assert_eq!(second, first, "the retry got the first result");
+        assert_eq!(h.flaky.load(Ordering::SeqCst), 1, "the retry didn't run");
+    }
+
+    #[test]
+    fn a_retriable_failure_with_an_unknown_change_keeps_its_key() {
+        let h = harness();
+        let request = h.request(
+            "test.flaky",
+            json!({ "input": { "mode": "unknown" }, "idempotency_key": "k1" }),
+        );
+        let first = h.send(request.clone());
+        assert_eq!(first.status, Status::Failed);
+        let err = only_error(&first);
+        assert_eq!((err.code, err.retriable), (ErrorCode::Timeout, true));
+        let states: Vec<_> = first.changes.iter().map(|c| c.state).collect();
+        assert_eq!(states, [ChangeState::Unknown]);
         let second = h.send(request);
         assert_eq!(second, first, "the retry got the first result");
         assert_eq!(h.flaky.load(Ordering::SeqCst), 1, "the retry didn't run");
