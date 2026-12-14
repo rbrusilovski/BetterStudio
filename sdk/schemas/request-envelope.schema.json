@@ -13,10 +13,11 @@
       "description": "Envelope format version; `1` today.",
       "type": "integer",
       "format": "uint32",
+      "maximum": 4294967295,
       "minimum": 1
     },
     "expected_revision": {
-      "description": "If given and the current revision differs, the operation stops with `stale_revision`\nbefore changing anything (spec §13.6).",
+      "description": "If given and the current revision differs, the operation stops with `stale_revision`\n(spec §13.6): before changing anything, or, if the revision moves partway, with the\nresult `partially_applied` and saying which changes landed.",
       "anyOf": [
         {
           "$ref": "#/$defs/Revision"
@@ -76,7 +77,7 @@
       "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])"
     },
     "Operation": {
       "description": "Which operation, at which version.",
@@ -102,7 +103,7 @@
       "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+(?![\\s\\S])"
     },
     "OperationVersion": {
       "description": "An operation's version: a positive integer. Each operation numbers its own versions.",
@@ -116,21 +117,21 @@
       "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])"
     },
     "ResourceId": {
       "description": "A resource's stable ID within its kind (spec §23), not a display name: 1–1024 characters, no control characters.",
       "type": "string",
       "maxLength": 1024,
       "minLength": 1,
-      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*(?![\\s\\S])"
     },
     "ResourceKind": {
       "description": "The domain a resource ID lives in, such as `file` or `studio_instance`: 1–64 lowercase letters, digits and `_`, starting with a letter.",
       "type": "string",
       "maxLength": 64,
       "minLength": 1,
-      "pattern": "^[a-z][a-z0-9_]*$"
+      "pattern": "^[a-z][a-z0-9_]*(?![\\s\\S])"
     },
     "ResourceRef": {
       "description": "A resource, named by its stable ID within a domain rather than by a display name (spec §23).",
@@ -156,14 +157,14 @@
       "type": "string",
       "maxLength": 256,
       "minLength": 1,
-      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*(?![\\s\\S])"
     },
     "SessionId": {
       "description": "Which agent session sent a request (spec §23): 1–128 ASCII letters, digits, `_` and `-`, starting with a letter or digit.",
       "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])"
     }
   }
 }

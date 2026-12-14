@@ -26,6 +26,7 @@
       "description": "Envelope format version; `1` today.",
       "type": "integer",
       "format": "uint32",
+      "maximum": 4294967295,
       "minimum": 1
     },
     "errors": {
@@ -216,7 +217,7 @@
           "const": "not_connected"
         },
         {
-          "description": "`stale_revision`: `expected_revision` didn't match: a conflict, and the mutation stopped\n(§13.6, §23).",
+          "description": "`stale_revision`: `expected_revision` didn't match: a conflict, and the mutation stopped;\n`changes` says what landed before it was found\n(§13.6, §23).",
           "type": "string",
           "const": "stale_revision"
         },
@@ -262,7 +263,7 @@
       "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])"
     },
     "Operation": {
       "description": "Which operation, at which version.",
@@ -326,7 +327,7 @@
       "type": "string",
       "maxLength": 128,
       "minLength": 1,
-      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$"
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+(?![\\s\\S])"
     },
     "OperationVersion": {
       "description": "An operation's version: a positive integer. Each operation numbers its own versions.",
@@ -340,14 +341,14 @@
       "type": "string",
       "maxLength": 1024,
       "minLength": 1,
-      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*(?![\\s\\S])"
     },
     "ResourceKind": {
       "description": "The domain a resource ID lives in, such as `file` or `studio_instance`: 1–64 lowercase letters, digits and `_`, starting with a letter.",
       "type": "string",
       "maxLength": 64,
       "minLength": 1,
-      "pattern": "^[a-z][a-z0-9_]*$"
+      "pattern": "^[a-z][a-z0-9_]*(?![\\s\\S])"
     },
     "ResourceRef": {
       "description": "A resource, named by its stable ID within a domain rather than by a display name (spec §23).",
@@ -373,7 +374,7 @@
       "type": "string",
       "maxLength": 256,
       "minLength": 1,
-      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$"
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*(?![\\s\\S])"
     },
     "Status": {
       "description": "How an operation ended (0005 rule 4).",
