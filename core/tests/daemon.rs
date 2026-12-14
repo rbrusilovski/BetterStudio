@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use betterstudio_core::project::{InitOptions, Project};
 use betterstudio_protocol::channel::{ADDRESS_ENV, Address, ClientName, Hello};
 use betterstudio_protocol::{AccessLevel, ErrorCode, OperationResult, Status};
-use betterstudio_sdk::client::{Client, ClientError};
+use betterstudio_sdk::client::{Client, ClientError, Connection};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -119,14 +119,25 @@ impl Daemon {
         }
     }
 
-    /// Starts the daemon and waits until a client can complete a handshake.
+    /// Starts the daemon and waits until it answers a hello. The probe's hello is refused (its
+    /// project root isn't absolute), so it never opens a session: a test that counts sessions
+    /// can't see a probe session that hasn't closed yet.
     async fn start(address: &TestAddress) -> Self {
         let mut daemon = Self::spawn(address);
-        let project = project_dir(AccessLevel::ReadOnly);
         let deadline = Instant::now() + TIMEOUT;
+        let probe = Hello::new(
+            ClientName {
+                name: "daemon-test-probe".into(),
+                version: "0.0.0".into(),
+            },
+            "not-absolute",
+            AccessLevel::ReadOnly,
+        );
         loop {
-            if let Ok(client) = connect(address, &project, AccessLevel::ReadOnly).await {
-                drop(client);
+            if let Ok(connection) = Connection::open(&address.address, TIMEOUT).await
+                && let Err(ClientError::Refused(err)) = connection.handshake(&probe).await
+            {
+                assert_eq!(err.code, ErrorCode::InvalidRequest, "{err:?}");
                 return daemon;
             }
             if let Some(status) = daemon.child.try_wait().unwrap() {
