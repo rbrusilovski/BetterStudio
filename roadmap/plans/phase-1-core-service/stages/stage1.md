@@ -35,15 +35,15 @@ The record must decide, each in a numbered rule an agent can follow (the default
 - *Pass signal:* both greps print the expected lines, exit 0.
 
 **Completion criteria:**
-- [ ] File exists, follows the template's headings (Context, Decision, Options considered, Consequences)
-- [ ] Status `proposed`, "Proposed by: Rik", Roadmap IDs `1.2`
-- [ ] All eleven rules above are present
-- [ ] Options considered names at least: socket and named pipe (chosen); localhost HTTP; MCP over streamable HTTP as the only channel; one daemon per project; project identity in a per-user folder instead of the project folder
-- [ ] Consequences has a "What would make us revisit" list
+- [x] File exists, follows the template's headings (Context, Decision, Options considered, Consequences)
+- [x] Status `proposed`, "Proposed by: Rik", Roadmap IDs `1.2`
+- [x] All eleven rules above are present
+- [x] Options considered names at least: socket and named pipe (chosen); localhost HTTP; MCP over streamable HTTP as the only channel; one daemon per project; project identity in a per-user folder instead of the project folder
+- [x] Consequences has a "What would make us revisit" list
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Boss re-check 2026-12-14: 0006 Status proposed, 11 rules, template headings, five options, revisit list (commit 790d126).
 
 ---
 
@@ -61,10 +61,10 @@ The record must decide, each in a numbered rule an agent can follow (the default
 - *Pass signal:* a loop over the 22 terms prints `22/22 found`.
 
 **Completion criteria:**
-- [ ] 22/22 terms found
-- [ ] The record cites 0003 rules 2, 7 and 8, 0004 rules 3 and 4, and 0005 rules 2, 10 and 11, and contradicts none of them
-- [ ] The spec, `ROADMAP.md`, phase files and other decisions are unchanged (`git diff --stat origin/main -- BetterStudio_AI_Capability_Platform.md roadmap/ROADMAP.md roadmap/phases/ docs/decisions/000[0-5]*` prints nothing)
+- [x] 22/22 terms found
+- [x] The record cites 0003 rules 2, 7 and 8, 0004 rules 3 and 4, and 0005 rules 2, 10 and 11, and contradicts none of them
+- [x] The spec, `ROADMAP.md`, phase files and other decisions are unchanged (`git diff --stat origin/main -- BetterStudio_AI_Capability_Platform.md roadmap/ROADMAP.md roadmap/phases/ docs/decisions/000[0-5]*` prints nothing)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Boss re-check: 22/22 terms found; Questions table present; no diff to spec, ROADMAP, phases or 0000-0005 vs main 44491aa.

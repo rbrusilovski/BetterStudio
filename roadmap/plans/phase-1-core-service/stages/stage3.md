@@ -23,13 +23,13 @@
 - *Pass signal:* `test result: ok` with at least 4 tests in `registry::` and 0 failed.
 
 **Completion criteria:**
-- [ ] Tests pass
-- [ ] Schema file generated, not hand-written; drift check passes
-- [ ] Every descriptor field §13.3 asks MCP tools to declare (cost, expected duration class, side effects, permissions, interactive editor needed) is present (`git grep -n -i -E "cost|duration|side_effect|needs_editor|access" sdk/protocol/src`)
+- [x] Tests pass
+- [x] Schema file generated, not hand-written; drift check passes
+- [x] Every descriptor field §13.3 asks MCP tools to declare (cost, expected duration class, side effects, permissions, interactive editor needed) is present (`git grep -n -i -E "cost|duration|side_effect|needs_editor|access" sdk/protocol/src`)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** registry:: → 6 passed. Schema in mechanical 371974a.
 
 ---
 
@@ -49,12 +49,12 @@
 - *Pass signal:* `test result: ok` with at least 8 tests across both modules and 0 failed.
 
 **Completion criteria:**
-- [ ] Tests pass
-- [ ] Each refusal's error code is the one 0006 rule 8 names (asserted on `code`, not on the message)
+- [x] Tests pass
+- [x] Each refusal's error code is the one 0006 rule 8 names (asserted on `code`, not on the message)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** session:: → 5 passed; permissions:: → 11 passed (run as two filters; cargo takes one).
 
 ---
 
@@ -92,10 +92,10 @@
 - *Pass signal:* `test result: ok` with at least 13 tests in `dispatch::` and 0 failed, and a helper in the tests asserts `validate()` passes on every result received.
 
 **Completion criteria:**
-- [ ] Tests pass, one per table row
-- [ ] No code path returns a result without `validate()` (`git grep -n "OperationResult" core/src/dispatch.rs` reviewed by the boss)
-- [ ] Full chain passes: `cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked`
+- [x] Tests pass, one per table row
+- [x] No code path returns a result without `validate()` (`git grep -n "OperationResult" core/src/dispatch.rs` reviewed by the boss)
+- [x] Full chain passes: `cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked`
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** dispatch:: → 22 passed. Boss full chain: fmt OK, clippy -D warnings clean, workspace 166 passed 0 failed, sdk preserve_order 22 passed.
