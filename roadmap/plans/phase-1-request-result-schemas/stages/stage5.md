@@ -115,4 +115,4 @@ Read back 2026-12-14: G "Agent committed (waiting for review)", H Rik, K https:/
 
 **Notes:**
 
-Handoff note given to Rik 2026-12-14. Decision 0005 accepted by Rik on 2026-12-14. Open: the two remaining author questions in the PR, Tay's review and merge.
+Handoff note given to Rik 2026-12-14. Decision 0005 accepted by Rik on 2026-12-14. Rik then answered both remaining questions: `unknown` state (R12) and the file-name rule were added (c6de361, fd93ba6, c143313; CHAIN-OK). Open: Tay's review and merge.
