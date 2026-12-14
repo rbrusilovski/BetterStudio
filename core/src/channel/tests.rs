@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 use super::{ChannelOptions, bind, serve};
 use crate::dispatch::{DEFAULT_IDEMPOTENCY_CAP, Dispatcher, UNREADABLE_OPERATION};
 use crate::project::{InitOptions, Project};
-use crate::registry::Registry;
+use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
 use crate::session::SessionTable;
 
 /// Every read in these tests gives up after this, so a broken daemon fails a test instead of
@@ -31,24 +31,30 @@ pub(crate) struct TestServer {
 
 impl TestServer {
     pub(crate) async fn start() -> Self {
+        Self::start_with(Registry::builtin(), ChannelOptions::default()).await
+    }
+
+    /// A server with its own registry and options.
+    pub(crate) async fn start_with(registry: Registry, options: ChannelOptions) -> Self {
         let (address, dir) = test_address();
         let listener = bind(&address).await.unwrap();
         let dispatcher = Arc::new(Dispatcher::new(
-            Registry::builtin(),
+            registry,
             Arc::new(SessionTable::new()),
             DEFAULT_IDEMPOTENCY_CAP,
         ));
-        let task = tokio::spawn(serve(
-            listener,
-            Arc::clone(&dispatcher),
-            ChannelOptions::default(),
-        ));
+        let task = tokio::spawn(serve(listener, Arc::clone(&dispatcher), options));
         Self {
             address,
             dispatcher,
             task: Some(task),
             _dir: dir,
         }
+    }
+
+    /// Whether `serve` has returned.
+    fn has_stopped(&self) -> bool {
+        self.task.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
     /// Waits for the server to stop on its own, at most [`TIMEOUT`].
@@ -377,4 +383,165 @@ async fn daemon_shutdown_answers_then_stops_the_server() {
             "the socket file is removed"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Draining at shutdown (decision 0006 rule 5)
+// ---------------------------------------------------------------------------------------------
+
+/// Holds `test.block` inside its handler until the test lets it go. Lets go on drop, so a test
+/// that fails never leaves a blocking thread waiting.
+#[derive(Default)]
+struct Gate {
+    /// (handlers that entered, released)
+    state: std::sync::Mutex<(usize, bool)>,
+    changed: std::sync::Condvar,
+}
+
+impl Gate {
+    fn enter(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.0 += 1;
+        self.changed.notify_all();
+        while !state.1 {
+            state = self.changed.wait(state).unwrap();
+        }
+    }
+
+    /// Waits, at most [`TIMEOUT`], until a handler has entered.
+    async fn wait_entered(&self) {
+        let deadline = tokio::time::Instant::now() + TIMEOUT;
+        while self.state.lock().unwrap().0 == 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the handler started"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    fn release(&self) {
+        self.state.lock().unwrap().1 = true;
+        self.changed.notify_all();
+    }
+}
+
+/// Releases the gate when the test ends, however it ends.
+struct ReleaseOnDrop(Arc<Gate>);
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+
+/// `test.block`: read-only, waits at its gate, then succeeds. Registered only in these tests.
+struct Block(Arc<Gate>);
+
+impl Handler for Block {
+    type Input = Empty;
+    type Output = ();
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "test.block",
+            version: 1,
+            description: "Waits until the test lets it go.",
+            side_effects: betterstudio_protocol::SideEffects::ReadOnly,
+            duration: betterstudio_protocol::DurationClass::Seconds,
+            cost: "none",
+            needs_editor: false,
+        }
+    }
+
+    fn run(
+        &self,
+        _: &Context<'_>,
+        _: Empty,
+    ) -> Result<Outcome<()>, betterstudio_protocol::OperationError> {
+        self.0.enter();
+        Ok(Outcome::empty())
+    }
+}
+
+async fn blocking_server(drain_timeout: Duration) -> (TestServer, Arc<Gate>, ReleaseOnDrop) {
+    let gate = Arc::new(Gate::default());
+    let mut registry = Registry::builtin();
+    registry.add(Block(Arc::clone(&gate)));
+    let options = ChannelOptions {
+        drain_timeout,
+        ..ChannelOptions::default()
+    };
+    let server = TestServer::start_with(registry, options).await;
+    let release = ReleaseOnDrop(Arc::clone(&gate));
+    (server, gate, release)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_in_flight_at_shutdown_still_gets_its_answer() {
+    let (mut server, gate, _release) = blocking_server(TIMEOUT).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut busy = connect(&server, &hello(&project, AccessLevel::ReadOnly))
+        .await
+        .unwrap();
+    let request = busy.request("test.block", 1, json!({}));
+    let in_flight = tokio::spawn(async move { busy.call(&request).await });
+    gate.wait_entered().await;
+
+    server.dispatcher.state().shutdown().request();
+    // The server waits for the request instead of stopping.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!server.has_stopped(), "stopped before the request finished");
+
+    gate.release();
+    let result = tokio::time::timeout(TIMEOUT, in_flight)
+        .await
+        .expect("the request is answered")
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.status, Status::Succeeded, "{result:?}");
+    assert_eq!(result.operation.name.as_str(), "test.block");
+    server.stopped().await;
+    assert_eq!(server.sessions(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_gives_up_on_a_request_after_the_drain_timeout() {
+    let drain = Duration::from_millis(300);
+    let (mut server, gate, _release) = blocking_server(drain).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut stuck = connect(&server, &hello(&project, AccessLevel::ReadOnly))
+        .await
+        .unwrap();
+    let request = stuck.request("test.block", 1, json!({}));
+    let in_flight = tokio::spawn(async move { stuck.call(&request).await });
+    gate.wait_entered().await;
+
+    let asked = std::time::Instant::now();
+    server.dispatcher.state().shutdown().request();
+    server.stopped().await;
+    let took = asked.elapsed();
+    assert!(
+        took >= drain,
+        "stopped after {took:?}, before the drain timeout"
+    );
+    assert!(
+        took < drain + Duration::from_secs(3),
+        "stopped after {took:?}, long after the drain timeout"
+    );
+    assert_eq!(server.sessions(), 0, "every session ended");
+
+    // The handler never finished, so its client gets no answer: the connection closes.
+    let answer = tokio::time::timeout(TIMEOUT, in_flight)
+        .await
+        .expect("the client sees the connection close")
+        .unwrap();
+    assert!(
+        matches!(answer, Err(ClientError::Closed | ClientError::Io(_))),
+        "{answer:?}"
+    );
 }
