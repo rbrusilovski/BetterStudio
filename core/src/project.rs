@@ -16,6 +16,8 @@ use betterstudio_protocol::{
 };
 use serde_json::Value;
 
+#[cfg(test)]
+use crate::paths::RootRefusal;
 use crate::paths::{ProjectRoots, RootError};
 
 /// The folder inside the project folder that holds BetterStudio's files.
@@ -225,6 +227,17 @@ impl Project {
     pub fn folder(&self) -> &Path {
         self.roots.project_folder()
     }
+
+    /// The extra roots outside the project folder, for people to read (`C:\x`, not
+    /// `\\?\C:\x`), in the project file's order. A client reports these when it connects, so
+    /// the person can see where a project file lets agents reach (decision 0006 rule 6).
+    pub fn roots_outside_folder(&self) -> Vec<String> {
+        self.roots
+            .outside_project_folder()
+            .into_iter()
+            .map(crate::paths::display_path)
+            .collect()
+    }
 }
 
 /// A new project ID: a v4 UUID (decision 0006 rule 6).
@@ -233,6 +246,7 @@ fn new_project_id() -> ProjectId {
 }
 
 fn project_folder(folder: &Path) -> Result<PathBuf, ProjectError> {
+    crate::paths::check_project_folder_spelling(folder).map_err(ProjectError::Root)?;
     match fs::metadata(folder) {
         Ok(meta) if meta.is_dir() => Ok(folder.to_path_buf()),
         Ok(_) => Err(ProjectError::NotAFolder),
@@ -477,6 +491,146 @@ mod tests {
         let err = Project::open(dir.path()).unwrap_err();
         assert!(
             matches!(&err, ProjectError::Root(RootError::NotAFolder { root }) if root == "assets"),
+            "{err}"
+        );
+    }
+
+    fn write_roots(folder: &Path, roots: &[String]) {
+        let file = serde_json::json!({
+            "format_version": 1,
+            "id": VALID_ID,
+            "roots": roots,
+            "max_access": "read_write",
+        });
+        write_file(folder, &file.to_string());
+    }
+
+    #[test]
+    fn open_refuses_a_filesystem_root_as_an_extra_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir
+            .path()
+            .ancestors()
+            .last()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        write_roots(dir.path(), std::slice::from_ref(&root));
+        let err = Project::open(dir.path()).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                ProjectError::Root(RootError::Refused { reason: RootRefusal::FilesystemRoot, root: r })
+                    if *r == root
+            ),
+            "{err}"
+        );
+        let error = err.to_operation_error();
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert!(
+            error
+                .message
+                .contains("a whole drive or file system can't be a root"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn open_refuses_the_home_folder_as_an_extra_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::env::home_dir().expect("the test machine has a home folder");
+        write_roots(dir.path(), &[home.to_string_lossy().into_owned()]);
+        let err = Project::open(dir.path()).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ProjectError::Root(RootError::Refused {
+                    reason: RootRefusal::HomeFolder,
+                    ..
+                })
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn init_refuses_a_filesystem_root_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir
+            .path()
+            .ancestors()
+            .last()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let options = InitOptions {
+            roots: vec![root],
+            max_access: AccessLevel::ReadWrite,
+        };
+        let err = Project::init(dir.path(), options).unwrap_err();
+        assert!(
+            matches!(err, ProjectError::Root(RootError::Refused { .. })),
+            "{err}"
+        );
+        assert!(
+            tree(dir.path()).is_empty(),
+            "a refused init wrote something"
+        );
+    }
+
+    #[test]
+    fn roots_outside_the_folder_are_reported_for_people() {
+        let outer = tempfile::tempdir().unwrap();
+        let project = outer.path().join("game");
+        fs::create_dir_all(project.join("art")).unwrap();
+        fs::create_dir(outer.path().join("shared")).unwrap();
+        let options = InitOptions {
+            roots: vec!["art".to_string(), "../shared".to_string()],
+            max_access: AccessLevel::ReadWrite,
+        };
+        Project::init(&project, options).unwrap();
+        let opened = Project::open(&project).unwrap();
+        let shared = fs::canonicalize(outer.path().join("shared")).unwrap();
+        assert_eq!(
+            opened.roots_outside_folder(),
+            [crate::paths::display_path(&shared)]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn open_refuses_a_unc_project_folder_before_reading_it() {
+        let err = Project::open(Path::new(r"\\betterstudio-no-such-host\share\game")).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ProjectError::Root(RootError::Refused {
+                    reason: RootRefusal::NotLocal,
+                    ..
+                })
+            ),
+            "{err}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn open_refuses_a_unc_extra_root() {
+        let dir = tempfile::tempdir().unwrap();
+        write_roots(
+            dir.path(),
+            &[r"\\betterstudio-no-such-host\share".to_string()],
+        );
+        let err = Project::open(dir.path()).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ProjectError::Root(RootError::Refused {
+                    reason: RootRefusal::Spelling(crate::paths::PathErrorKind::UncPath),
+                    ..
+                })
+            ),
             "{err}"
         );
     }

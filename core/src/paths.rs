@@ -67,15 +67,79 @@ pub enum RootError {
         /// What the OS said.
         source: io::Error,
     },
+    /// It names a place BetterStudio never uses as a root (decision 0006 rule 6).
+    Refused {
+        /// The root as written.
+        root: String,
+        /// Why.
+        reason: RootRefusal,
+    },
+}
+
+/// Why a root was refused even though it exists. A project file can come from anyone's
+/// repository, so these stop it from widening every session's reach to a whole disk, the user's
+/// home folder or another machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootRefusal {
+    /// Windows: the root as written breaks one of [`windows_rules`] (a UNC, device or verbatim
+    /// path, a drive-relative path, and so on). Checked before the file system is touched, so a
+    /// UNC root never makes Windows contact the server it names.
+    Spelling(PathErrorKind),
+    /// Windows: the root is, or leads through a link to, somewhere that isn't a local drive
+    /// (a network share or a device).
+    NotLocal,
+    /// The root is a file system root, such as `/` or `C:\`.
+    FilesystemRoot,
+    /// The root is the user's home folder itself.
+    HomeFolder,
+}
+
+impl RootRefusal {
+    /// A short snake_case name.
+    pub fn name(self) -> &'static str {
+        match self {
+            RootRefusal::Spelling(kind) => kind.name(),
+            RootRefusal::NotLocal => "not_local",
+            RootRefusal::FilesystemRoot => "filesystem_root",
+            RootRefusal::HomeFolder => "home_folder",
+        }
+    }
+}
+
+impl fmt::Display for RootRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RootRefusal::Spelling(kind) => f.write_str(kind.describe()),
+            RootRefusal::NotLocal => f.write_str("only folders on a local drive can be roots"),
+            RootRefusal::FilesystemRoot => {
+                f.write_str("a whole drive or file system can't be a root")
+            }
+            RootRefusal::HomeFolder => f.write_str("the home folder itself can't be a root"),
+        }
+    }
+}
+
+/// How [`RootError`] names the project folder, so a message never holds a full path.
+const PROJECT_FOLDER_NAME: &str = ".";
+
+fn root_label(root: &str) -> String {
+    if root == PROJECT_FOLDER_NAME {
+        "the project folder".to_string()
+    } else {
+        format!("root {root:?}")
+    }
 }
 
 impl fmt::Display for RootError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RootError::Missing { root } => write!(f, "root {root:?} doesn't exist"),
-            RootError::NotAFolder { root } => write!(f, "root {root:?} isn't a folder"),
+            RootError::Missing { root } => write!(f, "{} doesn't exist", root_label(root)),
+            RootError::NotAFolder { root } => write!(f, "{} isn't a folder", root_label(root)),
             RootError::Unreadable { root, source } => {
-                write!(f, "root {root:?} can't be read: {source}")
+                write!(f, "{} can't be read: {source}", root_label(root))
+            }
+            RootError::Refused { root, reason } => {
+                write!(f, "{} isn't allowed: {reason}", root_label(root))
             }
         }
     }
@@ -85,17 +149,54 @@ impl std::error::Error for RootError {}
 
 impl ProjectRoots {
     /// The project folder and its extra roots. Relative extra roots are relative to the project
-    /// folder. Each must exist and be a folder.
+    /// folder. Each must exist and be a folder, and none may be a file system root or the user's
+    /// home folder itself. On Windows the project folder may not be spelled as a UNC or device
+    /// path, and an extra root must pass [`windows_rules`] as written and lie on a local drive
+    /// once its links are resolved. Errors name the project folder as `.` and an extra root as
+    /// written, never by its full path.
     pub fn new(project_folder: &Path, extra: &[String]) -> Result<Self, RootError> {
-        let folder_name = project_folder.display().to_string();
-        let mut roots = vec![Root::open(project_folder, &folder_name)?];
+        let refused = |root: &str, reason| RootError::Refused {
+            root: root.to_string(),
+            reason,
+        };
+        let home = home_folder();
+        local_spelling(project_folder).map_err(|reason| refused(PROJECT_FOLDER_NAME, reason))?;
+        let folder = Root::open(project_folder, PROJECT_FOLDER_NAME)?;
+        folder
+            .check_place(home.as_deref())
+            .map_err(|reason| refused(PROJECT_FOLDER_NAME, reason))?;
+        let mut roots = vec![folder];
         for root in extra {
             if root.is_empty() {
                 return Err(RootError::Missing { root: root.clone() });
             }
-            roots.push(Root::open(&roots[0].given.join(root), root)?);
+            #[cfg(windows)]
+            windows_rules::check(root)
+                .map_err(|kind| refused(root, RootRefusal::Spelling(kind)))?;
+            let path = roots[0].given.join(root);
+            local_spelling(&path).map_err(|reason| refused(root, reason))?;
+            let opened = Root::open(&path, root)?;
+            if !is_local(&opened.canonical) {
+                return Err(refused(root, RootRefusal::NotLocal));
+            }
+            opened
+                .check_place(home.as_deref())
+                .map_err(|reason| refused(root, reason))?;
+            roots.push(opened);
         }
         Ok(Self { roots })
+    }
+
+    /// The extra roots that aren't inside the project folder, with links resolved, in the
+    /// project file's order. A project file can come from someone else's repository, so a client
+    /// should show these to the person before relying on them (1.4).
+    pub fn outside_project_folder(&self) -> Vec<&Path> {
+        let folder = &self.roots[0].canonical;
+        self.roots[1..]
+            .iter()
+            .filter(|root| contains(folder, &root.canonical).is_none())
+            .map(|root| root.canonical.as_path())
+            .collect()
     }
 
     /// The project folder, with links resolved.
@@ -138,6 +239,54 @@ impl Root {
             given
         };
         Ok(Self { given, canonical })
+    }
+
+    /// Refuses a root that is a whole file system or the user's home folder (`home`, with its
+    /// links resolved).
+    fn check_place(&self, home: Option<&Path>) -> Result<(), RootRefusal> {
+        if self.canonical.parent().is_none() {
+            return Err(RootRefusal::FilesystemRoot);
+        }
+        if home == Some(self.canonical.as_path()) {
+            return Err(RootRefusal::HomeFolder);
+        }
+        Ok(())
+    }
+}
+
+/// The user's home folder with its links resolved, if there is one.
+fn home_folder() -> Option<PathBuf> {
+    std::env::home_dir().and_then(|home| fs::canonicalize(home).ok())
+}
+
+/// Refuses, before the file system is touched, a path whose Windows prefix names a network
+/// share or a device (`\\server\share`, `\\?\UNC\…`, `\\.\…`, `\\?\Volume…`). A drive
+/// (`C:\`, `\\?\C:\`) is fine. Paths on other OSes have no prefix.
+fn local_spelling(path: &Path) -> Result<(), RootRefusal> {
+    if is_local(path) {
+        Ok(())
+    } else {
+        Err(RootRefusal::NotLocal)
+    }
+}
+
+/// Refuses a project folder spelled as a UNC or device path, before anything reads it, so opening
+/// one never makes Windows contact the server it names. [`ProjectRoots::new`] checks this again.
+pub(crate) fn check_project_folder_spelling(folder: &Path) -> Result<(), RootError> {
+    local_spelling(folder).map_err(|reason| RootError::Refused {
+        root: PROJECT_FOLDER_NAME.to_string(),
+        reason,
+    })
+}
+
+/// Whether `path` has no Windows prefix or a drive-letter one.
+fn is_local(path: &Path) -> bool {
+    use std::path::Prefix;
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => {
+            matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        }
+        _ => true,
     }
 }
 
@@ -826,6 +975,91 @@ pub(crate) mod tests {
         assert!(!accepted(&f.roots, "srcx").is_within(&src));
     }
 
+    fn refused_root(project: &Path, extra: &[String]) -> (String, RootRefusal) {
+        match ProjectRoots::new(project, extra) {
+            Err(RootError::Refused { root, reason }) => (root, reason),
+            Err(err) => panic!("{extra:?} failed with {err:?}, not a refusal"),
+            Ok(roots) => panic!("{extra:?} was accepted: {roots:?}"),
+        }
+    }
+
+    /// The file system root above `path`: `/`, or `C:\` on Windows.
+    fn filesystem_root(path: &Path) -> String {
+        text(path.ancestors().last().unwrap())
+    }
+
+    #[test]
+    fn a_filesystem_root_as_an_extra_root_is_refused() {
+        let f = fixture();
+        let root = filesystem_root(&f.project);
+        let (name, reason) = refused_root(&f.project, std::slice::from_ref(&root));
+        assert_eq!(reason, RootRefusal::FilesystemRoot);
+        assert_eq!(name, root);
+    }
+
+    #[test]
+    fn a_relative_extra_root_that_climbs_to_the_filesystem_root_is_refused() {
+        let f = fixture();
+        let climb = vec!["..".to_string(); f.project.components().count() + 2].join("/");
+        let (_, reason) = refused_root(&f.project, &[climb]);
+        assert_eq!(reason, RootRefusal::FilesystemRoot);
+    }
+
+    #[test]
+    fn the_home_folder_as_an_extra_root_is_refused() {
+        let f = fixture();
+        let home = std::env::home_dir().expect("the test machine has a home folder");
+        let (_, reason) = refused_root(&f.project, &[text(&home)]);
+        assert_eq!(reason, RootRefusal::HomeFolder);
+    }
+
+    #[test]
+    fn the_home_folder_or_a_filesystem_root_as_the_project_folder_is_refused() {
+        let home = std::env::home_dir().expect("the test machine has a home folder");
+        let (name, reason) = refused_root(&home, &[]);
+        assert_eq!((name.as_str(), reason), (".", RootRefusal::HomeFolder));
+        let root = PathBuf::from(filesystem_root(&home));
+        let (name, reason) = refused_root(&root, &[]);
+        assert_eq!((name.as_str(), reason), (".", RootRefusal::FilesystemRoot));
+    }
+
+    #[test]
+    fn a_refused_root_message_names_the_rule_and_not_a_full_path() {
+        let home = std::env::home_dir().expect("the test machine has a home folder");
+        let err = ProjectRoots::new(&home, &[]).unwrap_err();
+        let message = err.to_string();
+        assert_eq!(
+            message,
+            "the project folder isn't allowed: the home folder itself can't be a root"
+        );
+        assert!(!message.contains(&text(&home)), "{message}");
+    }
+
+    #[test]
+    fn roots_outside_the_project_folder_are_listed() {
+        let f = fixture();
+        fs::create_dir(f.project.join("art")).unwrap();
+        let roots = ProjectRoots::new(
+            &f.project,
+            &["art".to_string(), "../shared".to_string(), text(&f.outside)],
+        )
+        .unwrap();
+        let outside: Vec<PathBuf> = roots
+            .outside_project_folder()
+            .into_iter()
+            .map(Path::to_path_buf)
+            .collect();
+        assert_eq!(
+            outside,
+            [
+                fs::canonicalize(&f.shared).unwrap(),
+                fs::canonicalize(&f.outside).unwrap()
+            ]
+        );
+        let inside_only = ProjectRoots::new(&f.project, &["art".to_string()]).unwrap();
+        assert!(inside_only.outside_project_folder().is_empty());
+    }
+
     // The Windows rules as plain string checks, run on every OS. `paths::windows` runs them
     // through `resolve` on Windows.
 
@@ -914,6 +1148,99 @@ mod windows {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    fn refused_root(project: &Path, extra: &[&str]) -> RootRefusal {
+        let extra: Vec<String> = extra.iter().map(|root| root.to_string()).collect();
+        match ProjectRoots::new(project, &extra) {
+            Err(RootError::Refused { reason, .. }) => reason,
+            Err(err) => panic!("{extra:?} failed with {err:?}, not a refusal"),
+            Ok(roots) => panic!("{extra:?} was accepted: {roots:?}"),
+        }
+    }
+
+    #[test]
+    fn a_unc_extra_root_is_refused_without_contacting_the_server() {
+        let f = fixture();
+        // The name doesn't resolve; a refusal after a network lookup would take seconds and
+        // fail as Missing or Unreadable instead.
+        for root in [
+            r"\\betterstudio-no-such-host\share",
+            "//betterstudio-no-such-host/share",
+        ] {
+            assert_eq!(
+                refused_root(&f.project, &[root]),
+                RootRefusal::Spelling(PathErrorKind::UncPath),
+                "{root}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_device_or_verbatim_extra_root_is_refused() {
+        let f = fixture();
+        for root in [
+            r"\\.\C:\Windows",
+            r"\\?\UNC\betterstudio-no-such-host\share",
+            r"\\?\C:\Windows",
+            r"\\.\pipe\x",
+        ] {
+            assert_eq!(
+                refused_root(&f.project, &[root]),
+                RootRefusal::Spelling(PathErrorKind::DevicePath),
+                "{root}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_drive_relative_or_driveless_extra_root_is_refused() {
+        let f = fixture();
+        assert_eq!(
+            refused_root(&f.project, &["C:Windows"]),
+            RootRefusal::Spelling(PathErrorKind::DriveRelative)
+        );
+        assert_eq!(
+            refused_root(&f.project, &[r"\Windows"]),
+            RootRefusal::Spelling(PathErrorKind::RootedWithoutDrive)
+        );
+    }
+
+    #[test]
+    fn a_drive_root_as_an_extra_root_is_refused() {
+        let f = fixture();
+        let drive = format!("{}\\", &text(&f.project)[..2]);
+        assert_eq!(
+            refused_root(&f.project, &[drive.as_str()]),
+            RootRefusal::FilesystemRoot
+        );
+        assert_eq!(
+            refused_root(&f.project, &["C:/"]),
+            RootRefusal::FilesystemRoot
+        );
+    }
+
+    #[test]
+    fn a_unc_or_device_project_folder_is_refused() {
+        for folder in [
+            r"\\betterstudio-no-such-host\share\game",
+            r"\\?\UNC\betterstudio-no-such-host\share\game",
+            r"\\.\C:\game",
+        ] {
+            assert_eq!(
+                refused_root(Path::new(folder), &[]),
+                RootRefusal::NotLocal,
+                "{folder}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_verbatim_drive_project_folder_is_accepted() {
+        let f = fixture();
+        let verbatim = fs::canonicalize(&f.project).unwrap();
+        assert!(text(&verbatim).starts_with(r"\\?\"), "{verbatim:?}");
+        ProjectRoots::new(&verbatim, &["../shared".to_string()]).unwrap();
     }
 
     #[test]
