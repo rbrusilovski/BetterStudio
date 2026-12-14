@@ -130,6 +130,8 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
 
    IDs are case-sensitive. 1.8 must not assume two IDs that differ only in case make different file names on a case-insensitive disk.
 
+   An ID is never used directly as a file or folder name; storage maps it to a safe name, such as a hash or an encoding.
+
 7. **Unknown fields:** requests reject them, so a typo such as `dryrun` fails instead of becoming a real change (§13.6). Results ignore them, so an older client can read a newer daemon's result. The two small types both envelopes share, the operation `{ name, version }` and the resource reference `{ kind, id }`, reject unknown fields in both: they say *which* operation or resource is meant, and a field a reader silently drops could change that.
 
 8. **Versioning:** `envelope_version` starts at `1`. Adding an optional result field is not a breaking change and keeps the version. Anything else bumps it: a new required field, a removed or renamed field, a new request field (older daemons reject it), and a new value in a closed list such as `status`, a change `state` or an error `code` (older readers can't parse it). Operation versions are separate: each operation numbers its own input and output.
@@ -228,4 +230,4 @@ So the request schema uses rmcp's input settings and the result schema its outpu
 
 ## Changes after acceptance
 
-- **2026-12-14, before merge:** Rik added the change state `unknown` (rule 3, R12, the `timeout` and `not_connected` rows in rule 5). Nothing had shipped with envelope version 1, so `envelope_version` stays `1` (rule 8 would otherwise ask for a bump).
+- **2026-12-14, before merge:** Rik added the change state `unknown` (rule 3, R12, the `timeout` and `not_connected` rows in rule 5) and the rule that an ID is never used directly as a file or folder name (rule 6). Nothing had shipped with envelope version 1, so `envelope_version` stays `1` (rule 8 would otherwise ask for a bump).

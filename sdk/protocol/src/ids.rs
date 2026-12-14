@@ -3,6 +3,9 @@
 //! Each type checks its value when it is built or deserialized, so a malformed ID can't exist.
 //! Each type's JSON Schema carries the same limits (`pattern`, `minLength`, `maxLength`,
 //! `minimum`), so a reader in another language enforces the same rules.
+//!
+//! An ID is never used directly as a file or folder name; storage maps it to a safe name, such
+//! as a hash or an encoding.
 
 use std::borrow::Cow;
 use std::fmt;
