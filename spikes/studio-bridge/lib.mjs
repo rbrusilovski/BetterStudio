@@ -5,11 +5,13 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { writeFileSync, mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
-export const EVIDENCE = join(HERE, "evidence");
+// EVIDENCE_DIR (optional, resolved against this folder) sends a run's evidence to its own folder, so a re-run on
+// another machine or place doesn't overwrite the committed macOS evidence. Unset, nothing changes.
+export const EVIDENCE = process.env.EVIDENCE_DIR ? resolve(HERE, process.env.EVIDENCE_DIR) : join(HERE, "evidence");
 export const STUDIO_MCP =
   process.env.STUDIO_MCP_PATH ?? "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP";
 export const DEFAULT_TIMEOUT_MS = 30_000;

@@ -1,0 +1,284 @@
+{
+  "blender": "5.2",
+  "fixture": "multi_material_prop",
+  "images": [
+    {
+      "filepath": "//textures/fixture_label.png",
+      "name": "fixture_label",
+      "pixels_sha256": "c50ca234a7bab46a46f79dc4a7213fbe3691fe3b5b6c96d738d48990d5f79143",
+      "size": [
+        64,
+        64
+      ]
+    }
+  ],
+  "materials": [
+    {
+      "base_color": null,
+      "images": [
+        "fixture_label"
+      ],
+      "metallic": 0.0,
+      "name": "Crate_Label",
+      "nodes": [
+        "ShaderNodeBsdfPrincipled",
+        "ShaderNodeOutputMaterial",
+        "ShaderNodeTexImage"
+      ],
+      "procedural": false,
+      "roughness": 0.5
+    },
+    {
+      "base_color": [
+        0.8,
+        0.8,
+        0.8,
+        1.0
+      ],
+      "images": [],
+      "metallic": 1.0,
+      "name": "Crate_Metal",
+      "nodes": [
+        "ShaderNodeBsdfPrincipled",
+        "ShaderNodeOutputMaterial"
+      ],
+      "procedural": false,
+      "roughness": 0.3
+    },
+    {
+      "base_color": null,
+      "images": [],
+      "metallic": 0.0,
+      "name": "Crate_Wood",
+      "nodes": [
+        "ShaderNodeBsdfPrincipled",
+        "ShaderNodeOutputMaterial",
+        "ShaderNodeTexNoise"
+      ],
+      "procedural": true,
+      "roughness": 0.8
+    }
+  ],
+  "objects": [
+    {
+      "bounds_local": {
+        "max": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "min": [
+          -0.5,
+          -0.5,
+          -0.5
+        ]
+      },
+      "bounds_world": {
+        "max": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "min": [
+          -0.5,
+          -0.5,
+          -0.5
+        ]
+      },
+      "faces": 6,
+      "faces_per_material": {
+        "Crate_Label": 1,
+        "Crate_Metal": 2,
+        "Crate_Wood": 3
+      },
+      "location": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "material_slots": [
+        "Crate_Wood",
+        "Crate_Metal",
+        "Crate_Label"
+      ],
+      "matrix_parent_inverse": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "matrix_world": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "name": "Crate",
+      "parent": null,
+      "rotation_euler_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_mode": "XYZ",
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "triangles": 12,
+      "type": "MESH",
+      "uv_layers": [
+        {
+          "name": "UVMap",
+          "uv": [
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ],
+            [
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ],
+            [
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ],
+            [
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ],
+            [
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ],
+            [
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0
+            ],
+            [
+              1.0,
+              0.0
+            ],
+            [
+              1.0,
+              1.0
+            ],
+            [
+              0.0,
+              1.0
+            ]
+          ]
+        }
+      ],
+      "vertices": 8
+    }
+  ],
+  "schema_version": 1,
+  "units": {
+    "length_unit": "METERS",
+    "scale_length": 1.0,
+    "system": "METRIC",
+    "up": "Z"
+  }
+}

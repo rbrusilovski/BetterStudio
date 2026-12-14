@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "fixture": "fixture-place/1",
+  "marker": { "path": "Workspace.BetterStudioFixture", "className": "StringValue", "value": "fixture-place/1" },
+  "instances": [
+    {
+      "path": "Workspace.Baseplate",
+      "className": "Part",
+      "properties": { "Size": "2048, 16, 2048", "CFrame.Position": "0, -8, 0" }
+    },
+    { "path": "Workspace.FixtureLab", "className": "Folder" },
+    {
+      "path": "Workspace.FixtureLab.RoundTrip",
+      "className": "Part",
+      "properties": {
+        "Anchored": true,
+        "Size": "4, 1, 4",
+        "CFrame.Position": "0, 0.5, -20",
+        "Color": "1, 1, 1",
+        "Material": "Enum.Material.Plastic",
+        "Transparency": 0,
+        "Reflectance": 0
+      }
+    },
+    {
+      "path": "Workspace.FixtureLab.Awkward",
+      "className": "Part",
+      "properties": {
+        "Size": "2, 3, 4",
+        "CFrame.Position": "10, 1.5, -20",
+        "CFrame.Rotation": "0.8660254, 0, 0.5, 0, 1, 0, -0.5, 0, 0.8660254",
+        "Transparency": 0.3,
+        "Color": "0.2, 0.4, 0.6",
+        "Material": "Enum.Material.SmoothPlastic"
+      }
+    },
+    { "path": "Workspace.FixtureLab.Twins", "className": "Folder" },
+    { "path": "Workspace.FixtureLab.Nest", "className": "Model" },
+    {
+      "path": "Workspace.FixtureLab.Nest.Base",
+      "className": "Part",
+      "properties": { "Size": "4, 1, 4", "CFrame.Position": "20, 0.5, -20" }
+    },
+    { "path": "Workspace.FixtureLab.Nest.Level1", "className": "Model" },
+    { "path": "Workspace.FixtureLab.Nest.Level1.Level2", "className": "Model" },
+    {
+      "path": "Workspace.FixtureLab.Nest.Level1.Level2.Leaf",
+      "className": "Part",
+      "properties": { "Size": "1, 1, 1", "CFrame.Position": "20, 3.5, -20" }
+    },
+    {
+      "path": "Workspace.FixtureLab.Door",
+      "className": "Part",
+      "properties": {
+        "Size": "6, 8, 1",
+        "CFrame.Position": "0, 4, -44",
+        "Anchored": true,
+        "Material": "Enum.Material.Wood"
+      }
+    },
+    {
+      "path": "Workspace.FixtureLab.Door.Prompt",
+      "className": "ProximityPrompt",
+      "properties": {
+        "ActionText": "Open",
+        "ObjectText": "Fixture door",
+        "HoldDuration": 0,
+        "MaxActivationDistance": 10,
+        "KeyboardKeyCode": "Enum.KeyCode.E"
+      }
+    },
+    {
+      "path": "Workspace.FixtureLab.Door.OpenCount",
+      "className": "IntValue",
+      "properties": { "Value": 0 }
+    },
+    {
+      "path": "Workspace.FixtureLab.FixtureSpawn",
+      "className": "SpawnLocation",
+      "properties": { "Size": "6, 1, 6", "CFrame.Position": "0, 0.5, -30", "Enabled": true }
+    },
+    { "path": "ReplicatedStorage.FixtureShared", "className": "Folder" },
+    { "path": "ReplicatedStorage.FixtureShared.DoorConfig", "className": "ModuleScript" },
+    { "path": "ServerScriptService.FixtureDoorLogic", "className": "ModuleScript" },
+    {
+      "path": "ServerScriptService.FixtureDoor",
+      "className": "Script",
+      "properties": { "Enabled": true }
+    },
+    {
+      "path": "ServerScriptService.UnitTestRunner",
+      "className": "Script",
+      "properties": { "Enabled": false }
+    },
+    { "path": "ServerStorage.UnitTest", "className": "Folder" },
+    { "path": "ServerStorage.UnitTest.Cases", "className": "Folder" },
+    { "path": "ServerStorage.UnitTest.RunUnitTest", "className": "ModuleScript" },
+    { "path": "ServerStorage.UnitTest.Cases.FixtureDoorLogic_Test", "className": "ModuleScript" }
+  ],
+  "duplicates": [{ "parent": "Workspace.FixtureLab.Twins", "name": "Twin", "count": 2 }],
+  "unit_tests": {
+    "run": "return require(game:GetService(\"ServerStorage\").UnitTest.RunUnitTest)(nil, 5)",
+    "summary": "[SUMMARY] 5 run, 5 passed, 0 failed"
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "case": "E-missing-property",
+  "title": "A property name that doesn't exist",
+  "startedAt": "2026-12-13T20:10:19.977Z",
+  "studioId": "<studio-id-3>",
+  "timeoutMs": 30000,
+  "property": "NotARealProperty",
+  "inspect_instance": {
+    "ok": true,
+    "ms": 11.5,
+    "propertyPresent": false,
+    "propertyCount": 36
+  },
+  "execute_luau_write": {
+    "classification": {
+      "code": "MEMBER_NOT_FOUND",
+      "spec23": "none (input error: child or property missing, can't tell which)"
+    },
+    "ok": false,
+    "isError": true,
+    "ms": 15.8,
+    "text": "sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Tools.ExecuteLuauTool:101: sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Util.CommandExecution:54: NotARealProperty is not a valid member of Part \"Workspace.Baseplate\"",
+    "parsed": null,
+    "error": null,
+    "timedOut": false
+  },
+  "execute_luau_read": {
+    "classification": {
+      "code": "MEMBER_NOT_FOUND",
+      "spec23": "none (input error: child or property missing, can't tell which)"
+    },
+    "ok": false,
+    "isError": true,
+    "ms": 16.7,
+    "text": "sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Tools.ExecuteLuauTool:101: sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Util.CommandExecution:54: NotARealProperty is not a valid member of Part \"Workspace.Baseplate\"",
+    "parsed": null,
+    "error": null,
+    "timedOut": false
+  },
+  "errorSeen": true,
+  "exitCode": 6,
+  "totalMs": 44.5,
+  "withinTimeout": true,
+  "finishedAt": "2026-12-13T20:10:20.022Z"
+}

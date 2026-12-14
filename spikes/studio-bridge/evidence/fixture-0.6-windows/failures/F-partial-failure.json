@@ -1,0 +1,69 @@
+{
+  "case": "F-partial-failure",
+  "title": "Luau that errors halfway through a two-step change",
+  "startedAt": "2026-12-13T20:10:20.023Z",
+  "studioId": "<studio-id-3>",
+  "timeoutMs": 30000,
+  "luau": "workspace.Baseplate.Transparency = 0.5\nerror(\"deliberate failure between step 1 and step 2\")\nworkspace.Baseplate.Reflectance = 0.5",
+  "beforeTransparency": 0,
+  "execute_luau": {
+    "classification": {
+      "code": "LUAU_RUNTIME_ERROR",
+      "spec23": "can't tell (partial failure possible, not reported)"
+    },
+    "ok": false,
+    "isError": true,
+    "ms": 17.5,
+    "text": "sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Tools.ExecuteLuauTool:101: sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Util.CommandExecution:54: AssistantCommand:2: deliberate failure between step 1 and step 2",
+    "parsed": null,
+    "error": null,
+    "timedOut": false
+  },
+  "partial": {
+    "transparencyAfter": 0.5,
+    "reflectanceAfter": 0,
+    "step1Applied": true,
+    "step2Applied": false
+  },
+  "reportedWhichStepsRan": "error text only; see execute_luau.text",
+  "restore": {
+    "classification": {
+      "code": "OK",
+      "spec23": null
+    },
+    "ok": true,
+    "isError": false,
+    "ms": 20.1,
+    "text": "restored",
+    "parsed": null,
+    "error": null,
+    "timedOut": false
+  },
+  "baselineCompare": {
+    "against": "evidence/read-baseplate-run1.json",
+    "differingProperties": [],
+    "identical": true
+  },
+  "workspaceAfter": [
+    "Workspace",
+    "Workspace.Camera",
+    "Workspace.Baseplate",
+    "Workspace.Terrain",
+    "Workspace.SpawnLocation",
+    "Workspace.FixtureLab",
+    "Workspace.BetterStudioFixture",
+    "Workspace.Baseplate.Texture",
+    "Workspace.SpawnLocation.Decal",
+    "Workspace.FixtureLab.RoundTrip",
+    "Workspace.FixtureLab.Awkward",
+    "Workspace.FixtureLab.Twins",
+    "Workspace.FixtureLab.Nest",
+    "Workspace.FixtureLab.Door",
+    "Workspace.FixtureLab.FixtureSpawn"
+  ],
+  "errorSeen": true,
+  "exitCode": 7,
+  "totalMs": 86.1,
+  "withinTimeout": true,
+  "finishedAt": "2026-12-13T20:10:20.109Z"
+}

@@ -1,0 +1,227 @@
+{
+  "script": "roundtrip",
+  "startedAt": "2026-12-13T20:10:18.305Z",
+  "n": 10,
+  "target": "Workspace.FixtureLab.RoundTrip",
+  "property": "Transparency",
+  "readTool": "inspect_instance",
+  "writeTool": "execute_luau (Edit)",
+  "studioId": "<studio-id-3>",
+  "original": {
+    "ms": 11.487199999999973,
+    "ok": true,
+    "value": 0,
+    "uniqueId": "54312ab6-a00e-6fc0-0b30-90f9000008e3",
+    "error": null
+  },
+  "cycles": [
+    {
+      "i": 1,
+      "before": 0,
+      "wrote": 0.25,
+      "luauAck": 0.25,
+      "readBack": 0.25,
+      "match": true,
+      "restoredTo": 0,
+      "restored": true,
+      "uniqueIdStable": true,
+      "ms": {
+        "cycle": 79,
+        "readBefore": 12.1,
+        "write": 21,
+        "readBack": 12.4,
+        "restore": 21.5,
+        "restoreRead": 11.7
+      }
+    },
+    {
+      "i": 2,
+      "before": 0,
+      "wrote": 0.5,
+      "luauAck": 0.5,
+      "readBack": 0.5,
+      "match": true,
+      "restoredTo": 0,
+      "restored": true,
+      "uniqueIdStable": true,
+      "ms": {
+        "cycle": 78.9,
+        "readBefore": 13,
+        "write": 20.9,
+        "readBack": 12.3,
+        "restore": 20.4,
+        "restoreRead": 12
+      }
+    },
+    {
+      "i": 3,
+      "before": 0,
+      "wrote": 0.75,
+      "luauAck": 0.75,
+      "readBack": 0.75,
+      "match": true,
+      "restoredTo": 0,
+      "restored": true,
+      "uniqueIdStable": true,
+      "ms": {
+        "cycle": 103.9,
+        "readBefore": 12.9,
+        "write": 20.1,
+        "readBack": 36.9,
+        "restore": 21.3,
+        "restoreRead": 12.5
+      }
+    },
+    {
+      "i": 4,
+      "before": 0,
+      "wrote": 0.125,
+      "luauAck": 0.125,
+      "readBack": 0.125,
+      "match": true,
+      "restoredTo": 0,
+      "restored": true,
+      "uniqueIdStable": true,
+      "ms": {
+        "cycle": 79.3,
+        "readBefore": 13,
+        "write": 20.6,
+        "readBack": 13,
+        "restore": 19.9,
+        "restoreRead": 12.7
+      }
+    },
+    {
+      "i": 5,
+      "before": 0,
+      "wrote": 0.375,
+      "luauAck": 0.375,
+      "readBack": 0.375,
+      "match": true,
+      "restoredTo": 0,
+      "restored": true,
+      "uniqueIdStable": true,
+      "ms": {
+        "cycle": 79.2,
+        "readBefore": 12.5,
+        "write": 21,
+        "readBack": 11.9,
+        "restore": 21.1,
+        "restoreRead": 12.5
+      }
+    },
+    {
+      "i": 6,
+      "before": 0,
+      "wrote": 0.625,
+      "luauAck": 0.625,
+      "readBack": 0.625,
+      "match": true,
+      "restoredTo": 0,
+      "restored": true,
+      "uniqueIdStable": true,
+      "ms": {
+        "cycle": 78.9,
+        "readBefore": 12.4,
+        "write": 21,
+        "readBack": 12.3,
+        "restore": 21,
+        "restoreRead": 12
+      }
+    },
+    {
+      "i": 7,
+      "before": 0,
+      "wrote": 0.875,
+      "luauAck": 0.875,
+      "readBack": 0.875,
+      "match": true,
+      "restoredTo": 0,
+      "restored": true,
+      "uniqueIdStable": true,
+      "ms": {
+        "cycle": 79.9,
+        "readBefore": 12.4,
+        "write": 20.9,
+        "readBack": 12.5,
+        "restore": 21.5,
+        "restoreRead": 12.6
+      }
+    },
+    {
+      "i": 8,
+      "before": 0,
+      "wrote": 0.0625,
+      "luauAck": 0.0625,
+      "readBack": 0.0625,
+      "match": true,
+      "restoredTo": 0,
+      "restored": true,
+      "uniqueIdStable": true,
+      "ms": {
+        "cycle": 78.9,
+        "readBefore": 12,
+        "write": 20.5,
+        "readBack": 13,
+        "restore": 20.8,
+        "restoreRead": 12.5
+      }
+    },
+    {
+      "i": 9,
+      "before": 0,
+      "wrote": 0.1875,
+      "luauAck": 0.1875,
+      "readBack": 0.1875,
+      "match": true,
+      "restoredTo": 0,
+      "restored": true,
+      "uniqueIdStable": true,
+      "ms": {
+        "cycle": 80.1,
+        "readBefore": 13,
+        "write": 20,
+        "readBack": 12.5,
+        "restore": 20.8,
+        "restoreRead": 13.6
+      }
+    },
+    {
+      "i": 10,
+      "before": 0,
+      "wrote": 0.3125,
+      "luauAck": 0.3125,
+      "readBack": 0.3125,
+      "match": true,
+      "restoredTo": 0,
+      "restored": true,
+      "uniqueIdStable": true,
+      "ms": {
+        "cycle": 77.6,
+        "readBefore": 11.7,
+        "write": 20.9,
+        "readBack": 12.5,
+        "restore": 20.9,
+        "restoreRead": 11.5
+      }
+    }
+  ],
+  "summary": {
+    "matches": "10/10",
+    "restored": true,
+    "originalValue": 0,
+    "finalValue": 0,
+    "cycleMs": {
+      "median": 79.1,
+      "max": 103.9,
+      "min": 77.6
+    },
+    "singleCallMs": {
+      "median": 13,
+      "max": 36.9
+    }
+  },
+  "stderr": null,
+  "finishedAt": "2026-12-13T20:10:19.415Z",
+  "exitCode": 0
+}
