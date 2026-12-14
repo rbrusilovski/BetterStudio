@@ -2,8 +2,8 @@
 //! project's stable ID, its extra roots and the highest access agents may get (decision 0006
 //! rule 6).
 //!
-//! Reading and writing that file are the only file system calls here; every other project path
-//! goes through [`ProjectRoots::resolve`](crate::paths::ProjectRoots::resolve).
+//! Reading and writing that file, and writing `.betterstudio/.gitignore` so Git ignores the
+//! folder, are the only file system calls here; every other project path goes through [`ProjectRoots::resolve`](crate::paths::ProjectRoots::resolve).
 
 use std::fmt;
 use std::fs;
@@ -24,6 +24,11 @@ use crate::paths::{ProjectRoots, RootError};
 pub const CONFIG_DIR: &str = ".betterstudio";
 /// The project identity file's name inside [`CONFIG_DIR`].
 pub const PROJECT_FILE: &str = "project.json";
+/// The file inside [`CONFIG_DIR`] that makes Git ignore the whole folder (decision 0006 rule 6).
+pub const GITIGNORE_FILE: &str = ".gitignore";
+/// What [`Project::init`] writes to [`GITIGNORE_FILE`]: ignore everything in the folder, this
+/// file included.
+pub const GITIGNORE_CONTENTS: &str = "*\n";
 
 /// An opened project: its identity file and its roots.
 #[derive(Debug, Clone)]
@@ -152,9 +157,14 @@ impl Project {
         Ok(Self { file, roots })
     }
 
-    /// Makes `folder` a project: writes `.betterstudio/project.json` with a new ID. Refuses if the
-    /// file exists. Writes a temporary file next to it and renames it, so a crash never leaves
-    /// half a file. Writes nothing outside `.betterstudio/`. Only call this when a person has
+    /// Makes `folder` a project: writes `.betterstudio/project.json` with a new ID, and
+    /// `.betterstudio/.gitignore` containing `*` so Git ignores the whole folder (decision 0006
+    /// rule 6: each clone or worktree runs `init` and gets its own ID). Refuses if the project
+    /// file exists. Each file is written to a temporary file next to it and renamed, so a crash
+    /// never leaves half a file. An existing `.betterstudio/.gitignore` is left as it is: the
+    /// person may have changed it on purpose. The `.gitignore` is written before the project
+    /// file, so the ID is never on disk without it. Writes nothing outside `.betterstudio/`
+    /// (the project's own `.gitignore` is never touched). Only call this when a person has
     /// agreed to it (spec §13.2).
     pub fn init(folder: &Path, options: InitOptions) -> Result<Self, ProjectError> {
         let folder = project_folder(folder)?;
@@ -190,16 +200,23 @@ impl Project {
         if fs::symlink_metadata(&target).is_ok() {
             return Err(ProjectError::AlreadyInitialised);
         }
+        // Anything at that name, even a link or a folder, is left alone: init never writes
+        // through it or replaces it.
+        if fs::symlink_metadata(config.join(GITIGNORE_FILE)).is_err() {
+            write_via_temp(&config, GITIGNORE_FILE, GITIGNORE_CONTENTS.as_bytes()).map_err(
+                |source| ProjectError::Io {
+                    action: "write .betterstudio/.gitignore",
+                    source,
+                },
+            )?;
+        }
         let json = serde_json::to_string_pretty(&file).expect("a project file always serializes");
-        let temp = config.join(format!("{PROJECT_FILE}.{}.tmp", uuid::Uuid::new_v4()));
-        let written = write_new(&temp, json.as_bytes()).and_then(|()| fs::rename(&temp, &target));
-        if let Err(source) = written {
-            let _ = fs::remove_file(&temp);
-            return Err(ProjectError::Io {
+        write_via_temp(&config, PROJECT_FILE, json.as_bytes()).map_err(|source| {
+            ProjectError::Io {
                 action: "write the project file",
                 source,
-            });
-        }
+            }
+        })?;
         Ok(Self { file, roots })
     }
 
@@ -260,6 +277,17 @@ fn project_folder(folder: &Path) -> Result<PathBuf, ProjectError> {
 
 fn file_path(folder: &Path) -> PathBuf {
     folder.join(CONFIG_DIR).join(PROJECT_FILE)
+}
+
+/// Writes `bytes` to `config/name` through a temporary file in `config` and a rename, so a crash
+/// never leaves half a file; the temporary file is removed if anything fails.
+fn write_via_temp(config: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let temp = config.join(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
+    let written = write_new(&temp, bytes).and_then(|()| fs::rename(&temp, config.join(name)));
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written
 }
 
 /// Writes a file that must not exist yet, and flushes it to disk.
@@ -351,8 +379,59 @@ mod tests {
 
         let after = tree(dir.path());
         let added: Vec<&String> = after.difference(&before).collect();
-        assert_eq!(added, [".betterstudio", ".betterstudio/project.json"]);
+        assert_eq!(
+            added,
+            [
+                ".betterstudio",
+                ".betterstudio/.gitignore",
+                ".betterstudio/project.json"
+            ]
+        );
         assert!(before.is_subset(&after), "init removed something");
+    }
+
+    #[test]
+    fn init_makes_the_config_folder_ignore_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        Project::init(dir.path(), InitOptions::default()).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(CONFIG_DIR).join(GITIGNORE_FILE)).unwrap(),
+            "*\n"
+        );
+    }
+
+    #[test]
+    fn init_leaves_the_projects_own_gitignore_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = "target/\n# keep this\n";
+        fs::write(dir.path().join(".gitignore"), own).unwrap();
+
+        Project::init(dir.path(), InitOptions::default()).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".gitignore")).unwrap(),
+            own
+        );
+    }
+
+    #[test]
+    fn init_keeps_an_existing_config_gitignore() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(CONFIG_DIR)).unwrap();
+        let gitignore = dir.path().join(CONFIG_DIR).join(GITIGNORE_FILE);
+        fs::write(&gitignore, "cache/\n").unwrap();
+
+        Project::init(dir.path(), InitOptions::default()).unwrap();
+
+        assert_eq!(fs::read_to_string(&gitignore).unwrap(), "cache/\n");
+        assert_eq!(
+            tree(dir.path()),
+            BTreeSet::from([
+                ".betterstudio".to_string(),
+                ".betterstudio/.gitignore".to_string(),
+                ".betterstudio/project.json".to_string()
+            ])
+        );
     }
 
     #[test]
@@ -369,6 +448,7 @@ mod tests {
             tree(dir.path()),
             BTreeSet::from([
                 ".betterstudio".to_string(),
+                ".betterstudio/.gitignore".to_string(),
                 ".betterstudio/project.json".to_string()
             ]),
             "a refused init left a temporary file"
