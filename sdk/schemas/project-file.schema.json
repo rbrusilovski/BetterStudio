@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProjectFile",
+  "description": "The project identity file, `.betterstudio/project.json` in the project folder (decision 0006\nrule 6). Unknown fields are refused.",
+  "type": "object",
+  "properties": {
+    "format_version": {
+      "description": "The file's format; `1` today. Any other value is refused.",
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1
+    },
+    "id": {
+      "description": "The project's stable ID. It is stored here, never used as a file or folder name.",
+      "$ref": "#/$defs/ProjectId"
+    },
+    "max_access": {
+      "description": "The highest access level an agent may get on this project.",
+      "$ref": "#/$defs/AccessLevel"
+    },
+    "roots": {
+      "description": "Extra roots operations may also touch: folders, relative to the project folder or\nabsolute. The project folder itself is always the first root and isn't listed.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "format_version",
+    "id",
+    "max_access"
+  ],
+  "$defs": {
+    "AccessLevel": {
+      "description": "What a session may do (decision 0006 rule 8). `read_only` is lower than `read_write`, so the\ngranted level is the lower (`min`) of what a client asks for and the project's `max_access`.",
+      "oneOf": [
+        {
+          "description": "`read_only`: may run read-only operations only.",
+          "type": "string",
+          "const": "read_only"
+        },
+        {
+          "description": "`read_write`: may also run operations that change the project or the daemon.",
+          "type": "string",
+          "const": "read_write"
+        }
+      ]
+    },
+    "ProjectId": {
+      "description": "Which project an operation acts on: 1–128 ASCII letters, digits, `_` and `-`, starting with a letter or digit.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])"
+    }
+  }
+}
