@@ -83,6 +83,11 @@ pub enum RuleViolation {
     /// can't tell whether the change landed, so the result can't be `succeeded`, and the error
     /// says why; R2 and R3 already demand the error for those two statuses).
     UnreportedUnknownChange,
+    /// R12: a change in state `unknown` means `revision_after` is absent (spec §13.6: the core
+    /// keeps the last revision it is sure of, `revision_before`, then reconnects and reads back
+    /// before going on). `acknowledgement` may still be `destination` or `readback`, because
+    /// another change in the same result may really have been acknowledged.
+    RevisionAfterWithUnknownChange,
 }
 
 impl RuleViolation {
@@ -104,6 +109,7 @@ impl RuleViolation {
                 "acknowledged_without_applied_change"
             }
             RuleViolation::UnreportedUnknownChange => "unreported_unknown_change",
+            RuleViolation::RevisionAfterWithUnknownChange => "revision_after_with_unknown_change",
         }
     }
 }
@@ -165,6 +171,11 @@ impl fmt::Display for RuleViolation {
                 f,
                 "a change in state unknown needs status failed or partially_applied and at \
                  least one error"
+            ),
+            RuleViolation::RevisionAfterWithUnknownChange => write!(
+                f,
+                "a change in state unknown means no revision_after: the last revision known for \
+                 sure is revision_before until a readback settles the unknown change"
             ),
         }
     }
@@ -315,6 +326,11 @@ impl OperationResult {
         let reported = matches!(self.status, Status::Failed | Status::PartiallyApplied);
         if any_in(ChangeState::Unknown) && (!reported || errors == 0) {
             violations.push(RuleViolation::UnreportedUnknownChange);
+        }
+        // R12: and no new revision while a change is unknown; the core keeps revision_before
+        // and reads back first. The acknowledgement stays: another change may have been acked.
+        if any_in(ChangeState::Unknown) && self.revision_after.is_some() {
+            violations.push(RuleViolation::RevisionAfterWithUnknownChange);
         }
         into_result(violations)
     }
@@ -811,6 +827,7 @@ mod result {
     fn r11_unknown_change_does_not_count_as_applied() {
         let mut result = succeeded();
         result.status = Status::Failed;
+        result.revision_after = None;
         result.changes = vec![change(ChangeState::Unknown)];
         result.errors = vec![error(ErrorCode::Timeout)];
         assert_breaks(&result, RuleViolation::AcknowledgedWithoutAppliedChange);
@@ -819,8 +836,26 @@ mod result {
     #[test]
     fn r12_succeeded_with_unknown_change() {
         let mut result = succeeded();
+        result.revision_after = None;
         result.changes.push(change(ChangeState::Unknown));
         assert_breaks(&result, RuleViolation::UnreportedUnknownChange);
+    }
+
+    #[test]
+    fn r12_unknown_change_with_revision_after() {
+        // Timed out on the second change: the first was acknowledged, the second may have
+        // landed. The core can't name a new revision until it reads back.
+        let mut result = succeeded();
+        result.status = Status::PartiallyApplied;
+        result.changes.push(change(ChangeState::Unknown));
+        result.errors = vec![error(ErrorCode::Timeout)];
+        assert_eq!(result.acknowledgement, Acknowledgement::Destination);
+        assert_eq!(result.revision_after.as_ref().unwrap().as_str(), "r42");
+        assert_breaks(&result, RuleViolation::RevisionAfterWithUnknownChange);
+
+        // The same result without revision_after passes, acknowledgement and all.
+        result.revision_after = None;
+        assert_eq!(result.validate(), Ok(()));
     }
 
     #[test]

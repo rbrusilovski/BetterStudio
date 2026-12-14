@@ -121,6 +121,10 @@ const INVALID: &[(&str, Expect)] = &[
         Rule("unreported_unknown_change"),
     ),
     (
+        "result-unknown-with-revision-after.invalid.json",
+        Rule("revision_after_with_unknown_change"),
+    ),
+    (
         "result-unknown-status.invalid.json",
         Parse("unknown variant `conflict`"),
     ),

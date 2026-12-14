@@ -69,7 +69,9 @@ pub struct OperationResult {
     /// The revision the operation started from, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision_before: Option<Revision>,
-    /// The new revision, present only when the destination acknowledged the change (spec §23).
+    /// The new revision, present only when the destination acknowledged the change (spec §23)
+    /// and no change is `unknown` (spec §13.6: until a readback, the last revision known for
+    /// sure is `revision_before`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision_after: Option<Revision>,
     /// How the changes were confirmed.
@@ -189,7 +191,7 @@ pub enum ChangeState {
     /// `unknown`: the daemon can't tell whether the change reached the destination, for example
     /// after a `timeout` or `not_connected` partway through the operation (spec §13.6). The agent
     /// must read back the actual state before retrying or building on it. Never applied, never
-    /// in a dry run or a `succeeded` result (0005 R4, R12).
+    /// in a dry run or a `succeeded` result, and never with a `revision_after` (0005 R4, R12).
     Unknown,
 }
 
