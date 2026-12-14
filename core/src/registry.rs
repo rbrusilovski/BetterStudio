@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::paths::{ProjectRoots, ScopedPath};
 use crate::permissions;
 use crate::project::Project;
-use crate::session::Session;
+use crate::session::{ControlConnection, Session};
 use crate::state::DaemonState;
 
 /// What an operation says about itself; the registry adds the schemas and the derived fields to
@@ -121,27 +121,57 @@ impl<T> Outcome<T> {
     }
 }
 
-/// What a handler can see: the session, its project, the request and the daemon.
+/// Who sent a request: a project session, or a control connection, which has no project and
+/// may run only `daemon.*` operations (decision 0006 rules 4 and 8).
+#[derive(Debug, Clone, Copy)]
+pub enum Caller<'a> {
+    /// A project session, opened by a `hello`.
+    Session(&'a Session),
+    /// A control connection, opened by a `control_hello`.
+    Control(&'a ControlConnection),
+}
+
+/// What a handler can see: who called (a session and its project, or a control connection), the
+/// request and the daemon.
 pub struct Context<'a> {
-    pub(crate) session: &'a Session,
+    pub(crate) caller: Caller<'a>,
     pub(crate) request: &'a Request,
     pub(crate) daemon: &'a DaemonState,
 }
 
 impl Context<'_> {
-    /// The session running the operation.
-    pub fn session(&self) -> &Session {
-        self.session
+    /// Who sent the request.
+    pub fn caller(&self) -> Caller<'_> {
+        self.caller
     }
 
-    /// The session's project.
-    pub fn project(&self) -> &Project {
-        self.session.project()
+    /// The project session running the operation; `None` on a control connection, which only
+    /// `daemon.*` operations ever see.
+    pub fn session(&self) -> Option<&Session> {
+        match self.caller {
+            Caller::Session(session) => Some(session),
+            Caller::Control(_) => None,
+        }
     }
 
-    /// The project's roots.
-    pub fn roots(&self) -> &ProjectRoots {
-        self.session.project().roots()
+    /// The project session running the operation, or `permission_denied` on a control
+    /// connection. For operations that act on a project.
+    pub fn project_session(&self) -> Result<&Session, OperationError> {
+        self.session().ok_or_else(|| {
+            permissions::denied(
+                "this operation needs a project session, and a control connection has no project",
+            )
+        })
+    }
+
+    /// The session's project; `None` on a control connection.
+    pub fn project(&self) -> Option<&Project> {
+        self.session().map(|session| session.project().as_ref())
+    }
+
+    /// The project's roots; `None` on a control connection.
+    pub fn roots(&self) -> Option<&ProjectRoots> {
+        self.project().map(Project::roots)
     }
 
     /// The request being run.
@@ -163,17 +193,20 @@ impl Context<'_> {
     /// ([`ProjectRoots::resolve`]: `path_outside_project`, or `invalid_request` when malformed)
     /// and inside the request's scope, or the session's when the request gives none
     /// (`permission_denied`). The only way a handler should get a project path.
+    /// On a control connection, which has no project, it is `permission_denied`.
     pub fn resolve_path(&self, input: &str) -> Result<ScopedPath, OperationError> {
-        let path = self
+        let session = self.project_session()?;
+        let path = session
+            .project()
             .roots()
             .resolve(input)
             .map_err(|err| err.to_operation_error())?;
         let scope = if self.request.scope.is_empty() {
-            self.session.scope()
+            session.scope()
         } else {
             &self.request.scope
         };
-        if permissions::file_scope_covers(self.project(), scope, &path)? {
+        if permissions::file_scope_covers(session.project(), scope, &path)? {
             Ok(path)
         } else {
             Err(permissions::path_outside_scope(&path, input))

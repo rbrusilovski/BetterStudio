@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::paths::display_path;
-use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
+use crate::registry::{Caller, Context, Handler, OperationInfo, Outcome, Registry};
 use crate::state::DAEMON_VERSION;
 
 /// Adds the built-in operations to `registry`.
@@ -106,19 +106,28 @@ impl Handler for ProjectInfo {
         ctx: &Context<'_>,
         _: NoInput,
     ) -> Result<Outcome<ProjectInfoOutput>, OperationError> {
-        let session = ctx.session();
+        let session = ctx.project_session()?;
+        let project = session.project();
         Ok(Outcome::output(ProjectInfoOutput {
             project: session.project_id().clone(),
-            roots: ctx.roots().folders().map(display_path).collect(),
+            roots: project.roots().folders().map(display_path).collect(),
             session: session.id().clone(),
             access: session.access(),
-            max_access: ctx.project().max_access(),
+            max_access: project.max_access(),
         }))
     }
 }
 
 /// `daemon.shutdown`: asks the daemon to stop. It only sets the shutdown flag; the daemon's run
 /// loop does the stopping (decision 0006 rule 5).
+///
+/// Who may (decision 0006 rules 5 and 8, Rik's decision of 2026-12-14): a control connection
+/// always; a `read_write` project session only while it is the only session open on the
+/// daemon, checked and latched atomically by [`DaemonState::shutdown_if_alone`]; otherwise
+/// `permission_denied` saying other sessions are open. A `read_only` session is refused before
+/// this runs. A dry run makes the same check and stops nothing.
+///
+/// [`DaemonState::shutdown_if_alone`]: crate::state::DaemonState::shutdown_if_alone
 #[derive(Debug, Clone, Copy)]
 pub struct DaemonShutdown;
 
@@ -137,7 +146,8 @@ impl Handler for DaemonShutdown {
         OperationInfo {
             name: "daemon.shutdown",
             version: 1,
-            description: "Stops the daemon after in-flight requests finish, ending every session.",
+            description: "Stops the daemon after in-flight requests finish, ending every session. \
+                          A project session may stop it only when no other session is open.",
             side_effects: SideEffects::ChangesDaemon,
             duration: DurationClass::Instant,
             cost: "Ends every session of every project, for all of this user's agents.",
@@ -150,8 +160,12 @@ impl Handler for DaemonShutdown {
         ctx: &Context<'_>,
         _: NoInput,
     ) -> Result<Outcome<ShutdownOutput>, OperationError> {
-        if !ctx.dry_run() {
-            ctx.daemon().shutdown().request();
+        let daemon = ctx.daemon();
+        match (ctx.caller(), ctx.dry_run()) {
+            (Caller::Control(_), true) => {}
+            (Caller::Control(_), false) => daemon.shutdown().request(),
+            (Caller::Session(session), true) => daemon.sessions().check_alone(session.id())?,
+            (Caller::Session(session), false) => daemon.shutdown_if_alone(session.id())?,
         }
         Ok(Outcome::output(ShutdownOutput {
             stopping: !ctx.dry_run(),

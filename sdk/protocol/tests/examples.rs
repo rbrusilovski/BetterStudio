@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::Path;
 
-use betterstudio_protocol::channel::{Hello, HelloReply};
+use betterstudio_protocol::channel::{ControlHello, Hello, HelloReply};
 use betterstudio_protocol::{EnvelopeError, OperationResult, Request};
 
 /// Why an invalid example must fail.
@@ -158,6 +158,14 @@ const INVALID: &[(&str, Expect)] = &[
         Frame("protocol_version 2 isn't supported"),
     ),
     (
+        "channel-control-hello-with-project-root.invalid.json",
+        Frame("unknown field `project_root`"),
+    ),
+    (
+        "channel-welcome-control-welcome-missing-connection.invalid.json",
+        Frame("missing field `connection`"),
+    ),
+    (
         "channel-welcome-missing-session.invalid.json",
         Frame("missing field `session`"),
     ),
@@ -191,14 +199,18 @@ fn check(name: &str, json: &str) -> Result<(), Failure> {
         Hello::from_json(json)
             .map(drop)
             .map_err(|err| Failure::Frame(err.to_string()))
+    } else if name.starts_with("channel-control-hello-") {
+        ControlHello::from_json(json)
+            .map(drop)
+            .map_err(|err| Failure::Frame(err.to_string()))
     } else if name.starts_with("channel-welcome-") {
         HelloReply::from_json(json)
             .map(drop)
             .map_err(|err| Failure::Frame(err.to_string()))
     } else {
         panic!(
-            "{name}: example names start with request-, result-, channel-hello- or \
-             channel-welcome-"
+            "{name}: example names start with request-, result-, channel-hello-, \
+             channel-control-hello- or channel-welcome-"
         );
     }
 }

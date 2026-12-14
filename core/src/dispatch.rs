@@ -19,8 +19,8 @@ use betterstudio_protocol::{
 use serde_json::{Value, json};
 
 use crate::permissions;
-use crate::registry::{Context, Lookup, Outcome, Registry};
-use crate::session::{Session, SessionTable};
+use crate::registry::{Caller, Context, Lookup, Outcome, Registry};
+use crate::session::{ControlConnection, Session, SessionTable};
 use crate::state::DaemonState;
 
 /// How many idempotency keys are kept per project before the oldest is dropped (decision 0006
@@ -63,10 +63,17 @@ impl Dispatcher {
     /// Runs one request frame from `session` and returns its result, which always passes
     /// `OperationResult::validate()`. Never panics because a handler did.
     pub fn handle(&self, session: &Session, bytes: &[u8]) -> OperationResult {
-        finalize(self.run(session, bytes))
+        finalize(self.run(Caller::Session(session), bytes))
     }
 
-    fn run(&self, session: &Session, bytes: &[u8]) -> OperationResult {
+    /// Runs one request frame from a control connection, which may run only `daemon.*`
+    /// operations ([`permissions::check_control`]) and, having no project, sends no idempotency
+    /// key. Otherwise as [`Dispatcher::handle`].
+    pub fn handle_control(&self, control: &ControlConnection, bytes: &[u8]) -> OperationResult {
+        finalize(self.run(Caller::Control(control), bytes))
+    }
+
+    fn run(&self, caller: Caller<'_>, bytes: &[u8]) -> OperationResult {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return failure(
                 unreadable_operation(),
@@ -102,7 +109,15 @@ impl Dispatcher {
                 ));
             }
         };
-        if let Err(err) = permissions::check(session, &request, operation.descriptor()) {
+        let checked = match caller {
+            Caller::Session(session) => {
+                permissions::check(session, &request, operation.descriptor())
+            }
+            Caller::Control(control) => {
+                permissions::check_control(control, &request, operation.descriptor())
+            }
+        };
+        if let Err(err) = checked {
             return fail(err);
         }
         let prepared = match operation.prepare(request.input.clone()) {
@@ -120,8 +135,23 @@ impl Dispatcher {
 
         // Dry runs change nothing, so they neither check nor record keys (0006 rule 10).
         let key = request.idempotency_key.clone().filter(|_| !request.dry_run);
-        let fingerprint = key.as_ref().map(|_| fingerprint(session, &request));
-        if let (Some(key), Some(fingerprint)) = (&key, &fingerprint) {
+        // Keys are kept per project, and a control connection has none.
+        let session = match caller {
+            Caller::Session(session) => Some(session),
+            Caller::Control(_) if key.is_some() => {
+                return fail(error(
+                    ErrorCode::InvalidRequest,
+                    "idempotency keys are kept per project, and a control connection has none; \
+                     send the request without one",
+                ));
+            }
+            Caller::Control(_) => None,
+        };
+        let fingerprint = key
+            .as_ref()
+            .zip(session)
+            .map(|(_, session)| fingerprint(session, &request));
+        if let (Some(key), Some(fingerprint), Some(session)) = (&key, &fingerprint, session) {
             match self
                 .idempotency
                 .begin(session.project_id(), key, fingerprint)
@@ -148,7 +178,7 @@ impl Dispatcher {
         }
 
         let ctx = Context {
-            session,
+            caller,
             request: &request,
             daemon: &self.state,
         };
@@ -164,7 +194,7 @@ impl Dispatcher {
                  made changes before it stopped, so read back before retrying",
             )),
         };
-        if let (Some(key), Some(fingerprint)) = (key, fingerprint) {
+        if let (Some(key), Some(fingerprint), Some(session)) = (key, fingerprint, session) {
             self.idempotency
                 .finish(session.project_id(), key, fingerprint, &result);
         }
@@ -1265,6 +1295,196 @@ mod tests {
         assert_eq!(shutdown.status, Status::Succeeded);
         assert_eq!(shutdown.output, Some(json!({ "stopping": true })));
         assert!(h.dispatcher.state().shutdown().is_requested());
+    }
+
+    #[test]
+    fn a_read_write_session_with_another_session_open_may_not_shut_down() {
+        let h = harness();
+        let sessions = h.dispatcher.state().sessions();
+        let other = sessions
+            .open(
+                Arc::clone(h.session.project()),
+                AccessLevel::ReadOnly,
+                vec![],
+                client(),
+            )
+            .unwrap();
+        for dry_run in [true, false] {
+            let result = h.send(h.request("daemon.shutdown", json!({ "dry_run": dry_run })));
+            let err = only_error(&result);
+            assert_eq!(err.code, ErrorCode::PermissionDenied, "dry_run {dry_run}");
+            assert!(
+                err.message.contains("other session"),
+                "names the other sessions: {err:?}"
+            );
+            assert!(!h.dispatcher.state().shutdown().is_requested());
+            assert!(!sessions.is_stopping());
+        }
+        // The other session still works, and once it closes this one may stop the daemon.
+        let status = h.dispatcher.handle(
+            &other,
+            json!({
+                "envelope_version": 1,
+                "project": other.project_id(),
+                "session": other.id(),
+                "operation": { "name": "daemon.status", "version": 1 },
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        assert_eq!(status.status, Status::Succeeded);
+        sessions.close(other.id());
+        let result = h.send(h.request("daemon.shutdown", json!({})));
+        assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+        assert!(h.dispatcher.state().shutdown().is_requested());
+        assert!(sessions.is_stopping());
+    }
+
+    #[test]
+    fn a_refused_shutdown_with_a_key_can_be_retried_once_alone() {
+        let h = harness();
+        let sessions = h.dispatcher.state().sessions();
+        let other = sessions
+            .open(
+                Arc::clone(h.session.project()),
+                AccessLevel::ReadOnly,
+                vec![],
+                client(),
+            )
+            .unwrap();
+        let request = h.request("daemon.shutdown", json!({ "idempotency_key": "stop-1" }));
+        let refused = h.send(request.clone());
+        assert_eq!(only_error(&refused).code, ErrorCode::PermissionDenied);
+        sessions.close(other.id());
+        let retried = h.send(request);
+        assert_eq!(retried.status, Status::Succeeded, "{retried:#?}");
+    }
+
+    /// A control connection on the harness's dispatcher, and requests from it.
+    fn control_request(control: &ControlConnection, name: &str, extra: Value) -> Value {
+        let mut request = json!({
+            "envelope_version": 1,
+            "project": "daemon",
+            "session": control.id(),
+            "operation": { "name": name, "version": 1 },
+        });
+        if let (Value::Object(fields), Value::Object(extra)) = (&mut request, extra) {
+            fields.extend(extra);
+        }
+        request
+    }
+
+    fn send_control(h: &Harness, control: &ControlConnection, request: Value) -> OperationResult {
+        let result = h
+            .dispatcher
+            .handle_control(control, request.to_string().as_bytes());
+        result.validate().expect("a valid result");
+        result
+    }
+
+    #[test]
+    fn a_control_connection_runs_daemon_operations_and_stops_with_sessions_open() {
+        let h = harness();
+        let control = ControlConnection::new(client());
+        let status = send_control(
+            &h,
+            &control,
+            control_request(&control, "daemon.status", json!({})),
+        );
+        assert_eq!(status.status, Status::Succeeded, "{status:#?}");
+        assert_eq!(
+            status.output.unwrap()["sessions"],
+            1,
+            "a control connection isn't counted"
+        );
+
+        let dry = send_control(
+            &h,
+            &control,
+            control_request(&control, "daemon.shutdown", json!({ "dry_run": true })),
+        );
+        assert_eq!(dry.output, Some(json!({ "stopping": false })));
+        assert!(!h.dispatcher.state().shutdown().is_requested());
+
+        // The harness's session is open; a control connection may stop the daemon anyway.
+        let stop = send_control(
+            &h,
+            &control,
+            control_request(&control, "daemon.shutdown", json!({})),
+        );
+        assert_eq!(stop.status, Status::Succeeded, "{stop:#?}");
+        assert_eq!(stop.output, Some(json!({ "stopping": true })));
+        assert!(h.dispatcher.state().shutdown().is_requested());
+        assert!(h.dispatcher.state().sessions().is_stopping());
+    }
+
+    #[test]
+    fn a_control_connection_is_denied_everything_but_daemon_operations() {
+        let h = harness();
+        let control = ControlConnection::new(client());
+        for name in ["project.info", "test.write"] {
+            let result = send_control(
+                &h,
+                &control,
+                control_request(
+                    &control,
+                    name,
+                    json!({ "input": { "path": "src/main.luau" } }),
+                ),
+            );
+            let err = only_error(&result);
+            assert_eq!(err.code, ErrorCode::PermissionDenied, "{name}");
+            assert!(err.message.contains("daemon.*"), "{err:?}");
+        }
+        assert_eq!(h.writes(), 0);
+
+        // The request must name project `daemon` and this connection.
+        let wrong_project = send_control(
+            &h,
+            &control,
+            control_request(
+                &control,
+                "daemon.status",
+                json!({ "project": h.session.project_id() }),
+            ),
+        );
+        assert_eq!(only_error(&wrong_project).code, ErrorCode::PermissionDenied);
+        let wrong_session = send_control(
+            &h,
+            &control,
+            control_request(
+                &control,
+                "daemon.status",
+                json!({ "session": h.session.id() }),
+            ),
+        );
+        assert_eq!(only_error(&wrong_session).code, ErrorCode::PermissionDenied);
+        // A session's request can't pose as the control connection either.
+        let posing = h.send(control_request(&control, "daemon.shutdown", json!({})));
+        assert_eq!(only_error(&posing).code, ErrorCode::PermissionDenied);
+
+        // No scope and no idempotency key: a control connection has no project.
+        let scoped = send_control(
+            &h,
+            &control,
+            control_request(
+                &control,
+                "daemon.status",
+                json!({ "scope": [{ "kind": "file", "id": "src" }] }),
+            ),
+        );
+        assert_eq!(only_error(&scoped).code, ErrorCode::PermissionDenied);
+        let keyed = send_control(
+            &h,
+            &control,
+            control_request(
+                &control,
+                "daemon.shutdown",
+                json!({ "idempotency_key": "k" }),
+            ),
+        );
+        assert_eq!(only_error(&keyed).code, ErrorCode::InvalidRequest);
+        assert!(!h.dispatcher.state().shutdown().is_requested());
     }
 
     #[test]

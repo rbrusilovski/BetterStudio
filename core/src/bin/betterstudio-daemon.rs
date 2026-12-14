@@ -2,7 +2,8 @@
 //!
 //! `betterstudio-daemon run` listens in the foreground on this user's address (decision 0006
 //! rule 2, or `BETTERSTUDIO_DAEMON_ADDR`) until Ctrl-C, SIGTERM (Unix) or a `daemon.shutdown`
-//! request from a `read_write` session. It logs to stderr, without secrets or full home paths.
+//! request from a control connection, or from a `read_write` session that is the only session
+//! open (decision 0006 rule 5). It logs to stderr, without secrets or full home paths.
 //!
 //! Exit codes (decision 0006 rule 5): 0 clean stop or `--help`; 1 couldn't start (unsafe folder,
 //! address too long, bind failed, bad arguments, or the address held by another user); 3 another

@@ -9,6 +9,17 @@
 //! user SID, found through `GetNamedPipeServerProcessId`, must be this user's SID. Otherwise it
 //! refuses with [`ClientError::Untrusted`].
 //!
+//! Two kinds of connection (decision 0006 rules 4 and 8):
+//!
+//! - [`Client::connect`] sends a `hello` and opens a project session. This is what agents use,
+//!   through the MCP server (1.5) or the CLI (1.4).
+//! - [`Client::connect_control`] sends a `control_hello` and opens a [`ControlClient`]: no
+//!   project, no session, only `daemon.*` operations, and it may always send `daemon.shutdown`.
+//!   It is for the CLI's `daemon stop` (1.4), run by the person. **The MCP server (1.5) must
+//!   never open one:** an agent that wants to stop the daemon does it from its own `read_write`
+//!   session, which the daemon allows only while no other session is open. This guards against
+//!   accidents, not attacks: any process of the same user can kill the daemon.
+//!
 //! This is what the CLI (1.4) and the MCP server (1.5) build on. It depends on
 //! `betterstudio-protocol`, tokio and, on Windows, `windows-sys` (through
 //! [`crate::windows`]), never on `betterstudio-core`: clients reach the daemon only through the
@@ -36,8 +47,9 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use betterstudio_protocol::channel::{
-    Address, AddressEnv, AddressError, AddressOs, AddressUser, FrameDecoder, Hello, HelloReply,
-    MAX_FRAME_BYTES, UNREADABLE_OPERATION, Welcome, encode_frame, resolve_address,
+    Address, AddressEnv, AddressError, AddressOs, AddressUser, CONTROL_PROJECT, ClientName,
+    ControlHello, ControlWelcome, FrameDecoder, Hello, HelloReply, MAX_FRAME_BYTES,
+    UNREADABLE_OPERATION, Welcome, encode_frame, resolve_address,
 };
 use betterstudio_protocol::{
     ENVELOPE_VERSION, EnvelopeError, Operation, OperationError, OperationName, OperationResult,
@@ -338,20 +350,89 @@ impl Connection {
     /// [`ClientError::Refused`].
     pub async fn handshake(mut self, hello: &Hello) -> Result<Client, ClientError> {
         let bytes = encode_frame(hello).map_err(|err| ClientError::Malformed(err.to_string()))?;
-        self.send_bytes(&bytes).await?;
-        let frame = self.read_frame().await?;
-        let text = std::str::from_utf8(&frame)
-            .map_err(|_| ClientError::Malformed("the hello reply isn't UTF-8".into()))?;
-        match HelloReply::from_json(text) {
-            Ok(HelloReply::Welcome(welcome)) => Ok(Client {
+        match self.send_opening(&bytes).await? {
+            HelloReply::Welcome(welcome) => Ok(Client {
                 connection: self,
                 welcome,
             }),
-            Ok(HelloReply::Refused(refusal)) => Err(ClientError::Refused(refusal.error)),
-            Err(err) => Err(ClientError::Malformed(format!(
-                "an invalid hello reply: {err}"
-            ))),
+            HelloReply::Refused(refusal) => Err(ClientError::Refused(refusal.error)),
+            HelloReply::ControlWelcome(_) => Err(ClientError::Malformed(
+                "the daemon answered a hello with a control_welcome".into(),
+            )),
         }
+    }
+
+    /// Sends `hello` and reads the daemon's answer: a [`ControlClient`], or
+    /// [`ClientError::Refused`]. Only for a tool the person runs (the CLI); never for the MCP
+    /// server or another agent front door (see the module documentation).
+    pub async fn control_handshake(
+        mut self,
+        hello: &ControlHello,
+    ) -> Result<ControlClient, ClientError> {
+        let bytes = encode_frame(hello).map_err(|err| ClientError::Malformed(err.to_string()))?;
+        match self.send_opening(&bytes).await? {
+            HelloReply::ControlWelcome(welcome) => Ok(ControlClient {
+                connection: self,
+                welcome,
+            }),
+            HelloReply::Refused(refusal) => Err(ClientError::Refused(refusal.error)),
+            HelloReply::Welcome(_) => Err(ClientError::Malformed(
+                "the daemon answered a control_hello with a welcome".into(),
+            )),
+        }
+    }
+
+    /// Sends an encoded first frame and reads the reply.
+    async fn send_opening(&mut self, bytes: &[u8]) -> Result<HelloReply, ClientError> {
+        self.send_bytes(bytes).await?;
+        let frame = self.read_frame().await?;
+        let text = std::str::from_utf8(&frame)
+            .map_err(|_| ClientError::Malformed("the hello reply isn't UTF-8".into()))?;
+        HelloReply::from_json(text)
+            .map_err(|err| ClientError::Malformed(format!("an invalid hello reply: {err}")))
+    }
+
+    /// Sends `request` and reads its result, checked with `OperationResult::from_json`. The
+    /// result must name the request's operation and version, or `daemon.unreadable_request`
+    /// version 1; anything else breaks the connection.
+    async fn call(&mut self, request: &Request) -> Result<OperationResult, ClientError> {
+        let bytes = encode_frame(request).map_err(|err| ClientError::Malformed(err.to_string()))?;
+        self.send_bytes(&bytes).await?;
+        let result = self.read_result().await?;
+        let unreadable = result.operation.name.as_str() == UNREADABLE_OPERATION
+            && result.operation.version.get() == 1;
+        if result.operation != request.operation && !unreadable {
+            self.break_off();
+            return Err(ClientError::WrongResult {
+                expected: request.operation.clone(),
+                got: result.operation,
+            });
+        }
+        Ok(result)
+    }
+}
+
+/// A request for `name` at `version` with `input`, carrying `project` and `session`.
+fn new_request(
+    project: ProjectId,
+    session: SessionId,
+    name: &str,
+    version: u32,
+    input: Value,
+) -> Request {
+    Request {
+        envelope_version: ENVELOPE_VERSION,
+        project,
+        session,
+        operation: Operation {
+            name: OperationName::parse(name).expect("a valid operation name"),
+            version: OperationVersion::new(version).expect("a version above 0"),
+        },
+        input,
+        expected_revision: None,
+        scope: Vec::new(),
+        dry_run: false,
+        idempotency_key: None,
     }
 }
 
@@ -430,6 +511,24 @@ impl Client {
             .await
     }
 
+    /// Connects to `address` and opens a control connection (decision 0006 rules 4 and 8): no
+    /// project, no session, only `daemon.*` operations, and `daemon.shutdown` always allowed.
+    /// Every read waits at most `timeout`.
+    ///
+    /// For the CLI's `daemon stop` (1.4) and other tools the person runs. The MCP server (1.5)
+    /// must never call this: agents stop the daemon only from a `read_write` session that is
+    /// the only one open.
+    pub async fn connect_control(
+        address: &Address,
+        client: ClientName,
+        timeout: Duration,
+    ) -> Result<ControlClient, ClientError> {
+        Connection::open(address, timeout)
+            .await?
+            .control_handshake(&ControlHello::new(client))
+            .await
+    }
+
     /// The daemon's welcome: session, project, access granted, versions and frame cap.
     pub fn welcome(&self) -> &Welcome {
         &self.welcome
@@ -449,20 +548,13 @@ impl Client {
     /// project. Panics if `name` isn't a valid operation name or `version` is 0: both are
     /// written by the caller, not read from outside.
     pub fn request(&self, name: &str, version: u32, input: Value) -> Request {
-        Request {
-            envelope_version: ENVELOPE_VERSION,
-            project: self.welcome.project.clone(),
-            session: self.welcome.session.clone(),
-            operation: Operation {
-                name: OperationName::parse(name).expect("a valid operation name"),
-                version: OperationVersion::new(version).expect("a version above 0"),
-            },
+        new_request(
+            self.welcome.project.clone(),
+            self.welcome.session.clone(),
+            name,
+            version,
             input,
-            expected_revision: None,
-            scope: Vec::new(),
-            dry_run: false,
-            idempotency_key: None,
-        }
+        )
     }
 
     /// Sends `request` and reads its result, checked with `OperationResult::from_json`.
@@ -473,19 +565,52 @@ impl Client {
     /// [`ClientError::WrongResult`]. After a timeout the connection is broken too, so a late
     /// answer is never taken for the next request's.
     pub async fn call(&mut self, request: &Request) -> Result<OperationResult, ClientError> {
-        let bytes = encode_frame(request).map_err(|err| ClientError::Malformed(err.to_string()))?;
-        self.connection.send_bytes(&bytes).await?;
-        let result = self.connection.read_result().await?;
-        let unreadable = result.operation.name.as_str() == UNREADABLE_OPERATION
-            && result.operation.version.get() == 1;
-        if result.operation != request.operation && !unreadable {
-            self.connection.break_off();
-            return Err(ClientError::WrongResult {
-                expected: request.operation.clone(),
-                got: result.operation,
-            });
-        }
-        Ok(result)
+        self.connection.call(request).await
+    }
+
+    /// The raw connection, to send frames a [`Request`] can't hold.
+    pub fn connection(&mut self) -> &mut Connection {
+        &mut self.connection
+    }
+}
+
+/// A control connection: the daemon answered `control_welcome` (decision 0006 rules 4 and 8). It
+/// has no project and no session and may run only `daemon.*` operations; anything else gets
+/// `permission_denied`. Opened with [`Client::connect_control`].
+#[derive(Debug)]
+pub struct ControlClient {
+    connection: Connection,
+    welcome: ControlWelcome,
+}
+
+impl ControlClient {
+    /// The daemon's control welcome: the connection's ID, versions and frame cap.
+    pub fn welcome(&self) -> &ControlWelcome {
+        &self.welcome
+    }
+
+    /// The connection's ID, which its requests carry as `session`.
+    pub fn connection_id(&self) -> &SessionId {
+        &self.welcome.connection
+    }
+
+    /// A request for operation `name` at `version` with `input`, carrying `project` `daemon`
+    /// and this connection's ID as `session`. Panics if `name` isn't a valid operation name or
+    /// `version` is 0.
+    pub fn request(&self, name: &str, version: u32, input: Value) -> Request {
+        let project = ProjectId::parse(CONTROL_PROJECT).expect("a valid project ID");
+        new_request(
+            project,
+            self.welcome.connection.clone(),
+            name,
+            version,
+            input,
+        )
+    }
+
+    /// Sends `request` and reads its result, as [`Client::call`] does.
+    pub async fn call(&mut self, request: &Request) -> Result<OperationResult, ClientError> {
+        self.connection.call(request).await
     }
 
     /// The raw connection, to send frames a [`Request`] can't hold.
@@ -747,6 +872,76 @@ mod tests {
         };
         assert_eq!(error.message, "no");
         assert!(err.to_string().contains("invalid_request"), "{err}");
+    }
+
+    const CONTROL_WELCOME: &str = "{\"type\":\"control_welcome\",\"protocol_version\":1,\
+        \"connection\":\"c1\",\"envelope_version\":1,\"daemon_version\":\"0.0.0\",\
+        \"max_frame_bytes\":16777216}\n";
+
+    fn client_name() -> ClientName {
+        ClientName {
+            name: "client-test".into(),
+            version: "0.0.0".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_control_connection_sends_control_hello_and_requests_for_project_daemon() {
+        use tokio::io::AsyncBufReadExt;
+        let socket = TempSocket::new();
+        let listener = UnixListener::bind(&socket.0).unwrap();
+        let address = socket.address();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let record = std::sync::Arc::clone(&seen);
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let mut lines = tokio::io::BufReader::new(read).lines();
+            let hello = lines.next_line().await.unwrap().unwrap();
+            write.write_all(CONTROL_WELCOME.as_bytes()).await.unwrap();
+            let request = lines.next_line().await.unwrap().unwrap();
+            *record.lock().unwrap() = Some((hello, request));
+            write
+                .write_all(result_frame("daemon.shutdown").as_bytes())
+                .await
+                .unwrap();
+            std::future::pending::<()>().await;
+        });
+        let mut control = Client::connect_control(&address, client_name(), DEFAULT_TIMEOUT)
+            .await
+            .unwrap();
+        assert_eq!(control.connection_id().as_str(), "c1");
+        let request = control.request("daemon.shutdown", 1, serde_json::json!({}));
+        assert_eq!(request.project.as_str(), CONTROL_PROJECT);
+        assert_eq!(request.session.as_str(), "c1");
+        control.call(&request).await.unwrap();
+        let (hello, sent) = seen
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the daemon saw both frames");
+        let hello: Value = serde_json::from_str(&hello).unwrap();
+        assert_eq!(hello["type"], "control_hello");
+        assert!(hello.get("project_root").is_none());
+        let sent: Value = serde_json::from_str(&sent).unwrap();
+        assert_eq!(sent["project"], "daemon");
+    }
+
+    #[tokio::test]
+    async fn a_reply_of_the_other_kind_is_malformed() {
+        let (_dir, address) = fake_daemon(Some(CONTROL_WELCOME)).await;
+        let err = Client::connect(&address, &hello(), DEFAULT_TIMEOUT)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, ClientError::Malformed(reason) if reason.contains("control_welcome")),
+            "{err}"
+        );
+        let (_dir, address) = fake_daemon(Some(WELCOME)).await;
+        let err = Client::connect_control(&address, client_name(), DEFAULT_TIMEOUT)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ClientError::Malformed(_)), "{err}");
     }
 
     #[tokio::test]

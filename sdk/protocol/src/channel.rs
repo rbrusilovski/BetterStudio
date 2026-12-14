@@ -1,8 +1,11 @@
 //! What crosses the daemon's channel besides the request and result envelopes (decision 0006
 //! rules 2 and 4): the handshake frames, the frame format and cap, and the daemon's address.
 //!
-//! - [`Hello`]: the first frame a client sends.
-//! - [`HelloReply`]: the daemon's answer, a [`Welcome`] or a [`Refusal`].
+//! - [`Hello`]: the first frame a client sends to open a project session.
+//! - [`ControlHello`]: the first frame a client sends to open a control connection instead: no
+//!   project, only `daemon.*` operations (decision 0006 rules 4 and 8).
+//! - [`Opening`] and [`parse_opening`]: the daemon's reading of a first frame, either kind.
+//! - [`HelloReply`]: the daemon's answer, a [`Welcome`], a [`ControlWelcome`] or a [`Refusal`].
 //! - [`FrameDecoder`] and [`encode_frame`]: newline-delimited JSON, one frame per line, at most
 //!   [`MAX_FRAME_BYTES`] bytes before the `\n`.
 //! - [`resolve_address`]: where the daemon listens, for each OS.
@@ -46,6 +49,20 @@ pub const MACOS_SUN_PATH: usize = 104;
 
 /// `sun_path`'s size on Linux.
 pub const LINUX_SUN_PATH: usize = 108;
+
+/// The `project` every request on a control connection carries, since a control connection has
+/// no project and the request envelope (decision 0005) needs one: `daemon`. On a control
+/// connection the daemon refuses a request naming anything else.
+pub const CONTROL_PROJECT: &str = "daemon";
+
+/// The only operations a control connection may run are named with this prefix: `daemon.*`
+/// (decision 0006 rule 8). Any other gets `permission_denied`.
+pub const CONTROL_OPERATION_PREFIX: &str = "daemon.";
+
+/// Whether a control connection may run the operation named `name`: a `daemon.*` operation.
+pub fn is_control_operation(name: &str) -> bool {
+    name.starts_with(CONTROL_OPERATION_PREFIX)
+}
 
 /// The `type` of a [`Hello`]: always `hello`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -92,25 +109,17 @@ impl Hello {
         }
     }
 
-    /// Parses the first frame of a connection, checking in this order: the protocol version (if
-    /// the frame names one it can read), that it is a `hello`, then every field.
+    /// Parses a first frame that must be a `hello`, checking in this order: the protocol
+    /// version (if the frame names one it can read), that it is a `hello`, then every field.
     pub fn from_json(text: &str) -> Result<Self, HelloError> {
-        let raw: Value =
-            serde_json::from_str(text).map_err(|err| HelloError::Malformed(err.to_string()))?;
-        let Value::Object(fields) = &raw else {
-            return Err(HelloError::Malformed(
-                "the frame isn't a JSON object".into(),
-            ));
-        };
-        if let Some(version) = fields.get("protocol_version")
-            && version.is_number()
-            && version.as_u64() != Some(u64::from(PROTOCOL_VERSION))
-        {
-            return Err(HelloError::UnsupportedVersion(version.clone()));
+        match parse_opening(text)? {
+            Opening::Project(hello) => Ok(hello),
+            Opening::Control(_) => Err(HelloError::NotHello),
         }
-        if fields.get("type").and_then(Value::as_str) != Some("hello") {
-            return Err(HelloError::NotHello);
-        }
+    }
+
+    /// The field checks, once the version and `type` are known to be right.
+    fn from_value(raw: Value) -> Result<Self, HelloError> {
         let hello: Hello =
             serde_json::from_value(raw).map_err(|err| HelloError::Malformed(err.to_string()))?;
         let mut seen = std::collections::HashSet::new();
@@ -125,14 +134,98 @@ impl Hello {
     }
 }
 
-/// Why a first frame isn't a usable [`Hello`].
+/// The `type` of a `ControlHello`: always `control_hello`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlHelloType {
+    /// `control_hello`.
+    #[default]
+    ControlHello,
+}
+
+/// The first frame of a control connection, from the client (decision 0006 rules 4 and 8): a
+/// connection that names no project, opens no session and may run only `daemon.*` operations,
+/// such as `daemon.shutdown` for the CLI's `daemon stop`. Unknown fields are refused.
+///
+/// Only a tool acting for the person at the keyboard opens one (the CLI, 1.4). The MCP server
+/// (1.5) and other agent front doors never do: agents work through project sessions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ControlHello {
+    /// Always `control_hello`.
+    #[serde(rename = "type")]
+    pub frame_type: ControlHelloType,
+    /// The channel protocol version the client speaks; `1` today.
+    #[schemars(range(min = 1, max = 4_294_967_295u32))]
+    pub protocol_version: u32,
+    /// Who is connecting.
+    pub client: ClientName,
+}
+
+impl ControlHello {
+    /// A control hello at this crate's protocol version.
+    pub fn new(client: ClientName) -> Self {
+        Self {
+            frame_type: ControlHelloType::ControlHello,
+            protocol_version: PROTOCOL_VERSION,
+            client,
+        }
+    }
+
+    /// Parses a first frame that must be a `control_hello`, checking in the same order as
+    /// [`Hello::from_json`].
+    pub fn from_json(text: &str) -> Result<Self, HelloError> {
+        match parse_opening(text)? {
+            Opening::Control(hello) => Ok(hello),
+            Opening::Project(_) => Err(HelloError::NotHello),
+        }
+    }
+}
+
+/// A first frame the daemon accepted as one of the two kinds.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Opening {
+    /// A `hello`: open a project session.
+    Project(Hello),
+    /// A `control_hello`: open a control connection.
+    Control(ControlHello),
+}
+
+/// Parses the first frame of a connection as a `hello` or a `control_hello`, checking in this
+/// order: the protocol version (if the frame names one it can read), that it is one of the two
+/// kinds, then every field.
+pub fn parse_opening(text: &str) -> Result<Opening, HelloError> {
+    let raw: Value =
+        serde_json::from_str(text).map_err(|err| HelloError::Malformed(err.to_string()))?;
+    let Value::Object(fields) = &raw else {
+        return Err(HelloError::Malformed(
+            "the frame isn't a JSON object".into(),
+        ));
+    };
+    if let Some(version) = fields.get("protocol_version")
+        && version.is_number()
+        && version.as_u64() != Some(u64::from(PROTOCOL_VERSION))
+    {
+        return Err(HelloError::UnsupportedVersion(version.clone()));
+    }
+    match fields.get("type").and_then(Value::as_str) {
+        Some("hello") => Hello::from_value(raw).map(Opening::Project),
+        Some("control_hello") => serde_json::from_value(raw)
+            .map(Opening::Control)
+            .map_err(|err| HelloError::Malformed(err.to_string())),
+        _ => Err(HelloError::NotHello),
+    }
+}
+
+/// Why a first frame isn't a usable [`Hello`] or [`ControlHello`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum HelloError {
     /// It names a protocol version this crate doesn't speak.
     UnsupportedVersion(Value),
-    /// It isn't a `hello`, for example a request sent before the handshake.
+    /// It isn't a `hello` or `control_hello` (or not the kind asked for), for example a request
+    /// sent before the handshake.
     NotHello,
-    /// It is a `hello` with a syntax error or a missing, unknown, mistyped or duplicate field.
+    /// It is a `hello` or `control_hello` with a syntax error or a missing, unknown, mistyped or duplicate field.
     Malformed(String),
 }
 
@@ -144,7 +237,10 @@ impl fmt::Display for HelloError {
                 "protocol_version {found} isn't supported; this side speaks {PROTOCOL_VERSION}"
             ),
             HelloError::NotHello => {
-                write!(f, "the first frame on a connection must be a hello")
+                write!(
+                    f,
+                    "the first frame on a connection must be a hello (or a control_hello)"
+                )
             }
             HelloError::Malformed(reason) => write!(f, "the hello is malformed: {reason}"),
         }
@@ -163,14 +259,17 @@ pub struct ClientName {
     pub version: String,
 }
 
-/// The daemon's answer to a [`Hello`]: `welcome` or `refused` (decision 0006 rule 4). Unknown
-/// fields are ignored, so an older client can read a newer daemon's reply (as decision 0005
-/// rule 7 does for results).
+/// The daemon's answer to a first frame (decision 0006 rule 4): `welcome` to a [`Hello`],
+/// `control_welcome` to a [`ControlHello`], or `refused` to either. Unknown fields are ignored,
+/// so an older client can read a newer daemon's reply (as decision 0005 rule 7 does for
+/// results).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HelloReply {
-    /// `welcome`: the session is open.
+    /// `welcome`: the project session is open.
     Welcome(Welcome),
+    /// `control_welcome`: the control connection is open. It has no project and no session.
+    ControlWelcome(ControlWelcome),
     /// `refused`: no session; the daemon closes the connection.
     Refused(Refusal),
 }
@@ -208,7 +307,30 @@ pub struct Welcome {
     pub roots_outside_project: Vec<String>,
 }
 
-/// A `refused`: why no session was opened.
+/// A `control_welcome`: the daemon opened a control connection (decision 0006 rules 4 and 8). It
+/// is not a session: it has no project, isn't counted among the open sessions, and may run only
+/// `daemon.*` operations; anything else gets `permission_denied`.
+///
+/// Every request on it carries `project` `daemon` (`CONTROL_PROJECT`) and `session` set to this
+/// reply's `connection`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ControlWelcome {
+    /// The channel protocol version the daemon speaks.
+    #[schemars(range(min = 1, max = 4_294_967_295u32))]
+    pub protocol_version: u32,
+    /// This control connection's ID. Not a session: every request on this connection carries it
+    /// as `session`, with `project` set to `daemon`.
+    pub connection: SessionId,
+    /// The envelope version the daemon reads and writes.
+    #[schemars(range(min = 1, max = 4_294_967_295u32))]
+    pub envelope_version: u32,
+    /// The daemon's version.
+    pub daemon_version: String,
+    /// The most bytes one frame may hold, not counting its `\n`.
+    pub max_frame_bytes: u64,
+}
+
+/// A `refused`: why no session or control connection was opened.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Refusal {
     /// What went wrong: `unsupported_version`, `invalid_request` or another 0005 error code.
@@ -611,6 +733,91 @@ mod tests {
             Hello::from_json("{"),
             Err(HelloError::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn control_hello_round_trips_and_is_told_apart_from_hello() {
+        let control = ControlHello::new(client());
+        let text = serde_json::to_string(&control).unwrap();
+        assert!(text.contains(r#""type":"control_hello""#), "{text}");
+        assert_eq!(ControlHello::from_json(&text).unwrap(), control);
+        assert_eq!(
+            parse_opening(&text).unwrap(),
+            Opening::Control(control.clone())
+        );
+        // Each kind's own parser refuses the other kind.
+        assert_eq!(Hello::from_json(&text), Err(HelloError::NotHello));
+        let hello =
+            serde_json::to_string(&Hello::new(client(), "/p", AccessLevel::ReadOnly)).unwrap();
+        assert_eq!(ControlHello::from_json(&hello), Err(HelloError::NotHello));
+        assert!(matches!(parse_opening(&hello), Ok(Opening::Project(_))));
+    }
+
+    #[test]
+    fn control_hello_checks_version_then_type_then_fields() {
+        let base = json!({
+            "type": "control_hello",
+            "protocol_version": 1,
+            "client": { "name": "c", "version": "1" }
+        });
+        assert!(ControlHello::from_json(&base.to_string()).is_ok());
+
+        let mut v2 = base.clone();
+        v2["protocol_version"] = json!(2);
+        assert_eq!(
+            parse_opening(&v2.to_string()),
+            Err(HelloError::UnsupportedVersion(json!(2)))
+        );
+        // A control hello names no project: a project field is unknown, not ignored.
+        for (field, value) in [
+            ("project_root", json!("/p")),
+            ("access", json!("read_write")),
+            ("scope", json!([])),
+        ] {
+            let mut extra = base.clone();
+            extra[field] = value;
+            assert!(
+                matches!(
+                    parse_opening(&extra.to_string()),
+                    Err(HelloError::Malformed(reason)) if reason.contains("unknown field")
+                ),
+                "{field}"
+            );
+        }
+        let mut missing = base;
+        missing.as_object_mut().unwrap().remove("client");
+        assert!(matches!(
+            parse_opening(&missing.to_string()),
+            Err(HelloError::Malformed(_))
+        ));
+        assert_eq!(
+            parse_opening(r#"{"type":"control"}"#),
+            Err(HelloError::NotHello)
+        );
+    }
+
+    #[test]
+    fn control_welcome_has_a_connection_and_no_project_or_session() {
+        let reply = json!({
+            "type": "control_welcome",
+            "protocol_version": 1,
+            "connection": "c1",
+            "envelope_version": 1,
+            "daemon_version": "0.0.0",
+            "max_frame_bytes": MAX_FRAME_BYTES
+        });
+        let HelloReply::ControlWelcome(parsed) = HelloReply::from_json(&reply.to_string()).unwrap()
+        else {
+            panic!("expected a control_welcome");
+        };
+        assert_eq!(parsed.connection.as_str(), "c1");
+        let written = serde_json::to_value(HelloReply::ControlWelcome(parsed)).unwrap();
+        assert_eq!(written, reply);
+        assert!(written.get("project").is_none() && written.get("session").is_none());
+        assert!(crate::ProjectId::parse(CONTROL_PROJECT).is_ok());
+        assert!(is_control_operation("daemon.shutdown"));
+        assert!(!is_control_operation("project.info"));
+        assert!(!is_control_operation("daemonx.status"));
     }
 
     #[test]

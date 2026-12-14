@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use betterstudio_protocol::{OperationError, SessionId};
+
 use crate::session::SessionTable;
 
 /// The daemon's version, as `daemon.status` and the handshake report it.
@@ -70,13 +72,27 @@ pub struct DaemonState {
 }
 
 impl DaemonState {
-    /// State for a daemon starting now, with these sessions.
+    /// State for a daemon starting now, with these sessions. However the shutdown flag gets set
+    /// (`daemon.shutdown`, Ctrl-C, SIGTERM), the session table stops opening sessions too.
     pub fn new(sessions: Arc<SessionTable>) -> Self {
+        let shutdown = ShutdownFlag::default();
+        let table = Arc::clone(&sessions);
+        shutdown.on_request(move || table.stop());
         Self {
             started: Instant::now(),
             sessions,
-            shutdown: ShutdownFlag::default(),
+            shutdown,
         }
+    }
+
+    /// Stops the daemon for the project session `id`, only if it is the only session open
+    /// (decision 0006 rule 5): the check and the session table's stopping latch are set under
+    /// the table's lock ([`SessionTable::stop_if_alone`]), then the shutdown flag. Otherwise
+    /// `permission_denied`, and nothing changes.
+    pub fn shutdown_if_alone(&self, id: &SessionId) -> Result<(), OperationError> {
+        self.sessions.stop_if_alone(id)?;
+        self.shutdown.request();
+        Ok(())
     }
 
     /// When the daemon started.
@@ -89,7 +105,9 @@ impl DaemonState {
         &self.sessions
     }
 
-    /// The shutdown flag.
+    /// The shutdown flag. Setting it directly stops the daemon whatever sessions are open: for
+    /// Ctrl-C, SIGTERM and control connections, never for a project session (use
+    /// [`DaemonState::shutdown_if_alone`]).
     pub fn shutdown(&self) -> &ShutdownFlag {
         &self.shutdown
     }
@@ -123,5 +141,13 @@ mod tests {
             2,
             "a late listener runs at once"
         );
+    }
+
+    #[test]
+    fn the_shutdown_flag_closes_the_session_table() {
+        let state = DaemonState::new(Arc::new(SessionTable::new()));
+        assert!(!state.sessions().is_stopping());
+        state.shutdown().request();
+        assert!(state.sessions().is_stopping());
     }
 }

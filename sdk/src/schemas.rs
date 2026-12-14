@@ -10,7 +10,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use betterstudio_protocol::channel::{Hello, HelloReply};
+use betterstudio_protocol::channel::{ControlHello, Hello, HelloReply};
 use betterstudio_protocol::{OperationDescriptor, OperationResult, ProjectFile, Request};
 
 /// File name suffix of every generated schema file.
@@ -54,7 +54,13 @@ pub fn registry() -> Vec<SchemaEntry> {
             name: "channel-hello",
             schema: input_schema::<Hello>(),
         },
-        // The daemon's answer: `welcome`, or its other variant `refused`.
+        // The first frame of a control connection (no project, only `daemon.*` operations); read
+        // by the daemon.
+        SchemaEntry {
+            name: "channel-control-hello",
+            schema: input_schema::<ControlHello>(),
+        },
+        // The daemon's answer: `welcome`, or its other variants `control_welcome` and `refused`.
         SchemaEntry {
             name: "channel-welcome",
             schema: output_schema::<HelloReply>(),

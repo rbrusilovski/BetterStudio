@@ -1,7 +1,8 @@
 //! The real `betterstudio-daemon` binary, driven through `betterstudio_sdk::client` (roadmap
 //! 1.2, decision 0006 rules 2–5 and 8).
 //!
-//! - `lifecycle_*`: starting, refusing a second daemon, replacing a stale socket, stopping.
+//! - `lifecycle_*`: starting, refusing a second daemon, replacing a stale socket, stopping (from a
+//!   control connection, or from a `read_write` session only while it is the only one open).
 //! - `e2e_*`: two clients on one daemon at once, each with its own session.
 //!
 //! Every daemon a test starts is killed when its [`Daemon`] guard drops, even if the test fails,
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 use betterstudio_core::project::{InitOptions, Project};
 use betterstudio_protocol::channel::{ADDRESS_ENV, Address, ClientName, Hello};
 use betterstudio_protocol::{AccessLevel, ErrorCode, OperationResult, Status};
-use betterstudio_sdk::client::{Client, ClientError, Connection};
+use betterstudio_sdk::client::{Client, ClientError, Connection, ControlClient};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -242,6 +243,15 @@ async fn connect(
     Client::connect(&address.address, &hello(project, access), TIMEOUT).await
 }
 
+/// A control connection, as the CLI's `daemon stop` (1.4) will open one.
+async fn connect_control(address: &TestAddress) -> Result<ControlClient, ClientError> {
+    let client = ClientName {
+        name: "daemon-test-control".into(),
+        version: "0.0.0".into(),
+    };
+    Client::connect_control(&address.address, client, TIMEOUT).await
+}
+
 async fn call(client: &mut Client, name: &str, input: Value) -> OperationResult {
     let request = client.request(name, 1, input);
     client.call(&request).await.unwrap()
@@ -308,7 +318,43 @@ async fn lifecycle_second_start_exits_already_running() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn lifecycle_shutdown_from_read_write_exits_0() {
+async fn lifecycle_shutdown_from_a_control_connection_exits_0_with_sessions_open() {
+    let address = TestAddress::new();
+    let mut daemon = Daemon::start(&address).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut writer = connect(&address, &project, AccessLevel::ReadWrite)
+        .await
+        .unwrap();
+    let _reader = connect(&address, &project, AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    let mut control = connect_control(&address).await.unwrap();
+    let request = control.request("daemon.shutdown", 1, json!({}));
+    let result = control.call(&request).await.unwrap();
+    assert_eq!(result.status, Status::Succeeded, "{result:?}");
+    assert_eq!(result.output.unwrap()["stopping"], json!(true));
+
+    let status = daemon.exited().await;
+    assert_eq!(status.code(), Some(0), "{}", daemon.stderr());
+    #[cfg(unix)]
+    assert!(
+        !address.socket_path().exists(),
+        "the socket file is removed"
+    );
+    assert!(matches!(
+        writer.connection().read_frame().await,
+        Err(ClientError::Closed | ClientError::Io(_))
+    ));
+    assert!(
+        connect(&address, &project, AccessLevel::ReadOnly)
+            .await
+            .is_err(),
+        "nothing answers any more"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_shutdown_from_the_only_read_write_session_exits_0() {
     let address = TestAddress::new();
     let mut daemon = Daemon::start(&address).await;
     let project = project_dir(AccessLevel::ReadWrite);
@@ -326,12 +372,53 @@ async fn lifecycle_shutdown_from_read_write_exits_0() {
         !address.socket_path().exists(),
         "the socket file is removed"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_shutdown_from_read_write_with_another_session_open_is_denied() {
+    let address = TestAddress::new();
+    let mut daemon = Daemon::start(&address).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut writer = connect(&address, &project, AccessLevel::ReadWrite)
+        .await
+        .unwrap();
+    let other_project = project_dir(AccessLevel::ReadWrite);
+    let mut other = connect(&address, &other_project, AccessLevel::ReadWrite)
+        .await
+        .unwrap();
+    let result = call(&mut writer, "daemon.shutdown", json!({})).await;
+    assert_eq!(first_error(&result), ErrorCode::PermissionDenied);
     assert!(
-        connect(&address, &project, AccessLevel::ReadOnly)
-            .await
-            .is_err(),
-        "nothing answers any more"
+        result.errors[0].message.contains("other session"),
+        "{result:?}"
     );
+
+    // Still running: the second session still works, and so does the first.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(daemon.is_running());
+    let info = call(&mut other, "project.info", json!({})).await;
+    assert_eq!(info.status, Status::Succeeded, "{info:?}");
+    let status = call(&mut writer, "daemon.status", json!({})).await;
+    assert_eq!(status.output.unwrap()["sessions"], json!(2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_a_control_connection_may_run_only_daemon_operations() {
+    let address = TestAddress::new();
+    let mut daemon = Daemon::start(&address).await;
+    let mut control = connect_control(&address).await.unwrap();
+    let request = control.request("project.info", 1, json!({}));
+    let result = control.call(&request).await.unwrap();
+    assert_eq!(first_error(&result), ErrorCode::PermissionDenied);
+    let request = control.request("daemon.status", 1, json!({}));
+    let result = control.call(&request).await.unwrap();
+    assert_eq!(result.status, Status::Succeeded, "{result:?}");
+    assert_eq!(
+        result.output.unwrap()["sessions"],
+        json!(0),
+        "a control connection isn't a session"
+    );
+    assert!(daemon.is_running());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -555,13 +642,36 @@ async fn e2e_read_only_is_refused_a_changing_operation_that_read_write_may_run()
     request.dry_run = true;
     let refused = reader.call(&request).await.unwrap();
     assert_eq!(first_error(&refused), ErrorCode::PermissionDenied);
+    assert!(
+        refused.errors[0].message.contains("read-only"),
+        "{refused:?}"
+    );
 
+    // The writer may run it only while it is the only session open.
     let mut request = writer.request("daemon.shutdown", 1, json!({}));
     request.dry_run = true;
-    let allowed = writer.call(&request).await.unwrap();
-    assert_eq!(allowed.status, Status::Succeeded, "{allowed:?}");
-    assert!(allowed.dry_run);
-    assert_eq!(allowed.output.unwrap()["stopping"], json!(false));
+    let not_alone = writer.call(&request).await.unwrap();
+    assert_eq!(first_error(&not_alone), ErrorCode::PermissionDenied);
+    assert!(
+        not_alone.errors[0].message.contains("other session"),
+        "{not_alone:?}"
+    );
+
+    drop(reader);
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let allowed = writer.call(&request).await.unwrap();
+        if allowed.status == Status::Succeeded {
+            assert!(allowed.dry_run);
+            assert_eq!(allowed.output.unwrap()["stopping"], json!(false));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the reader's session ends: {allowed:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     assert!(daemon.is_running());
 }
 

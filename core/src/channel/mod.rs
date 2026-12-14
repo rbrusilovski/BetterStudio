@@ -2,9 +2,13 @@
 //! Linux ([`unix`]), a named pipe on Windows ([`windows`]), both open only to the same OS user,
 //! and one connection loop shared by both.
 //!
-//! On each connection: the first frame must be a [`Hello`], sent within
-//! [`ChannelOptions::hello_timeout`]; the daemon opens the project and a
-//! session and answers [`Welcome`], or answers `refused` and closes. Then each request line gets
+//! On each connection: the first frame must be a
+//! [`Hello`](betterstudio_protocol::channel::Hello) or a
+//! [`ControlHello`](betterstudio_protocol::channel::ControlHello), sent within
+//! [`ChannelOptions::hello_timeout`]. For a `hello` the daemon opens the project and a session
+//! and answers [`Welcome`]; for a `control_hello` it opens a control connection (no project, no
+//! session, only `daemon.*` operations) and answers [`ControlWelcome`]; otherwise, or once the
+//! daemon is stopping, it answers `refused` and closes. Then each request line gets
 //! one result line, in order, one request at a time. A line that isn't a valid request gets an
 //! `invalid_request` result and the connection stays open; a frame longer than the cap gets an
 //! `invalid_request` result naming `daemon.unreadable_request` and the connection closes. The
@@ -23,8 +27,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterstudio_protocol::channel::{
-    Address, AddressEnv, AddressOs, AddressUser, FrameDecoder, Hello, HelloError, HelloReply,
-    MAX_FRAME_BYTES, PROTOCOL_VERSION, Refusal, Welcome, encode_frame, resolve_address,
+    Address, AddressEnv, AddressOs, AddressUser, ControlWelcome, FrameDecoder, HelloError,
+    HelloReply, MAX_FRAME_BYTES, Opening, PROTOCOL_VERSION, Refusal, Welcome, encode_frame,
+    parse_opening, resolve_address,
 };
 use betterstudio_protocol::{ENVELOPE_VERSION, ErrorCode, OperationError};
 use serde::Serialize;
@@ -34,7 +39,7 @@ use tokio::task::JoinSet;
 
 use crate::dispatch::{self, Dispatcher};
 use crate::project::Project;
-use crate::session::{ClientInfo, Session, SessionTable};
+use crate::session::{ClientInfo, ControlConnection, Session, SessionTable, stopping_error};
 use crate::state::DAEMON_VERSION;
 
 #[cfg(unix)]
@@ -255,6 +260,20 @@ impl Drop for SessionGuard {
     }
 }
 
+/// What a connection's first frame opened.
+enum Opened {
+    /// A project session.
+    Session(Arc<Session>),
+    /// A control connection.
+    Control(Arc<ControlConnection>),
+}
+
+/// Who a connection is, once its hello is accepted. Dropping it ends the session, if any.
+enum Peer {
+    Session(SessionGuard),
+    Control(Arc<ControlConnection>),
+}
+
 /// Why no frame came.
 enum ReadError {
     /// The frame is longer than the cap; the connection must close.
@@ -374,8 +393,8 @@ async fn connection<S>(
         let dispatcher = Arc::clone(&dispatcher);
         tokio::task::spawn_blocking(move || handshake(&dispatcher, &frame)).await
     };
-    let session = match opened {
-        Ok(Ok(session)) => session,
+    let opened = match opened {
+        Ok(Ok(opened)) => opened,
         Ok(Err(err)) => {
             write_last(stream, &refused(err)).await;
             return;
@@ -389,20 +408,35 @@ async fn connection<S>(
             return;
         }
     };
-    let guard = SessionGuard {
-        session,
-        dispatcher: Arc::clone(&dispatcher),
+    let (peer, welcome) = match opened {
+        Opened::Session(session) => {
+            let welcome = HelloReply::Welcome(Welcome {
+                protocol_version: PROTOCOL_VERSION,
+                session: session.id().clone(),
+                project: session.project_id().clone(),
+                access: session.access(),
+                envelope_version: ENVELOPE_VERSION,
+                daemon_version: DAEMON_VERSION.to_string(),
+                max_frame_bytes: options.max_frame_bytes as u64,
+                roots_outside_project: session.project().roots_outside_folder(),
+            });
+            let guard = SessionGuard {
+                session,
+                dispatcher: Arc::clone(&dispatcher),
+            };
+            (Peer::Session(guard), welcome)
+        }
+        Opened::Control(control) => {
+            let welcome = HelloReply::ControlWelcome(ControlWelcome {
+                protocol_version: PROTOCOL_VERSION,
+                connection: control.id().clone(),
+                envelope_version: ENVELOPE_VERSION,
+                daemon_version: DAEMON_VERSION.to_string(),
+                max_frame_bytes: options.max_frame_bytes as u64,
+            });
+            (Peer::Control(control), welcome)
+        }
     };
-    let welcome = HelloReply::Welcome(Welcome {
-        protocol_version: PROTOCOL_VERSION,
-        session: guard.session.id().clone(),
-        project: guard.session.project_id().clone(),
-        access: guard.session.access(),
-        envelope_version: ENVELOPE_VERSION,
-        daemon_version: DAEMON_VERSION.to_string(),
-        max_frame_bytes: options.max_frame_bytes as u64,
-        roots_outside_project: guard.session.project().roots_outside_folder(),
-    });
     if !write_frame(&mut stream, &welcome).await {
         return;
     }
@@ -411,7 +445,7 @@ async fn connection<S>(
         // A request that was running when the daemon began to stop has had its answer; stop
         // before reading another.
         if *stop.borrow() {
-            drop(guard);
+            drop(peer);
             linger(stream).await;
             return;
         }
@@ -421,7 +455,7 @@ async fn connection<S>(
             frame = reader.next(&mut stream) => Some(frame),
         };
         let Some(next) = next else {
-            drop(guard);
+            drop(peer);
             linger(stream).await;
             return;
         };
@@ -429,8 +463,20 @@ async fn connection<S>(
             Ok(Some(frame)) => {
                 let ran = {
                     let dispatcher = Arc::clone(&dispatcher);
-                    let session = Arc::clone(&guard.session);
-                    tokio::task::spawn_blocking(move || dispatcher.handle(&session, &frame)).await
+                    match &peer {
+                        Peer::Session(guard) => {
+                            let session = Arc::clone(&guard.session);
+                            tokio::task::spawn_blocking(move || dispatcher.handle(&session, &frame))
+                                .await
+                        }
+                        Peer::Control(control) => {
+                            let control = Arc::clone(control);
+                            tokio::task::spawn_blocking(move || {
+                                dispatcher.handle_control(&control, &frame)
+                            })
+                            .await
+                        }
+                    }
                 };
                 let result = ran.unwrap_or_else(|_| {
                     dispatch::unreadable_request(
@@ -453,7 +499,7 @@ async fn connection<S>(
                         options.max_frame_bytes
                     ),
                 );
-                drop(guard);
+                drop(peer);
                 write_last(stream, &result).await;
                 return;
             }
@@ -461,19 +507,35 @@ async fn connection<S>(
     }
 }
 
-/// Reads a hello and opens its session: the protocol version, that it is a hello, its fields,
-/// an absolute `project_root` holding a project file, and no other open folder with the same
-/// project ID (decision 0006 rules 4 and 6).
-fn handshake(dispatcher: &Dispatcher, frame: &[u8]) -> Result<Arc<Session>, OperationError> {
+/// Reads a first frame and opens what it asks for (decision 0006 rules 4, 6 and 8). A `hello`:
+/// the protocol version, its fields, an absolute `project_root` holding a project file, and no
+/// other open folder with the same project ID, then a session. A `control_hello`: the protocol
+/// version and its fields, then a control connection. Either is refused once the daemon is
+/// stopping.
+fn handshake(dispatcher: &Dispatcher, frame: &[u8]) -> Result<Opened, OperationError> {
     let text = std::str::from_utf8(frame)
         .map_err(|_| error(ErrorCode::InvalidRequest, "the hello isn't UTF-8"))?;
-    let hello = Hello::from_json(text).map_err(|err| {
+    let opening = parse_opening(text).map_err(|err| {
         let code = match err {
             HelloError::UnsupportedVersion(_) => ErrorCode::UnsupportedVersion,
             HelloError::NotHello | HelloError::Malformed(_) => ErrorCode::InvalidRequest,
         };
         error(code, &err.to_string())
     })?;
+    let sessions = dispatcher.state().sessions();
+    let hello = match opening {
+        Opening::Project(hello) => hello,
+        Opening::Control(control) => {
+            if sessions.is_stopping() {
+                return Err(stopping_error());
+            }
+            let client = ClientInfo {
+                name: control.client.name,
+                version: control.client.version,
+            };
+            return Ok(Opened::Control(Arc::new(ControlConnection::new(client))));
+        }
+    };
     let root = Path::new(&hello.project_root);
     if !root.is_absolute() {
         return Err(error(
@@ -486,10 +548,10 @@ fn handshake(dispatcher: &Dispatcher, frame: &[u8]) -> Result<Arc<Session>, Oper
         name: hello.client.name,
         version: hello.client.version,
     };
-    dispatcher
-        .state()
-        .sessions()
+    // The session table refuses once the daemon is stopping.
+    sessions
         .open(Arc::new(project), hello.access, hello.scope, client)
+        .map(Opened::Session)
 }
 
 fn refused(error: OperationError) -> HelloReply {

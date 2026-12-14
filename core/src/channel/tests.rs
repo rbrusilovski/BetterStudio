@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use betterstudio_protocol::channel::{Address, ClientName, Hello, MAX_FRAME_BYTES};
 use betterstudio_protocol::{AccessLevel, ErrorCode, OperationResult, Status};
-use betterstudio_sdk::client::{Client, ClientError, Connection};
+use betterstudio_sdk::client::{Client, ClientError, Connection, ControlClient};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
@@ -121,6 +121,14 @@ pub(crate) fn hello(project: &TempDir, access: AccessLevel) -> Hello {
 
 async fn connect(server: &TestServer, hello: &Hello) -> Result<Client, ClientError> {
     Client::connect(&server.address, hello, TIMEOUT).await
+}
+
+async fn connect_control(server: &TestServer) -> Result<ControlClient, ClientError> {
+    let client = ClientName {
+        name: "channel-test-control".into(),
+        version: "0.0.0".into(),
+    };
+    Client::connect_control(&server.address, client, TIMEOUT).await
 }
 
 async fn raw(server: &TestServer) -> Connection {
@@ -377,7 +385,7 @@ async fn closing_the_connection_ends_the_session() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn daemon_shutdown_answers_then_stops_the_server() {
+async fn daemon_shutdown_from_a_control_connection_stops_the_server_with_sessions_open() {
     let mut server = TestServer::start().await;
     let project = project_dir(AccessLevel::ReadWrite);
     let mut writer = connect(&server, &hello(&project, AccessLevel::ReadWrite))
@@ -386,18 +394,22 @@ async fn daemon_shutdown_answers_then_stops_the_server() {
     let mut idle = connect(&server, &hello(&project, AccessLevel::ReadOnly))
         .await
         .unwrap();
+    let mut control = connect_control(&server).await.unwrap();
+    assert_eq!(server.sessions(), 2, "a control connection isn't a session");
 
-    let request = writer.request("daemon.shutdown", 1, json!({}));
-    let result = writer.call(&request).await.unwrap();
+    let request = control.request("daemon.shutdown", 1, json!({}));
+    let result = control.call(&request).await.unwrap();
     assert_eq!(result.status, Status::Succeeded, "{result:?}");
     assert_eq!(result.output.unwrap()["stopping"], json!(true));
 
     server.stopped().await;
     assert_eq!(server.sessions(), 0, "every session ended");
-    assert!(matches!(
-        idle.connection().read_frame().await,
-        Err(ClientError::Closed | ClientError::Io(_))
-    ));
+    for client in [&mut writer, &mut idle] {
+        assert!(matches!(
+            client.connection().read_frame().await,
+            Err(ClientError::Closed | ClientError::Io(_))
+        ));
+    }
     #[cfg(unix)]
     {
         let Address::Socket(path) = &server.address else {
@@ -408,6 +420,111 @@ async fn daemon_shutdown_answers_then_stops_the_server() {
             "the socket file is removed"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_control_hello_gets_a_control_welcome_and_only_daemon_operations() {
+    let server = TestServer::start().await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let _session = connect(&server, &hello(&project, AccessLevel::ReadWrite))
+        .await
+        .unwrap();
+    let mut control = connect_control(&server).await.unwrap();
+    let welcome = control.welcome().clone();
+    assert_eq!(welcome.max_frame_bytes, MAX_FRAME_BYTES as u64);
+    assert!(uuid::Uuid::parse_str(welcome.connection.as_str()).is_ok());
+
+    let status = control
+        .call(&control.request("daemon.status", 1, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(status.status, Status::Succeeded, "{status:?}");
+    assert_eq!(status.output.unwrap()["sessions"], json!(1));
+
+    let info = control
+        .call(&control.request("project.info", 1, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(first_error(&info), ErrorCode::PermissionDenied);
+    // The connection stays open after a refusal.
+    let status = control
+        .call(&control.request("daemon.status", 1, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(status.status, Status::Succeeded);
+    assert!(!server.dispatcher.state().shutdown().is_requested());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_only_read_write_session_may_stop_the_server() {
+    let mut server = TestServer::start().await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut writer = connect(&server, &hello(&project, AccessLevel::ReadWrite))
+        .await
+        .unwrap();
+    let result = writer
+        .call(&writer.request("daemon.shutdown", 1, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(result.status, Status::Succeeded, "{result:?}");
+    server.stopped().await;
+    assert_eq!(server.sessions(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_write_session_with_another_open_is_denied_and_the_other_keeps_working() {
+    let server = TestServer::start().await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut writer = connect(&server, &hello(&project, AccessLevel::ReadWrite))
+        .await
+        .unwrap();
+    let mut other = connect(&server, &hello(&project, AccessLevel::ReadOnly))
+        .await
+        .unwrap();
+    let result = writer
+        .call(&writer.request("daemon.shutdown", 1, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(first_error(&result), ErrorCode::PermissionDenied);
+    assert!(
+        result.errors[0].message.contains("1 other session is open"),
+        "{result:?}"
+    );
+    assert!(!server.dispatcher.state().shutdown().is_requested());
+    assert!(!server.has_stopped());
+    let info = other
+        .call(&other.request("project.info", 1, json!({})))
+        .await
+        .unwrap();
+    assert_eq!(info.status, Status::Succeeded);
+    // New connections still open.
+    assert!(
+        connect(&server, &hello(&project, AccessLevel::ReadOnly))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn once_the_daemon_is_stopping_new_hellos_are_refused() {
+    let server = TestServer::start().await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    // The latch the shutdown sets, without the server's own stop racing the hellos.
+    server.dispatcher.state().sessions().stop();
+    let err = connect(&server, &hello(&project, AccessLevel::ReadWrite))
+        .await
+        .unwrap_err();
+    let ClientError::Refused(err) = err else {
+        panic!("expected a refusal, got {err}");
+    };
+    assert_eq!(err.code, ErrorCode::NotConnected);
+    assert!(err.message.contains("stopping"), "{err:?}");
+    let err = connect_control(&server).await.unwrap_err();
+    assert!(
+        matches!(&err, ClientError::Refused(e) if e.code == ErrorCode::NotConnected),
+        "{err}"
+    );
+    assert_eq!(server.sessions(), 0);
 }
 
 // ---------------------------------------------------------------------------------------------

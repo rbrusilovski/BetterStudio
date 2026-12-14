@@ -1,5 +1,6 @@
 //! The checks that run before any operation's handler (decision 0006 rule 8).
 
+use betterstudio_protocol::channel::{CONTROL_PROJECT, is_control_operation};
 use betterstudio_protocol::{
     AccessLevel, ErrorCode, OperationDescriptor, OperationError, Request, ResourceRef,
 };
@@ -7,7 +8,7 @@ use serde_json::json;
 
 use crate::paths::ScopedPath;
 use crate::project::Project;
-use crate::session::Session;
+use crate::session::{ControlConnection, Session};
 
 /// The resource kind whose IDs are project paths. Scope entries of this kind are checked with
 /// [`ProjectRoots::resolve`](crate::paths::ProjectRoots::resolve) and compare as folders: an
@@ -40,16 +41,7 @@ pub fn check(
         )));
     }
     if descriptor.side_effects.needs_approval() {
-        return Err(OperationError {
-            code: ErrorCode::ApprovalRequired,
-            message: format!(
-                "operation {} needs a person's approval, and BetterStudio can't ask for it yet",
-                descriptor.name
-            ),
-            resource: None,
-            details: None,
-            retriable: false,
-        });
+        return Err(approval_required(descriptor));
     }
     for entry in &request.scope {
         if !session_scope_covers(session, entry)? {
@@ -60,6 +52,57 @@ pub fn check(
         }
     }
     Ok(())
+}
+
+/// Decides whether a control connection may run `request` (decision 0006 rule 8). Checks, in
+/// order: the request names `project` `daemon` and the connection's ID as `session`
+/// (`permission_denied`); the operation is a `daemon.*` one (`permission_denied`: anything else
+/// needs a project session); it needs no approval (`approval_required`); the request names no
+/// scope (`permission_denied`: a control connection has no project to scope). No access check:
+/// a control connection may run any `daemon.*` operation, `daemon.shutdown` included.
+pub fn check_control(
+    control: &ControlConnection,
+    request: &Request,
+    descriptor: &OperationDescriptor,
+) -> Result<(), OperationError> {
+    if request.project.as_str() != CONTROL_PROJECT {
+        return Err(denied(&format!(
+            "a request on a control connection names the project {CONTROL_PROJECT:?}"
+        )));
+    }
+    if &request.session != control.id() {
+        return Err(denied(
+            "the request names another session than this control connection",
+        ));
+    }
+    if !is_control_operation(descriptor.name.as_str()) {
+        return Err(denied(&format!(
+            "a control connection may run only daemon.* operations; {} needs a project session",
+            descriptor.name
+        )));
+    }
+    if descriptor.side_effects.needs_approval() {
+        return Err(approval_required(descriptor));
+    }
+    if !request.scope.is_empty() {
+        return Err(denied(
+            "a control connection has no project, so its requests can't name a scope",
+        ));
+    }
+    Ok(())
+}
+
+fn approval_required(descriptor: &OperationDescriptor) -> OperationError {
+    OperationError {
+        code: ErrorCode::ApprovalRequired,
+        message: format!(
+            "operation {} needs a person's approval, and BetterStudio can't ask for it yet",
+            descriptor.name
+        ),
+        resource: None,
+        details: None,
+        retriable: false,
+    }
 }
 
 /// Whether `entry` is inside the session's scope. An empty session scope is the whole project,
