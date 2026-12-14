@@ -1,10 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "HelloReply",
-  "description": "The daemon's answer to a [`Hello`]: `welcome` or `refused` (decision 0006 rule 4). Unknown\nfields are ignored, so an older client can read a newer daemon's reply (as decision 0005\nrule 7 does for results).",
+  "description": "The daemon's answer to a first frame (decision 0006 rule 4): `welcome` to a [`Hello`],\n`control_welcome` to a [`ControlHello`], or `refused` to either. Unknown fields are ignored,\nso an older client can read a newer daemon's reply (as decision 0005 rule 7 does for\nresults).",
   "oneOf": [
     {
-      "description": "`welcome`: the session is open.",
+      "description": "`welcome`: the project session is open.",
       "type": "object",
       "properties": {
         "type": {
@@ -13,6 +13,20 @@
         }
       },
       "$ref": "#/$defs/Welcome",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "`control_welcome`: the control connection is open. It has no project and no session.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "control_welcome"
+        }
+      },
+      "$ref": "#/$defs/ControlWelcome",
       "required": [
         "type"
       ]
@@ -46,6 +60,47 @@
           "type": "string",
           "const": "read_write"
         }
+      ]
+    },
+    "ControlWelcome": {
+      "description": "A `control_welcome`: the daemon opened a control connection (decision 0006 rules 4 and 8). It\nis not a session: it has no project, isn't counted among the open sessions, and may run only\n`daemon.*` operations; anything else gets `permission_denied`.\n\nEvery request on it carries `project` `daemon` (`CONTROL_PROJECT`) and `session` set to this\nreply's `connection`.",
+      "type": "object",
+      "properties": {
+        "connection": {
+          "description": "This control connection's ID. Not a session: every request on this connection carries it\nas `session`, with `project` set to `daemon`.",
+          "$ref": "#/$defs/SessionId"
+        },
+        "daemon_version": {
+          "description": "The daemon's version.",
+          "type": "string"
+        },
+        "envelope_version": {
+          "description": "The envelope version the daemon reads and writes.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1
+        },
+        "max_frame_bytes": {
+          "description": "The most bytes one frame may hold, not counting its `\\n`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "protocol_version": {
+          "description": "The channel protocol version the daemon speaks.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1
+        }
+      },
+      "required": [
+        "protocol_version",
+        "connection",
+        "envelope_version",
+        "daemon_version",
+        "max_frame_bytes"
       ]
     },
     "ErrorCode": {
@@ -154,7 +209,7 @@
       "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])"
     },
     "Refusal": {
-      "description": "A `refused`: why no session was opened.",
+      "description": "A `refused`: why no session or control connection was opened.",
       "type": "object",
       "properties": {
         "error": {

@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ControlHello",
+  "description": "The first frame of a control connection, from the client (decision 0006 rules 4 and 8): a\nconnection that names no project, opens no session and may run only `daemon.*` operations,\nsuch as `daemon.shutdown` for the CLI's `daemon stop`. Unknown fields are refused.\n\nOnly a tool acting for the person at the keyboard opens one (the CLI, 1.4). The MCP server\n(1.5) and other agent front doors never do: agents work through project sessions.",
+  "type": "object",
+  "properties": {
+    "client": {
+      "description": "Who is connecting.",
+      "$ref": "#/$defs/ClientName"
+    },
+    "protocol_version": {
+      "description": "The channel protocol version the client speaks; `1` today.",
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1
+    },
+    "type": {
+      "description": "Always `control_hello`.",
+      "$ref": "#/$defs/ControlHelloType"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "protocol_version",
+    "client"
+  ],
+  "$defs": {
+    "ClientName": {
+      "description": "Who is connecting, as the client says.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The client's name, such as `betterstudio-cli`.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The client's version.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version"
+      ]
+    },
+    "ControlHelloType": {
+      "description": "The `type` of a `ControlHello`: always `control_hello`.",
+      "oneOf": [
+        {
+          "description": "`control_hello`.",
+          "type": "string",
+          "const": "control_hello"
+        }
+      ]
+    }
+  }
+}
