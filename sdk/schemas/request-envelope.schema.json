@@ -120,11 +120,11 @@
       "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])"
     },
     "ResourceId": {
-      "description": "A resource's stable ID within its kind (spec §23), not a display name: 1–1024 characters, no control characters.",
+      "description": "A resource's stable ID within its kind (spec §23), not a display name: 1–1024 characters, no control characters or invisible formatting characters (Unicode category Cf, U+2028, U+2029).",
       "type": "string",
       "maxLength": 1024,
       "minLength": 1,
-      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*(?![\\s\\S])"
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u0600-\\u0605\\u061C\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u180E\\u200B-\\u200F\\u2028-\\u202E\\u2060-\\u2064\\u2066-\\u206F\\uFEFF\\uFFF9-\\uFFFB\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*(?![\\s\\S])"
     },
     "ResourceKind": {
       "description": "The domain a resource ID lives in, such as `file` or `studio_instance`: 1–64 lowercase letters, digits and `_`, starting with a letter.",
@@ -153,11 +153,11 @@
       ]
     },
     "Revision": {
-      "description": "A revision of a project or resource. Opaque: compare exactly, never parse. 1–256 characters, no control characters.",
+      "description": "A revision of a project or resource. Opaque: compare exactly, never parse. 1–256 characters, no control characters or invisible formatting characters (Unicode category Cf, U+2028, U+2029).",
       "type": "string",
       "maxLength": 256,
       "minLength": 1,
-      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*(?![\\s\\S])"
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u0600-\\u0605\\u061C\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u180E\\u200B-\\u200F\\u2028-\\u202E\\u2060-\\u2064\\u2066-\\u206F\\uFEFF\\uFFF9-\\uFFFB\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*(?![\\s\\S])"
     },
     "SessionId": {
       "description": "Which agent session sent a request (spec §23): 1–128 ASCII letters, digits, `_` and `-`, starting with a letter or digit.",
