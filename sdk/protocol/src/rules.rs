@@ -65,8 +65,11 @@ pub enum RuleViolation {
         /// The ID listed more than once.
         id: EvidenceId,
     },
-    /// R9: a `stale_revision` error means the mutation stopped: status `failed` and no applied
-    /// change (spec §13.6: "If the expected revision changed, stop the mutation").
+    /// R9: a `stale_revision` error means the mutation stopped, so the status is not `succeeded`
+    /// (spec §13.6: "If the expected revision changed, stop the mutation"). A conflict found
+    /// before the first change is `failed`; one found partway is `partially_applied`, with the
+    /// changes not made left `planned` (spec §13.3: a partial result "must say which changes
+    /// occurred"). Any error already breaks R1 in a `succeeded` result; R9 names the cause.
     StaleRevisionNotStopped,
     /// R11: a `revision_after` or an `acknowledgement` other than `none` needs at least one
     /// applied change, and a dry run has `acknowledgement` `none` (spec §23: "Record a new
@@ -143,7 +146,7 @@ impl fmt::Display for RuleViolation {
             }
             RuleViolation::StaleRevisionNotStopped => write!(
                 f,
-                "a stale_revision error needs status failed and no applied change"
+                "a stale_revision error means the mutation stopped, so status can't be succeeded"
             ),
             RuleViolation::AcknowledgedWithoutAppliedChange => write!(
                 f,
@@ -270,12 +273,12 @@ impl OperationResult {
                 violations.push(RuleViolation::DuplicateEvidenceId { id: id.clone() });
             }
         }
-        // R9: a stale revision stops the mutation.
+        // R9: a stale revision stops the mutation, before or partway through.
         let stale = self
             .errors
             .iter()
             .any(|error| error.code == ErrorCode::StaleRevision);
-        if stale && (self.status != Status::Failed || applied > 0) {
+        if stale && self.status == Status::Succeeded {
             violations.push(RuleViolation::StaleRevisionNotStopped);
         }
         // R10: an envelope version this build understands.
@@ -613,11 +616,27 @@ mod result {
     }
 
     #[test]
-    fn r9_stale_revision_not_stopped() {
+    fn valid_partially_applied_stale_revision() {
+        // The revision moved after the first write: what landed is applied, the rest planned.
         let mut result = succeeded();
         result.status = Status::PartiallyApplied;
+        result.changes.push(change(ChangeState::Planned));
         result.errors = vec![error(ErrorCode::StaleRevision)];
-        assert_breaks(&result, RuleViolation::StaleRevisionNotStopped);
+        assert_eq!(result.validate(), Ok(()));
+    }
+
+    #[test]
+    fn r9_stale_revision_not_stopped() {
+        let mut result = succeeded();
+        result.errors = vec![error(ErrorCode::StaleRevision)];
+        // A succeeded result with any error breaks R1 as well.
+        assert_eq!(
+            result.validate(),
+            Err(vec![
+                RuleViolation::SucceededWithErrors,
+                RuleViolation::StaleRevisionNotStopped,
+            ])
+        );
     }
 
     #[test]

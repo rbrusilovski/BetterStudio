@@ -5,7 +5,7 @@
     "version": 1
   },
   "dry_run": false,
-  "status": "partially_applied",
+  "status": "succeeded",
   "revision_before": "r41",
   "revision_after": "r42",
   "acknowledgement": "destination",
@@ -17,14 +17,6 @@
       },
       "kind": "modified",
       "state": "synced"
-    },
-    {
-      "resource": {
-        "kind": "file",
-        "id": "src/Client/Ui.client.luau"
-      },
-      "kind": "created",
-      "state": "planned"
     }
   ],
   "warnings": [],

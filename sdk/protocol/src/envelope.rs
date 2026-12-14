@@ -34,7 +34,8 @@ pub struct Request {
     #[serde(default = "empty_object")]
     pub input: Value,
     /// If given and the current revision differs, the operation stops with `stale_revision`
-    /// before changing anything (spec §13.6).
+    /// (spec §13.6): before changing anything, or, if the revision moves partway, with the
+    /// result `partially_applied` and saying which changes landed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<Revision>,
     /// Resources the operation may touch. Empty means no narrowing beyond the session's own
@@ -230,7 +231,8 @@ pub enum ErrorCode {
     PermissionDenied,
     /// `not_connected`: the destination isn't reachable (§23).
     NotConnected,
-    /// `stale_revision`: `expected_revision` didn't match: a conflict, and the mutation stopped
+    /// `stale_revision`: `expected_revision` didn't match: a conflict, and the mutation stopped;
+    /// `changes` says what landed before it was found
     /// (§13.6, §23).
     StaleRevision,
     /// `invalid_request`: the envelope or the operation's input is malformed (§13.6).

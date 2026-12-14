@@ -41,7 +41,7 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
    | `session` | `SessionId` string | yes | Which agent session sends it (§23: each agent gets a session ID) |
    | `operation` | object `{ name, version }` | yes | `name` is an `OperationName`, `version` an `OperationVersion` (rule 6) |
    | `input` | any JSON | no, default `{}` | The operation's own input. The envelope doesn't look inside; the generic runner validates it against that operation's schema before dispatch (§13.3) |
-   | `expected_revision` | `Revision` string | no | If given and the current revision differs, the operation stops with `stale_revision` before changing anything (§13.6) |
+   | `expected_revision` | `Revision` string | no | If given and the current revision differs, the operation stops with `stale_revision` (§13.6): before changing anything (status `failed`), or, if the revision moves partway, as `partially_applied` with the changes not made left `planned` (R9) |
    | `scope` | array of resource references | no, default `[]` | Resources the operation may touch. Empty means no narrowing beyond the session's own scope. No duplicates |
    | `dry_run` | boolean | no, default `false` | Plan only: report the changes, apply none |
    | `idempotency_key` | `IdempotencyKey` string | no | For operations that support retries: the core applies a key at most once per project and answers a repeat with the first result. 1.2 decides how long keys are kept. Operations that can't be retried safely, such as an asset upload or a publish, are never retried automatically (§13.3) |
@@ -81,7 +81,7 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
    | R6 | `revision_after` present ⇒ `acknowledgement` is not `none` | `unacknowledged_revision` | §23 "only when the destination acknowledges" |
    | R7 | a change in state `verified` ⇒ `acknowledgement` is `readback` or `evidence_ids` is not empty | `verified_without_confirmation` | §23: verified means an independent read or a test confirmed it, not just that it was written; a test's record is evidence (§24) |
    | R8 | `evidence_ids` has no duplicates | `duplicate_evidence_id` | §24 |
-   | R9 | an error with code `stale_revision` ⇒ status `failed` and no change is applied | `stale_revision_not_stopped` | §13.6 "stop the mutation" |
+   | R9 | an error with code `stale_revision` ⇒ status is not `succeeded`: `failed` if found before the first change, `partially_applied` if found partway (a `succeeded` result with any error also breaks R1; R9 names the cause) | `stale_revision_not_stopped` | §13.6 "stop the mutation"; §13.3 a partial result "must say which changes occurred" |
    | R10 | `envelope_version` is one this crate supports | `unsupported_envelope_version` | rule 8 |
    | R11 | `revision_after` present or `acknowledgement` not `none` ⇒ at least one change is applied and it is not a dry run (so a dry run has `acknowledgement` `none`) | `acknowledged_without_applied_change` | §23 "Record a new revision only when the destination acknowledges the change": with nothing applied there is nothing to acknowledge |
 
@@ -101,7 +101,7 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
    | `capability_unavailable` | The destination can't do this (missing tool, older Studio build) | §23, §13.6 |
    | `permission_denied` | The session, project settings or the destination refused | §23 |
    | `not_connected` | The destination isn't reachable (Studio closed, server off) | §23, §13.6 |
-   | `stale_revision` | `expected_revision` didn't match: a conflict, the mutation stopped | §23 "incompatible revision", §13.6 |
+   | `stale_revision` | `expected_revision` didn't match: a conflict, the mutation stopped; `changes` says what landed before it was found (R9) | §23 "incompatible revision", §13.6 |
    | `invalid_request` | The envelope or the operation's input is malformed | §13.6 "validate input types" |
    | `unknown_operation` | No operation has this name | §13.3 |
    | `unsupported_version` | The operation or envelope version isn't supported | §13.3 |

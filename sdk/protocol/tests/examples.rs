@@ -101,7 +101,8 @@ const INVALID: &[(&str, Expect)] = &[
     ),
     (
         "result-stale-revision-not-stopped.invalid.json",
-        Rule("stale_revision_not_stopped"),
+        // A succeeded result with any error breaks R1 as well.
+        Rules(&["succeeded_with_errors", "stale_revision_not_stopped"]),
     ),
     (
         "result-unsupported-envelope-version.invalid.json",
