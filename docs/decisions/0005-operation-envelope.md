@@ -1,0 +1,180 @@
+# 0005. Operation envelope: request and result
+
+- **Status:** proposed
+- **Date:** 2026-12-14
+- **Proposed by:** Rik's agent
+- **Roadmap IDs:** 1.1 (shapes 1.2–1.5 and 1.8)
+- **Supersedes:** none
+
+## Context
+
+Every BetterStudio operation, whether it arrives through the CLI, the MCP server or a client in another language, goes through one typed request and comes back as one typed result. Spec §13.3 lists what they carry:
+
+> A request includes project identity, session identity, operation name and version, input data, optional expected revision, scope, dry-run preference and idempotency key for supported retriable actions. A result includes status, revision before/after, destination acknowledgement, changed resources, warnings, evidence IDs and structured errors. A partially applied operation must say which changes occurred.
+
+Other spec sections set rules the envelope has to make visible:
+
+- **§13.6:** validate input types; reject paths outside the project; "If the expected revision changed, stop the mutation and present a conflict"; preserve partial effects.
+- **§23:** each adapter must distinguish "capability unavailable, permission denied, not connected, incompatible revision and partial failure"; "Record a new revision only when the destination acknowledges the change or independent inspection confirms it"; "Distinguish written, synchronized, integrated and verified."
+- **§24:** evidence has IDs and is immutable with respect to the tested revision.
+- **§26:** "Use one source of truth for schemas."
+
+Binding decisions:
+
+- **0003 rule 5:** Rust types with `serde` and `schemars` derives are the single source of truth for the envelope; the JSON Schema files under `sdk/schemas/` are generated from them and never edited by hand. The same types produce rmcp's MCP tool schemas.
+- **0003 rule 8:** revision identifiers stay unambiguous across daemon restarts so evidence can cite them. Their form is the core's business.
+- **0004 rule 3:** crates are named `betterstudio-*`, start with the MSVC guard, and a crate may be split inside its own §26 folder without a new record.
+- **0004 rule 4:** one `sdk/schemas/<kebab-case>.schema.json` per registry entry, written by `gen-schemas`, checked by the drift test; 1.1 settles the registry's shape.
+
+Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI), 1.5 (MCP server) and 1.8 (evidence store) will.
+
+## Decision
+
+1. **Where the types live:** a crate `betterstudio-protocol` at `sdk/protocol/`, depending only on `serde`, `serde_json` and `schemars`. §26 gives schemas to `sdk/`, and 0004 rule 3 lets `sdk/` hold more than one crate. `core`, `adapters/studio` and the `sdk` CLI and MCP server all depend on it without depending on each other. The schema registry in `betterstudio_sdk::schemas` lists its types.
+
+2. **Request fields** (§13.3). Unknown fields are rejected (rule 7).
+
+   | Field | JSON type | Required | Meaning |
+   |---|---|---|---|
+   | `envelope_version` | integer | yes | Envelope format version; `1` today (rule 8) |
+   | `project` | `ProjectId` string | yes | Which project the operation acts on |
+   | `session` | `SessionId` string | yes | Which agent session sends it (§23: each agent gets a session ID) |
+   | `operation` | object `{ name, version }` | yes | `name` is an `OperationName`, `version` an `OperationVersion` (rule 6) |
+   | `input` | any JSON | no, default `{}` | The operation's own input. The envelope doesn't look inside; the generic runner validates it against that operation's schema before dispatch (§13.3) |
+   | `expected_revision` | `Revision` string | no | If given and the current revision differs, the operation stops with `stale_revision` before changing anything (§13.6) |
+   | `scope` | array of resource references | no, default `[]` | Resources the operation may touch. Empty means no narrowing beyond the session's own scope. No duplicates |
+   | `dry_run` | boolean | no, default `false` | Plan only: report the changes, apply none |
+   | `idempotency_key` | `IdempotencyKey` string | no | For operations that support retries: the core applies a key at most once per project and answers a repeat with the first result. 1.2 decides how long keys are kept. Operations that can't be retried safely, such as an asset upload or a publish, are never retried automatically (§13.3) |
+
+   A **resource reference** is `{ "kind": <ResourceKind>, "id": <ResourceId> }`: `kind` names the domain the ID lives in (for example `file` or `studio_instance`; adapters define kinds), and `id` is the stable project-local ID or mapped ID §23 asks for, not a display name.
+
+3. **Result fields** (§13.3, §23). Unknown fields are ignored (rule 7). Optional fields are left out when empty, never written as `null`; list fields and `dry_run`, `acknowledgement` and `retriable` are always written, but a reader treats a missing one as its default.
+
+   | Field | JSON type | Written | Meaning |
+   |---|---|---|---|
+   | `envelope_version` | integer | always | Same as the request's |
+   | `operation` | object `{ name, version }` | always | The operation that ran |
+   | `status` | `succeeded` \| `partially_applied` \| `failed` | always | Rule 4 |
+   | `dry_run` | boolean | always | Whether this was a dry run |
+   | `revision_before` | `Revision` string | when known | The revision the operation started from |
+   | `revision_after` | `Revision` string | when a new revision was recorded | Only when the destination acknowledged it (§23) |
+   | `acknowledgement` | `none` \| `destination` \| `readback` | always | `destination`: the destination confirmed the write. `readback`: an independent read confirmed the state (§23) |
+   | `changes` | array of changes | always | Every change planned or made, each `{ resource, kind, state }`: `kind` is `created`, `modified`, `deleted` or `moved`; `state` is one of §23's stages, `planned`, `written`, `synced`, `integrated`, `verified` |
+   | `output` | any JSON | when the operation returns data | The operation's own output, described by its own schema |
+   | `warnings` | array of `{ message, resource? }` | always | Things the agent should know that didn't stop the operation |
+   | `evidence_ids` | array of `EvidenceId` strings | always | Evidence records this operation produced (§24). No duplicates |
+   | `errors` | array of errors | always | Structured errors (rule 5) |
+
+   The §23 states are ordered: `planned` (not applied), `written` (the change reached its first destination, such as a file on disk), `synced` (the destination it must reach, such as Studio, received it), `integrated` (it is connected to the things that use it), `verified` (an independent read or test confirmed it). A change is **applied** once it is `written` or later. In a partial or failed real run, the `planned` changes are the ones that didn't happen; that is how a partially applied result "says which changes occurred".
+
+   `output` is not in the plan for 1.1 and was added here: without it a read-only operation such as `sync.status` has nowhere to put its answer. The envelope doesn't look inside it, as with `input`.
+
+4. **Status values:** `succeeded`, `partially_applied`, `failed`. A conflict or an unavailable capability is a `failed` result with a typed error, not a status of its own. The rules every result follows, enforced by `OperationResult::validate()`:
+
+   | # | Rule | Source |
+   |---|---|---|
+   | R1 | `succeeded` ⇒ `errors` is empty | §13.3 |
+   | R2 | `failed` ⇒ `errors` is not empty and no change is applied | §13.3, §13.6 |
+   | R3 | `partially_applied` ⇒ `errors` is not empty and at least one change is applied | §13.3 "must say which changes occurred" |
+   | R4 | `dry_run` ⇒ every change is `planned` and `revision_after` is absent | §13.3 dry-run preference |
+   | R5 | a real run that `succeeded` has no `planned` change | §13.3: a successful real run reports what happened |
+   | R6 | `revision_after` present ⇒ `acknowledgement` is not `none` | §23 "only when the destination acknowledges" |
+   | R7 | a change in state `verified` ⇒ `acknowledgement` is `readback` | §23: verified means confirmed, not just written |
+   | R8 | `evidence_ids` has no duplicates | §24 |
+   | R9 | an error with code `stale_revision` ⇒ status `failed` and no change is applied | §13.6 "stop the mutation" |
+   | R10 | `envelope_version` is one this crate supports | rule 8 |
+
+   And every request, enforced by `Request::validate()`:
+
+   | # | Rule | Source |
+   |---|---|---|
+   | Q1 | `envelope_version` is one this crate supports | rule 8 |
+   | Q2 | `scope` has no duplicates | §23 scope; a duplicate is almost always a mistake by the caller |
+
+   Each broken rule is reported as a named `RuleViolation` (for example `succeeded_with_errors`); `validate()` reports every broken rule, not only the first.
+
+5. **Errors:** each error is `{ code, message, resource?, details?, retriable }`. `message` is for people; `code` is for programs; `resource` is the resource it concerns; `details` is any JSON the operation adds; `retriable` (default `false`) says whether sending the same request again might succeed. Codes:
+
+   | Code | When | Source |
+   |---|---|---|
+   | `capability_unavailable` | The destination can't do this (missing tool, older Studio build) | §23, §13.6 |
+   | `permission_denied` | The session, project settings or the destination refused | §23 |
+   | `not_connected` | The destination isn't reachable (Studio closed, server off) | §23, §13.6 |
+   | `stale_revision` | `expected_revision` didn't match: a conflict, the mutation stopped | §23 "incompatible revision", §13.6 |
+   | `invalid_request` | The envelope or the operation's input is malformed | §13.6 "validate input types" |
+   | `unknown_operation` | No operation has this name | §13.3 |
+   | `unsupported_version` | The operation or envelope version isn't supported | §13.3 |
+   | `path_outside_project` | A path resolves outside the project's configured roots | §13.6 |
+   | `approval_required` | The action needs a person's separate approval (upload, publish, irreversible change) | §13.6 |
+   | `timeout` | The operation ran out of time; see `changes` for what happened | §13.6 |
+   | `internal` | A bug or unexpected failure inside BetterStudio | — |
+
+   §23's fifth kind, **partial failure**, is not a code: it is status `partially_applied` plus at least one error saying what stopped it (R3).
+
+6. **ID formats.** Every ID is a typed Rust value that can't be built or parsed in a bad form, and the same limits are in the JSON Schema (`pattern`, `minLength`, `maxLength`, `minimum`), so a reader in another language enforces them too.
+
+   | Type | Format | Length |
+   |---|---|---|
+   | `ProjectId`, `SessionId`, `EvidenceId`, `IdempotencyKey` | ASCII letters, digits, `_` and `-`, starting with a letter or digit: `^[A-Za-z0-9][A-Za-z0-9_-]*$` (a UUID or ULID fits) | 1–128 |
+   | `OperationName` | Two or more dotted lowercase segments, each starting with a letter: `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`, for example `sync.status` or `animation.contact_analysis`. The first segment is the family (§13.3 MCP families); MCP tool names allow these characters | 3–128 |
+   | `OperationVersion` | Positive integer | 1 to 2³²−1 |
+   | `Revision` | Opaque: any characters except control characters, compared exactly. The core picks the form (0003 rule 8) | 1–256 |
+   | `ResourceKind` | Lowercase snake_case: `^[a-z][a-z0-9_]*$` | 1–64 |
+   | `ResourceId` | Any characters except control characters | 1–1024 |
+
+   IDs are case-sensitive. 1.8 must not assume two IDs that differ only in case make different file names on a case-insensitive disk.
+
+7. **Unknown fields:** requests reject them, so a typo such as `dryrun` fails instead of becoming a real change (§13.6). Results ignore them, so an older client can read a newer daemon's result. The two small types both envelopes share, the operation `{ name, version }` and the resource reference `{ kind, id }`, reject unknown fields in both: they say *which* operation or resource is meant, and a field a reader silently drops could change that.
+
+8. **Versioning:** `envelope_version` starts at `1`. Adding an optional result field is not a breaking change and keeps the version. Anything else bumps it: a new required field, a removed or renamed field, a new request field (older daemons reject it), and a new value in a closed list such as `status`, a change `state` or an error `code` (older readers can't parse it). Operation versions are separate: each operation numbers its own input and output.
+
+9. **Schema generation:** the request schema is generated with `SchemaSettings::draft2020_12()` (what the type accepts), the result schema with `SchemaSettings::draft2020_12().for_serialize()` (what the type writes). These are the settings rmcp uses for MCP tool input and output schemas (see MCP compatibility below). The files are `sdk/schemas/request-envelope.schema.json` and `sdk/schemas/result-envelope.schema.json`.
+
+10. **What 1.1 leaves to later IDs:** each operation's own input and output schemas (1.3–1.8, each with its operation); how clients reach the daemon (0003 rule 7, the record at the start of 1.2); CLI exit codes (1.4); what an evidence record contains and how revisions are formed and stored (1.8); how long idempotency keys are kept (1.2).
+
+11. **How code uses the types:** code that receives an envelope parses it with `Request::from_json` or `OperationResult::from_json`, which run `validate()` after parsing, so a malformed or inconsistent envelope is refused with a named reason. Code that builds a result calls `validate()` before sending it. The JSON Schema files check field types and ID formats; the cross-field rules in rule 4 need the Rust `validate()` (see What the schema files don't check).
+
+### Spec term → envelope field
+
+| Spec term | Section | Envelope field or value |
+|---|---|---|
+| project identity | §13.3 | request `project` |
+| session identity | §13.3 | request `session` |
+| operation name and version | §13.3 | `operation.name`, `operation.version` (request and result) |
+| input data | §13.3 | request `input` |
+| optional expected revision | §13.3, §13.6 | request `expected_revision` |
+| scope | §13.3, §23 | request `scope` |
+| dry-run preference | §13.3 | request `dry_run`; result `dry_run` |
+| idempotency key | §13.3 | request `idempotency_key` |
+| status | §13.3 | result `status` |
+| revision before/after | §13.3 | result `revision_before`, `revision_after` |
+| destination acknowledgement | §13.3, §23 | result `acknowledgement` |
+| changed resources | §13.3 | result `changes` |
+| warnings | §13.3 | result `warnings` |
+| evidence IDs | §13.3, §24 | result `evidence_ids` |
+| structured errors | §13.3 | result `errors` |
+| which changes occurred in a partial result | §13.3 | status `partially_applied`; each entry in `changes` with its `state` (applied = `written` or later) |
+| capability unavailable | §23 | error code `capability_unavailable` |
+| permission denied | §23 | error code `permission_denied` |
+| not connected | §23 | error code `not_connected` |
+| incompatible revision | §23 | error code `stale_revision` |
+| partial failure | §23 | status `partially_applied` plus an error |
+| written | §23 | change state `written` |
+| synchronized | §23 | change state `synced` |
+| integrated | §23 | change state `integrated` |
+| verified | §23 | change state `verified` |
+
+## Options considered
+
+- **Types in `core`.** Not chosen: the CLI, the MCP server and the Studio adapter would link the whole daemon just to name a request.
+- **Types in `sdk` itself** (`betterstudio-sdk`). Not chosen: `core` would then depend on the crate that holds the CLI and MCP server, the wrong way round.
+- **A separate small crate, `betterstudio-protocol` in `sdk/protocol/`. Chosen:** everything can depend on it, and it depends on nothing of ours.
+- **Hand-written JSON Schema, with Rust types generated from it.** Rejected by 0003 rule 5: the Rust types are the source and the schema files are generated.
+- **A status per failure kind** (`conflict`, `unavailable`, ...). Not chosen: the status would repeat the error code, and the two could disagree. Three statuses plus typed errors keep one place for each fact.
+- **An open error-code string instead of a closed list.** Not chosen for now: a closed list lets the schema and the compiler catch typos. The cost is that a new code bumps `envelope_version` (rule 8).
+
+## Consequences
+
+- **Easier:** 1.2–1.5 and 1.8 build on one checked definition; the CLI and MCP give the same results because they pass the same types (§13.3); a TypeScript or Python tool can check envelopes from `sdk/schemas/` alone, except for the rules listed below.
+- **Harder:** every new error code, change state or status needs an envelope version bump and a migration story for older clients; request types reject unknown fields, so a client must match the daemon's envelope version.
+- **Revisit if:** operations need open-ended error codes; MCP clients need the envelope schemas in a different draft or shape than rmcp produces; 1.2's channel record needs fields the envelope doesn't have (for example a request ID for cancellation).
