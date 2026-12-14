@@ -114,3 +114,4 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 2026-12-14 | Decision 0005 set to `accepted` on the PR branch at Rik's instruction | Rik accepted it; only Rik or Tay may |
 | 2026-12-14 | Added change state `unknown` with rule R12, and 0005 rule 6's "an ID is never used directly as a file or folder name" | Rik answered the review's open questions; added before merge so `envelope_version` stays 1 |
 | 2026-12-14 | Opaque IDs also exclude invisible formatting characters (Unicode Cf, U+2028, U+2029); the PR description was rewritten to match the code | Rik's answers to the quick re-review (report `pr-review_BetterStudio_11_0064bb9.md`) |
+| 2026-12-14 | R12 widened (no `revision_after` while a change is `unknown`), 0005 R7 says verified evidence must be a test or readback of that change, and a note for the 1.8 review in the Phase 1 phase file | Rik's answers in the PR #11 review thread |
