@@ -155,16 +155,13 @@ impl Dispatcher {
         let result = match ran {
             Ok(Ok(outcome)) => finalize(build(&request, outcome)),
             Ok(Err(err)) => fail(err),
-            Err(_) => {
-                if let Some(key) = &key {
-                    self.idempotency.forget(session.project_id(), key);
-                }
-                return fail(error(
-                    ErrorCode::Internal,
-                    "the operation stopped unexpectedly (a bug in BetterStudio); it may have \
-                     made changes before it stopped, so read back before retrying",
-                ));
-            }
+            // The key is kept (its error isn't retriable): the handler may have changed something
+            // before it stopped, so a retry with the key gets this answer, not a second run.
+            Err(_) => fail(error(
+                ErrorCode::Internal,
+                "the operation stopped unexpectedly (a bug in BetterStudio); it may have \
+                 made changes before it stopped, so read back before retrying",
+            )),
         };
         if let (Some(key), Some(fingerprint)) = (key, fingerprint) {
             self.idempotency
@@ -356,6 +353,20 @@ fn fingerprint(request: &Request) -> Value {
     value
 }
 
+/// Whether a result lets its idempotency key be used again: it `failed`, no change in it is
+/// applied or `unknown`, and every error is retriable. Anything else may have changed something,
+/// so the key keeps its result and a retry gets that result instead of a second run (decision
+/// 0005 rule 2, decision 0006 rule 10).
+fn frees_key(result: &OperationResult) -> bool {
+    result.status == Status::Failed
+        && result
+            .changes
+            .iter()
+            .all(|change| !change.state.is_applied() && change.state != ChangeState::Unknown)
+        && !result.errors.is_empty()
+        && result.errors.iter().all(|err| err.retriable)
+}
+
 /// Idempotency keys, per project, in memory, at most `cap` per project, oldest dropped first
 /// (decision 0006 rule 10).
 #[derive(Debug)]
@@ -423,8 +434,7 @@ impl IdempotencyStore {
         }
     }
 
-    /// Records the result of a run, unless every error in it is retriable, which frees the key
-    /// so a retry runs again.
+    /// Records the result of a run, unless [`frees_key`] says a retry may run it again.
     fn finish(
         &self,
         project: &ProjectId,
@@ -432,9 +442,7 @@ impl IdempotencyStore {
         fingerprint: Value,
         result: &OperationResult,
     ) {
-        let all_retriable =
-            !result.errors.is_empty() && result.errors.iter().all(|err| err.retriable);
-        if all_retriable {
+        if frees_key(result) {
             self.forget(project, &key);
             return;
         }
@@ -473,6 +481,7 @@ mod tests {
     };
     use schemars::JsonSchema;
     use serde::{Deserialize, Serialize};
+    use std::sync::Condvar;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::TempDir;
 
@@ -575,19 +584,121 @@ mod tests {
         }
     }
 
-    /// `test.panic`: panics.
-    struct Panics;
+    /// `test.panic`: counts its calls, then panics.
+    struct Panics(Arc<AtomicUsize>);
 
     impl Handler for Panics {
         type Input = Empty;
         type Output = ();
 
         fn info(&self) -> OperationInfo {
-            info("test.panic", SideEffects::ReadOnly)
+            info("test.panic", SideEffects::ChangesProject)
         }
 
         fn run(&self, _: &Context<'_>, _: Empty) -> Result<Outcome<()>, OperationError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
             panic!("test.panic was asked to panic");
+        }
+    }
+
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct FlakyInput {
+        /// Whether one change was written before the retriable error.
+        partial: bool,
+    }
+
+    /// `test.flaky`: counts its calls and fails with a retriable `timeout`, after writing one
+    /// change when `partial` is set.
+    struct Flaky(Arc<AtomicUsize>);
+
+    impl Handler for Flaky {
+        type Input = FlakyInput;
+        type Output = ();
+
+        fn info(&self) -> OperationInfo {
+            info("test.flaky", SideEffects::ChangesProject)
+        }
+
+        fn run(&self, _: &Context<'_>, input: FlakyInput) -> Result<Outcome<()>, OperationError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            let timeout = OperationError {
+                retriable: true,
+                ..error(ErrorCode::Timeout, "the destination didn't answer in time")
+            };
+            if !input.partial {
+                return Err(timeout);
+            }
+            Ok(Outcome {
+                changes: vec![Change {
+                    resource: ResourceRef {
+                        kind: ResourceKind::parse("file").unwrap(),
+                        id: ResourceId::parse("src/main.luau").unwrap(),
+                    },
+                    kind: ChangeKind::Modified,
+                    state: ChangeState::Written,
+                }],
+                errors: vec![timeout],
+                ..Outcome::empty()
+            })
+        }
+    }
+
+    /// Lets a test hold `test.block` inside its handler until it says go.
+    #[derive(Default)]
+    struct Gate {
+        /// (calls that entered, released)
+        state: Mutex<(usize, bool)>,
+        changed: Condvar,
+    }
+
+    impl Gate {
+        fn lock(&self) -> MutexGuard<'_, (usize, bool)> {
+            self.state.lock().unwrap()
+        }
+
+        /// Called by the handler: counts the call, then waits for `release`.
+        fn enter(&self) {
+            let mut state = self.lock();
+            state.0 += 1;
+            self.changed.notify_all();
+            while !state.1 {
+                state = self.changed.wait(state).unwrap();
+            }
+        }
+
+        /// Waits until `calls` handlers have entered.
+        fn wait_entered(&self, calls: usize) {
+            let mut state = self.lock();
+            while state.0 < calls {
+                state = self.changed.wait(state).unwrap();
+            }
+        }
+
+        fn entered(&self) -> usize {
+            self.lock().0
+        }
+
+        fn release(&self) {
+            self.lock().1 = true;
+            self.changed.notify_all();
+        }
+    }
+
+    /// `test.block`: waits at its gate, then succeeds.
+    struct Block(Arc<Gate>);
+
+    impl Handler for Block {
+        type Input = Empty;
+        type Output = ();
+
+        fn info(&self) -> OperationInfo {
+            info("test.block", SideEffects::ChangesProject)
+        }
+
+        fn run(&self, _: &Context<'_>, _: Empty) -> Result<Outcome<()>, OperationError> {
+            self.0.enter();
+            Ok(Outcome::empty())
         }
     }
 
@@ -614,17 +725,25 @@ mod tests {
         session: Arc<Session>,
         writes: Arc<AtomicUsize>,
         uploads: Arc<AtomicUsize>,
+        panics: Arc<AtomicUsize>,
+        flaky: Arc<AtomicUsize>,
+        gate: Arc<Gate>,
     }
 
     fn harness_with(access: AccessLevel, cap: usize) -> Harness {
         let (dir, project) = project(AccessLevel::ReadWrite);
         let writes = Arc::new(AtomicUsize::new(0));
         let uploads = Arc::new(AtomicUsize::new(0));
+        let panics = Arc::new(AtomicUsize::new(0));
+        let flaky = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(Gate::default());
         let mut registry = Registry::builtin();
         registry.add(Write(Arc::clone(&writes)));
         registry.add(Inconsistent);
-        registry.add(Panics);
+        registry.add(Panics(Arc::clone(&panics)));
         registry.add(Upload(Arc::clone(&uploads)));
+        registry.add(Flaky(Arc::clone(&flaky)));
+        registry.add(Block(Arc::clone(&gate)));
         let sessions = Arc::new(SessionTable::new());
         let session = sessions.open(project, access, vec![], client()).unwrap();
         Harness {
@@ -633,6 +752,9 @@ mod tests {
             session,
             writes,
             uploads,
+            panics,
+            flaky,
+            gate,
         }
     }
 
@@ -890,6 +1012,68 @@ mod tests {
         assert_eq!(h.writes(), 3, "k3 is still kept");
         h.send(keyed("k1"));
         assert_eq!(h.writes(), 4, "k1 was dropped, so it ran again");
+    }
+
+    #[test]
+    fn a_retriable_failure_frees_its_key() {
+        let h = harness();
+        let request = h.request(
+            "test.flaky",
+            json!({ "input": { "partial": false }, "idempotency_key": "k1" }),
+        );
+        let first = h.send(request.clone());
+        let err = only_error(&first);
+        assert_eq!((err.code, err.retriable), (ErrorCode::Timeout, true));
+        h.send(request);
+        assert_eq!(h.flaky.load(Ordering::SeqCst), 2, "the retry ran again");
+    }
+
+    #[test]
+    fn a_retriable_partial_result_keeps_its_key() {
+        let h = harness();
+        let request = h.request(
+            "test.flaky",
+            json!({ "input": { "partial": true }, "idempotency_key": "k1" }),
+        );
+        let first = h.send(request.clone());
+        assert_eq!(first.status, Status::PartiallyApplied);
+        assert!(first.errors.iter().all(|err| err.retriable));
+        let second = h.send(request);
+        assert_eq!(second, first, "the retry got the first result");
+        assert_eq!(h.flaky.load(Ordering::SeqCst), 1, "the retry didn't run");
+    }
+
+    #[test]
+    fn a_panic_keeps_its_key() {
+        let h = harness();
+        let request = h.request("test.panic", json!({ "idempotency_key": "k1" }));
+        let first = h.send(request.clone());
+        assert_eq!(only_error(&first).code, ErrorCode::Internal);
+        let second = h.send(request);
+        assert_eq!(second, first, "the retry got the first result");
+        assert_eq!(h.panics.load(Ordering::SeqCst), 1, "the retry didn't run");
+    }
+
+    #[test]
+    fn the_same_key_while_its_request_runs_is_a_retriable_invalid_request() {
+        let h = harness();
+        let request = h.request("test.block", json!({ "idempotency_key": "k1" }));
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| h.send(request.clone()));
+            h.gate.wait_entered(1);
+            let second = h.send(request.clone());
+            let err = only_error(&second);
+            assert_eq!((err.code, err.retriable), (ErrorCode::InvalidRequest, true));
+            h.gate.release();
+            let first = running.join().unwrap();
+            assert_eq!(first.status, Status::Succeeded);
+            assert_eq!(
+                h.send(request.clone()),
+                first,
+                "after it ran, a retry replays it"
+            );
+        });
+        assert_eq!(h.gate.entered(), 1, "the handler ran once");
     }
 
     #[test]
