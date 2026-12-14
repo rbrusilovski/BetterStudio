@@ -46,12 +46,12 @@
 - *Pass signal:* `test result: ok` locally; CI logs show every `lifecycle_` test in `studio` `ok` on Windows and macOS.
 
 **Completion criteria:**
-- [ ] Tests pass locally and in CI on both OSes
-- [ ] No test leaves a daemon or fake server running (drop guards, as 1.2's tests)
+- [x] Tests pass locally and in CI on both OSes
+- [x] No test leaves a daemon or fake server running (drop guards, as 1.2's tests)
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Linux PASS (core --test studio lifecycle_ 5 ok; no leftover processes). Windows and macOS: waiting for CI at the next push.
+**Notes:** PASS on all three OSes: Linux locally (lifecycle_ 5 ok, no leftovers); CI run 49422553893 at cdcfc79, rust (windows-latest) and rust (macos-latest) both success, core --test studio 15 passed on each, 0 FAILED.
 
 ---
 
@@ -75,10 +75,10 @@
 - *Pass signal:* `test result: ok` locally; CI logs show every `e2e_` test in `studio` `ok` on Windows and macOS; the boss pastes the five (status, code) pairs into this phase's Notes.
 
 **Completion criteria:**
-- [ ] Tests pass locally and in CI on both OSes
-- [ ] The five kinds are five different (status, code) pairs
-- [ ] Full chain passes: fmt, clippy `-D warnings`, `cargo test --workspace --locked`, sdk tests with `preserve_order`
+- [x] Tests pass locally and in CI on both OSes
+- [x] The five kinds are five different (status, code) pairs
+- [x] Full chain passes: fmt, clippy `-D warnings`, `cargo test --workspace --locked`, sdk tests with `preserve_order`
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Linux PASS (core --test studio 15 ok; five distinct (status, code) pairs). Boss re-ran the full chain at b9ae5d9: fmt OK, clippy OK, 397 passed 0 failed 9 ignored (live). Windows and macOS: waiting for CI.
+**Notes:** PASS on all three OSes: Linux locally (15 ok; five distinct (status, code) pairs; boss chain at b9ae5d9 397 passed, 0 failed, 9 ignored live); CI run 49422553893: core --test studio 15 passed on Windows (7.75 s) and macOS (6.21 s).

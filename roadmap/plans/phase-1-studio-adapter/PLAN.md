@@ -102,8 +102,8 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 4.1 | Luau templates and safe parameters | [x] | PASS, e1a562c: luau:: 9 passed (hostile strings stay inside the long bracket, NUL refused, no yields in the template); the only format! is the long-bracket fill |
 | 4.2 | Property writes: conflict, partial failure, unknown, readback | [x] | PASS, 466379f: write:: 18 passed (stage4.md Notes) |
 | 5.1 | `studio.*` operations in the registry, schemas | [x] | PASS, 92368c2 (mechanical move), b6f3855 (mechanical dep), 1d81a7d: core 147 passed incl. registry side effects and permission_denied for a read_only session; g |
-| 5.2 | Hosted in the daemon: start, shutdown, sync-to-async | [~] | Linux PASS (core --test studio lifecycle_ 5 ok; no leftover processes). Windows and macOS: waiting for CI at the next push. |
-| 5.3 | End to end: the five failure kinds through the daemon | [~] | Linux PASS (15 ok); boss chain 397 passed; waiting for CI |
+| 5.2 | Hosted in the daemon: start, shutdown, sync-to-async | [x] | PASS: Linux; CI 49422553893 Windows + macOS lifecycle_ ok |
+| 5.3 | End to end: the five failure kinds through the daemon | [x] | PASS: Linux; CI 49422553893 Windows + macOS 15 passed each |
 | 6.1 | Live tests written (`#[ignore = "needs live Studio"]`) | [x] | PASS, 72e325a: live.rs 9 tests #[ignore = "needs live Studio"] plus 2 guard tests against the fake; with no Studio the live run fails at once with a reason, no  |
 | 6.2 | Live run on macOS (Rik) | [ ] | |
 | 6.3 | Live run on Windows | [ ] | |
@@ -165,3 +165,4 @@ Stated defaults, not yet settled by a person. Decision 0007 records each one and
 | Date | Change | Reason |
 |---|---|---|
 | 2026-12-14 | Plan created | Rik asked for a plan and boss loop for 1.3, with a deep PR review at standard level once the PR is done |
+| 2026-12-14 | Decision 0007 accepted by Rik, with one undo step per write (pending stage 6) and worker-1.3a's four changes; Tay does the Windows live run | Rik's answers in the 1.3 thread |
