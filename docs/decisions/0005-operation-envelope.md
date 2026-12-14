@@ -71,27 +71,27 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
 
 4. **Status values:** `succeeded`, `partially_applied`, `failed`. A conflict or an unavailable capability is a `failed` result with a typed error, not a status of its own. The rules every result follows, enforced by `OperationResult::validate()`:
 
-   | # | Rule | Source |
-   |---|---|---|
-   | R1 | `succeeded` ⇒ `errors` is empty | §13.3 |
-   | R2 | `failed` ⇒ `errors` is not empty and no change is applied | §13.3, §13.6 |
-   | R3 | `partially_applied` ⇒ `errors` is not empty and at least one change is applied | §13.3 "must say which changes occurred" |
-   | R4 | `dry_run` ⇒ every change is `planned` and `revision_after` is absent | §13.3 dry-run preference |
-   | R5 | a real run that `succeeded` has no `planned` change | §13.3: a successful real run reports what happened |
-   | R6 | `revision_after` present ⇒ `acknowledgement` is not `none` | §23 "only when the destination acknowledges" |
-   | R7 | a change in state `verified` ⇒ `acknowledgement` is `readback` | §23: verified means confirmed, not just written |
-   | R8 | `evidence_ids` has no duplicates | §24 |
-   | R9 | an error with code `stale_revision` ⇒ status `failed` and no change is applied | §13.6 "stop the mutation" |
-   | R10 | `envelope_version` is one this crate supports | rule 8 |
+   | # | Rule | Violation name | Source |
+   |---|---|---|---|
+   | R1 | `succeeded` ⇒ `errors` is empty | `succeeded_with_errors` | §13.3 |
+   | R2 | `failed` ⇒ `errors` is not empty and no change is applied | `inconsistent_failure` | §13.3, §13.6 |
+   | R3 | `partially_applied` ⇒ `errors` is not empty and at least one change is applied | `inconsistent_partial` | §13.3 "must say which changes occurred" |
+   | R4 | `dry_run` ⇒ every change is `planned` and `revision_after` is absent | `dry_run_applied` | §13.3 dry-run preference |
+   | R5 | a real run that `succeeded` has no `planned` change | `succeeded_with_planned_changes` | §13.3: a successful real run reports what happened |
+   | R6 | `revision_after` present ⇒ `acknowledgement` is not `none` | `unacknowledged_revision` | §23 "only when the destination acknowledges" |
+   | R7 | a change in state `verified` ⇒ `acknowledgement` is `readback` | `verified_without_readback` | §23: verified means confirmed, not just written |
+   | R8 | `evidence_ids` has no duplicates | `duplicate_evidence_id` | §24 |
+   | R9 | an error with code `stale_revision` ⇒ status `failed` and no change is applied | `stale_revision_not_stopped` | §13.6 "stop the mutation" |
+   | R10 | `envelope_version` is one this crate supports | `unsupported_envelope_version` | rule 8 |
 
    And every request, enforced by `Request::validate()`:
 
-   | # | Rule | Source |
-   |---|---|---|
-   | Q1 | `envelope_version` is one this crate supports | rule 8 |
-   | Q2 | `scope` has no duplicates | §23 scope; a duplicate is almost always a mistake by the caller |
+   | # | Rule | Violation name | Source |
+   |---|---|---|---|
+   | Q1 | `envelope_version` is one this crate supports | `unsupported_envelope_version` | rule 8 |
+   | Q2 | `scope` has no duplicates | `duplicate_scope_entry` | §23 scope; a duplicate is almost always a mistake by the caller |
 
-   Each broken rule is reported as a named `RuleViolation` (for example `succeeded_with_errors`); `validate()` reports every broken rule, not only the first.
+   Each broken rule is reported as a `RuleViolation` whose `name()` is the violation name above; `validate()` reports every broken rule, not only the first.
 
 5. **Errors:** each error is `{ code, message, resource?, details?, retriable }`. `message` is for people; `code` is for programs; `resource` is the resource it concerns; `details` is any JSON the operation adds; `retriable` (default `false`) says whether sending the same request again might succeed. Codes:
 

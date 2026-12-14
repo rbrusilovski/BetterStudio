@@ -8,7 +8,11 @@
 use std::collections::HashSet;
 use std::fmt;
 
-use crate::envelope::{ENVELOPE_VERSION, OperationResult, Request, ResourceRef};
+use crate::envelope::{
+    Acknowledgement, ChangeState, ENVELOPE_VERSION, ErrorCode, OperationResult, Request,
+    ResourceRef, Status,
+};
+use crate::ids::EvidenceId;
 
 /// One broken envelope rule. Each variant names the rule in decision 0005 and the spec section it
 /// comes from.
@@ -24,6 +28,45 @@ pub enum RuleViolation {
         /// The resource listed more than once.
         resource: ResourceRef,
     },
+    /// R1: a `succeeded` result has no errors (spec §13.3).
+    SucceededWithErrors,
+    /// R2: a `failed` result has at least one error and no applied change (spec §13.3, §13.6).
+    /// A failure after some changes applied is `partially_applied`.
+    InconsistentFailure {
+        /// How many errors the result has.
+        errors: usize,
+        /// How many of its changes are `written` or later.
+        applied: usize,
+    },
+    /// R3: a `partially_applied` result has at least one error and at least one applied change
+    /// (spec §13.3: "A partially applied operation must say which changes occurred").
+    InconsistentPartial {
+        /// How many errors the result has.
+        errors: usize,
+        /// How many of its changes are `written` or later.
+        applied: usize,
+    },
+    /// R4: a dry run applies nothing: every change is `planned` and there is no
+    /// `revision_after` (spec §13.3 dry-run preference).
+    DryRunApplied,
+    /// R5: a real run that `succeeded` has no `planned` change; it reports what happened
+    /// (spec §13.3).
+    SucceededWithPlannedChanges,
+    /// R6: `revision_after` is present only with an `acknowledgement` other than `none`
+    /// (spec §23: "Record a new revision only when the destination acknowledges the change or
+    /// independent inspection confirms it").
+    UnacknowledgedRevision,
+    /// R7: a `verified` change needs `acknowledgement` `readback` (spec §23: verified means
+    /// confirmed by an independent read, not just written).
+    VerifiedWithoutReadback,
+    /// R8: `evidence_ids` has no duplicates (spec §24).
+    DuplicateEvidenceId {
+        /// The ID listed more than once.
+        id: EvidenceId,
+    },
+    /// R9: a `stale_revision` error means the mutation stopped: status `failed` and no applied
+    /// change (spec §13.6: "If the expected revision changed, stop the mutation").
+    StaleRevisionNotStopped,
 }
 
 impl RuleViolation {
@@ -32,6 +75,15 @@ impl RuleViolation {
         match self {
             RuleViolation::UnsupportedEnvelopeVersion { .. } => "unsupported_envelope_version",
             RuleViolation::DuplicateScopeEntry { .. } => "duplicate_scope_entry",
+            RuleViolation::SucceededWithErrors => "succeeded_with_errors",
+            RuleViolation::InconsistentFailure { .. } => "inconsistent_failure",
+            RuleViolation::InconsistentPartial { .. } => "inconsistent_partial",
+            RuleViolation::DryRunApplied => "dry_run_applied",
+            RuleViolation::SucceededWithPlannedChanges => "succeeded_with_planned_changes",
+            RuleViolation::UnacknowledgedRevision => "unacknowledged_revision",
+            RuleViolation::VerifiedWithoutReadback => "verified_without_readback",
+            RuleViolation::DuplicateEvidenceId { .. } => "duplicate_evidence_id",
+            RuleViolation::StaleRevisionNotStopped => "stale_revision_not_stopped",
         }
     }
 }
@@ -48,6 +100,40 @@ impl fmt::Display for RuleViolation {
                 f,
                 "scope lists {} {} more than once",
                 resource.kind, resource.id
+            ),
+            RuleViolation::SucceededWithErrors => {
+                write!(f, "status succeeded must have no errors")
+            }
+            RuleViolation::InconsistentFailure { errors, applied } => write!(
+                f,
+                "status failed needs at least one error and no applied change; \
+                 got {errors} error(s) and {applied} applied change(s)"
+            ),
+            RuleViolation::InconsistentPartial { errors, applied } => write!(
+                f,
+                "status partially_applied needs at least one error and at least one applied \
+                 change; got {errors} error(s) and {applied} applied change(s)"
+            ),
+            RuleViolation::DryRunApplied => write!(
+                f,
+                "a dry run must have only planned changes and no revision_after"
+            ),
+            RuleViolation::SucceededWithPlannedChanges => write!(
+                f,
+                "a real run that succeeded must not report planned changes"
+            ),
+            RuleViolation::UnacknowledgedRevision => {
+                write!(f, "revision_after needs an acknowledgement other than none")
+            }
+            RuleViolation::VerifiedWithoutReadback => {
+                write!(f, "a verified change needs acknowledgement readback")
+            }
+            RuleViolation::DuplicateEvidenceId { id } => {
+                write!(f, "evidence_ids lists {id} more than once")
+            }
+            RuleViolation::StaleRevisionNotStopped => write!(
+                f,
+                "a stale_revision error needs status failed and no applied change"
             ),
         }
     }
@@ -122,6 +208,59 @@ impl OperationResult {
     /// Checks the result rules (0005 rule 4: R1–R10) and returns every one it breaks.
     pub fn validate(&self) -> Result<(), Vec<RuleViolation>> {
         let mut violations = Vec::new();
+        let errors = self.errors.len();
+        let applied = self
+            .changes
+            .iter()
+            .filter(|change| change.state.is_applied())
+            .count();
+        let any_in = |state: ChangeState| self.changes.iter().any(|change| change.state == state);
+
+        // R1–R3: the status agrees with the errors and the applied changes.
+        match self.status {
+            Status::Succeeded if errors > 0 => {
+                violations.push(RuleViolation::SucceededWithErrors);
+            }
+            Status::Failed if errors == 0 || applied > 0 => {
+                violations.push(RuleViolation::InconsistentFailure { errors, applied });
+            }
+            Status::PartiallyApplied if errors == 0 || applied == 0 => {
+                violations.push(RuleViolation::InconsistentPartial { errors, applied });
+            }
+            _ => {}
+        }
+        // R4: a dry run applies nothing.
+        if self.dry_run && (applied > 0 || self.revision_after.is_some()) {
+            violations.push(RuleViolation::DryRunApplied);
+        }
+        // R5: a successful real run reports what happened, not what was planned.
+        if !self.dry_run && self.status == Status::Succeeded && any_in(ChangeState::Planned) {
+            violations.push(RuleViolation::SucceededWithPlannedChanges);
+        }
+        // R6: a new revision only with an acknowledgement.
+        if self.revision_after.is_some() && self.acknowledgement == Acknowledgement::None {
+            violations.push(RuleViolation::UnacknowledgedRevision);
+        }
+        // R7: verified means read back.
+        if any_in(ChangeState::Verified) && self.acknowledgement != Acknowledgement::Readback {
+            violations.push(RuleViolation::VerifiedWithoutReadback);
+        }
+        // R8: each evidence ID once.
+        let mut seen = HashSet::new();
+        for id in &self.evidence_ids {
+            if !seen.insert(id) {
+                violations.push(RuleViolation::DuplicateEvidenceId { id: id.clone() });
+            }
+        }
+        // R9: a stale revision stops the mutation.
+        let stale = self
+            .errors
+            .iter()
+            .any(|error| error.code == ErrorCode::StaleRevision);
+        if stale && (self.status != Status::Failed || applied > 0) {
+            violations.push(RuleViolation::StaleRevisionNotStopped);
+        }
+        // R10: an envelope version this build understands.
         if self.envelope_version != ENVELOPE_VERSION {
             violations.push(RuleViolation::UnsupportedEnvelopeVersion {
                 found: self.envelope_version,
@@ -221,5 +360,237 @@ mod request {
 
         let err = Request::from_json("{\"envelope_version\": 1}").unwrap_err();
         assert!(matches!(err, EnvelopeError::Json(_)), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod result {
+    use super::*;
+    use crate::envelope::{Change, ChangeKind, OperationError};
+    use serde_json::json;
+
+    /// A valid real run that succeeded: one change synced, acknowledged by the destination.
+    fn succeeded() -> OperationResult {
+        serde_json::from_value(json!({
+            "envelope_version": 1,
+            "operation": { "name": "sync.write_script", "version": 1 },
+            "status": "succeeded",
+            "revision_before": "r41",
+            "revision_after": "r42",
+            "acknowledgement": "destination",
+            "changes": [
+                { "resource": { "kind": "file", "id": "src/a.luau" }, "kind": "modified", "state": "synced" }
+            ],
+            "evidence_ids": ["ev-1"],
+        }))
+        .unwrap()
+    }
+
+    fn change(state: ChangeState) -> Change {
+        Change {
+            resource: serde_json::from_value(json!({ "kind": "file", "id": "src/b.luau" }))
+                .unwrap(),
+            kind: ChangeKind::Created,
+            state,
+        }
+    }
+
+    fn error(code: ErrorCode) -> OperationError {
+        OperationError {
+            code,
+            message: "test".to_string(),
+            resource: None,
+            details: None,
+            retriable: false,
+        }
+    }
+
+    /// Asserts that `result` breaks exactly `expected`.
+    fn assert_breaks(result: &OperationResult, expected: RuleViolation) {
+        assert_eq!(result.validate(), Err(vec![expected]));
+    }
+
+    // Valid results, one per status, plus a dry run.
+
+    #[test]
+    fn valid_succeeded() {
+        assert_eq!(succeeded().validate(), Ok(()));
+    }
+
+    #[test]
+    fn valid_dry_run() {
+        let mut result = succeeded();
+        result.dry_run = true;
+        result.revision_after = None;
+        result.acknowledgement = Acknowledgement::None;
+        result.changes = vec![change(ChangeState::Planned)];
+        assert_eq!(result.validate(), Ok(()));
+    }
+
+    #[test]
+    fn valid_partially_applied() {
+        let mut result = succeeded();
+        result.status = Status::PartiallyApplied;
+        result.changes.push(change(ChangeState::Planned));
+        result.errors = vec![error(ErrorCode::Timeout)];
+        assert_eq!(result.validate(), Ok(()));
+    }
+
+    #[test]
+    fn valid_failed_stale_revision() {
+        let mut result = succeeded();
+        result.status = Status::Failed;
+        result.revision_after = None;
+        result.acknowledgement = Acknowledgement::None;
+        result.changes = vec![change(ChangeState::Planned)];
+        result.errors = vec![error(ErrorCode::StaleRevision)];
+        assert_eq!(result.validate(), Ok(()));
+    }
+
+    #[test]
+    fn valid_verified_with_readback() {
+        let mut result = succeeded();
+        result.acknowledgement = Acknowledgement::Readback;
+        result.changes = vec![change(ChangeState::Verified)];
+        assert_eq!(result.validate(), Ok(()));
+    }
+
+    // One failing case per rule, each breaking only that rule.
+
+    #[test]
+    fn r1_succeeded_with_errors() {
+        let mut result = succeeded();
+        result.errors = vec![error(ErrorCode::Internal)];
+        assert_breaks(&result, RuleViolation::SucceededWithErrors);
+    }
+
+    #[test]
+    fn r2_failed_without_errors() {
+        let mut result = succeeded();
+        result.status = Status::Failed;
+        result.revision_after = None;
+        result.changes.clear();
+        assert_breaks(
+            &result,
+            RuleViolation::InconsistentFailure {
+                errors: 0,
+                applied: 0,
+            },
+        );
+    }
+
+    #[test]
+    fn r2_failed_with_applied_change() {
+        let mut result = succeeded();
+        result.status = Status::Failed;
+        result.errors = vec![error(ErrorCode::NotConnected)];
+        assert_breaks(
+            &result,
+            RuleViolation::InconsistentFailure {
+                errors: 1,
+                applied: 1,
+            },
+        );
+    }
+
+    #[test]
+    fn r3_partial_without_errors() {
+        let mut result = succeeded();
+        result.status = Status::PartiallyApplied;
+        assert_breaks(
+            &result,
+            RuleViolation::InconsistentPartial {
+                errors: 0,
+                applied: 1,
+            },
+        );
+    }
+
+    #[test]
+    fn r3_partial_without_applied_change() {
+        let mut result = succeeded();
+        result.status = Status::PartiallyApplied;
+        result.revision_after = None;
+        result.changes = vec![change(ChangeState::Planned)];
+        result.errors = vec![error(ErrorCode::Timeout)];
+        assert_breaks(
+            &result,
+            RuleViolation::InconsistentPartial {
+                errors: 1,
+                applied: 0,
+            },
+        );
+    }
+
+    #[test]
+    fn r4_dry_run_with_applied_change() {
+        let mut result = succeeded();
+        result.dry_run = true;
+        result.revision_after = None;
+        assert_breaks(&result, RuleViolation::DryRunApplied);
+    }
+
+    #[test]
+    fn r4_dry_run_with_revision_after() {
+        let mut result = succeeded();
+        result.dry_run = true;
+        result.changes = vec![change(ChangeState::Planned)];
+        assert_breaks(&result, RuleViolation::DryRunApplied);
+    }
+
+    #[test]
+    fn r5_succeeded_with_planned_change() {
+        let mut result = succeeded();
+        result.changes.push(change(ChangeState::Planned));
+        assert_breaks(&result, RuleViolation::SucceededWithPlannedChanges);
+    }
+
+    #[test]
+    fn r6_unacknowledged_revision() {
+        let mut result = succeeded();
+        result.acknowledgement = Acknowledgement::None;
+        assert_breaks(&result, RuleViolation::UnacknowledgedRevision);
+    }
+
+    #[test]
+    fn r7_verified_without_readback() {
+        let mut result = succeeded();
+        result.changes = vec![change(ChangeState::Verified)];
+        assert_breaks(&result, RuleViolation::VerifiedWithoutReadback);
+    }
+
+    #[test]
+    fn r8_duplicate_evidence_id() {
+        let mut result = succeeded();
+        let id = result.evidence_ids[0].clone();
+        result.evidence_ids.push(id.clone());
+        assert_breaks(&result, RuleViolation::DuplicateEvidenceId { id });
+    }
+
+    #[test]
+    fn r9_stale_revision_not_stopped() {
+        let mut result = succeeded();
+        result.status = Status::PartiallyApplied;
+        result.errors = vec![error(ErrorCode::StaleRevision)];
+        assert_breaks(&result, RuleViolation::StaleRevisionNotStopped);
+    }
+
+    #[test]
+    fn r10_unsupported_envelope_version() {
+        let mut result = succeeded();
+        result.envelope_version = 2;
+        assert_breaks(
+            &result,
+            RuleViolation::UnsupportedEnvelopeVersion { found: 2 },
+        );
+    }
+
+    #[test]
+    fn from_json_refuses_an_inconsistent_result() {
+        let mut result = succeeded();
+        result.errors = vec![error(ErrorCode::Internal)];
+        let json = serde_json::to_string(&result).unwrap();
+        let err = OperationResult::from_json(&json).unwrap_err();
+        assert!(err.to_string().contains("succeeded_with_errors"), "{err}");
     }
 }
