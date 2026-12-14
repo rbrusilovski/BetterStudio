@@ -10,7 +10,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use betterstudio_protocol::{OperationResult, Request};
+use betterstudio_protocol::{OperationResult, ProjectFile, Request};
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 
@@ -28,7 +28,7 @@ pub struct SchemaEntry {
 }
 
 /// Every type whose JSON Schema is published in `sdk/schemas/`: the request and result envelope
-/// (spec §13.3, decision 0005).
+/// (spec §13.3, decision 0005) and the project identity file (decision 0006 rule 6).
 pub fn registry() -> Vec<SchemaEntry> {
     vec![
         SchemaEntry {
@@ -38,6 +38,11 @@ pub fn registry() -> Vec<SchemaEntry> {
         SchemaEntry {
             name: "result-envelope",
             schema: output_schema::<OperationResult>(),
+        },
+        // Read by the daemon, so the schema says what it accepts.
+        SchemaEntry {
+            name: "project-file",
+            schema: input_schema::<ProjectFile>(),
         },
     ]
 }
