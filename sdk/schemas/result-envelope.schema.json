@@ -10,7 +10,7 @@
       "default": "none"
     },
     "changes": {
-      "description": "Every change planned or made. In a partial or failed real run, the `planned` ones are the\nones that didn't happen.",
+      "description": "Every change planned or made. In a partial or failed real run, the `planned` ones are the\nones that didn't happen and the `unknown` ones may or may not have happened.",
       "type": "array",
       "default": [],
       "items": {
@@ -169,7 +169,7 @@
       ]
     },
     "ChangeState": {
-      "description": "How far a change got, in spec §23's order. Later states compare greater.",
+      "description": "How far a change got: one of spec §23's stages, in order `planned`, `written`, `synced`,\n`integrated`, `verified`, or `unknown` when the daemon can't tell.\n\nThe type deliberately has no ordering: `unknown` is not a step on that ladder, so code can't\ncompare it as applied by accident; ask `is_applied()` instead.",
       "oneOf": [
         {
           "description": "`planned`: not applied; planned in a dry run, or not reached in a failed or partial run.",
@@ -195,6 +195,11 @@
           "description": "`verified`: an independent read or test confirmed it.",
           "type": "string",
           "const": "verified"
+        },
+        {
+          "description": "`unknown`: the daemon can't tell whether the change reached the destination, for example\nafter a `timeout` or `not_connected` partway through the operation (spec §13.6). The agent\nmust read back the actual state before retrying or building on it. Never applied, never\nin a dry run or a `succeeded` result (0005 R4, R12).",
+          "type": "string",
+          "const": "unknown"
         }
       ]
     },
@@ -212,7 +217,7 @@
           "const": "permission_denied"
         },
         {
-          "description": "`not_connected`: the destination isn't reachable (§23).",
+          "description": "`not_connected`: the destination isn't reachable (§23). If the connection dropped\npartway, a change that may or may not have landed is `unknown`.",
           "type": "string",
           "const": "not_connected"
         },
@@ -247,7 +252,7 @@
           "const": "approval_required"
         },
         {
-          "description": "`timeout`: the operation ran out of time; `changes` says what happened (§13.6).",
+          "description": "`timeout`: the operation ran out of time; `changes` says what happened, and a change\nthat may or may not have landed is `unknown` (§13.6).",
           "type": "string",
           "const": "timeout"
         },
@@ -390,7 +395,7 @@
           "const": "partially_applied"
         },
         {
-          "description": "`failed`: nothing was applied.",
+          "description": "`failed`: nothing is known to have been applied. A change the daemon can't account\nfor is reported `unknown`.",
           "type": "string",
           "const": "failed"
         }
