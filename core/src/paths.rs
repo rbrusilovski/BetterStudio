@@ -90,8 +90,9 @@ pub enum RootRefusal {
     NotLocal,
     /// The root is a file system root, such as `/` or `C:\`.
     FilesystemRoot,
-    /// The root is the user's home folder itself.
-    HomeFolder,
+    /// The root is the user's home folder or a folder that holds it, such as `/home`, `/Users`
+    /// or `C:\Users`.
+    ContainsHomeFolder,
 }
 
 impl RootRefusal {
@@ -101,7 +102,7 @@ impl RootRefusal {
             RootRefusal::Spelling(kind) => kind.name(),
             RootRefusal::NotLocal => "not_local",
             RootRefusal::FilesystemRoot => "filesystem_root",
-            RootRefusal::HomeFolder => "home_folder",
+            RootRefusal::ContainsHomeFolder => "contains_home_folder",
         }
     }
 }
@@ -114,7 +115,9 @@ impl fmt::Display for RootRefusal {
             RootRefusal::FilesystemRoot => {
                 f.write_str("a whole drive or file system can't be a root")
             }
-            RootRefusal::HomeFolder => f.write_str("the home folder itself can't be a root"),
+            RootRefusal::ContainsHomeFolder => {
+                f.write_str("the home folder, or a folder that holds it, can't be a root")
+            }
         }
     }
 }
@@ -149,21 +152,30 @@ impl std::error::Error for RootError {}
 
 impl ProjectRoots {
     /// The project folder and its extra roots. Relative extra roots are relative to the project
-    /// folder. Each must exist and be a folder, and none may be a file system root or the user's
-    /// home folder itself. On Windows the project folder may not be spelled as a UNC or device
+    /// folder. Each must exist and be a folder, and none may be a file system root, the user's
+    /// home folder or a folder that holds it. On Windows the project folder may not be spelled as a UNC or device
     /// path, and an extra root must pass [`windows_rules`] as written and lie on a local drive
     /// once its links are resolved. Errors name the project folder as `.` and an extra root as
     /// written, never by its full path.
     pub fn new(project_folder: &Path, extra: &[String]) -> Result<Self, RootError> {
+        Self::with_home(project_folder, extra, home_folder().as_deref())
+    }
+
+    /// [`ProjectRoots::new`] with `home` (links resolved) standing for the user's home folder, so
+    /// tests can use a fake one.
+    fn with_home(
+        project_folder: &Path,
+        extra: &[String],
+        home: Option<&Path>,
+    ) -> Result<Self, RootError> {
         let refused = |root: &str, reason| RootError::Refused {
             root: root.to_string(),
             reason,
         };
-        let home = home_folder();
         local_spelling(project_folder).map_err(|reason| refused(PROJECT_FOLDER_NAME, reason))?;
         let folder = Root::open(project_folder, PROJECT_FOLDER_NAME)?;
         folder
-            .check_place(home.as_deref())
+            .check_place(home)
             .map_err(|reason| refused(PROJECT_FOLDER_NAME, reason))?;
         let mut roots = vec![folder];
         for root in extra {
@@ -180,7 +192,7 @@ impl ProjectRoots {
                 return Err(refused(root, RootRefusal::NotLocal));
             }
             opened
-                .check_place(home.as_deref())
+                .check_place(home)
                 .map_err(|reason| refused(root, reason))?;
             roots.push(opened);
         }
@@ -241,14 +253,15 @@ impl Root {
         Ok(Self { given, canonical })
     }
 
-    /// Refuses a root that is a whole file system or the user's home folder (`home`, with its
-    /// links resolved).
+    /// Refuses a root that is a whole file system, or the user's home folder (`home`, with its
+    /// links resolved) or a folder that holds it: a root of `../..` from `~/game` would otherwise
+    /// reach every user's home folder.
     fn check_place(&self, home: Option<&Path>) -> Result<(), RootRefusal> {
         if self.canonical.parent().is_none() {
             return Err(RootRefusal::FilesystemRoot);
         }
-        if home == Some(self.canonical.as_path()) {
-            return Err(RootRefusal::HomeFolder);
+        if home.is_some_and(|home| contains(&self.canonical, home).is_some()) {
+            return Err(RootRefusal::ContainsHomeFolder);
         }
         Ok(())
     }
@@ -1028,17 +1041,101 @@ pub(crate) mod tests {
         let f = fixture();
         let home = std::env::home_dir().expect("the test machine has a home folder");
         let (_, reason) = refused_root(&f.project, &[text(&home)]);
-        assert_eq!(reason, RootRefusal::HomeFolder);
+        assert_eq!(reason, RootRefusal::ContainsHomeFolder);
     }
 
     #[test]
     fn the_home_folder_or_a_filesystem_root_as_the_project_folder_is_refused() {
         let home = std::env::home_dir().expect("the test machine has a home folder");
         let (name, reason) = refused_root(&home, &[]);
-        assert_eq!((name.as_str(), reason), (".", RootRefusal::HomeFolder));
+        assert_eq!(
+            (name.as_str(), reason),
+            (".", RootRefusal::ContainsHomeFolder)
+        );
         let root = PathBuf::from(filesystem_root(&home));
         let (name, reason) = refused_root(&root, &[]);
         assert_eq!((name.as_str(), reason), (".", RootRefusal::FilesystemRoot));
+    }
+
+    /// A fake home folder at `<tmp>/users/me` holding the project `game` and a folder `shared`.
+    struct FakeHome {
+        _dir: tempfile::TempDir,
+        /// As spelled, for roots: on Windows the resolved spelling is a verbatim `\\?\` path,
+        /// which an extra root may not use.
+        given: PathBuf,
+        /// With links resolved, as [`ProjectRoots::with_home`] wants it.
+        resolved: PathBuf,
+    }
+
+    fn fake_home() -> FakeHome {
+        let dir = tempfile::tempdir().unwrap();
+        let given = dir.path().join("users").join("me");
+        fs::create_dir_all(given.join("game")).unwrap();
+        fs::create_dir_all(given.join("shared")).unwrap();
+        let resolved = fs::canonicalize(&given).unwrap();
+        FakeHome {
+            _dir: dir,
+            given,
+            resolved,
+        }
+    }
+
+    fn refused_with_home(
+        project: &Path,
+        extra: &[String],
+        home: &FakeHome,
+    ) -> (String, RootRefusal) {
+        match ProjectRoots::with_home(project, extra, Some(&home.resolved)) {
+            Err(RootError::Refused { root, reason }) => (root, reason),
+            Err(err) => panic!("{extra:?} failed with {err:?}, not a refusal"),
+            Ok(roots) => panic!("{extra:?} was accepted: {roots:?}"),
+        }
+    }
+
+    #[test]
+    fn the_parent_of_the_home_folder_as_an_extra_root_is_refused() {
+        let home = fake_home();
+        let parent = text(home.given.parent().unwrap());
+        let project = home.given.join("game");
+        let (name, reason) = refused_with_home(&project, std::slice::from_ref(&parent), &home);
+        assert_eq!((name, reason), (parent, RootRefusal::ContainsHomeFolder));
+    }
+
+    #[test]
+    fn a_relative_extra_root_that_climbs_above_the_home_folder_is_refused() {
+        let home = fake_home();
+        let project = home.given.join("game");
+        let (name, reason) = refused_with_home(&project, &["../..".to_string()], &home);
+        assert_eq!(
+            (name.as_str(), reason),
+            ("../..", RootRefusal::ContainsHomeFolder)
+        );
+        let (_, reason) = refused_with_home(&project, &["..".to_string()], &home);
+        assert_eq!(reason, RootRefusal::ContainsHomeFolder);
+    }
+
+    #[test]
+    fn a_project_folder_that_holds_the_home_folder_is_refused() {
+        let home = fake_home();
+        let (name, reason) = refused_with_home(home.given.parent().unwrap(), &[], &home);
+        assert_eq!(
+            (name.as_str(), reason),
+            (".", RootRefusal::ContainsHomeFolder)
+        );
+    }
+
+    #[test]
+    fn roots_inside_the_home_folder_are_accepted() {
+        let home = fake_home();
+        let project = home.given.join("game");
+        let roots =
+            ProjectRoots::with_home(&project, &["../shared".to_string()], Some(&home.resolved))
+                .expect("roots inside the home folder are fine");
+        let (game, shared) = (home.resolved.join("game"), home.resolved.join("shared"));
+        assert_eq!(
+            roots.folders().collect::<Vec<_>>(),
+            vec![game.as_path(), shared.as_path()]
+        );
     }
 
     #[test]
@@ -1048,7 +1145,7 @@ pub(crate) mod tests {
         let message = err.to_string();
         assert_eq!(
             message,
-            "the project folder isn't allowed: the home folder itself can't be a root"
+            "the project folder isn't allowed: the home folder, or a folder that holds it, can't be a root"
         );
         assert!(!message.contains(&text(&home)), "{message}");
     }

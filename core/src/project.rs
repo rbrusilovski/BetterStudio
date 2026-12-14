@@ -546,7 +546,7 @@ mod tests {
             matches!(
                 err,
                 ProjectError::Root(RootError::Refused {
-                    reason: RootRefusal::HomeFolder,
+                    reason: RootRefusal::ContainsHomeFolder,
                     ..
                 })
             ),
@@ -571,6 +571,35 @@ mod tests {
         let err = Project::init(dir.path(), options).unwrap_err();
         assert!(
             matches!(err, ProjectError::Root(RootError::Refused { .. })),
+            "{err}"
+        );
+        assert!(
+            tree(dir.path()).is_empty(),
+            "a refused init wrote something"
+        );
+    }
+
+    #[test]
+    fn init_refuses_the_folder_above_home_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::env::home_dir().expect("the test machine has a home folder");
+        // Not canonicalised: on Windows that gives a verbatim `\\?\` spelling, refused first.
+        let parent = home
+            .parent()
+            .expect("the home folder isn't a filesystem root");
+        // On a machine whose home is `/root`, the folder above it is a whole file system.
+        let expected = if parent.parent().is_none() {
+            RootRefusal::FilesystemRoot
+        } else {
+            RootRefusal::ContainsHomeFolder
+        };
+        let options = InitOptions {
+            roots: vec![parent.to_string_lossy().into_owned()],
+            max_access: AccessLevel::ReadWrite,
+        };
+        let err = Project::init(dir.path(), options).unwrap_err();
+        assert!(
+            matches!(err, ProjectError::Root(RootError::Refused { reason, .. }) if reason == expected),
             "{err}"
         );
         assert!(
