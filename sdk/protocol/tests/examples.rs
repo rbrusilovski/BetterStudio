@@ -14,9 +14,12 @@ enum Expect {
     Parse(&'static str),
     /// Parsing succeeds and `validate` reports exactly this one rule (`RuleViolation::name`).
     Rule(&'static str),
+    /// Parsing succeeds and `validate` reports exactly these rules, in this order. For examples
+    /// that can't break one rule alone.
+    Rules(&'static [&'static str]),
 }
 
-use Expect::{Parse, Rule};
+use Expect::{Parse, Rule, Rules};
 
 /// Every invalid example and why it must fail. A file in the folder that isn't listed here, or
 /// a listed file that isn't in the folder, fails the test.
@@ -50,7 +53,7 @@ const INVALID: &[(&str, Expect)] = &[
         "request-unsupported-envelope-version.invalid.json",
         Rule("unsupported_envelope_version"),
     ),
-    // Results, at least one per rule R1-R10 in decision 0005 rule 4.
+    // Results, at least one per rule R1-R11 in decision 0005 rule 4.
     (
         "result-succeeded-with-errors.invalid.json",
         Rule("succeeded_with_errors"),
@@ -75,9 +78,10 @@ const INVALID: &[(&str, Expect)] = &[
         "result-dry-run-applied.invalid.json",
         Rule("dry_run_applied"),
     ),
+    // A dry run's revision_after also breaks R11 (or R6 with acknowledgement `none`).
     (
         "result-dry-run-with-revision-after.invalid.json",
-        Rule("dry_run_applied"),
+        Rules(&["dry_run_applied", "acknowledged_without_applied_change"]),
     ),
     (
         "result-succeeded-with-planned-change.invalid.json",
@@ -102,6 +106,14 @@ const INVALID: &[(&str, Expect)] = &[
     (
         "result-unsupported-envelope-version.invalid.json",
         Rule("unsupported_envelope_version"),
+    ),
+    (
+        "result-failed-with-revision-after.invalid.json",
+        Rule("acknowledged_without_applied_change"),
+    ),
+    (
+        "result-dry-run-acknowledged.invalid.json",
+        Rule("acknowledged_without_applied_change"),
     ),
     (
         "result-unknown-status.invalid.json",
@@ -160,6 +172,10 @@ fn examples_pass_and_fail_as_named() {
                 (Rule(rule), Err(EnvelopeError::Rules(violations))) => {
                     let names: Vec<&str> = violations.iter().map(|v| v.name()).collect();
                     assert_eq!(names, [*rule], "{name} must break exactly {rule}");
+                }
+                (Rules(rules), Err(EnvelopeError::Rules(violations))) => {
+                    let names: Vec<&str> = violations.iter().map(|v| v.name()).collect();
+                    assert_eq!(names, *rules, "{name} must break exactly {rules:?}");
                 }
                 (_, Err(err)) => panic!("{name} failed for the wrong reason: {err}"),
             }

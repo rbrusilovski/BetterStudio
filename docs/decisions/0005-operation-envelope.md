@@ -57,8 +57,8 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
    | `status` | `succeeded` \| `partially_applied` \| `failed` | always | Rule 4 |
    | `dry_run` | boolean | always | Whether this was a dry run |
    | `revision_before` | `Revision` string | when known | The revision the operation started from |
-   | `revision_after` | `Revision` string | when a new revision was recorded | Only when the destination acknowledged it (§23) |
-   | `acknowledgement` | `none` \| `destination` \| `readback` | always | `destination`: the destination confirmed the write. `readback`: an independent read confirmed the state (§23) |
+   | `revision_after` | `Revision` string | when a new revision was recorded | Only when the destination acknowledged it (§23) and at least one change was applied (R6, R11) |
+   | `acknowledgement` | `none` \| `destination` \| `readback` | always | `destination`: the destination confirmed the write. `readback`: an independent read confirmed the state (§23). Always `none` in a dry run or when no change was applied (R11) |
    | `changes` | array of changes | always | Every change planned or made, each `{ resource, kind, state }`: `kind` is `created`, `modified`, `deleted` or `moved`; `state` is one of §23's stages, `planned`, `written`, `synced`, `integrated`, `verified` |
    | `output` | any JSON | when the operation returns data | The operation's own output, described by its own schema |
    | `warnings` | array of `{ message, resource? }` | always | Things the agent should know that didn't stop the operation |
@@ -83,6 +83,7 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
    | R8 | `evidence_ids` has no duplicates | `duplicate_evidence_id` | §24 |
    | R9 | an error with code `stale_revision` ⇒ status `failed` and no change is applied | `stale_revision_not_stopped` | §13.6 "stop the mutation" |
    | R10 | `envelope_version` is one this crate supports | `unsupported_envelope_version` | rule 8 |
+   | R11 | `revision_after` present or `acknowledgement` not `none` ⇒ at least one change is applied and it is not a dry run (so a dry run has `acknowledgement` `none`) | `acknowledged_without_applied_change` | §23 "Record a new revision only when the destination acknowledges the change": with nothing applied there is nothing to acknowledge |
 
    And every request, enforced by `Request::validate()`:
 
@@ -179,6 +180,7 @@ The schema files check every field's type, the ID formats in rule 6, required fi
 | R6 | `unacknowledged_revision` | `result-unacknowledged-revision` |
 | R7 | `verified_without_readback` | `result-verified-without-readback` |
 | R9 | `stale_revision_not_stopped` | `result-stale-revision-not-stopped` |
+| R11 | `acknowledged_without_applied_change` | `result-failed-with-revision-after`, `result-dry-run-acknowledged` |
 
 The example files are in `sdk/protocol/examples/` (each name ends `.invalid.json`). `sdk/tests/schema_files.rs` keeps this table honest: each of these examples must pass its schema file and fail the Rust check, and every other invalid example must fail its schema file.
 

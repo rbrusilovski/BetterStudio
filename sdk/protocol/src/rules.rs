@@ -67,6 +67,11 @@ pub enum RuleViolation {
     /// R9: a `stale_revision` error means the mutation stopped: status `failed` and no applied
     /// change (spec §13.6: "If the expected revision changed, stop the mutation").
     StaleRevisionNotStopped,
+    /// R11: a `revision_after` or an `acknowledgement` other than `none` needs at least one
+    /// applied change, and a dry run has `acknowledgement` `none` (spec §23: "Record a new
+    /// revision only when the destination acknowledges the change"; with nothing applied there is
+    /// no change to acknowledge).
+    AcknowledgedWithoutAppliedChange,
 }
 
 impl RuleViolation {
@@ -84,6 +89,9 @@ impl RuleViolation {
             RuleViolation::VerifiedWithoutReadback => "verified_without_readback",
             RuleViolation::DuplicateEvidenceId { .. } => "duplicate_evidence_id",
             RuleViolation::StaleRevisionNotStopped => "stale_revision_not_stopped",
+            RuleViolation::AcknowledgedWithoutAppliedChange => {
+                "acknowledged_without_applied_change"
+            }
         }
     }
 }
@@ -134,6 +142,11 @@ impl fmt::Display for RuleViolation {
             RuleViolation::StaleRevisionNotStopped => write!(
                 f,
                 "a stale_revision error needs status failed and no applied change"
+            ),
+            RuleViolation::AcknowledgedWithoutAppliedChange => write!(
+                f,
+                "revision_after and an acknowledgement other than none need at least one \
+                 applied change, and a dry run has acknowledgement none"
             ),
         }
     }
@@ -205,7 +218,7 @@ impl Request {
 }
 
 impl OperationResult {
-    /// Checks the result rules (0005 rule 4: R1–R10) and returns every one it breaks.
+    /// Checks the result rules (0005 rule 4: R1–R11) and returns every one it breaks.
     pub fn validate(&self) -> Result<(), Vec<RuleViolation>> {
         let mut violations = Vec::new();
         let errors = self.errors.len();
@@ -265,6 +278,12 @@ impl OperationResult {
             violations.push(RuleViolation::UnsupportedEnvelopeVersion {
                 found: self.envelope_version,
             });
+        }
+        // R11: a new revision or an acknowledgement needs something applied to acknowledge.
+        let acknowledged =
+            self.revision_after.is_some() || self.acknowledgement != Acknowledgement::None;
+        if acknowledged && (applied == 0 || self.dry_run) {
+            violations.push(RuleViolation::AcknowledgedWithoutAppliedChange);
         }
         into_result(violations)
     }
@@ -469,6 +488,7 @@ mod result {
         let mut result = succeeded();
         result.status = Status::Failed;
         result.revision_after = None;
+        result.acknowledgement = Acknowledgement::None;
         result.changes.clear();
         assert_breaks(
             &result,
@@ -511,6 +531,7 @@ mod result {
         let mut result = succeeded();
         result.status = Status::PartiallyApplied;
         result.revision_after = None;
+        result.acknowledgement = Acknowledgement::None;
         result.changes = vec![change(ChangeState::Planned)];
         result.errors = vec![error(ErrorCode::Timeout)];
         assert_breaks(
@@ -527,6 +548,7 @@ mod result {
         let mut result = succeeded();
         result.dry_run = true;
         result.revision_after = None;
+        result.acknowledgement = Acknowledgement::None;
         assert_breaks(&result, RuleViolation::DryRunApplied);
     }
 
@@ -535,7 +557,15 @@ mod result {
         let mut result = succeeded();
         result.dry_run = true;
         result.changes = vec![change(ChangeState::Planned)];
-        assert_breaks(&result, RuleViolation::DryRunApplied);
+        // A dry run's revision_after always breaks R11 too: with acknowledgement `none` it
+        // would break R6 instead.
+        assert_eq!(
+            result.validate(),
+            Err(vec![
+                RuleViolation::DryRunApplied,
+                RuleViolation::AcknowledgedWithoutAppliedChange,
+            ])
+        );
     }
 
     #[test]
@@ -583,6 +613,51 @@ mod result {
             &result,
             RuleViolation::UnsupportedEnvelopeVersion { found: 2 },
         );
+    }
+
+    #[test]
+    fn r11_failed_with_revision_after() {
+        let mut result = succeeded();
+        result.status = Status::Failed;
+        result.changes = vec![change(ChangeState::Planned)];
+        result.errors = vec![error(ErrorCode::NotConnected)];
+        assert_breaks(&result, RuleViolation::AcknowledgedWithoutAppliedChange);
+    }
+
+    #[test]
+    fn r11_succeeded_without_changes_but_revision_after() {
+        let mut result = succeeded();
+        result.changes.clear();
+        assert_breaks(&result, RuleViolation::AcknowledgedWithoutAppliedChange);
+    }
+
+    #[test]
+    fn r11_acknowledgement_without_applied_change() {
+        let mut result = succeeded();
+        result.status = Status::Failed;
+        result.revision_after = None;
+        result.changes.clear();
+        result.errors = vec![error(ErrorCode::Timeout)];
+        assert_breaks(&result, RuleViolation::AcknowledgedWithoutAppliedChange);
+    }
+
+    #[test]
+    fn r11_dry_run_with_acknowledgement() {
+        let mut result = succeeded();
+        result.dry_run = true;
+        result.revision_after = None;
+        result.acknowledgement = Acknowledgement::Readback;
+        result.changes = vec![change(ChangeState::Planned)];
+        assert_breaks(&result, RuleViolation::AcknowledgedWithoutAppliedChange);
+    }
+
+    #[test]
+    fn valid_read_only_without_acknowledgement() {
+        let mut result = succeeded();
+        result.revision_after = None;
+        result.acknowledgement = Acknowledgement::None;
+        result.changes.clear();
+        assert_eq!(result.validate(), Ok(()));
     }
 
     #[test]

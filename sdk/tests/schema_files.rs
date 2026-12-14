@@ -59,6 +59,8 @@ const INVALID: &[(&str, Caught)] = &[
     ("result-duplicate-evidence-id.invalid.json", Schema),
     ("result-stale-revision-not-stopped.invalid.json", RustOnly),
     ("result-unsupported-envelope-version.invalid.json", RustOnly),
+    ("result-failed-with-revision-after.invalid.json", RustOnly),
+    ("result-dry-run-acknowledged.invalid.json", RustOnly),
     ("result-unknown-status.invalid.json", Schema),
 ];
 
