@@ -1,0 +1,9 @@
+[package]
+name = "betterstudio-adapter-studio"
+version = "0.0.0"
+description = "BetterStudio Studio adapter: supported Studio operations and capability probing (spec §26, decision 0001)."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]

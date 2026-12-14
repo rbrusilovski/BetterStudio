@@ -1,0 +1,68 @@
+name: CI
+
+# Format, lint and test the Rust workspace on Windows (MSVC) and macOS, as decisions 0003 and
+# 0004 describe. Tests that need a live Studio are #[ignore]d and never run here.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Windows and macOS runners use more of a private repo's Actions allowance, so a newer push to
+# a PR cancels the run it replaces. A run on main that has started always finishes.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rust:
+    name: rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # GitHub's default is 360 minutes; a hung macOS job that long would use up most of the
+    # owner's monthly Actions allowance (decision 0004, Consequences).
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # No later step needs git credentials, so the token isn't left in .git/config for the
+      # third-party action and build scripts that run after this.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # With no arguments, rustup 1.28+ installs the toolchain and components that
+      # rust-toolchain.toml names. Letting rustup install it on first use is deprecated.
+      - name: Install the toolchain pinned in rust-toolchain.toml
+        run: rustup toolchain install
+
+      # A third-party action runs with the private source checked out, so it's pinned to a
+      # full commit (tag v2.9.3) that a moved tag can't change. It's LGPL-3.0 and runs only here.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      # Cargo can turn on serde_json's preserve_order for one build and not another; schema
+      # files must come out the same either way (decision 0004 rule 4). The key-order test can
+      # only fail with the feature on, so the sdk's tests run again with it. Running all of
+      # them, rather than one by name, means a renamed test can't drop out of this step.
+      - name: SDK tests with serde_json's preserve_order on
+        run: cargo test -p betterstudio-sdk --locked --features test-preserve-order
+
+      # Fails if the root Cargo.toml stops excluding spikes/ (decision 0004 rule 3).
+      - name: The 0.4 spike's manifest still loads outside the workspace
+        run: cargo metadata --manifest-path spikes/stack-0.4/rmcp-preflight/Cargo.toml --format-version 1 --no-deps > /dev/null

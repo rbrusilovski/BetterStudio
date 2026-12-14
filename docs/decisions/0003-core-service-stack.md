@@ -1,6 +1,6 @@
 # 0003. Core service stack: Rust
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-12
 - **Proposed by:** Tay's agent
 - **Roadmap IDs:** 0.4 (shapes 0.5 and 1.1–1.5)
