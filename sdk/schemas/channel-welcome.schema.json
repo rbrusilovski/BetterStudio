@@ -242,6 +242,13 @@
           "maximum": 4294967295,
           "minimum": 1
         },
+        "roots_outside_project": {
+          "description": "The project's extra roots that lie outside the project folder, as paths for people to\nread, in the project file's order; empty when every root is inside the folder. The\nproject file can come from anyone's repository, so a client shows these to the person,\nwho can see where agents may reach (decision 0006 rule 6).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "session": {
           "description": "The new session's ID. Every request on this connection carries it.",
           "$ref": "#/$defs/SessionId"
@@ -254,7 +261,8 @@
         "access",
         "envelope_version",
         "daemon_version",
-        "max_frame_bytes"
+        "max_frame_bytes",
+        "roots_outside_project"
       ]
     }
   }
