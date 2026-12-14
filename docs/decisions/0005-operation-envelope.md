@@ -118,7 +118,7 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
    | `ProjectId`, `SessionId`, `EvidenceId`, `IdempotencyKey` | ASCII letters, digits, `_` and `-`, starting with a letter or digit: `^[A-Za-z0-9][A-Za-z0-9_-]*$` (a UUID or ULID fits) | 1–128 |
    | `OperationName` | Two or more dotted lowercase segments, each starting with a letter: `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`, for example `sync.status` or `animation.contact_analysis`. The first segment is the family (§13.3 MCP families); MCP tool names allow these characters | 3–128 |
    | `OperationVersion` | Positive integer | 1 to 2³²−1 |
-   | `Revision` | Opaque: any characters except control characters, compared exactly. The core picks the form (0003 rule 8) | 1–256 |
+   | `Revision` | Opaque: any characters except control characters (U+0000–U+001F, U+007F–U+009F), compared exactly. The core picks the form (0003 rule 8) | 1–256 |
    | `ResourceKind` | Lowercase snake_case: `^[a-z][a-z0-9_]*$` | 1–64 |
    | `ResourceId` | Any characters except control characters | 1–1024 |
 
@@ -132,7 +132,7 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
 
 10. **What 1.1 leaves to later IDs:** each operation's own input and output schemas (1.3–1.8, each with its operation); how clients reach the daemon (0003 rule 7, the record at the start of 1.2); CLI exit codes (1.4); what an evidence record contains and how revisions are formed and stored (1.8); how long idempotency keys are kept (1.2).
 
-11. **How code uses the types:** code that receives an envelope parses it with `Request::from_json` or `OperationResult::from_json`, which run `validate()` after parsing, so a malformed or inconsistent envelope is refused with a named reason. Code that builds a result calls `validate()` before sending it. The JSON Schema files check field types and ID formats; the cross-field rules in rule 4 need the Rust `validate()` (see What the schema files don't check).
+11. **How code uses the types:** code that receives an envelope parses it with `Request::from_json` or `OperationResult::from_json`, which run `validate()` after parsing, so a malformed or inconsistent envelope is refused with a named reason. Code that builds a result calls `validate()` before sending it. The JSON Schema files check field types and ID formats; the cross-field rules in rule 4 need the Rust `validate()` (see What the schema files don't check). Valid and invalid example envelopes, each invalid one named for the rule it breaks, are in `sdk/protocol/examples/`.
 
 ### Spec term → envelope field
 
@@ -163,6 +163,26 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
 | synchronized | §23 | change state `synced` |
 | integrated | §23 | change state `integrated` |
 | verified | §23 | change state `verified` |
+
+### What the schema files don't check
+
+The schema files check every field's type, the ID formats in rule 6, required fields, unknown request fields, the closed value lists, and duplicates in `scope` (Q2) and `evidence_ids` (R8). They can't express these rules, so a reader that relies only on the files must also run the Rust `validate()` (through the CLI or the daemon) or reimplement them:
+
+| Rule | Violation name | Example that only the Rust check rejects |
+|---|---|---|
+| Q1, R10: supported `envelope_version` (the files only say it is at least 1) | `unsupported_envelope_version` | `request-unsupported-envelope-version`, `result-unsupported-envelope-version` |
+| R1 | `succeeded_with_errors` | `result-succeeded-with-errors` |
+| R2 | `inconsistent_failure` | `result-failed-without-errors`, `result-failed-with-applied-change` |
+| R3 | `inconsistent_partial` | `result-partial-without-errors`, `result-partial-without-applied-change` |
+| R4 | `dry_run_applied` | `result-dry-run-applied`, `result-dry-run-with-revision-after` |
+| R5 | `succeeded_with_planned_changes` | `result-succeeded-with-planned-change` |
+| R6 | `unacknowledged_revision` | `result-unacknowledged-revision` |
+| R7 | `verified_without_readback` | `result-verified-without-readback` |
+| R9 | `stale_revision_not_stopped` | `result-stale-revision-not-stopped` |
+
+The example files are in `sdk/protocol/examples/` (each name ends `.invalid.json`). `sdk/tests/schema_files.rs` keeps this table honest: each of these examples must pass its schema file and fail the Rust check, and every other invalid example must fail its schema file.
+
+One more difference: the result file describes what BetterStudio writes (rule 9), so it lists the always-written fields (`dry_run`, `acknowledgement`, the lists, an error's `retriable`) as required. The Rust reader is more lenient and fills in a missing one with its default (rule 3).
 
 ### MCP compatibility
 
