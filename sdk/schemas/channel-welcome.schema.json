@@ -1,0 +1,261 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HelloReply",
+  "description": "The daemon's answer to a [`Hello`]: `welcome` or `refused` (decision 0006 rule 4). Unknown\nfields are ignored, so an older client can read a newer daemon's reply (as decision 0005\nrule 7 does for results).",
+  "oneOf": [
+    {
+      "description": "`welcome`: the session is open.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "welcome"
+        }
+      },
+      "$ref": "#/$defs/Welcome",
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "description": "`refused`: no session; the daemon closes the connection.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "refused"
+        }
+      },
+      "$ref": "#/$defs/Refusal",
+      "required": [
+        "type"
+      ]
+    }
+  ],
+  "$defs": {
+    "AccessLevel": {
+      "description": "What a session may do (decision 0006 rule 8). `read_only` is lower than `read_write`, so the\ngranted level is the lower (`min`) of what a client asks for and the project's `max_access`.",
+      "oneOf": [
+        {
+          "description": "`read_only`: may run read-only operations only.",
+          "type": "string",
+          "const": "read_only"
+        },
+        {
+          "description": "`read_write`: may also run operations that change the project or the daemon.",
+          "type": "string",
+          "const": "read_write"
+        }
+      ]
+    },
+    "ErrorCode": {
+      "description": "What kind of error (0005 rule 5). Partial failure is not a code: it is status\n`partially_applied` plus an error saying what stopped it.",
+      "oneOf": [
+        {
+          "description": "`capability_unavailable`: the destination can't do this, for example a missing tool or\nan older Studio build (§23).",
+          "type": "string",
+          "const": "capability_unavailable"
+        },
+        {
+          "description": "`permission_denied`: the session, the project settings or the destination refused (§23).",
+          "type": "string",
+          "const": "permission_denied"
+        },
+        {
+          "description": "`not_connected`: the destination isn't reachable (§23). If the connection dropped\npartway, a change that may or may not have landed is `unknown`.",
+          "type": "string",
+          "const": "not_connected"
+        },
+        {
+          "description": "`stale_revision`: `expected_revision` didn't match: a conflict, and the mutation stopped;\n`changes` says what landed before it was found\n(§13.6, §23).",
+          "type": "string",
+          "const": "stale_revision"
+        },
+        {
+          "description": "`invalid_request`: the envelope or the operation's input is malformed (§13.6).",
+          "type": "string",
+          "const": "invalid_request"
+        },
+        {
+          "description": "`unknown_operation`: no operation has this name.",
+          "type": "string",
+          "const": "unknown_operation"
+        },
+        {
+          "description": "`unsupported_version`: the operation or envelope version isn't supported.",
+          "type": "string",
+          "const": "unsupported_version"
+        },
+        {
+          "description": "`path_outside_project`: a path resolves outside the project's configured roots (§13.6).",
+          "type": "string",
+          "const": "path_outside_project"
+        },
+        {
+          "description": "`approval_required`: the action needs a person's separate approval, such as an upload or\npublish (§13.6).",
+          "type": "string",
+          "const": "approval_required"
+        },
+        {
+          "description": "`timeout`: the operation ran out of time; `changes` says what happened, and a change\nthat may or may not have landed is `unknown` (§13.6).",
+          "type": "string",
+          "const": "timeout"
+        },
+        {
+          "description": "`internal`: a bug or unexpected failure inside BetterStudio.",
+          "type": "string",
+          "const": "internal"
+        }
+      ]
+    },
+    "OperationError": {
+      "description": "A structured error (0005 rule 5).",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "What kind of error, for programs.",
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "details": {
+          "description": "Anything more the operation adds, as JSON."
+        },
+        "message": {
+          "description": "What happened, for people.",
+          "type": "string"
+        },
+        "resource": {
+          "description": "The resource it concerns, if any.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResourceRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retriable": {
+          "description": "Whether sending the same request again might succeed.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "retriable"
+      ]
+    },
+    "ProjectId": {
+      "description": "Which project an operation acts on: 1–128 ASCII letters, digits, `_` and `-`, starting with a letter or digit.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])"
+    },
+    "Refusal": {
+      "description": "A `refused`: why no session was opened.",
+      "type": "object",
+      "properties": {
+        "error": {
+          "description": "What went wrong: `unsupported_version`, `invalid_request` or another 0005 error code.",
+          "$ref": "#/$defs/OperationError"
+        }
+      },
+      "required": [
+        "error"
+      ]
+    },
+    "ResourceId": {
+      "description": "A resource's stable ID within its kind (spec §23), not a display name: 1–1024 characters, no control characters or invisible formatting characters (Unicode category Cf, U+2028, U+2029).",
+      "type": "string",
+      "maxLength": 1024,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u0600-\\u0605\\u061C\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u180E\\u200B-\\u200F\\u2028-\\u202E\\u2060-\\u2064\\u2066-\\u206F\\uFEFF\\uFFF9-\\uFFFB\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*(?![\\s\\S])"
+    },
+    "ResourceKind": {
+      "description": "The domain a resource ID lives in, such as `file` or `studio_instance`: 1–64 lowercase letters, digits and `_`, starting with a letter.",
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9_]*(?![\\s\\S])"
+    },
+    "ResourceRef": {
+      "description": "A resource, named by its stable ID within a domain rather than by a display name (spec §23).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The resource's stable ID within that domain.",
+          "$ref": "#/$defs/ResourceId"
+        },
+        "kind": {
+          "description": "The domain the ID lives in, such as `file` or `studio_instance`.",
+          "$ref": "#/$defs/ResourceKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id"
+      ]
+    },
+    "SessionId": {
+      "description": "Which agent session sent a request (spec §23): 1–128 ASCII letters, digits, `_` and `-`, starting with a letter or digit.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])"
+    },
+    "Welcome": {
+      "description": "A `welcome`: the session the daemon opened for this connection.",
+      "type": "object",
+      "properties": {
+        "access": {
+          "description": "The access granted: the lower of what was asked for and the project's `max_access`.",
+          "$ref": "#/$defs/AccessLevel"
+        },
+        "daemon_version": {
+          "description": "The daemon's version.",
+          "type": "string"
+        },
+        "envelope_version": {
+          "description": "The envelope version the daemon reads and writes.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1
+        },
+        "max_frame_bytes": {
+          "description": "The most bytes one frame may hold, not counting its `\\n`.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "project": {
+          "description": "The project's ID. Every request on this connection carries it.",
+          "$ref": "#/$defs/ProjectId"
+        },
+        "protocol_version": {
+          "description": "The channel protocol version the daemon speaks.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1
+        },
+        "session": {
+          "description": "The new session's ID. Every request on this connection carries it.",
+          "$ref": "#/$defs/SessionId"
+        }
+      },
+      "required": [
+        "protocol_version",
+        "session",
+        "project",
+        "access",
+        "envelope_version",
+        "daemon_version",
+        "max_frame_bytes"
+      ]
+    }
+  }
+}
