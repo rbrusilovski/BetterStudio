@@ -6,12 +6,14 @@
 //! - [`session`] and [`permissions`]: sessions, access levels and the checks before any handler
 //!   runs (0006 rule 8).
 //! - [`registry`] and [`ops`]: the operation registry and the built-in operations (0006 rule 9).
+//! - [`dispatch`]: the one entry point from request bytes to a valid result (0006 rules 4 and 10).
 //! - [`state`]: daemon-wide state, including the shutdown flag (0006 rule 5).
 
 // Decision 0003: on Windows, only the MSVC toolchain is supported.
 #[cfg(all(windows, not(target_env = "msvc")))]
 compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
 
+pub mod dispatch;
 pub mod ops;
 pub mod paths;
 pub mod permissions;
