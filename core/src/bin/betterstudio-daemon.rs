@@ -10,6 +10,7 @@
 
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterstudio_core::channel::{self, ChannelOptions};
 use betterstudio_core::dispatch::{DEFAULT_IDEMPOTENCY_CAP, Dispatcher};
@@ -64,8 +65,16 @@ fn run() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    runtime.block_on(serve())
+    let code = runtime.block_on(serve());
+    // `serve` has already waited up to the drain timeout for in-flight requests. A handler
+    // still running now is stuck on a blocking thread that dropping the runtime would wait for
+    // without end, so give it at most a short grace and exit (decision 0006 rule 5).
+    runtime.shutdown_timeout(EXIT_GRACE);
+    code
 }
+
+/// How long the runtime waits, after the drain, for blocking work that is still running.
+const EXIT_GRACE: Duration = Duration::from_secs(1);
 
 async fn serve() -> ExitCode {
     let address = match channel::daemon_address() {
