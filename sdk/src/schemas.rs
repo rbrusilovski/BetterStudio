@@ -10,9 +10,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use betterstudio_protocol::{OperationResult, ProjectFile, Request};
-use schemars::JsonSchema;
-use schemars::generate::SchemaSettings;
+use betterstudio_protocol::{OperationDescriptor, OperationResult, ProjectFile, Request};
 
 /// File name suffix of every generated schema file.
 pub const SCHEMA_SUFFIX: &str = ".schema.json";
@@ -28,7 +26,8 @@ pub struct SchemaEntry {
 }
 
 /// Every type whose JSON Schema is published in `sdk/schemas/`: the request and result envelope
-/// (spec §13.3, decision 0005) and the project identity file (decision 0006 rule 6).
+/// (spec §13.3, decision 0005), the project identity file (decision 0006 rule 6) and the
+/// operation descriptor (decision 0006 rule 9).
 pub fn registry() -> Vec<SchemaEntry> {
     vec![
         SchemaEntry {
@@ -44,26 +43,17 @@ pub fn registry() -> Vec<SchemaEntry> {
             name: "project-file",
             schema: input_schema::<ProjectFile>(),
         },
+        // Written by the daemon when it lists operations.
+        SchemaEntry {
+            name: "operation-descriptor",
+            schema: output_schema::<OperationDescriptor>(),
+        },
     ]
 }
 
-/// The schema of what `T` accepts when deserialized: draft 2020-12, the settings rmcp 3.13.0
-/// uses for MCP tool input schemas (decision 0005 rule 9).
-pub fn input_schema<T: JsonSchema>() -> schemars::Schema {
-    SchemaSettings::draft2020_12()
-        .into_generator()
-        .into_root_schema_for::<T>()
-}
-
-/// The schema of what `T` writes when serialized: draft 2020-12 with `for_serialize`, the
-/// settings rmcp 3.13.0 uses for MCP tool output schemas (decision 0005 rule 9). A field with a
-/// default that is always written is `required` here, though readers may treat it as optional.
-pub fn output_schema<T: JsonSchema>() -> schemars::Schema {
-    SchemaSettings::draft2020_12()
-        .for_serialize()
-        .into_generator()
-        .into_root_schema_for::<T>()
-}
+/// The schema settings live beside the types in `betterstudio-protocol`, so the core's operation
+/// registry uses the same ones (decision 0006 rule 9).
+pub use betterstudio_protocol::schema::{input_schema, output_schema};
 
 /// Renders entries as file name → contents: pretty-printed JSON with LF line endings and
 /// exactly one trailing newline, so the files compare equal on every OS. Characters outside the

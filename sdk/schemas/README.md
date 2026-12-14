@@ -7,6 +7,7 @@ JSON Schema files generated from the Rust types registered in `betterstudio_sdk:
 | `request-envelope.schema.json` | `betterstudio_protocol::Request` | An operation request, as BetterStudio accepts it |
 | `result-envelope.schema.json` | `betterstudio_protocol::OperationResult` | An operation result, as BetterStudio writes it |
 | `project-file.schema.json` | `betterstudio_protocol::ProjectFile` | The project identity file, `.betterstudio/project.json`, as BetterStudio accepts it ([decision 0006](../../docs/decisions/0006-core-daemon-and-channel.md) rule 6) |
+| `operation-descriptor.schema.json` | `betterstudio_protocol::OperationDescriptor` | One operation as the daemon's registry lists it: side effects, access, duration, cost and its input and output schemas ([decision 0006](../../docs/decisions/0006-core-daemon-and-channel.md) rule 9) |
 
 The types live in [`sdk/protocol/`](../protocol/), with valid and invalid example envelopes in [`sdk/protocol/examples/`](../protocol/examples/). [Decision 0005](../../docs/decisions/0005-operation-envelope.md) explains every field, and lists the rules these files can't check, which need the Rust `validate()`.
 

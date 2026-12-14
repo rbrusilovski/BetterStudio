@@ -6,7 +6,8 @@
 //! - [`rules`]: the envelope rules the types alone can't enforce, and parsing that checks them
 //!   (0005 rules 4 and 11).
 //! - [`service`]: what the core daemon shares with clients and the project folder: the project
-//!   identity file and access levels (decision 0006).
+//!   identity file, access levels and operation descriptors (decision 0006).
+//! - [`schema`]: the settings every published JSON Schema is generated with (0005 rule 9).
 
 #![warn(missing_docs)]
 
@@ -17,6 +18,7 @@ compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/s
 pub mod envelope;
 pub mod ids;
 pub mod rules;
+pub mod schema;
 pub mod service;
 
 pub use envelope::{
@@ -28,4 +30,7 @@ pub use ids::{
     ResourceKind, Revision, SessionId,
 };
 pub use rules::{EnvelopeError, RuleViolation};
-pub use service::{AccessLevel, PROJECT_FILE_FORMAT_VERSION, ProjectFile};
+pub use service::{
+    AccessLevel, DurationClass, OperationDescriptor, PROJECT_FILE_FORMAT_VERSION, ProjectFile,
+    SideEffects,
+};
