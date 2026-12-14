@@ -15,8 +15,9 @@
 //!   `write_garbage`, `write_recording_unavailable`, `write_studio_gone`; and `ignore_stdin_close`, which keeps
 //!   running for a minute after its stdin closes.
 //! - `--log <file>`: appends one line per received request (`initialize`, `tools/list`,
-//!   `tools/call <tool>`, and `luau set_properties` for the write template), plus `started` when
-//!   the process starts, so tests can count them across restarts.
+//!   `tools/call <tool>`, and `luau set_properties` for the write template), plus `started` and
+//!   `pid <n>` when the process starts, so tests can count them across restarts and check that
+//!   no server is left running.
 //! - `--replay <file>`: with `replay`, a recorded reply file whose replies answer every call
 //!   (first reply with the same tool name, else the first reply).
 //!
@@ -71,6 +72,7 @@ fn main() {
     });
     let mut fake = Fake::new(scenario, log, replay);
     fake.log("started");
+    fake.log(&format!("pid {}", std::process::id()));
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };

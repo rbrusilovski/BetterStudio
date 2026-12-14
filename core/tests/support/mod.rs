@@ -86,9 +86,15 @@ pub struct Daemon {
 impl Daemon {
     /// Starts the daemon on `address` without waiting for it.
     pub fn spawn(address: &TestAddress) -> Self {
+        Self::spawn_with_env(address, &[])
+    }
+
+    /// As [`Daemon::spawn`], with these extra environment variables.
+    pub fn spawn_with_env(address: &TestAddress, env: &[(&str, std::ffi::OsString)]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_betterstudio-daemon"))
             .arg("run")
             .env(ADDRESS_ENV, address.env_value())
+            .envs(env.iter().map(|(k, v)| (*k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -119,7 +125,12 @@ impl Daemon {
     /// project root isn't absolute), so it never opens a session: a test that counts sessions
     /// can't see a probe session that hasn't closed yet.
     pub async fn start(address: &TestAddress) -> Self {
-        let mut daemon = Self::spawn(address);
+        Self::start_with_env(address, &[]).await
+    }
+
+    /// As [`Daemon::start`], with these extra environment variables.
+    pub async fn start_with_env(address: &TestAddress, env: &[(&str, std::ffi::OsString)]) -> Self {
+        let mut daemon = Self::spawn_with_env(address, env);
         let deadline = Instant::now() + TIMEOUT;
         let probe = Hello::new(
             ClientName {

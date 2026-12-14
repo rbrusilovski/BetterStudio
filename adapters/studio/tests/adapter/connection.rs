@@ -180,3 +180,47 @@ async fn shutdown_confirms_the_child_exited() {
     // A second shutdown has nothing to stop.
     assert_eq!(c.shutdown().await.pid, None);
 }
+
+#[tokio::test]
+async fn shutdown_cuts_a_call_in_flight_short_and_is_final() {
+    let log = LogDir::new();
+    let mut config = ConnectionConfig::new(LaunchPlan::Command(
+        LaunchCommand::program(fake_bin()).with_args(fake_args("hang", &log)),
+    ));
+    config.call_timeout = Duration::from_secs(30);
+    let c = std::sync::Arc::new(Connection::new(config));
+    let caller = std::sync::Arc::clone(&c);
+    let call = tokio::spawn(async move { list(&caller).await });
+    // Wait until the call is in flight.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while log.count("tools/call list_roblox_studios") == 0 {
+        assert!(Instant::now() < deadline, "the call never arrived");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // (Not c.pid(): it waits for the lock the call in flight holds.)
+    let started = Instant::now();
+    let report = c.shutdown().await;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the hung call didn't hold shutdown for its 30 s"
+    );
+    assert!(report.exited);
+    let err = call.await.unwrap().unwrap_err();
+    assert!(
+        matches!(err, CallError::Disconnected { .. }),
+        "the cut call is a lost connection: {err:?}"
+    );
+    if let Some(pid) = report.pid {
+        assert!(!process_exists(pid));
+    }
+    // Final: nothing starts again.
+    assert!(c.is_stopping());
+    assert!(matches!(
+        list(&c).await.unwrap_err(),
+        CallError::Disconnected {
+            stage: Stage::Launch,
+            ..
+        }
+    ));
+    assert_eq!(c.starts(), 1);
+}

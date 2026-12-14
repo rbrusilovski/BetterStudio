@@ -187,6 +187,9 @@ pub struct Connection {
     config: ConnectionConfig,
     live: Mutex<Option<Live>>,
     counters: Counters,
+    /// Set by [`Connection::shutdown`]: no new server starts, and a call in flight is cut short.
+    stopping: AtomicBool,
+    stop_requested: tokio::sync::Notify,
     /// The allowlisted tools' descriptions at the last check, across restarts, so a changed
     /// description can be listed (0007 rule 5).
     descriptions: std::sync::Mutex<BTreeMap<String, String>>,
@@ -199,6 +202,8 @@ impl Connection {
             config,
             live: Mutex::new(None),
             counters: Counters::default(),
+            stopping: AtomicBool::new(false),
+            stop_requested: tokio::sync::Notify::new(),
             descriptions: std::sync::Mutex::new(BTreeMap::new()),
         }
     }
@@ -243,11 +248,24 @@ impl Connection {
         let live = self.ensure(&mut guard).await?;
         let stage = Stage::Call(tool);
         let params = CallToolRequestParams::new(tool.name()).with_arguments(arguments);
-        let answer = tokio::time::timeout(
-            self.config.call_timeout,
-            live.client.peer().call_tool(params),
-        )
-        .await;
+        // Registered before the flag is read, so a shutdown can't slip between the two.
+        let stop = self.stop_requested.notified();
+        tokio::pin!(stop);
+        stop.as_mut().enable();
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err(Self::stopping_error(stage));
+        }
+        let answer = tokio::select! {
+            answer = tokio::time::timeout(
+                self.config.call_timeout,
+                live.client.peer().call_tool(params),
+            ) => answer,
+            _ = stop => {
+                // The daemon is stopping: what this call did is unknown, and the server goes.
+                Self::stop(guard.take(), Duration::ZERO).await;
+                return Err(Self::stopping_error(stage));
+            }
+        };
         match answer {
             Err(_) => {
                 Self::stop(guard.take(), Duration::ZERO).await;
@@ -267,15 +285,35 @@ impl Connection {
         }
     }
 
-    /// Stops the server, if one is running, and confirms it exited (0003 rule 4).
+    /// Stops the server, if one is running, and confirms it exited (0003 rule 4). Final: a call
+    /// in flight is cut short (it fails `Disconnected`, and its server is killed), and no later
+    /// call starts a server again.
     pub async fn shutdown(&self) -> ShutdownReport {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.stop_requested.notify_waiters();
         let live = self.live.lock().await.take();
         Self::stop(live, self.config.shutdown_grace).await
+    }
+
+    /// Whether [`Connection::shutdown`] has been called.
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    fn stopping_error(stage: Stage) -> CallError {
+        CallError::Disconnected {
+            stage,
+            detail: "BetterStudio is stopping".into(),
+        }
     }
 
     /// The live connection, started (or restarted) if there is none or its child exited, with
     /// the contract re-checked if the server said its tools changed.
     async fn ensure<'a>(&self, slot: &'a mut Option<Live>) -> Result<&'a mut Live, CallError> {
+        if self.stopping.load(Ordering::SeqCst) {
+            Self::stop(slot.take(), Duration::ZERO).await;
+            return Err(Self::stopping_error(Stage::Launch));
+        }
         let exited = match slot.as_mut() {
             Some(live) => {
                 live.client.is_transport_closed() || !matches!(live.child.try_wait(), Ok(None))
