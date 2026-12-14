@@ -79,13 +79,13 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 3.2 | Sessions and permission checks | [x] | session:: → 5 passed; permissions:: → 11 passed (run as two filters; cargo takes one). |
 | 3.3 | Dispatcher: dry run, idempotency, result validation | [x] | dispatch:: → 22 passed. Boss full chain: fmt OK, clippy -D warnings clean, workspace 166 passed 0 failed, sdk preserve_order 22 passed. |
 | 4.1 | Handshake and frame types, schemas | [x] | a35f63c + mechanical 9cecec3. protocol channel:: → 13 passed; gen-schemas reports 6 up to date; sdk drift test passes with and without preserve_order (27 passed). |
-| 4.2 | Channel: socket and named pipe, same-user only, frame cap | [~] | Linux: core channel:: → 17 passed; sdk client tests 17 passed. unsafe only in channel/windows.rs, 18 blocks with 18 SAFETY comments; no TCP. Windows pipe/DACL and macOS socket tests waiting on CI. |
-| 4.3 | Daemon binary and lifecycle | [~] | Linux: --test daemon lifecycle_ → 8 passed (exit 3 for second start, shutdown exit 0, SIGTERM, unsafe folder exit 1, no home path in log). Windows/macOS waiting on CI. |
-| 4.4 | End-to-end: two clients, one daemon | [~] | Linux: --test daemon e2e_ → 7 passed. Boss full chain: fmt OK, clippy clean, workspace 216 passed 0 failed, no daemon left running. Windows/macOS waiting on CI. |
-| 5.1 | Full local check and push | [ ] | |
-| 5.2 | Open the PR | [ ] | |
+| 4.2 | Channel: socket and named pipe, same-user only, frame cap | [x] | Linux: channel:: 17 passed. CI run 49286809116 at a34a0ab: windows-latest job 151643529550 ok on all 5 channel::windows::tests (DACL, first-instance, SID) and 29 channel tests total; macos-latest job 151643529071 ok on 30 channel tests (unix + shared). unsafe only in channel/windows.rs with SAFETY on each block; no TCP. |
+| 4.3 | Daemon binary and lifecycle | [x] | Linux 8 lifecycle_ passed. CI run 49286809116: macOS all 8 lifecycle_ ok; Windows the 5 named-pipe lifecycle_ tests ok (stale socket, SIGTERM and unsafe-folder cases are Unix-only). Every daemon is killed by a drop guard; no CI hang. |
+| 4.4 | End-to-end: two clients, one daemon | [x] | Linux 7 e2e_ passed; CI run 49286809116: all 7 e2e_ ok on Windows and macOS. Test step time: macOS 13 s, Windows 68 s (limit 15 min). |
+| 5.1 | Full local check and push | [x] | fmt OK, clippy clean (also msvc and darwin check-only), workspace 216 passed, preserve_order 27 passed; pushed a34a0ab. |
+| 5.2 | Open the PR | [x] | PR #13 titled 1.2: Core service, base main; every template section filled with Where to look, 0006 and branch notes; Roadmap IDs bot lists 1.2; rust (windows-latest) and rust (macos-latest) success at a34a0ab (run 49286809116). |
 | 5.3 | Boss review and deep PR review (standard) | [ ] | |
-| 5.4 | Update the progress sheet | [ ] | |
+| 5.4 | Update the progress sheet | [x] | Sheet Checklist row 1.2: Status Agent committed (waiting for review), Owner Rik, PR #13, Notes Made by: Rik. |
 | 5.5 | Hand off to Tay and close out | [ ] | |
 
 ## Human checkpoints

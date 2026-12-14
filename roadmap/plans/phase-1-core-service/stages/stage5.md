@@ -20,12 +20,12 @@ The draft PR is opened early, after worker-1.2a's review (see [`../boss/BOSS.md`
 - *Pass signal:* `CHAIN-OK` printed (Linux; CI covers Windows and macOS), and `git ls-remote origin <branch>` shows the local HEAD.
 
 **Completion criteria:**
-- [ ] Chain prints `CHAIN-OK`
-- [ ] Pushed; remote HEAD equals local HEAD
+- [x] Chain prints `CHAIN-OK`
+- [x] Pushed; remote HEAD equals local HEAD
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** fmt OK, clippy clean (also msvc and darwin check-only), workspace 216 passed, preserve_order 27 passed; pushed a34a0ab.
 
 ---
 
@@ -40,12 +40,12 @@ The draft PR is opened early, after worker-1.2a's review (see [`../boss/BOSS.md`
 - *Pass signal:* title as above, base `main`; the bot comment lists `1.2`; `rust (windows-latest)` and `rust (macos-latest)` both `success` on the head commit.
 
 **Completion criteria:**
-- [ ] PR open, all sections filled
-- [ ] CI green on both OSes (a failure goes back to the worker that owns the code, or the boss fixes it and records it here)
+- [x] PR open, all sections filled
+- [x] CI green on both OSes (a failure goes back to the worker that owns the code, or the boss fixes it and records it here)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PR #13 titled 1.2: Core service, base main; every template section filled with Where to look, 0006 and branch notes; Roadmap IDs bot lists 1.2; rust (windows-latest) and rust (macos-latest) success at a34a0ab (run 49286809116).
 
 ---
 
@@ -82,12 +82,12 @@ The draft PR is opened early, after worker-1.2a's review (see [`../boss/BOSS.md`
 - *Pass signal:* the read-back shows the four values.
 
 **Completion criteria:**
-- [ ] Row 1.2 updated and read back (or Rik confirms he made the change)
-- [ ] Nothing set to Complete
+- [x] Row 1.2 updated and read back (or Rik confirms he made the change)
+- [x] Nothing set to Complete
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Sheet Checklist row 1.2: Status Agent committed (waiting for review), Owner Rik, PR #13, Notes Made by: Rik.
 
 ---
 

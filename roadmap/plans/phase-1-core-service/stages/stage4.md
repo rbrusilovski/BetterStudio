@@ -46,13 +46,13 @@
 - *Pass signal:* `test result: ok` locally; CI logs show `channel::windows::` and `channel::unix::` tests all `ok` on their OS.
 
 **Completion criteria:**
-- [ ] Tests pass locally and in CI on both OSes
+- [x] Tests pass locally and in CI on both OSes
 - [x] No `unsafe` outside `channel/windows.rs`, and each `unsafe` block has a `// SAFETY:` comment
 - [x] New `windows-sys` features named in the worker's report
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Linux: core channel:: → 17 passed; sdk client tests 17 passed. unsafe only in channel/windows.rs, 18 blocks with 18 SAFETY comments; no TCP. Windows pipe/DACL and macOS socket tests waiting on CI.
+**Notes:** Linux: channel:: 17 passed. CI run 49286809116 at a34a0ab: windows-latest job 151643529550 ok on all 5 channel::windows::tests (DACL, first-instance, SID) and 29 channel tests total; macos-latest job 151643529071 ok on 30 channel tests (unix + shared). unsafe only in channel/windows.rs with SAFETY on each block; no TCP.
 
 ---
 
@@ -72,12 +72,12 @@
 - *Pass signal:* `test result: ok` with at least 5 `lifecycle_` tests locally; CI logs show them `ok` on both OSes (Unix-only ones on macOS).
 
 **Completion criteria:**
-- [ ] Tests pass locally and in CI
-- [ ] Every test that starts a daemon stops it, even when the test fails (a guard that kills the child on drop), so CI never hangs to its 15-minute limit
+- [x] Tests pass locally and in CI
+- [x] Every test that starts a daemon stops it, even when the test fails (a guard that kills the child on drop), so CI never hangs to its 15-minute limit
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Linux: --test daemon lifecycle_ → 8 passed (exit 3 for second start, shutdown exit 0, SIGTERM, unsafe folder exit 1, no home path in log). Windows/macOS waiting on CI.
+**Notes:** Linux 8 lifecycle_ passed. CI run 49286809116: macOS all 8 lifecycle_ ok; Windows the 5 named-pipe lifecycle_ tests ok (stale socket, SIGTERM and unsafe-folder cases are Unix-only). Every daemon is killed by a drop guard; no CI hang.
 
 ---
 
@@ -95,10 +95,10 @@
 - *Pass signal:* `test result: ok` with at least 5 `e2e_` tests locally; CI logs show them `ok` on both OSes.
 
 **Completion criteria:**
-- [ ] Tests pass locally and in CI on both OSes
+- [x] Tests pass locally and in CI on both OSes
 - [x] Full chain passes: `cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && cargo test -p betterstudio-sdk --locked --features test-preserve-order`
-- [ ] CI time for the Test step on each OS is reported, and neither job is near its 15-minute limit
+- [x] CI time for the Test step on each OS is reported, and neither job is near its 15-minute limit
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Linux: --test daemon e2e_ → 7 passed. Boss full chain: fmt OK, clippy clean, workspace 216 passed 0 failed, no daemon left running. Windows/macOS waiting on CI.
+**Notes:** Linux 7 e2e_ passed; CI run 49286809116: all 7 e2e_ ok on Windows and macOS. Test step time: macOS 13 s, Windows 68 s (limit 15 min).
