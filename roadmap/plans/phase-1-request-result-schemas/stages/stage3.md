@@ -23,12 +23,14 @@
 - *Pass signal:* `test result: ok`, 0 failed, test count ≥ number of request rules + 1.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] Each `RuleViolation` variant's doc comment cites the spec section or 0005 rule it enforces
+- [x] Test passes
+- [x] Each `RuleViolation` variant's doc comment cites the spec section or 0005 rule it enforces
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+3ac7c6b: `rules::request` → 5 passed (Q1 envelope version, Q2 unique scope, valid case, all-violations case, from_json).
 
 ---
 
@@ -56,12 +58,14 @@
 - *Pass signal:* `test result: ok`, 0 failed, at least 12 tests.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] Rule list in the code matches 0005 (if the worker finds a rule above wrong, it changes 0005 and the code together and says why in its report; it does not silently drop a rule)
+- [x] Test passes
+- [x] Rule list in the code matches 0005 (if the worker finds a rule above wrong, it changes 0005 and the code together and says why in its report; it does not silently drop a rule)
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+84c1f94: `rules::result` → 19 passed; R1–R9 as planned plus R10 (supported envelope_version); 5 valid results. Rule list matches 0005 rule 4.
 
 ---
 
@@ -81,10 +85,12 @@
 - *Pass signal:* `test result: ok`, and the test asserts it saw at least 6 valid and at least 12 invalid files (so an empty folder can't pass).
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] Each invalid file fails for its named reason
-- [ ] `git grep -n -i -E "token|cookie|password|secret|apikey|/Users/|C:\\\\Users" -- sdk/protocol/examples` finds nothing sensitive
+- [x] Test passes
+- [x] Each invalid file fails for its named reason
+- [x] `git grep -n -i -E "token|cookie|password|secret|apikey|/Users/|C:\\\\Users" -- sdk/protocol/examples` finds nothing sensitive
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+a5a2211: `--test examples` → 9 valid and 21 invalid examples checked, each invalid one for its named error; secrets/paths grep over examples clean.

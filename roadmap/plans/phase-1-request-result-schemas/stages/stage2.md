@@ -25,13 +25,15 @@
 - *Pass signal:* exit 0, and `cargo metadata --format-version 1 --no-deps | grep -c '"name":"betterstudio-protocol"'` prints 1.
 
 **Completion criteria:**
-- [ ] Crate builds; guard present (`grep -n compile_error sdk/protocol/src/lib.rs`)
-- [ ] One commit, message starts with `mechanical:`
-- [ ] No dependency besides `serde`, `serde_json`, `schemars`
+- [x] Crate builds; guard present (`grep -n compile_error sdk/protocol/src/lib.rs`)
+- [x] One commit, message starts with `mechanical:`
+- [x] No dependency besides `serde`, `serde_json`, `schemars`
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+0c18969 (`mechanical:`): `cargo build -p betterstudio-protocol --locked` exit 0; metadata count 1; guard present. At this commit only, cargo printed one `unused dependency schemars` warning for the empty crate (gone from c54da8e).
 
 ---
 
@@ -50,13 +52,15 @@
 - *Pass signal:* `test result: ok` with at least 7 tests run in `ids::` and 0 failed.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] Deserializing an invalid ID from JSON fails with a message naming the type (one test proves it)
-- [ ] Each type's schema has the limits (checked again in 4.3)
+- [x] Test passes
+- [x] Deserializing an invalid ID from JSON fails with a message naming the type (one test proves it)
+- [x] Each type's schema has the limits (checked again in 4.3)
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+c54da8e: `cargo test -p betterstudio-protocol --locked ids::` → 11 passed, 0 failed; includes `deserializing_a_bad_id_names_the_type` and `schemas_carry_the_limits`.
 
 ---
 
@@ -76,11 +80,13 @@
 - *Pass signal:* `test result: ok`, at least 4 tests, 0 failed.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] Field names in the JSON match 0005's tables exactly (one test compares a serialized full request's sorted key list to a literal list)
-- [ ] `cargo clippy --workspace --all-targets --locked -- -D warnings` passes
-- [ ] Every public item has a doc comment (`#![warn(missing_docs)]` in `lib.rs`, clippy passes)
+- [x] Test passes
+- [x] Field names in the JSON match 0005's tables exactly (one test compares a serialized full request's sorted key list to a literal list)
+- [x] `cargo clippy --workspace --all-targets --locked -- -D warnings` passes
+- [x] Every public item has a doc comment (`#![warn(missing_docs)]` in `lib.rs`, clippy passes)
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+5822db7: `--test round_trip` → 7 passed, 0 failed (full round trips, exact sorted key lists, minimal request, unknown request field fails, unknown result field parses). `#![warn(missing_docs)]` on; clippy -D warnings passes.

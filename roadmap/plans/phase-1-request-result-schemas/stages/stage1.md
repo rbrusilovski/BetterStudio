@@ -34,14 +34,16 @@ The record must decide, each in a numbered rule an agent can follow:
 - *Pass signal:* both greps print the expected lines, exit 0.
 
 **Completion criteria:**
-- [ ] File exists, follows the template's headings (Context, Decision, Options considered, Consequences)
-- [ ] Status `proposed`, "Proposed by: Rik's agent", Roadmap IDs `1.1`
-- [ ] All ten rules above are present
-- [ ] Options considered names at least: types in `core`; types in `sdk`; separate crate (chosen); hand-written JSON Schema with generated Rust (rejected by 0003 rule 5)
+- [x] File exists, follows the template's headings (Context, Decision, Options considered, Consequences)
+- [x] Status `proposed`, "Proposed by: Rik's agent", Roadmap IDs `1.1`
+- [x] All ten rules above are present
+- [x] Options considered names at least: types in `core`; types in `sdk`; separate crate (chosen); hand-written JSON Schema with generated Rust (rejected by 0003 rule 5)
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+2026-12-14, worker-1.1, b50f4b8: status line `proposed`; 11 numbered rules (rules 1–10 plus rule 11, how code uses the types); four template headings; options cover core, sdk, separate crate (chosen), hand-written schema.
 
 ---
 
@@ -59,10 +61,12 @@ The record must decide, each in a numbered rule an agent can follow:
 - *Pass signal:* a loop over the 22 terms prints `22/22 found`.
 
 **Completion criteria:**
-- [ ] 22/22 terms found
-- [ ] The record cites 0003 rules 5 and 8 and 0004 rules 3 and 4 and contradicts none of them
-- [ ] The spec, `ROADMAP.md` and phase files are unchanged (`git diff --stat origin/main -- BetterStudio_AI_Capability_Platform.md roadmap/ROADMAP.md roadmap/phases/` prints nothing)
+- [x] 22/22 terms found
+- [x] The record cites 0003 rules 5 and 8 and 0004 rules 3 and 4 and contradicts none of them
+- [x] The spec, `ROADMAP.md` and phase files are unchanged (`git diff --stat origin/main -- BetterStudio_AI_Capability_Platform.md roadmap/ROADMAP.md roadmap/phases/` prints nothing)
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+22/22 terms found in 0005's mapping table; boss re-ran the grep against `sdk/protocol/src`, 22/22; spec, ROADMAP.md and phase files unchanged.

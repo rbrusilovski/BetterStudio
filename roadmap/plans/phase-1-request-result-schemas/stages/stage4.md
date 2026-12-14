@@ -24,13 +24,15 @@
 - *Pass signal:* both test runs `test result: ok`, and the second gen-schemas run prints no `wrote`/`updated`/`removed` line.
 
 **Completion criteria:**
-- [ ] Both test runs pass
-- [ ] Generated files committed in a mechanical commit, separate from the logic
-- [ ] Files are LF-only (`grep -c $'\r' sdk/schemas/*.json` prints 0 for each)
+- [x] Both test runs pass
+- [x] Generated files committed in a mechanical commit, separate from the logic
+- [x] Files are LF-only (`grep -c $'\r' sdk/schemas/*.json` prints 0 for each)
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+a14a41b (registry) and cce6d1c, 22feb9d (`mechanical:` generated files): gen-schemas wrote 2 files, second run no changes; sdk tests pass with and without `test-preserve-order`; 0 CR bytes; 'provisional' wording gone.
 
 ---
 
@@ -50,12 +52,14 @@
 - *Pass signal:* `test result: ok`, 0 failed.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] 0005's MCP section cites rmcp 3.13.0 by file and line, or says plainly it could not be checked and why (then this phase is INCONCLUSIVE, not PASS)
+- [x] Test passes
+- [x] 0005's MCP section cites rmcp 3.13.0 by file and line, or says plainly it could not be checked and why (then this phase is INCONCLUSIVE, not PASS)
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+a546a1c: `mcp_compat` → 3 passed. 0005 cites rmcp-3.13.0 `src/handler/server/common.rs` lines 21/31/38/44/74 and `src/model/tool.rs` 242/249 (crate SHA-256 matches the 0.4 spike lockfile). Difference recorded: rmcp strips the top-level title and description.
 
 ---
 
@@ -75,10 +79,12 @@
 - *Pass signal:* `test result: ok`, and the test asserts at least 3 invalid files are rejected by the schema.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] Dependency named with purpose and license in the worker's report
-- [ ] Full workspace: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, and `cargo test -p betterstudio-sdk --locked --features test-preserve-order` all pass
+- [x] Test passes
+- [x] Dependency named with purpose and license in the worker's report
+- [x] Full workspace: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, and `cargo test -p betterstudio-sdk --locked --features test-preserve-order` all pass
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+216718a: `--test schema_files` → 9 valid pass, 8 invalid rejected by the schema, 13 rust-only (listed in 0005); ID patterns cross-checked against the Rust parser. Boss re-ran the full chain on 22feb9d: CHAIN-OK.

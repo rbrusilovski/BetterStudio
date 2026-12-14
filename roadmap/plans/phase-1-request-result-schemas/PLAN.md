@@ -64,20 +64,20 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 
 | Phase | Title | Status | Evidence |
 |---|---|---|---|
-| 1.1 | Draft decision 0005 | [ ] | |
-| 1.2 | Check the draft against §13.3 and §23 | [ ] | |
-| 2.1 | Add the protocol crate (mechanical) | [ ] | |
-| 2.2 | ID and revision types | [ ] | |
-| 2.3 | Request and result envelope types | [ ] | |
-| 3.1 | Request rules | [ ] | |
-| 3.2 | Result rules | [ ] | |
-| 3.3 | Golden examples, valid and invalid | [ ] | |
-| 4.1 | Register the envelopes and generate the files | [ ] | |
-| 4.2 | Schemas match what MCP clients see | [ ] | |
-| 4.3 | Examples validate against the files outside Rust's types | [ ] | |
-| 5.1 | Full local check and push | [ ] | |
+| 1.1 | Draft decision 0005 | [x] | 2026-12-14, worker-1.1, b50f4b8: status line `proposed`; 11 numbered rules (rules 1–10 plus rule 11, how code uses the types); four template headings; options cover core, sdk, separate crate (chosen), hand-written schema. |
+| 1.2 | Check the draft against §13.3 and §23 | [x] | 22/22 terms found in 0005's mapping table; boss re-ran the grep against `sdk/protocol/src`, 22/22; spec, ROADMAP.md and phase files unchanged. |
+| 2.1 | Add the protocol crate (mechanical) | [x] | 0c18969 (`mechanical:`): `cargo build -p betterstudio-protocol --locked` exit 0; metadata count 1; guard present. At this commit only, cargo printed one `unused dependency schemars` warning for the empty crate (gone from c54da8e). |
+| 2.2 | ID and revision types | [x] | c54da8e: `cargo test -p betterstudio-protocol --locked ids::` → 11 passed, 0 failed; includes `deserializing_a_bad_id_names_the_type` and `schemas_carry_the_limits`. |
+| 2.3 | Request and result envelope types | [x] | 5822db7: `--test round_trip` → 7 passed, 0 failed (full round trips, exact sorted key lists, minimal request, unknown request field fails, unknown result field parses). `#![warn(missing_docs)]` on; clippy -D warnings passes. |
+| 3.1 | Request rules | [x] | 3ac7c6b: `rules::request` → 5 passed (Q1 envelope version, Q2 unique scope, valid case, all-violations case, from_json). |
+| 3.2 | Result rules | [x] | 84c1f94: `rules::result` → 19 passed; R1–R9 as planned plus R10 (supported envelope_version); 5 valid results. Rule list matches 0005 rule 4. |
+| 3.3 | Golden examples, valid and invalid | [x] | a5a2211: `--test examples` → 9 valid and 21 invalid examples checked, each invalid one for its named error; secrets/paths grep over examples clean. |
+| 4.1 | Register the envelopes and generate the files | [x] | a14a41b (registry) and cce6d1c, 22feb9d (`mechanical:` generated files): gen-schemas wrote 2 files, second run no changes; sdk tests pass with and without `test-preserve-order`; 0 CR bytes; 'provisional' wording gone. |
+| 4.2 | Schemas match what MCP clients see | [x] | a546a1c: `mcp_compat` → 3 passed. 0005 cites rmcp-3.13.0 `src/handler/server/common.rs` lines 21/31/38/44/74 and `src/model/tool.rs` 242/249 (crate SHA-256 matches the 0.4 spike lockfile). Difference recorded: rmcp strips the top-level title and description. |
+| 4.3 | Examples validate against the files outside Rust's types | [x] | 216718a: `--test schema_files` → 9 valid pass, 8 invalid rejected by the schema, 13 rust-only (listed in 0005); ID patterns cross-checked against the Rust parser. Boss re-ran the full chain on 22feb9d: CHAIN-OK. |
+| 5.1 | Full local check and push | [x] | Boss: full CI chain on Linux → CHAIN-OK; branch pushed |
 | 5.2 | Open the PR | [ ] | |
-| 5.3 | Boss review and deep PR review (standard) | [ ] | |
+| 5.3 | Boss review and deep PR review (standard) | [~] | Boss checklist items 1–11 PASS on 22feb9d (item 12 needs the PR) |
 | 5.4 | Update the progress sheet | [ ] | |
 | 5.5 | Hand off to Tay and close out | [ ] | |
 
@@ -109,3 +109,4 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | Date | Change | Reason |
 |---|---|---|
 | 2026-12-14 | Plan created | Rik asked for a plan and boss loop for 1.1 |
+| 2026-12-14 | Worker added to the design (recorded in 0005; no completed phase's goal changed): an optional result `output` field for read-only answers, result rule R10, `from_json` parsing that validates, `uniqueItems` on `scope` and `evidence_ids`, and `input_schema`/`output_schema` helpers in the sdk | Found while building stages 1–4; the boss accepted them in review as within 1.1 |
