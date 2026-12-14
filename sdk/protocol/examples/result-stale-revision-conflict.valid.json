@@ -1,0 +1,38 @@
+{
+  "envelope_version": 1,
+  "operation": {
+    "name": "sync.write_script",
+    "version": 1
+  },
+  "dry_run": false,
+  "status": "failed",
+  "revision_before": "r43",
+  "acknowledgement": "none",
+  "changes": [
+    {
+      "resource": {
+        "kind": "file",
+        "id": "src/Server/Main.server.luau"
+      },
+      "kind": "modified",
+      "state": "planned"
+    }
+  ],
+  "warnings": [],
+  "evidence_ids": [],
+  "errors": [
+    {
+      "resource": {
+        "kind": "file",
+        "id": "src/Server/Main.server.luau"
+      },
+      "code": "stale_revision",
+      "message": "Expected revision r41, found r43: someone else changed it",
+      "details": {
+        "expected": "r41",
+        "found": "r43"
+      },
+      "retriable": false
+    }
+  ]
+}

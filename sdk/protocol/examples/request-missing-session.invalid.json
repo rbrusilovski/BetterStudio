@@ -1,0 +1,8 @@
+{
+  "envelope_version": 1,
+  "project": "fixture-place",
+  "operation": {
+    "name": "sync.status",
+    "version": 1
+  }
+}

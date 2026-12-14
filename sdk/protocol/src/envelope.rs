@@ -40,6 +40,7 @@ pub struct Request {
     /// Resources the operation may touch. Empty means no narrowing beyond the session's own
     /// scope. No duplicates.
     #[serde(default)]
+    #[schemars(extend("uniqueItems" = true))]
     pub scope: Vec<ResourceRef>,
     /// Plan only: report the changes the operation would make, and apply none.
     #[serde(default)]
@@ -84,6 +85,7 @@ pub struct OperationResult {
     pub warnings: Vec<Warning>,
     /// Evidence records this operation produced (spec §24). No duplicates.
     #[serde(default)]
+    #[schemars(extend("uniqueItems" = true))]
     pub evidence_ids: Vec<EvidenceId>,
     /// What went wrong, if anything.
     #[serde(default)]

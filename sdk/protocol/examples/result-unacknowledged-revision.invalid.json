@@ -1,0 +1,25 @@
+{
+  "envelope_version": 1,
+  "operation": {
+    "name": "sync.write_script",
+    "version": 1
+  },
+  "dry_run": false,
+  "status": "succeeded",
+  "revision_before": "r41",
+  "revision_after": "r42",
+  "acknowledgement": "none",
+  "changes": [
+    {
+      "resource": {
+        "kind": "file",
+        "id": "src/Server/Main.server.luau"
+      },
+      "kind": "modified",
+      "state": "written"
+    }
+  ],
+  "warnings": [],
+  "evidence_ids": [],
+  "errors": []
+}

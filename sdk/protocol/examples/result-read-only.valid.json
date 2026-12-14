@@ -1,0 +1,19 @@
+{
+  "envelope_version": 1,
+  "operation": {
+    "name": "sync.status",
+    "version": 1
+  },
+  "dry_run": false,
+  "status": "succeeded",
+  "revision_before": "r42",
+  "acknowledgement": "none",
+  "changes": [],
+  "output": {
+    "tracked": 12,
+    "unsynchronized": 0
+  },
+  "warnings": [],
+  "evidence_ids": [],
+  "errors": []
+}
