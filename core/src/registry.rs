@@ -1,0 +1,508 @@
+//! The operation registry: every operation registered once, with the descriptor both front doors
+//! list and the typed handler the dispatcher calls (spec §13.3, decision 0006 rule 9).
+
+use std::collections::BTreeMap;
+
+use betterstudio_protocol::schema::{input_schema, output_schema};
+use betterstudio_protocol::{
+    Acknowledgement, Change, DurationClass, ErrorCode, EvidenceId, Operation, OperationDescriptor,
+    OperationError, OperationName, OperationVersion, Request, Revision, SideEffects, Warning,
+};
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::paths::{ProjectRoots, ScopedPath};
+use crate::permissions;
+use crate::project::Project;
+use crate::session::{ControlConnection, Session};
+use crate::state::DaemonState;
+
+/// What an operation says about itself; the registry adds the schemas and the derived fields to
+/// make its [`OperationDescriptor`].
+#[derive(Debug, Clone)]
+pub struct OperationInfo {
+    /// Two or more dotted lowercase segments, such as `project.info`.
+    pub name: &'static str,
+    /// The version of its input and output.
+    pub version: u32,
+    /// What it does, in one line.
+    pub description: &'static str,
+    /// What running it can change.
+    pub side_effects: SideEffects,
+    /// How long it is expected to take.
+    pub duration: DurationClass,
+    /// What it costs to run, for people.
+    pub cost: &'static str,
+    /// Whether it needs an interactive editor (Studio) open.
+    pub needs_editor: bool,
+}
+
+/// One operation: typed input and output, and the code that runs it.
+///
+/// `Input` must refuse unknown fields (`#[serde(deny_unknown_fields)]`) and be a JSON object;
+/// [`Registry::add`] panics otherwise, so a mistake shows at startup, not at request time.
+pub trait Handler: Send + Sync + 'static {
+    /// What the operation reads from the request's `input`.
+    type Input: DeserializeOwned + JsonSchema;
+    /// What the operation puts in the result's `output`.
+    type Output: Serialize + JsonSchema;
+
+    /// The operation's name, version and other descriptor fields.
+    fn info(&self) -> OperationInfo;
+
+    /// Runs the operation, or only plans it when [`Context::dry_run`] is true: then every change
+    /// it reports must be `planned`. An `Err` becomes a `failed` result with that error and no
+    /// changes.
+    fn run(
+        &self,
+        ctx: &Context<'_>,
+        input: Self::Input,
+    ) -> Result<Outcome<Self::Output>, OperationError>;
+}
+
+/// What a handler reports. The dispatcher derives the status from it: no errors is `succeeded`;
+/// errors with at least one applied change is `partially_applied`; otherwise `failed`.
+#[derive(Debug, Clone)]
+pub struct Outcome<T> {
+    /// The operation's output, if it returns data.
+    pub output: Option<T>,
+    /// Every change planned or made.
+    pub changes: Vec<Change>,
+    /// Things the agent should know that didn't stop the operation.
+    pub warnings: Vec<Warning>,
+    /// What went wrong.
+    pub errors: Vec<OperationError>,
+    /// The revision the operation started from, when known.
+    pub revision_before: Option<Revision>,
+    /// The new revision, only when the destination acknowledged the change.
+    pub revision_after: Option<Revision>,
+    /// How the changes were confirmed.
+    pub acknowledgement: Acknowledgement,
+    /// Evidence records the operation produced.
+    pub evidence_ids: Vec<EvidenceId>,
+}
+
+impl<T> Outcome<T> {
+    /// An outcome with this output and nothing else.
+    pub fn output(output: T) -> Self {
+        Self {
+            output: Some(output),
+            ..Self::empty()
+        }
+    }
+
+    /// An outcome with no output, changes or errors.
+    pub fn empty() -> Self {
+        Self {
+            output: None,
+            changes: Vec::new(),
+            warnings: Vec::new(),
+            errors: Vec::new(),
+            revision_before: None,
+            revision_after: None,
+            acknowledgement: Acknowledgement::None,
+            evidence_ids: Vec::new(),
+        }
+    }
+
+    fn try_map<U, E>(self, f: impl FnOnce(T) -> Result<U, E>) -> Result<Outcome<U>, E> {
+        Ok(Outcome {
+            output: self.output.map(f).transpose()?,
+            changes: self.changes,
+            warnings: self.warnings,
+            errors: self.errors,
+            revision_before: self.revision_before,
+            revision_after: self.revision_after,
+            acknowledgement: self.acknowledgement,
+            evidence_ids: self.evidence_ids,
+        })
+    }
+}
+
+/// Who sent a request: a project session, or a control connection, which has no project and
+/// may run only `daemon.*` operations (decision 0006 rules 4 and 8).
+#[derive(Debug, Clone, Copy)]
+pub enum Caller<'a> {
+    /// A project session, opened by a `hello`.
+    Session(&'a Session),
+    /// A control connection, opened by a `control_hello`.
+    Control(&'a ControlConnection),
+}
+
+/// What a handler can see: who called (a session and its project, or a control connection), the
+/// request and the daemon.
+pub struct Context<'a> {
+    pub(crate) caller: Caller<'a>,
+    pub(crate) request: &'a Request,
+    pub(crate) daemon: &'a DaemonState,
+}
+
+impl Context<'_> {
+    /// Who sent the request.
+    pub fn caller(&self) -> Caller<'_> {
+        self.caller
+    }
+
+    /// The project session running the operation; `None` on a control connection, which only
+    /// `daemon.*` operations ever see.
+    pub fn session(&self) -> Option<&Session> {
+        match self.caller {
+            Caller::Session(session) => Some(session),
+            Caller::Control(_) => None,
+        }
+    }
+
+    /// The project session running the operation, or `permission_denied` on a control
+    /// connection. For operations that act on a project.
+    pub fn project_session(&self) -> Result<&Session, OperationError> {
+        self.session().ok_or_else(|| {
+            permissions::denied(
+                "this operation needs a project session, and a control connection has no project",
+            )
+        })
+    }
+
+    /// The session's project; `None` on a control connection.
+    pub fn project(&self) -> Option<&Project> {
+        self.session().map(|session| session.project().as_ref())
+    }
+
+    /// The project's roots; `None` on a control connection.
+    pub fn roots(&self) -> Option<&ProjectRoots> {
+        self.project().map(Project::roots)
+    }
+
+    /// The request being run.
+    pub fn request(&self) -> &Request {
+        self.request
+    }
+
+    /// Plan only: report changes as `planned` and apply none.
+    pub fn dry_run(&self) -> bool {
+        self.request.dry_run
+    }
+
+    /// The daemon's shared state.
+    pub fn daemon(&self) -> &DaemonState {
+        self.daemon
+    }
+
+    /// Checks a path from the operation's input: it must be inside the project
+    /// ([`ProjectRoots::resolve`]: `path_outside_project`, or `invalid_request` when malformed)
+    /// and inside the request's scope, or the session's when the request gives none
+    /// (`permission_denied`). The only way a handler should get a project path.
+    /// On a control connection, which has no project, it is `permission_denied`.
+    pub fn resolve_path(&self, input: &str) -> Result<ScopedPath, OperationError> {
+        let session = self.project_session()?;
+        let path = session
+            .project()
+            .roots()
+            .resolve(input)
+            .map_err(|err| err.to_operation_error())?;
+        let scope = if self.request.scope.is_empty() {
+            session.scope()
+        } else {
+            &self.request.scope
+        };
+        if permissions::file_scope_covers(session.project(), scope, &path)? {
+            Ok(path)
+        } else {
+            Err(permissions::path_outside_scope(&path, input))
+        }
+    }
+}
+
+/// A handler's run with its input already parsed.
+pub(crate) type Prepared<'r> =
+    Box<dyn FnOnce(&Context<'_>) -> Result<Outcome<Value>, OperationError> + 'r>;
+
+/// A [`Handler`] with its types erased, so handlers of different types sit in one map.
+pub(crate) trait Registered: Send + Sync {
+    fn descriptor(&self) -> &OperationDescriptor;
+    /// Parses the input into the handler's type, or gives serde's reason.
+    fn prepare(&self, input: Value) -> Result<Prepared<'_>, serde_json::Error>;
+}
+
+struct Typed<H: Handler> {
+    handler: H,
+    descriptor: OperationDescriptor,
+}
+
+impl<H: Handler> Registered for Typed<H> {
+    fn descriptor(&self) -> &OperationDescriptor {
+        &self.descriptor
+    }
+
+    fn prepare(&self, input: Value) -> Result<Prepared<'_>, serde_json::Error> {
+        let input: H::Input = serde_json::from_value(input)?;
+        Ok(Box::new(move |ctx| {
+            self.handler.run(ctx, input)?.try_map(|output| {
+                serde_json::to_value(output).map_err(|err| OperationError {
+                    code: ErrorCode::Internal,
+                    message: format!("the operation's output couldn't be written as JSON: {err}"),
+                    resource: None,
+                    details: None,
+                    retriable: false,
+                })
+            })
+        }))
+    }
+}
+
+/// What looking up an operation found.
+pub(crate) enum Lookup<'a> {
+    Found(&'a dyn Registered),
+    /// The name exists, but at other versions.
+    OtherVersions(Vec<OperationVersion>),
+    Unknown,
+}
+
+/// Every operation the daemon offers, by name and version.
+#[derive(Default)]
+pub struct Registry {
+    operations: BTreeMap<(OperationName, OperationVersion), Box<dyn Registered>>,
+}
+
+impl std::fmt::Debug for Registry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.operations.keys()).finish()
+    }
+}
+
+impl Registry {
+    /// A registry with no operations.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A registry with the operations 1.2 ships: `daemon.status`, `project.info` and
+    /// `daemon.shutdown` (decision 0006 rule 9).
+    pub fn builtin() -> Self {
+        let mut registry = Self::new();
+        crate::ops::register(&mut registry);
+        registry
+    }
+
+    /// Registers an operation.
+    ///
+    /// # Panics
+    ///
+    /// If an operation with the same name and version is already registered, if the name isn't a
+    /// valid operation name or the version is 0, or if the input type isn't a JSON object that
+    /// refuses unknown fields. These are programming mistakes, caught when the daemon starts.
+    pub fn add<H: Handler>(&mut self, handler: H) {
+        let info = handler.info();
+        let name = OperationName::parse(info.name)
+            .unwrap_or_else(|err| panic!("operation {:?}: {err}", info.name));
+        let version = OperationVersion::new(info.version)
+            .unwrap_or_else(|err| panic!("operation {}: {err}", info.name));
+        let input_schema = input_schema::<H::Input>().to_value();
+        let refuses_unknown = input_schema.get("type") == Some(&Value::from("object"))
+            && input_schema.get("additionalProperties") == Some(&Value::Bool(false));
+        assert!(
+            refuses_unknown,
+            "operation {name}: its input type must be a struct with #[serde(deny_unknown_fields)]"
+        );
+        let descriptor = OperationDescriptor {
+            name: name.clone(),
+            version,
+            description: info.description.to_string(),
+            side_effects: info.side_effects,
+            required_access: info.side_effects.required_access(),
+            needs_approval: info.side_effects.needs_approval(),
+            duration: info.duration,
+            cost: info.cost.to_string(),
+            needs_editor: info.needs_editor,
+            input_schema,
+            output_schema: output_schema::<H::Output>().to_value(),
+        };
+        let key = (name, version);
+        assert!(
+            !self.operations.contains_key(&key),
+            "operation {} version {} is registered twice",
+            key.0,
+            key.1
+        );
+        self.operations.insert(
+            key,
+            Box::new(Typed {
+                handler,
+                descriptor,
+            }),
+        );
+    }
+
+    /// Every operation's descriptor, sorted by name, then version.
+    pub fn list(&self) -> Vec<OperationDescriptor> {
+        self.operations
+            .values()
+            .map(|operation| operation.descriptor().clone())
+            .collect()
+    }
+
+    /// The descriptor of one operation, if registered.
+    pub fn descriptor(&self, operation: &Operation) -> Option<&OperationDescriptor> {
+        match self.lookup(operation) {
+            Lookup::Found(found) => Some(found.descriptor()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn lookup(&self, operation: &Operation) -> Lookup<'_> {
+        let key = (operation.name.clone(), operation.version);
+        if let Some(found) = self.operations.get(&key) {
+            return Lookup::Found(found.as_ref());
+        }
+        let versions: Vec<OperationVersion> = self
+            .operations
+            .keys()
+            .filter(|(name, _)| name == &operation.name)
+            .map(|(_, version)| *version)
+            .collect();
+        if versions.is_empty() {
+            Lookup::Unknown
+        } else {
+            Lookup::OtherVersions(versions)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::{
+        DaemonShutdown, DaemonStatus, NoInput, ProjectInfo, ProjectInfoOutput, ShutdownOutput,
+        StatusOutput,
+    };
+    use serde::Deserialize;
+
+    #[test]
+    fn the_builtin_operations_are_listed_with_their_side_effects() {
+        let listed: Vec<(String, u32, SideEffects)> = Registry::builtin()
+            .list()
+            .into_iter()
+            .map(|d| (d.name.to_string(), d.version.get(), d.side_effects))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("daemon.shutdown".to_string(), 1, SideEffects::ChangesDaemon),
+                ("daemon.status".to_string(), 1, SideEffects::ReadOnly),
+                ("project.info".to_string(), 1, SideEffects::ReadOnly),
+            ]
+        );
+    }
+
+    #[test]
+    fn descriptors_carry_access_approval_duration_cost_and_editor() {
+        for descriptor in Registry::builtin().list() {
+            assert_eq!(
+                descriptor.required_access,
+                descriptor.side_effects.required_access()
+            );
+            assert!(!descriptor.needs_approval);
+            assert_eq!(descriptor.duration, DurationClass::Instant);
+            assert!(!descriptor.cost.is_empty());
+            assert!(!descriptor.description.is_empty());
+            assert!(!descriptor.needs_editor);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "registered twice")]
+    fn registering_the_same_name_and_version_twice_panics() {
+        let mut registry = Registry::builtin();
+        registry.add(DaemonStatus);
+    }
+
+    #[derive(Deserialize, JsonSchema)]
+    struct Lenient {
+        #[allow(dead_code)]
+        value: u32,
+    }
+
+    struct LenientOp;
+
+    impl Handler for LenientOp {
+        type Input = Lenient;
+        type Output = ();
+
+        fn info(&self) -> OperationInfo {
+            OperationInfo {
+                name: "test.lenient",
+                version: 1,
+                description: "Takes input that doesn't refuse unknown fields.",
+                side_effects: SideEffects::ReadOnly,
+                duration: DurationClass::Instant,
+                cost: "none",
+                needs_editor: false,
+            }
+        }
+
+        fn run(&self, _: &Context<'_>, _: Lenient) -> Result<Outcome<()>, OperationError> {
+            Ok(Outcome::empty())
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "deny_unknown_fields")]
+    fn an_input_type_that_accepts_unknown_fields_panics_at_registration() {
+        Registry::new().add(LenientOp);
+    }
+
+    #[test]
+    fn schemas_are_the_ones_the_sdk_registry_would_generate() {
+        use betterstudio_sdk::schemas;
+        let expected = [
+            (
+                "daemon.shutdown",
+                schemas::input_schema::<NoInput>(),
+                schemas::output_schema::<ShutdownOutput>(),
+            ),
+            (
+                "daemon.status",
+                schemas::input_schema::<NoInput>(),
+                schemas::output_schema::<StatusOutput>(),
+            ),
+            (
+                "project.info",
+                schemas::input_schema::<NoInput>(),
+                schemas::output_schema::<ProjectInfoOutput>(),
+            ),
+        ];
+        let listed = Registry::builtin().list();
+        assert_eq!(listed.len(), expected.len());
+        for (descriptor, (name, input, output)) in listed.iter().zip(expected) {
+            assert_eq!(descriptor.name.as_str(), name);
+            assert_eq!(descriptor.input_schema, input.to_value(), "{name} input");
+            assert_eq!(descriptor.output_schema, output.to_value(), "{name} output");
+            assert_eq!(descriptor.input_schema["type"], "object", "{name}");
+        }
+    }
+
+    #[test]
+    fn lookup_tells_an_unknown_name_from_another_version() {
+        let registry = Registry::builtin();
+        let operation = |name: &str, version: u32| Operation {
+            name: OperationName::parse(name).unwrap(),
+            version: OperationVersion::new(version).unwrap(),
+        };
+        assert!(matches!(
+            registry.lookup(&operation("project.info", 1)),
+            Lookup::Found(_)
+        ));
+        assert!(matches!(
+            registry.lookup(&operation("project.info", 2)),
+            Lookup::OtherVersions(versions) if versions == [OperationVersion::new(1).unwrap()]
+        ));
+        assert!(matches!(
+            registry.lookup(&operation("project.nothing", 1)),
+            Lookup::Unknown
+        ));
+        assert!(registry.descriptor(&operation("project.info", 1)).is_some());
+        // Keep the unit types used, so the list of handlers stays the one tested above.
+        let _ = (DaemonShutdown, ProjectInfo);
+    }
+}

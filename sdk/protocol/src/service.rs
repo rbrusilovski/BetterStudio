@@ -1,0 +1,122 @@
+//! Types the core daemon shares with its clients and with the project folder (decision 0006).
+//!
+//! - [`ProjectFile`]: the project identity file, `.betterstudio/project.json` (0006 rule 6).
+//! - [`AccessLevel`]: what a session may do (0006 rule 8).
+//! - [`OperationDescriptor`]: how the registry describes an operation to both front doors, with
+//!   its [`SideEffects`] and [`DurationClass`] (0006 rule 9, spec §13.3).
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::ids::{OperationName, OperationVersion, ProjectId};
+
+/// The only `format_version` of [`ProjectFile`] this crate reads and writes.
+pub const PROJECT_FILE_FORMAT_VERSION: u32 = 1;
+
+/// What a session may do (decision 0006 rule 8). `read_only` is lower than `read_write`, so the
+/// granted level is the lower (`min`) of what a client asks for and the project's `max_access`.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessLevel {
+    /// `read_only`: may run read-only operations only.
+    ReadOnly,
+    /// `read_write`: may also run operations that change the project or the daemon.
+    ReadWrite,
+}
+
+/// The project identity file, `.betterstudio/project.json` in the project folder (decision 0006
+/// rule 6). Unknown fields are refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectFile {
+    /// The file's format; `1` today. Any other value is refused.
+    #[schemars(range(min = 1, max = 4_294_967_295u32))]
+    pub format_version: u32,
+    /// The project's stable ID. It is stored here, never used as a file or folder name.
+    pub id: ProjectId,
+    /// Extra roots operations may also touch: folders, relative to the project folder or
+    /// absolute. The project folder itself is always the first root and isn't listed.
+    #[serde(default)]
+    pub roots: Vec<String>,
+    /// The highest access level an agent may get on this project.
+    pub max_access: AccessLevel,
+}
+
+/// What running an operation can change (decision 0006 rule 9). It sets the access the operation
+/// needs and whether a person must approve it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SideEffects {
+    /// `read_only`: changes nothing. Any session may run it.
+    ReadOnly,
+    /// `changes_daemon`: changes the daemon's own state, such as stopping it, not the project.
+    /// Needs `read_write`.
+    ChangesDaemon,
+    /// `changes_project`: changes files or state of the project. Needs `read_write`.
+    ChangesProject,
+    /// `external`: reaches outside the machine, such as an asset upload. Needs `read_write` and a
+    /// person's approval.
+    External,
+    /// `irreversible`: can't be undone, such as a publish. Needs `read_write` and a person's
+    /// approval.
+    Irreversible,
+}
+
+impl SideEffects {
+    /// The lowest access level that may run an operation with these side effects.
+    pub fn required_access(self) -> AccessLevel {
+        match self {
+            SideEffects::ReadOnly => AccessLevel::ReadOnly,
+            _ => AccessLevel::ReadWrite,
+        }
+    }
+
+    /// Whether a person must approve each run (spec §13.6).
+    pub fn needs_approval(self) -> bool {
+        matches!(self, SideEffects::External | SideEffects::Irreversible)
+    }
+}
+
+/// How long an operation is expected to take (spec §13.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DurationClass {
+    /// `instant`: well under a second.
+    Instant,
+    /// `seconds`: up to about a minute.
+    Seconds,
+    /// `minutes`: longer.
+    Minutes,
+}
+
+/// One registered operation, as both front doors list it (decision 0006 rule 9, spec §13.3: "cost,
+/// expected duration class, side effects, permissions and whether an interactive editor is
+/// needed").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OperationDescriptor {
+    /// The operation's name, such as `project.info`.
+    pub name: OperationName,
+    /// The version of its input and output.
+    pub version: OperationVersion,
+    /// What it does, in one line.
+    pub description: String,
+    /// What running it can change.
+    pub side_effects: SideEffects,
+    /// The lowest session access level that may run it (from `side_effects`).
+    pub required_access: AccessLevel,
+    /// Whether a person must approve each run (from `side_effects`).
+    pub needs_approval: bool,
+    /// How long it is expected to take.
+    pub duration: DurationClass,
+    /// What it costs to run, for people: time, money, quota or load.
+    pub cost: String,
+    /// Whether it needs an interactive editor (Studio) to be open.
+    pub needs_editor: bool,
+    /// The JSON Schema of its `input`, generated from its input type.
+    pub input_schema: Value,
+    /// The JSON Schema of its `output`, generated from its output type.
+    pub output_schema: Value,
+}

@@ -1,10 +1,15 @@
 //! BetterStudio operation envelope: the request and result types every part shares (spec §13.3,
 //! decision 0005).
 //!
+//! - [`channel`]: the daemon's channel: handshake frames, the frame format and cap, and where
+//!   the daemon listens (decision 0006 rules 2 and 4).
 //! - [`envelope`]: [`Request`], [`OperationResult`] and the types inside them.
 //! - [`ids`]: typed identifiers that can't hold a malformed value (0005 rule 6).
 //! - [`rules`]: the envelope rules the types alone can't enforce, and parsing that checks them
 //!   (0005 rules 4 and 11).
+//! - [`service`]: what the core daemon shares with clients and the project folder: the project
+//!   identity file, access levels and operation descriptors (decision 0006).
+//! - [`schema`]: the settings every published JSON Schema is generated with (0005 rule 9).
 
 #![warn(missing_docs)]
 
@@ -12,9 +17,12 @@
 #[cfg(all(windows, not(target_env = "msvc")))]
 compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
 
+pub mod channel;
 pub mod envelope;
 pub mod ids;
 pub mod rules;
+pub mod schema;
+pub mod service;
 
 pub use envelope::{
     Acknowledgement, Change, ChangeKind, ChangeState, ENVELOPE_VERSION, ErrorCode, Operation,
@@ -25,3 +33,7 @@ pub use ids::{
     ResourceKind, Revision, SessionId,
 };
 pub use rules::{EnvelopeError, RuleViolation};
+pub use service::{
+    AccessLevel, DurationClass, OperationDescriptor, PROJECT_FILE_FORMAT_VERSION, ProjectFile,
+    SideEffects,
+};

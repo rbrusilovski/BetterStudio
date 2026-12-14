@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::Path;
 
+use betterstudio_protocol::channel::{ControlHello, Hello, HelloReply};
 use betterstudio_protocol::{EnvelopeError, OperationResult, Request};
 
 /// Why an invalid example must fail.
@@ -17,9 +18,12 @@ enum Expect {
     /// Parsing succeeds and `validate` reports exactly these rules, in this order. For examples
     /// that can't break one rule alone.
     Rules(&'static [&'static str]),
+    /// A channel frame (decision 0006 rule 4) that its `from_json` refuses, with an error
+    /// message containing this text.
+    Frame(&'static str),
 }
 
-use Expect::{Parse, Rule, Rules};
+use Expect::{Frame, Parse, Rule, Rules};
 
 /// Every invalid example and why it must fail. A file in the folder that isn't listed here, or
 /// a listed file that isn't in the folder, fails the test.
@@ -128,16 +132,86 @@ const INVALID: &[(&str, Expect)] = &[
         "result-unknown-status.invalid.json",
         Parse("unknown variant `conflict`"),
     ),
+    // Channel handshake frames (decision 0006 rule 4).
+    (
+        "channel-hello-unknown-field.invalid.json",
+        Frame("unknown field `token`"),
+    ),
+    (
+        "channel-hello-missing-project-root.invalid.json",
+        Frame("missing field `project_root`"),
+    ),
+    (
+        "channel-hello-not-hello.invalid.json",
+        Frame("must be a hello"),
+    ),
+    (
+        "channel-hello-bad-access.invalid.json",
+        Frame("unknown variant `admin`"),
+    ),
+    (
+        "channel-hello-duplicate-scope.invalid.json",
+        Frame("scope lists file:src twice"),
+    ),
+    (
+        "channel-hello-unsupported-version.invalid.json",
+        Frame("protocol_version 2 isn't supported"),
+    ),
+    (
+        "channel-control-hello-with-project-root.invalid.json",
+        Frame("unknown field `project_root`"),
+    ),
+    (
+        "channel-welcome-control-welcome-missing-connection.invalid.json",
+        Frame("missing field `connection`"),
+    ),
+    (
+        "channel-welcome-missing-session.invalid.json",
+        Frame("missing field `session`"),
+    ),
+    (
+        "channel-welcome-unknown-type.invalid.json",
+        Frame("unknown variant `accepted`"),
+    ),
 ];
 
-/// Parses `json` as a request or a result, by the file name's prefix, and validates it.
-fn check(name: &str, json: &str) -> Result<(), EnvelopeError> {
+/// Why an example failed.
+#[derive(Debug)]
+enum Failure {
+    /// A request or a result envelope.
+    Envelope(EnvelopeError),
+    /// A channel frame, as its error's message.
+    Frame(String),
+}
+
+/// Parses `json` as a request, a result, a hello or a hello reply, by the file name's prefix,
+/// and validates it.
+fn check(name: &str, json: &str) -> Result<(), Failure> {
     if name.starts_with("request-") {
-        Request::from_json(json).map(drop)
+        Request::from_json(json)
+            .map(drop)
+            .map_err(Failure::Envelope)
     } else if name.starts_with("result-") {
-        OperationResult::from_json(json).map(drop)
+        OperationResult::from_json(json)
+            .map(drop)
+            .map_err(Failure::Envelope)
+    } else if name.starts_with("channel-hello-") {
+        Hello::from_json(json)
+            .map(drop)
+            .map_err(|err| Failure::Frame(err.to_string()))
+    } else if name.starts_with("channel-control-hello-") {
+        ControlHello::from_json(json)
+            .map(drop)
+            .map_err(|err| Failure::Frame(err.to_string()))
+    } else if name.starts_with("channel-welcome-") {
+        HelloReply::from_json(json)
+            .map(drop)
+            .map_err(|err| Failure::Frame(err.to_string()))
     } else {
-        panic!("{name}: example names start with request- or result-");
+        panic!(
+            "{name}: example names start with request-, result-, channel-hello-, \
+             channel-control-hello- or channel-welcome-"
+        );
     }
 }
 
@@ -164,7 +238,7 @@ fn examples_pass_and_fail_as_named() {
     for (name, json) in example_files() {
         if name.ends_with(".valid.json") {
             if let Err(err) = check(&name, &json) {
-                panic!("{name} must be valid: {err}");
+                panic!("{name} must be valid: {err:?}");
             }
             valid += 1;
         } else if name.ends_with(".invalid.json") {
@@ -174,19 +248,28 @@ fn examples_pass_and_fail_as_named() {
                 .unwrap_or_else(|| panic!("{name} is not listed in INVALID"));
             match (expect, check(&name, &json)) {
                 (_, Ok(())) => panic!("{name} must be invalid, but passed"),
-                (Parse(text), Err(EnvelopeError::Json(err))) => assert!(
+                (Parse(text), Err(Failure::Envelope(EnvelopeError::Json(err)))) => assert!(
                     err.to_string().contains(text),
                     "{name} must fail to parse with {text:?}, got: {err}"
                 ),
-                (Rule(rule), Err(EnvelopeError::Rules(violations))) => {
+                (Rule(rule), Err(Failure::Envelope(EnvelopeError::Rules(violations)))) => {
                     let names: Vec<&str> = violations.iter().map(|v| v.name()).collect();
                     assert_eq!(names, [*rule], "{name} must break exactly {rule}");
                 }
-                (Rules(rules), Err(EnvelopeError::Rules(violations))) => {
+                (Rules(rules), Err(Failure::Envelope(EnvelopeError::Rules(violations)))) => {
                     let names: Vec<&str> = violations.iter().map(|v| v.name()).collect();
                     assert_eq!(names, *rules, "{name} must break exactly {rules:?}");
                 }
-                (_, Err(err)) => panic!("{name} failed for the wrong reason: {err}"),
+                (Frame(text), Err(Failure::Frame(message))) => assert!(
+                    message.contains(text),
+                    "{name} must be refused with {text:?}, got: {message}"
+                ),
+                (_, Err(Failure::Envelope(err))) => {
+                    panic!("{name} failed for the wrong reason: {err}")
+                }
+                (_, Err(Failure::Frame(message))) => {
+                    panic!("{name} failed for the wrong reason: {message}")
+                }
             }
             invalid += 1;
         } else {

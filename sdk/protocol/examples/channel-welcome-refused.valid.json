@@ -1,0 +1,8 @@
+{
+  "type": "refused",
+  "error": {
+    "code": "invalid_request",
+    "message": "the folder isn't a BetterStudio project: .betterstudio/project.json is missing",
+    "retriable": false
+  }
+}

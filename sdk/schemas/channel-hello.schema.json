@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hello",
+  "description": "The first frame on a connection, from the client (decision 0006 rule 4). Unknown fields are\nrefused.",
+  "type": "object",
+  "properties": {
+    "access": {
+      "description": "The access the client asks for. It gets the lower of this and the project's `max_access`.",
+      "$ref": "#/$defs/AccessLevel"
+    },
+    "client": {
+      "description": "Who is connecting.",
+      "$ref": "#/$defs/ClientName"
+    },
+    "project_root": {
+      "description": "The project folder the session works on. An absolute path.",
+      "type": "string"
+    },
+    "protocol_version": {
+      "description": "The channel protocol version the client speaks; `1` today.",
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1
+    },
+    "scope": {
+      "description": "The resources the session may touch; empty means the whole project. No duplicates.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ResourceRef"
+      },
+      "uniqueItems": true
+    },
+    "type": {
+      "description": "Always `hello`.",
+      "$ref": "#/$defs/HelloType"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "protocol_version",
+    "client",
+    "project_root",
+    "access"
+  ],
+  "$defs": {
+    "AccessLevel": {
+      "description": "What a session may do (decision 0006 rule 8). `read_only` is lower than `read_write`, so the\ngranted level is the lower (`min`) of what a client asks for and the project's `max_access`.",
+      "oneOf": [
+        {
+          "description": "`read_only`: may run read-only operations only.",
+          "type": "string",
+          "const": "read_only"
+        },
+        {
+          "description": "`read_write`: may also run operations that change the project or the daemon.",
+          "type": "string",
+          "const": "read_write"
+        }
+      ]
+    },
+    "ClientName": {
+      "description": "Who is connecting, as the client says.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The client's name, such as `betterstudio-cli`.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The client's version.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version"
+      ]
+    },
+    "HelloType": {
+      "description": "The `type` of a [`Hello`]: always `hello`.",
+      "oneOf": [
+        {
+          "description": "`hello`.",
+          "type": "string",
+          "const": "hello"
+        }
+      ]
+    },
+    "ResourceId": {
+      "description": "A resource's stable ID within its kind (spec §23), not a display name: 1–1024 characters, no control characters or invisible formatting characters (Unicode category Cf, U+2028, U+2029).",
+      "type": "string",
+      "maxLength": 1024,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u0600-\\u0605\\u061C\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u180E\\u200B-\\u200F\\u2028-\\u202E\\u2060-\\u2064\\u2066-\\u206F\\uFEFF\\uFFF9-\\uFFFB\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*(?![\\s\\S])"
+    },
+    "ResourceKind": {
+      "description": "The domain a resource ID lives in, such as `file` or `studio_instance`: 1–64 lowercase letters, digits and `_`, starting with a letter.",
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9_]*(?![\\s\\S])"
+    },
+    "ResourceRef": {
+      "description": "A resource, named by its stable ID within a domain rather than by a display name (spec §23).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The resource's stable ID within that domain.",
+          "$ref": "#/$defs/ResourceId"
+        },
+        "kind": {
+          "description": "The domain the ID lives in, such as `file` or `studio_instance`.",
+          "$ref": "#/$defs/ResourceKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id"
+      ]
+    }
+  }
+}

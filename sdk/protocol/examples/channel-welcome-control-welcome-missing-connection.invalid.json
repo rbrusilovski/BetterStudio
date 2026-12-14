@@ -1,0 +1,7 @@
+{
+  "type": "control_welcome",
+  "protocol_version": 1,
+  "envelope_version": 1,
+  "daemon_version": "0.0.0",
+  "max_frame_bytes": 16777216
+}

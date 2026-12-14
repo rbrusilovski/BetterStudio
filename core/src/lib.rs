@@ -1,5 +1,26 @@
-//! BetterStudio core: the local service, registry, permissions and project identity (spec §26).
+//! BetterStudio core: the local service, registry, permissions and project identity (spec §26,
+//! decision 0006).
+//!
+//! - [`project`]: project identity, `.betterstudio/project.json` (0006 rule 6).
+//! - [`paths`]: a project's roots and path scoping (0006 rule 7).
+//! - [`session`] and [`permissions`]: sessions, access levels and the checks before any handler
+//!   runs (0006 rule 8).
+//! - [`registry`] and [`ops`]: the operation registry and the built-in operations (0006 rule 9).
+//! - [`dispatch`]: the one entry point from request bytes to a valid result (0006 rules 4 and 10).
+//! - [`channel`]: the daemon's side of the channel: socket or named pipe, handshake, frames
+//!   (0006 rules 2–5).
+//! - [`state`]: daemon-wide state, including the shutdown flag (0006 rule 5).
 
 // Decision 0003: on Windows, only the MSVC toolchain is supported.
 #[cfg(all(windows, not(target_env = "msvc")))]
 compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
+
+pub mod channel;
+pub mod dispatch;
+pub mod ops;
+pub mod paths;
+pub mod permissions;
+pub mod project;
+pub mod registry;
+pub mod session;
+pub mod state;

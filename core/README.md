@@ -1,0 +1,72 @@
+# betterstudio-core
+
+The BetterStudio core: the local daemon, its operation registry, sessions, permissions, project identity and path scoping (spec §26, decision [0006](../docs/decisions/0006-core-daemon-and-channel.md)).
+
+## Running the daemon
+
+```sh
+cargo run -p betterstudio-core --bin betterstudio-daemon -- run
+```
+
+It runs in the foreground, logs to stderr and stops on Ctrl-C, on SIGTERM (macOS, Linux) or on `daemon.shutdown` from a control connection, or from a `read_write` session that is the only session open (see [Stopping it](#stopping-it)). One daemon serves every project of one OS user. `betterstudio-daemon --help` prints the usage.
+
+Exit codes: `0` stopped cleanly, `1` couldn't start (unsafe socket folder, address too long, bind failed, bad arguments, or the address held by another user), `3` another daemon of this user already answers at the address. A socket folder, socket file or listener (macOS, Linux), or a named pipe (Windows), that belongs to another user is logged as "held by another user" with exit `1`.
+
+## Where it listens
+
+Only the current OS user can connect (0006 rule 3). Clients check the other way too: `betterstudio_sdk::client` refuses to send anything unless the socket's folder is the user's own with mode 0700 and the listening process runs as the same user (macOS, Linux), or the process serving the pipe runs as the same user, compared by SID (Windows).
+
+| OS | Address |
+|---|---|
+| Linux | `$XDG_RUNTIME_DIR/betterstudio/daemon.sock`, or `/tmp/betterstudio-<uid>/daemon.sock` when `XDG_RUNTIME_DIR` isn't set |
+| macOS | `$TMPDIR/betterstudio/daemon.sock`, or `/tmp/betterstudio-<uid>/daemon.sock` when `TMPDIR` isn't set |
+| Windows | the named pipe `\\.\pipe\betterstudio-<SID>`, where `<SID>` is the current user's SID |
+
+`BETTERSTUDIO_DAEMON_ADDR` replaces the address, for the daemon and for clients: a socket path on macOS and Linux, a full pipe name (`\\.\pipe\…`) on Windows. On Unix the socket's folder must be the user's own with mode 0700; the daemon creates it if it is missing, and holds a lock on `<socket name>.lock` there (`daemon.sock.lock`) while it runs, so two daemons starting at once can't both take the address.
+
+The daemon and `betterstudio_sdk::client` compute the same default address; on Windows both read the user's SID through `betterstudio_sdk::windows`.
+
+The channel carries newline-delimited JSON: a `hello` (schema `sdk/schemas/channel-hello.schema.json`), the daemon's `welcome` or `refused` (`channel-welcome.schema.json`), then request and result envelopes (decision 0005), at most 16 MiB per frame. The `welcome` lists the project's roots outside its folder in `roots_outside_project`; a client shows them to the person, since a project file from someone else's repository chooses them.
+
+### Control connections
+
+A connection may open with a `control_hello` instead (`channel-control-hello.schema.json`): protocol version and client, no project. The daemon answers `control_welcome`, which carries the connection's ID in `connection` and no project, session or access fields. A control connection:
+
+- is not a session: it has no project, isn't in the session table and isn't counted by `daemon.status`;
+- may run only `daemon.*` operations; anything else gets `permission_denied`;
+- sends every request with `project` set to `daemon` and `session` set to its `connection` ID, and no `scope` or `idempotency_key`.
+
+`betterstudio_sdk::client::Client::connect_control` opens one. It is for the CLI's `daemon stop` (1.4), run by the person. **The MCP server (1.5) must never open one**: agents work through project sessions.
+
+### Stopping it
+
+`daemon.shutdown` is allowed (decision 0006 rules 5 and 8):
+
+- always from a control connection, whatever sessions are open;
+- from a `read_write` project session only while it is the only session open on the daemon (sessions of every project count). Otherwise it gets `permission_denied` saying how many other sessions are open, with `retriable: true`, and the daemon keeps running;
+- never from a `read_only` session.
+
+The "only session" check and the stop happen under the session table's lock, and once the daemon is stopping it refuses every new `hello` and `control_hello` (`not_connected`), so two sessions can't both find themselves alone. This guards against accidents, such as one agent stopping the daemon under another; it isn't a defence against attacks: any process of the same OS user can open a control connection or kill the daemon.
+
+## Operations
+
+| Operation | Access | What it does |
+|---|---|---|
+| `daemon.status` | read-only | The daemon's version, envelope version, open session count and uptime |
+| `project.info` | read-only | The session's project ID, its roots, the session's access and the project's `max_access` |
+| `daemon.shutdown` | a control connection, or the only `read_write` session open | Stops the daemon after in-flight requests finish (at most 10 s), ending every session of every project |
+
+## Clients
+
+Don't talk to the daemon by hand. The CLI (roadmap 1.4) and the MCP server (1.5) are the real front doors; both build on `betterstudio_sdk::client`, which connects, sends the `hello` and reads results with a timeout. Only the CLI opens control connections. 1.2 adds no CLI commands and no auto-start.
+
+## Tests
+
+```sh
+cargo test -p betterstudio-core --locked                       # everything
+cargo test -p betterstudio-core --locked channel::             # the channel, in-process
+cargo test -p betterstudio-core --locked --test daemon lifecycle_   # the real binary: start, stop, refusals
+cargo test -p betterstudio-core --locked --test daemon e2e_         # two clients on one daemon
+```
+
+`channel::windows::` tests run only on Windows and `channel::unix::` tests only on macOS and Linux; CI runs both.

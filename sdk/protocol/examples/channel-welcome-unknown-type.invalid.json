@@ -1,0 +1,4 @@
+{
+  "type": "accepted",
+  "error": { "code": "invalid_request", "message": "x" }
+}
