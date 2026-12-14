@@ -103,17 +103,17 @@
       "description": "How the destination confirmed the changes (spec §23).",
       "oneOf": [
         {
-          "description": "Not confirmed.",
+          "description": "`none`: not confirmed.",
           "type": "string",
           "const": "none"
         },
         {
-          "description": "The destination confirmed it received the write.",
+          "description": "`destination`: the destination confirmed it received the write.",
           "type": "string",
           "const": "destination"
         },
         {
-          "description": "An independent read of the destination confirmed the state.",
+          "description": "`readback`: an independent read of the destination confirmed the state.",
           "type": "string",
           "const": "readback"
         }
@@ -146,22 +146,22 @@
       "description": "What kind of change was made to a resource.",
       "oneOf": [
         {
-          "description": "The resource was created.",
+          "description": "`created`: the resource was created.",
           "type": "string",
           "const": "created"
         },
         {
-          "description": "The resource's content or properties changed.",
+          "description": "`modified`: the resource's content or properties changed.",
           "type": "string",
           "const": "modified"
         },
         {
-          "description": "The resource was deleted.",
+          "description": "`deleted`: the resource was deleted.",
           "type": "string",
           "const": "deleted"
         },
         {
-          "description": "The resource moved or was renamed, keeping its ID.",
+          "description": "`moved`: the resource moved or was renamed, keeping its ID.",
           "type": "string",
           "const": "moved"
         }
@@ -171,27 +171,27 @@
       "description": "How far a change got, in spec §23's order. Later states compare greater.",
       "oneOf": [
         {
-          "description": "Not applied: planned in a dry run, or not reached in a failed or partial run.",
+          "description": "`planned`: not applied; planned in a dry run, or not reached in a failed or partial run.",
           "type": "string",
           "const": "planned"
         },
         {
-          "description": "Reached its first destination, such as a file on disk.",
+          "description": "`written`: reached its first destination, such as a file on disk.",
           "type": "string",
           "const": "written"
         },
         {
-          "description": "The destination it must reach, such as Studio, received it.",
+          "description": "`synced`: the destination it must reach, such as Studio, received it.",
           "type": "string",
           "const": "synced"
         },
         {
-          "description": "Connected to the things that use it.",
+          "description": "`integrated`: connected to the things that use it.",
           "type": "string",
           "const": "integrated"
         },
         {
-          "description": "An independent read or test confirmed it.",
+          "description": "`verified`: an independent read or test confirmed it.",
           "type": "string",
           "const": "verified"
         }
@@ -201,57 +201,57 @@
       "description": "What kind of error (0005 rule 5). Partial failure is not a code: it is status\n`partially_applied` plus an error saying what stopped it.",
       "oneOf": [
         {
-          "description": "The destination can't do this, for example a missing tool or an older Studio build (§23).",
+          "description": "`capability_unavailable`: the destination can't do this, for example a missing tool or\nan older Studio build (§23).",
           "type": "string",
           "const": "capability_unavailable"
         },
         {
-          "description": "The session, the project settings or the destination refused (§23).",
+          "description": "`permission_denied`: the session, the project settings or the destination refused (§23).",
           "type": "string",
           "const": "permission_denied"
         },
         {
-          "description": "The destination isn't reachable (§23).",
+          "description": "`not_connected`: the destination isn't reachable (§23).",
           "type": "string",
           "const": "not_connected"
         },
         {
-          "description": "`expected_revision` didn't match: a conflict, and the mutation stopped (§13.6, §23).",
+          "description": "`stale_revision`: `expected_revision` didn't match: a conflict, and the mutation stopped\n(§13.6, §23).",
           "type": "string",
           "const": "stale_revision"
         },
         {
-          "description": "The envelope or the operation's input is malformed (§13.6).",
+          "description": "`invalid_request`: the envelope or the operation's input is malformed (§13.6).",
           "type": "string",
           "const": "invalid_request"
         },
         {
-          "description": "No operation has this name.",
+          "description": "`unknown_operation`: no operation has this name.",
           "type": "string",
           "const": "unknown_operation"
         },
         {
-          "description": "The operation or envelope version isn't supported.",
+          "description": "`unsupported_version`: the operation or envelope version isn't supported.",
           "type": "string",
           "const": "unsupported_version"
         },
         {
-          "description": "A path resolves outside the project's configured roots (§13.6).",
+          "description": "`path_outside_project`: a path resolves outside the project's configured roots (§13.6).",
           "type": "string",
           "const": "path_outside_project"
         },
         {
-          "description": "The action needs a person's separate approval, such as an upload or publish (§13.6).",
+          "description": "`approval_required`: the action needs a person's separate approval, such as an upload or\npublish (§13.6).",
           "type": "string",
           "const": "approval_required"
         },
         {
-          "description": "The operation ran out of time; `changes` says what happened (§13.6).",
+          "description": "`timeout`: the operation ran out of time; `changes` says what happened (§13.6).",
           "type": "string",
           "const": "timeout"
         },
         {
-          "description": "A bug or unexpected failure inside BetterStudio.",
+          "description": "`internal`: a bug or unexpected failure inside BetterStudio.",
           "type": "string",
           "const": "internal"
         }
@@ -379,17 +379,17 @@
       "description": "How an operation ended (0005 rule 4).",
       "oneOf": [
         {
-          "description": "Everything asked for was done, with no errors.",
+          "description": "`succeeded`: everything asked for was done, with no errors.",
           "type": "string",
           "const": "succeeded"
         },
         {
-          "description": "Some changes were applied and then something failed; `changes` says which happened.",
+          "description": "`partially_applied`: some changes were applied and then something failed; `changes`\nsays which happened.",
           "type": "string",
           "const": "partially_applied"
         },
         {
-          "description": "Nothing was applied.",
+          "description": "`failed`: nothing was applied.",
           "type": "string",
           "const": "failed"
         }
