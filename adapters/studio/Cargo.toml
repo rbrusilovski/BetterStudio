@@ -7,3 +7,16 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+betterstudio-protocol = { path = "../../sdk/protocol" }
+# The client of Studio's MCP server over stdio (decisions 0003 rule 3, 0007 rule 2). Default
+# features (server, macros, schemars, chrono, base64) aren't needed by a client.
+rmcp = { workspace = true, features = ["client", "transport-child-process"] }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["process", "time", "sync", "rt", "macros", "io-util"] }
+# The per-run part of revision strings (decision 0007 rule 9).
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
