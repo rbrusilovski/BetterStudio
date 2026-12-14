@@ -55,6 +55,7 @@ dependencies = [
 name = "betterstudio-core"
 version = "0.0.0"
 dependencies = [
+ "betterstudio-adapter-studio",
  "betterstudio-protocol",
  "betterstudio-sdk",
  "schemars",
