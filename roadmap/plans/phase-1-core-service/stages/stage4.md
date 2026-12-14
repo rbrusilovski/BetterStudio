@@ -21,12 +21,12 @@
 - *Pass signal:* both `test result: ok`; the drift check passes; the address function's tests show a socket path under 104 bytes for a long `TMPDIR` and a pipe name starting `\\.\pipe\` (Windows test, seen in CI).
 
 **Completion criteria:**
-- [ ] Tests pass; schema files generated, not hand-written
-- [ ] `sdk/protocol/Cargo.toml` dependencies unchanged
+- [x] Tests pass; schema files generated, not hand-written
+- [x] `sdk/protocol/Cargo.toml` dependencies unchanged
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** a35f63c + mechanical 9cecec3. protocol channel:: → 13 passed; gen-schemas reports 6 up to date; sdk drift test passes with and without preserve_order (27 passed).
 
 ---
 
@@ -47,12 +47,12 @@
 
 **Completion criteria:**
 - [ ] Tests pass locally and in CI on both OSes
-- [ ] No `unsafe` outside `channel/windows.rs`, and each `unsafe` block has a `// SAFETY:` comment
-- [ ] New `windows-sys` features named in the worker's report
+- [x] No `unsafe` outside `channel/windows.rs`, and each `unsafe` block has a `// SAFETY:` comment
+- [x] New `windows-sys` features named in the worker's report
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux: core channel:: → 17 passed; sdk client tests 17 passed. unsafe only in channel/windows.rs, 18 blocks with 18 SAFETY comments; no TCP. Windows pipe/DACL and macOS socket tests waiting on CI.
 
 ---
 
@@ -75,9 +75,9 @@
 - [ ] Tests pass locally and in CI
 - [ ] Every test that starts a daemon stops it, even when the test fails (a guard that kills the child on drop), so CI never hangs to its 15-minute limit
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux: --test daemon lifecycle_ → 8 passed (exit 3 for second start, shutdown exit 0, SIGTERM, unsafe folder exit 1, no home path in log). Windows/macOS waiting on CI.
 
 ---
 
@@ -96,9 +96,9 @@
 
 **Completion criteria:**
 - [ ] Tests pass locally and in CI on both OSes
-- [ ] Full chain passes: `cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && cargo test -p betterstudio-sdk --locked --features test-preserve-order`
+- [x] Full chain passes: `cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked && cargo test -p betterstudio-sdk --locked --features test-preserve-order`
 - [ ] CI time for the Test step on each OS is reported, and neither job is near its 15-minute limit
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux: --test daemon e2e_ → 7 passed. Boss full chain: fmt OK, clippy clean, workspace 216 passed 0 failed, no daemon left running. Windows/macOS waiting on CI.

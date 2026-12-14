@@ -78,10 +78,10 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 3.1 | Operation registry | [x] | registry:: → 6 passed. Schema in mechanical 371974a. |
 | 3.2 | Sessions and permission checks | [x] | session:: → 5 passed; permissions:: → 11 passed (run as two filters; cargo takes one). |
 | 3.3 | Dispatcher: dry run, idempotency, result validation | [x] | dispatch:: → 22 passed. Boss full chain: fmt OK, clippy -D warnings clean, workspace 166 passed 0 failed, sdk preserve_order 22 passed. |
-| 4.1 | Handshake and frame types, schemas | [ ] | |
-| 4.2 | Channel: socket and named pipe, same-user only, frame cap | [ ] | |
-| 4.3 | Daemon binary and lifecycle | [ ] | |
-| 4.4 | End-to-end: two clients, one daemon | [ ] | |
+| 4.1 | Handshake and frame types, schemas | [x] | a35f63c + mechanical 9cecec3. protocol channel:: → 13 passed; gen-schemas reports 6 up to date; sdk drift test passes with and without preserve_order (27 passed). |
+| 4.2 | Channel: socket and named pipe, same-user only, frame cap | [~] | Linux: core channel:: → 17 passed; sdk client tests 17 passed. unsafe only in channel/windows.rs, 18 blocks with 18 SAFETY comments; no TCP. Windows pipe/DACL and macOS socket tests waiting on CI. |
+| 4.3 | Daemon binary and lifecycle | [~] | Linux: --test daemon lifecycle_ → 8 passed (exit 3 for second start, shutdown exit 0, SIGTERM, unsafe folder exit 1, no home path in log). Windows/macOS waiting on CI. |
+| 4.4 | End-to-end: two clients, one daemon | [~] | Linux: --test daemon e2e_ → 7 passed. Boss full chain: fmt OK, clippy clean, workspace 216 passed 0 failed, no daemon left running. Windows/macOS waiting on CI. |
 | 5.1 | Full local check and push | [ ] | |
 | 5.2 | Open the PR | [ ] | |
 | 5.3 | Boss review and deep PR review (standard) | [ ] | |
