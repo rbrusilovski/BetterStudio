@@ -9,7 +9,8 @@
 //!   (another daemon, or a process posing as one) the daemon doesn't start.
 //! - A named pipe disappears with its process, so there is no stale file to clean up.
 //!
-//! This is the only file in the crate with `unsafe` code; each block says why it is sound.
+//! This is the only file in the crate with `unsafe` code; each block says why it is sound. The
+//! user SID code it needs is in `betterstudio_sdk::windows`, shared with the SDK client.
 
 use std::ffi::{OsStr, c_void};
 use std::io;
@@ -17,82 +18,17 @@ use std::os::windows::ffi::OsStrExt;
 use std::ptr;
 
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE, LocalFree};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
-use windows_sys::Win32::Security::{
-    GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    TokenUser,
-};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 
 use super::BindError;
 
-/// The current user's SID in string form, such as `S-1-5-21-…`, read from this process's token.
-pub fn current_user_sid() -> io::Result<String> {
-    let mut token: HANDLE = ptr::null_mut();
-    // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no closing; `token` is a valid
-    // place for the new handle, which is closed below.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let sid = token_user_sid(token);
-    // SAFETY: `token` is the open handle OpenProcessToken gave us, closed exactly once.
-    unsafe { CloseHandle(token) };
-    sid
-}
-
-/// Reads the user SID out of an open token handle, as a string.
-fn token_user_sid(token: HANDLE) -> io::Result<String> {
-    let mut needed = 0u32;
-    // SAFETY: a null buffer of length 0 asks only for the size needed, written to `needed`.
-    unsafe { GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed) };
-    if needed == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // A u64 buffer so the TOKEN_USER at its start is aligned.
-    let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
-    // SAFETY: `buffer` holds at least `needed` bytes, as passed, and stays alive while read.
-    let ok = unsafe {
-        GetTokenInformation(
-            token,
-            TokenUser,
-            buffer.as_mut_ptr().cast(),
-            needed,
-            &mut needed,
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the call succeeded, so the buffer starts with an initialised, aligned TOKEN_USER
-    // whose SID points into the same buffer, which outlives this use.
-    let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-    sid_to_string(sid)
-}
-
-/// A SID as a string, such as `S-1-5-21-…`.
-fn sid_to_string(sid: PSID) -> io::Result<String> {
-    let mut text: *mut u16 = ptr::null_mut();
-    // SAFETY: `sid` is a valid SID for the length of this call; on success `text` points to a
-    // NUL-terminated string that LocalAlloc made, freed below.
-    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `text` is NUL-terminated, so every unit up to the NUL can be read.
-    let units = unsafe {
-        let mut len = 0;
-        while *text.add(len) != 0 {
-            len += 1;
-        }
-        std::slice::from_raw_parts(text, len)
-    };
-    let string = String::from_utf16_lossy(units);
-    // SAFETY: `text` came from LocalAlloc inside ConvertSidToStringSidW and is freed once.
-    unsafe { LocalFree(text.cast()) };
-    Ok(string)
-}
+/// The current user's SID in string form (`S-1-5-21-…`). Shared with the SDK client, which
+/// computes the same default pipe name (decision 0006 rule 2).
+pub use betterstudio_sdk::windows::current_user_sid;
 
 /// A self-relative security descriptor that LocalAlloc made, freed on drop.
 #[derive(Debug)]
@@ -239,7 +175,9 @@ mod tests {
     use betterstudio_protocol::channel::{
         AddressEnv, AddressOs, AddressUser, PIPE_PREFIX, resolve_address,
     };
+    use betterstudio_sdk::windows::sid_to_string;
     use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
     use windows_sys::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
@@ -283,6 +221,15 @@ mod tests {
         };
         assert!(name.starts_with(r"\\.\pipe\"), "{name}");
         assert_eq!(name, format!(r"\\.\pipe\betterstudio-{sid}"));
+    }
+
+    /// The SDK client's default address is the daemon's: both read the same SID and the same
+    /// `BETTERSTUDIO_DAEMON_ADDR` (decision 0006 rule 2).
+    #[tokio::test]
+    async fn the_sdk_default_address_is_the_daemons() {
+        let daemon = crate::channel::daemon_address().unwrap();
+        let client = betterstudio_sdk::client::default_address().await.unwrap();
+        assert_eq!(client, daemon);
     }
 
     /// The pipe's DACL, read back from the live pipe with GetSecurityInfo, has exactly one
@@ -344,7 +291,9 @@ mod tests {
             )
         };
         assert_eq!(ace_type, ACCESS_ALLOWED_ACE_TYPE, "an allow entry");
-        assert_eq!(sid_to_string(sid).unwrap(), current_user_sid().unwrap());
+        // SAFETY: `sid` points into the DACL, alive while `descriptor` is, for this call.
+        let sid = unsafe { sid_to_string(sid) }.unwrap();
+        assert_eq!(sid, current_user_sid().unwrap());
 
         // SAFETY: `descriptor` came from GetSecurityInfo's LocalAlloc; nothing uses `dacl` after.
         unsafe { LocalFree(descriptor) };

@@ -6,3 +6,5 @@ compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/s
 
 pub mod client;
 pub mod schemas;
+#[cfg(windows)]
+pub mod windows;

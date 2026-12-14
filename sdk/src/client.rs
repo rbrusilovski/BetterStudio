@@ -9,8 +9,9 @@
 //! pipe server's user SID is not built yet.
 //!
 //! This is what the CLI (1.4) and the MCP server (1.5) build on. It depends on
-//! `betterstudio-protocol` and tokio, never on `betterstudio-core`: clients reach the daemon only
-//! through the channel.
+//! `betterstudio-protocol`, tokio and, on Windows, `windows-sys` (through
+//! [`crate::windows`]), never on `betterstudio-core`: clients reach the daemon only through the
+//! channel.
 //!
 //! ```no_run
 //! # async fn example() -> Result<(), betterstudio_sdk::client::ClientError> {
@@ -33,8 +34,6 @@ use std::io;
 use std::pin::Pin;
 use std::time::Duration;
 
-#[cfg(windows)]
-use betterstudio_protocol::channel::ADDRESS_ENV;
 use betterstudio_protocol::channel::{
     Address, AddressEnv, AddressError, AddressOs, AddressUser, FrameDecoder, Hello, HelloReply,
     MAX_FRAME_BYTES, UNREADABLE_OPERATION, Welcome, encode_frame, resolve_address,
@@ -127,10 +126,8 @@ impl From<io::Error> for ClientError {
 }
 
 /// The daemon's address for this user (decision 0006 rule 2): `BETTERSTUDIO_DAEMON_ADDR` if
-/// set, otherwise the OS default.
-///
-/// On Windows the default pipe name holds the user's SID, which this crate can't read without a
-/// Windows API dependency; there it needs `BETTERSTUDIO_DAEMON_ADDR` for now.
+/// set, otherwise the OS default: on Windows `\\.\pipe\betterstudio-<SID>`, from the current
+/// user's SID, the same name the daemon computes.
 pub async fn default_address() -> Result<Address, ClientError> {
     resolve_default(&AddressEnv::from_process()).await
 }
@@ -188,14 +185,8 @@ pub fn check_server_uid(own_uid: u32, server_uid: u32) -> Result<(), ClientError
 
 #[cfg(windows)]
 async fn resolve_default(env: &AddressEnv) -> Result<Address, ClientError> {
-    if env.override_address.is_none() {
-        return Err(ClientError::Address(AddressError::BadUser(format!(
-            "set {ADDRESS_ENV} to the daemon's pipe name; this client can't read the user's SID yet"
-        ))));
-    }
-    // The override replaces the address, so the SID isn't read.
-    resolve_address(AddressOs::current(), env, AddressUser::Sid("S-1-0-0"))
-        .map_err(ClientError::Address)
+    let sid = crate::windows::current_user_sid()?;
+    resolve_address(AddressOs::current(), env, AddressUser::Sid(&sid)).map_err(ClientError::Address)
 }
 
 trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
