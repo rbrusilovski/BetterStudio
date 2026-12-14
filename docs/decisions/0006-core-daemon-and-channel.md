@@ -1,6 +1,6 @@
 # 0006. Core daemon: channel, sessions and project identity
 
-- **Status:** proposed
+- **Status:** accepted (by Rik, 2026-12-14)
 - **Date:** 2026-12-14
 - **Proposed by:** Rik
 - **Roadmap IDs:** 1.2 (shapes 1.4, 1.5 and F.2)

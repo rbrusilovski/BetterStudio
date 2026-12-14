@@ -129,3 +129,4 @@ Stated defaults, not yet settled by a person. Decision 0006 records each one and
 |---|---|---|
 | 2026-12-14 | Plan created | Rik asked for a plan and boss loop for 1.2, with a deep PR review at standard level once the PR is done |
 | 2026-12-14 | Rik chose: refuse project roots that contain the home folder (0006 rule 6); add `windows-sys` (Windows-only) to `betterstudio-sdk` for the default pipe address and the pipe server SID check. `unsafe` now also in `sdk/src/windows.rs` | Deep PR review fixes 1 and 7 and re-review question |
+| 2026-12-14 | Rik accepted decision 0006 after the final review (ready to merge at e0d8387) | Rik's request in the project thread |
