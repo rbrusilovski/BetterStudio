@@ -1,6 +1,6 @@
 # 0005. Operation envelope: request and result
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-14
 - **Proposed by:** Rik's agent
 - **Roadmap IDs:** 1.1 (shapes 1.2–1.5 and 1.8)
