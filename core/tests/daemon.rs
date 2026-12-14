@@ -323,6 +323,58 @@ async fn lifecycle_bad_arguments_exit_1_and_help_exits_0() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_concurrent_starts_leave_exactly_one_daemon() {
+    for round in 0..3 {
+        let address = TestAddress::new();
+        let mut daemons: Vec<Daemon> = (0..6).map(|_| Daemon::spawn(&address)).collect();
+        let deadline = Instant::now() + TIMEOUT;
+        let mut exits = Vec::new();
+        loop {
+            exits.clear();
+            for daemon in &mut daemons {
+                if let Some(status) = daemon.child.try_wait().unwrap() {
+                    exits.push(status.code());
+                }
+            }
+            if exits.len() >= daemons.len() - 1 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "round {round}: only {} of the extra daemons exited",
+                exits.len()
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            exits,
+            vec![Some(EXIT_ALREADY_RUNNING); daemons.len() - 1],
+            "round {round}"
+        );
+        // The one left answers, and keeps running.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let running = daemons
+            .iter_mut()
+            .map(Daemon::is_running)
+            .filter(|r| *r)
+            .count();
+        assert_eq!(running, 1, "round {round}");
+        let project = project_dir(AccessLevel::ReadOnly);
+        let deadline = Instant::now() + TIMEOUT;
+        while connect(&address, &project, AccessLevel::ReadOnly)
+            .await
+            .is_err()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "round {round}: the winner answers"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn lifecycle_stale_socket_is_replaced() {
