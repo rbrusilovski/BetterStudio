@@ -214,10 +214,8 @@ impl Fake {
                         "serverInfo": { "name": "RobloxStudio", "version": "1.0.0" }
                     }),
                 );
-                if self.scenario == "die_after_initialize" {
-                    return false;
-                }
-                true
+                // die_after_initialize: exit once initialize is answered.
+                self.scenario != "die_after_initialize"
             }
             "notifications/initialized" | "notifications/cancelled" => true,
             "ping" => {
@@ -269,7 +267,10 @@ impl Fake {
                 if let Some(hash) = t.remove("description_sha256") {
                     t.insert(
                         "description".into(),
-                        json!(format!("Recorded description, SHA-256 {}", hash.as_str().unwrap())),
+                        json!(format!(
+                            "Recorded description, SHA-256 {}",
+                            hash.as_str().unwrap()
+                        )),
                     );
                 }
                 if altered && t["name"] == "inspect_instance" {
@@ -351,7 +352,10 @@ impl Fake {
                 return (false, r#"{"studios":[]}"#.into());
             }
             let recorded: Value = serde_json::from_str(LIST_STUDIOS).unwrap();
-            return (false, recorded["replies"][0]["text"].as_str().unwrap().into());
+            return (
+                false,
+                recorded["replies"][0]["text"].as_str().unwrap().into(),
+            );
         }
         let sid = args["studio_id"].as_str().unwrap_or("");
         if sid != STUDIO_ID || self.scenario == "no_studios" {
@@ -381,7 +385,10 @@ impl Fake {
             .world
             .iter()
             .filter(|(p, _)| parent_of(p) == Some(path))
-            .flat_map(|(p, v)| v.iter().map(move |i| json!({ "path": p, "className": i.class })))
+            .flat_map(|(p, v)| {
+                v.iter()
+                    .map(move |i| json!({ "path": p, "className": i.class }))
+            })
             .collect();
         let mut props = inst.properties.clone();
         if self.scenario == "changing_values"

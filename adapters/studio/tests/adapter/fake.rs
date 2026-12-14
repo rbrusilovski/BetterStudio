@@ -107,11 +107,7 @@ fn every_fixture_parses_and_names_its_source() {
                 path.display()
             );
             for banned in ["5f128d87", "44af69ed", "/Users/", "/home/", "C:\\Users"] {
-                assert!(
-                    !text.contains(banned),
-                    "{} holds {banned}",
-                    path.display()
-                );
+                assert!(!text.contains(banned), "{} holds {banned}", path.display());
             }
             seen += 1;
         }

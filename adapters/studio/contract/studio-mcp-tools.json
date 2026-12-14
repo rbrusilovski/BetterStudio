@@ -1,0 +1,195 @@
+{
+  "about": "The allowlisted tools of Roblox Studio's MCP server that BetterStudio was built against: names and input schemas only, without description or title keywords (decision 0007 rule 5). Change it only after a live run shows a change, in its own commit.",
+  "sources": [
+    "spikes/studio-bridge/evidence/fixture-0.6-windows/preflight.json at f0281a1 (0.6, Windows)",
+    "spikes/studio-bridge/evidence/failures/AB-recovery-preflight.json at bbb6a23 (0.2, macOS, after restart)",
+    "spikes/studio-bridge/evidence/preflight.json at bbb6a23 (0.2, macOS, first launch)"
+  ],
+  "tools": {
+    "list_roblox_studios": {
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    "get_studio_state": {
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "studio_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "studio_id"
+        ]
+      }
+    },
+    "search_game_tree": {
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "datamodel_type": {
+            "enum": [
+              "Edit",
+              "Client",
+              "Server"
+            ],
+            "type": "string"
+          },
+          "head_limit": {
+            "type": "number"
+          },
+          "instance_type": {
+            "type": "string"
+          },
+          "keywords": {
+            "type": "string"
+          },
+          "max_depth": {
+            "type": "number"
+          },
+          "path": {
+            "type": "string"
+          },
+          "studio_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "datamodel_type",
+          "studio_id"
+        ]
+      }
+    },
+    "inspect_instance": {
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "studio_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "studio_id"
+        ]
+      }
+    },
+    "execute_luau": {
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "datamodel_type": {
+            "enum": [
+              "Edit",
+              "Client",
+              "Server"
+            ],
+            "type": "string"
+          },
+          "studio_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "datamodel_type",
+          "studio_id"
+        ]
+      }
+    },
+    "script_read": {
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "end_line_one_indexed_inclusive": {
+            "type": "integer"
+          },
+          "should_read_entire_file": {
+            "type": "boolean"
+          },
+          "start_line_one_indexed": {
+            "type": "integer"
+          },
+          "studio_id": {
+            "type": "string"
+          },
+          "target_file": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "studio_id",
+          "target_file"
+        ]
+      }
+    },
+    "start_stop_play": {
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "is_start": {
+            "type": "boolean"
+          },
+          "studio_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "is_start",
+          "studio_id"
+        ]
+      }
+    },
+    "get_console_output": {
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "studio_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "studio_id"
+        ]
+      }
+    },
+    "screen_capture": {
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "camera_position": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "capture_id": {
+            "type": "string"
+          },
+          "look_at_position": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "studio_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "capture_id",
+          "studio_id"
+        ]
+      }
+    }
+  }
+}
