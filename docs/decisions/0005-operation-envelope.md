@@ -122,9 +122,11 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
    | `ProjectId`, `SessionId`, `EvidenceId`, `IdempotencyKey` | ASCII letters, digits, `_` and `-`, starting with a letter or digit: `^[A-Za-z0-9][A-Za-z0-9_-]*(?![\s\S])` (a UUID or ULID fits) | 1–128 |
    | `OperationName` | Two or more dotted lowercase segments, each starting with a letter: `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+(?![\s\S])`, for example `sync.status` or `animation.contact_analysis`. The first segment is the family (§13.3 MCP families); MCP tool names allow these characters | 3–128 |
    | `OperationVersion` | Positive integer | 1 to 2³²−1 |
-   | `Revision` | Opaque: any characters except control characters (U+0000–U+001F, U+007F–U+009F), compared exactly. The core picks the form (0003 rule 8) | 1–256 |
+   | `Revision` | Opaque: any characters except control characters and invisible formatting characters (below), compared exactly. The core picks the form (0003 rule 8) | 1–256 |
    | `ResourceKind` | Lowercase snake_case: `^[a-z][a-z0-9_]*(?![\s\S])` | 1–64 |
-   | `ResourceId` | Any characters except control characters | 1–1024 |
+   | `ResourceId` | Opaque: any characters except control characters and invisible formatting characters (below) | 1–1024 |
+
+   An opaque ID must not contain control characters (general category Cc: U+0000–U+001F, U+007F–U+009F), invisible formatting characters (every general category Cf character, for example U+00AD soft hyphen, U+200B zero-width space, U+200E/U+200F direction marks, U+202A–U+202E bidi embeddings and overrides, U+2066–U+2069 bidi isolates, U+FEFF and the U+E0000 tag characters), or U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR. Invisible characters can make two different IDs look the same, or one look like another, in logs or review, so Rik decided on 2026-12-14 to exclude them. The Cf list is Unicode 15.1's, as Python 3.13's `unicodedata` reports it; one table in `sdk/protocol/src/ids.rs` (`OPAQUE_EXCLUDED`) holds every excluded range and builds both the Rust check and the pattern. The pattern lists the ranges in a negated class: `\uXXXX` escapes for the Basic Multilingual Plane and the characters themselves above it (written as `\uXXXX\uXXXX` escape pairs in the schema files' JSON), because no escape for an astral code point means the same in Rust's `jsonschema`, Python's `re` and ECMAScript. An ECMAScript reader must compile it with the `u` flag, as JSON Schema validators such as Ajv do.
 
    Each pattern ends with `(?![\s\S])` ("no character follows") rather than `$`, because Python's `re`, and so Python's `jsonschema`, lets `$` match before a trailing newline and would accept `"proj\n"`. The lookahead means the end of the string in Rust's `jsonschema`, Python and ECMAScript alike.
 
@@ -231,3 +233,4 @@ So the request schema uses rmcp's input settings and the result schema its outpu
 ## Changes after acceptance
 
 - **2026-12-14, before merge:** Rik added the change state `unknown` (rule 3, R12, the `timeout` and `not_connected` rows in rule 5) and the rule that an ID is never used directly as a file or folder name (rule 6). Nothing had shipped with envelope version 1, so `envelope_version` stays `1` (rule 8 would otherwise ask for a bump).
+- **2026-12-14, before merge:** Rik decided that opaque IDs (`Revision`, `ResourceId`) also exclude invisible formatting characters: every Unicode category Cf character, plus U+2028 and U+2029 (rule 6). Before, they excluded only control characters. Nothing had shipped with envelope version 1, so `envelope_version` stays `1`.

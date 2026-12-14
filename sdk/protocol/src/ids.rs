@@ -1,6 +1,9 @@
 //! Typed identifiers the envelope carries (decision 0005 rule 6).
 //!
 //! Each type checks its value when it is built or deserialized, so a malformed ID can't exist.
+//! Opaque IDs ([`Revision`], [`ResourceId`]) may hold any character except control characters and
+//! invisible formatting characters (see `OPAQUE_EXCLUDED`), so two IDs that look the same in a
+//! log or a review are the same ID.
 //! Each type's JSON Schema carries the same limits (`pattern`, `minLength`, `maxLength`,
 //! `minimum`), so a reader in another language enforces the same rules.
 //!
@@ -45,6 +48,79 @@ macro_rules! end {
     };
 }
 
+/// The characters an opaque ID ([`Revision`], [`ResourceId`]) must not contain, as inclusive
+/// ranges in ascending order. This one table builds both [`Format::Opaque`]'s check and its JSON
+/// Schema `pattern`.
+///
+/// It holds the control characters (general category Cc), every invisible formatting character
+/// (general category Cf, Unicode 15.1, as Python 3.13's `unicodedata.category` reports it), and
+/// U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR. Invisible characters, such as a
+/// zero-width space or a right-to-left override, can make two different IDs look the same, or one
+/// ID look like another, in logs or review (decision 0005 rule 6, Rik, 2026-12-14). Adjacent
+/// ranges are merged: U+2028–U+2029 and the Cf range U+202A–U+202E are one entry.
+const OPAQUE_EXCLUDED: &[(char, char)] = &[
+    ('\u{0000}', '\u{001F}'),   // Cc: C0 controls
+    ('\u{007F}', '\u{009F}'),   // Cc: DELETE and C1 controls
+    ('\u{00AD}', '\u{00AD}'),   // Cf: soft hyphen
+    ('\u{0600}', '\u{0605}'),   // Cf: Arabic number signs
+    ('\u{061C}', '\u{061C}'),   // Cf: Arabic letter mark
+    ('\u{06DD}', '\u{06DD}'),   // Cf: Arabic end of ayah
+    ('\u{070F}', '\u{070F}'),   // Cf: Syriac abbreviation mark
+    ('\u{0890}', '\u{0891}'),   // Cf: Arabic pound and piastre marks above
+    ('\u{08E2}', '\u{08E2}'),   // Cf: Arabic disputed end of ayah
+    ('\u{180E}', '\u{180E}'),   // Cf: Mongolian vowel separator
+    ('\u{200B}', '\u{200F}'),   // Cf: zero-width space, joiners, LRM, RLM
+    ('\u{2028}', '\u{202E}'), // Zl, Zp: line and paragraph separators; Cf: bidi embeddings and overrides
+    ('\u{2060}', '\u{2064}'), // Cf: word joiner, invisible operators
+    ('\u{2066}', '\u{206F}'), // Cf: bidi isolates, deprecated format characters
+    ('\u{FEFF}', '\u{FEFF}'), // Cf: zero-width no-break space (byte-order mark)
+    ('\u{FFF9}', '\u{FFFB}'), // Cf: interlinear annotation characters
+    ('\u{110BD}', '\u{110BD}'), // Cf: Kaithi number sign
+    ('\u{110CD}', '\u{110CD}'), // Cf: Kaithi number sign above
+    ('\u{13430}', '\u{1343F}'), // Cf: Egyptian hieroglyph format controls
+    ('\u{1BCA0}', '\u{1BCA3}'), // Cf: shorthand format controls
+    ('\u{1D173}', '\u{1D17A}'), // Cf: musical symbol beam, tie, slur and phrase controls
+    ('\u{E0001}', '\u{E0001}'), // Cf: language tag
+    ('\u{E0020}', '\u{E007F}'), // Cf: tag characters
+];
+
+/// Whether an opaque ID must not contain `c`.
+fn is_opaque_excluded(c: char) -> bool {
+    OPAQUE_EXCLUDED
+        .iter()
+        .any(|&(first, last)| (first..=last).contains(&c))
+}
+
+/// The regular expression character class that matches one character *not* in
+/// [`OPAQUE_EXCLUDED`].
+///
+/// A code point in the Basic Multilingual Plane is written `\uXXXX`. One above it is written as
+/// the character itself: no escape for it means the same in Rust's `jsonschema`, Python's `re`
+/// (which has no `\u{...}`) and ECMAScript (where `\U...` doesn't exist). A literal astral
+/// character is one code point in all three, given ECMAScript's `u` flag, which JSON Schema
+/// validators such as Ajv use. The schema files write it as a JSON `\uXXXX\uXXXX` escape so it
+/// stays visible there.
+fn opaque_class() -> String {
+    let mut class = String::from("[^");
+    for &(first, last) in OPAQUE_EXCLUDED {
+        push_class_char(&mut class, first);
+        if last != first {
+            class.push('-');
+            push_class_char(&mut class, last);
+        }
+    }
+    class.push(']');
+    class
+}
+
+fn push_class_char(class: &mut String, c: char) {
+    if u32::from(c) <= 0xFFFF {
+        class.push_str(&format!("\\u{:04X}", u32::from(c)));
+    } else {
+        class.push(c);
+    }
+}
+
 /// The characters a string identifier may contain. Each format has a checker and the regular
 /// expression that says the same thing in its JSON Schema; the `schema_files` test in
 /// `betterstudio-sdk` checks that the two agree.
@@ -56,7 +132,8 @@ enum Format {
     DottedName,
     /// A lowercase ASCII letter, then lowercase letters, digits and `_`.
     SnakeCase,
-    /// Anything except control characters.
+    /// Anything except the characters in [`OPAQUE_EXCLUDED`]: control characters and invisible
+    /// formatting characters.
     Opaque,
 }
 
@@ -65,12 +142,14 @@ impl Format {
     ///
     /// Each ends with `end!()`, `(?![\s\S])`, not `$`: Python's `re` (and so its `jsonschema`) lets `$` match
     /// before a trailing newline, which would accept `"proj\n"`.
-    fn pattern(self) -> &'static str {
+    fn pattern(self) -> String {
         match self {
-            Format::Simple => concat!("^[A-Za-z0-9][A-Za-z0-9_-]*", end!()),
-            Format::DottedName => concat!(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+", end!()),
-            Format::SnakeCase => concat!("^[a-z][a-z0-9_]*", end!()),
-            Format::Opaque => concat!(r"^[^\u0000-\u001F\u007F-\u009F]*", end!()),
+            Format::Simple => concat!("^[A-Za-z0-9][A-Za-z0-9_-]*", end!()).to_string(),
+            Format::DottedName => {
+                concat!(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+", end!()).to_string()
+            }
+            Format::SnakeCase => concat!("^[a-z][a-z0-9_]*", end!()).to_string(),
+            Format::Opaque => format!("^{}*{}", opaque_class(), end!()),
         }
     }
 
@@ -87,7 +166,7 @@ impl Format {
                 segments.len() >= 2 && segments.iter().all(|segment| is_snake_case(segment))
             }
             Format::SnakeCase => is_snake_case(value),
-            Format::Opaque => !value.chars().any(char::is_control),
+            Format::Opaque => !value.chars().any(is_opaque_excluded),
         };
         if ok {
             return Ok(());
@@ -103,7 +182,10 @@ impl Format {
             Format::SnakeCase => {
                 "must be lowercase letters, digits and '_', starting with a letter"
             }
-            Format::Opaque => "must not contain control characters",
+            Format::Opaque => {
+                "must not contain control characters, invisible formatting characters (Unicode \
+                 category Cf) or U+2028/U+2029"
+            }
         })
     }
 }
@@ -244,7 +326,7 @@ string_id!(
     Revision,
     Format::Opaque,
     256,
-    " A revision of a project or resource. Opaque: compare exactly, never parse. 1–256 characters, no control characters."
+    " A revision of a project or resource. Opaque: compare exactly, never parse. 1–256 characters, no control characters or invisible formatting characters (Unicode category Cf, U+2028, U+2029)."
 );
 
 string_id!(
@@ -258,7 +340,7 @@ string_id!(
     ResourceId,
     Format::Opaque,
     1024,
-    " A resource's stable ID within its kind (spec §23), not a display name: 1–1024 characters, no control characters."
+    " A resource's stable ID within its kind (spec §23), not a display name: 1–1024 characters, no control characters or invisible formatting characters (Unicode category Cf, U+2028, U+2029)."
 );
 
 /// An operation's version: a positive integer. Each operation numbers its own versions.
@@ -466,6 +548,87 @@ mod tests {
         for value in ["", too_long.as_str(), "a\rb", "\u{1b}[31m"] {
             assert_refused(ResourceId::parse(value), "ResourceId", value);
         }
+    }
+
+    #[test]
+    fn opaque_excluded_table_is_sorted_and_merged() {
+        for &(first, last) in OPAQUE_EXCLUDED {
+            assert!(first <= last, "{first:?}..={last:?} is backwards");
+        }
+        for pair in OPAQUE_EXCLUDED.windows(2) {
+            let (_, last) = pair[0];
+            let (next, _) = pair[1];
+            // Ascending, not overlapping, and not adjacent (adjacent ranges are merged).
+            assert!(
+                u32::from(last) + 1 < u32::from(next),
+                "{last:?} and {next:?} overlap, touch or are out of order"
+            );
+        }
+        // 65 Cc + 170 Cf (Unicode 15.1, Python 3.13 `unicodedata.category`) + U+2028, U+2029.
+        let total: u32 = OPAQUE_EXCLUDED
+            .iter()
+            .map(|&(first, last)| u32::from(last) - u32::from(first) + 1)
+            .sum();
+        assert_eq!(total, 65 + 170 + 2);
+    }
+
+    #[test]
+    fn opaque_ids_refuse_every_excluded_character() {
+        for &(first, last) in OPAQUE_EXCLUDED {
+            for c in first..=last {
+                let value = format!("r{c}1");
+                assert_refused(Revision::parse(value.as_str()), "Revision", &value);
+                assert_refused(ResourceId::parse(value.as_str()), "ResourceId", &value);
+            }
+            // The allowed neighbours on each side (where they exist and are not excluded).
+            let before = u32::from(first).checked_sub(1).and_then(char::from_u32);
+            let after = char::from_u32(u32::from(last) + 1);
+            for c in [before, after].into_iter().flatten() {
+                if !is_opaque_excluded(c) {
+                    Revision::parse(format!("r{c}1")).unwrap();
+                    ResourceId::parse(format!("r{c}1")).unwrap();
+                }
+            }
+        }
+        // Cross-check with literals, independent of the table's own ranges.
+        for c in [
+            '\u{AD}',    // soft hyphen
+            '\u{200B}',  // zero-width space
+            '\u{200E}',  // left-to-right mark
+            '\u{202E}',  // right-to-left override
+            '\u{2028}',  // line separator
+            '\u{2029}',  // paragraph separator
+            '\u{2066}',  // left-to-right isolate
+            '\u{FEFF}',  // zero-width no-break space
+            '\u{E0001}', // language tag
+            '\u{E007F}', // cancel tag
+        ] {
+            assert!(is_opaque_excluded(c), "{c:?}");
+            let value = format!("r{c}1");
+            assert_refused(Revision::parse(value.as_str()), "Revision", &value);
+        }
+        for value in [
+            "r1😀",
+            "\u{A0}",
+            "\u{2027}",
+            "\u{202F}",
+            "\u{E0000}x",
+            "中文",
+        ] {
+            Revision::parse(value).unwrap();
+            ResourceId::parse(value).unwrap();
+        }
+        let err = Revision::parse("r\u{202E}1").unwrap_err();
+        assert!(err.to_string().contains("invisible formatting"), "{err}");
+    }
+
+    #[test]
+    fn opaque_pattern_escapes_the_basic_plane_and_keeps_astral_literals() {
+        let pattern = Format::Opaque.pattern();
+        assert!(pattern.starts_with(r"^[^\u0000-\u001F\u007F-\u009F\u00AD"));
+        assert!(pattern.contains(r"\u2028-\u202E"));
+        assert!(pattern.contains("\u{E0001}\u{E0020}-\u{E007F}]*"));
+        assert!(pattern.ends_with(end!()));
     }
 
     #[test]

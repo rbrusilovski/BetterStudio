@@ -61,7 +61,8 @@ pub fn output_schema<T: JsonSchema>() -> schemars::Schema {
 }
 
 /// Renders entries as file name → contents: pretty-printed JSON with LF line endings and
-/// exactly one trailing newline, so the files compare equal on every OS.
+/// exactly one trailing newline, so the files compare equal on every OS. Characters outside the
+/// Basic Multilingual Plane are written as JSON `\uXXXX\uXXXX` escapes (see `escape_astral`).
 pub fn render(entries: &[SchemaEntry]) -> BTreeMap<String, String> {
     entries
         .iter()
@@ -77,9 +78,31 @@ pub fn render(entries: &[SchemaEntry]) -> BTreeMap<String, String> {
                 schemars::Schema::try_from(value).expect("sorting keys keeps a valid schema");
             let json = serde_json::to_string_pretty(&schema)
                 .expect("a JSON Schema value always serializes");
-            (format!("{}{SCHEMA_SUFFIX}", entry.name), json + "\n")
+            (
+                format!("{}{SCHEMA_SUFFIX}", entry.name),
+                escape_astral(&json) + "\n",
+            )
         })
         .collect()
+}
+
+/// Rewrites every character above U+FFFF as a JSON UTF-16 escape pair, which reads back as the
+/// same character. Opaque ID patterns (decision 0005 rule 6) hold astral characters literally,
+/// because no escape for them means the same in Rust, Python and ECMAScript regular expressions;
+/// some of those are invisible tag characters, and the escape keeps them visible in the file.
+/// Outside strings, JSON is ASCII, so this only touches string contents.
+fn escape_astral(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if u32::from(c) <= 0xFFFF {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    out
 }
 
 /// Reads every `*.schema.json` file in `dir` byte for byte, so a copy saved with CRLF line
@@ -221,6 +244,16 @@ mod tests {
             .iter()
             .map(|(name, contents)| (name.to_string(), contents.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn render_escapes_astral_characters() {
+        assert_eq!(
+            escape_astral("\"a\u{E0001}😀é\""),
+            r#""a\udb40\udc01\ud83d\ude00é""#
+        );
+        let back: String = serde_json::from_str(&escape_astral("\"\u{E0001}😀\"")).unwrap();
+        assert_eq!(back, "\u{E0001}😀");
     }
 
     #[test]

@@ -315,7 +315,14 @@ fn id_patterns_in_the_files_agree_with_the_rust_types() {
         "del\u{7f}",
         "c1\u{85}",
         "\u{a0}nbsp is fine",
-        "\u{2028}line separator is not a control character",
+        // Invisible formatting characters (decision 0005 rule 6).
+        "r\u{202E}1",
+        "r\u{200B}1",
+        "r\u{2028}1",
+        "r\u{2029}1",
+        "\u{FEFF}r1",
+        "r1\u{E0001}",
+        "r1😀",
         "r1\n",
         "r1\r\n",
         &long_256,
@@ -377,4 +384,72 @@ fn id_patterns_in_the_files_agree_with_the_rust_types() {
         |v| ResourceId::parse(v).is_ok(),
         &opaque,
     );
+
+    // The edges of every range an opaque ID excludes, and the allowed neighbour on each side.
+    // Written out here, not taken from the Rust table, so the test also checks the table.
+    let edges = opaque_edge_samples();
+    let edges: Vec<&str> = edges.iter().map(|(sample, _)| sample.as_str()).collect();
+    for (sample, allowed) in opaque_edge_samples() {
+        assert_eq!(
+            Revision::parse(sample.as_str()).is_ok(),
+            allowed,
+            "Revision {sample:?}"
+        );
+    }
+    assert_def_agrees(&request, "Revision", |v| Revision::parse(v).is_ok(), &edges);
+    assert_def_agrees(
+        &request,
+        "ResourceId",
+        |v| ResourceId::parse(v).is_ok(),
+        &edges,
+    );
+}
+
+/// The ranges an opaque ID must not contain (decision 0005 rule 6): control characters, every
+/// Unicode 15.1 category Cf character (from Python 3.13's `unicodedata`), U+2028 and U+2029.
+const OPAQUE_EXCLUDED_RANGES: &[(u32, u32)] = &[
+    (0x0000, 0x001F),
+    (0x007F, 0x009F),
+    (0x00AD, 0x00AD),
+    (0x0600, 0x0605),
+    (0x061C, 0x061C),
+    (0x06DD, 0x06DD),
+    (0x070F, 0x070F),
+    (0x0890, 0x0891),
+    (0x08E2, 0x08E2),
+    (0x180E, 0x180E),
+    (0x200B, 0x200F),
+    (0x2028, 0x2029),
+    (0x202A, 0x202E),
+    (0x2060, 0x2064),
+    (0x2066, 0x206F),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+];
+
+/// For each excluded range: its first and last code point, and the code point just before and
+/// just after it, each inside `"r…1"`, with whether an opaque ID allows it.
+fn opaque_edge_samples() -> Vec<(String, bool)> {
+    let excluded = |cp: u32| {
+        OPAQUE_EXCLUDED_RANGES
+            .iter()
+            .any(|&(first, last)| (first..=last).contains(&cp))
+    };
+    let mut samples = Vec::new();
+    for &(first, last) in OPAQUE_EXCLUDED_RANGES {
+        let neighbours = [first.checked_sub(1), Some(last + 1)];
+        for cp in [Some(first), Some(last)].into_iter().chain(neighbours) {
+            if let Some(c) = cp.and_then(char::from_u32) {
+                samples.push((format!("r{c}1"), !excluded(u32::from(c))));
+            }
+        }
+    }
+    samples
 }
