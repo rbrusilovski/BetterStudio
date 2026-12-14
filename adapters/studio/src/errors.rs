@@ -270,15 +270,28 @@ pub fn missing_property(path: &str, property: &str) -> OperationError {
     )
 }
 
-/// A path that names more than one instance (0007 rule 8). `matches` lists each one.
-pub fn ambiguous_path(studio_id: &str, path: &str, matches: Vec<Value>) -> OperationError {
+/// A path that names more than one instance (0007 rule 8). `matches` lists each one (path and
+/// class); `known_unique_ids` holds the `uniqueId`s Studio returned for them, which may be fewer
+/// than the matches (a path read can return only one of several).
+pub fn ambiguous_path(
+    studio_id: &str,
+    path: &str,
+    matches: Vec<Value>,
+    known_unique_ids: Vec<String>,
+) -> OperationError {
     error(
         ErrorCode::InvalidRequest,
         format!(
             "{path} names {} instances, so BetterStudio can't tell which one is meant. Rename one, or address it another way.",
             matches.len()
         ),
-        json!({ "reason": "ambiguous_path", "studio_id": studio_id, "path": path, "matches": matches }),
+        json!({
+            "reason": "ambiguous_path",
+            "studio_id": studio_id,
+            "path": path,
+            "matches": matches,
+            "unique_ids": known_unique_ids,
+        }),
         false,
     )
 }

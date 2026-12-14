@@ -9,7 +9,7 @@
 //! Arguments:
 //! - `--scenario <name>`: `normal` (default), `hang`, `die_after_initialize`, `die_mid_call`,
 //!   `garbage`, `garbage_then_exit`, `tools_changed`, `tool_missing`, `list_changed`,
-//!   `no_studios`, `studio_toggle`, `changing_values`, `replay`.
+//!   `no_studios`, `studio_toggle`, `changing_values`, `twins_array`, `replay`.
 //! - `--log <file>`: appends one line per received request (`initialize`, `tools/list`,
 //!   `tools/call <tool>`), so tests can count them across restarts.
 //! - `--replay <file>`: with `replay`, a recorded reply file whose replies answer every call
@@ -425,11 +425,12 @@ impl Fake {
             .iter()
             .map(|i| self.instance_json(&found, i))
             .collect();
-        if list.len() == 1 {
+        if list.len() == 1 || self.scenario != "twins_array" {
+            // The fixture's README: a path read of the Twins returns only one of them.
             (false, list[0].to_string())
         } else {
-            // Not recorded: the tool's description says several matches come back together.
-            // The fake answers with a JSON array; stage 6 records the real shape.
+            // Not recorded: the tool's description says several matches can come back
+            // together. `twins_array` answers with a JSON array; stage 6 records the real shape.
             (false, Value::Array(list).to_string())
         }
     }

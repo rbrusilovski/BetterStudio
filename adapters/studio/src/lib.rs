@@ -11,6 +11,7 @@
 //! - [`errors`]: every failure as one 0005 error (0007 rule 7).
 //! - [`revisions`]: baselines and revisions per `(studio_id, uniqueId)` (0007 rule 9).
 //! - [`probe`]: `studio.probe` (0007 rule 12).
+//! - [`read`]: `studio.read` (0007 rules 8 and 12).
 
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
@@ -23,6 +24,7 @@ pub mod connection;
 pub mod contract;
 pub mod errors;
 pub mod probe;
+pub mod read;
 pub mod revisions;
 pub mod tools;
 
@@ -30,6 +32,7 @@ use std::sync::{Mutex, MutexGuard};
 
 pub use connection::{CallError, Connection, ConnectionConfig, ShutdownReport, ToolReply};
 pub use probe::ProbeReport;
+pub use read::{ReadOutput, ReadRequest};
 pub use revisions::Revisions;
 pub use tools::StudioTool;
 
