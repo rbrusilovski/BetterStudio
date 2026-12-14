@@ -1,0 +1,16 @@
+{
+  "case": "list",
+  "what": "list_roblox_studios with one Studio open in Edit",
+  "source": {
+    "file": "spikes/studio-bridge/evidence/preflight.json",
+    "commit": "bbb6a23"
+  },
+  "copied": "Copied for roadmap 1.3 (decision 0007). Studio ids replaced with <studio-id-N>; nothing else changed unless 'note' says so.",
+  "replies": [
+    {
+      "tool": "list_roblox_studios",
+      "is_error": false,
+      "text": "{\"studios\":[{\"id\":\"<studio-id-1>\",\"mode\":\"Edit\",\"name\":\"Place1\",\"persistedToCloud\":false,\"state\":\"- Current Studio Mode: Edit\\n- Available DataModels: Edit\\n- Focused DataModel in the viewport: Edit\"}]}"
+    }
+  ]
+}

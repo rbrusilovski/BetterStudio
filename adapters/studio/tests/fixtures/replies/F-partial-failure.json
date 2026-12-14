@@ -1,0 +1,24 @@
+{
+  "case": "F",
+  "what": "Luau that errors halfway through a two-step change (step 1 stayed applied)",
+  "source": {
+    "file": "spikes/studio-bridge/evidence/failures/F-partial-failure.json",
+    "commit": "bbb6a23"
+  },
+  "copied": "Copied for roadmap 1.3 (decision 0007). Studio ids replaced with <studio-id-N>; nothing else changed unless 'note' says so.",
+  "replies": [
+    {
+      "tool": "execute_luau",
+      "is_error": true,
+      "text": "sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Tools.ExecuteLuauTool:101: sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Util.CommandExecution:54: AssistantCommand:2: deliberate failure between step 1 and step 2",
+      "field": "execute_luau"
+    }
+  ],
+  "partial": {
+    "transparencyAfter": 0.5,
+    "reflectanceAfter": 0,
+    "step1Applied": true,
+    "step2Applied": false
+  },
+  "luau": "workspace.Baseplate.Transparency = 0.5\nerror(\"deliberate failure between step 1 and step 2\")\nworkspace.Baseplate.Reflectance = 0.5"
+}

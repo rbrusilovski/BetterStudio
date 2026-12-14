@@ -1,0 +1,20 @@
+{
+  "case": "read",
+  "what": "inspect_instance of Workspace.Baseplate on the 0.2 throwaway place (macOS)",
+  "source": {
+    "file": "spikes/studio-bridge/evidence/read-baseplate-run1.json",
+    "commit": "bbb6a23"
+  },
+  "copied": "Copied for roadmap 1.3 (decision 0007). Studio ids replaced with <studio-id-N>; nothing else changed unless 'note' says so.",
+  "replies": [
+    {
+      "tool": "inspect_instance",
+      "is_error": false,
+      "text": "{\"path\":\"Workspace.Baseplate\",\"name\":\"Baseplate\",\"className\":\"Part\",\"uniqueId\":\"69dcc82c-56e5-fb59-0b2e-4410000003f5\",\"children\":{\"immediateChildren\":[{\"path\":\"Workspace.Baseplate.Texture\",\"className\":\"Texture\"}],\"totalDescendants\":1,\"childrenCount\":1},\"properties\":{\"CFrame.Rotation\":\"1, 0, 0, 0, 1, 0, 0, 0, 1\",\"Anchored\":true,\"RightSurface\":\"Enum.SurfaceType.Smooth\",\"CFrame.Position\":\"0, -8, 0\",\"AssemblyAngularVelocity\":\"0, 0, 0\",\"Capabilities\":\"\",\"BottomSurface\":\"Enum.SurfaceType.Smooth\",\"CanCollide\":true,\"CollisionGroup\":\"Default\",\"EnableFluidForces\":true,\"AssemblyLinearVelocity\":\"0, 0, 0\",\"Transparency\":0,\"MaterialVariant\":\"\",\"PivotOffset.Position\":\"0, 0, 0\",\"Reflectance\":0,\"Color\":\"0.35686275362968445, 0.35686275362968445, 0.35686275362968445\",\"Massless\":false,\"Locked\":true,\"Material\":\"Enum.Material.Plastic\",\"Archivable\":true,\"Size\":\"2048, 16, 2048\",\"FrontSurface\":\"Enum.SurfaceType.Smooth\",\"RootPriority\":0,\"Sandboxed\":false,\"LeftSurface\":\"Enum.SurfaceType.Smooth\",\"PivotOffset.Rotation\":\"1, 0, 0, 0, 1, 0, 0, 0, 1\",\"CanTouch\":true,\"CanQuery\":true,\"Rotation\":\"0, 0, 0\",\"TopSurface\":\"Enum.SurfaceType.Smooth\",\"BrickColor\":\"Dark grey metallic\",\"AudioCanCollide\":true,\"CastShadow\":true,\"UniqueId\":\"69dcc82c-56e5-fb59-0b2e-4410000003f5\",\"Shape\":\"Enum.PartType.Block\",\"BackSurface\":\"Enum.SurfaceType.Smooth\"}}",
+      "arguments": {
+        "path": "Workspace.Baseplate"
+      }
+    }
+  ],
+  "note": "The spike saved the reply parsed; the text here is that JSON re-serialised, keys in the recorded order."
+}

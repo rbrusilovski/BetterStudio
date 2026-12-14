@@ -1,0 +1,26 @@
+{
+  "case": "B",
+  "what": "Studio quit and reopened: a new studio_id appears with no name and mode Unavailable; inspect_instance on it says the place is not open",
+  "source": {
+    "file": "spikes/studio-bridge/evidence/failures/B-studio-restart.json",
+    "commit": "bbb6a23"
+  },
+  "copied": "Copied for roadmap 1.3 (decision 0007). Studio ids replaced with <studio-id-N>; nothing else changed unless 'note' says so.",
+  "replies": [
+    {
+      "tool": "list_roblox_studios",
+      "is_error": false,
+      "text": "{\"studios\":[{\"id\":\"<studio-id-2>\",\"name\":null,\"mode\":\"Unavailable\"}]}"
+    },
+    {
+      "tool": "inspect_instance",
+      "is_error": true,
+      "text": "Place is not open",
+      "arguments": {
+        "studio_id": "<studio-id-2>",
+        "path": "Workspace.Baseplate"
+      }
+    }
+  ],
+  "note": "Tick 2026-12-12T04:08:30.263Z. The spike saved the parsed studio list (id, name, mode only), not the raw text; the list text here is rebuilt from it. isError for inspect_instance is from the spike's classification (LUAU_RUNTIME_ERROR is given only when isError is true)."
+}

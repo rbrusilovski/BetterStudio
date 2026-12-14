@@ -1,0 +1,23 @@
+{
+  "case": "E-windows",
+  "what": "A property name that doesn't exist, on Windows",
+  "source": {
+    "file": "spikes/studio-bridge/evidence/fixture-0.6-windows/failures/E-missing-property.json",
+    "commit": "f0281a1"
+  },
+  "copied": "Copied for roadmap 1.3 (decision 0007). Studio ids replaced with <studio-id-N>; nothing else changed unless 'note' says so.",
+  "replies": [
+    {
+      "tool": "execute_luau",
+      "is_error": true,
+      "text": "sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Tools.ExecuteLuauTool:101: sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Util.CommandExecution:54: NotARealProperty is not a valid member of Part \"Workspace.Baseplate\"",
+      "field": "execute_luau_write"
+    },
+    {
+      "tool": "execute_luau",
+      "is_error": true,
+      "text": "sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Tools.ExecuteLuauTool:101: sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Util.CommandExecution:54: NotARealProperty is not a valid member of Part \"Workspace.Baseplate\"",
+      "field": "execute_luau_read"
+    }
+  ]
+}

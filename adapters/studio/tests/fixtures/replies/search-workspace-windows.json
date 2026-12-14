@@ -1,0 +1,22 @@
+{
+  "case": "tree",
+  "what": "search_game_tree from Workspace, max_depth 2, on a fixture copy",
+  "source": {
+    "file": "spikes/studio-bridge/evidence/fixture-0.6-windows/read-tree-run1.json",
+    "commit": "f0281a1"
+  },
+  "copied": "Copied for roadmap 1.3 (decision 0007). Studio ids replaced with <studio-id-N>; nothing else changed unless 'note' says so.",
+  "replies": [
+    {
+      "tool": "search_game_tree",
+      "is_error": false,
+      "text": "[{\"parentName\":\"fixture-run-a.rbxlx\",\"fullPath\":\"Workspace\",\"name\":\"Workspace\",\"className\":\"Workspace\"},{\"parentName\":\"Workspace\",\"fullPath\":\"Workspace.Camera\",\"name\":\"Camera\",\"className\":\"Camera\"},{\"parentName\":\"Workspace\",\"fullPath\":\"Workspace.Baseplate\",\"name\":\"Baseplate\",\"className\":\"Part\"},{\"parentName\":\"Workspace\",\"fullPath\":\"Workspace.Terrain\",\"name\":\"Terrain\",\"className\":\"Terrain\"},{\"parentName\":\"Workspace\",\"fullPath\":\"Workspace.SpawnLocation\",\"name\":\"SpawnLocation\",\"className\":\"SpawnLocation\"},{\"parentName\":\"Workspace\",\"fullPath\":\"Workspace.FixtureLab\",\"name\":\"FixtureLab\",\"className\":\"Folder\"},{\"parentName\":\"Workspace\",\"fullPath\":\"Workspace.BetterStudioFixture\",\"name\":\"BetterStudioFixture\",\"className\":\"StringValue\"},{\"parentName\":\"Baseplate\",\"fullPath\":\"Workspace.Baseplate.Texture\",\"name\":\"Texture\",\"className\":\"Texture\"},{\"parentName\":\"SpawnLocation\",\"fullPath\":\"Workspace.SpawnLocation.Decal\",\"name\":\"Decal\",\"className\":\"Decal\"},{\"parentName\":\"FixtureLab\",\"fullPath\":\"Workspace.FixtureLab.RoundTrip\",\"name\":\"RoundTrip\",\"className\":\"Part\"},{\"parentName\":\"FixtureLab\",\"fullPath\":\"Workspace.FixtureLab.Awkward\",\"name\":\"Awkward\",\"className\":\"Part\"},{\"name\":\"Twins\",\"className\":\"Folder\",\"unexploredChildCount\":2,\"childSummary\":\"2 children (2 Part)\",\"fullPath\":\"Workspace.FixtureLab.Twins\",\"parentName\":\"FixtureLab\"},{\"name\":\"Nest\",\"className\":\"Model\",\"unexploredChildCount\":2,\"childSummary\":\"2 children (1 Model, 1 Part)\",\"fullPath\":\"Workspace.FixtureLab.Nest\",\"parentName\":\"FixtureLab\"},{\"name\":\"Door\",\"className\":\"Part\",\"unexploredChildCount\":2,\"childSummary\":\"2 children (1 IntValue, 1 ProximityPrompt)\",\"fullPath\":\"Workspace.FixtureLab.Door\",\"parentName\":\"FixtureLab\"},{\"parentName\":\"FixtureLab\",\"fullPath\":\"Workspace.FixtureLab.FixtureSpawn\",\"name\":\"FixtureSpawn\",\"className\":\"SpawnLocation\"}]",
+      "arguments": {
+        "path": "Workspace",
+        "max_depth": 2,
+        "datamodel_type": "Edit"
+      }
+    }
+  ],
+  "note": "The spike saved the reply parsed; the text here is that JSON re-serialised."
+}
