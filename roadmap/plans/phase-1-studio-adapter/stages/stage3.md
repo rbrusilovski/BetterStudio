@@ -22,12 +22,12 @@
 - *Pass signal:* `test result: ok` and one named test per case in the output (`grep -c fixture_reply_` on the test output ≥ 9).
 
 **Completion criteria:**
-- [ ] Tests pass; one per recorded reply
-- [ ] No other module builds an `OperationError` from a Studio reply (`grep -rn "ErrorCode::" adapters/studio/src | grep -v errors.rs` shows only codes BetterStudio raises itself, each listed in the report)
+- [x] Tests pass; one per recorded reply
+- [x] No other module builds an `OperationError` from a Studio reply (`grep -rn "ErrorCode::" adapters/studio/src | grep -v errors.rs` shows only codes BetterStudio raises itself, each listed in the report)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS, f55c6e5: errors:: 16 passed, 13 fixture_reply_* tests; no ErrorCode:: outside errors.rs.
 
 ---
 
@@ -45,12 +45,12 @@
 - *Pass signal:* `test result: ok`, and the report pastes one probe output as JSON.
 
 **Completion criteria:**
-- [ ] Tests pass
-- [ ] Probe without `studio_id` sends no `execute_luau` (asserted by the fake's call count)
+- [x] Tests pass
+- [x] Probe without `studio_id` sends no `execute_luau` (asserted by the fake's call count)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS, cd4e754: probe:: 2 unit + 6 integration ok; no studio_id means 0 execute_luau calls (fake log count).
 
 ---
 
@@ -69,10 +69,10 @@
 - *Pass signal:* `test result: ok`.
 
 **Completion criteria:**
-- [ ] Tests pass
-- [ ] Nothing is written to disk (revisions are in memory until 1.8)
-- [ ] The full stage 1–3 chain passes: `cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked`
+- [x] Tests pass
+- [x] Nothing is written to disk (revisions are in memory until 1.8)
+- [x] The full stage 1–3 chain passes: `cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked`
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS, ec23ed7: read:: and revisions:: 6 unit + 10 integration ok; nothing written to disk. Boss re-ran the chain: fmt OK, clippy OK, cargo test --workspace --locked 350 passed 0 failed; sdk tests with test-preserve-order pass.

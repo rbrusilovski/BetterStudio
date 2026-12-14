@@ -90,15 +90,15 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 
 | Phase | Title | Status | Evidence |
 |---|---|---|---|
-| 1.1 | Draft decision 0007 | [ ] | |
-| 1.2 | Check the draft against the spec, 0001, 0003, 0005 and 0006 | [ ] | |
-| 2.1 | Adapter crate dependencies (mechanical) | [ ] | |
-| 2.2 | Fake Studio MCP server and recorded replies | [ ] | |
-| 2.3 | Connection: launch, timeouts, restart, shutdown | [ ] | |
-| 2.4 | Contract snapshot and tool allowlist | [ ] | |
-| 3.1 | Error map: five kinds, one module | [ ] | |
-| 3.2 | Capability probe | [ ] | |
-| 3.3 | Reads, baselines, revisions and ambiguity | [ ] | |
+| 1.1 | Draft decision 0007 | [x] | PASS, 4d5bb2f: 0007 status proposed, Proposed by Rik, 13 rules, questions table, options and revisit list; template headings match (boss re-checked). |
+| 1.2 | Check the draft against the spec, 0001, 0003, 0005 and 0006 | [x] | PASS: 26/26 terms; no accepted decision or roadmap file changed (stage1.md Notes) |
+| 2.1 | Adapter crate dependencies (mechanical) | [x] | PASS, 74875b9 (mechanical): rmcp =3.13.0 and its tree (stage2.md Notes) |
+| 2.2 | Fake Studio MCP server and recorded replies | [x] | PASS, b34c503 (mechanical, 20 fixture files) and b1a3361: fake:: tests 2 passed; fixture grep for home paths prints nothing. |
+| 2.3 | Connection: launch, timeouts, restart, shutdown | [~] | Linux PASS (connection:: 5 unit + 8 integration ok, 2.02 s; no leftover fake processes). Windows and macOS: waiting for CI on the draft PR. |
+| 2.4 | Contract snapshot and tool allowlist | [x] | PASS, b7f93ef: one call_tool site; snapshot = 9 allowlisted tools |
+| 3.1 | Error map: five kinds, one module | [x] | PASS, f55c6e5: errors:: 16 passed, 13 fixture_reply_* tests; no ErrorCode:: outside errors.rs. |
+| 3.2 | Capability probe | [x] | PASS, cd4e754: probe:: 2 unit + 6 integration ok; no studio_id means 0 execute_luau calls (fake log count). |
+| 3.3 | Reads, baselines, revisions and ambiguity | [x] | PASS, ec23ed7; boss re-ran fmt, clippy, 350 tests passed |
 | 4.1 | Luau templates and safe parameters | [ ] | |
 | 4.2 | Property writes: conflict, partial failure, unknown, readback | [ ] | |
 | 5.1 | `studio.*` operations in the registry, schemas | [ ] | |

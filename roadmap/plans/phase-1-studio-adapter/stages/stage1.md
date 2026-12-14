@@ -37,13 +37,13 @@
 - *Pass signal:* both commands print a match (status line once, rule count ≥ 13), and `diff <(grep '^## ' docs/decisions/0000-template.md) <(grep '^## ' docs/decisions/0007-studio-adapter.md)` shows only headings 0007 adds.
 
 **Completion criteria:**
-- [ ] Status is `proposed`; "Proposed by: Rik"
-- [ ] Every rule above is present and in plain words
-- [ ] Questions table present; options and revisit list present
+- [x] Status is `proposed`; "Proposed by: Rik"
+- [x] Every rule above is present and in plain words
+- [x] Questions table present; options and revisit list present
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS, 4d5bb2f: 0007 status proposed, Proposed by Rik, 13 rules, questions table, options and revisit list; template headings match (boss re-checked).
 
 ---
 
@@ -60,10 +60,10 @@
 - *Pass signal:* 26/26 terms found, and the `git diff --stat` prints nothing.
 
 **Completion criteria:**
-- [ ] 26/26 terms found, each quoted with its rule number in the report
-- [ ] No accepted decision, the spec, the roadmap or phase files changed
-- [ ] Any place 0007 reads 0001 differently is listed in the report's "Design changes" line, not silently built
+- [x] 26/26 terms found, each quoted with its rule number in the report
+- [x] No accepted decision, the spec, the roadmap or phase files changed
+- [x] Any place 0007 reads 0001 differently is listed in the report's "Design changes" line, not silently built
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS: 26/26 terms in the Decision section; no accepted decision, spec, roadmap or phase file changed (git diff --stat origin/main on those paths empty). Readings that differ from the plan are in worker-1.3a's design changes (missing binary is not_connected; 'lacking capability' is capability_unavailable; ambiguity details carry only the uniqueIds Studio returns) and in the 0007 summary sent to Rik.

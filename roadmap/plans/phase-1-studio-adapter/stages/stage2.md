@@ -22,12 +22,12 @@
 - *Pass signal:* build exits 0, and the worker's report lists every new lock name under the crate that pulls it in.
 
 **Completion criteria:**
-- [ ] Builds; mechanical commit with only those three files
-- [ ] Every new crate in the lock named in the report with its license (rmcp Apache-2.0; others from `cargo metadata`)
+- [x] Builds; mechanical commit with only those three files
+- [x] Every new crate in the lock named in the report with its license (rmcp Apache-2.0; others from `cargo metadata`)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS, 74875b9 (mechanical, Cargo.toml, adapters/studio/Cargo.toml, Cargo.lock only): rmcp =3.13.0 Apache-2.0, default-features off, client + transport-child-process; 46 new lock entries, all rmcp's tree, licenses MIT/Apache-2.0/Unlicense/Zlib/Unicode-3.0 listed in the worker report.
 
 ---
 
@@ -46,12 +46,12 @@
 - *Pass signal:* `test result: ok`, and `git show --stat <fixtures commit>` shows only files under `adapters/studio/tests/fixtures/` in a `mechanical:` commit.
 
 **Completion criteria:**
-- [ ] Fake server and fixtures in place; fixtures commit is mechanical
-- [ ] No real Studio id, place name, user name or home path in any fixture (`git grep -n -E "/Users/|C:\\\\Users|/home/" adapters/studio/tests/fixtures` prints nothing)
+- [x] Fake server and fixtures in place; fixtures commit is mechanical
+- [x] No real Studio id, place name, user name or home path in any fixture (`git grep -n -E "/Users/|C:\\\\Users|/home/" adapters/studio/tests/fixtures` prints nothing)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS, b34c503 (mechanical, 20 fixture files) and b1a3361: fake:: tests 2 passed; fixture grep for home paths prints nothing.
 
 ---
 
@@ -74,9 +74,9 @@
 - [ ] Every test that starts a child kills it on drop; the CI job finishes well inside its 15-minute limit
 - [ ] Launch-command tests cover macOS, Windows and Linux
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux PASS (connection:: 5 unit + 8 integration ok, 2.02 s; no leftover fake processes). Windows and macOS: waiting for CI on the draft PR.
 
 ---
 
@@ -96,10 +96,10 @@
 - *Pass signal:* `test result: ok`, and the report quotes the `ContractReport` for `tools_changed`.
 
 **Completion criteria:**
-- [ ] Tests pass
-- [ ] No code path can send a tool name that isn't in the allowlist type (checked by review: `grep -n "tools/call\|call_tool" adapters/studio/src` shows one call site)
-- [ ] Snapshot has only allowlisted tools and names its sources
+- [x] Tests pass
+- [x] No code path can send a tool name that isn't in the allowlist type (checked by review: `grep -n "tools/call\|call_tool" adapters/studio/src` shows one call site)
+- [x] Snapshot has only allowlisted tools and names its sources
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS, b7f93ef: contract:: and tools:: 10 unit + 4 integration ok; one call_tool site (connection/mod.rs, takes StudioTool); snapshot has the 9 allowlisted tools and names its 3 sources; the macOS and Windows tool lists have identical schemas for all 9.
