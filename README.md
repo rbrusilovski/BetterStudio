@@ -40,6 +40,7 @@ Cargo.toml, Cargo.lock                   Rust workspace
 rust-toolchain.toml                      pins Rust 1.100.1 with rustfmt and clippy
 core/                                    local service, registry, permissions, project identity (Rust)
 sdk/                                     CLI, MCP, client integration (Rust)
+  protocol/                              the operation request and result envelope (decision 0005)
   schemas/                               generated JSON Schemas; never edited by hand
 adapters/
   studio/                                supported Studio operations, capability probing (Rust)

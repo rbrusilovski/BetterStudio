@@ -193,6 +193,66 @@ fn result_with_unknown_field_parses() {
 }
 
 #[test]
+fn null_optional_fields_read_as_absent() {
+    let request: Request = serde_json::from_value(json!({
+        "envelope_version": 1,
+        "project": "fixture-place",
+        "session": "agent-a",
+        "operation": { "name": "sync.status", "version": 1 },
+        "expected_revision": null,
+        "idempotency_key": null,
+    }))
+    .unwrap();
+    assert_eq!(request.expected_revision, None);
+    assert_eq!(request.idempotency_key, None);
+
+    let result: OperationResult = serde_json::from_value(json!({
+        "envelope_version": 1,
+        "operation": { "name": "sync.status", "version": 1 },
+        "status": "failed",
+        "revision_before": null,
+        "revision_after": null,
+        "output": null,
+        "warnings": [{ "message": "w", "resource": null }],
+        "errors": [{
+            "code": "not_connected",
+            "message": "Studio is not running",
+            "resource": null,
+            "details": null,
+        }],
+    }))
+    .unwrap();
+    assert_eq!(result.revision_before, None);
+    assert_eq!(result.revision_after, None);
+    assert_eq!(result.output, None);
+    assert_eq!(result.warnings[0].resource, None);
+    assert_eq!(result.errors[0].resource, None);
+    assert_eq!(result.errors[0].details, None);
+    assert_eq!(result.validate(), Ok(()));
+}
+
+#[test]
+fn integers_with_a_fraction_are_refused() {
+    // The schema files accept `1.0` as an integer; the Rust types don't (0005, "What the schema
+    // files don't check").
+    let request = json!({
+        "envelope_version": 1,
+        "project": "fixture-place",
+        "session": "agent-a",
+        "operation": { "name": "sync.status", "version": 1 },
+    });
+    serde_json::from_value::<Request>(request.clone()).unwrap();
+    for pointer in ["/envelope_version", "/operation/version"] {
+        let mut bad = request.clone();
+        *bad.pointer_mut(pointer).unwrap() = json!(1.0);
+        assert!(
+            Request::from_json(&bad.to_string()).is_err(),
+            "{pointer}: 1.0 must be refused"
+        );
+    }
+}
+
+#[test]
 fn empty_optional_result_fields_are_left_out() {
     let mut result = full_result();
     result.revision_before = None;

@@ -2,7 +2,8 @@
 //!
 //! Requests and the two small types both envelopes share ([`Operation`], [`ResourceRef`]) reject
 //! unknown fields; result types ignore them, so an older client can read a newer daemon's result
-//! (0005 rule 7). Optional fields are left out when empty, never written as `null`.
+//! (0005 rule 7). Optional fields are left out when empty, never written as `null`; a reader treats
+//! `null` in one as absent (0005 rule 3).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -21,7 +22,7 @@ pub const ENVELOPE_VERSION: u32 = 1;
 #[serde(deny_unknown_fields)]
 pub struct Request {
     /// Envelope format version; `1` today.
-    #[schemars(range(min = 1))]
+    #[schemars(range(min = 1, max = 4_294_967_295u32))]
     pub envelope_version: u32,
     /// Which project the operation acts on.
     pub project: ProjectId,
@@ -56,7 +57,7 @@ pub struct Request {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OperationResult {
     /// Envelope format version; `1` today.
-    #[schemars(range(min = 1))]
+    #[schemars(range(min = 1, max = 4_294_967_295u32))]
     pub envelope_version: u32,
     /// The operation that ran.
     pub operation: Operation,

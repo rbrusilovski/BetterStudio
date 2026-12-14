@@ -30,7 +30,7 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
 
 ## Decision
 
-1. **Where the types live:** a crate `betterstudio-protocol` at `sdk/protocol/`, depending only on `serde`, `serde_json` and `schemars`. §26 gives schemas to `sdk/`, and 0004 rule 3 lets `sdk/` hold more than one crate. `core`, `adapters/studio` and the `sdk` CLI and MCP server all depend on it without depending on each other. The schema registry in `betterstudio_sdk::schemas` lists its types.
+1. **Where the types live:** a crate `betterstudio-protocol` at `sdk/protocol/`, depending only on `serde`, `serde_json` and `schemars`. §26 gives schemas to `sdk/`, and 0004 rule 3 lets `sdk/` hold more than one crate. `core`, `adapters/studio` and the `sdk` CLI and MCP server all depend on it without depending on each other. The schema registry in `betterstudio_sdk::schemas` lists its types. This adds `sdk/protocol/` to 0004's layout under 0004 rule 3 (a crate split inside its own §26 folder), so 0004 itself is unchanged; the README's layout tree lists it.
 
 2. **Request fields** (§13.3). Unknown fields are rejected (rule 7).
 
@@ -48,7 +48,7 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
 
    A **resource reference** is `{ "kind": <ResourceKind>, "id": <ResourceId> }`: `kind` names the domain the ID lives in (for example `file` or `studio_instance`; adapters define kinds), and `id` is the stable project-local ID or mapped ID §23 asks for, not a display name.
 
-3. **Result fields** (§13.3, §23). Unknown fields are ignored (rule 7). Optional fields are left out when empty, never written as `null`; list fields and `dry_run`, `acknowledgement` and `retriable` are always written, but a reader treats a missing one as its default.
+3. **Result fields** (§13.3, §23). Unknown fields are ignored (rule 7). Optional fields are left out when empty, never written as `null`, and a reader treats `null` in an optional field as absent (the schema file allows it). So an operation can't return `null` as its `output`: it reads back as no output. List fields and `dry_run`, `acknowledgement` and `retriable` are always written, but a reader treats a missing one as its default.
 
    | Field | JSON type | Written | Meaning |
    |---|---|---|---|
@@ -133,7 +133,7 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
 
 9. **Schema generation:** the request schema is generated with `SchemaSettings::draft2020_12()` (what the type accepts), the result schema with `SchemaSettings::draft2020_12().for_serialize()` (what the type writes). These are the settings rmcp uses for MCP tool input and output schemas (see MCP compatibility below). The files are `sdk/schemas/request-envelope.schema.json` and `sdk/schemas/result-envelope.schema.json`.
 
-10. **What 1.1 leaves to later IDs:** each operation's own input and output schemas (1.3–1.8, each with its operation); how clients reach the daemon (0003 rule 7, the record at the start of 1.2); CLI exit codes (1.4); what an evidence record contains and how revisions are formed and stored (1.8); how long idempotency keys are kept (1.2).
+10. **What 1.1 leaves to later IDs:** each operation's own input and output schemas (1.3–1.8, each with its operation); how clients reach the daemon (0003 rule 7, the record at the start of 1.2); CLI exit codes (1.4); what an evidence record contains and how revisions are formed and stored (1.8); how long idempotency keys are kept (1.2). The envelope sets no size limit on `input`, `output`, an error's `details`, or the lists, so 1.2's channel record must cap a frame's size.
 
 11. **How code uses the types:** code that receives an envelope parses it with `Request::from_json` or `OperationResult::from_json`, which run `validate()` after parsing, so a malformed or inconsistent envelope is refused with a named reason. Code that builds a result calls `validate()` before sending it. The JSON Schema files check field types and ID formats; the cross-field rules in rule 4 need the Rust `validate()` (see What the schema files don't check). Valid and invalid example envelopes, each invalid one named for the rule it breaks, are in `sdk/protocol/examples/`.
 
@@ -173,7 +173,7 @@ The schema files check every field's type, the ID formats in rule 6, required fi
 
 | Rule | Violation name | Example that only the Rust check rejects |
 |---|---|---|
-| Q1, R10: supported `envelope_version` (the files only say it is at least 1) | `unsupported_envelope_version` | `request-unsupported-envelope-version`, `result-unsupported-envelope-version` |
+| Q1, R10: supported `envelope_version` (the files only say 1 to 2³²−1) | `unsupported_envelope_version` | `request-unsupported-envelope-version`, `result-unsupported-envelope-version` |
 | R1 | `succeeded_with_errors` | `result-succeeded-with-errors` |
 | R2 | `inconsistent_failure` | `result-failed-without-errors`, `result-failed-with-applied-change` |
 | R3 | `inconsistent_partial` | `result-partial-without-errors`, `result-partial-without-applied-change` |
@@ -183,6 +183,7 @@ The schema files check every field's type, the ID formats in rule 6, required fi
 | R7 | `verified_without_confirmation` | `result-verified-without-confirmation` |
 | R9 | `stale_revision_not_stopped` | `result-stale-revision-not-stopped` |
 | R11 | `acknowledged_without_applied_change` | `result-failed-with-revision-after`, `result-dry-run-acknowledged` |
+| Integers written with a fraction: JSON Schema's `"type": "integer"` accepts `1.0` for `envelope_version` or an operation's `version`; the Rust types refuse it when parsing | none (a parse error) | none; `sdk/protocol/tests/round_trip.rs` checks the Rust side |
 
 The example files are in `sdk/protocol/examples/` (each name ends `.invalid.json`). `sdk/tests/schema_files.rs` keeps this table honest: each of these examples must pass its schema file and fail the Rust check, and every other invalid example must fail its schema file.
 
@@ -216,6 +217,6 @@ So the request schema uses rmcp's input settings and the result schema its outpu
 
 ## Consequences
 
-- **Easier:** 1.2–1.5 and 1.8 build on one checked definition; the CLI and MCP give the same results because they pass the same types (§13.3); a TypeScript or Python tool can check envelopes from `sdk/schemas/` alone, except for the rules listed below.
+- **Easier:** 1.2–1.5 and 1.8 build on one checked definition; the CLI and MCP give the same results because they pass the same types (§13.3); a TypeScript or Python tool can check envelopes from `sdk/schemas/` alone, except for the rules in "What the schema files don't check" above.
 - **Harder:** every new error code, change state or status needs an envelope version bump and a migration story for older clients; request types reject unknown fields, so a client must match the daemon's envelope version.
 - **Revisit if:** operations need open-ended error codes; MCP clients need the envelope schemas in a different draft or shape than rmcp produces; 1.2's channel record needs fields the envelope doesn't have (for example a request ID for cancellation).
