@@ -118,11 +118,12 @@ pub struct ResourceRef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
-    /// Everything asked for was done, with no errors.
+    /// `succeeded`: everything asked for was done, with no errors.
     Succeeded,
-    /// Some changes were applied and then something failed; `changes` says which happened.
+    /// `partially_applied`: some changes were applied and then something failed; `changes`
+    /// says which happened.
     PartiallyApplied,
-    /// Nothing was applied.
+    /// `failed`: nothing was applied.
     Failed,
 }
 
@@ -130,12 +131,12 @@ pub enum Status {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Acknowledgement {
-    /// Not confirmed.
+    /// `none`: not confirmed.
     #[default]
     None,
-    /// The destination confirmed it received the write.
+    /// `destination`: the destination confirmed it received the write.
     Destination,
-    /// An independent read of the destination confirmed the state.
+    /// `readback`: an independent read of the destination confirmed the state.
     Readback,
 }
 
@@ -154,13 +155,13 @@ pub struct Change {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeKind {
-    /// The resource was created.
+    /// `created`: the resource was created.
     Created,
-    /// The resource's content or properties changed.
+    /// `modified`: the resource's content or properties changed.
     Modified,
-    /// The resource was deleted.
+    /// `deleted`: the resource was deleted.
     Deleted,
-    /// The resource moved or was renamed, keeping its ID.
+    /// `moved`: the resource moved or was renamed, keeping its ID.
     Moved,
 }
 
@@ -170,15 +171,15 @@ pub enum ChangeKind {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeState {
-    /// Not applied: planned in a dry run, or not reached in a failed or partial run.
+    /// `planned`: not applied; planned in a dry run, or not reached in a failed or partial run.
     Planned,
-    /// Reached its first destination, such as a file on disk.
+    /// `written`: reached its first destination, such as a file on disk.
     Written,
-    /// The destination it must reach, such as Studio, received it.
+    /// `synced`: the destination it must reach, such as Studio, received it.
     Synced,
-    /// Connected to the things that use it.
+    /// `integrated`: connected to the things that use it.
     Integrated,
-    /// An independent read or test confirmed it.
+    /// `verified`: an independent read or test confirmed it.
     Verified,
 }
 
@@ -222,27 +223,30 @@ pub struct OperationError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
-    /// The destination can't do this, for example a missing tool or an older Studio build (§23).
+    /// `capability_unavailable`: the destination can't do this, for example a missing tool or
+    /// an older Studio build (§23).
     CapabilityUnavailable,
-    /// The session, the project settings or the destination refused (§23).
+    /// `permission_denied`: the session, the project settings or the destination refused (§23).
     PermissionDenied,
-    /// The destination isn't reachable (§23).
+    /// `not_connected`: the destination isn't reachable (§23).
     NotConnected,
-    /// `expected_revision` didn't match: a conflict, and the mutation stopped (§13.6, §23).
+    /// `stale_revision`: `expected_revision` didn't match: a conflict, and the mutation stopped
+    /// (§13.6, §23).
     StaleRevision,
-    /// The envelope or the operation's input is malformed (§13.6).
+    /// `invalid_request`: the envelope or the operation's input is malformed (§13.6).
     InvalidRequest,
-    /// No operation has this name.
+    /// `unknown_operation`: no operation has this name.
     UnknownOperation,
-    /// The operation or envelope version isn't supported.
+    /// `unsupported_version`: the operation or envelope version isn't supported.
     UnsupportedVersion,
-    /// A path resolves outside the project's configured roots (§13.6).
+    /// `path_outside_project`: a path resolves outside the project's configured roots (§13.6).
     PathOutsideProject,
-    /// The action needs a person's separate approval, such as an upload or publish (§13.6).
+    /// `approval_required`: the action needs a person's separate approval, such as an upload or
+    /// publish (§13.6).
     ApprovalRequired,
-    /// The operation ran out of time; `changes` says what happened (§13.6).
+    /// `timeout`: the operation ran out of time; `changes` says what happened (§13.6).
     Timeout,
-    /// A bug or unexpected failure inside BetterStudio.
+    /// `internal`: a bug or unexpected failure inside BetterStudio.
     Internal,
 }
 

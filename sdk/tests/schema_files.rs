@@ -198,7 +198,7 @@ fn id_patterns_in_the_files_agree_with_the_rust_types() {
     let long_257 = "x".repeat(257);
     let long_1025 = "x".repeat(1025);
     let names_128 = format!("a.{}", "b".repeat(126));
-    let tokens = [
+    let simple_ids = [
         "proj-1",
         "0f8e1c2a-9b7d-4e3f-8a1b-2c3d4e5f6a7b",
         "a_b",
@@ -244,25 +244,25 @@ fn id_patterns_in_the_files_agree_with_the_rust_types() {
         &request,
         "ProjectId",
         |v| ProjectId::parse(v).is_ok(),
-        &tokens,
+        &simple_ids,
     );
     assert_def_agrees(
         &request,
         "SessionId",
         |v| SessionId::parse(v).is_ok(),
-        &tokens,
+        &simple_ids,
     );
     assert_def_agrees(
         &request,
         "IdempotencyKey",
         |v| IdempotencyKey::parse(v).is_ok(),
-        &tokens,
+        &simple_ids,
     );
     assert_def_agrees(
         &result,
         "EvidenceId",
         |v| EvidenceId::parse(v).is_ok(),
-        &tokens,
+        &simple_ids,
     );
     assert_def_agrees(
         &request,

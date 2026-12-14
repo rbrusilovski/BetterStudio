@@ -39,7 +39,7 @@ impl std::error::Error for IdError {}
 #[derive(Debug, Clone, Copy)]
 enum Format {
     /// ASCII letters, digits, `_` and `-`, starting with a letter or digit.
-    Token,
+    Simple,
     /// Two or more dot-separated [`Format::SnakeCase`] segments.
     DottedName,
     /// A lowercase ASCII letter, then lowercase letters, digits and `_`.
@@ -52,7 +52,7 @@ impl Format {
     /// The JSON Schema `pattern` (ECMA-262 regular expression) for this format.
     fn pattern(self) -> &'static str {
         match self {
-            Format::Token => "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+            Format::Simple => "^[A-Za-z0-9][A-Za-z0-9_-]*$",
             Format::DottedName => r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$",
             Format::SnakeCase => "^[a-z][a-z0-9_]*$",
             Format::Opaque => r"^[^\u0000-\u001F\u007F-\u009F]*$",
@@ -62,7 +62,7 @@ impl Format {
     /// Checks `value` against the format; on failure returns why, in words.
     fn check(self, value: &str) -> Result<(), &'static str> {
         let ok = match self {
-            Format::Token => {
+            Format::Simple => {
                 let mut chars = value.chars();
                 chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
                     && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
@@ -78,7 +78,7 @@ impl Format {
             return Ok(());
         }
         Err(match self {
-            Format::Token => {
+            Format::Simple => {
                 "must be ASCII letters, digits, '_' and '-', starting with a letter or digit"
             }
             Format::DottedName => {
@@ -192,28 +192,28 @@ macro_rules! string_id {
 
 string_id!(
     ProjectId,
-    Format::Token,
+    Format::Simple,
     128,
     " Which project an operation acts on: 1–128 ASCII letters, digits, `_` and `-`, starting with a letter or digit."
 );
 
 string_id!(
     SessionId,
-    Format::Token,
+    Format::Simple,
     128,
     " Which agent session sent a request (spec §23): 1–128 ASCII letters, digits, `_` and `-`, starting with a letter or digit."
 );
 
 string_id!(
     EvidenceId,
-    Format::Token,
+    Format::Simple,
     128,
     " An evidence record an operation produced (spec §24): 1–128 ASCII letters, digits, `_` and `-`, starting with a letter or digit."
 );
 
 string_id!(
     IdempotencyKey,
-    Format::Token,
+    Format::Simple,
     128,
     " A caller-chosen key that makes a retried request apply at most once (spec §13.3): 1–128 ASCII letters, digits, `_` and `-`, starting with a letter or digit."
 );
@@ -322,7 +322,7 @@ mod tests {
     }
 
     #[test]
-    fn token_ids_accept_and_refuse() {
+    fn simple_ids_accept_and_refuse() {
         let too_long = "a".repeat(129);
         let longest = "a".repeat(128);
         let valid = [
