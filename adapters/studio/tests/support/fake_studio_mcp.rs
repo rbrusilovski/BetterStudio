@@ -1,0 +1,503 @@
+//! A stand-in for Roblox Studio's MCP server (`StudioMCP`), for the adapter's tests only
+//! (roadmap 1.3 plan, Conventions). Never shipped, never started outside tests.
+//!
+//! It speaks newline-delimited JSON-RPC over stdin and stdout like the real server, answers
+//! `initialize`, `tools/list` and `tools/call` from recorded replies (`tests/fixtures/`), and can
+//! misbehave on cue. It never runs Luau: it recognises the adapter's templates by their first-line
+//! marker and answers with canned JSON. Nothing but protocol frames goes to stdout.
+//!
+//! Arguments:
+//! - `--scenario <name>`: `normal` (default), `hang`, `die_after_initialize`, `die_mid_call`,
+//!   `garbage`, `garbage_then_exit`, `tools_changed`, `tool_missing`, `list_changed`,
+//!   `no_studios`, `studio_toggle`, `changing_values`, `replay`.
+//! - `--log <file>`: appends one line per received request (`initialize`, `tools/list`,
+//!   `tools/call <tool>`), so tests can count them across restarts.
+//! - `--replay <file>`: with `replay`, a recorded reply file whose replies answer every call
+//!   (first reply with the same tool name, else the first reply).
+
+// Decision 0003: on Windows, only the MSVC toolchain is supported.
+#[cfg(all(windows, not(target_env = "msvc")))]
+compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
+
+use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::{BufRead, Write};
+
+use serde_json::{Map, Value, json};
+
+/// The 0.6 Windows tool list, the 47 tools the adapter was built against.
+const TOOLS: &str = include_str!("../fixtures/tools/0.6-windows.json");
+/// The 0.2 macOS first-launch list (44 tools), for the `fake::` self-test's other mode.
+const TOOLS_FIRST: &str = include_str!("../fixtures/tools/0.2-macos-first-launch.json");
+/// `inspect_instance` of Workspace.Baseplate on a fixture copy.
+const READ_BASEPLATE: &str = include_str!("../fixtures/replies/read-baseplate-windows.json");
+/// `list_roblox_studios` with one Studio open.
+const LIST_STUDIOS: &str = include_str!("../fixtures/replies/list-studios-macos.json");
+/// The 0.2 spike's read probe on a fixture copy (build, place name, edit data model).
+const PROBE: &str = include_str!("../fixtures/replies/probe-luau-windows.json");
+/// The "not connected" reply for an unknown `studio_id` (0.2 case C).
+const UNKNOWN_ID: &str = include_str!("../fixtures/replies/C-unknown-studio-id.json");
+
+/// The `studio_id` the fake's one Studio has (as recorded, with the id replaced).
+const STUDIO_ID: &str = "<studio-id-1>";
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let arg = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let scenario = arg("--scenario").unwrap_or_else(|| "normal".into());
+    let log = arg("--log");
+    let replay = arg("--replay").map(|p| {
+        let text = std::fs::read_to_string(&p).expect("read the --replay file");
+        serde_json::from_str::<Value>(&text).expect("parse the --replay file")
+    });
+    let mut fake = Fake::new(scenario, log, replay);
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if !fake.handle(&msg) {
+            break;
+        }
+    }
+}
+
+struct Instance {
+    class: String,
+    unique_id: String,
+    properties: Map<String, Value>,
+}
+
+struct Fake {
+    scenario: String,
+    log: Option<String>,
+    replay: Option<Value>,
+    /// Paths to instances, in the fake's one place.
+    world: BTreeMap<String, Vec<Instance>>,
+    calls: usize,
+    list_calls: usize,
+    inspect_calls: usize,
+    sent_list_changed: bool,
+}
+
+impl Fake {
+    fn new(scenario: String, log: Option<String>, replay: Option<Value>) -> Self {
+        let mut fake = Fake {
+            scenario,
+            log,
+            replay,
+            world: BTreeMap::new(),
+            calls: 0,
+            list_calls: 0,
+            inspect_calls: 0,
+            sent_list_changed: false,
+        };
+        fake.build_world();
+        fake
+    }
+
+    /// The fixture place's instances the tests use: the recorded Baseplate, the marker, the
+    /// round-trip part and the two `Twin`s (`Workspace.FixtureLab.Twins`). Ids other than the
+    /// recorded ones are made up.
+    fn build_world(&mut self) {
+        let recorded: Value = serde_json::from_str(READ_BASEPLATE).unwrap();
+        let text = recorded["replies"][0]["text"].as_str().unwrap();
+        let baseplate: Value = serde_json::from_str(text).unwrap();
+        let props = baseplate["properties"].as_object().unwrap().clone();
+        let part = |id: &str| Instance {
+            class: "Part".into(),
+            unique_id: id.into(),
+            properties: {
+                let mut p = props.clone();
+                p.insert("UniqueId".into(), json!(id));
+                p
+            },
+        };
+        let folder = |id: &str| Instance {
+            class: "Folder".into(),
+            unique_id: id.into(),
+            properties: Map::from_iter([("Name".to_string(), json!("Folder"))]),
+        };
+        self.world.insert(
+            "Workspace".into(),
+            vec![Instance {
+                class: "Workspace".into(),
+                unique_id: "54312ab6-a00e-6fc0-0b30-90f9000003e0".into(),
+                properties: Map::new(),
+            }],
+        );
+        self.world.insert(
+            "Workspace.Baseplate".into(),
+            vec![part(baseplate["uniqueId"].as_str().unwrap())],
+        );
+        self.world.insert(
+            "Workspace.BetterStudioFixture".into(),
+            vec![Instance {
+                class: "StringValue".into(),
+                unique_id: "54312ab6-a00e-6fc0-0b30-90f900000901".into(),
+                properties: Map::from_iter([("Value".to_string(), json!("fixture-place/1"))]),
+            }],
+        );
+        self.world.insert(
+            "Workspace.FixtureLab".into(),
+            vec![folder("54312ab6-a00e-6fc0-0b30-90f9000008e2")],
+        );
+        self.world.insert(
+            "Workspace.FixtureLab.RoundTrip".into(),
+            vec![part("54312ab6-a00e-6fc0-0b30-90f9000008e3")],
+        );
+        self.world.insert(
+            "Workspace.FixtureLab.Twins".into(),
+            vec![folder("54312ab6-a00e-6fc0-0b30-90f9000008e5")],
+        );
+        self.world.insert(
+            "Workspace.FixtureLab.Twins.Twin".into(),
+            vec![
+                part("54312ab6-a00e-6fc0-0b30-90f9000008e6"),
+                part("54312ab6-a00e-6fc0-0b30-90f9000008e7"),
+            ],
+        );
+    }
+
+    fn log(&self, line: &str) {
+        if let Some(path) = &self.log {
+            let mut f = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .expect("open the --log file");
+            writeln!(f, "{line}").expect("write the --log file");
+        }
+    }
+
+    fn logged(&self, line: &str) -> bool {
+        self.log
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .is_some_and(|t| t.lines().any(|l| l == line))
+    }
+
+    fn send(&self, msg: Value) {
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{msg}").expect("write stdout");
+        out.flush().expect("flush stdout");
+    }
+
+    fn reply(&self, id: &Value, result: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    }
+
+    /// Handles one message; `false` means exit now.
+    fn handle(&mut self, msg: &Value) -> bool {
+        let method = msg["method"].as_str().unwrap_or("");
+        let id = &msg["id"];
+        match method {
+            "initialize" => {
+                self.log("initialize");
+                let version = msg["params"]["protocolVersion"]
+                    .as_str()
+                    .unwrap_or("2025-06-18");
+                self.reply(
+                    id,
+                    json!({
+                        "protocolVersion": version,
+                        "capabilities": { "tools": { "listChanged": true } },
+                        "serverInfo": { "name": "RobloxStudio", "version": "1.0.0" }
+                    }),
+                );
+                if self.scenario == "die_after_initialize" {
+                    return false;
+                }
+                true
+            }
+            "notifications/initialized" | "notifications/cancelled" => true,
+            "ping" => {
+                self.reply(id, json!({}));
+                true
+            }
+            "tools/list" => {
+                self.log("tools/list");
+                let tools = self.tools();
+                self.reply(id, json!({ "tools": tools }));
+                true
+            }
+            "tools/call" => {
+                let tool = msg["params"]["name"].as_str().unwrap_or("").to_string();
+                let args = msg["params"]["arguments"].clone();
+                self.log(&format!("tools/call {tool}"));
+                self.calls += 1;
+                self.call(id, &tool, &args)
+            }
+            _ if id.is_null() => true,
+            _ => {
+                self.send(json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "error": { "code": -32601, "message": format!("Method not found: {method}") }
+                }));
+                true
+            }
+        }
+    }
+
+    /// The tool list this scenario serves, from the recorded list.
+    fn tools(&self) -> Vec<Value> {
+        let source = if self.scenario == "first_launch" {
+            TOOLS_FIRST
+        } else {
+            TOOLS
+        };
+        let recorded: Value = serde_json::from_str(source).unwrap();
+        let altered = self.scenario == "tools_changed"
+            || (self.scenario == "list_changed" && self.sent_list_changed);
+        recorded["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| !(self.scenario == "tool_missing" && t["name"] == "execute_luau"))
+            .map(|t| {
+                let mut t = t.as_object().unwrap().clone();
+                // The fixtures keep a hash of each description, not its text.
+                if let Some(hash) = t.remove("description_sha256") {
+                    t.insert(
+                        "description".into(),
+                        json!(format!("Recorded description, SHA-256 {}", hash.as_str().unwrap())),
+                    );
+                }
+                if altered && t["name"] == "inspect_instance" {
+                    let schema = t.get_mut("inputSchema").unwrap();
+                    schema["properties"]["depth"] = json!({ "type": "integer" });
+                    schema["required"] = json!(["path", "studio_id", "depth"]);
+                }
+                Value::Object(t)
+            })
+            .collect()
+    }
+
+    fn text_result(&self, id: &Value, is_error: bool, text: &str) {
+        self.reply(
+            id,
+            json!({ "content": [{ "type": "text", "text": text }], "isError": is_error }),
+        );
+    }
+
+    fn call(&mut self, id: &Value, tool: &str, args: &Value) -> bool {
+        match self.scenario.as_str() {
+            "hang" => return true,
+            "die_mid_call" if !self.logged("died") => {
+                self.log("died");
+                return false;
+            }
+            "garbage_then_exit" => {
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out, "this is not JSON-RPC");
+                let _ = out.flush();
+                return false;
+            }
+            "garbage" => {
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out, "this is not JSON-RPC {{");
+                let _ = out.flush();
+            }
+            "replay" => {
+                let replay = self.replay.as_ref().expect("--replay file");
+                let replies = replay["replies"].as_array().unwrap();
+                let pick = replies
+                    .iter()
+                    .find(|r| r["tool"] == tool)
+                    .or(replies.first())
+                    .expect("a recorded reply");
+                let text = pick["text"].as_str().unwrap().to_string();
+                self.text_result(id, pick["is_error"].as_bool().unwrap(), &text);
+                return true;
+            }
+            _ => {}
+        }
+        let (is_error, text) = self.answer(tool, args);
+        self.text_result(id, is_error, &text);
+        if self.scenario == "list_changed" && !self.sent_list_changed {
+            self.sent_list_changed = true;
+            self.send(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
+        }
+        true
+    }
+
+    fn unknown_id_text() -> String {
+        let recorded: Value = serde_json::from_str(UNKNOWN_ID).unwrap();
+        recorded["replies"][0]["text"].as_str().unwrap().to_string()
+    }
+
+    fn studio_listed(&self) -> bool {
+        match self.scenario.as_str() {
+            "no_studios" => false,
+            // Listed, then gone for one list (0.2 case A), then back with the same id.
+            "studio_toggle" => self.list_calls != 2,
+            _ => true,
+        }
+    }
+
+    fn answer(&mut self, tool: &str, args: &Value) -> (bool, String) {
+        if tool == "list_roblox_studios" {
+            self.list_calls += 1;
+            if !self.studio_listed() {
+                return (false, r#"{"studios":[]}"#.into());
+            }
+            let recorded: Value = serde_json::from_str(LIST_STUDIOS).unwrap();
+            return (false, recorded["replies"][0]["text"].as_str().unwrap().into());
+        }
+        let sid = args["studio_id"].as_str().unwrap_or("");
+        if sid != STUDIO_ID || self.scenario == "no_studios" {
+            return (true, Self::unknown_id_text());
+        }
+        match tool {
+            "inspect_instance" => self.inspect(args["path"].as_str().unwrap_or("")),
+            "search_game_tree" => self.search(args),
+            "execute_luau" => self.luau(args["code"].as_str().unwrap_or("")),
+            "get_studio_state" => (
+                false,
+                "- Current Studio Mode: Edit\n- Available DataModels: Edit".into(),
+            ),
+            _ => (true, format!("The fake server has no answer for {tool}")),
+        }
+    }
+
+    fn find(&self, path: &str) -> Option<(&String, &Vec<Instance>)> {
+        // inspect_instance matches paths without regard to case.
+        self.world
+            .iter()
+            .find(|(p, _)| p.eq_ignore_ascii_case(path))
+    }
+
+    fn instance_json(&self, path: &str, inst: &Instance) -> Value {
+        let children: Vec<Value> = self
+            .world
+            .iter()
+            .filter(|(p, _)| parent_of(p) == Some(path))
+            .flat_map(|(p, v)| v.iter().map(move |i| json!({ "path": p, "className": i.class })))
+            .collect();
+        let mut props = inst.properties.clone();
+        if self.scenario == "changing_values"
+            && path == "Workspace.Baseplate"
+            && self.inspect_calls > 1
+        {
+            props.insert("Transparency".into(), json!(0.5));
+        }
+        json!({
+            "path": path,
+            "name": path.rsplit('.').next().unwrap(),
+            "className": inst.class,
+            "uniqueId": inst.unique_id,
+            "children": {
+                "immediateChildren": children,
+                "totalDescendants": children.len(),
+                "childrenCount": children.len()
+            },
+            "properties": props
+        })
+    }
+
+    fn inspect(&mut self, path: &str) -> (bool, String) {
+        self.inspect_calls += 1;
+        let Some((found, instances)) = self.find(path) else {
+            // Recorded (0.2 case D): isError false, and the text isn't JSON.
+            return (
+                false,
+                format!("Error: Could not find any instances at path '{path}'"),
+            );
+        };
+        let found = found.clone();
+        let list: Vec<Value> = instances
+            .iter()
+            .map(|i| self.instance_json(&found, i))
+            .collect();
+        if list.len() == 1 {
+            (false, list[0].to_string())
+        } else {
+            // Not recorded: the tool's description says several matches come back together.
+            // The fake answers with a JSON array; stage 6 records the real shape.
+            (false, Value::Array(list).to_string())
+        }
+    }
+
+    fn search(&self, args: &Value) -> (bool, String) {
+        let path = args["path"].as_str().unwrap_or("");
+        let depth = args["max_depth"].as_u64().unwrap_or(3) as usize;
+        let start = if path.is_empty() { "Workspace" } else { path };
+        // search_game_tree's paths are case-sensitive.
+        let Some(root) = self.world.get(start) else {
+            return (
+                false,
+                format!("Error: Could not find instance at path '{start}'"),
+            );
+        };
+        let keywords: Vec<String> = args["keywords"]
+            .as_str()
+            .unwrap_or("")
+            .split([',', ' '])
+            .filter(|k| !k.is_empty())
+            .map(str::to_lowercase)
+            .collect();
+        let mut out = vec![json!({
+            "name": start.rsplit('.').next().unwrap(),
+            "className": root[0].class,
+            "fullPath": start,
+            "parentName": parent_of(start).map(|p| p.rsplit('.').next().unwrap()).unwrap_or("Game"),
+        })];
+        let base = start.split('.').count();
+        for (p, instances) in &self.world {
+            let Some(rest) = p.strip_prefix(start).and_then(|r| r.strip_prefix('.')) else {
+                continue;
+            };
+            if p.split('.').count() - base > depth || rest.is_empty() {
+                continue;
+            }
+            let name = p.rsplit('.').next().unwrap();
+            if !keywords.is_empty() && !keywords.iter().any(|k| name.to_lowercase().contains(k)) {
+                continue;
+            }
+            for i in instances {
+                out.push(json!({
+                    "name": name,
+                    "className": i.class,
+                    "fullPath": p,
+                    "parentName": parent_of(p).unwrap().rsplit('.').next().unwrap(),
+                }));
+            }
+        }
+        (false, Value::Array(out).to_string())
+    }
+
+    fn luau(&self, code: &str) -> (bool, String) {
+        let first = code.lines().next().unwrap_or("");
+        if first.contains("betterstudio:probe") {
+            let recorded: Value = serde_json::from_str(PROBE).unwrap();
+            let probe: Value =
+                serde_json::from_str(recorded["replies"][0]["text"].as_str().unwrap()).unwrap();
+            let marker = &self.world["Workspace.BetterStudioFixture"][0].properties["Value"];
+            let answer = json!({
+                "template": "probe/1",
+                "build": probe["studioVersion"],
+                "place_name": probe["gameName"],
+                "is_edit": probe["isEditDataModel"],
+                "fixture_marker": marker,
+            });
+            return (false, answer.to_string());
+        }
+        (
+            true,
+            "The fake server doesn't run Luau; only the adapter's templates get an answer".into(),
+        )
+    }
+}
+
+fn parent_of(path: &str) -> Option<&str> {
+    path.rsplit_once('.').map(|(p, _)| p)
+}

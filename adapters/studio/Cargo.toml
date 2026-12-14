@@ -20,3 +20,13 @@ uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+# Test-only: the stand-in for Studio's MCP server that the integration tests start through
+# CARGO_BIN_EXE_betterstudio-fake-studio-mcp (roadmap 1.3 plan, Conventions). It depends only on
+# serde_json and std, and nothing ships or starts it outside tests.
+[[bin]]
+name = "betterstudio-fake-studio-mcp"
+path = "tests/support/fake_studio_mcp.rs"
+test = false
+bench = false
+doc = false
