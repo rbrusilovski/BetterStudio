@@ -9,8 +9,8 @@ Results and the write-up: [`docs/survey/0.2-studio-bridge-spike.md`](../../docs/
 
 ## Requirements
 
-- macOS with Roblox Studio installed at `/Applications/RobloxStudio.app` (override the server path with `STUDIO_MCP_PATH`).
-- Studio open on a **throwaway** place, with the MCP server turned on in Studio's Assistant settings.
+- macOS with Roblox Studio installed at `/Applications/RobloxStudio.app` (override the server path with `STUDIO_MCP_PATH`). On Windows, set `STUDIO_MCP_PATH` to Studio's `StudioMCP.exe`, as [`fixtures/roblox/README.md`](../../fixtures/roblox/README.md) shows.
+- Studio open on a **throwaway** place or a copy of the fixture place, with the MCP server turned on in Studio's Assistant settings.
 - Node 18 or newer (tested on Node 24.22.2).
 
 ## Dependency
@@ -36,18 +36,21 @@ node watch.mjs <case> 180 3   # 3.4 cases A and B: poll while Studio's state cha
 node failures.mjs S           # after case B: old studio_id vs case C's made-up id
 node tooldiff.mjs --out <f>   # tool list drift vs evidence/preflight.json, plus Studio build
 node playtest.mjs             # 3.5: start and stop a playtest -> evidence/playtest-probe.json
+node fixture-check.mjs        # 0.6: compare the open fixture copy with its manifest -> evidence/fixture-check.json
+node --test                   # unit tests for fixture-lib.mjs and fixture-check.mjs; no Studio needed
 ```
 
 Every script exits 0 on success and non-zero on failure, and prints where it saved its evidence.
 
 Environment variables: `STUDIO_ID` (use this Studio instance), `PLACE_NAME` (pick the instance
 whose name contains this, default `Place1`), `TARGET_PATH` and `PROPERTY` (roundtrip target,
-default `Workspace.Baseplate` / `Transparency`).
+default `Workspace.Baseplate` / `Transparency`), and `EVIDENCE_DIR` (save evidence there instead
+of `evidence/`; a relative path is resolved against this folder).
 
 ## Safety
 
 - The write scripts change `Workspace.Baseplate.Transparency` (and `Reflectance` in case F) and
-  restore the original value. Run them only on a throwaway place.
+  restore the original value. Run them only on a throwaway place or a fixture copy.
 - Each `execute_luau` call adds an "Assistant" waypoint to Studio's undo history. Pressing Undo in
   Studio after a run replays the spike's changes, so don't.
 - `playtest.mjs` starts a playtest and always tries to stop it before exiting. Tell whoever is

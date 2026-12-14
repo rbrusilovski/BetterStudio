@@ -46,7 +46,8 @@ adapters/
   blender/ threejs/ filesystem/          the other adapters, empty for now
 native/ knowledge/ skills/ toolkit/      the other §26 folders, each with a README until work lands
 directives/ verification/ interface/
-fixtures/ benchmarks/ packaging/
+benchmarks/ packaging/
+fixtures/                                shared test assets: the Roblox fixture place and Blender scenes
 docs/
   decisions/                             decision records, with a template
   survey/                                Phase 0 findings
