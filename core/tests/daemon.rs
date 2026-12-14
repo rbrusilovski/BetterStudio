@@ -82,6 +82,9 @@ impl TestAddress {
 struct Daemon {
     child: Child,
     stderr: Arc<Mutex<String>>,
+    /// The thread copying the daemon's stderr into `stderr`; joined once the daemon has exited,
+    /// so everything it wrote is there before a test reads it.
+    reader: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Daemon {
@@ -98,7 +101,7 @@ impl Daemon {
         let stderr = Arc::new(Mutex::new(String::new()));
         let mut pipe = child.stderr.take().unwrap();
         let sink = Arc::clone(&stderr);
-        std::thread::spawn(move || {
+        let reader = std::thread::spawn(move || {
             let mut buffer = [0u8; 4096];
             while let Ok(n) = pipe.read(&mut buffer) {
                 if n == 0 {
@@ -109,7 +112,11 @@ impl Daemon {
                     .push_str(&String::from_utf8_lossy(&buffer[..n]));
             }
         });
-        Self { child, stderr }
+        Self {
+            child,
+            stderr,
+            reader: Some(reader),
+        }
     }
 
     /// Starts the daemon and waits until a client can complete a handshake.
@@ -123,6 +130,7 @@ impl Daemon {
                 return daemon;
             }
             if let Some(status) = daemon.child.try_wait().unwrap() {
+                daemon.join_reader();
                 panic!("the daemon exited early with {status}: {}", daemon.stderr());
             }
             assert!(
@@ -134,11 +142,13 @@ impl Daemon {
         }
     }
 
-    /// Waits for the daemon to exit on its own, at most [`TIMEOUT`].
+    /// Waits for the daemon to exit on its own, at most [`TIMEOUT`], then for its stderr to be
+    /// read to the end.
     async fn exited(&mut self) -> ExitStatus {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
+                self.join_reader();
                 return status;
             }
             assert!(
@@ -154,8 +164,34 @@ impl Daemon {
         self.child.try_wait().unwrap().is_none()
     }
 
+    /// Waits for the stderr reader to finish. Only once the daemon has exited: then its end of
+    /// the pipe is closed and the reader stops at once.
+    fn join_reader(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            reader.join().expect("the stderr reader doesn't panic");
+        }
+    }
+
+    /// What the daemon has written to stderr so far. While it runs, a line may not have
+    /// arrived yet: use [`Daemon::wait_for_log`] for that.
     fn stderr(&self) -> String {
         self.stderr.lock().unwrap().clone()
+    }
+
+    /// Waits, at most [`TIMEOUT`], until the running daemon's stderr holds `needle`.
+    async fn wait_for_log(&self, needle: &str) -> String {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let log = self.stderr();
+            if log.contains(needle) {
+                return log;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the log never said {needle:?}: {log}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
     }
 }
 
@@ -224,8 +260,7 @@ async fn lifecycle_start_then_connect_works() {
     assert_eq!(output["sessions"], json!(1));
 
     // The log names the address without a full home path.
-    let log = daemon.stderr();
-    assert!(log.contains("listening on"), "{log}");
+    let log = daemon.wait_for_log("listening on").await;
     if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"))
         && home.len() > 1
     {
