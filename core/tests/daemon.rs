@@ -386,3 +386,174 @@ async fn lifecycle_unsafe_socket_folder_exits_1() {
     assert_eq!(status.code(), Some(1), "{}", daemon.stderr());
     assert!(daemon.stderr().contains("mode 755"), "{}", daemon.stderr());
 }
+
+// ---------------------------------------------------------------------------------------------
+// End to end: two clients, one daemon (the Phase 1 gate's first half, without Studio)
+// ---------------------------------------------------------------------------------------------
+
+/// `project.info`'s output without the fields that are the asking session's own.
+fn project_view(result: &OperationResult) -> Value {
+    assert_eq!(result.status, Status::Succeeded, "{result:?}");
+    let mut output = result.output.clone().unwrap();
+    output.as_object_mut().unwrap().remove("session");
+    output
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_two_clients_get_their_own_sessions_on_one_project() {
+    let address = TestAddress::new();
+    let _daemon = Daemon::start(&address).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let a = connect(&address, &project, AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    let mut b = connect(&address, &project, AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    assert_ne!(a.session(), b.session(), "each gets its own session");
+    assert_eq!(a.project(), b.project(), "both see the same project");
+    let status = call(&mut b, "daemon.status", json!({})).await;
+    assert_eq!(status.output.unwrap()["sessions"], json!(2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_both_clients_read_the_same_project_info() {
+    let address = TestAddress::new();
+    let _daemon = Daemon::start(&address).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut a = connect(&address, &project, AccessLevel::ReadWrite)
+        .await
+        .unwrap();
+    let mut b = connect(&address, &project, AccessLevel::ReadWrite)
+        .await
+        .unwrap();
+    // Both at once.
+    let request_a = a.request("project.info", 1, json!({}));
+    let request_b = b.request("project.info", 1, json!({}));
+    let (ra, rb) = tokio::join!(a.call(&request_a), b.call(&request_b));
+    let (ra, rb) = (ra.unwrap(), rb.unwrap());
+    assert_eq!(project_view(&ra), project_view(&rb));
+    assert_eq!(ra.output.as_ref().unwrap()["session"], json!(a.session()));
+    assert_eq!(rb.output.as_ref().unwrap()["session"], json!(b.session()));
+    assert_eq!(project_view(&ra)["project"], json!(a.project()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_read_only_is_refused_a_changing_operation_that_read_write_may_run() {
+    let address = TestAddress::new();
+    let mut daemon = Daemon::start(&address).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut reader = connect(&address, &project, AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    let mut writer = connect(&address, &project, AccessLevel::ReadWrite)
+        .await
+        .unwrap();
+    assert_eq!(reader.welcome().access, AccessLevel::ReadOnly);
+    assert_eq!(writer.welcome().access, AccessLevel::ReadWrite);
+
+    // daemon.shutdown is the one changing operation in 1.2; as a dry run it stops nothing.
+    let mut request = reader.request("daemon.shutdown", 1, json!({}));
+    request.dry_run = true;
+    let refused = reader.call(&request).await.unwrap();
+    assert_eq!(first_error(&refused), ErrorCode::PermissionDenied);
+
+    let mut request = writer.request("daemon.shutdown", 1, json!({}));
+    request.dry_run = true;
+    let allowed = writer.call(&request).await.unwrap();
+    assert_eq!(allowed.status, Status::Succeeded, "{allowed:?}");
+    assert!(allowed.dry_run);
+    assert_eq!(allowed.output.unwrap()["stopping"], json!(false));
+    assert!(daemon.is_running());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_closing_one_client_leaves_the_other_working() {
+    let address = TestAddress::new();
+    let _daemon = Daemon::start(&address).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let a = connect(&address, &project, AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    let mut b = connect(&address, &project, AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    drop(a);
+
+    // The daemon ends a's session; b carries on.
+    let mut sessions = Value::Null;
+    let deadline = Instant::now() + TIMEOUT;
+    while sessions != json!(1) {
+        assert!(Instant::now() < deadline, "a's session ends: {sessions}");
+        let status = call(&mut b, "daemon.status", json!({})).await;
+        sessions = status.output.unwrap()["sessions"].clone();
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let info = call(&mut b, "project.info", json!({})).await;
+    assert_eq!(info.status, Status::Succeeded);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_a_request_with_the_other_clients_session_is_denied() {
+    let address = TestAddress::new();
+    let _daemon = Daemon::start(&address).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let a = connect(&address, &project, AccessLevel::ReadWrite)
+        .await
+        .unwrap();
+    let mut b = connect(&address, &project, AccessLevel::ReadWrite)
+        .await
+        .unwrap();
+    let mut request = b.request("project.info", 1, json!({}));
+    request.session = a.session().clone();
+    let result = b.call(&request).await.unwrap();
+    assert_eq!(first_error(&result), ErrorCode::PermissionDenied);
+
+    // A project the connection didn't open is denied too.
+    let other = project_dir(AccessLevel::ReadWrite);
+    let c = connect(&address, &other, AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    let mut request = b.request("project.info", 1, json!({}));
+    request.project = c.project().clone();
+    let result = b.call(&request).await.unwrap();
+    assert_eq!(first_error(&result), ErrorCode::PermissionDenied);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_project_max_access_caps_the_session() {
+    let address = TestAddress::new();
+    let _daemon = Daemon::start(&address).await;
+    let project = project_dir(AccessLevel::ReadOnly);
+    let mut client = connect(&address, &project, AccessLevel::ReadWrite)
+        .await
+        .unwrap();
+    assert_eq!(client.welcome().access, AccessLevel::ReadOnly);
+    let result = call(&mut client, "daemon.shutdown", json!({})).await;
+    assert_eq!(first_error(&result), ErrorCode::PermissionDenied);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_a_copied_project_folder_is_refused_while_the_original_is_open() {
+    let address = TestAddress::new();
+    let _daemon = Daemon::start(&address).await;
+    let original = project_dir(AccessLevel::ReadWrite);
+    let copy = tempfile::tempdir().unwrap();
+    std::fs::create_dir(copy.path().join(".betterstudio")).unwrap();
+    std::fs::copy(
+        original.path().join(".betterstudio").join("project.json"),
+        copy.path().join(".betterstudio").join("project.json"),
+    )
+    .unwrap();
+    let _open = connect(&address, &original, AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    let err = connect(&address, &copy, AccessLevel::ReadOnly)
+        .await
+        .unwrap_err();
+    let ClientError::Refused(err) = err else {
+        panic!("expected a refusal, got {err}");
+    };
+    assert_eq!(err.code, ErrorCode::InvalidRequest);
+    assert!(err.message.contains("copy"), "{err:?}");
+}
