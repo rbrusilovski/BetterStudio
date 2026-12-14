@@ -77,11 +77,20 @@ pub fn process_exists(pid: u32) -> bool {
 
 /// An adapter whose server is the fake, in `scenario`, logging to `log`.
 pub fn adapter(scenario: &str, log: &LogDir) -> betterstudio_adapter_studio::StudioAdapter {
+    adapter_with_timeout(scenario, log, std::time::Duration::from_secs(5))
+}
+
+/// [`adapter`], with this cap on each `tools/call`.
+pub fn adapter_with_timeout(
+    scenario: &str,
+    log: &LogDir,
+    call_timeout: std::time::Duration,
+) -> betterstudio_adapter_studio::StudioAdapter {
     use betterstudio_adapter_studio::connection::{ConnectionConfig, LaunchCommand, LaunchPlan};
     let mut config = ConnectionConfig::new(LaunchPlan::Command(
         LaunchCommand::program(fake_bin()).with_args(fake_args(scenario, log)),
     ));
-    config.call_timeout = std::time::Duration::from_secs(5);
+    config.call_timeout = call_timeout;
     config.init_timeout = std::time::Duration::from_secs(5);
     betterstudio_adapter_studio::StudioAdapter::new(config)
 }

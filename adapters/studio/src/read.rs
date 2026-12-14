@@ -70,11 +70,11 @@ pub fn instance_resource(
 }
 
 /// One instance as `inspect_instance` describes it.
-struct Inspected {
-    path: String,
-    class: String,
-    unique_id: Option<String>,
-    properties: Map<String, Value>,
+pub(crate) struct Inspected {
+    pub(crate) path: String,
+    pub(crate) class: String,
+    pub(crate) unique_id: Option<String>,
+    pub(crate) properties: Map<String, Value>,
 }
 
 fn parse_instance(v: &Value, requested_path: &str) -> Option<Inspected> {
@@ -96,7 +96,7 @@ fn parse_instance(v: &Value, requested_path: &str) -> Option<Inspected> {
 }
 
 /// Refuses input that can't be sent: empty, too long, or holding control characters.
-fn check_text(field: &str, value: &str, max: usize) -> Result<(), OperationError> {
+pub(crate) fn check_text(field: &str, value: &str, max: usize) -> Result<(), OperationError> {
     if value.is_empty() || value.len() > max || value.chars().any(char::is_control) {
         return Err(errors::invalid_input(format!(
             "{field} must be 1 to {max} bytes with no control characters."
@@ -199,7 +199,11 @@ impl StudioAdapter {
         Ok(reply.text)
     }
 
-    async fn inspect(&self, studio_id: &str, path: &str) -> Result<Inspected, OperationError> {
+    pub(crate) async fn inspect(
+        &self,
+        studio_id: &str,
+        path: &str,
+    ) -> Result<Inspected, OperationError> {
         let tool = StudioTool::InspectInstance;
         let args = Map::from_iter([
             ("studio_id".to_string(), json!(studio_id)),

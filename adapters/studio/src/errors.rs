@@ -116,7 +116,8 @@ pub enum ReplyKind {
 }
 
 impl ReplyKind {
-    fn name(self) -> &'static str {
+    /// The kind's name, as error details carry it (`details.reply`).
+    pub fn name(self) -> &'static str {
         match self {
             ReplyKind::Ok => "ok",
             ReplyKind::StudioIdNotConnected => "studio_id_not_connected",
@@ -303,6 +304,130 @@ pub fn unconfirmed_path(studio_id: &str, path: &str) -> OperationError {
         ErrorCode::InvalidRequest,
         format!("Can't confirm that {path} names exactly one instance."),
         json!({ "reason": "path_not_confirmed", "studio_id": studio_id, "path": path }),
+        false,
+    )
+}
+
+/// A write to an instance this run has no baseline for (0007 rule 9): nothing was sent.
+pub fn no_baseline(studio_id: &str, path: &str) -> OperationError {
+    error(
+        ErrorCode::StaleRevision,
+        format!(
+            "BetterStudio hasn't read {path} in this Studio yet, so it can't tell whether a write would overwrite someone else's change. Read it first with studio.read."
+        ),
+        json!({ "reason": "no_baseline", "studio_id": studio_id, "path": path }),
+        false,
+    )
+}
+
+/// A write whose `expected_revision` isn't the instance's current revision: nothing was sent.
+pub fn revision_mismatch(path: &str, expected: &str, current: &str) -> OperationError {
+    error(
+        ErrorCode::StaleRevision,
+        format!(
+            "{path} is at another revision than the request expected. Read it again with studio.read."
+        ),
+        json!({ "reason": "revision_mismatch", "path": path, "expected": expected, "current": current }),
+        false,
+    )
+}
+
+/// Properties whose live values differ from the baseline: someone else changed them since the
+/// read, so nothing was applied (0007 rule 10 step 2). `conflicts` lists each property with its
+/// live value, which is Studio's data.
+pub fn conflict(studio_id: &str, path: &str, conflicts: Vec<Value>) -> OperationError {
+    let names: Vec<&str> = conflicts
+        .iter()
+        .filter_map(|c| c.get("property").and_then(Value::as_str))
+        .collect();
+    error(
+        ErrorCode::StaleRevision,
+        format!(
+            "Someone else changed {} on {path} since BetterStudio read it, so nothing was written. Read it again with studio.read.",
+            names.join(", ")
+        ),
+        json!({ "reason": "conflict", "studio_id": studio_id, "path": path, "conflicts": conflicts }),
+        false,
+    )
+}
+
+/// The instance at the path isn't the one that was read (another `uniqueId` or class, or none
+/// at all): nothing was applied.
+pub fn instance_changed(studio_id: &str, path: &str, reason: &str) -> OperationError {
+    error(
+        ErrorCode::StaleRevision,
+        format!(
+            "The instance at {path} isn't the one BetterStudio read, so nothing was written. Read it again with studio.read."
+        ),
+        json!({ "reason": reason, "studio_id": studio_id, "path": path }),
+        false,
+    )
+}
+
+/// An instance read without a `uniqueId`: readable, never written (0007 rule 8).
+pub fn not_writable(studio_id: &str, path: &str) -> OperationError {
+    error(
+        ErrorCode::InvalidRequest,
+        format!(
+            "Studio gave no uniqueId for {path}, so BetterStudio can read it but not write it."
+        ),
+        json!({ "reason": "no_unique_id", "studio_id": studio_id, "path": path }),
+        false,
+    )
+}
+
+/// A write step that raised a Luau error inside the template (0007 rule 7): a property the
+/// instance doesn't have is `invalid_request`; Luau's sandbox and any other text are
+/// `capability_unavailable`, with the text attached.
+pub fn step_failed(path: &str, property: &str, text: &str) -> OperationError {
+    let reply = ToolReply {
+        is_error: true,
+        text: text.to_string(),
+    };
+    let kind = reply_kind(&reply);
+    let (code, message) = match kind {
+        ReplyKind::NotAValidMember => (
+            ErrorCode::InvalidRequest,
+            format!("The instance at {path} has no property {property}, or it can't be set."),
+        ),
+        _ => (
+            ErrorCode::CapabilityUnavailable,
+            format!("Studio refused to set {property} on {path}."),
+        ),
+    };
+    error(
+        code,
+        message,
+        json!({
+            "reason": "step_failed",
+            "path": path,
+            "property": property,
+            "reply": kind.name(),
+            "studio_text": text,
+        }),
+        false,
+    )
+}
+
+/// The template couldn't open a `ChangeHistoryService` recording (for example during a
+/// playtest), so it applied nothing.
+pub fn recording_unavailable(path: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        format!(
+            "Studio couldn't start an undo recording for {path} (is a playtest running?), so nothing was written."
+        ),
+        json!({ "reason": "recording_unavailable", "path": path }),
+        false,
+    )
+}
+
+/// The template didn't accept its own parameters: a bug in BetterStudio.
+pub fn template_refused(reason: &str, detail: Option<&str>) -> OperationError {
+    error(
+        ErrorCode::Internal,
+        "The write template refused its parameters (a bug in BetterStudio); nothing was written.",
+        json!({ "reason": reason, "studio_text": detail }),
         false,
     )
 }

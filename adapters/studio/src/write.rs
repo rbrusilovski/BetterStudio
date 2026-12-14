@@ -1,0 +1,587 @@
+//! `studio.set_properties`: write properties of one instance through the adapter's Luau
+//! template, and report exactly which landed (decision 0007 rules 9–11).
+//!
+//! Before anything is sent: the instance needs a baseline from a `studio.read` in this run, the
+//! request's `expected_revision` (if any) must be its current revision, the contract must allow
+//! writes, and an `inspect_instance` of the path must find the same `uniqueId` and class with
+//! the written properties still at their baseline values. Then one `execute_luau` call runs the
+//! template, which checks the baseline again in the same unyielding chunk, applies the
+//! properties in order and reads them back. Last, an independent `inspect_instance` confirms
+//! what landed: those changes are `verified`.
+
+use std::collections::BTreeMap;
+
+use betterstudio_protocol::{
+    Acknowledgement, Change, ChangeKind, ChangeState, ENVELOPE_VERSION, Operation, OperationError,
+    OperationName, OperationResult, OperationVersion, ResourceId, ResourceKind, ResourceRef,
+    Revision, Status, Warning,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::StudioAdapter;
+use crate::connection::{CallError, Stage};
+use crate::contract::Feature;
+use crate::errors::{self, ReplyContext, ReplyKind};
+use crate::luau::{self, Params, PropertyValue, Step, StepStatus, TemplateReply};
+use crate::read::{check_text, instance_resource};
+use crate::revisions::InstanceKey;
+use crate::tools::StudioTool;
+
+/// The most properties one write may set.
+pub const MAX_PROPERTIES: usize = 64;
+
+/// What `studio.set_properties` takes. The request envelope's `expected_revision` and `dry_run`
+/// apply too.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetPropertiesRequest {
+    /// The Studio to write in, from `studio.probe`. Never chosen for the agent (§13.1).
+    pub studio_id: String,
+    /// The instance's dot path, as read with `studio.read` in this run.
+    pub path: String,
+    /// Property name to new value: numbers, booleans, strings, and `Vector3`, `Color3` and
+    /// `CFrame` tagged with `type`. Applied in name order (by bytes); a failure stops the rest.
+    pub properties: BTreeMap<String, PropertyValue>,
+}
+
+/// One property's outcome.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct PropertyResult {
+    /// The property.
+    pub property: String,
+    /// How far the change got, as in the result's `changes`.
+    pub state: ChangeState,
+    /// What the write template did with it, when it ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<StepStatus>,
+    /// The value read back: from the independent readback when there was one, else from the
+    /// template's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readback: Option<Value>,
+}
+
+/// What `studio.set_properties` returns.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct SetPropertiesOutput {
+    /// The Studio written in.
+    pub studio_id: String,
+    /// The instance's path.
+    pub path: String,
+    /// The instance's `uniqueId`, once known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unique_id: Option<String>,
+    /// The instance as a resource: kind `studio_instance`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource: Option<ResourceRef>,
+    /// One entry per property, in the order they were applied.
+    pub properties: Vec<PropertyResult>,
+}
+
+/// Everything a write reports, ready to become a result envelope.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WriteOutcome {
+    /// The operation's output.
+    pub output: SetPropertiesOutput,
+    /// One change per property, kind `modified`, resource `studio_property`.
+    pub changes: Vec<Change>,
+    /// Things the agent should know.
+    pub warnings: Vec<Warning>,
+    /// What stopped it.
+    pub errors: Vec<OperationError>,
+    /// The instance's revision when the write started.
+    pub revision_before: Option<Revision>,
+    /// The new revision, when something landed and nothing is `unknown`.
+    pub revision_after: Option<Revision>,
+    /// The weakest acknowledgement covering every applied change.
+    pub acknowledgement: Acknowledgement,
+}
+
+impl WriteOutcome {
+    /// The status the dispatcher derives: no errors is `succeeded`, errors with an applied
+    /// change `partially_applied`, otherwise `failed` (0005 rule 4).
+    pub fn status(&self) -> Status {
+        let applied = self.changes.iter().any(|c| c.state.is_applied());
+        match (self.errors.is_empty(), applied) {
+            (true, _) => Status::Succeeded,
+            (false, true) => Status::PartiallyApplied,
+            (false, false) => Status::Failed,
+        }
+    }
+
+    /// This outcome as a `studio.set_properties` v1 result envelope.
+    pub fn into_result(self, dry_run: bool) -> OperationResult {
+        let status = self.status();
+        OperationResult {
+            envelope_version: ENVELOPE_VERSION,
+            operation: Operation {
+                name: OperationName::parse("studio.set_properties").expect("a valid name"),
+                version: OperationVersion::new(1).expect("a valid version"),
+            },
+            status,
+            dry_run,
+            revision_before: self.revision_before,
+            revision_after: self.revision_after,
+            acknowledgement: self.acknowledgement,
+            changes: self.changes,
+            output: Some(serde_json::to_value(&self.output).expect("the output is JSON")),
+            warnings: self.warnings,
+            evidence_ids: Vec::new(),
+            errors: self.errors,
+        }
+    }
+}
+
+/// Builds a write's outcome as it goes.
+struct Draft {
+    outcome: WriteOutcome,
+    /// Each property's change resource, once the instance is known.
+    resources: Vec<ResourceRef>,
+}
+
+impl Draft {
+    fn new(request: &SetPropertiesRequest) -> Self {
+        Self {
+            outcome: WriteOutcome {
+                output: SetPropertiesOutput {
+                    studio_id: request.studio_id.clone(),
+                    path: request.path.clone(),
+                    unique_id: None,
+                    resource: None,
+                    properties: Vec::new(),
+                },
+                changes: Vec::new(),
+                warnings: Vec::new(),
+                errors: Vec::new(),
+                revision_before: None,
+                revision_after: None,
+                acknowledgement: Acknowledgement::None,
+            },
+            resources: Vec::new(),
+        }
+    }
+
+    /// The instance is known: every property becomes a `planned` change.
+    fn instance(
+        &mut self,
+        request: &SetPropertiesRequest,
+        key: &InstanceKey,
+        unique_id: &str,
+        revision: Revision,
+    ) -> Result<(), OperationError> {
+        let sid = &request.studio_id;
+        self.outcome.output.unique_id = Some(unique_id.to_string());
+        self.outcome.output.resource = Some(instance_resource(sid, key)?);
+        self.outcome.revision_before = Some(revision);
+        for name in request.properties.keys() {
+            let id = ResourceId::parse([sid, ":", unique_id, "#", name].concat()).map_err(|e| {
+                errors::invalid_input(format!("Property {name} can't name a resource: {e}."))
+            })?;
+            let resource = ResourceRef {
+                kind: ResourceKind::parse("studio_property").expect("a valid kind"),
+                id,
+            };
+            self.resources.push(resource.clone());
+            self.outcome.changes.push(Change {
+                resource,
+                kind: ChangeKind::Modified,
+                state: ChangeState::Planned,
+            });
+            self.outcome.output.properties.push(PropertyResult {
+                property: name.clone(),
+                state: ChangeState::Planned,
+                step: None,
+                readback: None,
+            });
+        }
+        Ok(())
+    }
+
+    fn set_state(&mut self, i: usize, state: ChangeState) {
+        if let Some(c) = self.outcome.changes.get_mut(i) {
+            c.state = state;
+        }
+        if let Some(p) = self.outcome.output.properties.get_mut(i) {
+            p.state = state;
+        }
+    }
+
+    fn warn(&mut self, i: Option<usize>, message: String) {
+        self.outcome.warnings.push(Warning {
+            message,
+            resource: i.and_then(|i| self.resources.get(i).cloned()),
+        });
+    }
+
+    /// Stops with `error`; every change stays as it is (`planned` unless set otherwise).
+    fn fail(mut self, error: OperationError) -> WriteOutcome {
+        self.outcome.errors.push(error);
+        self.outcome
+    }
+
+    /// Stops with `error` after the call was sent: the write may or may not have landed, so
+    /// every change is `unknown` (0007 rule 3).
+    fn unknown(mut self, error: OperationError) -> WriteOutcome {
+        for i in 0..self.outcome.changes.len() {
+            self.set_state(i, ChangeState::Unknown);
+        }
+        self.fail(error)
+    }
+}
+
+/// Refuses input that can't be sent.
+fn check_request(request: &SetPropertiesRequest) -> Result<(), OperationError> {
+    check_text("studio_id", &request.studio_id, 256)?;
+    check_text("path", &request.path, 1024)?;
+    if request.properties.is_empty() || request.properties.len() > MAX_PROPERTIES {
+        return Err(errors::invalid_input(format!(
+            "properties must name 1 to {MAX_PROPERTIES} properties."
+        )));
+    }
+    for (name, value) in &request.properties {
+        check_text("Each property name", name, 256)?;
+        value
+            .check()
+            .map_err(|why| errors::invalid_input(format!("Property {name}: {why}.")))?;
+    }
+    Ok(())
+}
+
+/// Whether a failed call may have reached Studio: a timeout or a lost connection during the
+/// `tools/call` itself. A failure to start or initialize the server never sent it.
+fn maybe_sent(e: &CallError) -> bool {
+    matches!(
+        e,
+        CallError::Timeout {
+            stage: Stage::Call(_),
+            ..
+        } | CallError::Disconnected {
+            stage: Stage::Call(_),
+            ..
+        }
+    )
+}
+
+impl StudioAdapter {
+    /// Writes properties of one instance (`studio.set_properties`). `expected_revision` is the
+    /// request envelope's; a dry run checks what it can without calling Studio and plans every
+    /// change.
+    pub async fn set_properties(
+        &self,
+        request: &SetPropertiesRequest,
+        expected_revision: Option<&Revision>,
+        dry_run: bool,
+    ) -> WriteOutcome {
+        let mut draft = Draft::new(request);
+        if let Err(e) = check_request(request) {
+            return draft.fail(e);
+        }
+        let sid = request.studio_id.as_str();
+
+        // The baseline from this run's read (0007 rule 9). Nothing is sent without one.
+        let Some((key, tracked)) = self.revisions().find_path(sid, &request.path) else {
+            return draft.fail(errors::no_baseline(sid, &request.path));
+        };
+        let InstanceKey::UniqueId(uid) = &key else {
+            return draft.fail(errors::not_writable(sid, &request.path));
+        };
+        if let Err(e) = draft.instance(request, &key, uid, tracked.revision.clone()) {
+            return draft.fail(e);
+        }
+        if let Some(expected) = expected_revision
+            && *expected != tracked.revision
+        {
+            return draft.fail(errors::revision_mismatch(
+                &tracked.path,
+                expected.as_str(),
+                tracked.revision.as_str(),
+            ));
+        }
+
+        // Each property's baseline, in the value's own JSON form, so the template can compare.
+        let steps: Vec<Step> = request
+            .properties
+            .iter()
+            .map(|(name, value)| Step {
+                property: name.clone(),
+                value: value.clone(),
+                baseline: value.current_in(name, &tracked.baseline),
+            })
+            .collect();
+        for (i, s) in steps.iter().enumerate() {
+            if s.baseline.is_none() {
+                draft.warn(
+                    Some(i),
+                    format!(
+                        "The last read of {} has no value for {} that BetterStudio can compare, so a change someone else made to it wouldn't be noticed.",
+                        tracked.path, s.property
+                    ),
+                );
+            }
+        }
+        if dry_run {
+            return draft.outcome;
+        }
+
+        let contract = match self.connection().contract().await {
+            Ok(c) => c,
+            Err(e) => return draft.fail(errors::from_call_error(&e)),
+        };
+        if !contract.allows(Feature::SetProperties) {
+            return draft.fail(errors::feature_off(Feature::SetProperties, &contract));
+        }
+
+        // Is the instance at the path still the one that was read, with the read's values?
+        let now = match self.inspect(sid, &tracked.path).await {
+            Ok(now) => now,
+            Err(e) => {
+                let gone = e
+                    .details
+                    .as_ref()
+                    .is_some_and(|d| d["reply"] == ReplyKind::InstanceNotFound.name());
+                if gone {
+                    self.revisions().drop_instance(sid, &key);
+                    return draft.fail(errors::instance_changed(
+                        sid,
+                        &tracked.path,
+                        "instance_gone",
+                    ));
+                }
+                return draft.fail(e);
+            }
+        };
+        if now.unique_id.as_deref() != Some(uid.as_str()) || now.class != tracked.class {
+            self.revisions().drop_instance(sid, &key);
+            let reason = if now.class != tracked.class {
+                "class_changed"
+            } else {
+                "unique_id_changed"
+            };
+            return draft.fail(errors::instance_changed(sid, &tracked.path, reason));
+        }
+        let moved: Vec<Value> = steps
+            .iter()
+            .filter_map(|s| {
+                let base = s.baseline.as_ref()?;
+                let live = s.value.current_in(&s.property, &now.properties)?;
+                (!luau::same(base, &live)).then(|| json!({ "property": s.property, "live": live }))
+            })
+            .collect();
+        if !moved.is_empty() {
+            self.revisions().drop_instance(sid, &key);
+            return draft.fail(errors::conflict(sid, &tracked.path, moved));
+        }
+
+        // One execute_luau call: check, apply, read back (0007 rule 10).
+        let params = Params {
+            path: now.path.clone(),
+            class_name: tracked.class.clone(),
+            steps,
+        };
+        let code = match luau::fill(&params) {
+            Ok(code) => code,
+            Err(e) => return draft.fail(e),
+        };
+        let args = Map::from_iter([
+            ("studio_id".to_string(), json!(sid)),
+            ("datamodel_type".to_string(), json!("Edit")),
+            ("code".to_string(), json!(code)),
+        ]);
+        let tool = StudioTool::ExecuteLuau;
+        let reply = match self.connection().call(tool, args).await {
+            Ok(reply) => reply,
+            Err(e) => {
+                let error = errors::from_call_error(&e);
+                if maybe_sent(&e) {
+                    self.revisions().drop_instance(sid, &key);
+                    return draft.unknown(error);
+                }
+                return draft.fail(error);
+            }
+        };
+        let cx = ReplyContext {
+            studio_id: Some(sid),
+            path: Some(&tracked.path),
+        };
+        if let Some(error) = errors::from_reply(tool, &reply, cx) {
+            if matches!(
+                errors::reply_kind(&reply),
+                ReplyKind::StudioIdNotConnected | ReplyKind::PlaceNotOpen
+            ) {
+                // Studio didn't run the chunk at all.
+                self.revisions().drop_studio(sid);
+                return draft.fail(error);
+            }
+            // The chunk raised an error outside its own pcalls: what it did is unknown.
+            self.revisions().drop_instance(sid, &key);
+            return draft.unknown(error);
+        }
+        let answer = match luau::parse_reply(&reply.text, &params) {
+            Ok(answer) => answer,
+            Err(error) => {
+                self.revisions().drop_instance(sid, &key);
+                return draft.unknown(error);
+            }
+        };
+
+        let steps = match answer {
+            TemplateReply::Conflict(conflicts) => {
+                self.revisions().drop_instance(sid, &key);
+                let list = conflicts
+                    .into_iter()
+                    .map(|c| json!({ "property": c.property, "live": c.live }))
+                    .collect();
+                return draft.fail(errors::conflict(sid, &tracked.path, list));
+            }
+            TemplateReply::Refused { reason, detail } => {
+                let error = match reason.as_str() {
+                    "recording_unavailable" => errors::recording_unavailable(&tracked.path),
+                    "ambiguous" => {
+                        self.revisions().drop_instance(sid, &key);
+                        errors::ambiguous_path(
+                            sid,
+                            &tracked.path,
+                            Vec::new(),
+                            vec![uid.to_string()],
+                        )
+                    }
+                    "not_found" | "class_mismatch" => {
+                        self.revisions().drop_instance(sid, &key);
+                        errors::instance_changed(sid, &tracked.path, &reason)
+                    }
+                    _ => errors::template_refused(&reason, detail.as_deref()),
+                };
+                return draft.fail(error);
+            }
+            TemplateReply::Steps { steps, .. } => steps,
+        };
+
+        // What the template applied is synced, acknowledged by Studio (0007 rule 11).
+        let mut written = Map::new();
+        let mut stop = None;
+        for (i, step) in steps.iter().enumerate() {
+            draft.outcome.output.properties[i].step = Some(step.status);
+            match step.status {
+                StepStatus::Applied => {
+                    draft.set_state(i, ChangeState::Synced);
+                    let value = &request.properties[&step.property];
+                    match &step.readback {
+                        Some(back) if value.matches(back) => {}
+                        Some(back) => draft.warn(
+                            Some(i),
+                            format!(
+                                "{} was written, but Studio read it back as {back}.",
+                                step.property
+                            ),
+                        ),
+                        None => draft.warn(
+                            Some(i),
+                            format!(
+                                "{} was written, but Studio couldn't read it back.",
+                                step.property
+                            ),
+                        ),
+                    }
+                    let landed = step.readback.clone().unwrap_or_else(|| value.to_json());
+                    draft.outcome.output.properties[i].readback = Some(landed.clone());
+                    written.extend(luau::inspect_form(&step.property, &landed));
+                }
+                StepStatus::Failed => {
+                    let text = step.error.as_deref().unwrap_or_default();
+                    stop = Some(errors::step_failed(&tracked.path, &step.property, text));
+                }
+                StepStatus::NotReached => {}
+            }
+        }
+        if written.is_empty() {
+            // Nothing landed: the baseline still holds.
+            return match stop {
+                Some(e) => draft.fail(e),
+                None => draft.fail(errors::template_refused("no_steps", None)),
+            };
+        }
+
+        // An independent readback: what it confirms is verified (0005 R7, 0007 rule 11).
+        let mut readback_baseline = None;
+        match self.inspect(sid, &now.path).await {
+            Ok(back) if back.unique_id.as_deref() == Some(uid.as_str()) => {
+                for (i, step) in steps.iter().enumerate() {
+                    if step.status != StepStatus::Applied {
+                        continue;
+                    }
+                    let value = &request.properties[&step.property];
+                    match value.current_in(&step.property, &back.properties) {
+                        Some(live) if value.matches(&live) => {
+                            draft.set_state(i, ChangeState::Verified);
+                            draft.outcome.output.properties[i].readback = Some(live);
+                        }
+                        Some(live) => draft.warn(
+                            Some(i),
+                            format!(
+                                "{} was written, but an independent read found {live}.",
+                                step.property
+                            ),
+                        ),
+                        None => draft.warn(
+                            Some(i),
+                            format!(
+                                "{} was written, but an independent read can't show it.",
+                                step.property
+                            ),
+                        ),
+                    }
+                }
+                readback_baseline = Some(back.properties);
+            }
+            Ok(_) => draft.warn(
+                None,
+                format!(
+                    "The independent read of {} found another instance, so the write isn't verified.",
+                    now.path
+                ),
+            ),
+            Err(e) => draft.warn(
+                None,
+                format!(
+                    "The independent read of {} failed ({}), so the write isn't verified.",
+                    now.path, e.message
+                ),
+            ),
+        }
+
+        let all_verified = draft
+            .outcome
+            .changes
+            .iter()
+            .filter(|c| c.state.is_applied())
+            .all(|c| c.state == ChangeState::Verified);
+        draft.outcome.acknowledgement = if all_verified {
+            Acknowledgement::Readback
+        } else {
+            Acknowledgement::Destination
+        };
+        {
+            let mut revisions = self.revisions();
+            draft.outcome.revision_after = revisions.record_write(sid, &key, written);
+            if let Some(baseline) = readback_baseline
+                && draft.outcome.revision_after.is_some()
+            {
+                revisions.set_baseline(sid, &key, baseline);
+            }
+        }
+        if draft.outcome.revision_after.is_none() {
+            draft.warn(
+                None,
+                format!(
+                    "{} was forgotten while the write ran, so it has no new revision. Read it again.",
+                    now.path
+                ),
+            );
+        }
+        match stop {
+            Some(e) => draft.fail(e),
+            None => draft.outcome,
+        }
+    }
+}

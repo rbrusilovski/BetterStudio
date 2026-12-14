@@ -9,11 +9,22 @@
 //! Arguments:
 //! - `--scenario <name>`: `normal` (default), `hang`, `die_after_initialize`, `die_mid_call`,
 //!   `garbage`, `garbage_then_exit`, `tools_changed`, `tool_missing`, `list_changed`,
-//!   `no_studios`, `studio_toggle`, `changing_values`, `twins_array`, `replay`.
+//!   `no_studios`, `studio_toggle`, `changing_values`, `twins_array`, `replay`, and for the
+//!   write template `write_ok` (same as `normal`), `write_conflict`, `write_partial`,
+//!   `write_first_fails`, `write_readback_mismatch`, `write_hang`, `write_dies`,
+//!   `write_garbage`, `write_recording_unavailable`, `write_studio_gone`; and `ignore_stdin_close`, which keeps
+//!   running for a minute after its stdin closes.
 //! - `--log <file>`: appends one line per received request (`initialize`, `tools/list`,
-//!   `tools/call <tool>`), so tests can count them across restarts.
+//!   `tools/call <tool>`, and `luau set_properties` for the write template), plus `started` when
+//!   the process starts, so tests can count them across restarts.
 //! - `--replay <file>`: with `replay`, a recorded reply file whose replies answer every call
 //!   (first reply with the same tool name, else the first reply).
+//!
+//! The daemon starts its server with no arguments (`BETTERSTUDIO_STUDIO_MCP`), so the scenario
+//! and the log can also come from `BETTERSTUDIO_FAKE_SCENARIO` and `BETTERSTUDIO_FAKE_LOG`.
+//!
+//! Without a write scenario, the write template is emulated: a property the instance doesn't
+//! have fails its step; the rest are applied to the fake's world, so later reads see them.
 
 // Decision 0003: on Windows, only the MSVC toolchain is supported.
 #[cfg(all(windows, not(target_env = "msvc")))]
@@ -49,13 +60,17 @@ fn main() {
             .and_then(|i| args.get(i + 1))
             .cloned()
     };
-    let scenario = arg("--scenario").unwrap_or_else(|| "normal".into());
-    let log = arg("--log");
+    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let scenario = arg("--scenario")
+        .or_else(|| env("BETTERSTUDIO_FAKE_SCENARIO"))
+        .unwrap_or_else(|| "normal".into());
+    let log = arg("--log").or_else(|| env("BETTERSTUDIO_FAKE_LOG"));
     let replay = arg("--replay").map(|p| {
         let text = std::fs::read_to_string(&p).expect("read the --replay file");
         serde_json::from_str::<Value>(&text).expect("parse the --replay file")
     });
     let mut fake = Fake::new(scenario, log, replay);
+    fake.log("started");
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -66,8 +81,12 @@ fn main() {
             continue;
         };
         if !fake.handle(&msg) {
-            break;
+            return;
         }
+    }
+    // Stdin closed: a well-behaved server exits now.
+    if fake.scenario == "ignore_stdin_close" {
+        std::thread::sleep(std::time::Duration::from_secs(60));
     }
 }
 
@@ -322,6 +341,18 @@ impl Fake {
             }
             _ => {}
         }
+        let is_write = tool == "execute_luau"
+            && args["code"]
+                .as_str()
+                .is_some_and(|c| c.starts_with("-- betterstudio:set_properties"));
+        if is_write {
+            self.log("luau set_properties");
+            match self.scenario.as_str() {
+                "write_hang" => return true,
+                "write_dies" => return false,
+                _ => {}
+            }
+        }
         let (is_error, text) = self.answer(tool, args);
         self.text_result(id, is_error, &text);
         if self.scenario == "list_changed" && !self.sent_list_changed {
@@ -483,7 +514,7 @@ impl Fake {
         (false, Value::Array(out).to_string())
     }
 
-    fn luau(&self, code: &str) -> (bool, String) {
+    fn luau(&mut self, code: &str) -> (bool, String) {
         let first = code.lines().next().unwrap_or("");
         if first.contains("betterstudio:probe") {
             let recorded: Value = serde_json::from_str(PROBE).unwrap();
@@ -499,10 +530,135 @@ impl Fake {
             });
             return (false, answer.to_string());
         }
+        if first.contains("betterstudio:set_properties") {
+            return self.set_properties(code);
+        }
         (
             true,
             "The fake server doesn't run Luau; only the adapter's templates get an answer".into(),
         )
+    }
+}
+
+impl Fake {
+    /// The write template's answer, from its parameters (the JSON in the long bracket).
+    fn set_properties(&mut self, code: &str) -> (bool, String) {
+        let answer = |mut v: Value| {
+            v["template"] = json!("set_properties/1");
+            (false, v.to_string())
+        };
+        if self.scenario == "write_garbage" {
+            return (false, "this is not the template's JSON".into());
+        }
+        let Some(params) = long_bracket_param(code) else {
+            return answer(json!({ "refused": { "reason": "bad_parameters" } }));
+        };
+        let path = params["path"].as_str().unwrap_or("").to_string();
+        let steps = params["steps"].as_array().cloned().unwrap_or_default();
+        let Some(found) = self.world.get(&path) else {
+            return answer(json!({ "refused": { "reason": "not_found" } }));
+        };
+        if found.len() > 1 {
+            return answer(json!({ "refused": { "reason": "ambiguous" } }));
+        }
+        if found[0].class != params["class_name"].as_str().unwrap_or("") {
+            return answer(json!({ "refused": { "reason": "class_mismatch" } }));
+        }
+        match self.scenario.as_str() {
+            "write_conflict" => {
+                let property = steps[0]["property"].clone();
+                return answer(json!({ "conflict": [{ "property": property, "live": 0.75 }] }));
+            }
+            "write_studio_gone" => return (true, Self::unknown_id_text()),
+            "write_recording_unavailable" => {
+                return answer(json!({ "refused": { "reason": "recording_unavailable" } }));
+            }
+            _ => {}
+        }
+        let fail_at = match self.scenario.as_str() {
+            "write_first_fails" => Some(0),
+            "write_partial" => Some(1),
+            _ => None,
+        };
+        let mut out = Vec::new();
+        let mut stopped = false;
+        let mut applied = 0;
+        for (i, step) in steps.iter().enumerate() {
+            let property = step["property"].as_str().unwrap_or("").to_string();
+            if stopped {
+                out.push(json!({ "property": property, "status": "not_reached" }));
+                continue;
+            }
+            let exists = self.world[&path][0].properties.contains_key(&property)
+                || self.world[&path][0]
+                    .properties
+                    .contains_key(&format!("{property}.Position"));
+            if fail_at == Some(i) || !exists {
+                stopped = true;
+                // The text Studio gave for a missing member (0.2 case E), for this instance.
+                let error = format!("{property} is not a valid member of Part \"{path}\"");
+                out.push(json!({ "property": property, "status": "failed", "error": error }));
+                continue;
+            }
+            applied += 1;
+            let value = step["value"].clone();
+            if self.scenario != "write_readback_mismatch" {
+                let props = &mut self.world.get_mut(&path).unwrap()[0].properties;
+                for (k, v) in inspect_form(&property, &value) {
+                    props.insert(k, v);
+                }
+            }
+            out.push(json!({ "property": property, "status": "applied", "readback": value }));
+        }
+        let recording = if applied > 0 {
+            "committed"
+        } else {
+            "cancelled"
+        };
+        answer(json!({ "steps": out, "recording": recording }))
+    }
+}
+
+/// The JSON document between the template's long brackets on its `local PARAMS = ` line.
+fn long_bracket_param(code: &str) -> Option<Value> {
+    let line = code.lines().find(|l| l.starts_with("local PARAMS = "))?;
+    let rest = line.strip_prefix("local PARAMS = [")?;
+    let level = rest.chars().take_while(|c| *c == '=').count();
+    let eq = "=".repeat(level);
+    let inner = rest.strip_prefix(&format!("{eq}["))?;
+    let inner = inner.strip_suffix(&format!("]{eq}]"))?;
+    serde_json::from_str(inner).ok()
+}
+
+/// A value in the template's JSON form as inspect_instance writes it (vectors as "x, y, z", a
+/// CFrame split into .Position and .Rotation).
+fn inspect_form(name: &str, value: &Value) -> Vec<(String, Value)> {
+    let join = |xs: Vec<&Value>| {
+        xs.iter()
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match value["type"].as_str() {
+        Some("Vector3") => vec![(
+            name.into(),
+            json!(join(vec![&value["x"], &value["y"], &value["z"]])),
+        )],
+        Some("Color3") => vec![(
+            name.into(),
+            json!(join(vec![&value["r"], &value["g"], &value["b"]])),
+        )],
+        Some("CFrame") => vec![
+            (
+                format!("{name}.Position"),
+                json!(join(value["position"].as_array().unwrap().iter().collect())),
+            ),
+            (
+                format!("{name}.Rotation"),
+                json!(join(value["rotation"].as_array().unwrap().iter().collect())),
+            ),
+        ],
+        _ => vec![(name.into(), value.clone())],
     }
 }
 

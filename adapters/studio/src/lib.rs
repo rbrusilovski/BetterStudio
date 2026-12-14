@@ -12,6 +12,7 @@
 //! - [`revisions`]: baselines and revisions per `(studio_id, uniqueId)` (0007 rule 9).
 //! - [`probe`]: `studio.probe` (0007 rule 12).
 //! - [`read`]: `studio.read` (0007 rules 8 and 12).
+//! - [`write`]: `studio.set_properties` (0007 rules 9–11).
 //! - [`luau`]: the write template and its parameters, the only route from input to Luau (0007
 //!   rule 10).
 
@@ -30,6 +31,7 @@ pub mod probe;
 pub mod read;
 pub mod revisions;
 pub mod tools;
+pub mod write;
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -38,6 +40,7 @@ pub use probe::ProbeReport;
 pub use read::{ReadOutput, ReadRequest};
 pub use revisions::Revisions;
 pub use tools::StudioTool;
+pub use write::{SetPropertiesOutput, SetPropertiesRequest, WriteOutcome};
 
 /// The Studio adapter: one per daemon (0007 rule 1). It owns the connection to Studio's MCP
 /// server and every baseline and revision, in memory.

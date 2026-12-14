@@ -138,6 +138,43 @@ impl Revisions {
         Some(revision)
     }
 
+    /// The tracked instance of `studio_id` read at `path`: the one read at exactly that path,
+    /// else the only one whose path matches ignoring ASCII case (Studio's own path lookups ignore
+    /// case). `None` if none is, or several are.
+    pub fn find_path(&self, studio_id: &str, path: &str) -> Option<(InstanceKey, Tracked)> {
+        let mut candidates: Vec<(&InstanceKey, &Tracked)> = self
+            .tracked
+            .iter()
+            .filter(|((sid, _), t)| sid == studio_id && t.path.eq_ignore_ascii_case(path))
+            .map(|((_, key), t)| (key, t))
+            .collect();
+        if let Some(exact) = candidates.iter().position(|(_, t)| t.path == path) {
+            let (key, t) = candidates.swap_remove(exact);
+            return Some((key.clone(), t.clone()));
+        }
+        match candidates.as_slice() {
+            [(key, t)] => Some(((*key).clone(), (*t).clone())),
+            _ => None,
+        }
+    }
+
+    /// Replaces an instance's baseline without issuing a revision: after an acknowledged write,
+    /// with what the independent readback found. `false` if it has no baseline.
+    pub fn set_baseline(
+        &mut self,
+        studio_id: &str,
+        key: &InstanceKey,
+        properties: Map<String, Value>,
+    ) -> bool {
+        match self.tracked.get_mut(&(studio_id.to_string(), key.clone())) {
+            Some(t) => {
+                t.baseline = properties;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The instance's current revision and baseline, if it has one.
     pub fn current(&self, studio_id: &str, key: &InstanceKey) -> Option<&Tracked> {
         self.tracked.get(&(studio_id.to_string(), key.clone()))
@@ -262,6 +299,28 @@ mod tests {
         let ra = a.observe("s1", uid("a"), "p", "Part", props(0.0)).revision;
         let rb = b.observe("s1", uid("a"), "p", "Part", props(0.0)).revision;
         assert_ne!(ra, rb);
+    }
+
+    #[test]
+    fn instances_are_found_by_the_path_they_were_read_at() {
+        let mut r = Revisions::new();
+        r.observe("s1", uid("a"), "Workspace.A", "Part", props(0.0));
+        r.observe("s1", uid("b"), "Workspace.B", "Part", props(0.0));
+        r.observe("s2", uid("c"), "Workspace.A", "Part", props(0.0));
+        assert_eq!(r.find_path("s1", "Workspace.A").unwrap().0, uid("a"));
+        assert_eq!(r.find_path("s1", "workspace.b").unwrap().0, uid("b"));
+        assert_eq!(r.find_path("s2", "Workspace.A").unwrap().0, uid("c"));
+        assert!(r.find_path("s1", "Workspace.C").is_none());
+        // Two instances whose paths differ only in case: only the exact one is found.
+        r.observe("s1", uid("d"), "Workspace.a", "Part", props(0.0));
+        assert_eq!(r.find_path("s1", "Workspace.a").unwrap().0, uid("d"));
+        assert!(r.find_path("s1", "WORKSPACE.A").is_none());
+        assert!(r.set_baseline("s1", &uid("a"), props(0.75)));
+        assert_eq!(
+            r.current("s1", &uid("a")).unwrap().baseline["Transparency"],
+            json!(0.75)
+        );
+        assert!(!r.set_baseline("s9", &uid("a"), props(0.0)));
     }
 
     #[test]
