@@ -76,7 +76,7 @@ pub struct OperationResult {
     #[serde(default)]
     pub acknowledgement: Acknowledgement,
     /// Every change planned or made. In a partial or failed real run, the `planned` ones are the
-    /// ones that didn't happen.
+    /// ones that didn't happen and the `unknown` ones may or may not have happened.
     #[serde(default)]
     pub changes: Vec<Change>,
     /// The operation's own output, described by its own schema, when it returns data.
@@ -125,7 +125,8 @@ pub enum Status {
     /// `partially_applied`: some changes were applied and then something failed; `changes`
     /// says which happened.
     PartiallyApplied,
-    /// `failed`: nothing was applied.
+    /// `failed`: nothing is known to have been applied. A change the daemon can't account
+    /// for is reported `unknown`.
     Failed,
 }
 
@@ -167,10 +168,12 @@ pub enum ChangeKind {
     Moved,
 }
 
-/// How far a change got, in spec §23's order. Later states compare greater.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
+/// How far a change got: one of spec §23's stages, in order `planned`, `written`, `synced`,
+/// `integrated`, `verified`, or `unknown` when the daemon can't tell.
+///
+/// The type deliberately has no ordering: `unknown` is not a step on that ladder, so code can't
+/// compare it as applied by accident; ask `is_applied()` instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ChangeState {
     /// `planned`: not applied; planned in a dry run, or not reached in a failed or partial run.
@@ -183,12 +186,24 @@ pub enum ChangeState {
     Integrated,
     /// `verified`: an independent read or test confirmed it.
     Verified,
+    /// `unknown`: the daemon can't tell whether the change reached the destination, for example
+    /// after a `timeout` or `not_connected` partway through the operation (spec §13.6). The agent
+    /// must read back the actual state before retrying or building on it. Never applied, never
+    /// in a dry run or a `succeeded` result (0005 R4, R12).
+    Unknown,
 }
 
 impl ChangeState {
-    /// Whether the change was applied: `written` or later.
+    /// Whether the change is known to be applied: `written`, `synced`, `integrated` or
+    /// `verified`. `planned` and `unknown` are not.
     pub fn is_applied(self) -> bool {
-        self >= ChangeState::Written
+        match self {
+            ChangeState::Written
+            | ChangeState::Synced
+            | ChangeState::Integrated
+            | ChangeState::Verified => true,
+            ChangeState::Planned | ChangeState::Unknown => false,
+        }
     }
 }
 
@@ -230,7 +245,8 @@ pub enum ErrorCode {
     CapabilityUnavailable,
     /// `permission_denied`: the session, the project settings or the destination refused (§23).
     PermissionDenied,
-    /// `not_connected`: the destination isn't reachable (§23).
+    /// `not_connected`: the destination isn't reachable (§23). If the connection dropped
+    /// partway, a change that may or may not have landed is `unknown`.
     NotConnected,
     /// `stale_revision`: `expected_revision` didn't match: a conflict, and the mutation stopped;
     /// `changes` says what landed before it was found
@@ -247,7 +263,8 @@ pub enum ErrorCode {
     /// `approval_required`: the action needs a person's separate approval, such as an upload or
     /// publish (§13.6).
     ApprovalRequired,
-    /// `timeout`: the operation ran out of time; `changes` says what happened (§13.6).
+    /// `timeout`: the operation ran out of time; `changes` says what happened, and a change
+    /// that may or may not have landed is `unknown` (§13.6).
     Timeout,
     /// `internal`: a bug or unexpected failure inside BetterStudio.
     Internal,

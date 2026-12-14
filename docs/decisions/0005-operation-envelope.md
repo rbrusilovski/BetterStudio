@@ -59,13 +59,15 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
    | `revision_before` | `Revision` string | when known | The revision the operation started from |
    | `revision_after` | `Revision` string | when a new revision was recorded | Only when the destination acknowledged it (§23) and at least one change was applied (R6, R11) |
    | `acknowledgement` | `none` \| `destination` \| `readback` | always | `destination`: the destination confirmed the write. `readback`: an independent read confirmed the state (§23). Always `none` in a dry run or when no change was applied (R11) |
-   | `changes` | array of changes | always | Every change planned or made, each `{ resource, kind, state }`: `kind` is `created`, `modified`, `deleted` or `moved`; `state` is one of §23's stages, `planned`, `written`, `synced`, `integrated`, `verified` |
+   | `changes` | array of changes | always | Every change planned or made, each `{ resource, kind, state }`: `kind` is `created`, `modified`, `deleted` or `moved`; `state` is one of §23's stages, `planned`, `written`, `synced`, `integrated`, `verified`, or `unknown` |
    | `output` | any JSON | when the operation returns data | The operation's own output, described by its own schema |
    | `warnings` | array of `{ message, resource? }` | always | Things the agent should know that didn't stop the operation |
    | `evidence_ids` | array of `EvidenceId` strings | always | Evidence records this operation produced (§24). No duplicates |
    | `errors` | array of errors | always | Structured errors (rule 5) |
 
    The §23 states are ordered: `planned` (not applied), `written` (the change reached its first destination, such as a file on disk), `synced` (the destination it must reach, such as Studio, received it), `integrated` (it is connected to the things that use it), `verified` (an independent read or test confirmed it: the result has a `readback` acknowledgement, or names the test's evidence in `evidence_ids`, R7). A change is **applied** once it is `written` or later. In a partial or failed real run, the `planned` changes are the ones that didn't happen; that is how a partially applied result "says which changes occurred".
+
+   One more state sits outside that order: `unknown`. The daemon can't tell whether the change reached the destination, for example after a `timeout` or `not_connected` partway through the operation (§13.6). The agent must read back the actual state before retrying or building on it. An `unknown` change is never applied: it doesn't count towards R2, R3 or R11, a dry run can't have one (R4), and a result with one is `failed` or `partially_applied` with an error (R12). The Rust type `ChangeState` has no ordering, so code can't compare `unknown` as applied by accident; it asks `is_applied()`.
 
    `output` is not in the plan for 1.1 and was added here: without it a read-only operation such as `sync.status` has nowhere to put its answer. The envelope doesn't look inside it, as with `input`.
 
@@ -74,16 +76,17 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
    | # | Rule | Violation name | Source |
    |---|---|---|---|
    | R1 | `succeeded` ⇒ `errors` is empty | `succeeded_with_errors` | §13.3 |
-   | R2 | `failed` ⇒ `errors` is not empty and no change is applied | `inconsistent_failure` | §13.3, §13.6 |
-   | R3 | `partially_applied` ⇒ `errors` is not empty and at least one change is applied | `inconsistent_partial` | §13.3 "must say which changes occurred" |
-   | R4 | `dry_run` ⇒ every change is `planned` and `revision_after` is absent | `dry_run_applied` | §13.3 dry-run preference |
+   | R2 | `failed` ⇒ `errors` is not empty and no change is applied (an `unknown` change is not applied) | `inconsistent_failure` | §13.3, §13.6 |
+   | R3 | `partially_applied` ⇒ `errors` is not empty and at least one change is applied (`unknown` doesn't count, so a result whose only non-`planned` changes are `unknown` is `failed`) | `inconsistent_partial` | §13.3 "must say which changes occurred" |
+   | R4 | `dry_run` ⇒ every change is `planned` (none applied, none `unknown`) and `revision_after` is absent | `dry_run_applied` | §13.3 dry-run preference |
    | R5 | a real run that `succeeded` has no `planned` change | `succeeded_with_planned_changes` | §13.3: a successful real run reports what happened |
    | R6 | `revision_after` present ⇒ `acknowledgement` is not `none` | `unacknowledged_revision` | §23 "only when the destination acknowledges" |
    | R7 | a change in state `verified` ⇒ `acknowledgement` is `readback` or `evidence_ids` is not empty | `verified_without_confirmation` | §23: verified means an independent read or a test confirmed it, not just that it was written; a test's record is evidence (§24) |
    | R8 | `evidence_ids` has no duplicates | `duplicate_evidence_id` | §24 |
    | R9 | an error with code `stale_revision` ⇒ status is not `succeeded`: `failed` if found before the first change, `partially_applied` if found partway (a `succeeded` result with any error also breaks R1; R9 names the cause) | `stale_revision_not_stopped` | §13.6 "stop the mutation"; §13.3 a partial result "must say which changes occurred" |
    | R10 | `envelope_version` is one this crate supports | `unsupported_envelope_version` | rule 8 |
-   | R11 | `revision_after` present or `acknowledgement` not `none` ⇒ at least one change is applied and it is not a dry run (so a dry run has `acknowledgement` `none`) | `acknowledged_without_applied_change` | §23 "Record a new revision only when the destination acknowledges the change": with nothing applied there is nothing to acknowledge |
+   | R11 | `revision_after` present or `acknowledgement` not `none` ⇒ at least one change is applied (`unknown` doesn't count) and it is not a dry run (so a dry run has `acknowledgement` `none`) | `acknowledged_without_applied_change` | §23 "Record a new revision only when the destination acknowledges the change": with nothing applied there is nothing to acknowledge |
+   | R12 | a change in state `unknown` ⇒ status is `failed` or `partially_applied` and `errors` is not empty (R2 and R3 already demand the error for those statuses; R12 names the cause) | `unreported_unknown_change` | §13.6: after a timeout or lost connection the daemon can't tell whether the change landed, so the result can't say `succeeded`, and the error says why |
 
    And every request, enforced by `Request::validate()`:
 
@@ -100,14 +103,14 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
    |---|---|---|
    | `capability_unavailable` | The destination can't do this (missing tool, older Studio build) | §23, §13.6 |
    | `permission_denied` | The session, project settings or the destination refused | §23 |
-   | `not_connected` | The destination isn't reachable (Studio closed, server off) | §23, §13.6 |
+   | `not_connected` | The destination isn't reachable (Studio closed, server off). If the connection dropped partway, a change that may or may not have landed is reported `unknown` (R12) | §23, §13.6 |
    | `stale_revision` | `expected_revision` didn't match: a conflict, the mutation stopped; `changes` says what landed before it was found (R9) | §23 "incompatible revision", §13.6 |
    | `invalid_request` | The envelope or the operation's input is malformed | §13.6 "validate input types" |
    | `unknown_operation` | No operation has this name | §13.3 |
    | `unsupported_version` | The operation or envelope version isn't supported | §13.3 |
    | `path_outside_project` | A path resolves outside the project's configured roots | §13.6 |
    | `approval_required` | The action needs a person's separate approval (upload, publish, irreversible change) | §13.6 |
-   | `timeout` | The operation ran out of time; see `changes` for what happened | §13.6 |
+   | `timeout` | The operation ran out of time; see `changes` for what happened. A change that may or may not have landed is reported `unknown` (R12), and the agent reads back the actual state before retrying | §13.6 |
    | `internal` | A bug or unexpected failure inside BetterStudio | — |
 
    §23's fifth kind, **partial failure**, is not a code: it is status `partially_applied` plus at least one error saying what stopped it (R3).
@@ -166,6 +169,7 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
 | synchronized | §23 | change state `synced` |
 | integrated | §23 | change state `integrated` |
 | verified | §23 | change state `verified` |
+| a change whose outcome can't be told (timeout, lost connection) | §13.6 | change state `unknown` (R12) |
 
 ### What the schema files don't check
 
@@ -183,6 +187,7 @@ The schema files check every field's type, the ID formats in rule 6, required fi
 | R7 | `verified_without_confirmation` | `result-verified-without-confirmation` |
 | R9 | `stale_revision_not_stopped` | `result-stale-revision-not-stopped` |
 | R11 | `acknowledged_without_applied_change` | `result-failed-with-revision-after`, `result-dry-run-acknowledged` |
+| R12 | `unreported_unknown_change` | `result-succeeded-with-unknown-change` |
 | Integers written with a fraction: JSON Schema's `"type": "integer"` accepts `1.0` for `envelope_version` or an operation's `version`; the Rust types refuse it when parsing | none (a parse error) | none; `sdk/protocol/tests/round_trip.rs` checks the Rust side |
 
 The example files are in `sdk/protocol/examples/` (each name ends `.invalid.json`). `sdk/tests/schema_files.rs` keeps this table honest: each of these examples must pass its schema file and fail the Rust check, and every other invalid example must fail its schema file.
@@ -220,3 +225,7 @@ So the request schema uses rmcp's input settings and the result schema its outpu
 - **Easier:** 1.2–1.5 and 1.8 build on one checked definition; the CLI and MCP give the same results because they pass the same types (§13.3); a TypeScript or Python tool can check envelopes from `sdk/schemas/` alone, except for the rules in "What the schema files don't check" above.
 - **Harder:** every new error code, change state or status needs an envelope version bump and a migration story for older clients; request types reject unknown fields, so a client must match the daemon's envelope version.
 - **Revisit if:** operations need open-ended error codes; MCP clients need the envelope schemas in a different draft or shape than rmcp produces; 1.2's channel record needs fields the envelope doesn't have (for example a request ID for cancellation).
+
+## Changes after acceptance
+
+- **2026-12-14, before merge:** Rik added the change state `unknown` (rule 3, R12, the `timeout` and `not_connected` rows in rule 5). Nothing had shipped with envelope version 1, so `envelope_version` stays `1` (rule 8 would otherwise ask for a bump).

@@ -53,7 +53,7 @@ const INVALID: &[(&str, Expect)] = &[
         "request-unsupported-envelope-version.invalid.json",
         Rule("unsupported_envelope_version"),
     ),
-    // Results, at least one per rule R1-R11 in decision 0005 rule 4.
+    // Results, at least one per rule R1-R12 in decision 0005 rule 4.
     (
         "result-succeeded-with-errors.invalid.json",
         Rule("succeeded_with_errors"),
@@ -115,6 +115,10 @@ const INVALID: &[(&str, Expect)] = &[
     (
         "result-dry-run-acknowledged.invalid.json",
         Rule("acknowledged_without_applied_change"),
+    ),
+    (
+        "result-succeeded-with-unknown-change.invalid.json",
+        Rule("unreported_unknown_change"),
     ),
     (
         "result-unknown-status.invalid.json",

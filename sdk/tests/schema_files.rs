@@ -88,6 +88,10 @@ const INVALID: &[(&str, Caught)] = &[
     ("result-failed-with-revision-after.invalid.json", RustOnly),
     ("result-dry-run-acknowledged.invalid.json", RustOnly),
     (
+        "result-succeeded-with-unknown-change.invalid.json",
+        RustOnly,
+    ),
+    (
         "result-unknown-status.invalid.json",
         Schema("/status", "oneOf"),
     ),

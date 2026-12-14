@@ -31,23 +31,25 @@ pub enum RuleViolation {
     /// R1: a `succeeded` result has no errors (spec §13.3).
     SucceededWithErrors,
     /// R2: a `failed` result has at least one error and no applied change (spec §13.3, §13.6).
-    /// A failure after some changes applied is `partially_applied`.
+    /// A failure after some changes applied is `partially_applied`. An `unknown` change is not
+    /// applied, so it can be in a `failed` result.
     InconsistentFailure {
         /// How many errors the result has.
         errors: usize,
-        /// How many of its changes are `written` or later.
+        /// How many of its changes are applied (`written`, `synced`, `integrated`, `verified`).
         applied: usize,
     },
     /// R3: a `partially_applied` result has at least one error and at least one applied change
-    /// (spec §13.3: "A partially applied operation must say which changes occurred").
+    /// (spec §13.3: "A partially applied operation must say which changes occurred"). An
+    /// `unknown` change doesn't count as applied.
     InconsistentPartial {
         /// How many errors the result has.
         errors: usize,
-        /// How many of its changes are `written` or later.
+        /// How many of its changes are applied (`written`, `synced`, `integrated`, `verified`).
         applied: usize,
     },
-    /// R4: a dry run applies nothing: every change is `planned` and there is no
-    /// `revision_after` (spec §13.3 dry-run preference).
+    /// R4: a dry run applies nothing: every change is `planned` (not applied, not `unknown`) and
+    /// there is no `revision_after` (spec §13.3 dry-run preference).
     DryRunApplied,
     /// R5: a real run that `succeeded` has no `planned` change; it reports what happened
     /// (spec §13.3).
@@ -74,8 +76,13 @@ pub enum RuleViolation {
     /// R11: a `revision_after` or an `acknowledgement` other than `none` needs at least one
     /// applied change, and a dry run has `acknowledgement` `none` (spec §23: "Record a new
     /// revision only when the destination acknowledges the change"; with nothing applied there is
-    /// no change to acknowledge).
+    /// no change to acknowledge). An `unknown` change doesn't count as applied.
     AcknowledgedWithoutAppliedChange,
+    /// R12: a change in state `unknown` needs status `failed` or `partially_applied` and at
+    /// least one error (spec §13.6: after a `timeout` or `not_connected` partway, the daemon
+    /// can't tell whether the change landed, so the result can't be `succeeded`, and the error
+    /// says why; R2 and R3 already demand the error for those two statuses).
+    UnreportedUnknownChange,
 }
 
 impl RuleViolation {
@@ -96,6 +103,7 @@ impl RuleViolation {
             RuleViolation::AcknowledgedWithoutAppliedChange => {
                 "acknowledged_without_applied_change"
             }
+            RuleViolation::UnreportedUnknownChange => "unreported_unknown_change",
         }
     }
 }
@@ -152,6 +160,11 @@ impl fmt::Display for RuleViolation {
                 f,
                 "revision_after and an acknowledgement other than none need at least one \
                  applied change, and a dry run has acknowledgement none"
+            ),
+            RuleViolation::UnreportedUnknownChange => write!(
+                f,
+                "a change in state unknown needs status failed or partially_applied and at \
+                 least one error"
             ),
         }
     }
@@ -223,7 +236,7 @@ impl Request {
 }
 
 impl OperationResult {
-    /// Checks the result rules (0005 rule 4: R1–R11) and returns every one it breaks.
+    /// Checks the result rules (0005 rule 4: R1–R12) and returns every one it breaks.
     pub fn validate(&self) -> Result<(), Vec<RuleViolation>> {
         let mut violations = Vec::new();
         let errors = self.errors.len();
@@ -234,6 +247,7 @@ impl OperationResult {
             .count();
         let any_in = |state: ChangeState| self.changes.iter().any(|change| change.state == state);
 
+        // `applied` counts only changes known to be applied; `unknown` is not (is_applied).
         // R1–R3: the status agrees with the errors and the applied changes.
         match self.status {
             Status::Succeeded if errors > 0 => {
@@ -247,8 +261,12 @@ impl OperationResult {
             }
             _ => {}
         }
-        // R4: a dry run applies nothing.
-        if self.dry_run && (applied > 0 || self.revision_after.is_some()) {
+        // R4: a dry run applies nothing: every change is planned (so none applied or unknown).
+        let all_planned = self
+            .changes
+            .iter()
+            .all(|change| change.state == ChangeState::Planned);
+        if self.dry_run && (!all_planned || self.revision_after.is_some()) {
             violations.push(RuleViolation::DryRunApplied);
         }
         // R5: a successful real run reports what happened, not what was planned.
@@ -292,6 +310,11 @@ impl OperationResult {
             self.revision_after.is_some() || self.acknowledgement != Acknowledgement::None;
         if acknowledged && (applied == 0 || self.dry_run) {
             violations.push(RuleViolation::AcknowledgedWithoutAppliedChange);
+        }
+        // R12: an unknown change is reported as a failure, with the error that caused it.
+        let reported = matches!(self.status, Status::Failed | Status::PartiallyApplied);
+        if any_in(ChangeState::Unknown) && (!reported || errors == 0) {
+            violations.push(RuleViolation::UnreportedUnknownChange);
         }
         into_result(violations)
     }
@@ -692,6 +715,112 @@ mod result {
         result.acknowledgement = Acknowledgement::None;
         result.changes.clear();
         assert_eq!(result.validate(), Ok(()));
+    }
+
+    #[test]
+    fn unknown_is_never_applied() {
+        assert!(!ChangeState::Unknown.is_applied());
+        assert!(!ChangeState::Planned.is_applied());
+        for state in [
+            ChangeState::Written,
+            ChangeState::Synced,
+            ChangeState::Integrated,
+            ChangeState::Verified,
+        ] {
+            assert!(state.is_applied(), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn valid_failed_timeout_with_unknown_change() {
+        // Timed out after sending the write: the daemon can't tell whether it landed.
+        let mut result = succeeded();
+        result.status = Status::Failed;
+        result.revision_after = None;
+        result.acknowledgement = Acknowledgement::None;
+        result.changes = vec![change(ChangeState::Unknown)];
+        result.errors = vec![error(ErrorCode::Timeout)];
+        assert_eq!(result.validate(), Ok(()));
+    }
+
+    #[test]
+    fn valid_partially_applied_with_written_unknown_and_planned() {
+        let mut result = succeeded();
+        result.status = Status::PartiallyApplied;
+        result.revision_after = None;
+        result.acknowledgement = Acknowledgement::None;
+        result.changes = vec![
+            change(ChangeState::Written),
+            change(ChangeState::Unknown),
+            change(ChangeState::Planned),
+        ];
+        result.errors = vec![error(ErrorCode::NotConnected)];
+        assert_eq!(result.validate(), Ok(()));
+    }
+
+    #[test]
+    fn r2_failed_with_unknown_change_but_no_errors() {
+        let mut result = succeeded();
+        result.status = Status::Failed;
+        result.revision_after = None;
+        result.acknowledgement = Acknowledgement::None;
+        result.changes = vec![change(ChangeState::Unknown)];
+        assert_eq!(
+            result.validate(),
+            Err(vec![
+                RuleViolation::InconsistentFailure {
+                    errors: 0,
+                    applied: 0,
+                },
+                RuleViolation::UnreportedUnknownChange,
+            ])
+        );
+    }
+
+    #[test]
+    fn r3_partial_with_only_unknown_and_planned() {
+        // Nothing is known to be applied, so this is `failed`, not `partially_applied`.
+        let mut result = succeeded();
+        result.status = Status::PartiallyApplied;
+        result.revision_after = None;
+        result.acknowledgement = Acknowledgement::None;
+        result.changes = vec![change(ChangeState::Unknown), change(ChangeState::Planned)];
+        result.errors = vec![error(ErrorCode::Timeout)];
+        assert_breaks(
+            &result,
+            RuleViolation::InconsistentPartial {
+                errors: 1,
+                applied: 0,
+            },
+        );
+    }
+
+    #[test]
+    fn r4_dry_run_with_unknown_change() {
+        let mut result = succeeded();
+        result.dry_run = true;
+        result.status = Status::Failed;
+        result.revision_after = None;
+        result.acknowledgement = Acknowledgement::None;
+        result.changes = vec![change(ChangeState::Unknown)];
+        result.errors = vec![error(ErrorCode::Timeout)];
+        assert_breaks(&result, RuleViolation::DryRunApplied);
+    }
+
+    #[test]
+    fn r11_unknown_change_does_not_count_as_applied() {
+        let mut result = succeeded();
+        result.status = Status::Failed;
+        result.changes = vec![change(ChangeState::Unknown)];
+        result.errors = vec![error(ErrorCode::Timeout)];
+        assert_breaks(&result, RuleViolation::AcknowledgedWithoutAppliedChange);
+    }
+
+    #[test]
+    fn r12_succeeded_with_unknown_change() {
+        let mut result = succeeded();
+        result.changes.push(change(ChangeState::Unknown));
+        assert_breaks(&result, RuleViolation::UnreportedUnknownChange);
     }
 
     #[test]
