@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use betterstudio_protocol::{OperationError, SessionId};
 
+use crate::ops::studio::StudioHost;
 use crate::session::SessionTable;
 
 /// The daemon's version, as `daemon.status` and the handshake report it.
@@ -69,12 +70,20 @@ pub struct DaemonState {
     started: Instant,
     sessions: Arc<SessionTable>,
     shutdown: ShutdownFlag,
+    studio: StudioHost,
 }
 
 impl DaemonState {
-    /// State for a daemon starting now, with these sessions. However the shutdown flag gets set
-    /// (`daemon.shutdown`, Ctrl-C, SIGTERM), the session table stops opening sessions too.
+    /// State for a daemon starting now, with these sessions and a Studio adapter that launches
+    /// Studio's server as this machine's environment says ([`StudioHost::from_env`]). However
+    /// the shutdown flag gets set (`daemon.shutdown`, Ctrl-C, SIGTERM), the session table stops
+    /// opening sessions too.
     pub fn new(sessions: Arc<SessionTable>) -> Self {
+        Self::with_studio(sessions, StudioHost::from_env())
+    }
+
+    /// As [`DaemonState::new`], with this Studio adapter (decision 0007 rule 1: one per daemon).
+    pub fn with_studio(sessions: Arc<SessionTable>, studio: StudioHost) -> Self {
         let shutdown = ShutdownFlag::default();
         let table = Arc::clone(&sessions);
         shutdown.on_request(move || table.stop());
@@ -82,7 +91,13 @@ impl DaemonState {
             started: Instant::now(),
             sessions,
             shutdown,
+            studio,
         }
+    }
+
+    /// The daemon's Studio adapter. Nothing in it runs until a `studio.*` operation needs it.
+    pub fn studio(&self) -> &StudioHost {
+        &self.studio
     }
 
     /// Stops the daemon for the project session `id`, only if it is the only session open

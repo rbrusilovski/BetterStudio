@@ -43,9 +43,15 @@ impl Dispatcher {
     /// A dispatcher over `registry`, for the sessions in `sessions`, keeping at most
     /// `idempotency_cap` idempotency keys per project ([`DEFAULT_IDEMPOTENCY_CAP`] in the daemon).
     pub fn new(registry: Registry, sessions: Arc<SessionTable>, idempotency_cap: usize) -> Self {
+        Self::with_state(registry, DaemonState::new(sessions), idempotency_cap)
+    }
+
+    /// As [`Dispatcher::new`], with this daemon state (for example one with a given Studio
+    /// adapter, [`DaemonState::with_studio`]).
+    pub fn with_state(registry: Registry, state: DaemonState, idempotency_cap: usize) -> Self {
         Self {
             registry,
-            state: DaemonState::new(sessions),
+            state,
             idempotency: IdempotencyStore::new(idempotency_cap),
         }
     }
@@ -922,6 +928,23 @@ mod tests {
         assert_eq!(err.code, ErrorCode::InvalidRequest);
         assert!(err.details.as_ref().unwrap()["reason"].is_string());
         assert_eq!(h.writes(), 0);
+    }
+
+    #[test]
+    fn a_read_only_session_writing_studio_properties_is_permission_denied() {
+        // 0006 rule 8, before the handler runs: the Studio adapter starts nothing.
+        let h = harness_with(AccessLevel::ReadOnly, DEFAULT_IDEMPOTENCY_CAP);
+        let result = h.send(h.request(
+            "studio.set_properties",
+            json!({ "input": {
+                "studio_id": "<studio-id-1>",
+                "path": "Workspace.FixtureLab.RoundTrip",
+                "properties": { "Transparency": 0.5 }
+            } }),
+        ));
+        assert_eq!(only_error(&result).code, ErrorCode::PermissionDenied);
+        let adapter = h.dispatcher.state().studio().adapter();
+        assert_eq!(adapter.connection().starts(), 0);
     }
 
     #[test]

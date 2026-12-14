@@ -277,8 +277,9 @@ impl Registry {
         Self::default()
     }
 
-    /// A registry with the operations 1.2 ships: `daemon.status`, `project.info` and
-    /// `daemon.shutdown` (decision 0006 rule 9).
+    /// A registry with the built-in operations: 1.2's `daemon.status`, `project.info` and
+    /// `daemon.shutdown` (decision 0006 rule 9), and 1.3's `studio.probe`, `studio.read` and
+    /// `studio.set_properties` (decision 0007 rule 12).
     pub fn builtin() -> Self {
         let mut registry = Self::new();
         crate::ops::register(&mut registry);
@@ -372,9 +373,13 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ops::studio::ProbeInput;
     use crate::ops::{
         DaemonShutdown, DaemonStatus, NoInput, ProjectInfo, ProjectInfoOutput, ShutdownOutput,
         StatusOutput,
+    };
+    use betterstudio_adapter_studio::{
+        ProbeReport, ReadOutput, ReadRequest, SetPropertiesOutput, SetPropertiesRequest,
     };
     use serde::Deserialize;
 
@@ -391,6 +396,13 @@ mod tests {
                 ("daemon.shutdown".to_string(), 1, SideEffects::ChangesDaemon),
                 ("daemon.status".to_string(), 1, SideEffects::ReadOnly),
                 ("project.info".to_string(), 1, SideEffects::ReadOnly),
+                ("studio.probe".to_string(), 1, SideEffects::ReadOnly),
+                ("studio.read".to_string(), 1, SideEffects::ReadOnly),
+                (
+                    "studio.set_properties".to_string(),
+                    1,
+                    SideEffects::ChangesProject
+                ),
             ]
         );
     }
@@ -398,15 +410,31 @@ mod tests {
     #[test]
     fn descriptors_carry_access_approval_duration_cost_and_editor() {
         for descriptor in Registry::builtin().list() {
+            let name = descriptor.name.as_str();
             assert_eq!(
                 descriptor.required_access,
                 descriptor.side_effects.required_access()
             );
-            assert!(!descriptor.needs_approval);
-            assert_eq!(descriptor.duration, DurationClass::Instant);
+            assert!(!descriptor.needs_approval, "{name}");
             assert!(!descriptor.cost.is_empty());
             assert!(!descriptor.description.is_empty());
-            assert!(!descriptor.needs_editor);
+            // 0007 rule 12: the probe needs no open Studio; reads and writes do.
+            let (duration, editor) = match name {
+                "studio.probe" => (DurationClass::Seconds, false),
+                "studio.read" | "studio.set_properties" => (DurationClass::Instant, true),
+                _ => (DurationClass::Instant, false),
+            };
+            assert_eq!(descriptor.duration, duration, "{name}");
+            assert_eq!(descriptor.needs_editor, editor, "{name}");
+        }
+        // Each studio.* cost names the undo waypoint where its execute_luau call adds one.
+        for name in ["studio.probe", "studio.set_properties"] {
+            let descriptor = Registry::builtin()
+                .list()
+                .into_iter()
+                .find(|d| d.name.as_str() == name)
+                .unwrap();
+            assert!(descriptor.cost.contains("undo waypoint"), "{name}");
         }
     }
 
@@ -470,6 +498,21 @@ mod tests {
                 "project.info",
                 schemas::input_schema::<NoInput>(),
                 schemas::output_schema::<ProjectInfoOutput>(),
+            ),
+            (
+                "studio.probe",
+                schemas::input_schema::<ProbeInput>(),
+                schemas::output_schema::<ProbeReport>(),
+            ),
+            (
+                "studio.read",
+                schemas::input_schema::<ReadRequest>(),
+                schemas::output_schema::<ReadOutput>(),
+            ),
+            (
+                "studio.set_properties",
+                schemas::input_schema::<SetPropertiesRequest>(),
+                schemas::output_schema::<SetPropertiesOutput>(),
             ),
         ];
         let listed = Registry::builtin().list();

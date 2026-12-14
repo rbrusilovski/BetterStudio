@@ -1,5 +1,7 @@
-//! The operations 1.2 ships (decision 0006 rule 9): `daemon.status`, `project.info` and
-//! `daemon.shutdown`.
+//! The built-in operations (decision 0006 rule 9): 1.2's `daemon.status`, `project.info` and
+//! `daemon.shutdown`, and 1.3's `studio.*` operations in [`studio`] (decision 0007 rule 12).
+
+pub mod studio;
 
 use betterstudio_protocol::{
     AccessLevel, DurationClass, ENVELOPE_VERSION, OperationError, ProjectId, SessionId, SideEffects,
@@ -16,6 +18,7 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.add(DaemonStatus);
     registry.add(ProjectInfo);
     registry.add(DaemonShutdown);
+    studio::register(registry);
 }
 
 /// The input of an operation that takes none: `{}`, refusing any field.
