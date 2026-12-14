@@ -88,6 +88,9 @@ pub fn peer_allowed<U: PartialEq + ?Sized>(own: &U, peer: &U) -> bool {
 pub enum BindError {
     /// Something already answers at the address: another daemon (decision 0006 rule 5).
     AlreadyRunning,
+    /// The address, or the folder it is in, belongs to another OS user, who may be posing as
+    /// the daemon (decision 0006 rules 3 and 5). Not "already running": this user's daemon isn't.
+    HeldByAnotherUser(String),
     /// The address or its folder isn't safe to use, for example a socket folder owned by
     /// another user or open to others (decision 0006 rule 3).
     Unsafe(String),
@@ -101,12 +104,12 @@ pub enum BindError {
 }
 
 impl BindError {
-    /// The daemon's exit code for this: `3` when another daemon answers, `1` otherwise
-    /// (decision 0006 rule 5).
+    /// The daemon's exit code for this: `3` when another daemon of this user answers, `1`
+    /// otherwise, including an address held by another user (decision 0006 rule 5).
     pub fn exit_code(&self) -> u8 {
         match self {
             BindError::AlreadyRunning => 3,
-            BindError::Unsafe(_) | BindError::Io { .. } => 1,
+            BindError::HeldByAnotherUser(_) | BindError::Unsafe(_) | BindError::Io { .. } => 1,
         }
     }
 
@@ -120,6 +123,9 @@ impl fmt::Display for BindError {
         match self {
             BindError::AlreadyRunning => {
                 write!(f, "a daemon is already running at this address")
+            }
+            BindError::HeldByAnotherUser(reason) => {
+                write!(f, "the daemon's address is held by another user: {reason}")
             }
             BindError::Unsafe(reason) => write!(f, "{reason}"),
             BindError::Io { action, source } => write!(f, "couldn't {action}: {source}"),

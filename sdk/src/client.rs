@@ -2,6 +2,12 @@
 //! address, send a `hello`, get a `welcome` or a refusal, then send requests and read results,
 //! with a timeout on every read.
 //!
+//! Before it sends anything, the client checks that it reached its own user's daemon (decision
+//! 0006 rule 3): on macOS and Linux the socket's folder must be a real folder owned by this user
+//! with mode 0700, and the process that accepted the connection must run as this user (its peer
+//! credentials). Otherwise it refuses with [`ClientError::Untrusted`]. The Windows check of the
+//! pipe server's user SID is not built yet.
+//!
 //! This is what the CLI (1.4) and the MCP server (1.5) build on. It depends on
 //! `betterstudio-protocol` and tokio, never on `betterstudio-core`: clients reach the daemon only
 //! through the channel.
@@ -62,6 +68,9 @@ pub enum ClientError {
     FrameTooLong,
     /// The daemon refused the handshake; no session was opened.
     Refused(OperationError),
+    /// The address isn't safe, or what answered there isn't this user's daemon, so nothing was
+    /// sent (decision 0006 rule 3).
+    Untrusted(String),
     /// The daemon sent something that isn't a valid frame of the kind expected.
     Malformed(String),
     /// The daemon answered a request with a result for another operation, so the connection is
@@ -92,6 +101,10 @@ impl fmt::Display for ClientError {
                 )
             }
             ClientError::Malformed(reason) => write!(f, "the daemon sent a bad frame: {reason}"),
+            ClientError::Untrusted(reason) => write!(
+                f,
+                "refusing the daemon's address, which may not be this user's daemon: {reason}"
+            ),
             ClientError::WrongResult { expected, got } => write!(
                 f,
                 "the daemon answered {} version {} with a result for {} version {}; the \
@@ -122,13 +135,55 @@ pub async fn default_address() -> Result<Address, ClientError> {
     resolve_default(&AddressEnv::from_process()).await
 }
 
+/// This process's effective user ID. std has no safe `geteuid`: the peer credentials of a
+/// socket pair this process holds both ends of are its own.
+#[cfg(unix)]
+fn current_uid() -> io::Result<u32> {
+    let (ours, _other) = tokio::net::UnixStream::pair()?;
+    Ok(ours.peer_cred()?.uid())
+}
+
 #[cfg(unix)]
 async fn resolve_default(env: &AddressEnv) -> Result<Address, ClientError> {
-    // std has no safe `geteuid`: the peer credentials of a socket pair this process holds both
-    // ends of are its own.
-    let (ours, _other) = tokio::net::UnixStream::pair()?;
-    let uid = ours.peer_cred()?.uid();
+    let uid = current_uid()?;
     resolve_address(AddressOs::current(), env, AddressUser::Uid(uid)).map_err(ClientError::Address)
+}
+
+/// Whether a daemon socket's folder is safe to connect through (decision 0006 rule 3): a real
+/// folder (not a link), owned by `own_uid`, with mode 0700, so no other user can have put the
+/// socket there or swap it. Checked for the default address and for `BETTERSTUDIO_DAEMON_ADDR`.
+#[cfg(unix)]
+pub fn check_socket_folder(meta: &std::fs::Metadata, own_uid: u32) -> Result<(), ClientError> {
+    use std::os::unix::fs::MetadataExt;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(ClientError::Untrusted(
+            "the socket's folder isn't a real folder (it may be a link)".into(),
+        ));
+    }
+    if meta.uid() != own_uid {
+        return Err(ClientError::Untrusted(
+            "the socket's folder belongs to another user".into(),
+        ));
+    }
+    let mode = meta.mode() & 0o7777;
+    if mode != 0o700 {
+        return Err(ClientError::Untrusted(format!(
+            "the socket's folder has mode {mode:o}, not 700, so other users may reach it"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether the process that accepted the connection runs as this user (decision 0006 rule 3).
+#[cfg(unix)]
+pub fn check_server_uid(own_uid: u32, server_uid: u32) -> Result<(), ClientError> {
+    if own_uid == server_uid {
+        Ok(())
+    } else {
+        Err(ClientError::Untrusted(
+            "the process listening there runs as another user".into(),
+        ))
+    }
 }
 
 #[cfg(windows)]
@@ -297,7 +352,20 @@ impl Connection {
 #[cfg(unix)]
 async fn open_stream(address: &Address) -> Result<Pin<Box<dyn Stream>>, ClientError> {
     match address {
-        Address::Socket(path) => Ok(Box::pin(tokio::net::UnixStream::connect(path).await?)),
+        Address::Socket(path) => {
+            let own_uid = current_uid()?;
+            let path = std::path::Path::new(path);
+            let folder = path
+                .parent()
+                .filter(|folder| !folder.as_os_str().is_empty())
+                .ok_or_else(|| ClientError::Untrusted("the socket path has no folder".into()))?;
+            // A missing folder means no daemon: report it as connecting would.
+            let meta = std::fs::symlink_metadata(folder)?;
+            check_socket_folder(&meta, own_uid)?;
+            let stream = tokio::net::UnixStream::connect(path).await?;
+            check_server_uid(own_uid, stream.peer_cred()?.uid())?;
+            Ok(Box::pin(stream))
+        }
         Address::Pipe(_) => Err(ClientError::Io(io::Error::new(
             io::ErrorKind::InvalidInput,
             "a named pipe address on Unix",
@@ -426,16 +494,25 @@ mod tests {
         Hello::new(client, "/work/game", AccessLevel::ReadOnly)
     }
 
-    /// A socket path under `/tmp` (short enough for macOS), removed on drop.
+    /// A socket path in a fresh mode-0700 folder under `/tmp` (short enough for macOS), removed
+    /// with its folder on drop.
     struct TempSocket(std::path::PathBuf);
 
     impl TempSocket {
         fn new() -> Self {
+            Self::with_folder_mode(0o700)
+        }
+
+        fn with_folder_mode(mode: u32) -> Self {
+            use std::os::unix::fs::PermissionsExt;
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let path = format!("/tmp/bs-client-{}-{n}.sock", std::process::id());
-            let _ = std::fs::remove_file(&path);
-            Self(path.into())
+            let folder =
+                std::path::PathBuf::from(format!("/tmp/bs-client-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+            Self(folder.join("s.sock"))
         }
 
         fn address(&self) -> Address {
@@ -445,8 +522,63 @@ mod tests {
 
     impl Drop for TempSocket {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
         }
+    }
+
+    #[tokio::test]
+    async fn a_socket_folder_open_to_others_is_refused_before_connecting() {
+        let socket = TempSocket::with_folder_mode(0o755);
+        let listener = UnixListener::bind(&socket.0).unwrap();
+        let err = Client::connect(&socket.address(), &hello(), DEFAULT_TIMEOUT)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, ClientError::Untrusted(reason) if reason.contains("mode 755")),
+            "{err}"
+        );
+        // Nothing reached the listener.
+        let accepted = tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
+        assert!(accepted.is_err(), "the client connected anyway");
+    }
+
+    #[tokio::test]
+    async fn a_socket_folder_that_is_a_link_is_refused() {
+        let real = TempSocket::new();
+        let _listener = UnixListener::bind(&real.0).unwrap();
+        let link = std::path::PathBuf::from(format!("{}-link", real.0.parent().unwrap().display()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(real.0.parent().unwrap(), &link).unwrap();
+        let address = Address::Socket(link.join("s.sock").into_os_string());
+        let err = Client::connect(&address, &hello(), DEFAULT_TIMEOUT)
+            .await
+            .unwrap_err();
+        let _ = std::fs::remove_file(&link);
+        assert!(
+            matches!(&err, ClientError::Untrusted(reason) if reason.contains("link")),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_folder_or_server_of_another_user_is_refused() {
+        // A second user can't be set up on a test machine; check the functions instead.
+        let socket = TempSocket::new();
+        let own = current_uid().unwrap();
+        let meta = std::fs::symlink_metadata(socket.0.parent().unwrap()).unwrap();
+        assert!(check_socket_folder(&meta, own).is_ok());
+        let err = check_socket_folder(&meta, own.wrapping_add(1)).unwrap_err();
+        assert!(
+            matches!(&err, ClientError::Untrusted(reason) if reason.contains("another user")),
+            "{err}"
+        );
+        assert!(check_server_uid(own, own).is_ok());
+        let err = check_server_uid(own, own.wrapping_add(1)).unwrap_err();
+        assert!(err.to_string().contains("another user"), "{err}");
+        assert!(
+            check_server_uid(own, 0).is_err() || own == 0,
+            "not even root"
+        );
     }
 
     /// A fake daemon that reads one frame, answers `reply` (if any) and keeps the connection

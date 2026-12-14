@@ -5,8 +5,8 @@
 //! request from a `read_write` session. It logs to stderr, without secrets or full home paths.
 //!
 //! Exit codes (decision 0006 rule 5): 0 clean stop or `--help`; 1 couldn't start (unsafe folder,
-//! address too long, bind failed, bad arguments); 3 another daemon already answers at the
-//! address.
+//! address too long, bind failed, bad arguments, or the address held by another user); 3 another
+//! daemon of this user already answers at the address.
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -26,7 +26,8 @@ Runs the BetterStudio core daemon in the foreground until Ctrl-C, SIGTERM or a d
 request. It listens on a Unix socket (macOS, Linux) or a named pipe (Windows) that only the
 current user can reach. Set BETTERSTUDIO_DAEMON_ADDR to use another socket path or pipe name.
 
-Exit codes: 0 stopped cleanly, 1 couldn't start, 3 already running at this address.";
+Exit codes: 0 stopped cleanly, 1 couldn't start (including an address held by another user),
+3 already running at this address.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

@@ -7,7 +7,9 @@
 //! - Each accepted connection's peer UID is read with `peer_cred` and compared with
 //!   [`peer_allowed`]; a stranger is closed without a reply.
 //! - A socket file nobody answers on within one second is stale and replaced; one somebody
-//!   answers on means another daemon is running.
+//!   answers on means another daemon is running. A socket folder or socket file owned by another
+//!   user, or a listener of another user, is reported as the address being held by another user
+//!   (exit 1), never as "already running".
 //! - The socket file is removed when the [`Listener`] is dropped, if it is still the one this
 //!   daemon bound.
 
@@ -63,8 +65,22 @@ impl Listener {
                         "something that isn't a socket is at the daemon's address".into(),
                     ));
                 }
-                if answers(path).await {
-                    return Err(BindError::AlreadyRunning);
+                if meta.uid() != own_uid {
+                    return Err(BindError::HeldByAnotherUser(
+                        "the socket file belongs to another user; remove it or set \
+                         BETTERSTUDIO_DAEMON_ADDR"
+                            .into(),
+                    ));
+                }
+                match answers(path).await {
+                    Some(Some(uid)) if !peer_allowed(&own_uid, &uid) => {
+                        return Err(BindError::HeldByAnotherUser(
+                            "a process of another user answers at the daemon's address".into(),
+                        ));
+                    }
+                    // This user's daemon, or one whose user can't be read: don't touch it.
+                    Some(_) => return Err(BindError::AlreadyRunning),
+                    None => {}
                 }
                 match fs::remove_file(path) {
                     Ok(()) => {}
@@ -162,41 +178,44 @@ fn prepare_dir(dir: &Path, own_uid: u32) -> Result<(), BindError> {
         }
     }
     let meta = fs::symlink_metadata(dir).map_err(BindError::io("read the socket folder"))?;
-    check_dir(&meta, own_uid).map_err(BindError::Unsafe)
+    check_dir(&meta, own_uid)
 }
 
 /// Whether a socket folder is safe: a real folder (not a link), owned by `own_uid`, mode 0700.
-pub fn check_dir(meta: &fs::Metadata, own_uid: u32) -> Result<(), String> {
+/// A folder of another user is [`BindError::HeldByAnotherUser`]; anything else wrong is
+/// [`BindError::Unsafe`].
+pub fn check_dir(meta: &fs::Metadata, own_uid: u32) -> Result<(), BindError> {
     if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(
+        return Err(BindError::Unsafe(
             "the socket folder isn't a real folder (it may be a link); remove it or set \
-                    BETTERSTUDIO_DAEMON_ADDR"
+             BETTERSTUDIO_DAEMON_ADDR"
                 .into(),
-        );
+        ));
     }
     if meta.uid() != own_uid {
-        return Err(
+        return Err(BindError::HeldByAnotherUser(
             "the socket folder belongs to another user; remove it or set \
-                    BETTERSTUDIO_DAEMON_ADDR"
+             BETTERSTUDIO_DAEMON_ADDR"
                 .into(),
-        );
+        ));
     }
     let mode = meta.mode() & 0o7777;
     if mode != DIR_MODE {
-        return Err(format!(
+        return Err(BindError::Unsafe(format!(
             "the socket folder has mode {mode:o}, not 700, so other users may reach it; \
              run chmod 700 on it or set BETTERSTUDIO_DAEMON_ADDR"
-        ));
+        )));
     }
     Ok(())
 }
 
-/// Whether something accepts a connection at `path` within [`STALE_TIMEOUT`].
-async fn answers(path: &Path) -> bool {
-    matches!(
-        tokio::time::timeout(STALE_TIMEOUT, UnixStream::connect(path)).await,
-        Ok(Ok(_))
-    )
+/// Whether something accepts a connection at `path` within [`STALE_TIMEOUT`]: `None` if
+/// nothing does, otherwise `Some` with its UID if that can be read.
+async fn answers(path: &Path) -> Option<Option<u32>> {
+    match tokio::time::timeout(STALE_TIMEOUT, UnixStream::connect(path)).await {
+        Ok(Ok(stream)) => Some(stream.peer_cred().ok().map(|cred| cred.uid())),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -276,7 +295,19 @@ mod tests {
         let meta = fs::symlink_metadata(&real).unwrap();
         assert!(check_dir(&meta, uid).is_ok());
         let other = check_dir(&meta, uid.wrapping_add(1)).unwrap_err();
-        assert!(other.contains("another user"), "{other}");
+        assert!(
+            matches!(&other, BindError::HeldByAnotherUser(reason) if reason.contains("another user")),
+            "{other}"
+        );
+        assert_eq!(
+            other.exit_code(),
+            1,
+            "not exit 3: this user's daemon isn't running"
+        );
+        assert!(
+            other.to_string().contains("held by another user"),
+            "{other}"
+        );
     }
 
     #[tokio::test]
