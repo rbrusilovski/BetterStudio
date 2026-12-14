@@ -60,7 +60,10 @@ pub enum RuleViolation {
     UnacknowledgedRevision,
     /// R7: a `verified` change needs `acknowledgement` `readback` or at least one evidence ID
     /// (spec §23: verified means an independent read or a test confirmed it, not just that it
-    /// was written; a test's record is evidence, §24).
+    /// was written; a test's record is evidence, §24). The evidence that lets a change count as
+    /// `verified` must be a test or readback record of that change. Today this rule only checks
+    /// that `evidence_ids` is not empty; 1.8 checks what the evidence actually is once evidence
+    /// records have real contents.
     VerifiedWithoutConfirmation,
     /// R8: `evidence_ids` has no duplicates (spec §24).
     DuplicateEvidenceId {
