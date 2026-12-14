@@ -1,10 +1,35 @@
 //! A project's roots, and the one function that turns a path an operation receives into a checked
 //! path inside them (spec §13.6, decision 0006 rule 7).
+//!
+//! [`ProjectRoots::resolve`] is the only way to get a [`ScopedPath`], and operations touch project
+//! files only through one. Its rules:
+//!
+//! - A relative path is relative to the project folder.
+//! - `..` is resolved by name, before links are followed, and may never leave every root, even if
+//!   a later part comes back in.
+//! - Links (symlinks, Windows junctions) are followed, and the real target must be inside a root.
+//!   A path that doesn't exist yet is checked through its nearest existing ancestor. A link whose
+//!   target doesn't exist is refused.
+//! - On Windows, verbatim, device, UNC, drive-relative and current-drive-rooted paths, alternate
+//!   data streams, reserved device names and names ending in a dot or space are refused before
+//!   anything else (see [`windows_rules`]).
+//! - Names compare the way the file system does: case-insensitively on Windows; on macOS a root
+//!   whose spelling differs only in case is matched by file identity (device and inode).
+//!
+//! **What this can't promise.** The check runs right before the path is used, but a symlink
+//! swapped in between the check and the use (a race) can still send the use outside the project.
+//! A hard link inside the project to a file outside it is the same file as far as the file system
+//! says, so it can't be told apart and is accepted. Callers keep the checked [`ScopedPath`], never
+//! the agent's string, and check again for every use.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+use betterstudio_protocol::{ErrorCode, OperationError};
+use serde_json::json;
 
 /// The folders a project's operations may touch: the project folder first, then the extra roots
 /// its project file lists (decision 0006 rule 6).
@@ -105,7 +130,424 @@ impl Root {
                 root: name.to_string(),
             });
         }
+        // A spelling with `..` in it (`std::path::absolute` keeps them on Unix) may not name the
+        // folder it seems to once links are followed, so only the resolved spelling is kept.
+        let given = if given.components().any(|part| part == Component::ParentDir) {
+            canonical.clone()
+        } else {
+            given
+        };
         Ok(Self { given, canonical })
+    }
+}
+
+/// A path inside one of a project's roots. Only [`ProjectRoots::resolve`] builds one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopedPath {
+    root: usize,
+    path: PathBuf,
+    relative: PathBuf,
+}
+
+impl ScopedPath {
+    /// The absolute path to use, with the links in its existing part resolved.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Which root it is in: 0 for the project folder, then the extra roots in the project file's
+    /// order. When roots nest, the innermost.
+    pub fn root_index(&self) -> usize {
+        self.root
+    }
+
+    /// The path relative to its root; empty for the root itself.
+    pub fn relative(&self) -> &Path {
+        &self.relative
+    }
+
+    /// The path relative to its root with `/` separators, `.` for the root itself: a stable way to
+    /// name the file in a result.
+    pub fn relative_string(&self) -> String {
+        let parts: Vec<String> = self
+            .relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        if parts.is_empty() {
+            ".".to_string()
+        } else {
+            parts.join("/")
+        }
+    }
+
+    /// Whether this path is `other` or inside it.
+    pub fn is_within(&self, other: &ScopedPath) -> bool {
+        contains(&other.path, &self.path).is_some()
+    }
+}
+
+/// Why a path was refused. The message doesn't repeat the path; [`PathError::input`] and the
+/// error's `details` hold the agent's input as it was sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathError {
+    kind: PathErrorKind,
+    input: String,
+}
+
+/// Which rule a refused path broke (decision 0006 rule 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathErrorKind {
+    /// The path is empty. Malformed: `invalid_request`.
+    Empty,
+    /// The path contains a NUL byte. Malformed: `invalid_request`.
+    NulByte,
+    /// On Windows, a name holds a character Windows doesn't allow (`<>"|?*` or a control
+    /// character). Malformed: `invalid_request`.
+    InvalidCharacter,
+    /// A `..` leaves every root.
+    Traversal,
+    /// The path, with its links resolved, is outside every root.
+    OutsideRoots,
+    /// A link whose target doesn't exist, so where it leads can't be checked.
+    DanglingLink,
+    /// The path couldn't be resolved, so it can't be shown to be inside a root.
+    Unresolvable,
+    /// Windows: a verbatim (`\\?\`) or device (`\\.\`) path.
+    DevicePath,
+    /// Windows: a UNC path (`\\server\share`).
+    UncPath,
+    /// Windows: a drive-relative path such as `C:foo`.
+    DriveRelative,
+    /// Windows: a path rooted on the current drive, such as `\foo`.
+    RootedWithoutDrive,
+    /// Windows: an alternate data stream, `name:stream`.
+    AlternateDataStream,
+    /// Windows: a reserved device name, such as `CON` or `nul.txt`.
+    ReservedName,
+    /// Windows: a name ending in a dot or a space, which Windows would silently drop.
+    TrailingDotOrSpace,
+}
+
+impl PathErrorKind {
+    /// A short snake_case name, used in the error's `details`.
+    pub fn name(self) -> &'static str {
+        match self {
+            PathErrorKind::Empty => "empty",
+            PathErrorKind::NulByte => "nul_byte",
+            PathErrorKind::InvalidCharacter => "invalid_character",
+            PathErrorKind::Traversal => "traversal",
+            PathErrorKind::OutsideRoots => "outside_roots",
+            PathErrorKind::DanglingLink => "dangling_link",
+            PathErrorKind::Unresolvable => "unresolvable",
+            PathErrorKind::DevicePath => "device_path",
+            PathErrorKind::UncPath => "unc_path",
+            PathErrorKind::DriveRelative => "drive_relative",
+            PathErrorKind::RootedWithoutDrive => "rooted_without_drive",
+            PathErrorKind::AlternateDataStream => "alternate_data_stream",
+            PathErrorKind::ReservedName => "reserved_name",
+            PathErrorKind::TrailingDotOrSpace => "trailing_dot_or_space",
+        }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            PathErrorKind::Empty => "the path is empty",
+            PathErrorKind::NulByte => "the path contains a NUL byte",
+            PathErrorKind::InvalidCharacter => "the path holds a character Windows doesn't allow",
+            PathErrorKind::Traversal => "`..` leaves the project's roots",
+            PathErrorKind::OutsideRoots => "the path is outside the project's roots",
+            PathErrorKind::DanglingLink => "the path goes through a link whose target is missing",
+            PathErrorKind::Unresolvable => "the path can't be resolved",
+            PathErrorKind::DevicePath => "verbatim and device paths aren't allowed",
+            PathErrorKind::UncPath => "network (UNC) paths aren't allowed",
+            PathErrorKind::DriveRelative => "drive-relative paths such as `C:foo` aren't allowed",
+            PathErrorKind::RootedWithoutDrive => "a path rooted without a drive isn't allowed",
+            PathErrorKind::AlternateDataStream => "alternate data streams aren't allowed",
+            PathErrorKind::ReservedName => "reserved device names aren't allowed",
+            PathErrorKind::TrailingDotOrSpace => "names ending in a dot or a space aren't allowed",
+        }
+    }
+}
+
+impl PathError {
+    fn new(kind: PathErrorKind, input: &str) -> Self {
+        Self {
+            kind,
+            input: input.to_string(),
+        }
+    }
+
+    /// Which rule the path broke.
+    pub fn kind(&self) -> PathErrorKind {
+        self.kind
+    }
+
+    /// The path as the agent sent it.
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+
+    /// The 0005 error code: `invalid_request` for a malformed path, otherwise
+    /// `path_outside_project`.
+    pub fn code(&self) -> ErrorCode {
+        match self.kind {
+            PathErrorKind::Empty | PathErrorKind::NulByte | PathErrorKind::InvalidCharacter => {
+                ErrorCode::InvalidRequest
+            }
+            _ => ErrorCode::PathOutsideProject,
+        }
+    }
+
+    /// The structured error an operation returns, with the input and the rule in `details`.
+    pub fn to_operation_error(&self) -> OperationError {
+        OperationError {
+            code: self.code(),
+            message: self.to_string(),
+            resource: None,
+            details: Some(json!({ "input": self.input, "reason": self.kind.name() })),
+            retriable: false,
+        }
+    }
+}
+
+impl fmt::Display for PathError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "path refused: {}", self.kind.describe())
+    }
+}
+
+impl std::error::Error for PathError {}
+
+impl ProjectRoots {
+    /// Turns a path an operation received into a checked path inside one of the roots, or says
+    /// which rule it broke (decision 0006 rule 7). Touches the file system only to read metadata
+    /// and resolve links.
+    pub fn resolve(&self, input: &str) -> Result<ScopedPath, PathError> {
+        let fail = |kind| PathError::new(kind, input);
+        if input.is_empty() {
+            return Err(fail(PathErrorKind::Empty));
+        }
+        if input.contains('\0') {
+            return Err(fail(PathErrorKind::NulByte));
+        }
+        #[cfg(windows)]
+        windows_rules::check(input).map_err(fail)?;
+
+        let candidate = self.lexical(Path::new(input)).map_err(fail)?;
+        let full = resolve_links(&candidate).map_err(fail)?;
+        let (root, depth) = self
+            .roots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, root)| contains(&root.canonical, &full).map(|n| (index, n)))
+            .max_by_key(|&(_, depth)| depth)
+            .ok_or_else(|| fail(PathErrorKind::OutsideRoots))?;
+        let relative = full.components().skip(depth).collect();
+        Ok(ScopedPath {
+            root,
+            path: full,
+            relative,
+        })
+    }
+
+    /// Builds the path to check, resolving `.` and `..` by name. A relative path starts at the
+    /// project folder; an absolute one that uses `..` must start inside a root. Every part is
+    /// pushed on its own, so `/` never ends up inside a Windows verbatim path.
+    fn lexical(&self, input: &Path) -> Result<PathBuf, PathErrorKind> {
+        let parts: Vec<Component> = input.components().collect();
+        let (mut path, rest) = if !input.is_absolute() {
+            (self.roots[0].canonical.clone(), &parts[..])
+        } else if !parts.contains(&Component::ParentDir) {
+            return Ok(parts.iter().collect());
+        } else {
+            // Start from the innermost root the path is spelled under, in either spelling.
+            let (root, matched) = self
+                .roots
+                .iter()
+                .flat_map(|root| [&root.given, &root.canonical].map(|form| (root, form)))
+                .filter_map(|(root, form)| lexical_prefix_len(&parts, form).map(|n| (root, n)))
+                .max_by_key(|&(_, n)| n)
+                .ok_or(PathErrorKind::Traversal)?;
+            (root.canonical.clone(), &parts[matched..])
+        };
+        let mut depth = 0usize;
+        for part in rest {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if depth == 0 {
+                        return Err(PathErrorKind::Traversal);
+                    }
+                    path.pop();
+                    depth -= 1;
+                }
+                Component::Normal(name) => {
+                    path.push(name);
+                    depth += 1;
+                }
+                // A relative path can't hold these; a Windows `\\foo` is refused earlier.
+                Component::RootDir | Component::Prefix(_) => {
+                    return Err(PathErrorKind::OutsideRoots);
+                }
+            }
+        }
+        Ok(path)
+    }
+}
+
+/// Resolves the links in the existing part of `path`: finds its nearest existing ancestor (a link
+/// counts as existing even if its target doesn't), resolves that, and appends the rest.
+fn resolve_links(path: &Path) -> Result<PathBuf, PathErrorKind> {
+    let mut existing = path;
+    let mut tail: Vec<&OsStr> = Vec::new();
+    while fs::symlink_metadata(existing).is_err() {
+        tail.push(existing.file_name().ok_or(PathErrorKind::Unresolvable)?);
+        existing = existing.parent().ok_or(PathErrorKind::Unresolvable)?;
+    }
+    let mut full = match fs::canonicalize(existing) {
+        Ok(full) => full,
+        // It exists as an entry but can't be followed: a link to nothing.
+        Err(_) if fs::metadata(existing).is_err() => return Err(PathErrorKind::DanglingLink),
+        Err(_) => return Err(PathErrorKind::Unresolvable),
+    };
+    for name in tail.iter().rev() {
+        full.push(name);
+    }
+    Ok(full)
+}
+
+/// Whether names compare without regard to case on this OS's default file systems.
+const CASE_INSENSITIVE: bool = cfg!(any(windows, target_os = "macos"));
+
+fn same_name(a: &OsStr, b: &OsStr) -> bool {
+    if a == b {
+        return true;
+    }
+    if !CASE_INSENSITIVE {
+        return false;
+    }
+    match (a.to_str(), b.to_str()) {
+        (Some(a), Some(b)) => a.to_lowercase() == b.to_lowercase(),
+        _ => false,
+    }
+}
+
+/// How many of `parts` spell `root`, if they start with it (names compared as [`same_name`]).
+fn lexical_prefix_len(parts: &[Component], root: &Path) -> Option<usize> {
+    let root: Vec<Component> = root.components().collect();
+    let matches = parts.len() >= root.len()
+        && parts
+            .iter()
+            .zip(&root)
+            .all(|(a, b)| same_name(a.as_os_str(), b.as_os_str()));
+    matches.then_some(root.len())
+}
+
+/// If `path` is `root` or inside it, how many components `root` has. Both have their links
+/// resolved. On Windows, names compare without case. On macOS, a prefix whose spelling differs
+/// only in case counts when it is the same folder as `root` (same device and inode).
+fn contains(root: &Path, path: &Path) -> Option<usize> {
+    let depth = root.components().count();
+    if path.components().count() < depth {
+        return None;
+    }
+    let spelled_alike = if cfg!(windows) {
+        path.components()
+            .zip(root.components())
+            .all(|(a, b)| same_name(a.as_os_str(), b.as_os_str()))
+    } else {
+        path.starts_with(root)
+    };
+    if spelled_alike {
+        return Some(depth);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let prefix: PathBuf = path.components().take(depth).collect();
+        if let (Ok(a), Ok(b)) = (fs::metadata(&prefix), fs::metadata(root))
+            && a.dev() == b.dev()
+            && a.ino() == b.ino()
+        {
+            return Some(depth);
+        }
+    }
+    None
+}
+
+/// Windows' path rules, as plain string checks so they can be tested on every OS. Only Windows
+/// builds apply them in [`ProjectRoots::resolve`].
+///
+/// Why each holds against `std::path` and Win32 (Microsoft's "Naming Files, Paths, and
+/// Namespaces"): Win32 strips trailing dots and spaces and maps reserved names to devices before
+/// a file is opened, so `name.` and `nul.txt` would not name what the check saw; `\\?\` turns
+/// that normalisation off and `\\.\` reaches devices, so neither may be used; `C:foo` depends on
+/// the process's current folder on drive C, and `\foo` on the current drive, neither of which the
+/// check controls; `\\server\share` leaves the machine; a `:` after the drive names an alternate
+/// data stream, a hidden part of a file.
+pub mod windows_rules {
+    use super::PathErrorKind;
+
+    /// Checks `input` against the Windows rules, treating `/` and `\\` alike.
+    pub fn check(input: &str) -> Result<(), PathErrorKind> {
+        let path = input.replace('/', "\\");
+        if path.starts_with(r"\\?\") || path.starts_with(r"\\.\") || path.starts_with(r"\??\") {
+            return Err(PathErrorKind::DevicePath);
+        }
+        if path.starts_with(r"\\") {
+            return Err(PathErrorKind::UncPath);
+        }
+        let bytes = path.as_bytes();
+        let rest = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            if bytes.get(2) != Some(&b'\\') {
+                return Err(PathErrorKind::DriveRelative);
+            }
+            &path[3..]
+        } else if path.starts_with('\\') {
+            return Err(PathErrorKind::RootedWithoutDrive);
+        } else {
+            &path[..]
+        };
+        for name in rest.split('\\') {
+            if name.is_empty() || name == "." || name == ".." {
+                continue;
+            }
+            if name
+                .chars()
+                .any(|c| c < ' ' || matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
+            {
+                return Err(PathErrorKind::InvalidCharacter);
+            }
+            if name.contains(':') {
+                return Err(PathErrorKind::AlternateDataStream);
+            }
+            if name.ends_with('.') || name.ends_with(' ') {
+                return Err(PathErrorKind::TrailingDotOrSpace);
+            }
+            if is_reserved(name) {
+                return Err(PathErrorKind::ReservedName);
+            }
+        }
+        Ok(())
+    }
+
+    /// `CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9` (and the superscript digits ¹²³),
+    /// `CONIN$` and `CONOUT$`, in any case, alone or before an extension.
+    fn is_reserved(name: &str) -> bool {
+        let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+        let stem = stem.to_ascii_uppercase();
+        if matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) {
+            return true;
+        }
+        let mut chars = stem.chars();
+        let prefix: String = chars.by_ref().take(3).collect();
+        let digit: Vec<char> = chars.collect();
+        (prefix == "COM" || prefix == "LPT")
+            && matches!(digit.as_slice(), [d] if d.is_ascii_digit() || matches!(d, '¹' | '²' | '³'))
     }
 }
 
@@ -119,4 +561,544 @@ pub fn display_path(path: &Path) -> String {
         return rest.to_string();
     }
     text
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    /// A project `game` with an extra root `shared` beside it, and a folder `outside` that is in
+    /// neither:
+    ///
+    /// ```text
+    /// <tmp>/game/src/main.luau      project folder (root 0)
+    /// <tmp>/game/a/, <tmp>/game/b/
+    /// <tmp>/shared/asset.txt        extra root "../shared" (root 1)
+    /// <tmp>/outside/secret.txt      outside every root
+    /// ```
+    pub(crate) struct Fixture {
+        _dir: TempDir,
+        pub(crate) project: PathBuf,
+        pub(crate) shared: PathBuf,
+        pub(crate) outside: PathBuf,
+        pub(crate) roots: ProjectRoots,
+    }
+
+    pub(crate) fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("game");
+        let shared = dir.path().join("shared");
+        let outside = dir.path().join("outside");
+        for folder in [
+            project.join("src"),
+            project.join("a"),
+            project.join("b"),
+            shared.clone(),
+            outside.clone(),
+        ] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(project.join("src").join("main.luau"), "print(1)").unwrap();
+        fs::write(shared.join("asset.txt"), "asset").unwrap();
+        fs::write(outside.join("secret.txt"), "secret").unwrap();
+        let roots = ProjectRoots::new(&project, &["../shared".to_string()]).unwrap();
+        Fixture {
+            _dir: dir,
+            project,
+            shared,
+            outside,
+            roots,
+        }
+    }
+
+    /// Makes a directory symlink. Never skips: if the OS refuses, the test fails.
+    pub(crate) fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).expect("create a symlink");
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(target, link).expect("create a directory symlink");
+    }
+
+    fn text(path: &Path) -> String {
+        path.to_str().expect("test paths are UTF-8").to_string()
+    }
+
+    pub(crate) fn accepted(roots: &ProjectRoots, input: &str) -> ScopedPath {
+        roots
+            .resolve(input)
+            .unwrap_or_else(|err| panic!("{input:?} was refused: {err:?}"))
+    }
+
+    pub(crate) fn refused(roots: &ProjectRoots, input: &str, kind: PathErrorKind) -> PathError {
+        let err = match roots.resolve(input) {
+            Ok(path) => panic!("{input:?} was accepted as {path:?}"),
+            Err(err) => err,
+        };
+        assert_eq!(err.kind(), kind, "{input:?}");
+        assert_eq!(err.input(), input);
+        err
+    }
+
+    #[test]
+    fn a_plain_relative_file_is_accepted() {
+        let f = fixture();
+        let path = accepted(&f.roots, "src/main.luau");
+        assert_eq!(path.root_index(), 0);
+        assert_eq!(path.relative_string(), "src/main.luau");
+        assert_eq!(
+            path.path(),
+            fs::canonicalize(f.project.join("src").join("main.luau")).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_file_that_doesnt_exist_yet_in_an_existing_folder_is_accepted() {
+        let f = fixture();
+        let path = accepted(&f.roots, "src/new.luau");
+        assert_eq!(path.relative_string(), "src/new.luau");
+        let deeper = accepted(&f.roots, "src/new/deeper/file.luau");
+        assert_eq!(deeper.relative_string(), "src/new/deeper/file.luau");
+    }
+
+    #[test]
+    fn dot_dot_that_stays_inside_is_accepted() {
+        let f = fixture();
+        assert_eq!(accepted(&f.roots, "a/../b").relative_string(), "b");
+        assert_eq!(
+            accepted(&f.roots, "./src/./main.luau").relative_string(),
+            "src/main.luau"
+        );
+    }
+
+    #[test]
+    fn the_project_folder_itself_is_accepted() {
+        let f = fixture();
+        let path = accepted(&f.roots, ".");
+        assert_eq!(path.relative_string(), ".");
+        assert_eq!(path.path(), f.roots.project_folder());
+    }
+
+    #[test]
+    fn dot_dot_escaping_a_root_is_refused() {
+        let f = fixture();
+        for input in [
+            "..",
+            "../outside/secret.txt",
+            "a/../../x",
+            "src/../../shared/asset.txt",
+        ] {
+            let err = refused(&f.roots, input, PathErrorKind::Traversal);
+            assert_eq!(err.code(), ErrorCode::PathOutsideProject);
+        }
+    }
+
+    #[test]
+    fn dot_dot_that_leaves_and_comes_back_is_refused() {
+        let f = fixture();
+        refused(
+            &f.roots,
+            "a/../../game/src/main.luau",
+            PathErrorKind::Traversal,
+        );
+        let absolute = format!("{}/../game/src/main.luau", text(&f.project));
+        refused(&f.roots, &absolute, PathErrorKind::Traversal);
+    }
+
+    #[test]
+    fn an_absolute_path_with_dot_dot_that_stays_inside_is_accepted() {
+        let f = fixture();
+        let input = format!("{}/src/../src/main.luau", text(&f.project));
+        assert_eq!(
+            accepted(&f.roots, &input).relative_string(),
+            "src/main.luau"
+        );
+    }
+
+    #[test]
+    fn an_absolute_path_outside_every_root_is_refused() {
+        let f = fixture();
+        let err = refused(
+            &f.roots,
+            &text(&f.outside.join("secret.txt")),
+            PathErrorKind::OutsideRoots,
+        );
+        assert_eq!(err.code(), ErrorCode::PathOutsideProject);
+        refused(
+            &f.roots,
+            &text(&f.outside.join("new.txt")),
+            PathErrorKind::OutsideRoots,
+        );
+    }
+
+    #[test]
+    fn an_absolute_path_inside_an_extra_root_is_accepted() {
+        let f = fixture();
+        let path = accepted(&f.roots, &text(&f.shared.join("asset.txt")));
+        assert_eq!(path.root_index(), 1);
+        assert_eq!(path.relative_string(), "asset.txt");
+    }
+
+    #[test]
+    fn an_absolute_path_inside_the_project_is_accepted() {
+        let f = fixture();
+        let path = accepted(&f.roots, &text(&f.project.join("src").join("main.luau")));
+        assert_eq!(path.root_index(), 0);
+        assert_eq!(path.relative_string(), "src/main.luau");
+    }
+
+    #[test]
+    fn a_symlink_to_outside_is_refused() {
+        let f = fixture();
+        link_dir(&f.outside, &f.project.join("escape"));
+        refused(&f.roots, "escape", PathErrorKind::OutsideRoots);
+        refused(&f.roots, "escape/secret.txt", PathErrorKind::OutsideRoots);
+    }
+
+    #[test]
+    fn a_missing_file_under_a_symlinked_folder_outside_is_refused() {
+        let f = fixture();
+        link_dir(&f.outside, &f.project.join("escape"));
+        refused(&f.roots, "escape/new.txt", PathErrorKind::OutsideRoots);
+        refused(
+            &f.roots,
+            "escape/new/deeper.txt",
+            PathErrorKind::OutsideRoots,
+        );
+    }
+
+    #[test]
+    fn a_symlink_pointing_inside_is_accepted() {
+        let f = fixture();
+        link_dir(&f.project.join("src"), &f.project.join("alias"));
+        let path = accepted(&f.roots, "alias/main.luau");
+        assert_eq!(path.root_index(), 0);
+        assert_eq!(path.relative_string(), "src/main.luau");
+        // A link from the project into an extra root lands in that root.
+        link_dir(&f.shared, &f.project.join("to_shared"));
+        let shared = accepted(&f.roots, "to_shared/asset.txt");
+        assert_eq!(shared.root_index(), 1);
+    }
+
+    #[test]
+    fn a_dangling_symlink_is_refused() {
+        let f = fixture();
+        link_dir(&f.outside.join("missing"), &f.project.join("dangling"));
+        refused(&f.roots, "dangling", PathErrorKind::DanglingLink);
+        refused(&f.roots, "dangling/new.txt", PathErrorKind::DanglingLink);
+    }
+
+    #[test]
+    fn an_empty_path_is_refused_as_malformed() {
+        let f = fixture();
+        let err = refused(&f.roots, "", PathErrorKind::Empty);
+        assert_eq!(err.code(), ErrorCode::InvalidRequest);
+    }
+
+    #[test]
+    fn a_path_with_a_nul_byte_is_refused_as_malformed() {
+        let f = fixture();
+        let err = refused(&f.roots, "src/ma\0in.luau", PathErrorKind::NulByte);
+        assert_eq!(err.code(), ErrorCode::InvalidRequest);
+    }
+
+    #[test]
+    fn a_refusal_carries_the_input_and_rule_but_no_resolved_path() {
+        let f = fixture();
+        let error = refused(&f.roots, "../outside", PathErrorKind::Traversal).to_operation_error();
+        assert_eq!(error.code, ErrorCode::PathOutsideProject);
+        assert_eq!(
+            error.details,
+            Some(json!({ "input": "../outside", "reason": "traversal" }))
+        );
+        let project = text(f.roots.project_folder());
+        assert!(!error.message.contains(&project), "{}", error.message);
+    }
+
+    #[test]
+    fn is_within_compares_resolved_paths() {
+        let f = fixture();
+        let src = accepted(&f.roots, "src");
+        assert!(accepted(&f.roots, "src/main.luau").is_within(&src));
+        assert!(accepted(&f.roots, "src/new/x.luau").is_within(&src));
+        assert!(src.is_within(&src));
+        assert!(!accepted(&f.roots, "a/x").is_within(&src));
+        assert!(!accepted(&f.roots, "srcx").is_within(&src));
+    }
+
+    // The Windows rules as plain string checks, run on every OS. `paths::windows` runs them
+    // through `resolve` on Windows.
+
+    #[test]
+    fn windows_rules_refuse_prefixes() {
+        use windows_rules::check;
+        assert_eq!(check(r"\\?\C:\x"), Err(PathErrorKind::DevicePath));
+        assert_eq!(check(r"\\.\pipe\x"), Err(PathErrorKind::DevicePath));
+        assert_eq!(check("//?/C:/x"), Err(PathErrorKind::DevicePath));
+        assert_eq!(check(r"\??\C:\x"), Err(PathErrorKind::DevicePath));
+        assert_eq!(check(r"\\server\share\x"), Err(PathErrorKind::UncPath));
+        assert_eq!(check("//server/share/x"), Err(PathErrorKind::UncPath));
+        assert_eq!(check("C:foo"), Err(PathErrorKind::DriveRelative));
+        assert_eq!(check("C:"), Err(PathErrorKind::DriveRelative));
+        assert_eq!(check(r"\Windows"), Err(PathErrorKind::RootedWithoutDrive));
+    }
+
+    #[test]
+    fn windows_rules_refuse_names() {
+        use windows_rules::check;
+        for (input, kind) in [
+            ("file.txt:stream", PathErrorKind::AlternateDataStream),
+            (r"C:\x\file.txt::$DATA", PathErrorKind::AlternateDataStream),
+            ("CON", PathErrorKind::ReservedName),
+            ("src/con", PathErrorKind::ReservedName),
+            ("nul.txt", PathErrorKind::ReservedName),
+            ("NUL .txt", PathErrorKind::ReservedName),
+            ("COM1", PathErrorKind::ReservedName),
+            ("lpt9.log", PathErrorKind::ReservedName),
+            ("com¹", PathErrorKind::ReservedName),
+            ("conin$", PathErrorKind::ReservedName),
+            ("name.", PathErrorKind::TrailingDotOrSpace),
+            ("name ", PathErrorKind::TrailingDotOrSpace),
+            ("dir./x", PathErrorKind::TrailingDotOrSpace),
+            ("a?b", PathErrorKind::InvalidCharacter),
+            ("a*b", PathErrorKind::InvalidCharacter),
+            ("a\u{1}b", PathErrorKind::InvalidCharacter),
+        ] {
+            assert_eq!(check(input), Err(kind), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn windows_rules_accept_ordinary_paths() {
+        use windows_rules::check;
+        for input in [
+            "src/main.luau",
+            r"src\main.luau",
+            r"C:\Users\me\game\src",
+            "C:/Users/me/game",
+            "a/../b",
+            "./x",
+            "console.log",
+            "COM10",
+            "CONFIG",
+            "nullable.txt",
+            ".betterstudio",
+        ] {
+            assert_eq!(check(input), Ok(()), "{input:?}");
+        }
+    }
+}
+
+/// Windows-only cases, through [`ProjectRoots::resolve`] on a real Windows file system (CI's
+/// `windows-latest`).
+#[cfg(all(test, windows))]
+mod windows {
+    use super::tests::{accepted, fixture, refused};
+    use super::*;
+
+    fn text(path: &Path) -> String {
+        path.to_str().unwrap().to_string()
+    }
+
+    /// Makes a directory junction with `mklink /J`, which needs no privilege. Never skips.
+    fn junction(target: &Path, link: &Path) {
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .expect("run mklink");
+        assert!(
+            output.status.success(),
+            "mklink /J failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn a_verbatim_path_outside_is_refused() {
+        let f = fixture();
+        let input = format!(r"\\?\{}", text(&f.outside.join("secret.txt")));
+        refused(&f.roots, &input, PathErrorKind::DevicePath);
+        refused(
+            &f.roots,
+            r"\\?\C:\Windows\win.ini",
+            PathErrorKind::DevicePath,
+        );
+    }
+
+    #[test]
+    fn a_verbatim_path_inside_is_refused_too() {
+        let f = fixture();
+        let input = format!(r"\\?\{}", text(&f.project.join("src").join("main.luau")));
+        refused(&f.roots, &input, PathErrorKind::DevicePath);
+    }
+
+    #[test]
+    fn a_device_path_is_refused() {
+        let f = fixture();
+        refused(&f.roots, r"\\.\pipe\x", PathErrorKind::DevicePath);
+        refused(&f.roots, r"\\.\C:\x", PathErrorKind::DevicePath);
+    }
+
+    #[test]
+    fn a_unc_path_is_refused() {
+        let f = fixture();
+        refused(&f.roots, r"\\server\share\x", PathErrorKind::UncPath);
+        refused(&f.roots, "//server/share/x", PathErrorKind::UncPath);
+    }
+
+    #[test]
+    fn a_drive_relative_path_is_refused() {
+        let f = fixture();
+        refused(&f.roots, "C:foo", PathErrorKind::DriveRelative);
+    }
+
+    #[test]
+    fn a_path_rooted_without_a_drive_is_refused() {
+        let f = fixture();
+        refused(
+            &f.roots,
+            r"\Windows\win.ini",
+            PathErrorKind::RootedWithoutDrive,
+        );
+    }
+
+    #[test]
+    fn an_alternate_data_stream_is_refused() {
+        let f = fixture();
+        refused(
+            &f.roots,
+            "file.txt:stream",
+            PathErrorKind::AlternateDataStream,
+        );
+        refused(
+            &f.roots,
+            r"src\main.luau:hidden",
+            PathErrorKind::AlternateDataStream,
+        );
+    }
+
+    #[test]
+    fn con_is_refused() {
+        let f = fixture();
+        refused(&f.roots, "CON", PathErrorKind::ReservedName);
+        refused(&f.roots, r"src\con", PathErrorKind::ReservedName);
+    }
+
+    #[test]
+    fn nul_with_an_extension_is_refused() {
+        let f = fixture();
+        refused(&f.roots, "nul.txt", PathErrorKind::ReservedName);
+    }
+
+    #[test]
+    fn com1_is_refused() {
+        let f = fixture();
+        refused(&f.roots, "COM1", PathErrorKind::ReservedName);
+        refused(&f.roots, "lpt1.log", PathErrorKind::ReservedName);
+    }
+
+    #[test]
+    fn a_trailing_dot_is_refused() {
+        let f = fixture();
+        refused(&f.roots, "name.", PathErrorKind::TrailingDotOrSpace);
+    }
+
+    #[test]
+    fn a_trailing_space_is_refused() {
+        let f = fixture();
+        refused(&f.roots, "name ", PathErrorKind::TrailingDotOrSpace);
+    }
+
+    #[test]
+    fn a_character_windows_forbids_is_refused_as_malformed() {
+        let f = fixture();
+        let err = refused(&f.roots, "a?b", PathErrorKind::InvalidCharacter);
+        assert_eq!(err.code(), ErrorCode::InvalidRequest);
+    }
+
+    #[test]
+    fn a_junction_to_outside_is_refused() {
+        let f = fixture();
+        junction(&f.outside, &f.project.join("escape"));
+        refused(&f.roots, r"escape\secret.txt", PathErrorKind::OutsideRoots);
+        refused(&f.roots, r"escape\new.txt", PathErrorKind::OutsideRoots);
+    }
+
+    #[test]
+    fn a_junction_inside_is_accepted() {
+        let f = fixture();
+        junction(&f.project.join("src"), &f.project.join("alias"));
+        assert_eq!(
+            accepted(&f.roots, r"alias\main.luau").relative_string(),
+            "src/main.luau"
+        );
+    }
+
+    #[test]
+    fn a_path_in_different_letter_case_is_accepted() {
+        let f = fixture();
+        let path = accepted(&f.roots, r"SRC\MAIN.LUAU");
+        assert_eq!(path.root_index(), 0);
+        let upper = text(&f.project.join("src").join("main.luau")).to_uppercase();
+        assert_eq!(accepted(&f.roots, &upper).root_index(), 0);
+    }
+
+    #[test]
+    fn forward_slashes_are_accepted() {
+        let f = fixture();
+        assert_eq!(
+            accepted(&f.roots, "src/main.luau").relative_string(),
+            "src/main.luau"
+        );
+        let absolute = format!("{}/src/main.luau", text(&f.project).replace('\\', "/"));
+        assert_eq!(
+            accepted(&f.roots, &absolute).relative_string(),
+            "src/main.luau"
+        );
+    }
+}
+
+/// macOS-only cases, on the runner's default case-insensitive volume (CI's `macos-latest`).
+#[cfg(all(test, target_os = "macos"))]
+mod macos {
+    use super::tests::{accepted, fixture};
+
+    #[test]
+    fn a_relative_path_in_different_letter_case_is_accepted() {
+        let f = fixture();
+        let path = accepted(&f.roots, "SRC/MAIN.LUAU");
+        assert_eq!(path.root_index(), 0);
+    }
+
+    #[test]
+    fn an_absolute_path_in_different_letter_case_is_accepted() {
+        let f = fixture();
+        let input = format!(
+            "{}/SRC/MAIN.LUAU",
+            f.project.to_str().unwrap().to_uppercase()
+        );
+        let path = accepted(&f.roots, &input);
+        assert_eq!(path.root_index(), 0);
+        assert_eq!(path.relative_string().to_lowercase(), "src/main.luau");
+    }
+
+    #[test]
+    fn a_path_spelled_through_the_var_symlink_is_accepted() {
+        // The temp folder is under /var, a link to /private/var, so the project folder's
+        // spelling and its resolved path differ.
+        let f = fixture();
+        let input = format!("{}/src/main.luau", f.project.to_str().unwrap());
+        assert_eq!(
+            accepted(&f.roots, &input).relative_string(),
+            "src/main.luau"
+        );
+        let dotted = format!("{}/a/../src/main.luau", f.project.to_str().unwrap());
+        assert_eq!(
+            accepted(&f.roots, &dotted).relative_string(),
+            "src/main.luau"
+        );
+    }
 }
