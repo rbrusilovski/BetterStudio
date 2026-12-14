@@ -79,7 +79,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 5.2 | Open the PR | [x] | [PR #11](https://github.com/rbrusilovski/BetterStudio/pull/11) (draft), all template sections filled; roadmap-ids bot lists 1.1; CI rust (windows-latest) and rust (macos-latest) green on 4b49145 |
 | 5.3 | Boss review and deep PR review (standard) | [x] | Boss checklist 12/12 PASS. Deep review (standard) on 4b49145: 🔴 changes required, 16 findings (12 confirmed, 1 changed, 3 for the author); report `/mnt/project-files/pr-reviews/pr-review_BetterStudio_11_4b49145.md`. Worker round 2 applied fix-list items 1–7 (eaf08e7…ccd45b8); boss re-ran the chain → CHAIN-OK and the Python check (trailing newline now rejected). Three author questions left open for Rik and Tay |
 | 5.4 | Update the progress sheet | [x] | Boss wrote Checklist row 1.1 via the Sheets connector and read it back: G "Agent committed (waiting for review)", H Rik, K PR #11, L Dec 14, 2026. Nothing set to Complete |
-| 5.5 | Hand off to Tay and close out | [~] | Handoff note given to Rik 2026-12-14. Waiting on: Rik or Tay deciding 0005, the three open questions in PR #11, Tay's review and merge |
+| 5.5 | Hand off to Tay and close out | [~] | Handoff note given to Rik 2026-12-14. Decision 0005 accepted by Rik (2026-12-14). Waiting on: the two remaining open questions in PR #11, Tay's review and merge |
 
 ## Human checkpoints
 
@@ -111,3 +111,4 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 2026-12-14 | Plan created | Rik asked for a plan and boss loop for 1.1 |
 | 2026-12-14 | Worker added to the design (recorded in 0005; no completed phase's goal changed): an optional result `output` field for read-only answers, result rule R10, `from_json` parsing that validates, `uniqueItems` on `scope` and `evidence_ids`, and `input_schema`/`output_schema` helpers in the sdk | Found while building stages 1–4; the boss accepted them in review as within 1.1 |
 | 2026-12-14 | Review round: R7 and R9 meanings changed, R11 added, ID patterns end with `(?![\s\S])`, schema-file test pins each failure's path and keyword (all recorded in 0005) | Standard deep PR review found the rules too strict or too loose for 1.6 and 1.7 |
+| 2026-12-14 | Decision 0005 set to `accepted` on the PR branch at Rik's instruction | Rik accepted it; only Rik or Tay may |

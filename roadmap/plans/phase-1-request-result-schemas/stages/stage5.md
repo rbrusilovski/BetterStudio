@@ -109,10 +109,10 @@ Read back 2026-12-14: G "Agent committed (waiting for review)", H Rik, K https:/
 **Completion criteria:**
 - [x] Note given to Rik
 - [ ] Status board final, every `[x]` with evidence
-- [ ] Decision 0005 accepted or rejected by a person (recorded here when it happens)
+- [x] Decision 0005 accepted or rejected by a person (recorded here when it happens)
 
 **Status:** [~]
 
 **Notes:**
 
-Handoff note given to Rik 2026-12-14. Open: decision 0005 status, the three author questions in the PR, Tay's review and merge.
+Handoff note given to Rik 2026-12-14. Decision 0005 accepted by Rik on 2026-12-14. Open: the two remaining author questions in the PR, Tay's review and merge.
