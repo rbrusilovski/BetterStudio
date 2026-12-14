@@ -164,6 +164,23 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
 | integrated | §23 | change state `integrated` |
 | verified | §23 | change state `verified` |
 
+### MCP compatibility
+
+Checked against rmcp 3.13.0's source, read once from crates.io (`rmcp-3.13.0.crate`, SHA-256 `3649431065fbd379791432dfdf5568c27223f07b1ee12f3f911242c8766f2fe7`, the same checksum as `spikes/stack-0.4/rmcp-preflight/Cargo.lock`). rmcp is not a dependency of 1.1. Paths are inside the crate:
+
+- `src/handler/server/common.rs:21` `schema_for_type` builds the deserialize schema with `SchemaSettings::draft2020_12()` (line 31); `schema_for_input` (line 96) uses it for a tool's `inputSchema`.
+- `src/handler/server/common.rs:38` `schema_for_serialized` builds the serialize schema with `SchemaSettings::draft2020_12().for_serialize()` (line 44); `schema_for_output` (line 134) uses it for a tool's `outputSchema`.
+- `src/handler/server/common.rs:74` `validate_and_strip` refuses an input schema whose root isn't `"type": "object"`, then removes the top-level `title` and `description`; `strip_output` (line 124) removes the same two keys from output schemas without the object check.
+- `src/model/tool.rs:242` and `:249` (`with_output_schema`, `with_input_schema`) and `src/handler/server/router/tool/tool_traits.rs:53` and `:68` are the callers.
+- rmcp depends on `schemars` `1.0`; this workspace has `schemars` 1.2.3, so 1.5 adds no second copy.
+
+So the request schema uses rmcp's input settings and the result schema its output settings (rule 9), and both have an object root. Differences found:
+
+1. **Top-level `title` and `description`:** rmcp drops them from tool schemas; `sdk/schemas/` keeps them, because the files are read by people and other tools too. Everything else is the same output of the same schemars settings.
+2. **Shape, not the same type:** rmcp makes a tool's schemas from that tool's own parameter and output types. If 1.5 exposes the whole envelope as a tool's input or output, its MCP schema is these files minus the two keys above; if a tool takes only the operation's `input`, its schema comes from that operation's type, with the same settings.
+
+`sdk/tests/mcp_compat.rs` checks the checked-in files: draft 2020-12, object roots, defaulted fields not required in the request schema (deserialize shape), always-written fields required and skipped `Option` fields not required in the result schema (serialize shape).
+
 ## Options considered
 
 - **Types in `core`.** Not chosen: the CLI, the MCP server and the Studio adapter would link the whole daemon just to name a request.
