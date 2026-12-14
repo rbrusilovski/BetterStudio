@@ -557,3 +557,49 @@ async fn e2e_a_copied_project_folder_is_refused_while_the_original_is_open() {
     assert_eq!(err.code, ErrorCode::InvalidRequest);
     assert!(err.message.contains("copy"), "{err:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_the_welcome_lists_roots_outside_the_project_folder() {
+    let address = TestAddress::new();
+    let _daemon = Daemon::start(&address).await;
+
+    // No extra roots: nothing to show.
+    let plain = project_dir(AccessLevel::ReadWrite);
+    let client = connect(&address, &plain, AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    assert!(client.welcome().roots_outside_project.is_empty());
+
+    // One root inside the folder, one beside it: only the one beside it is listed.
+    let outer = tempfile::tempdir().unwrap();
+    let game = outer.path().join("game");
+    std::fs::create_dir_all(game.join("art")).unwrap();
+    std::fs::create_dir(outer.path().join("shared")).unwrap();
+    let options = InitOptions {
+        roots: vec!["art".to_string(), "../shared".to_string()],
+        max_access: AccessLevel::ReadWrite,
+    };
+    Project::init(&game, options).unwrap();
+    let client = Client::connect(
+        &address.address,
+        &Hello::new(
+            ClientName {
+                name: "daemon-test".into(),
+                version: "0.0.0".into(),
+            },
+            game.to_str().unwrap(),
+            AccessLevel::ReadOnly,
+        ),
+        TIMEOUT,
+    )
+    .await
+    .unwrap();
+    let outside = &client.welcome().roots_outside_project;
+    assert_eq!(outside.len(), 1, "{outside:?}");
+    let shared = std::fs::canonicalize(outer.path().join("shared")).unwrap();
+    let shared_name = shared.file_name().unwrap().to_str().unwrap();
+    assert!(
+        outside[0].ends_with(shared_name) && !outside[0].starts_with(r"\\?\"),
+        "{outside:?}"
+    );
+}

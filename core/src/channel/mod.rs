@@ -376,6 +376,7 @@ async fn connection<S>(
         envelope_version: ENVELOPE_VERSION,
         daemon_version: DAEMON_VERSION.to_string(),
         max_frame_bytes: options.max_frame_bytes as u64,
+        roots_outside_project: guard.session.project().roots_outside_folder(),
     });
     if !write_frame(&mut stream, &welcome).await {
         return;

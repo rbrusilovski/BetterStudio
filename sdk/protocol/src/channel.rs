@@ -196,6 +196,11 @@ pub struct Welcome {
     pub daemon_version: String,
     /// The most bytes one frame may hold, not counting its `\n`.
     pub max_frame_bytes: u64,
+    /// The project's extra roots that lie outside the project folder, as paths for people to
+    /// read, in the project file's order; empty when every root is inside the folder. The
+    /// project file can come from anyone's repository, so a client shows these to the person,
+    /// who can see where agents may reach (decision 0006 rule 6).
+    pub roots_outside_project: Vec<String>,
 }
 
 /// A `refused`: why no session was opened.
@@ -614,6 +619,7 @@ mod tests {
             "envelope_version": 1,
             "daemon_version": "0.0.0",
             "max_frame_bytes": MAX_FRAME_BYTES,
+            "roots_outside_project": ["/work/shared-art"],
             "from_the_future": true
         });
         let HelloReply::Welcome(parsed) = HelloReply::from_json(&welcome.to_string()).unwrap()
@@ -622,6 +628,7 @@ mod tests {
         };
         assert_eq!(parsed.session.as_str(), "s1");
         assert_eq!(parsed.max_frame_bytes, MAX_FRAME_BYTES as u64);
+        assert_eq!(parsed.roots_outside_project, ["/work/shared-art"]);
 
         let refused = json!({
             "type": "refused",

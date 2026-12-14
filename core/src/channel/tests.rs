@@ -147,6 +147,7 @@ async fn handshake_opens_a_session_that_runs_project_info() {
     assert_eq!(welcome.protocol_version, 1);
     assert_eq!(welcome.access, AccessLevel::ReadOnly);
     assert_eq!(welcome.max_frame_bytes, MAX_FRAME_BYTES as u64);
+    assert!(welcome.roots_outside_project.is_empty());
     assert_eq!(server.sessions(), 1);
 
     let request = client.request("project.info", 1, json!({}));

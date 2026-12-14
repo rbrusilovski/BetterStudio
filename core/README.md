@@ -24,7 +24,7 @@ Only the current OS user can connect (0006 rule 3).
 
 `BETTERSTUDIO_DAEMON_ADDR` replaces the address, for the daemon and for clients: a socket path on macOS and Linux, a full pipe name (`\\.\pipe\…`) on Windows. On Unix the socket's folder must be the user's own with mode 0700; the daemon creates it if it is missing.
 
-The channel carries newline-delimited JSON: a `hello` (schema `sdk/schemas/channel-hello.schema.json`), the daemon's `welcome` or `refused` (`channel-welcome.schema.json`), then request and result envelopes (decision 0005), at most 16 MiB per frame.
+The channel carries newline-delimited JSON: a `hello` (schema `sdk/schemas/channel-hello.schema.json`), the daemon's `welcome` or `refused` (`channel-welcome.schema.json`), then request and result envelopes (decision 0005), at most 16 MiB per frame. The `welcome` lists the project's roots outside its folder in `roots_outside_project`; a client shows them to the person, since a project file from someone else's repository chooses them.
 
 ## Operations
 
