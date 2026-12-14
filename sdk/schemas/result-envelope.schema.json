@@ -54,7 +54,7 @@
       "description": "The operation's own output, described by its own schema, when it returns data."
     },
     "revision_after": {
-      "description": "The new revision, present only when the destination acknowledged the change (spec §23).",
+      "description": "The new revision, present only when the destination acknowledged the change (spec §23)\nand no change is `unknown` (spec §13.6: until a readback, the last revision known for\nsure is `revision_before`).",
       "anyOf": [
         {
           "$ref": "#/$defs/Revision"
@@ -197,7 +197,7 @@
           "const": "verified"
         },
         {
-          "description": "`unknown`: the daemon can't tell whether the change reached the destination, for example\nafter a `timeout` or `not_connected` partway through the operation (spec §13.6). The agent\nmust read back the actual state before retrying or building on it. Never applied, never\nin a dry run or a `succeeded` result (0005 R4, R12).",
+          "description": "`unknown`: the daemon can't tell whether the change reached the destination, for example\nafter a `timeout` or `not_connected` partway through the operation (spec §13.6). The agent\nmust read back the actual state before retrying or building on it. Never applied, never\nin a dry run or a `succeeded` result, and never with a `revision_after` (0005 R4, R12).",
           "type": "string",
           "const": "unknown"
         }
