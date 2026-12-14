@@ -10,7 +10,7 @@
 //! they are, and `Vector3`, `Color3` and `CFrame` as objects tagged with `type`. Numbers compare
 //! within float32 precision, as the template compares them ([`same`]).
 
-use betterstudio_protocol::{ErrorCode, OperationError};
+use betterstudio_protocol::OperationError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -373,13 +373,7 @@ const REFUSALS: [&str; 5] = [
 /// Reads the template's answer to `params`. Anything but the exact shape the template writes,
 /// for these properties in this order, is `internal`, with the text attached.
 pub fn parse_reply(text: &str, params: &Params) -> Result<TemplateReply, OperationError> {
-    let bad = |why: &str| OperationError {
-        code: ErrorCode::Internal,
-        message: ["The write template's answer couldn't be read: ", why, "."].concat(),
-        resource: None,
-        details: Some(json!({ "reason": "template_reply", "studio_text": text })),
-        retriable: false,
-    };
+    let bad = |why: &str| crate::errors::template_reply_unreadable(why, text);
     let v: Map<String, Value> = serde_json::from_str(text).map_err(|_| bad("not a JSON object"))?;
     if v.get("template").and_then(Value::as_str) != Some(SET_PROPERTIES_VERSION) {
         return Err(bad("wrong template version"));
@@ -500,6 +494,7 @@ pub fn parse_reply(text: &str, params: &Params) -> Result<TemplateReply, Operati
 #[cfg(test)]
 mod tests {
     use super::*;
+    use betterstudio_protocol::ErrorCode;
 
     fn params(steps: Vec<(&str, PropertyValue)>) -> Params {
         Params {

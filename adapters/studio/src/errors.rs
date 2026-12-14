@@ -422,6 +422,17 @@ pub fn recording_unavailable(path: &str) -> OperationError {
     )
 }
 
+/// An answer from the write template that isn't the shape it writes: `internal`, with the text
+/// attached. The write treats it like a lost connection: every sent change is `unknown`.
+pub fn template_reply_unreadable(why: &str, text: &str) -> OperationError {
+    error(
+        ErrorCode::Internal,
+        format!("The write template's answer couldn't be read: {why}."),
+        json!({ "reason": "template_reply", "studio_text": text }),
+        false,
+    )
+}
+
 /// The template didn't accept its own parameters: a bug in BetterStudio.
 pub fn template_refused(reason: &str, detail: Option<&str>) -> OperationError {
     error(
