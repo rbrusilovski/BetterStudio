@@ -10,11 +10,11 @@ cargo run -p betterstudio-core --bin betterstudio-daemon -- run
 
 It runs in the foreground, logs to stderr and stops on Ctrl-C, on SIGTERM (macOS, Linux) or when a `read_write` session sends `daemon.shutdown`. One daemon serves every project of one OS user. `betterstudio-daemon --help` prints the usage.
 
-Exit codes: `0` stopped cleanly, `1` couldn't start (unsafe socket folder, address too long, bind failed, bad arguments, or the address held by another user), `3` another daemon of this user already answers at the address. On macOS and Linux a socket folder, socket file or listener that belongs to another user is logged as "held by another user" with exit `1`.
+Exit codes: `0` stopped cleanly, `1` couldn't start (unsafe socket folder, address too long, bind failed, bad arguments, or the address held by another user), `3` another daemon of this user already answers at the address. A socket folder, socket file or listener (macOS, Linux), or a named pipe (Windows), that belongs to another user is logged as "held by another user" with exit `1`.
 
 ## Where it listens
 
-Only the current OS user can connect (0006 rule 3). Clients check the other way too: `betterstudio_sdk::client` refuses to send anything unless the socket's folder is the user's own with mode 0700 and the listening process runs as the same user (macOS, Linux; the Windows check of the pipe server's SID isn't built yet).
+Only the current OS user can connect (0006 rule 3). Clients check the other way too: `betterstudio_sdk::client` refuses to send anything unless the socket's folder is the user's own with mode 0700 and the listening process runs as the same user (macOS, Linux), or the process serving the pipe runs as the same user, compared by SID (Windows).
 
 | OS | Address |
 |---|---|

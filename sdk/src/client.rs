@@ -5,8 +5,9 @@
 //! Before it sends anything, the client checks that it reached its own user's daemon (decision
 //! 0006 rule 3): on macOS and Linux the socket's folder must be a real folder owned by this user
 //! with mode 0700, and the process that accepted the connection must run as this user (its peer
-//! credentials). Otherwise it refuses with [`ClientError::Untrusted`]. The Windows check of the
-//! pipe server's user SID is not built yet.
+//! credentials). On Windows the process serving the pipe must run as this user: its token's
+//! user SID, found through `GetNamedPipeServerProcessId`, must be this user's SID. Otherwise it
+//! refuses with [`ClientError::Untrusted`].
 //!
 //! This is what the CLI (1.4) and the MCP server (1.5) build on. It depends on
 //! `betterstudio-protocol`, tokio and, on Windows, `windows-sys` (through
@@ -179,6 +180,20 @@ pub fn check_server_uid(own_uid: u32, server_uid: u32) -> Result<(), ClientError
     } else {
         Err(ClientError::Untrusted(
             "the process listening there runs as another user".into(),
+        ))
+    }
+}
+
+/// Whether the process serving the pipe runs as this user (decision 0006 rule 3): its user SID,
+/// `server_sid`, must be `own_sid`. SID strings from Windows are canonical, so they compare as
+/// text.
+#[cfg(windows)]
+pub fn check_server_sid(own_sid: &str, server_sid: &str) -> Result<(), ClientError> {
+    if own_sid == server_sid {
+        Ok(())
+    } else {
+        Err(ClientError::Untrusted(
+            "the process serving the pipe runs as another user".into(),
         ))
     }
 }
@@ -375,9 +390,18 @@ async fn open_stream(address: &Address) -> Result<Pin<Box<dyn Stream>>, ClientEr
             "a socket address on Windows",
         )));
     };
+    let own_sid = crate::windows::current_user_sid()?;
     loop {
         match ClientOptions::new().open(name) {
-            Ok(pipe) => return Ok(Box::pin(pipe)),
+            Ok(pipe) => {
+                let server_sid = crate::windows::pipe_server_user_sid(&pipe).map_err(|err| {
+                    ClientError::Untrusted(format!(
+                        "couldn't tell which user serves the pipe ({err})"
+                    ))
+                })?;
+                check_server_sid(&own_sid, &server_sid)?;
+                return Ok(Box::pin(pipe));
+            }
             Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
@@ -741,5 +765,57 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ClientError::Malformed(_)), "{err}");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::windows::current_user_sid;
+
+    #[test]
+    fn a_pipe_server_of_another_user_is_refused() {
+        // A second user can't be set up on a test machine; check the comparison instead.
+        let own = "S-1-5-21-3623811015-3361044348-30300820-1013";
+        assert!(check_server_sid(own, own).is_ok());
+        for other in [
+            "S-1-5-21-3623811015-3361044348-30300820-1014",
+            "S-1-5-18",
+            "S-1-1-0",
+            "",
+        ] {
+            let err = check_server_sid(own, other).unwrap_err();
+            assert!(
+                matches!(&err, ClientError::Untrusted(reason) if reason.contains("another user")),
+                "{other:?}: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_default_address_is_this_users_sid_pipe() {
+        // Only meaningful without the override, which CI doesn't set.
+        if std::env::var_os(betterstudio_protocol::channel::ADDRESS_ENV).is_some() {
+            return;
+        }
+        let address = default_address().await.unwrap();
+        let sid = current_user_sid().unwrap();
+        assert_eq!(
+            address,
+            Address::Pipe(format!(r"\\.\pipe\betterstudio-{sid}"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pipe_served_by_this_user_is_accepted() {
+        use tokio::net::windows::named_pipe::ServerOptions;
+        let name = format!(r"\\.\pipe\betterstudio-client-test-{}", std::process::id());
+        let server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&name)
+            .unwrap();
+        let connection = Connection::open(&Address::Pipe(name), DEFAULT_TIMEOUT).await;
+        assert!(connection.is_ok(), "{:?}", connection.err());
+        drop(server);
     }
 }

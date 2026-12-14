@@ -1,5 +1,6 @@
 //! Windows user identity: the current user's SID, which names the daemon's default pipe
-//! (decision 0006 rule 2).
+//! (decision 0006 rule 2), and the user SID of the process serving a named pipe, which clients
+//! check before they send anything (decision 0006 rule 3).
 //!
 //! The SDK client and the daemon (`betterstudio-core`, which depends on this crate on Windows
 //! only) both use these functions, so the code lives once, here. Together with
@@ -7,19 +8,71 @@
 //! block says why it is sound.
 
 use std::io;
+use std::os::windows::io::{AsHandle, AsRawHandle};
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{GetTokenInformation, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 /// The current user's SID in string form, such as `S-1-5-21-…`, read from this process's token.
 pub fn current_user_sid() -> io::Result<String> {
+    // SAFETY: GetCurrentProcess returns a pseudo-handle for this process that needs no closing.
+    process_token_user_sid(unsafe { GetCurrentProcess() })
+}
+
+/// The user SID of the process serving the named pipe whose client end is `pipe`, read from
+/// that process's token (decision 0006 rule 3).
+///
+/// The server's process ID comes from `GetNamedPipeServerProcessId`. The process is opened with
+/// `PROCESS_QUERY_LIMITED_INFORMATION` and then the ID is read again: while the process handle
+/// is open its ID can't be reused, so if the ID is unchanged the opened process is the pipe's
+/// server, not a newer process that took a freed ID. An error means the server couldn't be
+/// identified; a caller checking the server treats that as a refusal, since a process of its
+/// own user can always be opened this way.
+pub fn pipe_server_user_sid(pipe: &impl AsHandle) -> io::Result<String> {
+    let pipe = pipe.as_handle().as_raw_handle();
+    let pid = pipe_server_process_id(pipe)?;
+    // SAFETY: OpenProcess takes plain values; a non-null result is a handle closed below.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let sid = pipe_server_process_id(pipe).and_then(|again| {
+        if again != pid {
+            return Err(io::Error::other(
+                "the pipe's server process changed while it was checked",
+            ));
+        }
+        process_token_user_sid(process)
+    });
+    // SAFETY: `process` is the open handle OpenProcess gave us, closed exactly once.
+    unsafe { CloseHandle(process) };
+    sid
+}
+
+/// The process ID of the server end of the pipe whose client end is `pipe`.
+fn pipe_server_process_id(pipe: HANDLE) -> io::Result<u32> {
+    let mut pid = 0u32;
+    // SAFETY: `pipe` is borrowed from a live handle for this call; `pid` is a valid place for
+    // the result.
+    if unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pid)
+}
+
+/// The user SID of the process `process`, a handle opened with at least
+/// `PROCESS_QUERY_LIMITED_INFORMATION`.
+fn process_token_user_sid(process: HANDLE) -> io::Result<String> {
     let mut token: HANDLE = ptr::null_mut();
-    // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no closing; `token` is a valid
-    // place for the new handle, which is closed below.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+    // SAFETY: `process` is an open process handle for this call; `token` is a valid place for
+    // the new handle, which is closed below.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
     let sid = token_user_sid(token);
@@ -87,6 +140,23 @@ pub unsafe fn sid_to_string(sid: PSID) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+
+    #[tokio::test]
+    async fn a_pipe_served_by_this_process_has_this_users_sid() {
+        let name = format!(r"\\.\pipe\betterstudio-sdk-test-{}", std::process::id());
+        let server = ServerOptions::new()
+            .first_pipe_instance(true)
+            .create(&name)
+            .unwrap();
+        let client = ClientOptions::new().open(&name).unwrap();
+        assert_eq!(
+            pipe_server_user_sid(&client).unwrap(),
+            current_user_sid().unwrap()
+        );
+        drop(server);
+    }
 
     #[test]
     fn current_user_sid_is_a_sid_string() {

@@ -83,9 +83,10 @@ impl Default for ChannelOptions {
 }
 
 /// Whether a connecting peer may use the daemon: only the daemon's own user (decision 0006 rule
-/// 3). `U` is a UID on Unix; on Windows the pipe's security descriptor does this check, and this
-/// function compares SID strings in its tests. A pure function, so the other-user case has a
-/// unit test where no second user exists.
+/// 3). `U` is a UID on Unix; on Windows, where the pipe's security descriptor keeps other users
+/// out, it compares SID strings to tell whether a pipe name the daemon couldn't take is held by
+/// its own user's daemon. A pure function, so the other-user case has a unit test where no
+/// second user exists.
 pub fn peer_allowed<U: PartialEq + ?Sized>(own: &U, peer: &U) -> bool {
     own == peer
 }

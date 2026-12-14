@@ -6,7 +6,9 @@
 //!   Everyone and anonymous users read). The DACL is protected, so nothing is inherited.
 //! - `PIPE_REJECT_REMOTE_CLIENTS` turns away clients on other machines.
 //! - The first instance is created with `FILE_FLAG_FIRST_PIPE_INSTANCE`, so if the name is taken
-//!   (another daemon, or a process posing as one) the daemon doesn't start.
+//!   the daemon doesn't start. It then opens the pipe as a client and checks the user SID of the
+//!   process serving it: its own user's is another daemon (exit 3), another user's is the name
+//!   held by another user (exit 1), who may be posing as the daemon.
 //! - A named pipe disappears with its process, so there is no stale file to clean up.
 //!
 //! This is the only file in the crate with `unsafe` code; each block says why it is sound. The
@@ -16,15 +18,20 @@ use std::ffi::{OsStr, c_void};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr;
+use std::time::Duration;
 
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, LocalFree};
+use betterstudio_sdk::windows::pipe_server_user_sid;
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
+use tokio::time::Instant;
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, LocalFree,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 
-use super::BindError;
+use super::{BindError, peer_allowed};
 
 /// The current user's SID in string form (`S-1-5-21-…`). Shared with the SDK client, which
 /// computes the same default pipe name (decision 0006 rule 2).
@@ -120,21 +127,35 @@ pub struct Listener {
 
 impl Listener {
     /// Creates the pipe's first instance (decision 0006 rules 3 and 5). If the name is taken,
-    /// another daemon (or something posing as one) has it: [`BindError::AlreadyRunning`].
+    /// the daemon opens it as a client and checks who serves it, as a client would: this user's
+    /// process is another daemon, [`BindError::AlreadyRunning`]; another user's process, or a
+    /// pipe this user isn't allowed to open, is [`BindError::HeldByAnotherUser`].
     pub async fn bind(name: &str) -> Result<Self, BindError> {
         let sid = current_user_sid().map_err(BindError::io("read the current user's SID"))?;
         let descriptor = SecurityDescriptor::owner_only(&sid)
             .map_err(BindError::io("build the pipe's security descriptor"))?;
-        let first = create_instance(name, true, &descriptor).map_err(|source| {
-            if source.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
-                BindError::AlreadyRunning
-            } else {
-                BindError::Io {
-                    action: "create the named pipe",
-                    source,
+        // The holder may stop between a failed create and the probe; then try again, a few
+        // times.
+        let mut attempts = 3;
+        let first = loop {
+            attempts -= 1;
+            match create_instance(name, true, &descriptor) {
+                Ok(first) => break first,
+                Err(source) if source.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+                    match holder(name, &sid).await {
+                        Holder::Gone if attempts > 0 => continue,
+                        Holder::Gone => return Err(BindError::AlreadyRunning),
+                        Holder::Known(err) => return Err(err),
+                    }
+                }
+                Err(source) => {
+                    return Err(BindError::Io {
+                        action: "create the named pipe",
+                        source,
+                    });
                 }
             }
-        })?;
+        };
         Ok(Self {
             name: name.to_string(),
             descriptor,
@@ -168,10 +189,70 @@ impl Listener {
     }
 }
 
+/// How long the daemon keeps trying to open a pipe whose every instance is busy before it takes
+/// the holder for a busy daemon of this user, as on Unix (decision 0006 rule 5).
+const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Who holds a pipe name the daemon couldn't create.
+#[derive(Debug)]
+enum Holder {
+    /// The pipe is gone: its holder stopped, so creating it may work now.
+    Gone,
+    /// What to report: another daemon of this user, or the name held by another user.
+    Known(BindError),
+}
+
+/// Opens the pipe `name` as a client and works out who serves it (decision 0006 rule 5).
+async fn holder(name: &str, own_sid: &str) -> Holder {
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    loop {
+        match ClientOptions::new().open(name) {
+            Ok(pipe) => {
+                return Holder::Known(holder_from_sid(own_sid, pipe_server_user_sid(&pipe)));
+            }
+            Err(err) => match err.raw_os_error().map(|code| code as u32) {
+                // This user's daemon lets this user open its pipe, so it isn't this user's.
+                Some(ERROR_ACCESS_DENIED) => {
+                    return Holder::Known(BindError::HeldByAnotherUser(
+                        "the named pipe exists and doesn't let this user open it".into(),
+                    ));
+                }
+                Some(ERROR_FILE_NOT_FOUND) => return Holder::Gone,
+                Some(ERROR_PIPE_BUSY) if Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                // Busy for a whole second: a busy daemon, as on Unix.
+                Some(ERROR_PIPE_BUSY) => return Holder::Known(BindError::AlreadyRunning),
+                _ => {
+                    return Holder::Known(BindError::Io {
+                        action: "check who holds the named pipe",
+                        source: err,
+                    });
+                }
+            },
+        }
+    }
+}
+
+/// What a held pipe name means, given the user SID of the process serving it (or why it
+/// couldn't be read): this user's own daemon is [`BindError::AlreadyRunning`], anything else
+/// [`BindError::HeldByAnotherUser`]. A process of this user can always be identified, so one
+/// that can't be isn't this user's.
+fn holder_from_sid(own_sid: &str, server_sid: io::Result<String>) -> BindError {
+    match server_sid {
+        Ok(server_sid) if peer_allowed(own_sid, server_sid.as_str()) => BindError::AlreadyRunning,
+        Ok(_) => BindError::HeldByAnotherUser(
+            "the process serving the named pipe runs as another user".into(),
+        ),
+        Err(err) => BindError::HeldByAnotherUser(format!(
+            "couldn't tell which user serves the named pipe ({err})"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::channel::peer_allowed;
     use betterstudio_protocol::channel::{
         AddressEnv, AddressOs, AddressUser, PIPE_PREFIX, resolve_address,
     };
@@ -311,6 +392,24 @@ mod tests {
         // Once the first is gone, the name is free again.
         let again = Listener::bind(&name).await.unwrap();
         drop(again);
+    }
+
+    #[test]
+    fn a_pipe_held_by_another_sid_is_not_already_running() {
+        let own = "S-1-5-21-3623811015-3361044348-30300820-1013";
+        let err = holder_from_sid(own, Ok(own.to_string()));
+        assert!(matches!(err, BindError::AlreadyRunning), "{err}");
+        assert_eq!(err.exit_code(), 3);
+        let err = holder_from_sid(
+            own,
+            Ok("S-1-5-21-3623811015-3361044348-30300820-1014".to_string()),
+        );
+        assert!(matches!(err, BindError::HeldByAnotherUser(_)), "{err}");
+        assert_eq!(err.exit_code(), 1);
+        let unreadable = io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32);
+        let err = holder_from_sid(own, Err(unreadable));
+        assert!(matches!(err, BindError::HeldByAnotherUser(_)), "{err}");
+        assert_eq!(err.exit_code(), 1);
     }
 
     #[test]
