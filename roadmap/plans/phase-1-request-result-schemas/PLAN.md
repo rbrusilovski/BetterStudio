@@ -78,8 +78,8 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 5.1 | Full local check and push | [x] | Boss: full CI chain on Linux → CHAIN-OK; branch pushed |
 | 5.2 | Open the PR | [x] | [PR #11](https://github.com/rbrusilovski/BetterStudio/pull/11) (draft), all template sections filled; roadmap-ids bot lists 1.1; CI rust (windows-latest) and rust (macos-latest) green on 4b49145 |
 | 5.3 | Boss review and deep PR review (standard) | [x] | Boss checklist 12/12 PASS. Deep review (standard) on 4b49145: 🔴 changes required, 16 findings (12 confirmed, 1 changed, 3 for the author); report `/mnt/project-files/pr-reviews/pr-review_BetterStudio_11_4b49145.md`. Worker round 2 applied fix-list items 1–7 (eaf08e7…ccd45b8); boss re-ran the chain → CHAIN-OK and the Python check (trailing newline now rejected). Three author questions left open for Rik and Tay |
-| 5.4 | Update the progress sheet | [ ] | |
-| 5.5 | Hand off to Tay and close out | [ ] | |
+| 5.4 | Update the progress sheet | [x] | Boss wrote Checklist row 1.1 via the Sheets connector and read it back: G "Agent committed (waiting for review)", H Rik, K PR #11, L Dec 14, 2026. Nothing set to Complete |
+| 5.5 | Hand off to Tay and close out | [~] | Handoff note given to Rik 2026-12-14. Waiting on: Rik or Tay deciding 0005, the three open questions in PR #11, Tay's review and merge |
 
 ## Human checkpoints
 

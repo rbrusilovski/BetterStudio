@@ -86,12 +86,14 @@ Checklist 12/12 PASS; deep review (standard) 🔴 with a 7-item fix list, all ap
 - *Pass signal:* the read-back shows the four values.
 
 **Completion criteria:**
-- [ ] Row 1.1 updated and read back (or Rik confirms he made the change)
-- [ ] Nothing set to Complete
+- [x] Row 1.1 updated and read back (or Rik confirms he made the change)
+- [x] Nothing set to Complete
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+Read back 2026-12-14: G "Agent committed (waiting for review)", H Rik, K https://github.com/rbrusilovski/BetterStudio/pull/11, L Dec 14, 2026.
 
 ---
 
@@ -105,10 +107,12 @@ Checklist 12/12 PASS; deep review (standard) 🔴 with a 7-item fix list, all ap
 - *Pass signal:* Rik confirms the note was sent; later, decision 0005's status is changed by Rik or Tay, and the PR is approved and merged by the other person.
 
 **Completion criteria:**
-- [ ] Note given to Rik
+- [x] Note given to Rik
 - [ ] Status board final, every `[x]` with evidence
 - [ ] Decision 0005 accepted or rejected by a person (recorded here when it happens)
 
-**Status:** [ ]
+**Status:** [~]
 
 **Notes:**
+
+Handoff note given to Rik 2026-12-14. Open: decision 0005 status, the three author questions in the PR, Tay's review and merge.
