@@ -1,6 +1,6 @@
 # Cargo workspace for BetterStudio's Rust code (decisions 0003 and 0004).
 [workspace]
-members = ["core", "sdk", "adapters/studio"]
+members = ["core", "sdk", "sdk/protocol", "adapters/studio"]
 # Spike crates keep their own manifests and lockfiles; without this, Cargo refuses to build them.
 exclude = ["spikes"]
 resolver = "3"
@@ -12,4 +12,5 @@ publish = false
 
 [workspace.dependencies]
 schemars = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
