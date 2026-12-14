@@ -1,0 +1,9 @@
+[package]
+name = "betterstudio-core"
+version = "0.0.0"
+description = "BetterStudio core: the local service, registry, permissions and project identity (spec §26)."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]

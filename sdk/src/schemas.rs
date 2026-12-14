@@ -1,0 +1,441 @@
+//! JSON Schema files generated from Rust types (decision 0003 rule 5, decision 0004 rule 4).
+//!
+//! The Rust types are the single source of truth. `gen-schemas` writes one
+//! `<name>.schema.json` file per registry entry into `sdk/schemas/`, and the
+//! `schemas_up_to_date` test fails while those files differ from what the types produce.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+/// File name suffix of every generated schema file.
+pub const SCHEMA_SUFFIX: &str = ".schema.json";
+
+/// One published schema: its file name stem and the schema itself. This shape and
+/// [`registry`] are provisional until roadmap 1.1 settles them (decision 0004 rule 4).
+pub struct SchemaEntry {
+    /// Lowercase kebab-case; the file is `<name>.schema.json`.
+    pub name: &'static str,
+    /// The type's JSON Schema. Generate it with the settings rmcp uses for MCP tools
+    /// (`SchemaSettings::draft2020_12()`, plus `.for_serialize()` for results), so the file
+    /// matches what MCP clients see; roadmap 1.1 makes the final call.
+    pub schema: schemars::Schema,
+}
+
+/// Every type whose JSON Schema is published in `sdk/schemas/`.
+///
+/// Empty until roadmap 1.1 adds the request and result envelope types (spec §13.3). See
+/// [`SchemaEntry::schema`] for how to generate each schema.
+pub fn registry() -> Vec<SchemaEntry> {
+    Vec::new()
+}
+
+/// Renders entries as file name → contents: pretty-printed JSON with LF line endings and
+/// exactly one trailing newline, so the files compare equal on every OS.
+pub fn render(entries: &[SchemaEntry]) -> BTreeMap<String, String> {
+    entries
+        .iter()
+        .map(|entry| {
+            // Sort every object's keys first. Without serde_json's `preserve_order` feature its
+            // maps are sorted anyway, but Cargo can switch that feature on for one build (say
+            // `cargo test --workspace`) and not another (`cargo run --bin gen-schemas`), and the
+            // two would then write different files. Printing through `Schema` keeps schemars'
+            // readable order for keywords such as `title` and `type`.
+            let mut value = entry.schema.clone().to_value();
+            value.sort_all_objects();
+            let schema =
+                schemars::Schema::try_from(value).expect("sorting keys keeps a valid schema");
+            let json = serde_json::to_string_pretty(&schema)
+                .expect("a JSON Schema value always serializes");
+            (format!("{}{SCHEMA_SUFFIX}", entry.name), json + "\n")
+        })
+        .collect()
+}
+
+/// Reads every `*.schema.json` file in `dir` byte for byte, so a copy saved with CRLF line
+/// endings, a byte-order mark or another encoding reads as stale instead of failing. A folder
+/// that doesn't exist reads as empty, so [`diff`] reports every expected file as missing.
+pub fn read_dir(dir: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
+    schema_file_names(dir)?
+        .into_iter()
+        .map(|name| {
+            let contents = fs::read(dir.join(&name))
+                .map_err(|err| io::Error::new(err.kind(), format!("{name}: {err}")))?;
+            Ok((name, contents))
+        })
+        .collect()
+}
+
+/// Names of the `*.schema.json` files in `dir`, without reading them. None if `dir` doesn't
+/// exist.
+fn schema_file_names(dir: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.ends_with(SCHEMA_SUFFIX) && entry.file_type()?.is_file() {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+/// One way a schema folder differs from what the registry produces.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Drift {
+    /// Produced by the registry but not on disk.
+    Missing(String),
+    /// On disk with different contents.
+    Stale(String),
+    /// On disk, but no registry entry produces it.
+    Extra(String),
+}
+
+impl fmt::Display for Drift {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Drift::Missing(file) => write!(f, "missing: {file}"),
+            Drift::Stale(file) => write!(f, "stale: {file}"),
+            Drift::Extra(file) => write!(f, "extra: {file}"),
+        }
+    }
+}
+
+/// Compares the expected files with the actual ones byte for byte, sorted by file name.
+pub fn diff<E, A>(expected: &BTreeMap<String, E>, actual: &BTreeMap<String, A>) -> Vec<Drift>
+where
+    E: AsRef<[u8]>,
+    A: AsRef<[u8]>,
+{
+    let names: BTreeSet<&String> = expected.keys().chain(actual.keys()).collect();
+    names
+        .into_iter()
+        .filter_map(|name| match (expected.get(name), actual.get(name)) {
+            (Some(_), None) => Some(Drift::Missing(name.clone())),
+            (None, Some(_)) => Some(Drift::Extra(name.clone())),
+            (Some(want), Some(have)) if want.as_ref() != have.as_ref() => {
+                Some(Drift::Stale(name.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Writes every expected file into `dir` and deletes the `*.schema.json` files it no longer
+/// produces. Other files, such as `README.md`, are left alone.
+///
+/// Every name must be `<lowercase-kebab-case>.schema.json` (decision 0004 rule 4), so none can
+/// point outside `dir`. If one isn't, this fails with [`io::ErrorKind::InvalidInput`] before
+/// changing anything.
+pub fn write(dir: &Path, expected: &BTreeMap<String, String>) -> io::Result<()> {
+    for name in expected.keys() {
+        if !name.strip_suffix(SCHEMA_SUFFIX).is_some_and(is_kebab_case) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{name}: a schema file name must be <lowercase-kebab-case>{SCHEMA_SUFFIX}"),
+            ));
+        }
+    }
+    fs::create_dir_all(dir)?;
+    // Remove before writing: on Windows and macOS a case-only rename names the same file.
+    for name in schema_file_names(dir)? {
+        if !expected.contains_key(&name) {
+            fs::remove_file(dir.join(&name))?;
+        }
+    }
+    for (name, contents) in expected {
+        fs::write(dir.join(name), contents)?;
+    }
+    Ok(())
+}
+
+/// Lowercase kebab-case: ASCII lowercase letters and digits, in parts joined by single hyphens.
+fn is_kebab_case(name: &str) -> bool {
+    name.split('-').all(|part| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
+
+    /// Test-only type; only its schema is used.
+    #[allow(dead_code)]
+    #[derive(schemars::JsonSchema)]
+    struct Probe {
+        id: u32,
+    }
+
+    fn probe_entry() -> SchemaEntry {
+        SchemaEntry {
+            name: "probe",
+            schema: schemars::schema_for!(Probe),
+        }
+    }
+
+    fn files(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(name, contents)| (name.to_string(), contents.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn render_names_files_with_suffix() {
+        let rendered = render(&[probe_entry()]);
+        let names: Vec<&str> = rendered.keys().map(String::as_str).collect();
+        assert_eq!(names, ["probe.schema.json"]);
+    }
+
+    #[test]
+    fn render_uses_lf_and_one_trailing_newline() {
+        let rendered = render(&[probe_entry()]);
+        let text = &rendered["probe.schema.json"];
+        assert!(
+            !text.contains('\r'),
+            "rendered schema contains a carriage return"
+        );
+        assert!(
+            text.ends_with("}\n"),
+            "rendered schema must end with one newline"
+        );
+        assert!(
+            !text.ends_with("\n\n"),
+            "rendered schema ends with several newlines"
+        );
+    }
+
+    #[test]
+    fn render_writes_the_entry_schema_as_pretty_json() {
+        let rendered = render(&[probe_entry()]);
+        let text = &rendered["probe.schema.json"];
+        let value: serde_json::Value =
+            serde_json::from_str(text).expect("rendered schema is valid JSON");
+        assert_eq!(value["title"], "Probe");
+        assert_eq!(value["properties"]["id"]["type"], "integer");
+        assert!(
+            text.lines().count() > 1,
+            "schema files are pretty-printed so diffs stay readable"
+        );
+    }
+
+    #[test]
+    fn render_orders_keys_the_same_with_or_without_preserve_order() {
+        // Keys go in out of order. Without serde_json's `preserve_order` feature its maps sort
+        // them anyway; with it, the output must still come out in this order.
+        let schema = schemars::Schema::try_from(serde_json::json!({
+            "type": "object",
+            "required": ["zeta"],
+            "properties": {
+                "zeta": { "type": "integer" },
+                "alpha": { "type": "string" }
+            },
+            "title": "Probe",
+            "additionalProperties": false
+        }))
+        .expect("an object is a valid schema");
+        let rendered = render(&[SchemaEntry {
+            name: "probe",
+            schema,
+        }]);
+        assert_eq!(
+            rendered["probe.schema.json"],
+            concat!(
+                "{\n",
+                "  \"title\": \"Probe\",\n",
+                "  \"type\": \"object\",\n",
+                "  \"properties\": {\n",
+                "    \"alpha\": {\n",
+                "      \"type\": \"string\"\n",
+                "    },\n",
+                "    \"zeta\": {\n",
+                "      \"type\": \"integer\"\n",
+                "    }\n",
+                "  },\n",
+                "  \"additionalProperties\": false,\n",
+                "  \"required\": [\n",
+                "    \"zeta\"\n",
+                "  ]\n",
+                "}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn diff_reports_missing_stale_and_extra() {
+        let expected = files(&[("a.schema.json", "1"), ("b.schema.json", "2")]);
+        let actual = files(&[("b.schema.json", "x"), ("c.schema.json", "3")]);
+        assert_eq!(
+            diff(&expected, &actual),
+            vec![
+                Drift::Missing("a.schema.json".to_string()),
+                Drift::Stale("b.schema.json".to_string()),
+                Drift::Extra("c.schema.json".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn diff_is_empty_when_equal() {
+        let expected = files(&[("a.schema.json", "1"), ("b.schema.json", "2")]);
+        let actual = files(&[("a.schema.json", "1"), ("b.schema.json", "2")]);
+        assert_eq!(diff(&expected, &actual), vec![]);
+    }
+
+    /// A fresh, empty folder under the system temp dir, unique to this test and process.
+    fn test_dir(test: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("betterstudio-sdk-{test}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// `{}` as UTF-16LE with a byte-order mark: what Windows PowerShell 5.1's `>` writes.
+    const UTF16_BRACES: [u8; 6] = [0xFF, 0xFE, b'{', 0, b'}', 0];
+
+    #[test]
+    fn read_dir_reports_a_non_utf8_file_as_stale() {
+        let dir = test_dir("read_dir_reports_a_non_utf8_file_as_stale");
+        fs::write(dir.join("probe.schema.json"), UTF16_BRACES).unwrap();
+
+        let actual = read_dir(&dir).unwrap();
+
+        assert_eq!(
+            diff(&files(&[("probe.schema.json", "{}\n")]), &actual),
+            vec![Drift::Stale("probe.schema.json".to_string())]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn read_dir_treats_a_missing_folder_as_empty() {
+        let parent = test_dir("read_dir_treats_a_missing_folder_as_empty");
+        let dir = parent.join("schemas");
+
+        let actual = read_dir(&dir).expect("a missing folder reads as empty");
+
+        assert_eq!(
+            diff(&files(&[("probe.schema.json", "{}\n")]), &actual),
+            vec![Drift::Missing("probe.schema.json".to_string())]
+        );
+        fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[test]
+    fn write_refuses_unsafe_names_before_changing_anything() {
+        let parent = test_dir("write_refuses_unsafe_names_before_changing_anything");
+        let dir = parent.join("schemas");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("old.schema.json"), "{}\n").unwrap();
+
+        for bad in [
+            "../escaped.schema.json",
+            "..\\escaped.schema.json",
+            "sub/x.schema.json",
+            "Upper.schema.json",
+            "a--b.schema.json",
+            ".schema.json",
+            "x.json",
+        ] {
+            let err =
+                write(&dir, &files(&[("good.schema.json", "{}\n"), (bad, "{}\n")])).expect_err(bad);
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{bad}: {err}");
+        }
+
+        assert!(
+            !parent.join("escaped.schema.json").exists(),
+            "a file was written outside the folder"
+        );
+        assert!(
+            dir.join("old.schema.json").exists(),
+            "a refused write deleted a file"
+        );
+        assert!(
+            !dir.join("good.schema.json").exists(),
+            "a refused write wrote a file"
+        );
+        fs::remove_dir_all(&parent).unwrap();
+    }
+
+    #[test]
+    fn write_replaces_and_removes_non_utf8_schema_files() {
+        let dir = test_dir("write_replaces_and_removes_non_utf8_schema_files");
+        fs::write(dir.join("kept.schema.json"), UTF16_BRACES).unwrap();
+        fs::write(dir.join("gone.schema.json"), UTF16_BRACES).unwrap();
+
+        write(&dir, &files(&[("kept.schema.json", "{}\n")])).unwrap();
+
+        assert_eq!(fs::read(dir.join("kept.schema.json")).unwrap(), b"{}\n");
+        assert!(!dir.join("gone.schema.json").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_removes_only_stale_schema_files() {
+        let dir = test_dir("write_removes_only_stale_schema_files");
+        fs::write(dir.join("old.schema.json"), "{}\n").unwrap();
+        fs::write(dir.join("README.md"), "keep me\n").unwrap();
+
+        write(
+            &dir,
+            &files(&[("new.schema.json", "{\"title\": \"New\"}\n")]),
+        )
+        .unwrap();
+
+        let mut names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["README.md", "new.schema.json"]);
+        assert_eq!(
+            fs::read_to_string(dir.join("README.md")).unwrap(),
+            "keep me\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("new.schema.json")).unwrap(),
+            "{\"title\": \"New\"}\n"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn registry_names_are_unique_kebab_case() {
+        // The check itself, on hand-picked names.
+        assert!(is_kebab_case("request-envelope"));
+        assert!(is_kebab_case("v2"));
+        for bad in ["", "Request", "a--b", "-a", "a-", "a_b", "a.b"] {
+            assert!(!is_kebab_case(bad), "{bad:?} must not count as kebab-case");
+        }
+        // The registry passes it, without duplicates.
+        let names: Vec<&str> = registry().iter().map(|entry| entry.name).collect();
+        for name in &names {
+            assert!(
+                is_kebab_case(name),
+                "schema name {name:?} is not lowercase kebab-case"
+            );
+        }
+        let unique: BTreeSet<&str> = names.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            names.len(),
+            "duplicate schema names: {names:?}"
+        );
+    }
+}

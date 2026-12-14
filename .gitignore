@@ -29,7 +29,7 @@ desktop.ini
 *.blend1
 *.blend2
 
-# Build output and dependencies (refine in roadmap 0.5)
+# Build output and dependencies
 node_modules/
 __pycache__/
 *.pyc
