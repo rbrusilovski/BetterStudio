@@ -47,7 +47,7 @@
 
 **Completion criteria:**
 - [x] Tests pass locally and in CI on both OSes
-- [x] No `unsafe` outside `channel/windows.rs`, and each `unsafe` block has a `// SAFETY:` comment
+- [x] No `unsafe` outside `channel/windows.rs` (and, since review fix 1, `sdk/src/windows.rs`), and each `unsafe` block has a `// SAFETY:` comment
 - [x] New `windows-sys` features named in the worker's report
 
 **Status:** [x]

@@ -65,7 +65,7 @@ Each item is PASS or FAIL. Items 1–11 run on the worker's report and the branc
 7. **Dependencies:** only the crates PLAN.md names are new; `git diff origin/main -- Cargo.lock | grep '^+name'` shows nothing beyond their trees; each is named in the worker's report with purpose and license.
 8. **Generated files:** `sdk/schemas/*.schema.json` match a fresh `gen-schemas` run (`cargo test -p betterstudio-sdk --locked` passes with and without `--features test-preserve-order`).
 9. **Secrets, paths and logs:** `git grep -n -i -E "token|cookie|password|secret|apikey|/Users/|/home/|C:\\\\Users"` over changed files finds nothing sensitive; the daemon's log lines don't print full home paths or request inputs.
-10. **Security boundaries:** every project path goes through `ProjectRoots::resolve`; `unsafe` appears only in `core/src/channel/windows.rs`, each block with `// SAFETY:`; the daemon never listens on TCP; no test was skipped, ignored or weakened (`git grep -n "#\[ignore" core sdk` shows nothing new).
+10. **Security boundaries:** every project path goes through `ProjectRoots::resolve`; `unsafe` appears only in `core/src/channel/windows.rs` and `sdk/src/windows.rs` (the shared SID code, added by review fix 1 with Rik's OK on 2026-12-14), each block with `// SAFETY:`; the daemon never listens on TCP; no test was skipped, ignored or weakened (`git grep -n "#\[ignore" core sdk` shows nothing new).
 11. **Stage criteria:** every completion-criteria box in the stages so far can be ticked from the evidence.
 12. **PR:** title, `completes 1.2` or `progresses 1.2` used correctly, every template section filled, Roadmap IDs bot comment lists 1.2, new dependencies named, Where to look present, the 0006 and branch-name notes present, CI green on both OSes.
 
