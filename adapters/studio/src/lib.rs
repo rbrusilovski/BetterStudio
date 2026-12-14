@@ -12,6 +12,8 @@
 //! - [`revisions`]: baselines and revisions per `(studio_id, uniqueId)` (0007 rule 9).
 //! - [`probe`]: `studio.probe` (0007 rule 12).
 //! - [`read`]: `studio.read` (0007 rules 8 and 12).
+//! - [`luau`]: the write template and its parameters, the only route from input to Luau (0007
+//!   rule 10).
 
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
@@ -23,6 +25,7 @@ compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/s
 pub mod connection;
 pub mod contract;
 pub mod errors;
+pub mod luau;
 pub mod probe;
 pub mod read;
 pub mod revisions;
