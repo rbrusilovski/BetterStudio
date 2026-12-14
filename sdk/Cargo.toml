@@ -13,6 +13,18 @@ serde_json.workspace = true
 # The client side of the daemon's channel (decision 0006 rules 2 and 4).
 tokio = { workspace = true, features = ["net", "io-util", "time"] }
 
+[target.'cfg(windows)'.dependencies]
+# Windows only: the current user's SID for the default pipe name, and the pipe server's user SID
+# that clients check (decision 0006 rules 2 and 3). The daemon uses the same code through
+# `betterstudio_sdk::windows`.
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 jsonschema.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
