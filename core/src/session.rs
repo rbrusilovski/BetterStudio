@@ -150,6 +150,11 @@ impl SessionTable {
         self.lock().remove(id).is_some()
     }
 
+    /// The IDs of the open sessions, in no particular order.
+    pub fn ids(&self) -> Vec<SessionId> {
+        self.lock().keys().cloned().collect()
+    }
+
     /// How many sessions are open.
     pub fn len(&self) -> usize {
         self.lock().len()

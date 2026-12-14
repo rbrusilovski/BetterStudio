@@ -257,6 +257,13 @@ pub fn finalize(result: OperationResult) -> OperationResult {
 }
 
 /// A `failed` result with one error and nothing else.
+/// A `failed` result naming the placeholder operation `daemon.unreadable_request` (decision 0006
+/// rule 4), for a frame the channel couldn't hand to [`Dispatcher::handle`] at all, such as one
+/// longer than the frame cap, or a dispatch that never returned.
+pub fn unreadable_request(code: ErrorCode, message: &str) -> OperationResult {
+    finalize(failure(unreadable_operation(), false, error(code, message)))
+}
+
 fn failure(operation: Operation, dry_run: bool, err: OperationError) -> OperationResult {
     OperationResult {
         envelope_version: ENVELOPE_VERSION,

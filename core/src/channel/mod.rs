@@ -1,0 +1,452 @@
+//! The daemon's side of the channel (decision 0006 rules 2–5): a Unix domain socket on macOS and
+//! Linux ([`unix`]), a named pipe on Windows ([`windows`]), both open only to the same OS user,
+//! and one connection loop shared by both.
+//!
+//! On each connection: the first frame must be a [`Hello`]; the daemon opens the project and a
+//! session and answers [`Welcome`], or answers `refused` and closes. Then each request line gets
+//! one result line, in order, one request at a time. A line that isn't a valid request gets an
+//! `invalid_request` result and the connection stays open; a frame longer than the cap gets an
+//! `invalid_request` result naming `daemon.unreadable_request` and the connection closes. The
+//! session ends when the connection does.
+//!
+//! [`serve`] runs a bound [`Listener`] until the shutdown flag is set (`daemon.shutdown`, or the
+//! binary's Ctrl-C and SIGTERM handlers), then stops accepting, lets in-flight requests finish
+//! for up to [`ChannelOptions::drain_timeout`], ends every session and removes the socket file.
+//!
+//! There is no TCP listener here (decision 0006 rule 2).
+
+use std::fmt;
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterstudio_protocol::channel::{
+    FrameDecoder, Hello, HelloError, HelloReply, MAX_FRAME_BYTES, PROTOCOL_VERSION, Refusal,
+    Welcome, encode_frame,
+};
+use betterstudio_protocol::{ENVELOPE_VERSION, ErrorCode, OperationError};
+use serde::Serialize;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+
+use crate::dispatch::{self, Dispatcher};
+use crate::project::Project;
+use crate::session::{ClientInfo, Session, SessionTable};
+use crate::state::DAEMON_VERSION;
+
+#[cfg(unix)]
+pub mod unix;
+#[cfg(windows)]
+pub mod windows;
+
+#[cfg(unix)]
+pub use unix::Listener;
+#[cfg(windows)]
+pub use windows::Listener;
+
+/// How long the daemon waits for in-flight requests when it stops (decision 0006 rule 5).
+pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a connection closed after an error (a refused handshake, a frame over the cap) keeps
+/// reading and discarding what the client still sends, so the client reads the last frame
+/// before it sees the connection close.
+const LINGER: Duration = Duration::from_secs(1);
+
+/// How many bytes one read takes from a connection.
+const READ_CHUNK: usize = 64 * 1024;
+
+/// Settings for [`serve`].
+#[derive(Debug, Clone, Copy)]
+pub struct ChannelOptions {
+    /// The most bytes one frame may hold, not counting its `\n`: [`MAX_FRAME_BYTES`].
+    pub max_frame_bytes: usize,
+    /// How long in-flight requests may run once the daemon is stopping: [`DRAIN_TIMEOUT`].
+    pub drain_timeout: Duration,
+}
+
+impl Default for ChannelOptions {
+    fn default() -> Self {
+        Self {
+            max_frame_bytes: MAX_FRAME_BYTES,
+            drain_timeout: DRAIN_TIMEOUT,
+        }
+    }
+}
+
+/// Whether a connecting peer may use the daemon: only the daemon's own user (decision 0006 rule
+/// 3). `U` is a UID on Unix; on Windows the pipe's security descriptor does this check, and this
+/// function compares SID strings in its tests. A pure function, so the other-user case has a
+/// unit test where no second user exists.
+pub fn peer_allowed<U: PartialEq + ?Sized>(own: &U, peer: &U) -> bool {
+    own == peer
+}
+
+/// Why the daemon couldn't start listening.
+#[derive(Debug)]
+pub enum BindError {
+    /// Something already answers at the address: another daemon (decision 0006 rule 5).
+    AlreadyRunning,
+    /// The address or its folder isn't safe to use, for example a socket folder owned by
+    /// another user or open to others (decision 0006 rule 3).
+    Unsafe(String),
+    /// The OS refused.
+    Io {
+        /// What was being done.
+        action: &'static str,
+        /// What the OS said.
+        source: io::Error,
+    },
+}
+
+impl BindError {
+    /// The daemon's exit code for this: `3` when another daemon answers, `1` otherwise
+    /// (decision 0006 rule 5).
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            BindError::AlreadyRunning => 3,
+            BindError::Unsafe(_) | BindError::Io { .. } => 1,
+        }
+    }
+
+    pub(crate) fn io(action: &'static str) -> impl FnOnce(io::Error) -> BindError {
+        move |source| BindError::Io { action, source }
+    }
+}
+
+impl fmt::Display for BindError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BindError::AlreadyRunning => {
+                write!(f, "a daemon is already running at this address")
+            }
+            BindError::Unsafe(reason) => write!(f, "{reason}"),
+            BindError::Io { action, source } => write!(f, "couldn't {action}: {source}"),
+        }
+    }
+}
+
+impl std::error::Error for BindError {}
+
+/// Runs the daemon on `listener` until the dispatcher's shutdown flag is set, then stops as
+/// decision 0006 rule 5 says: stop accepting, let in-flight requests finish for up to
+/// `options.drain_timeout`, end every session, remove the socket file.
+pub async fn serve(mut listener: Listener, dispatcher: Arc<Dispatcher>, options: ChannelOptions) {
+    let (stop_tx, mut stop_rx) = watch::channel(false);
+    let stop_tx = Arc::new(stop_tx);
+    let notify = Arc::clone(&stop_tx);
+    dispatcher.state().shutdown().on_request(move || {
+        notify.send_replace(true);
+    });
+
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = stopped(&mut stop_rx) => break,
+            Some(_) = connections.join_next(), if !connections.is_empty() => {}
+            accepted = listener.accept() => match accepted {
+                Ok(Some(stream)) => {
+                    connections.spawn(connection(
+                        stream,
+                        Arc::clone(&dispatcher),
+                        stop_tx.subscribe(),
+                        options,
+                    ));
+                }
+                // A peer of another user: closed without a reply.
+                Ok(None) => {}
+                Err(err) => {
+                    eprintln!("betterstudio-daemon: a connection failed: {err}");
+                    // Don't spin if accepting fails over and over.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            },
+        }
+    }
+
+    // Stop accepting first, then give in-flight requests their time.
+    listener.stop_accepting();
+    let drained = tokio::time::timeout(options.drain_timeout, async {
+        while connections.join_next().await.is_some() {}
+    })
+    .await;
+    if drained.is_err() {
+        eprintln!(
+            "betterstudio-daemon: requests still running after {} s were stopped",
+            options.drain_timeout.as_secs()
+        );
+        connections.shutdown().await;
+    }
+    // Every connection closed its own session; this catches any left by a bug.
+    close_all(dispatcher.state().sessions());
+    drop(listener);
+}
+
+/// Returns once the daemon is stopping.
+async fn stopped(stop: &mut watch::Receiver<bool>) {
+    // An error means the sender is gone, which only happens as the daemon stops.
+    let _ = stop.wait_for(|stop| *stop).await;
+}
+
+fn close_all(sessions: &SessionTable) {
+    for id in sessions.ids() {
+        sessions.close(&id);
+    }
+}
+
+/// Ends a session when its connection ends, however it ends (a closed connection, an error, or
+/// the task being stopped at shutdown).
+struct SessionGuard {
+    session: Arc<Session>,
+    dispatcher: Arc<Dispatcher>,
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        self.dispatcher.state().sessions().close(self.session.id());
+    }
+}
+
+/// Why no frame came.
+enum ReadError {
+    /// The frame is longer than the cap; the connection must close.
+    TooLong,
+    /// The connection failed.
+    Io,
+}
+
+/// Reads newline-delimited frames from a connection, at most the cap each.
+struct FrameReader {
+    decoder: FrameDecoder,
+    chunk: Vec<u8>,
+}
+
+impl FrameReader {
+    fn new(cap: usize) -> Self {
+        Self {
+            decoder: FrameDecoder::new(cap),
+            chunk: vec![0; READ_CHUNK],
+        }
+    }
+
+    /// The next frame, or `None` at the end of the connection. Cancel-safe: bytes read are
+    /// kept in the decoder.
+    async fn next<S: AsyncRead + Unpin>(
+        &mut self,
+        stream: &mut S,
+    ) -> Result<Option<Vec<u8>>, ReadError> {
+        loop {
+            match self.decoder.next_frame() {
+                Ok(Some(frame)) => return Ok(Some(frame)),
+                Ok(None) => {}
+                Err(_) => return Err(ReadError::TooLong),
+            }
+            match stream.read(&mut self.chunk).await {
+                // A partial frame at the end of the connection is dropped: nobody will read
+                // an answer to it.
+                Ok(0) => return Ok(None),
+                Ok(n) => self.decoder.feed(&self.chunk[..n]),
+                Err(_) => return Err(ReadError::Io),
+            }
+        }
+    }
+}
+
+async fn write_frame<S: AsyncWrite + Unpin, T: Serialize>(stream: &mut S, value: &T) -> bool {
+    let Ok(bytes) = encode_frame(value) else {
+        return false;
+    };
+    stream.write_all(&bytes).await.is_ok() && stream.flush().await.is_ok()
+}
+
+/// Sends `value` as the last frame, then closes with [`linger`].
+async fn write_last<S: AsyncRead + AsyncWrite + Unpin, T: Serialize>(mut stream: S, value: &T) {
+    if write_frame(&mut stream, value).await {
+        linger(stream).await;
+    }
+}
+
+/// Closes a connection gently: stops writing, then reads and drops what the client still sends
+/// until it closes, for at most [`LINGER`]. Closing a socket with unread bytes can reset it and
+/// lose the last frame sent, and a named pipe's last write finishes in the background, so
+/// this gives the client time to read it.
+async fn linger<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S) {
+    let _ = stream.shutdown().await;
+    let mut sink = vec![0; READ_CHUNK];
+    let _ = tokio::time::timeout(LINGER, async {
+        while let Ok(n) = stream.read(&mut sink).await {
+            if n == 0 {
+                break;
+            }
+        }
+    })
+    .await;
+}
+
+/// One connection: the handshake, then requests until it closes or the daemon stops.
+async fn connection<S>(
+    mut stream: S,
+    dispatcher: Arc<Dispatcher>,
+    mut stop: watch::Receiver<bool>,
+    options: ChannelOptions,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let mut reader = FrameReader::new(options.max_frame_bytes);
+    let first = tokio::select! {
+        biased;
+        _ = stopped(&mut stop) => return,
+        frame = reader.next(&mut stream) => frame,
+    };
+    let frame = match first {
+        Ok(Some(frame)) => frame,
+        Ok(None) | Err(ReadError::Io) => return,
+        Err(ReadError::TooLong) => {
+            let refusal = refused(error(
+                ErrorCode::InvalidRequest,
+                &format!("the hello is longer than {} bytes", options.max_frame_bytes),
+            ));
+            write_last(stream, &refusal).await;
+            return;
+        }
+    };
+
+    let opened = {
+        let dispatcher = Arc::clone(&dispatcher);
+        tokio::task::spawn_blocking(move || handshake(&dispatcher, &frame)).await
+    };
+    let session = match opened {
+        Ok(Ok(session)) => session,
+        Ok(Err(err)) => {
+            write_last(stream, &refused(err)).await;
+            return;
+        }
+        Err(_) => {
+            let err = error(
+                ErrorCode::Internal,
+                "opening the session failed unexpectedly",
+            );
+            write_last(stream, &refused(err)).await;
+            return;
+        }
+    };
+    let guard = SessionGuard {
+        session,
+        dispatcher: Arc::clone(&dispatcher),
+    };
+    let welcome = HelloReply::Welcome(Welcome {
+        protocol_version: PROTOCOL_VERSION,
+        session: guard.session.id().clone(),
+        project: guard.session.project_id().clone(),
+        access: guard.session.access(),
+        envelope_version: ENVELOPE_VERSION,
+        daemon_version: DAEMON_VERSION.to_string(),
+        max_frame_bytes: options.max_frame_bytes as u64,
+    });
+    if !write_frame(&mut stream, &welcome).await {
+        return;
+    }
+
+    loop {
+        // A request that was running when the daemon began to stop has had its answer; stop
+        // before reading another.
+        if *stop.borrow() {
+            drop(guard);
+            linger(stream).await;
+            return;
+        }
+        let next = tokio::select! {
+            biased;
+            _ = stopped(&mut stop) => None,
+            frame = reader.next(&mut stream) => Some(frame),
+        };
+        let Some(next) = next else {
+            drop(guard);
+            linger(stream).await;
+            return;
+        };
+        match next {
+            Ok(Some(frame)) => {
+                let ran = {
+                    let dispatcher = Arc::clone(&dispatcher);
+                    let session = Arc::clone(&guard.session);
+                    tokio::task::spawn_blocking(move || dispatcher.handle(&session, &frame)).await
+                };
+                let result = ran.unwrap_or_else(|_| {
+                    dispatch::unreadable_request(
+                        ErrorCode::Internal,
+                        "the request stopped unexpectedly (a bug in BetterStudio); it may have \
+                         made changes, so read back before retrying",
+                    )
+                });
+                if !write_frame(&mut stream, &result).await {
+                    return;
+                }
+            }
+            Ok(None) | Err(ReadError::Io) => return,
+            Err(ReadError::TooLong) => {
+                let result = dispatch::unreadable_request(
+                    ErrorCode::InvalidRequest,
+                    &format!(
+                        "a frame is longer than {} bytes; the connection closes because the \
+                         next frame's start can't be found",
+                        options.max_frame_bytes
+                    ),
+                );
+                drop(guard);
+                write_last(stream, &result).await;
+                return;
+            }
+        }
+    }
+}
+
+/// Reads a hello and opens its session: the protocol version, that it is a hello, its fields,
+/// an absolute `project_root` holding a project file, and no other open folder with the same
+/// project ID (decision 0006 rules 4 and 6).
+fn handshake(dispatcher: &Dispatcher, frame: &[u8]) -> Result<Arc<Session>, OperationError> {
+    let text = std::str::from_utf8(frame)
+        .map_err(|_| error(ErrorCode::InvalidRequest, "the hello isn't UTF-8"))?;
+    let hello = Hello::from_json(text).map_err(|err| {
+        let code = match err {
+            HelloError::UnsupportedVersion(_) => ErrorCode::UnsupportedVersion,
+            HelloError::NotHello | HelloError::Malformed(_) => ErrorCode::InvalidRequest,
+        };
+        error(code, &err.to_string())
+    })?;
+    let root = Path::new(&hello.project_root);
+    if !root.is_absolute() {
+        return Err(error(
+            ErrorCode::InvalidRequest,
+            "project_root must be an absolute path",
+        ));
+    }
+    let project = Project::open(root).map_err(|err| err.to_operation_error())?;
+    let client = ClientInfo {
+        name: hello.client.name,
+        version: hello.client.version,
+    };
+    dispatcher
+        .state()
+        .sessions()
+        .open(Arc::new(project), hello.access, hello.scope, client)
+}
+
+fn refused(error: OperationError) -> HelloReply {
+    HelloReply::Refused(Refusal { error })
+}
+
+fn error(code: ErrorCode, message: &str) -> OperationError {
+    OperationError {
+        code,
+        message: message.to_string(),
+        resource: None,
+        details: None,
+        retriable: false,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;
