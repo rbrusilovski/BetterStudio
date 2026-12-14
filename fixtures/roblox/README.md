@@ -52,7 +52,7 @@ cp fixtures/roblox/fixture-place.rbxlx /tmp/bs-fixture/fixture-run-a.rbxlx
 
 ## Check a copy
 
-> The checker still lives in the 0.2 spike folder. Before a Phase 1 PR deletes `spikes/studio-bridge/`, it must move the checker here (or into the spike's replacement) and update these commands. See that folder's README, "Before deleting this folder".
+> The checker still lives in the 0.2 spike folder. Before a Phase 1 PR deletes `spikes/studio-bridge/`, it must move the checker here (or into the spike's replacement), update these commands, and add the fixture tests to CI in the same PR. See that folder's README, "Before deleting this folder".
 
 `spikes/studio-bridge/fixture-check.mjs` reads the open copy through Studio's MCP server and compares it with the
 manifest. It only reads. It refuses any window that isn't a `fixture-run-*` copy, so it can't touch your own places;
