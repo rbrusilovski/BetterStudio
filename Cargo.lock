@@ -23,6 +23,7 @@ dependencies = [
 name = "betterstudio-sdk"
 version = "0.0.0"
 dependencies = [
+ "betterstudio-protocol",
  "schemars",
  "serde_json",
 ]
