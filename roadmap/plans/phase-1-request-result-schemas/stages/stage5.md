@@ -18,12 +18,14 @@
 - *Pass signal:* the chain exits 0 (Linux; CI covers Windows and macOS), and `git ls-remote origin <branch>` shows the local HEAD.
 
 **Completion criteria:**
-- [ ] Chain exits 0
-- [ ] Pushed; remote HEAD equals local HEAD
+- [x] Chain exits 0
+- [x] Pushed; remote HEAD equals local HEAD
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+Boss: chain CHAIN-OK on Linux; pushed 4b49145, then the review fixes.
 
 ---
 
@@ -38,12 +40,14 @@
 - *Pass signal:* title as above, base `main`; the bot comment lists `1.1`.
 
 **Completion criteria:**
-- [ ] PR open, all sections filled
-- [ ] CI `rust (windows-latest)` and `rust (macos-latest)` green (if CI fails, the fix goes back through the worker or the boss fixes it on the branch and records it here)
+- [x] PR open, all sections filled
+- [x] CI `rust (windows-latest)` and `rust (macos-latest)` green (if CI fails, the fix goes back through the worker or the boss fixes it on the branch and records it here)
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+PR #11 opened as a draft; roadmap-ids bot comment lists 1.1; CI green on Windows and macOS for 4b49145.
 
 ---
 
@@ -61,13 +65,15 @@
 - *Pass signal:* checklist 12/12 PASS; review verdict is mergeable, or every required fix has a commit and a re-check line.
 
 **Completion criteria:**
-- [ ] 12/12 PASS
-- [ ] Report delivered to Rik
-- [ ] No open "must fix"
+- [x] 12/12 PASS
+- [x] Report delivered to Rik
+- [x] No open "must fix"
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+Checklist 12/12 PASS; deep review (standard) 🔴 with a 7-item fix list, all applied in round 2 and re-checked by the boss (CHAIN-OK; Python jsonschema rejects `fixture-place\n`).
 
 ---
 

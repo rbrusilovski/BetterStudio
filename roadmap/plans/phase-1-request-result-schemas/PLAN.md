@@ -76,8 +76,8 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 4.2 | Schemas match what MCP clients see | [x] | a546a1c: `mcp_compat` → 3 passed. 0005 cites rmcp-3.13.0 `src/handler/server/common.rs` lines 21/31/38/44/74 and `src/model/tool.rs` 242/249 (crate SHA-256 matches the 0.4 spike lockfile). Difference recorded: rmcp strips the top-level title and description. |
 | 4.3 | Examples validate against the files outside Rust's types | [x] | 216718a: `--test schema_files` → 9 valid pass, 8 invalid rejected by the schema, 13 rust-only (listed in 0005); ID patterns cross-checked against the Rust parser. Boss re-ran the full chain on 22feb9d: CHAIN-OK. |
 | 5.1 | Full local check and push | [x] | Boss: full CI chain on Linux → CHAIN-OK; branch pushed |
-| 5.2 | Open the PR | [ ] | |
-| 5.3 | Boss review and deep PR review (standard) | [~] | Boss checklist items 1–11 PASS on 22feb9d (item 12 needs the PR) |
+| 5.2 | Open the PR | [x] | [PR #11](https://github.com/rbrusilovski/BetterStudio/pull/11) (draft), all template sections filled; roadmap-ids bot lists 1.1; CI rust (windows-latest) and rust (macos-latest) green on 4b49145 |
+| 5.3 | Boss review and deep PR review (standard) | [x] | Boss checklist 12/12 PASS. Deep review (standard) on 4b49145: 🔴 changes required, 16 findings (12 confirmed, 1 changed, 3 for the author); report `/mnt/project-files/pr-reviews/pr-review_BetterStudio_11_4b49145.md`. Worker round 2 applied fix-list items 1–7 (eaf08e7…ccd45b8); boss re-ran the chain → CHAIN-OK and the Python check (trailing newline now rejected). Three author questions left open for Rik and Tay |
 | 5.4 | Update the progress sheet | [ ] | |
 | 5.5 | Hand off to Tay and close out | [ ] | |
 
@@ -110,3 +110,4 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 |---|---|---|
 | 2026-12-14 | Plan created | Rik asked for a plan and boss loop for 1.1 |
 | 2026-12-14 | Worker added to the design (recorded in 0005; no completed phase's goal changed): an optional result `output` field for read-only answers, result rule R10, `from_json` parsing that validates, `uniqueItems` on `scope` and `evidence_ids`, and `input_schema`/`output_schema` helpers in the sdk | Found while building stages 1–4; the boss accepted them in review as within 1.1 |
+| 2026-12-14 | Review round: R7 and R9 meanings changed, R11 added, ID patterns end with `(?![\s\S])`, schema-file test pins each failure's path and keyword (all recorded in 0005) | Standard deep PR review found the rules too strict or too loose for 1.6 and 1.7 |
