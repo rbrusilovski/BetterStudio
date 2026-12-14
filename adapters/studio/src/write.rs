@@ -370,7 +370,7 @@ impl StudioAdapter {
             .collect();
         if !moved.is_empty() {
             self.revisions().drop_instance(sid, &key);
-            return draft.fail(errors::conflict(sid, &tracked.path, moved));
+            return draft.fail(errors::conflict(sid, &tracked.path, moved, "inspect"));
         }
 
         // One execute_luau call: check, apply, read back (0007 rule 10).
@@ -432,7 +432,7 @@ impl StudioAdapter {
                     .into_iter()
                     .map(|c| json!({ "property": c.property, "live": c.live }))
                     .collect();
-                return draft.fail(errors::conflict(sid, &tracked.path, list));
+                return draft.fail(errors::conflict(sid, &tracked.path, list, "template"));
             }
             TemplateReply::Refused { reason, detail } => {
                 let error = match reason.as_str() {

@@ -334,8 +334,14 @@ pub fn revision_mismatch(path: &str, expected: &str, current: &str) -> Operation
 
 /// Properties whose live values differ from the baseline: someone else changed them since the
 /// read, so nothing was applied (0007 rule 10 step 2). `conflicts` lists each property with its
-/// live value, which is Studio's data.
-pub fn conflict(studio_id: &str, path: &str, conflicts: Vec<Value>) -> OperationError {
+/// live value, which is Studio's data. `found_by` says which check saw it: `inspect` (the read
+/// before sending) or `template` (inside the write's own chunk).
+pub fn conflict(
+    studio_id: &str,
+    path: &str,
+    conflicts: Vec<Value>,
+    found_by: &str,
+) -> OperationError {
     let names: Vec<&str> = conflicts
         .iter()
         .filter_map(|c| c.get("property").and_then(Value::as_str))
@@ -346,7 +352,13 @@ pub fn conflict(studio_id: &str, path: &str, conflicts: Vec<Value>) -> Operation
             "Someone else changed {} on {path} since BetterStudio read it, so nothing was written. Read it again with studio.read.",
             names.join(", ")
         ),
-        json!({ "reason": "conflict", "studio_id": studio_id, "path": path, "conflicts": conflicts }),
+        json!({
+            "reason": "conflict",
+            "studio_id": studio_id,
+            "path": path,
+            "conflicts": conflicts,
+            "found_by": found_by,
+        }),
         false,
     )
 }

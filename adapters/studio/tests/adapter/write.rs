@@ -226,6 +226,7 @@ async fn write_conflict_in_the_template_is_stale_revision_and_drops_the_baseline
     let details = r.errors[0].details.clone().unwrap();
     assert_eq!(details["reason"], "conflict");
     assert_eq!(details["conflicts"][0]["property"], "Transparency");
+    assert_eq!(details["found_by"], "template");
     assert_eq!(states(&r), [ChangeState::Planned]);
     assert_eq!(r.revision_after, None);
     // 0007 rule 9: the baseline is gone, so the next write needs a fresh read.
@@ -251,6 +252,7 @@ async fn write_after_someone_else_changed_it_stops_before_sending() {
     request.path = "Workspace.Baseplate".into();
     let r = checked(a.set_properties(&request, None, false).await, false);
     assert_eq!(only_error(&r), ErrorCode::StaleRevision);
+    assert_eq!(r.errors[0].details.as_ref().unwrap()["found_by"], "inspect");
     assert_eq!(states(&r), [ChangeState::Planned]);
     assert_eq!(log.count("tools/call execute_luau"), 0, "nothing sent");
     a.shutdown().await;

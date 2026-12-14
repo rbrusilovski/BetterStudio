@@ -13,7 +13,8 @@
 //!   write template `write_ok` (same as `normal`), `write_conflict`, `write_partial`,
 //!   `write_first_fails`, `write_readback_mismatch`, `write_hang`, `write_dies`,
 //!   `write_garbage`, `write_recording_unavailable`, `write_studio_gone`; and `ignore_stdin_close`, which keeps
-//!   running for a minute after its stdin closes.
+//!   running for a minute after its stdin closes; `not_fixture`, whose one Studio has another
+//!   place open (no fixture marker), for the live tests' guard.
 //! - `--log <file>`: appends one line per received request (`initialize`, `tools/list`,
 //!   `tools/call <tool>`, and `luau set_properties` for the write template), plus `started` and
 //!   `pid <n>` when the process starts, so tests can count them across restarts and check that
@@ -385,10 +386,11 @@ impl Fake {
                 return (false, r#"{"studios":[]}"#.into());
             }
             let recorded: Value = serde_json::from_str(LIST_STUDIOS).unwrap();
-            return (
-                false,
-                recorded["replies"][0]["text"].as_str().unwrap().into(),
-            );
+            let text = recorded["replies"][0]["text"].as_str().unwrap();
+            if self.scenario == "not_fixture" {
+                return (false, text.replace("\"Place1\"", "\"MyGame\""));
+            }
+            return (false, text.into());
         }
         let sid = args["studio_id"].as_str().unwrap_or("");
         if sid != STUDIO_ID || self.scenario == "no_studios" {
@@ -523,6 +525,15 @@ impl Fake {
             let probe: Value =
                 serde_json::from_str(recorded["replies"][0]["text"].as_str().unwrap()).unwrap();
             let marker = &self.world["Workspace.BetterStudioFixture"][0].properties["Value"];
+            if self.scenario == "not_fixture" {
+                let answer = json!({
+                    "template": "probe/1",
+                    "build": probe["studioVersion"],
+                    "place_name": "MyGame.rbxl",
+                    "is_edit": true,
+                });
+                return (false, answer.to_string());
+            }
             let answer = json!({
                 "template": "probe/1",
                 "build": probe["studioVersion"],
