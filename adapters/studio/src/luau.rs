@@ -119,9 +119,11 @@ impl PropertyValue {
     /// into `<Name>.Position` and `<Name>.Rotation`.
     pub fn current_in(&self, name: &str, properties: &Map<String, Value>) -> Option<Value> {
         match self {
-            PropertyValue::Bool(_) | PropertyValue::Number(_) | PropertyValue::String(_) => {
-                properties.get(name).cloned()
-            }
+            // Only a value of the same JSON type can be compared: anything else would always
+            // look like a conflict.
+            PropertyValue::Bool(_) => properties.get(name).filter(|v| v.is_boolean()).cloned(),
+            PropertyValue::Number(_) => properties.get(name).filter(|v| v.is_number()).cloned(),
+            PropertyValue::String(_) => properties.get(name).filter(|v| v.is_string()).cloned(),
             PropertyValue::Typed(TypedValue::Vector3 { .. }) => {
                 let [x, y, z] = numbers::<3>(properties.get(name)?)?;
                 Some(json!({ "type": "Vector3", "x": x, "y": y, "z": z }))
@@ -663,6 +665,12 @@ mod tests {
         );
         assert_eq!(v3.current_in("Material", &props), None, "not a vector");
         assert_eq!(PropertyValue::Number(1.0).current_in("Nope", &props), None);
+        // Another JSON type than the value's can't be compared.
+        assert_eq!(PropertyValue::Number(1.0).current_in("Size", &props), None);
+        assert_eq!(
+            PropertyValue::String("x".into()).current_in("Transparency", &props),
+            None
+        );
         // Back to inspect's form, and read again as the same value.
         for (name, written) in [("Size", &v3), ("Color", &c3), ("CFrame", &cf)] {
             let live = written.current_in(name, &props).unwrap();

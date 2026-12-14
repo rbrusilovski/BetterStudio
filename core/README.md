@@ -55,6 +55,11 @@ The "only session" check and the stop happen under the session table's lock, and
 | `daemon.status` | read-only | The daemon's version, envelope version, open session count and uptime |
 | `project.info` | read-only | The session's project ID, its roots, the session's access and the project's `max_access` |
 | `daemon.shutdown` | a control connection, or the only `read_write` session open | Stops the daemon after in-flight requests finish (at most 10 s), ending every session of every project |
+| `studio.probe` | read-only | Studio's MCP server, the contract check, the open Studios and which `studio.*` operations are ready; with a `studio_id`, that Studio's build, place and fixture marker ([decision 0007](../docs/decisions/0007-studio-adapter.md) rule 12) |
+| `studio.read` | read-only | One instance's properties by dot path in a named Studio, with its revision; records the baseline writes are checked against |
+| `studio.set_properties` | `read_write` | Sets properties of one instance read in this run; `stale_revision` if anyone changed them since, per-property `synced` or `verified` |
+
+The `studio.*` operations go through the daemon's one Studio adapter (`adapters/studio/`). Studio's MCP server starts on the first `studio.*` request, never at daemon start, and stops with the daemon, which confirms it exited before removing its socket. `BETTERSTUDIO_STUDIO_MCP` replaces the server's launch command (tests point it at a fake server).
 
 ## Clients
 
@@ -67,6 +72,7 @@ cargo test -p betterstudio-core --locked                       # everything
 cargo test -p betterstudio-core --locked channel::             # the channel, in-process
 cargo test -p betterstudio-core --locked --test daemon lifecycle_   # the real binary: start, stop, refusals
 cargo test -p betterstudio-core --locked --test daemon e2e_         # two clients on one daemon
+cargo test -p betterstudio-core --locked --test studio              # studio.* through the daemon, on a fake Studio server
 ```
 
 `channel::windows::` tests run only on Windows and `channel::unix::` tests only on macOS and Linux; CI runs both.
