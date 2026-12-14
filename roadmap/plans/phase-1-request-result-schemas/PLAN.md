@@ -113,3 +113,4 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 2026-12-14 | Review round: R7 and R9 meanings changed, R11 added, ID patterns end with `(?![\s\S])`, schema-file test pins each failure's path and keyword (all recorded in 0005) | Standard deep PR review found the rules too strict or too loose for 1.6 and 1.7 |
 | 2026-12-14 | Decision 0005 set to `accepted` on the PR branch at Rik's instruction | Rik accepted it; only Rik or Tay may |
 | 2026-12-14 | Added change state `unknown` with rule R12, and 0005 rule 6's "an ID is never used directly as a file or folder name" | Rik answered the review's open questions; added before merge so `envelope_version` stays 1 |
+| 2026-12-14 | Opaque IDs also exclude invisible formatting characters (Unicode Cf, U+2028, U+2029); the PR description was rewritten to match the code | Rik's answers to the quick re-review (report `pr-review_BetterStudio_11_0064bb9.md`) |
