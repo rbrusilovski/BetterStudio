@@ -3,6 +3,8 @@
 //!
 //! - [`envelope`]: [`Request`], [`OperationResult`] and the types inside them.
 //! - [`ids`]: typed identifiers that can't hold a malformed value (0005 rule 6).
+//! - [`rules`]: the envelope rules the types alone can't enforce, and parsing that checks them
+//!   (0005 rules 4 and 11).
 
 #![warn(missing_docs)]
 
@@ -12,6 +14,7 @@ compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/s
 
 pub mod envelope;
 pub mod ids;
+pub mod rules;
 
 pub use envelope::{
     Acknowledgement, Change, ChangeKind, ChangeState, ENVELOPE_VERSION, ErrorCode, Operation,
@@ -21,3 +24,4 @@ pub use ids::{
     EvidenceId, IdError, IdempotencyKey, OperationName, OperationVersion, ProjectId, ResourceId,
     ResourceKind, Revision, SessionId,
 };
+pub use rules::{EnvelopeError, RuleViolation};
