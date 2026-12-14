@@ -254,14 +254,14 @@ pub fn finalize(result: OperationResult) -> OperationResult {
     }
 }
 
-/// A `failed` result with one error and nothing else.
 /// A `failed` result naming the placeholder operation `daemon.unreadable_request` (decision 0006
 /// rule 4), for a frame the channel couldn't hand to [`Dispatcher::handle`] at all, such as one
-/// longer than the frame cap, or a dispatch that never returned.
+/// longer than the frame cap, or a dispatch that panicked outside the handler.
 pub fn unreadable_request(code: ErrorCode, message: &str) -> OperationResult {
     finalize(failure(unreadable_operation(), false, error(code, message)))
 }
 
+/// A `failed` result with one error and nothing else.
 fn failure(operation: Operation, dry_run: bool, err: OperationError) -> OperationResult {
     OperationResult {
         envelope_version: ENVELOPE_VERSION,
@@ -395,6 +395,26 @@ enum Entry {
     Done(Value, Box<OperationResult>),
 }
 
+impl Keys {
+    /// Drops the oldest finished keys until at most `cap` are kept. A key whose request is still
+    /// running is never dropped, or a duplicate sent meanwhile would run a second time; while
+    /// more than `cap` requests with keys run at once, the store holds more than `cap`.
+    fn evict(&mut self, cap: usize) {
+        while self.order.len() > cap {
+            let Some(index) = self
+                .order
+                .iter()
+                .position(|key| matches!(self.entries.get(key), Some(Entry::Done(..))))
+            else {
+                break;
+            };
+            if let Some(oldest) = self.order.remove(index) {
+                self.entries.remove(&oldest);
+            }
+        }
+    }
+}
+
 enum Begin {
     /// New key: run the operation, then call `finish` or `forget`.
     Run,
@@ -431,11 +451,7 @@ impl IdempotencyStore {
                 keys.entries
                     .insert(key.clone(), Entry::Running(fingerprint.clone()));
                 keys.order.push_back(key.clone());
-                while keys.order.len() > self.cap {
-                    if let Some(oldest) = keys.order.pop_front() {
-                        keys.entries.remove(&oldest);
-                    }
-                }
+                keys.evict(self.cap);
                 Begin::Run
             }
         }
@@ -456,16 +472,12 @@ impl IdempotencyStore {
         let mut projects = self.lock();
         let keys = projects.entry(project.clone()).or_default();
         if !keys.order.contains(&key) {
-            // Dropped while it ran; it is now the newest.
+            // Running keys are never evicted, so this can't happen; keep the order whole anyway.
             keys.order.push_back(key.clone());
-            while keys.order.len() > self.cap {
-                if let Some(oldest) = keys.order.pop_front() {
-                    keys.entries.remove(&oldest);
-                }
-            }
         }
         keys.entries
             .insert(key, Entry::Done(fingerprint, Box::new(result.clone())));
+        keys.evict(self.cap);
     }
 
     fn forget(&self, project: &ProjectId, key: &IdempotencyKey) {
@@ -1123,6 +1135,34 @@ mod tests {
             );
         });
         assert_eq!(h.gate.entered(), 1, "the handler ran once");
+    }
+
+    #[test]
+    fn a_running_key_is_never_evicted_at_the_cap() {
+        let h = harness_with(AccessLevel::ReadWrite, 1);
+        let blocked = h.request("test.block", json!({ "idempotency_key": "k1" }));
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| h.send(blocked.clone()));
+            h.gate.wait_entered(1);
+            // k2 runs and finishes while k1 still runs: the store is over its cap of 1, and the
+            // finished key goes, not the running one.
+            let write = h.request(
+                "test.write",
+                json!({ "input": { "path": "src/main.luau" }, "idempotency_key": "k2" }),
+            );
+            assert_eq!(h.send(write).status, Status::Succeeded);
+            let duplicate = h.send(blocked.clone());
+            let err = only_error(&duplicate);
+            assert_eq!((err.code, err.retriable), (ErrorCode::InvalidRequest, true));
+            h.gate.release();
+            let first = running.join().unwrap();
+            assert_eq!(
+                h.send(blocked.clone()),
+                first,
+                "k1 is kept once it finishes"
+            );
+        });
+        assert_eq!(h.gate.entered(), 1, "k1 ran once");
     }
 
     #[test]

@@ -546,13 +546,21 @@ impl ProjectRoots {
 }
 
 /// Resolves the links in the existing part of `path`: finds its nearest existing ancestor (a link
-/// counts as existing even if its target doesn't), resolves that, and appends the rest.
+/// counts as existing even if its target doesn't), resolves that, and appends the rest. Only a
+/// part that isn't there is skipped; any other error reading a part (no permission, a file where
+/// a folder should be) means the path can't be shown to be inside a root, so it is refused.
 fn resolve_links(path: &Path) -> Result<PathBuf, PathErrorKind> {
     let mut existing = path;
     let mut tail: Vec<&OsStr> = Vec::new();
-    while fs::symlink_metadata(existing).is_err() {
-        tail.push(existing.file_name().ok_or(PathErrorKind::Unresolvable)?);
-        existing = existing.parent().ok_or(PathErrorKind::Unresolvable)?;
+    loop {
+        match fs::symlink_metadata(existing) {
+            Ok(_) => break,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                tail.push(existing.file_name().ok_or(PathErrorKind::Unresolvable)?);
+                existing = existing.parent().ok_or(PathErrorKind::Unresolvable)?;
+            }
+            Err(_) => return Err(PathErrorKind::Unresolvable),
+        }
     }
     let mut full = match fs::canonicalize(existing) {
         Ok(full) => full,
@@ -935,6 +943,16 @@ pub(crate) mod tests {
         link_dir(&f.outside.join("missing"), &f.project.join("dangling"));
         refused(&f.roots, "dangling", PathErrorKind::DanglingLink);
         refused(&f.roots, "dangling/new.txt", PathErrorKind::DanglingLink);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_through_a_file_is_refused_as_unresolvable() {
+        // Reading `main.luau/x` fails with "not a directory", not "not found", so the walk up to
+        // an existing ancestor stops there instead of skipping the part.
+        let f = fixture();
+        let err = refused(&f.roots, "src/main.luau/x", PathErrorKind::Unresolvable);
+        assert_eq!(err.code(), ErrorCode::PathOutsideProject);
     }
 
     #[test]
