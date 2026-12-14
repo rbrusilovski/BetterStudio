@@ -18,8 +18,10 @@ use serde_json::{Value, json};
 /// Who catches an invalid example.
 #[derive(Debug, PartialEq)]
 enum Caught {
-    /// The schema file rejects it.
-    Schema,
+    /// The schema file rejects it, and every error is at this instance path (a JSON Pointer,
+    /// `""` for the root) and comes from this keyword, so an example that fails for some other
+    /// reason is caught.
+    Schema(&'static str, &'static str),
     /// The schema can't express the rule: the file passes the schema, and only the Rust
     /// `validate` rejects it.
     RustOnly,
@@ -30,12 +32,30 @@ use Caught::{RustOnly, Schema};
 /// Every invalid example and who catches it. Keep the `RustOnly` rows in step with 0005's
 /// "What the schema files don't check".
 const INVALID: &[(&str, Caught)] = &[
-    ("request-unknown-field.invalid.json", Schema),
-    ("request-bad-operation-name.invalid.json", Schema),
-    ("request-zero-operation-version.invalid.json", Schema),
-    ("request-bad-project-id.invalid.json", Schema),
-    ("request-missing-session.invalid.json", Schema),
-    ("request-duplicate-scope.invalid.json", Schema),
+    (
+        "request-unknown-field.invalid.json",
+        Schema("", "additionalProperties"),
+    ),
+    (
+        "request-bad-operation-name.invalid.json",
+        Schema("/operation/name", "pattern"),
+    ),
+    (
+        "request-zero-operation-version.invalid.json",
+        Schema("/operation/version", "minimum"),
+    ),
+    (
+        "request-bad-project-id.invalid.json",
+        Schema("/project", "pattern"),
+    ),
+    (
+        "request-missing-session.invalid.json",
+        Schema("", "required"),
+    ),
+    (
+        "request-duplicate-scope.invalid.json",
+        Schema("/scope", "uniqueItems"),
+    ),
     (
         "request-unsupported-envelope-version.invalid.json",
         RustOnly,
@@ -59,12 +79,18 @@ const INVALID: &[(&str, Caught)] = &[
         "result-verified-without-confirmation.invalid.json",
         RustOnly,
     ),
-    ("result-duplicate-evidence-id.invalid.json", Schema),
+    (
+        "result-duplicate-evidence-id.invalid.json",
+        Schema("/evidence_ids", "uniqueItems"),
+    ),
     ("result-stale-revision-not-stopped.invalid.json", RustOnly),
     ("result-unsupported-envelope-version.invalid.json", RustOnly),
     ("result-failed-with-revision-after.invalid.json", RustOnly),
     ("result-dry-run-acknowledged.invalid.json", RustOnly),
-    ("result-unknown-status.invalid.json", Schema),
+    (
+        "result-unknown-status.invalid.json",
+        Schema("/status", "oneOf"),
+    ),
 ];
 
 fn sdk_dir() -> PathBuf {
@@ -129,9 +155,15 @@ fn schema_files_accept_and_reject_the_examples() {
         } else {
             panic!("{name}: example names start with request- or result-");
         };
-        let schema_errors: Vec<String> = schema
+        let schema_errors: Vec<(String, String, String)> = schema
             .iter_errors(&example)
-            .map(|err| err.to_string())
+            .map(|err| {
+                (
+                    err.instance_path().as_str().to_string(),
+                    err.schema_path().as_str().to_string(),
+                    err.to_string(),
+                )
+            })
             .collect();
 
         if name.ends_with(".valid.json") {
@@ -147,8 +179,15 @@ fn schema_files_accept_and_reject_the_examples() {
             .find(|(listed, _)| *listed == name)
             .unwrap_or_else(|| panic!("{name} is not listed in INVALID"));
         match caught {
-            Schema => {
+            Schema(at, keyword) => {
                 assert!(!schema_errors.is_empty(), "{name} must fail its schema");
+                for (instance_path, schema_path, message) in &schema_errors {
+                    assert!(
+                        instance_path == at && schema_path.ends_with(&format!("/{keyword}")),
+                        "{name} must fail only at {at:?} by {keyword:?}, but also fails at \
+                         {instance_path:?} by {schema_path:?}: {message}"
+                    );
+                }
                 by_schema += 1;
             }
             RustOnly => {
