@@ -73,6 +73,8 @@ For roadmap 1.3, an agent building the Studio adapter follows these rules:
 7. **IDs:** use `uniqueId` from `inspect_instance` within a session, keep path plus class as a fallback, and flag multiple matches as ambiguous. Persistent IDs across reloads wait for the 0.6 fixture test.
 8. **First tests in 1.3, before building more:** a Windows smoke run (connect, read, write, readback); proof that the check-then-write Luau chunk can't interleave with a human edit; the cost of one undo waypoint per call; offline behaviour; and the player-input tools in a playtest on the fixture.
 
+Note (2026-12-13, PR #10): the 0.6 fixture test that rule 7 waits for has run ([PR #9](https://github.com/rbrusilovski/BetterStudio/pull/9)). `uniqueId` survived closing and reopening a place file, but copies of a file share ids, so an id names an instance only within one place. Not tested: places saved to Roblox, Team Create and a full Studio restart. Results: [the 0.2 survey's 0.6 section](../survey/0.2-studio-bridge-spike.md#results-on-the-06-fixture-windows-2026-12-13); evidence in `spikes/studio-bridge/evidence/fixture-0.6-windows/` on `main` (not at `bbb6a23`). R06 above and the known limits below predate this note. The rules are unchanged.
+
 ## Options considered
 
 - **A. Built-in MCP only (agents talk to Studio's server directly).** Least work, and it is the route 0.2 proved. Rejected because the raw server fails must-have rows the adapter can fix: no revisions (R04, R05), no structured or partial-failure errors (R08, R09), no scopes (R21: any client can save, upload or open other places), no request envelope (R24), and a tool set that changes without notice (R07). It also breaks R14: CLI and MCP would not share BetterStudio's typed operations.

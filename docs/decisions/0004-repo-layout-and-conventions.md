@@ -1,6 +1,6 @@
 # 0004. Repository layout and conventions
 
-- **Status:** proposed
+- **Status:** accepted
 - **Date:** 2026-12-12
 - **Proposed by:** Tay's agent
 - **Roadmap IDs:** 0.5

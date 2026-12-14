@@ -73,6 +73,8 @@ What the layout Tay sets in 0.5 needs because of this decision:
 6. Setup notes for both kinds of machine: Windows (Build Tools components, MSVC toolchain) and macOS (rustup and Apple's command-line developer tools).
 7. `spikes/stack-0.4/` and `spikes/studio-bridge/` stay as evidence until Phase 1 replaces them.
 
+**Applied:** items 1–6 were made in 0.5 ([PR #5](https://github.com/rbrusilovski/BetterStudio/pull/5), commit `c54d59e`), as [decision 0004](0004-repo-layout-and-conventions.md) records. Item 7 still applies.
+
 ## What would make us revisit
 
 Write a superseding record if any of these happen:
