@@ -1,6 +1,6 @@
 # 0007. Studio adapter: connection, contract check, failure kinds and revisions
 
-- **Status:** proposed
+- **Status:** accepted (by Rik, 2026-12-14)
 - **Date:** 2026-12-14
 - **Proposed by:** Rik
 - **Roadmap IDs:** 1.3 (shapes 1.4, 1.5, 1.6, 1.7 and 1.8)
@@ -118,7 +118,7 @@ An agent building or extending the Studio adapter follows these rules. Each is a
     |---|---|---|---|---|---|---|
     | `studio.probe` v1 | `read_only` | `studio_id` (optional) | the server's name and version; the contract report; the Studio instances from `list_roblox_studios` (id, name, mode, and `starting` for one still loading); per operation `ready`, `unavailable` (reason `os`, `contract`, `no_studio`, `not_connected`) or `needs_approval`; with a `studio_id`, that Studio's build from `execute_luau` `return version()`, its place name, whether it is the edit data model, and whether `Workspace.BetterStudioFixture` holds a `fixture-place/` version. Each part carries its own error, so the probe answers even when parts of it fail | `seconds` (the first call starts the server) | starts `StudioMCP` if needed; with a `studio_id`, one `execute_luau` call, so **one undo waypoint** in that Studio; without, none | no |
     | `studio.read` v1 | `read_only` | `studio_id`, `path`, `properties` (optional list of names; default all) | `studio_id`, `path`, `class_name`, `unique_id`, `properties`, `revision`, `changed_since_last_read` | `instant` | two calls (`inspect_instance`, `search_game_tree`), no undo waypoint | yes |
-    | `studio.set_properties` v1 | `changes_project` (changes the open place; never saves) | `studio_id`, `path`, `properties` (name to value: numbers, booleans, strings, and tagged `Vector3`, `Color3` and `CFrame`); the envelope's `expected_revision` | per property: status and read-back value; the instance's resource | `instant` | one `execute_luau` call (**one undo waypoint**) plus one `inspect_instance` and one `search_game_tree` | yes |
+    | `studio.set_properties` v1 | `changes_project` (changes the open place; never saves) | `studio_id`, `path`, `properties` (name to value: numbers, booleans, strings, and tagged `Vector3`, `Color3` and `CFrame`); the envelope's `expected_revision` | per property: status and read-back value; the instance's resource | `instant` | one `execute_luau` call (**one undo waypoint**) plus two `inspect_instance` calls (one before, for the `uniqueId`, class and current values; one after, for the readback); the template checks the path is unique itself, so no `search_game_tree` | yes |
 
     `studio.probe` reports `needs_approval` for nothing in 1.3: no allowlisted operation needs approval yet. None of the three is `external` or `irreversible`.
 
