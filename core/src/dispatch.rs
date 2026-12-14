@@ -120,7 +120,7 @@ impl Dispatcher {
 
         // Dry runs change nothing, so they neither check nor record keys (0006 rule 10).
         let key = request.idempotency_key.clone().filter(|_| !request.dry_run);
-        let fingerprint = key.as_ref().map(|_| fingerprint(&request));
+        let fingerprint = key.as_ref().map(|_| fingerprint(session, &request));
         if let (Some(key), Some(fingerprint)) = (&key, &fingerprint) {
             match self
                 .idempotency
@@ -131,7 +131,8 @@ impl Dispatcher {
                 Begin::Mismatch => {
                     return fail(error(
                         ErrorCode::InvalidRequest,
-                        "this idempotency key was already used for a different request",
+                        "this idempotency key was already used for a different request, or by a \
+                         session with different access or scope",
                     ));
                 }
                 Begin::Running => {
@@ -343,14 +344,20 @@ fn envelope_failure(text: &str, err: EnvelopeError) -> OperationResult {
     failure(operation, dry_run, err)
 }
 
-/// What makes two requests "the same" for an idempotency key: everything but `session`, since a
-/// retry after a dropped connection comes from a new session (decision 0006 rule 10).
-fn fingerprint(request: &Request) -> Value {
+/// What makes two requests "the same" for an idempotency key: the request without its `session`,
+/// since a retry after a dropped connection comes from a new session, plus that session's granted
+/// access and scope, so a session can't replay a result computed under wider rights than its own
+/// (decision 0006 rule 10).
+fn fingerprint(session: &Session, request: &Request) -> Value {
     let mut value = serde_json::to_value(request).expect("a request always serializes");
     if let Value::Object(fields) = &mut value {
         fields.remove("session");
     }
-    value
+    json!({
+        "request": value,
+        "session_access": session.access(),
+        "session_scope": session.scope(),
+    })
 }
 
 /// Whether a result lets its idempotency key be used again: it `failed`, no change in it is
@@ -474,7 +481,7 @@ impl IdempotencyStore {
 mod tests {
     use super::*;
     use crate::registry::{Handler, OperationInfo};
-    use crate::session::tests::{client, project};
+    use crate::session::tests::{client, file, project};
     use betterstudio_protocol::{
         AccessLevel, Change, ChangeKind, DurationClass, ResourceId, ResourceKind, ResourceRef,
         SideEffects,
@@ -977,6 +984,48 @@ mod tests {
             .handle(&retry_session, retry.to_string().as_bytes());
         assert_eq!(second, first);
         assert_eq!(h.writes(), 1);
+    }
+
+    /// Opens another session on the harness's project, as a client that reconnected would.
+    fn reconnect(h: &Harness, access: AccessLevel, scope: Vec<ResourceRef>) -> Arc<Session> {
+        h.dispatcher
+            .state()
+            .sessions()
+            .open(Arc::clone(h.session.project()), access, scope, client())
+            .unwrap()
+    }
+
+    /// Sends `request` from `session`, with the request's `session` set to it.
+    fn send_as(h: &Harness, session: &Session, mut request: Value) -> OperationResult {
+        request["session"] = json!(session.id());
+        let result = h.dispatcher.handle(session, request.to_string().as_bytes());
+        result.validate().expect("a valid result");
+        result
+    }
+
+    #[test]
+    fn the_same_key_from_a_session_with_a_narrower_scope_is_invalid_request() {
+        let h = harness();
+        let request = h.request(
+            "test.write",
+            json!({ "input": { "path": "src/main.luau" }, "idempotency_key": "k1" }),
+        );
+        assert_eq!(h.send(request.clone()).status, Status::Succeeded);
+        let narrow = reconnect(&h, AccessLevel::ReadWrite, vec![file("a")]);
+        let replay = send_as(&h, &narrow, request);
+        assert_eq!(only_error(&replay).code, ErrorCode::InvalidRequest);
+        assert_eq!(h.writes(), 1);
+    }
+
+    #[test]
+    fn the_same_key_from_a_session_with_less_access_is_invalid_request() {
+        let h = harness();
+        let request = h.request("project.info", json!({ "idempotency_key": "k1" }));
+        let first = h.send(request.clone());
+        assert_eq!(first.output.as_ref().unwrap()["access"], "read_write");
+        let reader = reconnect(&h, AccessLevel::ReadOnly, vec![]);
+        let replay = send_as(&h, &reader, request);
+        assert_eq!(only_error(&replay).code, ErrorCode::InvalidRequest);
     }
 
     #[test]
