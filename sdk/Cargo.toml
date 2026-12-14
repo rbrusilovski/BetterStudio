@@ -10,9 +10,12 @@ publish.workspace = true
 betterstudio-protocol = { path = "protocol" }
 schemars.workspace = true
 serde_json.workspace = true
+# The client side of the daemon's channel (decision 0006 rules 2 and 4).
+tokio = { workspace = true, features = ["net", "io-util", "time"] }
 
 [dev-dependencies]
 jsonschema.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 
 [features]
 # Test-only: turns on serde_json's `preserve_order`, so CI can run this crate's tests with it and

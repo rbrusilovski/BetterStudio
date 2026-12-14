@@ -17,7 +17,13 @@ jsonschema = { version = "0.66", default-features = false }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Dev-dependency only: throwaway project folders in tests (roadmap 1.2).
+# Dev-dependency only: throwaway project folders and socket directories in tests (roadmap 1.2).
 tempfile = "3"
+# The async runtime (decision 0003 rule 2): the daemon's channel, signals and the SDK's client.
+# Each crate turns on only the features it uses (roadmap 1.2 plan, Conventions).
+tokio = { version = "1", default-features = false }
 # Project and session IDs, as v4 UUIDs (roadmap 1.2, decision 0006).
 uuid = { version = "1", features = ["v4"] }
+# Windows only: the named pipe's security descriptor and the current user's SID (decision 0006
+# rule 3). The version tokio already resolves to on Windows; each crate names its own features.
+windows-sys = { version = "0.61", default-features = false }
