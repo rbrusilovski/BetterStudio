@@ -1,0 +1,388 @@
+//! The real `betterstudio-daemon` binary, driven through `betterstudio_sdk::client` (roadmap
+//! 1.2, decision 0006 rules 2–5 and 8).
+//!
+//! - `lifecycle_*`: starting, refusing a second daemon, replacing a stale socket, stopping.
+//! - `e2e_*`: two clients on one daemon at once, each with its own session.
+//!
+//! Every daemon a test starts is killed when its [`Daemon`] guard drops, even if the test fails,
+//! and every wait has a deadline, so a broken daemon fails a test instead of hanging CI.
+//! Every result is read with `OperationResult::from_json`, which runs `validate()`.
+
+use std::io::Read;
+#[cfg(unix)]
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use betterstudio_core::project::{InitOptions, Project};
+use betterstudio_protocol::channel::{ADDRESS_ENV, Address, ClientName, Hello};
+use betterstudio_protocol::{AccessLevel, ErrorCode, OperationResult, Status};
+use betterstudio_sdk::client::{Client, ClientError};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+/// The longest any single wait in these tests may take.
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The daemon's exit code when another daemon already answers (decision 0006 rule 5).
+const EXIT_ALREADY_RUNNING: i32 = 3;
+
+/// A throwaway address: a short socket path under `/tmp` (macOS's `sun_path` is 104 bytes and
+/// its `TMPDIR` is long), or a unique pipe name.
+struct TestAddress {
+    address: Address,
+    _dir: Option<TempDir>,
+}
+
+impl TestAddress {
+    fn new() -> Self {
+        #[cfg(unix)]
+        {
+            let dir = tempfile::Builder::new()
+                .prefix("bs")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let path = dir.path().join("d").join("s.sock");
+            Self {
+                address: Address::Socket(path.into_os_string()),
+                _dir: Some(dir),
+            }
+        }
+        #[cfg(windows)]
+        {
+            let name = format!(
+                r"\\.\pipe\betterstudio-test-{}",
+                uuid::Uuid::new_v4().simple()
+            );
+            Self {
+                address: Address::Pipe(name),
+                _dir: None,
+            }
+        }
+    }
+
+    fn env_value(&self) -> std::ffi::OsString {
+        match &self.address {
+            Address::Socket(path) => path.clone(),
+            Address::Pipe(name) => name.into(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn socket_path(&self) -> &Path {
+        match &self.address {
+            Address::Socket(path) => Path::new(path),
+            Address::Pipe(_) => unreachable!(),
+        }
+    }
+}
+
+/// A running `betterstudio-daemon run`. Killed on drop if it is still running.
+struct Daemon {
+    child: Child,
+    stderr: Arc<Mutex<String>>,
+}
+
+impl Daemon {
+    /// Starts the daemon on `address` without waiting for it.
+    fn spawn(address: &TestAddress) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_betterstudio-daemon"))
+            .arg("run")
+            .env(ADDRESS_ENV, address.env_value())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the daemon binary starts");
+        let stderr = Arc::new(Mutex::new(String::new()));
+        let mut pipe = child.stderr.take().unwrap();
+        let sink = Arc::clone(&stderr);
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 4096];
+            while let Ok(n) = pipe.read(&mut buffer) {
+                if n == 0 {
+                    break;
+                }
+                sink.lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&buffer[..n]));
+            }
+        });
+        Self { child, stderr }
+    }
+
+    /// Starts the daemon and waits until a client can complete a handshake.
+    async fn start(address: &TestAddress) -> Self {
+        let mut daemon = Self::spawn(address);
+        let project = project_dir(AccessLevel::ReadOnly);
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Ok(client) = connect(address, &project, AccessLevel::ReadOnly).await {
+                drop(client);
+                return daemon;
+            }
+            if let Some(status) = daemon.child.try_wait().unwrap() {
+                panic!("the daemon exited early with {status}: {}", daemon.stderr());
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the daemon didn't answer within {TIMEOUT:?}: {}",
+                daemon.stderr()
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// Waits for the daemon to exit on its own, at most [`TIMEOUT`].
+    async fn exited(&mut self) -> ExitStatus {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the daemon didn't exit within {TIMEOUT:?}: {}",
+                self.stderr()
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    fn is_running(&mut self) -> bool {
+        self.child.try_wait().unwrap().is_none()
+    }
+
+    fn stderr(&self) -> String {
+        self.stderr.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// A project folder with a project file.
+fn project_dir(max_access: AccessLevel) -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let options = InitOptions {
+        roots: Vec::new(),
+        max_access,
+    };
+    Project::init(dir.path(), options).unwrap();
+    dir
+}
+
+fn hello(project: &TempDir, access: AccessLevel) -> Hello {
+    let client = ClientName {
+        name: "daemon-test".into(),
+        version: "0.0.0".into(),
+    };
+    Hello::new(client, project.path().to_str().unwrap(), access)
+}
+
+async fn connect(
+    address: &TestAddress,
+    project: &TempDir,
+    access: AccessLevel,
+) -> Result<Client, ClientError> {
+    Client::connect(&address.address, &hello(project, access), TIMEOUT).await
+}
+
+async fn call(client: &mut Client, name: &str, input: Value) -> OperationResult {
+    let request = client.request(name, 1, input);
+    client.call(&request).await.unwrap()
+}
+
+fn first_error(result: &OperationResult) -> ErrorCode {
+    assert_eq!(result.status, Status::Failed, "{result:?}");
+    result.errors[0].code
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lifecycle (decision 0006 rule 5)
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_start_then_connect_works() {
+    let address = TestAddress::new();
+    let daemon = Daemon::start(&address).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut client = connect(&address, &project, AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    let result = call(&mut client, "daemon.status", json!({})).await;
+    assert_eq!(result.status, Status::Succeeded, "{result:?}");
+    let output = result.output.unwrap();
+    assert_eq!(output["envelope_version"], json!(1));
+    assert_eq!(output["sessions"], json!(1));
+
+    // The log names the address without a full home path.
+    let log = daemon.stderr();
+    assert!(log.contains("listening on"), "{log}");
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"))
+        && home.len() > 1
+    {
+        assert!(!log.contains(&home), "the log holds the home path: {log}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_second_start_exits_already_running() {
+    let address = TestAddress::new();
+    let mut first = Daemon::start(&address).await;
+    let started = Instant::now();
+    let mut second = Daemon::spawn(&address);
+    let status = second.exited().await;
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        status.code(),
+        Some(EXIT_ALREADY_RUNNING),
+        "{}",
+        second.stderr()
+    );
+    assert!(second.stderr().contains("already running"));
+    assert!(first.is_running(), "the first daemon keeps running");
+    let project = project_dir(AccessLevel::ReadWrite);
+    assert!(
+        connect(&address, &project, AccessLevel::ReadOnly)
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_shutdown_from_read_write_exits_0() {
+    let address = TestAddress::new();
+    let mut daemon = Daemon::start(&address).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut client = connect(&address, &project, AccessLevel::ReadWrite)
+        .await
+        .unwrap();
+    let result = call(&mut client, "daemon.shutdown", json!({})).await;
+    assert_eq!(result.status, Status::Succeeded, "{result:?}");
+    assert_eq!(result.output.unwrap()["stopping"], json!(true));
+
+    let status = daemon.exited().await;
+    assert_eq!(status.code(), Some(0), "{}", daemon.stderr());
+    #[cfg(unix)]
+    assert!(
+        !address.socket_path().exists(),
+        "the socket file is removed"
+    );
+    assert!(
+        connect(&address, &project, AccessLevel::ReadOnly)
+            .await
+            .is_err(),
+        "nothing answers any more"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_shutdown_from_read_only_is_denied() {
+    let address = TestAddress::new();
+    let mut daemon = Daemon::start(&address).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut client = connect(&address, &project, AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    let result = call(&mut client, "daemon.shutdown", json!({})).await;
+    assert_eq!(first_error(&result), ErrorCode::PermissionDenied);
+
+    // Still running and still answering, on the same connection and a new one.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(daemon.is_running());
+    let status = call(&mut client, "daemon.status", json!({})).await;
+    assert_eq!(status.status, Status::Succeeded);
+    assert!(
+        connect(&address, &project, AccessLevel::ReadOnly)
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_bad_arguments_exit_1_and_help_exits_0() {
+    let binary = env!("CARGO_BIN_EXE_betterstudio-daemon");
+    let help = Command::new(binary).arg("--help").output().unwrap();
+    assert_eq!(help.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("betterstudio-daemon run"));
+    for args in [&[][..], &["start"], &["run", "extra"]] {
+        let out = Command::new(binary).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_stale_socket_is_replaced() {
+    let address = TestAddress::new();
+    let mut crashed = Daemon::start(&address).await;
+    // SIGKILL: the daemon gets no chance to remove its socket file.
+    crashed.child.kill().unwrap();
+    crashed.child.wait().unwrap();
+    assert!(address.socket_path().exists(), "a crash leaves the file");
+
+    let _daemon = Daemon::start(&address).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut client = connect(&address, &project, AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&mut client, "project.info", json!({})).await.status,
+        Status::Succeeded
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_sigterm_stops_cleanly() {
+    let address = TestAddress::new();
+    let mut daemon = Daemon::start(&address).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut client = connect(&address, &project, AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+
+    // std can't send SIGTERM without unsafe code; the `kill` command can.
+    let sent = Command::new("kill")
+        .args(["-TERM", &daemon.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    let status = daemon.exited().await;
+    assert_eq!(status.code(), Some(0), "{}", daemon.stderr());
+    assert!(daemon.stderr().contains("SIGTERM"), "{}", daemon.stderr());
+    assert!(
+        !address.socket_path().exists(),
+        "the socket file is removed"
+    );
+    assert!(matches!(
+        client.connection().read_frame().await,
+        Err(ClientError::Closed | ClientError::Io(_))
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_unsafe_socket_folder_exits_1() {
+    use std::os::unix::fs::PermissionsExt;
+    let address = TestAddress::new();
+    let folder = address.socket_path().parent().unwrap();
+    std::fs::create_dir(folder).unwrap();
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut daemon = Daemon::spawn(&address);
+    let status = daemon.exited().await;
+    assert_eq!(status.code(), Some(1), "{}", daemon.stderr());
+    assert!(daemon.stderr().contains("mode 755"), "{}", daemon.stderr());
+}

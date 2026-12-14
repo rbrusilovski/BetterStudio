@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 
-use super::{ChannelOptions, Listener, serve};
+use super::{ChannelOptions, bind, serve};
 use crate::dispatch::{DEFAULT_IDEMPOTENCY_CAP, Dispatcher, UNREADABLE_OPERATION};
 use crate::project::{InitOptions, Project};
 use crate::registry::Registry;
@@ -32,14 +32,7 @@ pub(crate) struct TestServer {
 impl TestServer {
     pub(crate) async fn start() -> Self {
         let (address, dir) = test_address();
-        let listener = match &address {
-            #[cfg(unix)]
-            Address::Socket(path) => Listener::bind(std::path::Path::new(path)).await.unwrap(),
-            #[cfg(windows)]
-            Address::Pipe(name) => Listener::bind(name).await.unwrap(),
-            #[allow(unreachable_patterns)]
-            _ => unreachable!("test_address picks this OS's kind"),
-        };
+        let listener = bind(&address).await.unwrap();
         let dispatcher = Arc::new(Dispatcher::new(
             Registry::builtin(),
             Arc::new(SessionTable::new()),

@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterstudio_protocol::channel::{
-    FrameDecoder, Hello, HelloError, HelloReply, MAX_FRAME_BYTES, PROTOCOL_VERSION, Refusal,
-    Welcome, encode_frame,
+    Address, AddressEnv, AddressOs, AddressUser, FrameDecoder, Hello, HelloError, HelloReply,
+    MAX_FRAME_BYTES, PROTOCOL_VERSION, Refusal, Welcome, encode_frame, resolve_address,
 };
 use betterstudio_protocol::{ENVELOPE_VERSION, ErrorCode, OperationError};
 use serde::Serialize;
@@ -128,6 +128,38 @@ impl fmt::Display for BindError {
 }
 
 impl std::error::Error for BindError {}
+
+/// The daemon's address for this user and OS (decision 0006 rule 2): `BETTERSTUDIO_DAEMON_ADDR`
+/// if set, otherwise the OS default. A socket path that doesn't fit `sun_path` is refused. On
+/// Unix this needs a tokio runtime (it reads the user ID through a socket pair).
+pub fn daemon_address() -> Result<Address, BindError> {
+    let env = AddressEnv::from_process();
+    #[cfg(unix)]
+    let user = unix::current_uid().map_err(BindError::io("read this process's user ID"))?;
+    #[cfg(unix)]
+    let user = AddressUser::Uid(user);
+    #[cfg(windows)]
+    let sid = windows::current_user_sid().map_err(BindError::io("read the current user's SID"))?;
+    #[cfg(windows)]
+    let user = AddressUser::Sid(&sid);
+    resolve_address(AddressOs::current(), &env, user)
+        .map_err(|err| BindError::Unsafe(err.to_string()))
+}
+
+/// Starts listening at `address`: [`unix::Listener::bind`] for a socket path,
+/// [`windows::Listener::bind`] for a pipe name.
+pub async fn bind(address: &Address) -> Result<Listener, BindError> {
+    match address {
+        #[cfg(unix)]
+        Address::Socket(path) => Listener::bind(Path::new(path)).await,
+        #[cfg(windows)]
+        Address::Pipe(name) => Listener::bind(name).await,
+        #[allow(unreachable_patterns)]
+        _ => Err(BindError::Unsafe(
+            "the address is of a kind this OS doesn't use".into(),
+        )),
+    }
+}
 
 /// Runs the daemon on `listener` until the dispatcher's shutdown flag is set, then stops as
 /// decision 0006 rule 5 says: stop accepting, let in-flight requests finish for up to
