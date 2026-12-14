@@ -1,6 +1,8 @@
 //! BetterStudio operation envelope: the request and result types every part shares (spec §13.3,
 //! decision 0005).
 //!
+//! - [`channel`]: the daemon's channel: handshake frames, the frame format and cap, and where
+//!   the daemon listens (decision 0006 rules 2 and 4).
 //! - [`envelope`]: [`Request`], [`OperationResult`] and the types inside them.
 //! - [`ids`]: typed identifiers that can't hold a malformed value (0005 rule 6).
 //! - [`rules`]: the envelope rules the types alone can't enforce, and parsing that checks them
@@ -15,6 +17,7 @@
 #[cfg(all(windows, not(target_env = "msvc")))]
 compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
 
+pub mod channel;
 pub mod envelope;
 pub mod ids;
 pub mod rules;

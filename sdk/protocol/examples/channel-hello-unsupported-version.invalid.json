@@ -1,0 +1,7 @@
+{
+  "type": "hello",
+  "protocol_version": 2,
+  "client": { "name": "betterstudio-cli", "version": "0.1.0" },
+  "project_root": "/work/my-game",
+  "access": "read_only"
+}

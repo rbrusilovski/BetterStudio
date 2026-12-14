@@ -1,0 +1,11 @@
+{
+  "type": "hello",
+  "protocol_version": 1,
+  "client": { "name": "betterstudio-mcp", "version": "0.1.0" },
+  "project_root": "C:\\work\\my-game",
+  "access": "read_write",
+  "scope": [
+    { "kind": "file", "id": "src/server" },
+    { "kind": "file", "id": "src/shared" }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "type": "hello",
+  "protocol_version": 1,
+  "client": { "name": "betterstudio-cli", "version": "0.1.0" },
+  "project_root": "/work/my-game",
+  "access": "read_only",
+  "scope": [
+    { "kind": "file", "id": "src" },
+    { "kind": "file", "id": "src" }
+  ]
+}

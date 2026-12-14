@@ -10,6 +10,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use betterstudio_protocol::channel::{Hello, HelloReply};
 use betterstudio_protocol::{OperationDescriptor, OperationResult, ProjectFile, Request};
 
 /// File name suffix of every generated schema file.
@@ -26,8 +27,8 @@ pub struct SchemaEntry {
 }
 
 /// Every type whose JSON Schema is published in `sdk/schemas/`: the request and result envelope
-/// (spec §13.3, decision 0005), the project identity file (decision 0006 rule 6) and the
-/// operation descriptor (decision 0006 rule 9).
+/// (spec §13.3, decision 0005), the project identity file (decision 0006 rule 6), the operation
+/// descriptor (decision 0006 rule 9) and the channel's handshake frames (decision 0006 rule 4).
 pub fn registry() -> Vec<SchemaEntry> {
     vec![
         SchemaEntry {
@@ -47,6 +48,16 @@ pub fn registry() -> Vec<SchemaEntry> {
         SchemaEntry {
             name: "operation-descriptor",
             schema: output_schema::<OperationDescriptor>(),
+        },
+        // The first frame a client sends; read by the daemon.
+        SchemaEntry {
+            name: "channel-hello",
+            schema: input_schema::<Hello>(),
+        },
+        // The daemon's answer: `welcome`, or its other variant `refused`.
+        SchemaEntry {
+            name: "channel-welcome",
+            schema: output_schema::<HelloReply>(),
         },
     ]
 }

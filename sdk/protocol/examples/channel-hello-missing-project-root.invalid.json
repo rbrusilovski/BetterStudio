@@ -1,0 +1,6 @@
+{
+  "type": "hello",
+  "protocol_version": 1,
+  "client": { "name": "betterstudio-cli", "version": "0.1.0" },
+  "access": "read_only"
+}
