@@ -199,15 +199,32 @@ fn assert_def_agrees(schema: &Value, def: &str, rust: fn(&str) -> bool, samples:
 fn id_patterns_in_the_files_agree_with_the_rust_types() {
     let request = schema_file("request-envelope");
     let result = schema_file("result-envelope");
+    let long_64 = "a".repeat(64);
+    let long_65 = "a".repeat(65);
+    let long_128 = "a".repeat(128);
     let long_129 = "a".repeat(129);
+    let long_256 = "x".repeat(256);
     let long_257 = "x".repeat(257);
+    let long_1024 = "x".repeat(1024);
     let long_1025 = "x".repeat(1025);
+    // Multi-byte at the limits: JSON Schema counts characters, not bytes or UTF-16 units.
+    let accented_256 = "é".repeat(256);
+    let emoji_256 = "😀".repeat(256);
+    let emoji_257 = "😀".repeat(257);
+    let emoji_1024 = "😀".repeat(1024);
+    let emoji_1025 = "😀".repeat(1025);
     let names_128 = format!("a.{}", "b".repeat(126));
     let simple_ids = [
         "proj-1",
         "0f8e1c2a-9b7d-4e3f-8a1b-2c3d4e5f6a7b",
         "a_b",
+        &long_128,
         "",
+        // Python's `$` would accept these before the trailing newline.
+        "proj\n",
+        "proj\r\n",
+        "😀",
+        "a😀",
         "-lead",
         "_lead",
         "dot.ted",
@@ -227,9 +244,23 @@ fn id_patterns_in_the_files_agree_with_the_rust_types() {
         ".sync",
         "sync.",
         "sync.2fast",
+        "sync.status\n",
+        "sync.státus",
         &long_129,
     ];
-    let kinds = ["file", "studio_instance", "", "File", "2d", "a-b", "a.b"];
+    let kinds = [
+        "file",
+        "studio_instance",
+        &long_64,
+        "",
+        "File",
+        "2d",
+        "a-b",
+        "a.b",
+        "file\n",
+        "fïle",
+        &long_65,
+    ];
     let opaque = [
         "r1",
         "git:3f2a9c",
@@ -241,8 +272,18 @@ fn id_patterns_in_the_files_agree_with_the_rust_types() {
         "del\u{7f}",
         "c1\u{85}",
         "\u{a0}nbsp is fine",
+        "\u{2028}line separator is not a control character",
+        "r1\n",
+        "r1\r\n",
+        &long_256,
         &long_257,
+        &long_1024,
         &long_1025,
+        &accented_256,
+        &emoji_256,
+        &emoji_257,
+        &emoji_1024,
+        &emoji_1025,
     ];
 
     assert_def_agrees(

@@ -33,6 +33,15 @@ impl fmt::Display for IdError {
 
 impl std::error::Error for IdError {}
 
+/// The end-of-string anchor every `pattern` ends with: "no character follows". Unlike `$`, it
+/// means the very end of the string in Rust's `jsonschema` (fancy-regex), Python's `re` and
+/// ECMAScript alike.
+macro_rules! end {
+    () => {
+        r"(?![\s\S])"
+    };
+}
+
 /// The characters a string identifier may contain. Each format has a checker and the regular
 /// expression that says the same thing in its JSON Schema; the `schema_files` test in
 /// `betterstudio-sdk` checks that the two agree.
@@ -50,12 +59,15 @@ enum Format {
 
 impl Format {
     /// The JSON Schema `pattern` (ECMA-262 regular expression) for this format.
+    ///
+    /// Each ends with `end!()`, `(?![\s\S])`, not `$`: Python's `re` (and so its `jsonschema`) lets `$` match
+    /// before a trailing newline, which would accept `"proj\n"`.
     fn pattern(self) -> &'static str {
         match self {
-            Format::Simple => "^[A-Za-z0-9][A-Za-z0-9_-]*$",
-            Format::DottedName => r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$",
-            Format::SnakeCase => "^[a-z][a-z0-9_]*$",
-            Format::Opaque => r"^[^\u0000-\u001F\u007F-\u009F]*$",
+            Format::Simple => concat!("^[A-Za-z0-9][A-Za-z0-9_-]*", end!()),
+            Format::DottedName => concat!(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+", end!()),
+            Format::SnakeCase => concat!("^[a-z][a-z0-9_]*", end!()),
+            Format::Opaque => concat!(r"^[^\u0000-\u001F\u007F-\u009F]*", end!()),
         }
     }
 
@@ -341,6 +353,9 @@ mod tests {
             "dot.ted",
             "slash/x",
             "é",
+            "😀",
+            "proj\n",
+            "proj\r\n",
         ];
         for value in valid {
             ProjectId::parse(value).unwrap();
@@ -406,6 +421,7 @@ mod tests {
             "",
             too_long.as_str(),
             "line\nbreak",
+            "r1\n",
             "tab\there",
             "nul\0",
             "del\u{7f}",

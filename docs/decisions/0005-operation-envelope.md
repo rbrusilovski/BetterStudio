@@ -116,12 +116,14 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
 
    | Type | Format | Length |
    |---|---|---|
-   | `ProjectId`, `SessionId`, `EvidenceId`, `IdempotencyKey` | ASCII letters, digits, `_` and `-`, starting with a letter or digit: `^[A-Za-z0-9][A-Za-z0-9_-]*$` (a UUID or ULID fits) | 1–128 |
-   | `OperationName` | Two or more dotted lowercase segments, each starting with a letter: `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`, for example `sync.status` or `animation.contact_analysis`. The first segment is the family (§13.3 MCP families); MCP tool names allow these characters | 3–128 |
+   | `ProjectId`, `SessionId`, `EvidenceId`, `IdempotencyKey` | ASCII letters, digits, `_` and `-`, starting with a letter or digit: `^[A-Za-z0-9][A-Za-z0-9_-]*(?![\s\S])` (a UUID or ULID fits) | 1–128 |
+   | `OperationName` | Two or more dotted lowercase segments, each starting with a letter: `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+(?![\s\S])`, for example `sync.status` or `animation.contact_analysis`. The first segment is the family (§13.3 MCP families); MCP tool names allow these characters | 3–128 |
    | `OperationVersion` | Positive integer | 1 to 2³²−1 |
    | `Revision` | Opaque: any characters except control characters (U+0000–U+001F, U+007F–U+009F), compared exactly. The core picks the form (0003 rule 8) | 1–256 |
-   | `ResourceKind` | Lowercase snake_case: `^[a-z][a-z0-9_]*$` | 1–64 |
+   | `ResourceKind` | Lowercase snake_case: `^[a-z][a-z0-9_]*(?![\s\S])` | 1–64 |
    | `ResourceId` | Any characters except control characters | 1–1024 |
+
+   Each pattern ends with `(?![\s\S])` ("no character follows") rather than `$`, because Python's `re`, and so Python's `jsonschema`, lets `$` match before a trailing newline and would accept `"proj\n"`. The lookahead means the end of the string in Rust's `jsonschema`, Python and ECMAScript alike.
 
    IDs are case-sensitive. 1.8 must not assume two IDs that differ only in case make different file names on a case-insensitive disk.
 
