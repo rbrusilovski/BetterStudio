@@ -29,13 +29,13 @@
 - *Pass signal:* the first prints `test result: ok` with the live tests counted as ignored; the second fails within 30 s with the guard's message.
 
 **Completion criteria:**
-- [ ] Live tests compile and are ignored by default; CI skips them
-- [ ] The guard refuses a non-fixture place (unit-tested with a fake that reports another place name and no marker)
-- [ ] `LIVE.md` covers macOS and Windows; nothing in it saves, publishes or uploads
+- [x] Live tests compile and are ignored by default; CI skips them
+- [x] The guard refuses a non-fixture place (unit-tested with a fake that reports another place name and no marker)
+- [x] `LIVE.md` covers macOS and Windows; nothing in it saves, publishes or uploads
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS, 72e325a: live.rs 9 tests #[ignore = "needs live Studio"] plus 2 guard tests against the fake; with no Studio the live run fails at once with a reason, no hang. Runbook: adapters/studio/tests/LIVE.md.
 
 ---
 

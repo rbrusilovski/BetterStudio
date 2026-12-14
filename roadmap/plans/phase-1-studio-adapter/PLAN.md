@@ -94,17 +94,17 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 1.2 | Check the draft against the spec, 0001, 0003, 0005 and 0006 | [x] | PASS: 26/26 terms; no accepted decision or roadmap file changed (stage1.md Notes) |
 | 2.1 | Adapter crate dependencies (mechanical) | [x] | PASS, 74875b9 (mechanical): rmcp =3.13.0 and its tree (stage2.md Notes) |
 | 2.2 | Fake Studio MCP server and recorded replies | [x] | PASS, b34c503 (mechanical, 20 fixture files) and b1a3361: fake:: tests 2 passed; fixture grep for home paths prints nothing. |
-| 2.3 | Connection: launch, timeouts, restart, shutdown | [~] | Linux PASS (connection:: 5 unit + 8 integration ok, 2.02 s; no leftover fake processes). Windows and macOS: waiting for CI on the draft PR. |
+| 2.3 | Connection: launch, timeouts, restart, shutdown | [x] | PASS: Linux local; CI 49417870661 Windows + macOS connection:: all ok |
 | 2.4 | Contract snapshot and tool allowlist | [x] | PASS, b7f93ef: one call_tool site; snapshot = 9 allowlisted tools |
 | 3.1 | Error map: five kinds, one module | [x] | PASS, f55c6e5: errors:: 16 passed, 13 fixture_reply_* tests; no ErrorCode:: outside errors.rs. |
 | 3.2 | Capability probe | [x] | PASS, cd4e754: probe:: 2 unit + 6 integration ok; no studio_id means 0 execute_luau calls (fake log count). |
 | 3.3 | Reads, baselines, revisions and ambiguity | [x] | PASS, ec23ed7; boss re-ran fmt, clippy, 350 tests passed |
-| 4.1 | Luau templates and safe parameters | [ ] | |
-| 4.2 | Property writes: conflict, partial failure, unknown, readback | [ ] | |
-| 5.1 | `studio.*` operations in the registry, schemas | [ ] | |
-| 5.2 | Hosted in the daemon: start, shutdown, sync-to-async | [ ] | |
-| 5.3 | End to end: the five failure kinds through the daemon | [ ] | |
-| 6.1 | Live tests written (`#[ignore = "needs live Studio"]`) | [ ] | |
+| 4.1 | Luau templates and safe parameters | [x] | PASS, e1a562c: luau:: 9 passed (hostile strings stay inside the long bracket, NUL refused, no yields in the template); the only format! is the long-bracket fill |
+| 4.2 | Property writes: conflict, partial failure, unknown, readback | [x] | PASS, 466379f: write:: 18 passed (stage4.md Notes) |
+| 5.1 | `studio.*` operations in the registry, schemas | [x] | PASS, 92368c2 (mechanical move), b6f3855 (mechanical dep), 1d81a7d: core 147 passed incl. registry side effects and permission_denied for a read_only session; g |
+| 5.2 | Hosted in the daemon: start, shutdown, sync-to-async | [~] | Linux PASS (core --test studio lifecycle_ 5 ok; no leftover processes). Windows and macOS: waiting for CI at the next push. |
+| 5.3 | End to end: the five failure kinds through the daemon | [~] | Linux PASS (15 ok); boss chain 397 passed; waiting for CI |
+| 6.1 | Live tests written (`#[ignore = "needs live Studio"]`) | [x] | PASS, 72e325a: live.rs 9 tests #[ignore = "needs live Studio"] plus 2 guard tests against the fake; with no Studio the live run fails at once with a reason, no  |
 | 6.2 | Live run on macOS (Rik) | [ ] | |
 | 6.3 | Live run on Windows | [ ] | |
 | 7.1 | Move the fixture checker, pin evidence links, CI job | [ ] | |

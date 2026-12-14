@@ -70,13 +70,13 @@
 - *Pass signal:* `test result: ok` locally; CI logs show every `connection::` test `ok` on Windows and macOS.
 
 **Completion criteria:**
-- [ ] Tests pass locally and in CI on both OSes
-- [ ] Every test that starts a child kills it on drop; the CI job finishes well inside its 15-minute limit
-- [ ] Launch-command tests cover macOS, Windows and Linux
+- [x] Tests pass locally and in CI on both OSes
+- [x] Every test that starts a child kills it on drop; the CI job finishes well inside its 15-minute limit
+- [x] Launch-command tests cover macOS, Windows and Linux
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Linux PASS (connection:: 5 unit + 8 integration ok, 2.02 s; no leftover fake processes). Windows and macOS: waiting for CI on the draft PR.
+**Notes:** PASS on all three OSes: Linux locally; CI run 49417870661 at f3420d4, rust (windows-latest) and rust (macos-latest): every connection:: test ok (launch unit tests 39 passed; integration 30 passed incl. hung call timeout, dies mid-call restart, shutdown confirms exit), 0 FAILED.
 
 ---
 

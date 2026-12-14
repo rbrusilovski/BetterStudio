@@ -22,12 +22,12 @@
 - *Pass signal:* all three commands `test result: ok`.
 
 **Completion criteria:**
-- [ ] Tests pass; schema files generated, not hand-written; the move commit is mechanical
-- [ ] Descriptors carry cost, duration class, side effects, access and `needs_editor` (§13.3)
+- [x] Tests pass; schema files generated, not hand-written; the move commit is mechanical
+- [x] Descriptors carry cost, duration class, side effects, access and `needs_editor` (§13.3)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS, 92368c2 (mechanical move), b6f3855 (mechanical dep), 1d81a7d: core 147 passed incl. registry side effects and permission_denied for a read_only session; gen-schemas: 7 files up to date (no schema change).
 
 ---
 
@@ -49,9 +49,9 @@
 - [ ] Tests pass locally and in CI on both OSes
 - [ ] No test leaves a daemon or fake server running (drop guards, as 1.2's tests)
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux PASS (core --test studio lifecycle_ 5 ok; no leftover processes). Windows and macOS: waiting for CI at the next push.
 
 ---
 
@@ -79,6 +79,6 @@
 - [ ] The five kinds are five different (status, code) pairs
 - [ ] Full chain passes: fmt, clippy `-D warnings`, `cargo test --workspace --locked`, sdk tests with `preserve_order`
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux PASS (core --test studio 15 ok; five distinct (status, code) pairs). Boss re-ran the full chain at b9ae5d9: fmt OK, clippy OK, 397 passed 0 failed 9 ignored (live). Windows and macOS: waiting for CI.

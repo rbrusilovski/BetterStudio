@@ -22,13 +22,13 @@
 - *Pass signal:* `test result: ok`.
 
 **Completion criteria:**
-- [ ] Tests pass
-- [ ] No function builds Luau by formatting agent input into code (review: `grep -n "format!" adapters/studio/src/luau.rs` shows only the long-bracket fill)
-- [ ] The report states plainly that the template has not run on Studio yet
+- [x] Tests pass
+- [x] No function builds Luau by formatting agent input into code (review: `grep -n "format!" adapters/studio/src/luau.rs` shows only the long-bracket fill)
+- [x] The report states plainly that the template has not run on Studio yet
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS, e1a562c: luau:: 9 passed (hostile strings stay inside the long bracket, NUL refused, no yields in the template); the only format! is the long-bracket fill. The Luau itself runs on Studio only in stage 6.
 
 ---
 
@@ -56,10 +56,10 @@
 - *Pass signal:* `test result: ok`, one named test per bullet (at least 10).
 
 **Completion criteria:**
-- [ ] Tests pass; every result passes `validate()`
-- [ ] Partial failure is `partially_applied` plus an error, never its own status or error code (0005 rule 5)
-- [ ] The full chain passes: `cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked`
+- [x] Tests pass; every result passes `validate()`
+- [x] Partial failure is `partially_applied` plus an error, never its own status or error code (0005 rule 5)
+- [x] The full chain passes: `cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked`
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS, 466379f + b0764e8: write:: 18 passed, one test per case (conflict, partial, timeout/lost connection/unreadable answer give unknown with no revision_after, verified readback). Design changes listed in worker-1.3b's report: a conflict drops the baseline (0007 rule 9); 2 inspect_instance + 1 execute_luau per write (0007 cost column updated in b9ae5d9).
