@@ -13,9 +13,17 @@
 //!   write template `write_ok` (same as `normal`), `write_conflict`, `write_partial`,
 //!   `write_first_fails`, `write_readback_mismatch`, `write_hang`, `write_dies`,
 //!   `write_garbage`, `write_recording_unavailable`, `write_studio_gone`, `write_no_wrapper` (no
-//!   per-call recording open, so the template answers with its own); and `ignore_stdin_close`, which keeps
-//!   running for a minute after its stdin closes; `not_fixture`, whose one Studio has another
-//!   place open (no fixture marker), for the live tests' guard.
+//!   per-call recording open, so the template answers with its own), `write_no_steps` (every
+//!   step `not_reached`, none failed), `write_refuses_not_found`, `write_refuses_class_mismatch`
+//!   and `write_refuses_ambiguous` (the template's own refusals); the instance changing under a
+//!   write, at `Workspace.FixtureLab.RoundTrip`, from its second `inspect_instance` on (the
+//!   write's check before sending): `write_recreated` (another `uniqueId`),
+//!   `write_class_changed` (another class), `write_instance_gone` (no longer there); from its
+//!   third on (the write's readback): `write_readback_gone`, `write_readback_other` (another
+//!   `uniqueId`); `no_unique_id` (RoundTrip's reply has no `uniqueId`); and
+//!   `ignore_stdin_close`, which keeps running for a minute after its stdin closes;
+//!   `not_fixture`, whose one Studio has another place open (no fixture marker), for the live
+//!   tests' guard.
 //! - `--log <file>`: appends one line per received request (`initialize`, `tools/list`,
 //!   `tools/call <tool>`, and `luau set_properties` for the write template), plus `started` and
 //!   `pid <n>` when the process starts, so tests can count them across restarts and check that
@@ -26,8 +34,11 @@
 //! The daemon starts its server with no arguments (`BETTERSTUDIO_STUDIO_MCP`), so the scenario
 //! and the log can also come from `BETTERSTUDIO_FAKE_SCENARIO` and `BETTERSTUDIO_FAKE_LOG`.
 //!
-//! Without a write scenario, the write template is emulated: a property the instance doesn't
-//! have fails its step; the rest are applied to the fake's world, so later reads see them.
+//! Without a write scenario, the write template is emulated: a number, boolean or string step
+//! whose baseline differs from the fake's world is a conflict (as the template's step 2); a
+//! property the instance doesn't have fails its step; the rest are applied to the fake's world,
+//! so later reads see them. Under `changing_values`, the Baseplate's Transparency becomes 0.5 in
+//! the world at its second `inspect_instance`.
 
 // Decision 0003: on Windows, only the MSVC toolchain is supported.
 #[cfg(all(windows, not(target_env = "msvc")))]
@@ -54,6 +65,8 @@ const UNKNOWN_ID: &str = include_str!("../fixtures/replies/C-unknown-studio-id.j
 
 /// The `studio_id` the fake's one Studio has (as recorded, with the id replaced).
 const STUDIO_ID: &str = "<studio-id-1>";
+/// The part the write tests change.
+const ROUND_TRIP: &str = "Workspace.FixtureLab.RoundTrip";
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -108,7 +121,8 @@ struct Fake {
     world: BTreeMap<String, Vec<Instance>>,
     calls: usize,
     list_calls: usize,
-    inspect_calls: usize,
+    /// `inspect_instance` calls per path found.
+    inspects: BTreeMap<String, usize>,
     sent_list_changed: bool,
 }
 
@@ -121,7 +135,7 @@ impl Fake {
             world: BTreeMap::new(),
             calls: 0,
             list_calls: 0,
-            inspect_calls: 0,
+            inspects: BTreeMap::new(),
             sent_list_changed: false,
         };
         fake.build_world();
@@ -426,14 +440,7 @@ impl Fake {
                     .map(move |i| json!({ "path": p, "className": i.class }))
             })
             .collect();
-        let mut props = inst.properties.clone();
-        if self.scenario == "changing_values"
-            && path == "Workspace.Baseplate"
-            && self.inspect_calls > 1
-        {
-            props.insert("Transparency".into(), json!(0.5));
-        }
-        json!({
+        let mut out = json!({
             "path": path,
             "name": path.rsplit('.').next().unwrap(),
             "className": inst.class,
@@ -443,21 +450,58 @@ impl Fake {
                 "totalDescendants": children.len(),
                 "childrenCount": children.len()
             },
-            "properties": props
-        })
+            "properties": inst.properties
+        });
+        // The instance at RoundTrip changing under a write: n is this inspect's number.
+        let n = self.inspects.get(path).copied().unwrap_or(0);
+        if path == ROUND_TRIP {
+            let other_id = "54312ab6-a00e-6fc0-0b30-90f9000008f0";
+            match self.scenario.as_str() {
+                "write_recreated" if n >= 2 => out["uniqueId"] = json!(other_id),
+                "write_readback_other" if n >= 3 => out["uniqueId"] = json!(other_id),
+                "write_class_changed" if n >= 2 => out["className"] = json!("MeshPart"),
+                "no_unique_id" => {
+                    let o = out.as_object_mut().unwrap();
+                    o.remove("uniqueId");
+                    o["properties"].as_object_mut().unwrap().remove("UniqueId");
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     fn inspect(&mut self, path: &str) -> (bool, String) {
-        self.inspect_calls += 1;
-        let Some((found, instances)) = self.find(path) else {
+        let not_found = || {
             // Recorded (0.2 case D): isError false, and the text isn't JSON.
-            return (
+            (
                 false,
                 format!("Error: Could not find any instances at path '{path}'"),
-            );
+            )
+        };
+        let Some((found, _)) = self.find(path) else {
+            return not_found();
         };
         let found = found.clone();
-        let list: Vec<Value> = instances
+        let n = {
+            let n = self.inspects.entry(found.clone()).or_default();
+            *n += 1;
+            *n
+        };
+        let gone = match self.scenario.as_str() {
+            "write_instance_gone" => n >= 2,
+            "write_readback_gone" => n >= 3,
+            _ => false,
+        };
+        if gone && found == ROUND_TRIP {
+            return not_found();
+        }
+        if self.scenario == "changing_values" && found == "Workspace.Baseplate" && n >= 2 {
+            // Someone else changed it in Studio.
+            let props = &mut self.world.get_mut(&found).unwrap()[0].properties;
+            props.insert("Transparency".into(), json!(0.5));
+        }
+        let list: Vec<Value> = self.world[&found]
             .iter()
             .map(|i| self.instance_json(&found, i))
             .collect();
@@ -574,6 +618,9 @@ impl Fake {
         let Some(params) = long_bracket_param(code) else {
             return answer(json!({ "refused": { "reason": "bad_parameters" } }));
         };
+        if let Some(reason) = self.scenario.strip_prefix("write_refuses_") {
+            return answer(json!({ "refused": { "reason": reason } }));
+        }
         let path = params["path"].as_str().unwrap_or("").to_string();
         let steps = params["steps"].as_array().cloned().unwrap_or_default();
         let Some(found) = self.world.get(&path) else {
@@ -585,7 +632,31 @@ impl Fake {
         if found[0].class != params["class_name"].as_str().unwrap_or("") {
             return answer(json!({ "refused": { "reason": "class_mismatch" } }));
         }
+        // Step 2: a plain baseline that differs from the world is a conflict.
+        let conflicts: Vec<Value> = steps
+            .iter()
+            .filter_map(|step| {
+                let base = step.get("baseline").filter(|b| !b.is_object())?;
+                let property = step["property"].as_str()?;
+                let live = found[0].properties.get(property)?;
+                let differs = match (base.as_f64(), live.as_f64()) {
+                    (Some(a), Some(b)) => (a - b).abs() > 1e-6 * 1f64.max(a.abs()).max(b.abs()),
+                    _ => base != live,
+                };
+                differs.then(|| json!({ "property": property, "live": live }))
+            })
+            .collect();
+        if !conflicts.is_empty() && self.scenario != "write_conflict" {
+            return answer(json!({ "conflict": conflicts }));
+        }
         match self.scenario.as_str() {
+            "write_no_steps" => {
+                let out: Vec<Value> = steps
+                    .iter()
+                    .map(|s| json!({ "property": s["property"], "status": "not_reached" }))
+                    .collect();
+                return answer(json!({ "steps": out, "recording": "studio" }));
+            }
             "write_conflict" => {
                 let property = steps[0]["property"].clone();
                 return answer(json!({ "conflict": [{ "property": property, "live": 0.75 }] }));

@@ -542,3 +542,217 @@ async fn write_to_the_ambiguous_twins_needs_a_read_that_is_refused() {
     assert_eq!(only_error(&r), ErrorCode::StaleRevision);
     a.shutdown().await;
 }
+
+// ---------------------------------------------------------------------------------------------
+// The instance changed under the write (0007 rules 8–11). Before sending, nothing is sent; once
+// the template refused, nothing was applied; a failed readback leaves the changes synced.
+// ---------------------------------------------------------------------------------------------
+
+/// The Transparency `read` found, for checking nothing was applied.
+async fn transparency_now(a: &StudioAdapter) -> serde_json::Value {
+    a.read(&ReadRequest {
+        studio_id: STUDIO.into(),
+        path: ROUND_TRIP.into(),
+        properties: Some(vec!["Transparency".into()]),
+    })
+    .await
+    .expect("the read works")
+    .properties["Transparency"]
+        .clone()
+}
+
+/// Reads RoundTrip, writes Transparency 0.5, and checks the write failed with `code` and
+/// `reason`, every change `planned`, no `revision_after`, and the baseline dropped.
+async fn refused_write(
+    scenario: &str,
+    code: ErrorCode,
+    reason: &str,
+    luau_calls: usize,
+) -> (LogDir, StudioAdapter) {
+    let log = LogDir::new();
+    let a = adapter(scenario, &log);
+    let before = read(&a, ROUND_TRIP).await;
+    let r = checked(
+        a.set_properties(&transparency(0.5), Some(&before), false)
+            .await,
+        false,
+    );
+    assert_eq!(r.status, Status::Failed, "{scenario}: {r:#?}");
+    assert_eq!(only_error(&r), code, "{scenario}");
+    assert_eq!(
+        r.errors[0].details.as_ref().unwrap()["reason"],
+        reason,
+        "{scenario}"
+    );
+    assert_eq!(states(&r), [ChangeState::Planned], "{scenario}");
+    assert_eq!(r.revision_before, Some(before), "{scenario}");
+    assert_eq!(r.revision_after, None, "{scenario}");
+    assert_eq!(r.acknowledgement, Acknowledgement::None, "{scenario}");
+    assert_eq!(log.count(LUAU_WRITE), luau_calls, "{scenario}");
+    assert_eq!(
+        log.count("tools/call execute_luau"),
+        luau_calls,
+        "{scenario}"
+    );
+    (log, a)
+}
+
+/// The next write gets `no_baseline`: the baseline was dropped (0007 rule 9).
+async fn baseline_dropped(a: &StudioAdapter) {
+    let again = checked(
+        a.set_properties(&transparency(0.5), None, false).await,
+        false,
+    );
+    assert_eq!(
+        again.errors[0].details.as_ref().unwrap()["reason"],
+        "no_baseline"
+    );
+}
+
+#[tokio::test]
+async fn write_to_a_recreated_instance_is_unique_id_changed_and_sends_nothing() {
+    // Same path and class, another uniqueId: the only guard against writing to a re-created
+    // instance, since the template finds it by path and class.
+    let (_log, a) = refused_write(
+        "write_recreated",
+        ErrorCode::StaleRevision,
+        "unique_id_changed",
+        0,
+    )
+    .await;
+    baseline_dropped(&a).await;
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn write_to_an_instance_of_another_class_is_class_changed_and_sends_nothing() {
+    let (_log, a) = refused_write(
+        "write_class_changed",
+        ErrorCode::StaleRevision,
+        "class_changed",
+        0,
+    )
+    .await;
+    baseline_dropped(&a).await;
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn write_to_a_deleted_instance_is_instance_gone_and_sends_nothing() {
+    let (_log, a) = refused_write(
+        "write_instance_gone",
+        ErrorCode::StaleRevision,
+        "instance_gone",
+        0,
+    )
+    .await;
+    baseline_dropped(&a).await;
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn write_to_an_instance_without_a_unique_id_is_not_writable_and_sends_nothing() {
+    let log = LogDir::new();
+    let a = adapter("no_unique_id", &log);
+    let read = a
+        .read(&ReadRequest {
+            studio_id: STUDIO.into(),
+            path: ROUND_TRIP.into(),
+            properties: None,
+        })
+        .await
+        .expect("an instance without a uniqueId can still be read");
+    assert_eq!(read.unique_id, None);
+    assert_eq!(
+        read.resource.id.as_str(),
+        "<studio-id-1>:path=Workspace.FixtureLab.RoundTrip"
+    );
+    let calls = log.lines().len();
+    let r = checked(
+        a.set_properties(&transparency(0.5), None, false).await,
+        false,
+    );
+    assert_eq!(r.status, Status::Failed);
+    assert_eq!(only_error(&r), ErrorCode::InvalidRequest);
+    assert_eq!(
+        r.errors[0].details.as_ref().unwrap()["reason"],
+        "no_unique_id"
+    );
+    assert!(r.changes.is_empty(), "no studio_property resource to name");
+    assert_eq!(r.revision_before, None);
+    assert_eq!(log.lines().len(), calls, "nothing sent at all");
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn write_the_template_refuses_applies_nothing() {
+    for (scenario, code, reason) in [
+        (
+            "write_refuses_not_found",
+            ErrorCode::StaleRevision,
+            "not_found",
+        ),
+        (
+            "write_refuses_class_mismatch",
+            ErrorCode::StaleRevision,
+            "class_mismatch",
+        ),
+        (
+            "write_refuses_ambiguous",
+            ErrorCode::InvalidRequest,
+            "ambiguous_path",
+        ),
+    ] {
+        let (_log, a) = refused_write(scenario, code, reason, 1).await;
+        baseline_dropped(&a).await;
+        // The fake applied nothing: a fresh read finds the original value.
+        assert_eq!(transparency_now(&a).await, json!(0), "{scenario}");
+        a.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn write_with_no_step_applied_or_failed_is_internal_and_keeps_the_baseline() {
+    let (_log, a) = refused_write("write_no_steps", ErrorCode::Internal, "no_steps", 1).await;
+    // Nothing landed, so the baseline still holds and the next write goes through to Studio.
+    let again = checked(
+        a.set_properties(&transparency(0.5), None, false).await,
+        false,
+    );
+    assert_ne!(
+        again.errors[0].details.as_ref().unwrap()["reason"],
+        "no_baseline"
+    );
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn write_whose_readback_fails_or_finds_another_instance_stays_synced() {
+    for (scenario, says) in [
+        ("write_readback_gone", "failed"),
+        ("write_readback_other", "found another instance"),
+    ] {
+        let log = LogDir::new();
+        let a = adapter(scenario, &log);
+        let before = read(&a, ROUND_TRIP).await;
+        let r = checked(
+            a.set_properties(&transparency(0.5), Some(&before), false)
+                .await,
+            false,
+        );
+        // The template applied it and read it back: synced, never verified (0007 rule 11).
+        assert_eq!(r.status, Status::Succeeded, "{scenario}: {r:#?}");
+        assert_eq!(states(&r), [ChangeState::Synced], "{scenario}");
+        assert_eq!(
+            r.acknowledgement,
+            Acknowledgement::Destination,
+            "{scenario}"
+        );
+        assert!(r.revision_after.is_some(), "{scenario}");
+        assert_eq!(r.warnings.len(), 1, "{scenario}: {:?}", r.warnings);
+        assert!(r.warnings[0].message.contains(says), "{scenario}");
+        assert_eq!(log.count(LUAU_WRITE), 1, "{scenario}");
+        assert_eq!(log.count("tools/call inspect_instance"), 3, "{scenario}");
+        a.shutdown().await;
+    }
+}
