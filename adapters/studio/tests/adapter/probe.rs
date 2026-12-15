@@ -110,7 +110,7 @@ async fn an_unsupported_os_reports_everything_unavailable() {
         report.server.error.unwrap().code,
         ErrorCode::CapabilityUnavailable
     );
-    assert_eq!(a.connection().starts(), 0);
+    assert_eq!(a.server_starts(), 0);
 }
 
 #[tokio::test]

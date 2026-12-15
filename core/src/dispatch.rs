@@ -944,7 +944,7 @@ mod tests {
         ));
         assert_eq!(only_error(&result).code, ErrorCode::PermissionDenied);
         let adapter = h.dispatcher.state().studio().adapter();
-        assert_eq!(adapter.connection().starts(), 0);
+        assert_eq!(adapter.server_starts(), 0);
     }
 
     #[test]

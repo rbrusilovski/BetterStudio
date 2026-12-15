@@ -74,7 +74,7 @@ async fn list_changed_updates_the_report_without_a_reconnect() {
     let c = connection("list_changed", &log);
     assert!(c.contract().await.unwrap().disabled.is_empty());
     // The fake sends notifications/tools/list_changed after its first answer.
-    c.call(StudioTool::ListRobloxStudios, Map::new())
+    betterstudio_adapter_studio::test_support::call(&c, StudioTool::ListRobloxStudios, Map::new())
         .await
         .unwrap();
     let mut report = c.contract().await.unwrap();

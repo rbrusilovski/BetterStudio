@@ -238,8 +238,10 @@ impl Connection {
         Ok(live.contract.clone())
     }
 
-    /// Calls an allowlisted tool. The only `tools/call` site in the adapter.
-    pub async fn call(
+    /// Calls an allowlisted tool. The only `tools/call` site in the adapter. Crate-private, so
+    /// only the adapter's own operations (and the Luau they send, 0007 rule 10) reach Studio;
+    /// the adapter's tests use the hidden `test_support::call`.
+    pub(crate) async fn call(
         &self,
         tool: StudioTool,
         arguments: Map<String, Value>,

@@ -30,6 +30,9 @@ pub mod luau;
 pub mod probe;
 pub mod read;
 pub mod revisions;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support;
 pub mod tools;
 pub mod write;
 
@@ -64,9 +67,16 @@ impl StudioAdapter {
         Self::new(ConnectionConfig::new(connection::launch::plan_from_env()))
     }
 
-    /// The connection to Studio's MCP server.
-    pub fn connection(&self) -> &Connection {
+    /// The connection to Studio's MCP server. Crate-private: nothing outside the adapter may
+    /// send a tool call (0007 rules 4 and 10).
+    pub(crate) fn connection(&self) -> &Connection {
         &self.connection
+    }
+
+    /// How many times this adapter has started Studio's MCP server (0 until a `studio.*` call
+    /// needs it).
+    pub fn server_starts(&self) -> usize {
+        self.connection.starts()
     }
 
     /// The baselines and revisions. Never held across an `.await`.

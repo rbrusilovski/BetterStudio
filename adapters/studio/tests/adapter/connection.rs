@@ -7,6 +7,7 @@ use betterstudio_adapter_studio::connection::{
     CallError, Connection, ConnectionConfig, LaunchCommand, LaunchPlan, Stage,
 };
 use betterstudio_adapter_studio::errors::from_call_error;
+use betterstudio_adapter_studio::test_support::call;
 use betterstudio_protocol::ErrorCode;
 use serde_json::Map;
 
@@ -22,7 +23,7 @@ pub fn connection(scenario: &str, log: &LogDir) -> Connection {
 }
 
 async fn list(c: &Connection) -> Result<betterstudio_adapter_studio::ToolReply, CallError> {
-    c.call(StudioTool::ListRobloxStudios, Map::new()).await
+    call(c, StudioTool::ListRobloxStudios, Map::new()).await
 }
 
 #[tokio::test]
