@@ -102,12 +102,28 @@ fn every_fixture_parses_and_names_its_source() {
                 file.starts_with("roadmap/plans/phase-1-studio-adapter/evidence/"),
             );
             assert!(spike || live, "{} names no source file", path.display());
-            assert!(
-                (spike && (commit == "bbb6a23" || commit == "f0281a1"))
-                    || (live && commit == "4377610"),
-                "{} names no source commit",
-                path.display()
-            );
+            // The spike was deleted, so its files are pinned to a commit. A live run's evidence
+            // is in this repo, so it names no commit (one wouldn't survive a squash merge) and
+            // the file must exist.
+            if spike {
+                assert!(
+                    commit == "bbb6a23" || commit == "f0281a1",
+                    "{} names no source commit",
+                    path.display()
+                );
+            } else {
+                assert!(
+                    v["source"].get("commit").is_none(),
+                    "{} pins a commit for a file in this repo",
+                    path.display()
+                );
+                let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+                assert!(
+                    repo.join(file).is_file(),
+                    "{}'s source {file} doesn't exist",
+                    path.display()
+                );
+            }
             for banned in ["5f128d87", "44af69ed", "/Users/", "/home/", "C:\\Users"] {
                 assert!(!text.contains(banned), "{} holds {banned}", path.display());
             }
