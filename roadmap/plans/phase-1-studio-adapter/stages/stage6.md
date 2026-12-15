@@ -58,7 +58,7 @@
 
 **Status:** [x]
 
-**Notes:** PASS (run 2, 2c009e7): 8 passed + live_offline passed on Studio 0.750.0.7502041; evidence/macos-2026-12-14-run2/. Run 1 (evidence/macos-2026-12-14-run1/) failed: TryBeginRecording nil inside execute_luau; live check showed Studio's per-call Assistant recording; fixed by worker-1.3b (9576b71, 1f9fc45, 0007 amended 2c009e7) with Rik's approval. One Undo reverts a whole write; edit lands after the 3 s chunk.
+**Notes:** PASS (run 2, 2c009e7): 8 passed + live_offline passed on Studio 0.750.0.7502041; evidence/macos-2026-12-14-run2/. Run 1 (evidence/macos-2026-12-14-run1/) failed: TryBeginRecording nil inside execute_luau; live check showed Studio's per-call Assistant recording; fixed by worker-1.3b (9576b71, 1f9fc45, 0007 amended 2c009e7) with Rik's approval. One Undo reverts a whole write; edit lands after the 3 s chunk. Run 3 (32c538f, evidence/macos-2026-12-15-run3/): 10/10 incl. live_template_conflict (found_by template) and live_typed_values (Vector3, Color3, rotated CFrame, enum, twice); live_atomicity INCONCLUSIVE (prompt missed, no person's edit), run 2 covers it; since e5792ff live_atomicity fails when no edit lands.
 
 ---
 

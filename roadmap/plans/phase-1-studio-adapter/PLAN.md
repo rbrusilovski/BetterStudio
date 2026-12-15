@@ -104,8 +104,8 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 5.1 | `studio.*` operations in the registry, schemas | [x] | PASS, 92368c2 (mechanical move), b6f3855 (mechanical dep), 1d81a7d: core 147 passed incl. registry side effects and permission_denied for a read_only session; g |
 | 5.2 | Hosted in the daemon: start, shutdown, sync-to-async | [x] | PASS: Linux; CI 49422553893 Windows + macOS lifecycle_ ok |
 | 5.3 | End to end: the five failure kinds through the daemon | [x] | PASS: Linux; CI 49422553893 Windows + macOS 15 passed each |
-| 6.1 | Live tests written (`#[ignore = "needs live Studio"]`) | [x] | PASS, 72e325a: live.rs 9 tests #[ignore = "needs live Studio"] plus 2 guard tests against the fake; with no Studio the live run fails at once with a reason, no  |
-| 6.2 | Live run on macOS (Rik) | [x] | PASS run 2 at 2c009e7 (8 + offline); run 1 fixed; evidence/macos-2026-12-14-run2/ |
+| 6.1 | Live tests written (`#[ignore = "needs live Studio"]`) | [x] | PASS: 11 live tests (9 at 72e325a, live_template_conflict and live_typed_values at 2b64840) + 2 guard tests; LIVE.md |
+| 6.2 | Live run on macOS (Rik) | [x] | PASS: run 2 at 2c009e7 (8 + offline), run 3 at 32c538f (10/10; atomicity inconclusive, run 2 counts) |
 | 6.3 | Live run on Windows | [ ] | |
 | 7.1 | Move the fixture checker, pin evidence links, CI job | [x] | PASS: checker moved, links pinned, CI fixtures job green at cde895a |
 | 7.2 | Delete `spikes/studio-bridge/` | [x] | PASS: cde895a spike deleted; stack-0.4 untouched; CI green |
@@ -167,4 +167,4 @@ Stated defaults, not yet settled by a person. Decision 0007 records each one and
 | 2026-12-14 | Plan created | Rik asked for a plan and boss loop for 1.3, with a deep PR review at standard level once the PR is done |
 | 2026-12-14 | Decision 0007 accepted by Rik, with one undo step per write (pending stage 6) and worker-1.3a's four changes; Tay does the Windows live run | Rik's answers in the 1.3 thread |
 | 2026-12-14 | macOS run 1 found the write template's own undo recording refused inside execute_luau; Rik approved the fix (use Studio's per-call recording, amend 0007 rule 10); run 2 passed | evidence/macos-2026-12-14-run1/ and -run2/ |
-| 2026-12-15 | Deep review fixes (template conflict and typed-value live tests, write-branch tests, nits) and Rik's calls (refuse Source until 1.6; Node checker is a 0007 test tool) built; macOS run 3 passed (10/10) | evidence/macos-2026-12-15-run3/ |
+| 2026-12-15 | Deep review fixes (template conflict and typed-value live tests, write-branch tests, nits) and Rik's calls (refuse Source until 1.6; Node checker is a 0007 test tool) built; macOS run 3 passed 10/10, with live_atomicity inconclusive (no person's edit; run 2 covers it); re-review nits and LinkedSource refusal (Rik) after | evidence/macos-2026-12-15-run3/ |
