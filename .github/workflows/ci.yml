@@ -1,7 +1,8 @@
 name: CI
 
 # Format, lint and test the Rust workspace on Windows (MSVC) and macOS, as decisions 0003 and
-# 0004 describe. Tests that need a live Studio are #[ignore]d and never run here.
+# 0004 describe. Tests that need a live Studio are #[ignore]d and never run here. The fixtures
+# job runs the fixture tests on Linux when fixtures/ or this file change.
 
 on:
   pull_request:
@@ -66,3 +67,50 @@ jobs:
       # Fails if the root Cargo.toml stops excluding spikes/ (decision 0004 rule 3).
       - name: The 0.4 spike's manifest still loads outside the workspace
         run: cargo metadata --manifest-path spikes/stack-0.4/rmcp-preflight/Cargo.toml --format-version 1 --no-deps > /dev/null
+
+  # The fixture tests (fixtures/roblox, fixtures/blender and the Roblox fixture checker) need no
+  # Studio and take seconds. The trigger above is shared with the rust jobs, so a paths filter
+  # there would skip them too; instead this job's first step looks at the diff and the test
+  # steps run only when fixtures/ or this file changed.
+  fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Full history, so the diff below can reach the PR's base or the push's previous commit.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Did fixtures/ or ci.yml change?
+        id: changes
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "no base commit to compare with; running the fixture tests"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only "$BASE" "$GITHUB_SHA" | grep -E '^(fixtures/|\.github/workflows/ci\.yml$)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "nothing under fixtures/ or in ci.yml changed; skipping the fixture tests"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v7
+        if: steps.changes.outputs.run == 'true'
+        with:
+          node-version: 24
+
+      - name: Roblox fixture tests
+        if: steps.changes.outputs.run == 'true'
+        run: python3 -m unittest discover -s fixtures/roblox -p "test_*.py"
+
+      - name: Blender fixture tests
+        if: steps.changes.outputs.run == 'true'
+        run: python3 -m unittest discover -s fixtures/blender -p "test_*.py"
+
+      - name: Fixture checker tests
+        if: steps.changes.outputs.run == 'true'
+        working-directory: fixtures/roblox/checker
+        run: npm ci && node --test
