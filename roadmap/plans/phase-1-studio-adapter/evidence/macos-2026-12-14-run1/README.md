@@ -31,3 +31,4 @@ Rik pressed Edit > Undo once (the Mac menu shows only "Undo", no step name; no t
 `{"canRedo":true,"Transparency":0,"redoName":"Assistant 1","inProgress":true,"Anchored":true,"undoName":"nil","canUndo":false}`
 
 **Finding:** Studio's MCP server wraps every `execute_luau` call in its own "Assistant N" recording, already open when the chunk starts, so a nested `TryBeginRecording` always returns nil. That recording alone makes one write exactly one undo step: one Undo reverted both properties, and a call that changes nothing adds no step. Checked on macOS with one write; the Windows run checks it again.
+- `live_twins.json`: run 1's scrubbed evidence file for `live_twins`, with Studio's full `inspect_instance` reply for the duplicate path in `details.studio_text` (key order as relayed; the reply was one JSON string).

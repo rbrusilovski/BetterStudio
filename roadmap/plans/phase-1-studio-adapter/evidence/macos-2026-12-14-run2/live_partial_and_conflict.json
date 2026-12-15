@@ -1,0 +1,152 @@
+{
+  "after_partial": {
+    "anchored_flipped": true,
+    "transparency_unchanged": true
+  },
+  "completed": true,
+  "conflict": {
+    "acknowledgement": "none",
+    "changes": [
+      {
+        "kind": "modified",
+        "resource": {
+          "id": "<studio-id>:<unique-id>#Transparency",
+          "kind": "studio_property"
+        },
+        "state": "planned"
+      }
+    ],
+    "errors": [
+      {
+        "code": "stale_revision",
+        "details": {
+          "conflicts": [
+            {
+              "live": 0.8999999761581421,
+              "property": "Transparency"
+            }
+          ],
+          "found_by": "inspect",
+          "path": "Workspace.FixtureLab.RoundTrip",
+          "reason": "conflict",
+          "studio_id": "<studio-id>"
+        },
+        "message": "Someone else changed Transparency on Workspace.FixtureLab.RoundTrip since BetterStudio read it, so nothing was written. Read it again with studio.read.",
+        "retriable": false
+      }
+    ],
+    "has_revision_after": false,
+    "has_revision_before": true,
+    "output": {
+      "path": "Workspace.FixtureLab.RoundTrip",
+      "properties": [
+        {
+          "property": "Transparency",
+          "state": "planned"
+        }
+      ],
+      "resource": {
+        "id": "<studio-id>:<unique-id>",
+        "kind": "studio_instance"
+      },
+      "studio_id": "<studio-id>",
+      "unique_id": "<unique-id>"
+    },
+    "status": "failed",
+    "warnings": []
+  },
+  "conflict_applied_nothing": true,
+  "launch": "default: StudioMCP",
+  "os": "macos",
+  "other_writer": {
+    "is_error": false,
+    "text": "ok"
+  },
+  "partial": {
+    "acknowledgement": "readback",
+    "changes": [
+      {
+        "kind": "modified",
+        "resource": {
+          "id": "<studio-id>:<unique-id>#Anchored",
+          "kind": "studio_property"
+        },
+        "state": "verified"
+      },
+      {
+        "kind": "modified",
+        "resource": {
+          "id": "<studio-id>:<unique-id>#BogusProperty",
+          "kind": "studio_property"
+        },
+        "state": "planned"
+      },
+      {
+        "kind": "modified",
+        "resource": {
+          "id": "<studio-id>:<unique-id>#Transparency",
+          "kind": "studio_property"
+        },
+        "state": "planned"
+      }
+    ],
+    "errors": [
+      {
+        "code": "invalid_request",
+        "details": {
+          "path": "Workspace.FixtureLab.RoundTrip",
+          "property": "BogusProperty",
+          "reason": "step_failed",
+          "reply": "not_a_valid_member",
+          "studio_text": "BogusProperty is not a valid member of Part \"Workspace.FixtureLab.RoundTrip\""
+        },
+        "message": "The instance at Workspace.FixtureLab.RoundTrip has no property BogusProperty, or it can't be set.",
+        "retriable": false
+      }
+    ],
+    "has_revision_after": true,
+    "has_revision_before": true,
+    "output": {
+      "path": "Workspace.FixtureLab.RoundTrip",
+      "properties": [
+        {
+          "property": "Anchored",
+          "readback": false,
+          "state": "verified",
+          "step": "applied"
+        },
+        {
+          "property": "BogusProperty",
+          "state": "planned",
+          "step": "failed"
+        },
+        {
+          "property": "Transparency",
+          "state": "planned",
+          "step": "not_reached"
+        }
+      ],
+      "resource": {
+        "id": "<studio-id>:<unique-id>",
+        "kind": "studio_instance"
+      },
+      "studio_id": "<studio-id>",
+      "unique_id": "<unique-id>"
+    },
+    "status": "partially_applied",
+    "warnings": [
+      {
+        "message": "The last read of Workspace.FixtureLab.RoundTrip has no value for BogusProperty that BetterStudio can compare, so a change someone else made to it wouldn't be noticed.",
+        "resource": {
+          "id": "<studio-id>:<unique-id>#BogusProperty",
+          "kind": "studio_property"
+        }
+      }
+    ]
+  },
+  "restore": {
+    "errors": [],
+    "status": "succeeded"
+  },
+  "test": "live_partial_and_conflict"
+}

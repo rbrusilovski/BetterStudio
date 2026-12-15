@@ -35,4 +35,4 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; fin
 - **Offline (network off):** probe 167 ms, read 100 ms, write 183 ms (`verified`), read back 99 ms. Studio's MCP server is local, so nothing BetterStudio uses needs the network.
 - **Player-input probe (0001 rule 8):** playtest start, `character_navigation` to the door, `user_keyboard_input` E, server `OpenCount` 1, stop: all succeeded.
 - No Studio permission-refusal text was seen.
-The other evidence files (live_smoke, live_contract, live_error_texts, live_partial_and_conflict) are summarised above; their scrubbed text was relayed to the boss and matches the findings.
+The JSON files are the scrubbed evidence files the tests wrote, re-indented.
