@@ -17,7 +17,7 @@ the place and names its version, `fixture-place/1`. Any change to the place's co
 | `Workspace.BetterStudioFixture` | StringValue | The marker: `fixture-place/1`. |
 | `Workspace.FixtureLab.RoundTrip` | Part | The part 0.2's round-trip test writes to and restores. |
 | `Workspace.FixtureLab.Awkward` | Part | Rotated 30°, see-through, off-grid colour: float32 and rotation-matrix handling. |
-| `Workspace.FixtureLab.Twins` | Folder | Two children both named `Twin`. A path read returns only one of them. |
+| `Workspace.FixtureLab.Twins` | Folder | Two children both named `Twin`. A path read (`inspect_instance`) answers with both matches and their `uniqueId`s, under a note "Multiple instances found". |
 | `Workspace.FixtureLab.Nest` | Model | `Base` (its PrimaryPart), then models nested two deep down to `Level1.Level2.Leaf`. |
 | `Workspace.FixtureLab.Door` | Part | A door with a ProximityPrompt (`Prompt`, key E) and an `OpenCount` IntValue. |
 | `Workspace.FixtureLab.FixtureSpawn` | SpawnLocation | The only enabled spawn, 14 studs from the door. |
