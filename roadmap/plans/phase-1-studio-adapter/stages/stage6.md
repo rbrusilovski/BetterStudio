@@ -52,13 +52,13 @@
 - *Pass signal:* cargo prints `test result: ok` with 0 failed for the ignored set, and the evidence folder has one JSON per test.
 
 **Completion criteria:**
-- [ ] All live tests pass, or each failure has gone back to the owning worker, been fixed, and the failing test re-run green
-- [ ] Evidence committed; no Studio id, user name or home path in it
-- [ ] A contract or error-text change found here is handled as Stage 6's Validation says, with Rik's OK for a snapshot update
+- [x] All live tests pass, or each failure has gone back to the owning worker, been fixed, and the failing test re-run green
+- [x] Evidence committed; no Studio id, user name or home path in it
+- [x] A contract or error-text change found here is handled as Stage 6's Validation says, with Rik's OK for a snapshot update
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS (run 2, 2c009e7): 8 passed + live_offline passed on Studio 0.750.0.7502041; evidence/macos-2026-12-14-run2/. Run 1 (evidence/macos-2026-12-14-run1/) failed: TryBeginRecording nil inside execute_luau; live check showed Studio's per-call Assistant recording; fixed by worker-1.3b (9576b71, 1f9fc45, 0007 amended 2c009e7) with Rik's approval. One Undo reverts a whole write; edit lands after the 3 s chunk.
 
 ---
 

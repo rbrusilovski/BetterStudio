@@ -1,0 +1,14 @@
+{
+  "completed": true,
+  "launch": "default: StudioMCP",
+  "os": "macos",
+  "steps": [
+    { "is_error": false, "step": "start_stop_play start", "text": "Game Started" },
+    { "is_error": false, "step": "get_studio_state", "text": "- Current Studio Mode: Play\n- Available DataModels: Client, Server\n- Focused DataModel in the viewport: Client" },
+    { "is_error": false, "step": "character_navigation to the door", "text": "Success" },
+    { "is_error": false, "step": "user_keyboard_input E", "text": "Success" },
+    { "is_error": false, "step": "OpenCount on the server", "text": "1" },
+    { "is_error": false, "step": "start_stop_play stop", "text": "Game Stopped" }
+  ],
+  "test": "live_player_input_probe"
+}

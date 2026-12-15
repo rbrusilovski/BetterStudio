@@ -1,0 +1,13 @@
+{
+  "calls": [
+    { "call": "probe", "ms": 167, "studio_read": true },
+    { "call": "read", "error": null, "ms": 100, "ok": true },
+    { "call": "write", "ms": 183, "outcome": { "acknowledgement": "readback", "changes": [ { "kind": "modified", "resource": { "id": "<studio-id>:<unique-id>#Transparency", "kind": "studio_property" }, "state": "verified" } ], "errors": [], "has_revision_after": true, "has_revision_before": true, "output": { "path": "Workspace.FixtureLab.RoundTrip", "properties": [ { "property": "Transparency", "readback": 0.25, "state": "verified", "step": "applied" } ], "resource": { "id": "<studio-id>:<unique-id>", "kind": "studio_instance" }, "studio_id": "<studio-id>", "unique_id": "<unique-id>" }, "status": "succeeded", "warnings": [] } },
+    { "call": "read back", "ms": 99, "ok": true }
+  ],
+  "completed": true,
+  "launch": "default: StudioMCP",
+  "os": "macos",
+  "restore": { "errors": [], "status": "succeeded" },
+  "test": "live_offline"
+}
