@@ -795,6 +795,10 @@ async fn live_atomicity() {
             "final_transparency": final_value,
             "final_is_written": luau::near(final_value, written),
             "final_is_original": luau::near(final_value, original),
+            "chunk_readback": answer.as_ref().and_then(|a| match a {
+                Ok(TemplateReply::Steps { steps, .. }) => steps[0].readback.clone(),
+                _ => None,
+            }),
             "note": "Expected: Studio froze during the chunk, the written value landed, and the person's edit (0.95) landed after it. A conflict means the edit landed before the chunk started: retry.",
         }),
     );
@@ -803,10 +807,18 @@ async fn live_atomicity() {
         vec![("Transparency", PropertyValue::Number(original))],
     )
     .await;
-    // Only a write that applied proves anything about interleaving.
+    // Only a write that applied proves anything about interleaving, and the chunk's own
+    // readback must be the written value: nothing changed it between apply and readback.
     match answer {
         Some(Ok(TemplateReply::Steps { steps, .. }))
-            if steps.iter().all(|s| s.status == StepStatus::Applied) => {}
+            if steps.iter().all(|s| s.status == StepStatus::Applied) =>
+        {
+            let back = steps[0].readback.as_ref();
+            assert!(
+                back.is_some_and(|b| PropertyValue::Number(written).matches(b)),
+                "the chunk read Transparency back as {back:?}, not the written {written}: {reply}"
+            );
+        }
         Some(Ok(TemplateReply::Conflict(_))) => panic!(
             "conflict: the person's edit landed before the chunk started, so nothing was written; run live_atomicity again and edit only after the prompt: {reply}"
         ),
