@@ -1,0 +1,17 @@
+{
+  "case": "twins",
+  "what": "inspect_instance on a path that names two instances (the fixture's Workspace.FixtureLab.Twins.Twin)",
+  "source": {
+    "file": "roadmap/plans/phase-1-studio-adapter/evidence/macos-2026-12-14-run1/README.md",
+    "commit": "4377610"
+  },
+  "copied": "Copied for roadmap 1.3 (decision 0007 rule 8) from macOS live run 1 (Studio 0.750.0.7502041, server RobloxStudio 1.0.0). The README records the reply abbreviated ('matches':[...], both matches with uniqueId); the field names and the note's wording follow the full reply as transcribed to the worker. uniqueIds are placeholders <unique-id-N>. Each match's property map is left empty: the README holds no property values, and the adapter reads only path, className and uniqueId from an ambiguous answer.",
+  "replies": [
+    {
+      "tool": "inspect_instance",
+      "is_error": false,
+      "text": "{\"note\":\"Multiple instances found with path 'Workspace.FixtureLab.Twins.Twin'. All 2 matches are included below.\",\"count\":2,\"totalFound\":2,\"matches\":[{\"path\":\"Workspace.FixtureLab.Twins.Twin\",\"name\":\"Twin\",\"className\":\"Part\",\"uniqueId\":\"<unique-id-1>\",\"properties\":{}},{\"path\":\"Workspace.FixtureLab.Twins.Twin\",\"name\":\"Twin\",\"className\":\"Part\",\"uniqueId\":\"<unique-id-2>\",\"properties\":{}}]}",
+      "field": "inspect_instance"
+    }
+  ]
+}
