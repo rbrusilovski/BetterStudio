@@ -20,7 +20,7 @@ Binding decisions besides 0001:
 - **[0005](0005-operation-envelope.md)**: the error codes, the change states (`planned`, `synced`, `verified`, `unknown` …), rules R1–R12, and no new code or status without bumping the envelope.
 - **[0006](0006-core-daemon-and-channel.md)** rules 8–10: sessions and access levels, the operation registry and its descriptors, idempotency keys.
 
-What the spikes found (evidence keys: **[0.2] `file`** = `spikes/studio-bridge/evidence/<file>` at commit `bbb6a23`; **[0.6] `file`** = `spikes/studio-bridge/evidence/fixture-0.6-windows/<file>` on `main`; the replies 1.3 relies on are copied into `adapters/studio/tests/fixtures/`):
+What the spikes found (evidence keys: **[0.2] `file`** = `spikes/studio-bridge/evidence/<file>` at commit `bbb6a23`; **[0.6] `file`** = `spikes/studio-bridge/evidence/fixture-0.6-windows/<file>` at commit `f0281a1`; the replies 1.3 relies on are copied into `adapters/studio/tests/fixtures/`):
 
 - The server returns no error codes. Failures are English text, and `isError` is wrong for reads: a missing path answers `isError: false` with "Error: Could not find any instances at path …" ([0.2] `failures/D-missing-instance-path.json`).
 - "Server off", "no Studio open" and "Studio restarting" all show as an empty `list_roblox_studios`; a stale and a made-up `studio_id` get byte-identical replies ([0.2] `failures/A-mcp-server-toggle.json`, `failures/B-followup-stale-studio-id.json`, `failures/C-unknown-studio-id.json`).
