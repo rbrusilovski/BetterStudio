@@ -167,3 +167,4 @@ Stated defaults, not yet settled by a person. Decision 0007 records each one and
 | 2026-12-14 | Plan created | Rik asked for a plan and boss loop for 1.3, with a deep PR review at standard level once the PR is done |
 | 2026-12-14 | Decision 0007 accepted by Rik, with one undo step per write (pending stage 6) and worker-1.3a's four changes; Tay does the Windows live run | Rik's answers in the 1.3 thread |
 | 2026-12-14 | macOS run 1 found the write template's own undo recording refused inside execute_luau; Rik approved the fix (use Studio's per-call recording, amend 0007 rule 10); run 2 passed | evidence/macos-2026-12-14-run1/ and -run2/ |
+| 2026-12-15 | Deep review fixes (template conflict and typed-value live tests, write-branch tests, nits) and Rik's calls (refuse Source until 1.6; Node checker is a 0007 test tool) built; macOS run 3 passed (10/10) | evidence/macos-2026-12-15-run3/ |
