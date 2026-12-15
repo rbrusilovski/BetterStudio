@@ -52,9 +52,7 @@ cp fixtures/roblox/fixture-place.rbxlx /tmp/bs-fixture/fixture-run-a.rbxlx
 
 ## Check a copy
 
-> The checker still lives in the 0.2 spike folder. Before a Phase 1 PR deletes `spikes/studio-bridge/`, it must move the checker here (or into the spike's replacement), update these commands, and add the fixture tests to CI in the same PR. See that folder's README, "Before deleting this folder".
-
-`spikes/studio-bridge/fixture-check.mjs` reads the open copy through Studio's MCP server and compares it with the
+[`checker/fixture-check.mjs`](checker/) reads the open copy through Studio's MCP server and compares it with the
 manifest. It only reads. It refuses any window that isn't a `fixture-run-*` copy, so it can't touch your own places;
 a window with no file (a new place) is refused too, unless you pass `--allow-unsaved`, which is only for the Rebuild
 steps. It exits 0 when everything matches, 1 on a mismatch, 2 when there's no Studio, no connection, no fixture copy,
@@ -67,7 +65,7 @@ lacks a manifest path, or has a script whose source differs from the build scrip
 Windows PowerShell, from the repo root:
 
 ```powershell
-Set-Location spikes\studio-bridge
+Set-Location fixtures\roblox\checker
 npm ci
 $env:STUDIO_MCP_PATH = Join-Path (Split-Path (Get-ItemProperty HKCU:\Software\Roblox\RobloxStudio).ContentFolder) 'StudioMCP.exe'
 $env:PLACE_NAME = 'fixture-run-a'
@@ -77,15 +75,17 @@ node fixture-check.mjs
 macOS, from the repo root:
 
 ```sh
-cd spikes/studio-bridge
+cd fixtures/roblox/checker
 npm ci
 PLACE_NAME=fixture-run-a node fixture-check.mjs
 ```
 
 - With several Studio windows open, set `STUDIO_ID` to the copy's window id (from `list_roblox_studios`) instead of
   `PLACE_NAME`.
-- The report goes to `spikes/studio-bridge/evidence/fixture-check.json`. For a check you won't commit, set
-  `EVIDENCE_DIR` to a folder outside the repo.
+- The report goes to `fixture-check.json` in `betterstudio-fixture-check/` under the system's temporary folder. Set
+  `EVIDENCE_DIR` to send it somewhere else.
+- The checker's own tests need no Studio: `npm ci && node --test` in `fixtures/roblox/checker/`. CI runs them and the
+  Python tests in its `fixtures` job.
 
 ## Run the unit tests
 
@@ -110,8 +110,8 @@ adds `TestService.LuauLSP_Settings`. Tests should ignore what they didn't expect
    template's id from `list_place`). Leave your other places alone, and don't connect Rojo in this window.
 2. Run `build-fixture-place.luau` there: the whole file through Studio MCP `execute_luau` with
    `datamodel_type: "Edit"`, or pasted into the Command Bar (View > Command Bar). Expected: `built fixture-place/1`.
-3. Check it with `node fixture-check.mjs --allow-unsaved`, setting `STUDIO_ID` to the new window's id. Expected:
-   exit 0.
+3. Check it with `node fixture-check.mjs --allow-unsaved` in `fixtures/roblox/checker/`, setting `STUDIO_ID` to the
+   new window's id. Expected: exit 0.
 4. Remove anything a plugin added. List the place's scripts and the children of `TestService`, for example with
    Studio MCP `search_game_tree`, and delete whatever the build didn't make (on Tay's PC,
    `TestService.LuauLSP_Settings`), or turn such plugins off before step 1.
