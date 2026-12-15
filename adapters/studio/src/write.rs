@@ -368,7 +368,7 @@ impl StudioAdapter {
                 (!luau::same(base, &live)).then(|| json!({ "property": s.property, "live": live }))
             })
             .collect();
-        if !moved.is_empty() {
+        if !moved.is_empty() && !self.skips_value_precheck() {
             self.revisions().drop_instance(sid, &key);
             return draft.fail(errors::conflict(sid, &tracked.path, moved, "inspect"));
         }

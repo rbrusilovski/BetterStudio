@@ -756,3 +756,25 @@ async fn write_whose_readback_fails_or_finds_another_instance_stays_synced() {
         a.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn write_with_the_value_precheck_skipped_is_caught_by_the_template() {
+    // What live_template_conflict does on real Studio: the Baseplate changes in the world after
+    // the read, the write's own value check is skipped, so the template's baseline check finds
+    // it (the fake emulates that check). Nothing is applied.
+    let log = LogDir::new();
+    let a = adapter("changing_values", &log);
+    read(&a, "Workspace.Baseplate").await;
+    betterstudio_adapter_studio::test_support::skip_value_precheck(&a, true);
+    let mut request = transparency(0.25);
+    request.path = "Workspace.Baseplate".into();
+    let r = checked(a.set_properties(&request, None, false).await, false);
+    assert_eq!(r.status, Status::Failed);
+    assert_eq!(only_error(&r), ErrorCode::StaleRevision);
+    let details = r.errors[0].details.clone().unwrap();
+    assert_eq!(details["found_by"], "template");
+    assert_eq!(details["conflicts"][0]["live"], json!(0.5));
+    assert_eq!(states(&r), [ChangeState::Planned]);
+    assert_eq!(log.count(LUAU_WRITE), 1);
+    a.shutdown().await;
+}

@@ -50,6 +50,10 @@ pub use write::{SetPropertiesOutput, SetPropertiesRequest, WriteOutcome};
 pub struct StudioAdapter {
     connection: Connection,
     revisions: Mutex<Revisions>,
+    /// Test-only: skip the value comparison before sending a write, so the template's own
+    /// check (0007 rule 10 step 2) is the one that finds a conflict. See `test_support`.
+    #[cfg(feature = "test-support")]
+    skip_value_precheck: std::sync::atomic::AtomicBool,
 }
 
 impl StudioAdapter {
@@ -58,6 +62,8 @@ impl StudioAdapter {
         Self {
             connection: Connection::new(config),
             revisions: Mutex::new(Revisions::new()),
+            #[cfg(feature = "test-support")]
+            skip_value_precheck: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -82,6 +88,20 @@ impl StudioAdapter {
     /// The baselines and revisions. Never held across an `.await`.
     pub fn revisions(&self) -> MutexGuard<'_, Revisions> {
         self.revisions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether a write skips its value comparison before sending: only ever with the
+    /// `test-support` feature, when a test asked for it; always `false` in the daemon.
+    pub(crate) fn skips_value_precheck(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        {
+            self.skip_value_precheck
+                .load(std::sync::atomic::Ordering::SeqCst)
+        }
+        #[cfg(not(feature = "test-support"))]
+        {
+            false
+        }
     }
 
     /// This run's ID, the middle part of every revision this adapter issues.
