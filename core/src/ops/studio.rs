@@ -169,12 +169,14 @@ impl Handler for StudioSetProperties {
             description: "Sets properties of one instance read with studio.read in this run, \
                           stopping with stale_revision if anyone changed them since; reports per \
                           property whether it was applied and confirmed by an independent read. \
-                          Changes the open place; never saves it.",
+                          Refuses a script's Source with permission_denied: script source changes \
+                          go through script sync (roadmap 1.6). Changes the open place; never \
+                          saves it.",
             side_effects: SideEffects::ChangesProject,
             duration: DurationClass::Instant,
             cost: "One execute_luau call, which adds one undo waypoint in that Studio, plus two \
-                   inspect_instance calls (before, and the readback after). A dry run calls \
-                   nothing.",
+                   inspect_instance calls (before, and the readback after). A dry run, or a \
+                   write naming Source, calls nothing.",
             needs_editor: true,
         }
     }

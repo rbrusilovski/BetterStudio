@@ -388,6 +388,27 @@ pub fn not_writable(studio_id: &str, path: &str) -> OperationError {
     )
 }
 
+/// The details `reason` of [`script_source_refused`].
+pub const SCRIPT_SOURCE_REASON: &str = "script_source_until_1_6";
+
+/// A write naming a script's `Source`: refused until script sync (roadmap 1.6) owns script
+/// writes (0007 rules 7, 12 and 13), before anything is sent to Studio.
+pub fn script_source_refused(studio_id: &str, path: &str, property: &str) -> OperationError {
+    error(
+        ErrorCode::PermissionDenied,
+        format!(
+            "studio.set_properties doesn't write {property} on {path}: script source changes go through script sync (roadmap 1.6), so nothing was written."
+        ),
+        json!({
+            "reason": SCRIPT_SOURCE_REASON,
+            "studio_id": studio_id,
+            "path": path,
+            "property": property,
+        }),
+        false,
+    )
+}
+
 /// A write step that raised a Luau error inside the template (0007 rule 7): a property the
 /// instance doesn't have is `invalid_request`; Luau's sandbox and any other text are
 /// `capability_unavailable`, with the text attached.
@@ -726,5 +747,21 @@ mod tests {
         };
         let e = from_reply(StudioTool::ExecuteLuau, &reply, CX).unwrap();
         assert_eq!(e.code, ErrorCode::CapabilityUnavailable);
+    }
+
+    #[test]
+    fn script_source_is_permission_denied_until_1_6() {
+        let e = script_source_refused("<studio-id-1>", "Workspace.Door.Script", "Source");
+        assert_eq!(e.code, ErrorCode::PermissionDenied);
+        assert!(!e.retriable);
+        assert!(
+            e.message.contains("script sync (roadmap 1.6)"),
+            "{}",
+            e.message
+        );
+        let d = e.details.unwrap();
+        assert_eq!(d["reason"], "script_source_until_1_6");
+        assert_eq!(d["property"], "Source");
+        assert_eq!(d["path"], "Workspace.Door.Script");
     }
 }

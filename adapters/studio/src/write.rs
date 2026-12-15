@@ -1,6 +1,9 @@
 //! `studio.set_properties`: write properties of one instance through the adapter's Luau
 //! template, and report exactly which landed (decision 0007 rules 9–11).
 //!
+//! A write naming `Source` is refused with `permission_denied` before anything else, dry runs
+//! included: script source changes go through script sync (roadmap 1.6).
+//!
 //! Before anything is sent: the instance needs a baseline from a `studio.read` in this run, the
 //! request's `expected_revision` (if any) must be its current revision, the contract must allow
 //! writes, and an `inspect_instance` of the path must find the same `uniqueId` and class with
@@ -32,6 +35,10 @@ use crate::tools::StudioTool;
 /// The most properties one write may set.
 pub const MAX_PROPERTIES: usize = 64;
 
+/// The property `studio.set_properties` refuses until script sync (roadmap 1.6) owns script
+/// writes.
+pub const SCRIPT_SOURCE: &str = "Source";
+
 /// What `studio.set_properties` takes. The request envelope's `expected_revision` and `dry_run`
 /// apply too.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -43,6 +50,8 @@ pub struct SetPropertiesRequest {
     pub path: String,
     /// Property name to new value: numbers, booleans, strings, and `Vector3`, `Color3` and
     /// `CFrame` tagged with `type`. Applied in name order (by bytes); a failure stops the rest.
+    /// `Source` is refused with `permission_denied` until script sync (roadmap 1.6) owns script
+    /// writes.
     pub properties: BTreeMap<String, PropertyValue>,
 }
 
@@ -278,6 +287,28 @@ impl StudioAdapter {
             return draft.fail(e);
         }
         let sid = request.studio_id.as_str();
+
+        // A script's Source is script sync's to write (roadmap 1.6), so it is refused before
+        // anything is sent, dry runs included (0007 rules 7, 12, 13). The name is matched
+        // without regard to case, so no spelling of it reaches Studio.
+        if let Some(name) = request
+            .properties
+            .keys()
+            .find(|n| n.eq_ignore_ascii_case(SCRIPT_SOURCE))
+        {
+            // When the instance is known from this run's read, every change is reported
+            // `planned`; the lookup is the adapter's own memory, not a call to Studio.
+            let known = self.revisions().find_path(sid, &request.path);
+            if let Some((key, tracked)) = known
+                && let InstanceKey::UniqueId(uid) = &key
+                && draft
+                    .instance(request, &key, uid, tracked.revision.clone())
+                    .is_err()
+            {
+                draft = Draft::new(request);
+            }
+            return draft.fail(errors::script_source_refused(sid, &request.path, name));
+        }
 
         // The baseline from this run's read (0007 rule 9). Nothing is sent without one.
         let Some((key, tracked)) = self.revisions().find_path(sid, &request.path) else {

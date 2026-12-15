@@ -505,3 +505,37 @@ async fn e2e_no_fake_is_left_after_the_daemons_stop() {
     shutdown(&address, &mut daemon).await;
     all_fakes_gone(&log).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_a_write_naming_source_is_permission_denied_before_studio() {
+    // Rik's call (2026-12-15): a script's Source is script sync's to write (roadmap 1.6).
+    let (_a, log, _d, _p, mut c) = session("normal", AccessLevel::ReadWrite).await;
+    revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
+    let sent = log.lines().len();
+    let input = json!({
+        "studio_id": STUDIO,
+        "path": ROUND_TRIP,
+        "properties": { "Source": "print('hi')", "Transparency": 0.5 }
+    });
+    for dry_run in [false, true] {
+        let mut request = c.request("studio.set_properties", 1, input.clone());
+        request.dry_run = dry_run;
+        let result = c.call(&request).await.unwrap();
+        assert_eq!(
+            kind(&result),
+            (Status::Failed, ErrorCode::PermissionDenied),
+            "{result:#?}"
+        );
+        assert_eq!(result.dry_run, dry_run);
+        let details = result.errors[0].details.as_ref().unwrap();
+        assert_eq!(details["reason"], "script_source_until_1_6");
+        assert_eq!(details["property"], "Source");
+        assert_eq!(
+            states(&result),
+            [ChangeState::Planned, ChangeState::Planned]
+        );
+        OperationResult::from_json(&serde_json::to_string(&result).unwrap())
+            .expect("the client's result is a valid envelope");
+    }
+    assert_eq!(log.lines().len(), sent, "nothing reached Studio's server");
+}

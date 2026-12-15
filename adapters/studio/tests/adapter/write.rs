@@ -778,3 +778,80 @@ async fn write_with_the_value_precheck_skipped_is_caught_by_the_template() {
     assert_eq!(log.count(LUAU_WRITE), 1);
     a.shutdown().await;
 }
+
+/// Asserts `r` is the refusal of a script's `Source` (Rik's call, 2026-12-15): `failed`,
+/// `permission_denied`, naming the property and the reason.
+fn source_refused(r: &OperationResult, property: &str) {
+    assert_eq!(r.status, Status::Failed, "{r:#?}");
+    assert_eq!(only_error(r), ErrorCode::PermissionDenied);
+    assert!(!r.errors[0].retriable);
+    assert!(
+        r.errors[0].message.contains("script sync (roadmap 1.6)"),
+        "{}",
+        r.errors[0].message
+    );
+    let details = r.errors[0].details.as_ref().unwrap();
+    assert_eq!(details["reason"], "script_source_until_1_6");
+    assert_eq!(details["property"], property);
+    assert_eq!(details["path"], ROUND_TRIP);
+    assert_eq!(r.revision_after, None);
+}
+
+#[tokio::test]
+async fn write_naming_source_is_permission_denied_and_calls_nothing() {
+    let log = LogDir::new();
+    let a = adapter("normal", &log);
+    let current = read(&a, ROUND_TRIP).await;
+    let calls = log.lines().len();
+    let request = write(vec![
+        ("Source", PropertyValue::String("print('hi')".into())),
+        ("Transparency", PropertyValue::Number(0.5)),
+    ]);
+    for dry_run in [false, true] {
+        let r = checked(a.set_properties(&request, None, dry_run).await, dry_run);
+        source_refused(&r, "Source");
+        // Every change is planned: nothing was sent, so nothing landed.
+        assert_eq!(states(&r), [ChangeState::Planned, ChangeState::Planned]);
+        assert_eq!(r.revision_before.as_ref(), Some(&current));
+    }
+    // Any spelling of the name is refused the same way.
+    let r = checked(
+        a.set_properties(
+            &write(vec![("source", PropertyValue::String(String::new()))]),
+            None,
+            false,
+        )
+        .await,
+        false,
+    );
+    source_refused(&r, "source");
+    // No inspect_instance, no execute_luau: not one request after the read.
+    assert_eq!(log.lines().len(), calls, "{:#?}", log.lines());
+    // The baseline is untouched, so the same instance still writes.
+    let r = checked(
+        a.set_properties(&transparency(0.5), Some(&current), false)
+            .await,
+        false,
+    );
+    assert_eq!(r.status, Status::Succeeded, "{r:#?}");
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn write_naming_source_without_a_read_is_permission_denied_and_starts_nothing() {
+    let log = LogDir::new();
+    let a = adapter("normal", &log);
+    let r = checked(
+        a.set_properties(
+            &write(vec![("Source", PropertyValue::String("--".into()))]),
+            None,
+            false,
+        )
+        .await,
+        false,
+    );
+    source_refused(&r, "Source");
+    assert!(r.changes.is_empty(), "no instance known, so no change");
+    assert!(log.lines().is_empty(), "{:#?}", log.lines());
+    a.shutdown().await;
+}
