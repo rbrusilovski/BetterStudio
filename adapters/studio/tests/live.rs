@@ -973,6 +973,11 @@ async fn live_typed_values() {
     live.finish().await;
 }
 
+/// The Transparency the person types during `live_atomicity`.
+const PERSON_VALUE: f64 = 0.95;
+/// Makes a hands-on prompt stand out in the test output.
+const BANNER: &str = "################################################################";
+
 /// Hands-on: a copy of the write template with a 3-second busy loop (no yield) between its
 /// baseline check and its first write, sent through the test's own client while the person
 /// edits RoundTrip.Transparency in Studio. Records what happened to the edit.
@@ -998,22 +1003,47 @@ async fn live_atomicity() {
     assert!(code.contains(anchor));
     let code = code.replacen(anchor, &format!("{busy}{anchor}"), 1);
     let raw = RawClient::start().await;
-    say("live_atomicity: in 5 seconds Studio freezes for 3 seconds.");
-    say(
-        "Select Workspace.FixtureLab.RoundTrip in Studio and be ready to type a Transparency of 0.95.",
-    );
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    say("edit RoundTrip.Transparency in Studio now (type 0.95 and press Enter)");
+    let heads_up = "live_atomicity NEEDS YOU: select Workspace.FixtureLab.RoundTrip in Studio's \
+        Explorer and click into Transparency in the Properties window. When told, type 0.95 and \
+        press Enter. Studio will freeze for about 3 seconds while the test writes.";
+    say(&format!("{BANNER}\n[live] {heads_up}\n[live] {BANNER}"));
+    for left in (1..=10).rev() {
+        if left == 10 || left == 5 {
+            say(&format!("{left} s to go. {heads_up}"));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    say(&format!(
+        "{BANNER}\n[live] NOW: type 0.95 into RoundTrip.Transparency and press Enter\n[live] {BANNER}"
+    ));
     let sent = Instant::now();
     let reply = raw.luau(&live.studio_id, "Edit", &code).await;
     let chunk_ms = ms(sent);
     raw.close().await;
+    // Wait for the person's edit to land after the chunk, reading back once a second and
+    // reminding them now and then, for up to twice BETTERSTUDIO_LIVE_WAIT_SECONDS.
+    let wait = Duration::from_secs(2 * wait_seconds());
     say(&format!(
-        "the chunk returned after {chunk_ms} ms; finish your edit now, reading back in {} s",
-        wait_seconds()
+        "the chunk returned after {chunk_ms} ms. If you haven't yet, type 0.95 into \
+         RoundTrip.Transparency and press Enter now: waiting up to {} s for it",
+        wait.as_secs()
     ));
-    tokio::time::sleep(Duration::from_secs(wait_seconds())).await;
-    let after = live.read(ROUND_TRIP).await.expect("read after");
+    let waited = Instant::now();
+    let mut reminded = Instant::now();
+    let after = loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let after = live.read(ROUND_TRIP).await.expect("read after");
+        if luau::near(number(&after, "Transparency"), PERSON_VALUE) || waited.elapsed() >= wait {
+            break after;
+        }
+        if reminded.elapsed() >= Duration::from_secs(10) {
+            reminded = Instant::now();
+            say(&format!(
+                "still waiting ({} s left): type 0.95 into RoundTrip.Transparency and press Enter",
+                wait.saturating_sub(waited.elapsed()).as_secs()
+            ));
+        }
+    };
     let answer = reply["text"]
         .as_str()
         .map(|t| luau::parse_reply(t, &params));
@@ -1034,7 +1064,8 @@ async fn live_atomicity() {
                 Ok(TemplateReply::Steps { steps, .. }) => steps[0].readback.clone(),
                 _ => None,
             }),
-            "note": "Expected: Studio froze during the chunk, the written value landed, and the person's edit (0.95) landed after it. A conflict means the edit landed before the chunk started: retry.",
+            "final_is_person": luau::near(final_value, PERSON_VALUE),
+            "note": "Expected: Studio froze during the chunk, the written value landed, and the person's edit (0.95) landed after it. A conflict means the edit landed before the chunk started: retry. A final value equal to the written one means no edit landed: inconclusive, retry.",
         }),
     );
     live.restore(
@@ -1059,6 +1090,18 @@ async fn live_atomicity() {
         ),
         _ => panic!("the template's write didn't apply: {reply}"),
     }
+    // The person's edit must have landed after the chunk; if Transparency is still the
+    // written value, nothing about interleaving was tested.
+    assert!(
+        !luau::near(final_value, written),
+        "inconclusive: no edit from the person landed (Transparency is still the written \
+         {written}); run live_atomicity again and type 0.95 when asked"
+    );
+    assert!(
+        luau::near(final_value, PERSON_VALUE),
+        "Transparency ended as {final_value}, neither the written {written} nor the person's \
+         {PERSON_VALUE}: {reply}"
+    );
     live.finish().await;
 }
 
