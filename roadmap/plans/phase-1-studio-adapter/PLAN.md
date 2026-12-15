@@ -107,9 +107,9 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 6.1 | Live tests written (`#[ignore = "needs live Studio"]`) | [x] | PASS, 72e325a: live.rs 9 tests #[ignore = "needs live Studio"] plus 2 guard tests against the fake; with no Studio the live run fails at once with a reason, no  |
 | 6.2 | Live run on macOS (Rik) | [x] | PASS run 2 at 2c009e7 (8 + offline); run 1 fixed; evidence/macos-2026-12-14-run2/ |
 | 6.3 | Live run on Windows | [ ] | |
-| 7.1 | Move the fixture checker, pin evidence links, CI job | [ ] | |
-| 7.2 | Delete `spikes/studio-bridge/` | [ ] | |
-| 8.1 | Full local check and push | [ ] | |
+| 7.1 | Move the fixture checker, pin evidence links, CI job | [x] | PASS: checker moved, links pinned, CI fixtures job green at cde895a |
+| 7.2 | Delete `spikes/studio-bridge/` | [x] | PASS: cde895a spike deleted; stack-0.4 untouched; CI green |
+| 8.1 | Full local check and push | [x] | PASS: full chain incl. fixtures and checker tests; pushed |
 | 8.2 | Open the PR | [ ] | |
 | 8.3 | Boss review and deep PR review (standard) | [ ] | |
 | 8.4 | Update the progress sheet | [ ] | |

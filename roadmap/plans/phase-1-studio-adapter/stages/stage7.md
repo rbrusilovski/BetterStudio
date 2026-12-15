@@ -27,14 +27,14 @@ Follow `spikes/studio-bridge/README.md`, "Before deleting this folder", steps 1â
 - *Pass signal:* local suites `OK` / `pass`, an empty grep, zero failed `cat-file` checks (the worker prints the count checked), and the job's conclusion `success` read with `gh api repos/rbrusilovski/BetterStudio/actions/runs/<run>/jobs`.
 
 **Completion criteria:**
-- [ ] Move commit is mechanical (`git show --stat` shows renames only)
-- [ ] Suites pass locally and in CI; no Rust job slowed or skipped
-- [ ] No relative link into the spike remains; every pinned link's file exists at the commit
-- [ ] No new npm or Python dependency
+- [x] Move commit is mechanical (`git show --stat` shows renames only)
+- [x] Suites pass locally and in CI; no Rust job slowed or skipped
+- [x] No relative link into the spike remains; every pinned link's file exists at the commit
+- [x] No new npm or Python dependency
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS: c3120cb (mechanical move, 7 renames, 0 lines), 17d1422, d0c164a, 305f0be (links pinned to f0281a1, 33 paths checked with git cat-file), 17a87f6 (CI fixtures job), 121d9fc. CI run at cde895a: fixtures job success (Roblox 3 tests OK, Blender 6 OK, checker node --test 25 pass 0 fail); rust (windows-latest) and rust (macos-latest) success.
 
 ---
 
@@ -50,10 +50,10 @@ Follow `spikes/studio-bridge/README.md`, "Before deleting this folder", steps 1â
 - *Pass signal:* `CHAIN-OK`, and the grep output has no relative path (the worker quotes it).
 
 **Completion criteria:**
-- [ ] Folder deleted in one mechanical commit
-- [ ] Chain and CI green
-- [ ] `docs/survey/0.1-evidence/2.1-git-grep.txt` left as it is (a recorded command output, not a link)
+- [x] Folder deleted in one mechanical commit
+- [x] Chain and CI green
+- [x] `docs/survey/0.1-evidence/2.1-git-grep.txt` left as it is (a recorded command output, not a link)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS: cde895a (mechanical delete, 65 files); spikes/stack-0.4 untouched; no relative link into spikes/studio-bridge left; worker chain 401 passed, 0 failed, 9 ignored; CI green at cde895a on all three jobs. e95689a fixes the Twins row in fixtures/roblox/README.md from live run 2.

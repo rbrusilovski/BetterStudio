@@ -20,12 +20,12 @@ The draft PR is opened early, after worker-1.3a's review (see [`../boss/BOSS.md`
 - *Pass signal:* `CHAIN-OK` printed (Linux; CI covers Windows and macOS), and `git ls-remote origin <branch>` shows the local HEAD.
 
 **Completion criteria:**
-- [ ] Chain prints `CHAIN-OK`
-- [ ] Pushed; remote HEAD equals local HEAD
+- [x] Chain prints `CHAIN-OK`
+- [x] Pushed; remote HEAD equals local HEAD
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS at the stage 7 head: fmt, clippy, cargo test --workspace (401 passed, 0 failed, 9 ignored live), sdk with test-preserve-order, 0.4 manifest loads, Roblox unittest OK (3), Blender OK (6), checker npm ci + node --test 25 pass 0 fail. Pushed.
 
 ---
 
