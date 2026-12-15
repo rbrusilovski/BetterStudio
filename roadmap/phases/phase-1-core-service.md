@@ -15,7 +15,7 @@ Two agent clients each complete a read → edit → test loop on the fixture pla
 
 ## Before deleting a spike
 
-Decision 0004 rule 2 has the Phase 1 PR that replaces a spike delete it. `spikes/studio-bridge/` still holds the fixture checker, and decision 0001 and the 0.2 survey link to its 0.6 evidence on `main`. Read [its README's "Before deleting this folder"](../../spikes/studio-bridge/README.md#before-deleting-this-folder) first.
+Decision 0004 rule 2 has the Phase 1 PR that replaces a spike delete it. Roadmap 1.3 retired the 0.2 spike, `spikes/studio-bridge/`: its fixture checker moved to [`fixtures/roblox/checker/`](../../fixtures/roblox/checker/), CI's `fixtures` job runs the fixture tests, and links to its evidence point at commit `f0281a1`. `spikes/stack-0.4/` remains.
 
 ## Subphases
 
