@@ -91,7 +91,7 @@ test("fixtureWindowKind sorts Studio windows by file name, so scripts stay off p
   assert.equal(fixtureWindowKind("fixture-run-a.rbxlx", true), "other");
 });
 test("manifestProblems accepts the committed manifest", () => {
-  const m = JSON.parse(readFileSync(new URL("../../fixtures/roblox/fixture-place.manifest.json", import.meta.url), "utf8"));
+  const m = JSON.parse(readFileSync(new URL("../fixture-place.manifest.json", import.meta.url), "utf8"));
   assert.deepEqual(manifestProblems(m), []);
 });
 test("manifestProblems names what is wrong with a manifest's shape, so the check can refuse it instead of reporting a mismatch", () => {

@@ -55,7 +55,7 @@ async function finish(code, message) {
 
 let manifest;
 try {
-  manifest = JSON.parse(readFileSync(resolve(HERE, option("--manifest", "../../fixtures/roblox/fixture-place.manifest.json")), "utf8"));
+  manifest = JSON.parse(readFileSync(resolve(HERE, option("--manifest", "../fixture-place.manifest.json")), "utf8"));
 } catch (e) {
   await finish(2, `manifest unreadable: ${e.message}`);
 }

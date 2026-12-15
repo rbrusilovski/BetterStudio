@@ -1,17 +1,20 @@
-// Shared helpers for the 0.2 Studio bridge spike. Throwaway code.
+// Shared helpers for the fixture checker, first written for the 0.2 Studio bridge spike.
 // Starts Roblox Studio's built-in MCP server (StudioMCP) over stdio and wraps tool calls
 // with timing, timeouts and a structured result.
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { writeFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
-// EVIDENCE_DIR (optional, resolved against this folder) sends a run's evidence to its own folder, so a re-run on
-// another machine or place doesn't overwrite the committed macOS evidence. Unset, nothing changes.
-export const EVIDENCE = process.env.EVIDENCE_DIR ? resolve(HERE, process.env.EVIDENCE_DIR) : join(HERE, "evidence");
+// Reports go to a folder outside the repo, so a check never leaves files to commit by mistake. EVIDENCE_DIR
+// (optional, resolved against this folder) sends them somewhere else.
+export const EVIDENCE = process.env.EVIDENCE_DIR
+  ? resolve(HERE, process.env.EVIDENCE_DIR)
+  : join(tmpdir(), "betterstudio-fixture-check");
 export const STUDIO_MCP =
   process.env.STUDIO_MCP_PATH ?? "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP";
 export const DEFAULT_TIMEOUT_MS = 30_000;
