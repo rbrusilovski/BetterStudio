@@ -391,7 +391,7 @@ pub fn not_writable(studio_id: &str, path: &str) -> OperationError {
 /// The details `reason` of [`script_source_refused`].
 pub const SCRIPT_SOURCE_REASON: &str = "script_source_until_1_6";
 
-/// A write naming a script's `Source`: refused until script sync (roadmap 1.6) owns script
+/// A write naming a script's `Source` or `LinkedSource`: refused until script sync (roadmap 1.6) owns script
 /// writes (0007 rules 7, 12 and 13), before anything is sent to Studio.
 pub fn script_source_refused(studio_id: &str, path: &str, property: &str) -> OperationError {
     error(
@@ -763,5 +763,16 @@ mod tests {
         assert_eq!(d["reason"], "script_source_until_1_6");
         assert_eq!(d["property"], "Source");
         assert_eq!(d["path"], "Workspace.Door.Script");
+    }
+
+    #[test]
+    fn linked_source_is_permission_denied_until_1_6() {
+        let e = script_source_refused("<studio-id-1>", "Workspace.Door.Script", "LinkedSource");
+        assert_eq!(e.code, ErrorCode::PermissionDenied);
+        assert!(!e.retriable);
+        assert!(e.message.contains("LinkedSource"), "{}", e.message);
+        let d = e.details.unwrap();
+        assert_eq!(d["reason"], "script_source_until_1_6");
+        assert_eq!(d["property"], "LinkedSource");
     }
 }
