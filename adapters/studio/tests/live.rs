@@ -26,7 +26,9 @@ use std::time::{Duration, Instant};
 use betterstudio_adapter_studio::connection::launch::plan_from_env;
 use betterstudio_adapter_studio::connection::{ConnectionConfig, LaunchCommand, LaunchPlan};
 use betterstudio_adapter_studio::contract::{ContractReport, ToolEntry, ToolStatus};
-use betterstudio_adapter_studio::luau::{self, Params, PropertyValue, Step};
+use betterstudio_adapter_studio::luau::{
+    self, Params, PropertyValue, Step, StepStatus, TemplateReply,
+};
 use betterstudio_adapter_studio::{
     ReadOutput, ReadRequest, SetPropertiesRequest, StudioAdapter, WriteOutcome,
 };
@@ -757,7 +759,7 @@ async fn live_atomicity() {
     };
     let code = luau::fill(&params).expect("fill the template");
     let busy = "local bsStart = os.clock()\nwhile os.clock() - bsStart < 3 do end\n";
-    let anchor = "-- 3. One recording";
+    let anchor = "-- 3. One undo step";
     assert!(code.contains(anchor));
     let code = code.replacen(anchor, &format!("{busy}{anchor}"), 1);
     let raw = RawClient::start().await;
@@ -777,9 +779,10 @@ async fn live_atomicity() {
     ));
     tokio::time::sleep(Duration::from_secs(wait_seconds())).await;
     let after = live.read(ROUND_TRIP).await.expect("read after");
-    let parsed = reply["text"]
+    let answer = reply["text"]
         .as_str()
-        .map(|t| format!("{:?}", luau::parse_reply(t, &params)));
+        .map(|t| luau::parse_reply(t, &params));
+    let parsed = answer.as_ref().map(|a| format!("{a:?}"));
     let final_value = number(&after, "Transparency");
     live.evidence.set(
         "atomicity",
@@ -800,16 +803,22 @@ async fn live_atomicity() {
         vec![("Transparency", PropertyValue::Number(original))],
     )
     .await;
-    assert!(
-        parsed.as_deref().is_some_and(|p| p.starts_with("Ok(")),
-        "the template's answer didn't parse: {reply}"
-    );
+    // Only a write that applied proves anything about interleaving.
+    match answer {
+        Some(Ok(TemplateReply::Steps { steps, .. }))
+            if steps.iter().all(|s| s.status == StepStatus::Applied) => {}
+        Some(Ok(TemplateReply::Conflict(_))) => panic!(
+            "conflict: the person's edit landed before the chunk started, so nothing was written; run live_atomicity again and edit only after the prompt: {reply}"
+        ),
+        _ => panic!("the template's write didn't apply: {reply}"),
+    }
     live.finish().await;
 }
 
-/// Undo waypoints added by one probe with a build read, one read and one write. Records Studio's
-/// `ChangeHistoryService:GetCanUndo()` after each, then asks the person to press Undo once and
-/// records whether it undid the write.
+/// Undo waypoints added by one probe with a build read, one read and one two-property write.
+/// Records Studio's `ChangeHistoryService:GetCanUndo()` after each, then asks the person to press
+/// Undo once, checks that both written properties reverted, and records the undone step's name
+/// from `GetCanRedo()` in a separate call.
 #[tokio::test]
 #[ignore = "needs live Studio"]
 async fn live_undo_cost() {
@@ -830,38 +839,58 @@ async fn live_undo_cost() {
         .push(json!({ "after": "read", "undo": raw.luau(&live.studio_id, "Edit", measure).await }));
     raw.close().await;
     let original = number(&read, "Transparency");
+    let anchored = read.properties["Anchored"].as_bool().expect("Anchored");
     let written = if original < 0.5 { 0.7 } else { 0.3 };
     let w = live
         .write(
             ROUND_TRIP,
-            vec![("Transparency", PropertyValue::Number(written))],
+            vec![
+                ("Anchored", PropertyValue::Bool(!anchored)),
+                ("Transparency", PropertyValue::Number(written)),
+            ],
         )
         .await;
-    steps
-        .push(json!({ "after": "write (not measured, so Undo acts on it)", "status": w.status() }));
+    steps.push(json!({ "after": "write of Anchored and Transparency (not measured, so Undo acts on it)", "status": w.status() }));
     say(&format!(
-        "live_undo_cost: press Undo once in Studio now (Ctrl+Z, or Cmd+Z on a Mac), then note what the Edit menu said it undid. Reading back in {} s.",
+        "live_undo_cost: press Undo once in Studio now (Cmd+Z on a Mac, Ctrl+Z on Windows). Reading back in {} s.",
         wait_seconds()
     ));
     tokio::time::sleep(Duration::from_secs(wait_seconds())).await;
+    // The undone step's name, from Studio itself, in its own call (it adds no undo step).
+    let raw = RawClient::start().await;
+    let redo = "local CHS = game:GetService(\"ChangeHistoryService\")\n\
+        local ok, can, name = pcall(function() return CHS:GetCanRedo() end)\n\
+        return game:GetService(\"HttpService\"):JSONEncode({ ok = ok, can_redo = can, redo_name = if name == nil then \"nil\" else tostring(name) })";
+    let redo_reply = raw.luau(&live.studio_id, "Edit", redo).await;
+    raw.close().await;
     let after = live.read(ROUND_TRIP).await.expect("read after Undo");
     let now = number(&after, "Transparency");
+    let transparency_reverted = luau::near(now, original);
+    let anchored_reverted = after.properties["Anchored"] == json!(anchored);
     live.evidence.set("steps", json!(steps));
     live.evidence.set(
         "after_one_undo",
         json!({
             "transparency": now,
-            "undo_reverted_the_write": luau::near(now, original),
-            "still_written": luau::near(now, written),
-            "note": "The person reports what Undo said it undid; the boss records it next to this file.",
+            "anchored": after.properties["Anchored"],
+            "transparency_reverted": transparency_reverted,
+            "anchored_reverted": anchored_reverted,
+            "redo": redo_reply,
         }),
     );
     live.restore(
         ROUND_TRIP,
-        vec![("Transparency", PropertyValue::Number(original))],
+        vec![
+            ("Anchored", PropertyValue::Bool(anchored)),
+            ("Transparency", PropertyValue::Number(original)),
+        ],
     )
     .await;
     assert_eq!(w.status(), Status::Succeeded, "{:#?}", w.errors);
+    assert!(
+        transparency_reverted && anchored_reverted,
+        "one Undo didn't revert the whole write (Transparency reverted: {transparency_reverted}, Anchored reverted: {anchored_reverted}); redo: {redo_reply}"
+    );
     live.finish().await;
 }
 

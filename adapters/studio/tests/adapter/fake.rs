@@ -96,13 +96,15 @@ fn every_fixture_parses_and_names_its_source() {
                 .unwrap_or_else(|e| panic!("{} doesn't parse: {e}", path.display()));
             let file = v["source"]["file"].as_str().unwrap_or("");
             let commit = v["source"]["commit"].as_str().unwrap_or("");
-            assert!(
+            // The spikes' evidence, or a live run's evidence under the 1.3 plan.
+            let (spike, live) = (
                 file.starts_with("spikes/studio-bridge/evidence/"),
-                "{} names no source file",
-                path.display()
+                file.starts_with("roadmap/plans/phase-1-studio-adapter/evidence/"),
             );
+            assert!(spike || live, "{} names no source file", path.display());
             assert!(
-                commit == "bbb6a23" || commit == "f0281a1",
+                (spike && (commit == "bbb6a23" || commit == "f0281a1"))
+                    || (live && commit == "4377610"),
                 "{} names no source commit",
                 path.display()
             );
@@ -112,5 +114,57 @@ fn every_fixture_parses_and_names_its_source() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 20);
+    assert_eq!(seen, 21);
+}
+
+#[tokio::test]
+async fn the_write_answers_name_the_recording_that_held_them() {
+    // The fake's canned template answers parse with the adapter's own parser: Studio's per-call
+    // recording by default (what Studio's MCP server does, macOS run 1), the template's own when
+    // `write_no_wrapper` says no per-call recording is open.
+    use betterstudio_adapter_studio::luau::{
+        Params, PropertyValue, Recording, Step, TemplateReply, fill, parse_reply,
+    };
+    let params = |property: &str| Params {
+        path: "Workspace.FixtureLab.RoundTrip".into(),
+        class_name: "Part".into(),
+        steps: vec![Step {
+            property: property.into(),
+            value: PropertyValue::Number(0.5),
+            baseline: None,
+        }],
+    };
+    for (scenario, property, expected) in [
+        ("write_ok", "Transparency", Recording::Studio),
+        ("write_first_fails", "Transparency", Recording::Studio),
+        ("write_no_wrapper", "Transparency", Recording::OwnCommitted),
+        (
+            "write_no_wrapper",
+            "NotARealProperty",
+            Recording::OwnCancelled,
+        ),
+    ] {
+        let log = LogDir::new();
+        let (client, mut child) = rmcp_client(scenario, &log).await;
+        let p = params(property);
+        let args = serde_json::json!({
+            "studio_id": "<studio-id-1>",
+            "datamodel_type": "Edit",
+            "code": fill(&p).unwrap(),
+        });
+        let reply = client
+            .call_tool(
+                CallToolRequestParams::new("execute_luau")
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        let text = reply.content[0].as_text().unwrap().text.clone();
+        let TemplateReply::Steps { recording, .. } = parse_reply(&text, &p).unwrap() else {
+            panic!("{scenario}: {text}");
+        };
+        assert_eq!(recording, expected, "{scenario} {property}: {text}");
+        client.cancel().await.unwrap();
+        let _ = child.wait().await;
+    }
 }

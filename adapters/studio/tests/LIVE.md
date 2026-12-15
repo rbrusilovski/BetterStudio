@@ -84,9 +84,12 @@ The tests take a few minutes. Watch the terminal for lines starting `[live]`:
   `Workspace.FixtureLab.RoundTrip` in the Explorer and get ready to type in the Properties window.
   When it says "edit RoundTrip.Transparency in Studio now", type `0.95` into Transparency and press
   Enter. Studio should be unresponsive for about 3 seconds while the test's write runs; note whether
-  your edit went in during the freeze or only after it.
+  your edit went in during the freeze or only after it. The test fails unless its own write applied;
+  if it fails with "conflict", your edit landed before the chunk started: run it again and edit only
+  after the prompt.
 - **`live_undo_cost`**: when it says "press Undo once in Studio now", click in Studio and press
-  Ctrl+Z (Cmd+Z on a Mac) **once**. Note what Studio's Edit menu or undo toast said it undid.
+  Cmd+Z on a Mac or Ctrl+Z on Windows **once**. That's all: the test checks that both properties it
+  wrote went back and asks Studio itself for the name of the undone step.
 - **`live_player_input_probe`**: starts a playtest, walks the character to the door, presses E and
   stops the playtest. Don't touch Studio while it runs. If it fails and the playtest is still
   running, stop it with Studio's Stop button.
@@ -135,8 +138,8 @@ hangs or reports a call as `internal`. Note whether Studio showed any sign-in or
    - the evidence folder;
    - the terminal output of steps 4 and 5 (copy it, or `2>&1 | tee` it into a file outside the repo);
    - Studio's build (Help > About, or `probe.studio.value.build` in `live_smoke.json`);
-   - your notes on the two hands-on steps: whether your Transparency edit landed during or after the
-     freeze, and what one Undo undid;
+   - your note on `live_atomicity`: whether your Transparency edit landed during or after the
+     freeze;
    - for Windows: that `BETTERSTUDIO_STUDIO_MCP` was unset (`live_smoke.json`'s `launch` reads
      `default: cmd.exe /c <LOCALAPPDATA>\Roblox\mcp.bat`), and whether any `StudioMCP.exe` was still
      running in Task Manager after the tests ended.

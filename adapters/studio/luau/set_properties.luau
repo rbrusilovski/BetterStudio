@@ -1,11 +1,12 @@
--- betterstudio:set_properties v1 (decision 0007 rule 10). Run by studio.set_properties through
+-- betterstudio:set_properties v2 (decision 0007 rule 10). Run by studio.set_properties through
 -- execute_luau in the Edit data model. Its only input is the JSON document the adapter puts
 -- between the long brackets on the PARAMS line; agent input never becomes Luau code. The chunk
 -- never yields, so nothing else in Studio runs between its check and its writes. It answers with
 -- one JSON document: { conflict = ... }, { refused = ... } or { steps = ..., recording = ... },
--- always with the template version.
+-- always with the template version. recording is "studio" (Studio's per-call recording held the
+-- write), "own_committed" or "own_cancelled" (no per-call recording, so the template opened one).
 local PARAMS = __BETTERSTUDIO_PARAMS__
-local TEMPLATE = "set_properties/1"
+local TEMPLATE = "set_properties/2"
 local TOLERANCE = 1e-6
 local HttpService = game:GetService("HttpService")
 local ChangeHistoryService = game:GetService("ChangeHistoryService")
@@ -131,10 +132,16 @@ if #conflicts > 0 then
 	return answer({ conflict = conflicts })
 end
 
--- 3. One recording, so Studio's undo reverts exactly what this write applied.
-local recording = ChangeHistoryService:TryBeginRecording("BetterStudio set_properties")
-if recording == nil then
-	return answer({ refused = { reason = "recording_unavailable" } })
+-- 3. One undo step for the whole write. Studio's MCP server wraps each execute_luau call in its
+-- own "Assistant" recording, already open here; that step is the write's undo step, and a
+-- nested TryBeginRecording would return nil. Only without it does the template open its own.
+local studioRecording = ChangeHistoryService:IsRecordingInProgress()
+local recording = nil
+if not studioRecording then
+	recording = ChangeHistoryService:TryBeginRecording("BetterStudio set_properties")
+	if recording == nil then
+		return answer({ refused = { reason = "recording_unavailable" } })
+	end
 end
 
 -- 4. Apply in order, each under pcall, stopping at the first failure.
@@ -170,12 +177,18 @@ for _, s in ipairs(steps) do
 	end
 end
 
--- 6. Commit what landed, or cancel an empty recording.
-if applied > 0 then
-	ChangeHistoryService:FinishRecording(recording, Enum.FinishRecordingOperation.Commit)
-else
-	ChangeHistoryService:FinishRecording(recording, Enum.FinishRecordingOperation.Cancel)
+-- 6. Studio's recording closes itself after the call. Our own: commit what landed, or cancel an
+-- empty one.
+local recordingUsed = "studio"
+if recording ~= nil then
+	if applied > 0 then
+		ChangeHistoryService:FinishRecording(recording, Enum.FinishRecordingOperation.Commit)
+		recordingUsed = "own_committed"
+	else
+		ChangeHistoryService:FinishRecording(recording, Enum.FinishRecordingOperation.Cancel)
+		recordingUsed = "own_cancelled"
+	end
 end
 
--- 7. Per-step status, read-back values and the template version.
-return answer({ steps = steps, recording = if applied > 0 then "committed" else "cancelled" })
+-- 7. Per-step status, read-back values, which recording held the write, and the template version.
+return answer({ steps = steps, recording = recordingUsed })

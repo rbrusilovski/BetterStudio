@@ -468,6 +468,37 @@ async fn write_recording_unavailable_applies_nothing() {
 }
 
 #[tokio::test]
+async fn write_in_the_templates_own_recording_reports_the_same() {
+    // With no per-call recording open (`write_no_wrapper`), the template opens its own; the
+    // result is the same as with Studio's recording (`write_ok`).
+    for scenario in ["write_ok", "write_no_wrapper"] {
+        let log = LogDir::new();
+        let a = adapter(scenario, &log);
+        let before = read(&a, ROUND_TRIP).await;
+        let r = checked(
+            a.set_properties(&transparency(0.5), Some(&before), false)
+                .await,
+            false,
+        );
+        assert_eq!(r.status, Status::Succeeded, "{scenario}: {r:#?}");
+        assert_eq!(states(&r), [ChangeState::Verified], "{scenario}");
+        assert!(r.revision_after.is_some(), "{scenario}");
+        let r = checked(
+            a.set_properties(
+                &write(vec![("NotARealProperty", PropertyValue::Number(1.0))]),
+                None,
+                false,
+            )
+            .await,
+            false,
+        );
+        assert_eq!(r.status, Status::Failed, "{scenario}: {r:#?}");
+        assert_eq!(states(&r), [ChangeState::Planned], "{scenario}");
+        a.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn write_without_execute_luau_is_capability_unavailable() {
     let log = LogDir::new();
     let a = adapter("tool_missing", &log);

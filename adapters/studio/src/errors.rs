@@ -271,9 +271,9 @@ pub fn missing_property(path: &str, property: &str) -> OperationError {
     )
 }
 
-/// A path that names more than one instance (0007 rule 8). `matches` lists each one (path and
-/// class); `known_unique_ids` holds the `uniqueId`s Studio returned for them, which may be fewer
-/// than the matches (a path read can return only one of several).
+/// A path that names more than one instance (0007 rule 8). `matches` lists each one: path and
+/// class, and its `uniqueId` when the caller has it (`inspect_instance` returns every match with
+/// its `uniqueId`; the tree search gives none). `known_unique_ids` holds the `uniqueId`s known.
 pub fn ambiguous_path(
     studio_id: &str,
     path: &str,
@@ -421,14 +421,12 @@ pub fn step_failed(path: &str, property: &str, text: &str) -> OperationError {
     )
 }
 
-/// The template couldn't open a `ChangeHistoryService` recording (for example during a
-/// playtest), so it applied nothing.
+/// No per-call recording was open and Studio wouldn't start one for the template
+/// (`TryBeginRecording` returned nil), so it applied nothing (0007 rule 10, step 3).
 pub fn recording_unavailable(path: &str) -> OperationError {
     error(
         ErrorCode::CapabilityUnavailable,
-        format!(
-            "Studio couldn't start an undo recording for {path} (is a playtest running?), so nothing was written."
-        ),
+        format!("Studio wouldn't start an undo recording for {path}, so nothing was written."),
         json!({ "reason": "recording_unavailable", "path": path }),
         false,
     )
@@ -600,6 +598,33 @@ mod tests {
             ErrorCode::InvalidRequest,
             false,
         );
+    }
+
+    #[test]
+    fn fixture_reply_inspect_twins_is_ambiguous() {
+        // Studio answers a path that names two instances with every match and its uniqueId
+        // (macOS run 1): the ambiguous-path invalid_request, naming each match.
+        let [(tool, reply)] = recorded("inspect-twins-macos.json").try_into().unwrap();
+        assert_eq!(tool, StudioTool::InspectInstance);
+        assert_eq!(from_reply(tool, &reply, CX), None, "not an error text");
+        let path = "Workspace.FixtureLab.Twins.Twin";
+        let e = match crate::read::parse_inspect(&reply.text, "<studio-id-1>", path) {
+            Err(e) => e,
+            Ok(_) => panic!("an ambiguous path was read as one instance"),
+        };
+        assert_eq!(e.code, ErrorCode::InvalidRequest);
+        assert!(!e.retriable);
+        let d = e.details.unwrap();
+        assert_eq!(d["reason"], "ambiguous_path");
+        assert_eq!(d["path"], path);
+        assert_eq!(
+            d["matches"],
+            json!([
+                { "path": path, "class_name": "Part", "unique_id": "<unique-id-1>" },
+                { "path": path, "class_name": "Part", "unique_id": "<unique-id-2>" },
+            ])
+        );
+        assert_eq!(d["unique_ids"], json!(["<unique-id-1>", "<unique-id-2>"]));
     }
 
     #[test]

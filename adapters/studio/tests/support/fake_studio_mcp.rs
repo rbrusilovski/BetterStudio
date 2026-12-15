@@ -9,10 +9,11 @@
 //! Arguments:
 //! - `--scenario <name>`: `normal` (default), `hang`, `die_after_initialize`, `die_mid_call`,
 //!   `garbage`, `garbage_then_exit`, `tools_changed`, `tool_missing`, `list_changed`,
-//!   `no_studios`, `studio_toggle`, `changing_values`, `twins_array`, `replay`, and for the
+//!   `no_studios`, `studio_toggle`, `changing_values`, `twins_matches`, `replay`, and for the
 //!   write template `write_ok` (same as `normal`), `write_conflict`, `write_partial`,
 //!   `write_first_fails`, `write_readback_mismatch`, `write_hang`, `write_dies`,
-//!   `write_garbage`, `write_recording_unavailable`, `write_studio_gone`; and `ignore_stdin_close`, which keeps
+//!   `write_garbage`, `write_recording_unavailable`, `write_studio_gone`, `write_no_wrapper` (no
+//!   per-call recording open, so the template answers with its own); and `ignore_stdin_close`, which keeps
 //!   running for a minute after its stdin closes; `not_fixture`, whose one Studio has another
 //!   place open (no fixture marker), for the live tests' guard.
 //! - `--log <file>`: appends one line per received request (`initialize`, `tools/list`,
@@ -460,13 +461,20 @@ impl Fake {
             .iter()
             .map(|i| self.instance_json(&found, i))
             .collect();
-        if list.len() == 1 || self.scenario != "twins_array" {
-            // The fixture's README: a path read of the Twins returns only one of them.
+        if list.len() == 1 || self.scenario != "twins_matches" {
+            // Only one of several: not what Studio does (it returns every match, see
+            // `twins_matches`), kept so the tree-search check stays covered.
             (false, list[0].to_string())
         } else {
-            // Not recorded: the tool's description says several matches can come back
-            // together. `twins_array` answers with a JSON array; stage 6 records the real shape.
-            (false, Value::Array(list).to_string())
+            // What Studio answers (macOS run 1, `tests/fixtures/replies/inspect-twins-macos.json`).
+            let n = list.len();
+            let answer = json!({
+                "note": format!("Multiple instances found with path '{found}'. All {n} matches are included below."),
+                "count": n,
+                "totalFound": n,
+                "matches": list,
+            });
+            (false, answer.to_string())
         }
     }
 
@@ -557,7 +565,7 @@ impl Fake {
     /// The write template's answer, from its parameters (the JSON in the long bracket).
     fn set_properties(&mut self, code: &str) -> (bool, String) {
         let answer = |mut v: Value| {
-            v["template"] = json!("set_properties/1");
+            v["template"] = json!("set_properties/2");
             (false, v.to_string())
         };
         if self.scenario == "write_garbage" {
@@ -623,10 +631,14 @@ impl Fake {
             }
             out.push(json!({ "property": property, "status": "applied", "readback": value }));
         }
-        let recording = if applied > 0 {
-            "committed"
+        // Studio's MCP server holds every execute_luau call in its own recording (macOS run 1),
+        // so the template uses that one; `write_no_wrapper` stands for a server without it.
+        let recording = if self.scenario != "write_no_wrapper" {
+            "studio"
+        } else if applied > 0 {
+            "own_committed"
         } else {
-            "cancelled"
+            "own_cancelled"
         };
         answer(json!({ "steps": out, "recording": recording }))
     }

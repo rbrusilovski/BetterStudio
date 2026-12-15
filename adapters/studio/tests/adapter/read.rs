@@ -64,9 +64,9 @@ async fn changed_values_move_the_revision_and_say_so() {
 }
 
 #[tokio::test]
-async fn the_twins_are_refused_as_ambiguous() {
-    // As the fixture's README records, a path read of the Twins returns one of them; the tree
-    // search under the parent finds both.
+async fn the_twins_are_refused_as_ambiguous_by_the_tree_search() {
+    // If a path read returned only one of the Twins, the tree search under the parent would
+    // still find both. (Studio returns every match; see the next test.)
     let log = LogDir::new();
     let a = adapter("normal", &log);
     let err = a
@@ -95,16 +95,25 @@ async fn the_twins_are_refused_as_ambiguous() {
 
 #[tokio::test]
 async fn several_instances_from_one_path_read_name_both_ids() {
-    // The tool's description says a path matching several instances returns them together;
-    // not recorded yet (stage 6), so the fake's twins_array scenario stands in.
+    // Studio answers a path read of the Twins with both matches and their uniqueIds (macOS
+    // run 1); the fake's twins_matches scenario gives that shape.
     let log = LogDir::new();
-    let a = adapter("twins_array", &log);
+    let a = adapter("twins_matches", &log);
     let err = a
         .read(&request("Workspace.FixtureLab.Twins.Twin"))
         .await
         .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidRequest);
     let details = err.details.unwrap();
     assert_eq!(details["reason"], "ambiguous_path");
+    assert_eq!(details["matches"].as_array().unwrap().len(), 2);
+    assert_eq!(details["matches"][1]["class_name"], "Part");
+    assert_eq!(
+        details["matches"][1]["unique_id"],
+        "54312ab6-a00e-6fc0-0b30-90f9000008e7"
+    );
+    assert_eq!(log.count("tools/call search_game_tree"), 0);
+    assert!(a.revisions().is_empty());
     assert_eq!(
         details["unique_ids"],
         serde_json::json!([

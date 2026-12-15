@@ -95,6 +95,60 @@ fn parse_instance(v: &Value, requested_path: &str) -> Option<Inspected> {
     })
 }
 
+/// Reads `inspect_instance`'s answer for `path`: one instance, or, when the path names several,
+/// Studio's `{"note", "count", "totalFound", "matches": [...]}` (macOS run 1), which is refused
+/// as ambiguous with every match's path, class and `uniqueId` (0007 rule 8). Anything else is
+/// `capability_unavailable` with the text attached.
+pub(crate) fn parse_inspect(
+    text: &str,
+    studio_id: &str,
+    path: &str,
+) -> Result<Inspected, OperationError> {
+    let unexpected = || {
+        errors::unexpected_reply(
+            StudioTool::InspectInstance,
+            &crate::ToolReply {
+                is_error: false,
+                text: text.to_string(),
+            },
+            "an instance",
+        )
+    };
+    let parsed: Value = serde_json::from_str(text).map_err(|_| unexpected())?;
+    let items = match &parsed {
+        Value::Object(o) if o.contains_key("matches") => o
+            .get("matches")
+            .and_then(Value::as_array)
+            .ok_or_else(unexpected)?,
+        // Not seen from Studio; kept because the tool's description allows a plain list.
+        Value::Array(items) => items,
+        Value::Object(_) => return parse_instance(&parsed, path).ok_or_else(unexpected),
+        _ => return Err(unexpected()),
+    };
+    match items.len() {
+        0 => Err(unexpected()),
+        1 => parse_instance(&items[0], path).ok_or_else(unexpected),
+        _ => {
+            let matches = items
+                .iter()
+                .map(|i| {
+                    json!({
+                        "path": i.get("path"),
+                        "class_name": i.get("className"),
+                        "unique_id": i.get("uniqueId"),
+                    })
+                })
+                .collect();
+            let ids = items
+                .iter()
+                .filter_map(|i| i.get("uniqueId").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect();
+            Err(errors::ambiguous_path(studio_id, path, matches, ids))
+        }
+    }
+}
+
 /// Refuses input that can't be sent: empty, too long, or holding control characters.
 pub(crate) fn check_text(field: &str, value: &str, max: usize) -> Result<(), OperationError> {
     if value.is_empty() || value.len() > max || value.chars().any(char::is_control) {
@@ -210,38 +264,7 @@ impl StudioAdapter {
             ("path".to_string(), json!(path)),
         ]);
         let text = self.read_call(tool, studio_id, path, args).await?;
-        let unexpected = || {
-            errors::unexpected_reply(
-                tool,
-                &crate::ToolReply {
-                    is_error: false,
-                    text: text.clone(),
-                },
-                "an instance",
-            )
-        };
-        let parsed: Value = serde_json::from_str(&text).map_err(|_| unexpected())?;
-        match &parsed {
-            Value::Array(items) if items.len() > 1 => {
-                // Several instances came back for one path (the tool's description says it
-                // returns up to 20 when a path matches several).
-                let matches = items
-                    .iter()
-                    .map(|i| json!({ "path": i.get("path"), "class_name": i.get("className") }))
-                    .collect();
-                let ids = items
-                    .iter()
-                    .filter_map(|i| i.get("uniqueId").and_then(Value::as_str))
-                    .map(str::to_string)
-                    .collect();
-                Err(errors::ambiguous_path(studio_id, path, matches, ids))
-            }
-            Value::Array(items) if items.len() == 1 => {
-                parse_instance(&items[0], path).ok_or_else(unexpected)
-            }
-            Value::Object(_) => parse_instance(&parsed, path).ok_or_else(unexpected),
-            _ => Err(unexpected()),
-        }
+        parse_inspect(&text, studio_id, path)
     }
 
     /// Confirms with `search_game_tree` that the instance's path names exactly one instance

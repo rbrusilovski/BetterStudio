@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 pub const SET_PROPERTIES_LUAU: &str = include_str!("../luau/set_properties.luau");
 
 /// The template's version: sent in its parameters and expected back in its answer.
-pub const SET_PROPERTIES_VERSION: &str = "set_properties/1";
+pub const SET_PROPERTIES_VERSION: &str = "set_properties/2";
 
 /// The placeholder in the template that [`fill`] replaces with the long-bracket string.
 const PLACEHOLDER: &str = "__BETTERSTUDIO_PARAMS__";
@@ -358,9 +358,23 @@ pub enum TemplateReply {
     Steps {
         /// One per property sent, in order.
         steps: Vec<StepResult>,
-        /// Whether the recording was committed (something applied) or cancelled.
-        committed: bool,
+        /// Which undo recording held the write.
+        recording: Recording,
     },
+}
+
+/// Which `ChangeHistoryService` recording held a write (0007 rule 10, steps 3 and 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recording {
+    /// Studio's MCP server had its own per-call ("Assistant") recording open, so the template
+    /// opened none; Studio's step is the write's one undo step.
+    Studio,
+    /// No per-call recording was open; the template opened its own and committed it (something
+    /// applied).
+    OwnCommitted,
+    /// No per-call recording was open; the template opened its own and cancelled it (nothing
+    /// applied).
+    OwnCancelled,
 }
 
 /// Reasons the template can give for refusing.
@@ -479,17 +493,23 @@ pub fn parse_reply(text: &str, params: &Params) -> Result<TemplateReply, Operati
         });
     }
     let any_applied = out.iter().any(|s| s.status == StepStatus::Applied);
-    let committed = match recording.as_str() {
-        Some("committed") => true,
-        Some("cancelled") => false,
+    let recording = match recording.as_str() {
+        Some("studio") => Recording::Studio,
+        Some("own_committed") => Recording::OwnCommitted,
+        Some("own_cancelled") => Recording::OwnCancelled,
         _ => return Err(bad("an unknown recording state")),
     };
-    if committed != any_applied {
+    let consistent = match recording {
+        Recording::Studio => true,
+        Recording::OwnCommitted => any_applied,
+        Recording::OwnCancelled => !any_applied,
+    };
+    if !consistent {
         return Err(bad("the recording doesn't match the steps"));
     }
     Ok(TemplateReply::Steps {
         steps: out,
-        committed,
+        recording,
     })
 }
 
@@ -711,17 +731,17 @@ mod tests {
         ]);
         let text = reply(json!({
             "template": SET_PROPERTIES_VERSION,
-            "recording": "committed",
+            "recording": "studio",
             "steps": [
                 { "property": "A", "status": "applied", "readback": 1 },
                 { "property": "B", "status": "failed", "error": "B is not a valid member of Part" },
                 { "property": "C", "status": "not_reached" },
             ]
         }));
-        let TemplateReply::Steps { steps, committed } = parse_reply(&text, &p).unwrap() else {
+        let TemplateReply::Steps { steps, recording } = parse_reply(&text, &p).unwrap() else {
             panic!("steps");
         };
-        assert!(committed);
+        assert_eq!(recording, Recording::Studio);
         assert_eq!(steps[0].status, StepStatus::Applied);
         assert_eq!(steps[0].readback, Some(json!(1)));
         assert_eq!(steps[1].status, StepStatus::Failed);
@@ -749,6 +769,39 @@ mod tests {
     }
 
     #[test]
+    fn both_recording_paths_parse() {
+        // Studio's per-call recording held the write (what Studio's MCP server does, macOS run 1),
+        // whatever landed; or the template's own, committed only when something landed.
+        let p = params(vec![
+            ("A", PropertyValue::Number(1.0)),
+            ("B", PropertyValue::Number(2.0)),
+        ]);
+        let applied = json!([
+            { "property": "A", "status": "applied", "readback": 1 },
+            { "property": "B", "status": "applied", "readback": 2 },
+        ]);
+        let none = json!([
+            { "property": "A", "status": "failed", "error": "x" },
+            { "property": "B", "status": "not_reached" },
+        ]);
+        for (recording, steps, expected) in [
+            ("studio", &applied, Recording::Studio),
+            ("studio", &none, Recording::Studio),
+            ("own_committed", &applied, Recording::OwnCommitted),
+            ("own_cancelled", &none, Recording::OwnCancelled),
+        ] {
+            let text = reply(json!({
+                "template": SET_PROPERTIES_VERSION, "recording": recording, "steps": steps
+            }));
+            let TemplateReply::Steps { recording: got, .. } = parse_reply(&text, &p).unwrap()
+            else {
+                panic!("steps");
+            };
+            assert_eq!(got, expected, "{text}");
+        }
+    }
+
+    #[test]
     fn a_malformed_reply_is_internal_with_the_text() {
         let p = params(vec![
             ("A", PropertyValue::Number(1.0)),
@@ -761,14 +814,17 @@ mod tests {
         let cases = [
             "not json".to_string(),
             reply(
-                json!({ "template": "set_properties/0", "recording": "committed", "steps": ok_steps }),
+                json!({ "template": "set_properties/0", "recording": "own_committed", "steps": ok_steps }),
             ),
-            reply(json!({ "recording": "committed", "steps": ok_steps })),
+            reply(
+                json!({ "template": "set_properties/1", "recording": "committed", "steps": ok_steps }),
+            ),
+            reply(json!({ "recording": "own_committed", "steps": ok_steps })),
             reply(json!({ "template": SET_PROPERTIES_VERSION, "steps": ok_steps })),
-            reply(json!({ "template": SET_PROPERTIES_VERSION, "recording": "committed" })),
+            reply(json!({ "template": SET_PROPERTIES_VERSION, "recording": "own_committed" })),
             // An extra step.
             reply(json!({
-                "template": SET_PROPERTIES_VERSION, "recording": "committed",
+                "template": SET_PROPERTIES_VERSION, "recording": "own_committed",
                 "steps": [
                     { "property": "A", "status": "applied" },
                     { "property": "B", "status": "applied" },
@@ -777,7 +833,7 @@ mod tests {
             })),
             // Steps in another order.
             reply(json!({
-                "template": SET_PROPERTIES_VERSION, "recording": "committed",
+                "template": SET_PROPERTIES_VERSION, "recording": "own_committed",
                 "steps": [
                     { "property": "B", "status": "applied" },
                     { "property": "A", "status": "applied" },
@@ -785,7 +841,7 @@ mod tests {
             })),
             // Applied after a failure.
             reply(json!({
-                "template": SET_PROPERTIES_VERSION, "recording": "committed",
+                "template": SET_PROPERTIES_VERSION, "recording": "own_committed",
                 "steps": [
                     { "property": "A", "status": "failed", "error": "x" },
                     { "property": "B", "status": "applied" },
@@ -793,7 +849,7 @@ mod tests {
             })),
             // A failure with no error text.
             reply(json!({
-                "template": SET_PROPERTIES_VERSION, "recording": "cancelled",
+                "template": SET_PROPERTIES_VERSION, "recording": "own_cancelled",
                 "steps": [
                     { "property": "A", "status": "failed" },
                     { "property": "B", "status": "not_reached" },
@@ -801,15 +857,27 @@ mod tests {
             })),
             // Committed with nothing applied.
             reply(json!({
-                "template": SET_PROPERTIES_VERSION, "recording": "committed",
+                "template": SET_PROPERTIES_VERSION, "recording": "own_committed",
                 "steps": [
                     { "property": "A", "status": "failed", "error": "x" },
                     { "property": "B", "status": "not_reached" },
                 ]
             })),
+            // Cancelled with something applied.
+            reply(json!({
+                "template": SET_PROPERTIES_VERSION, "recording": "own_cancelled",
+                "steps": ok_steps
+            })),
+            // The version 1 recording states.
+            reply(
+                json!({ "template": SET_PROPERTIES_VERSION, "recording": "committed", "steps": ok_steps }),
+            ),
+            reply(
+                json!({ "template": SET_PROPERTIES_VERSION, "recording": "cancelled", "steps": ok_steps }),
+            ),
             // An extra field.
             reply(
-                json!({ "template": SET_PROPERTIES_VERSION, "recording": "committed", "steps": ok_steps, "extra": 1 }),
+                json!({ "template": SET_PROPERTIES_VERSION, "recording": "own_committed", "steps": ok_steps, "extra": 1 }),
             ),
             reply(
                 json!({ "template": SET_PROPERTIES_VERSION, "conflict": [{ "property": "Z", "live": 1 }] }),
@@ -845,7 +913,7 @@ mod tests {
         ] {
             assert!(!code.contains(banned), "{banned}");
         }
-        assert!(SET_PROPERTIES_LUAU.starts_with("-- betterstudio:set_properties v1"));
+        assert!(SET_PROPERTIES_LUAU.starts_with("-- betterstudio:set_properties v2"));
         assert!(code.contains(&["local TEMPLATE = \"", SET_PROPERTIES_VERSION, "\""].concat()));
         assert_eq!(SET_PROPERTIES_LUAU.matches(PLACEHOLDER).count(), 1);
         assert_eq!(TOLERANCE, 1e-6);
@@ -854,6 +922,7 @@ mod tests {
         let order = [
             "pcall(find, params.path)",
             "same(encode(live), step.baseline)",
+            "IsRecordingInProgress()",
             "TryBeginRecording",
             "decode(step.value)",
             "s.readback = encode(live)",
