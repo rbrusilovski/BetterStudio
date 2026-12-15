@@ -366,17 +366,31 @@ mod tests {
             .filter(|l| !l.trim_start().starts_with("--"))
             .collect::<Vec<_>>()
             .join("\n");
-        // No recording, no deletes, no reparenting, no attributes, and nothing that yields.
+        // No recording, no deletes, no reparenting, no attributes.
         for banned in [
             "ChangeHistoryService",
             "Destroy",
             ".Parent",
             "SetAttribute",
-            "wait(",
-            "task.",
             "workspace.",
         ] {
             assert!(!code.contains(banned), "{banned}");
+        }
+        // And nothing that may yield, compared without regard to case like the write
+        // template's check: `wait` (so `WaitForChild` too), `spawn`, `delay`, `defer`,
+        // `coroutine`, `task.`, `yield`, and any `…Async` method.
+        let lower = code.to_lowercase();
+        for banned in [
+            "wait",
+            "spawn",
+            "delay",
+            "defer",
+            "coroutine",
+            "task.",
+            "yield",
+            "async",
+        ] {
+            assert!(!lower.contains(banned), "{banned}");
         }
     }
 }

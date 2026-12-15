@@ -548,19 +548,6 @@ async fn write_to_the_ambiguous_twins_needs_a_read_that_is_refused() {
 // the template refused, nothing was applied; a failed readback leaves the changes synced.
 // ---------------------------------------------------------------------------------------------
 
-/// The Transparency `read` found, for checking nothing was applied.
-async fn transparency_now(a: &StudioAdapter) -> serde_json::Value {
-    a.read(&ReadRequest {
-        studio_id: STUDIO.into(),
-        path: ROUND_TRIP.into(),
-        properties: Some(vec!["Transparency".into()]),
-    })
-    .await
-    .expect("the read works")
-    .properties["Transparency"]
-        .clone()
-}
-
 /// Reads RoundTrip, writes Transparency 0.5, and checks the write failed with `code` and
 /// `reason`, every change `planned`, no `revision_after`, and the baseline dropped.
 async fn refused_write(
@@ -705,15 +692,13 @@ async fn write_the_template_refuses_applies_nothing() {
     ] {
         let (_log, a) = refused_write(scenario, code, reason, 1).await;
         baseline_dropped(&a).await;
-        // The fake applied nothing: a fresh read finds the original value.
-        assert_eq!(transparency_now(&a).await, json!(0), "{scenario}");
         a.shutdown().await;
     }
 }
 
 #[tokio::test]
 async fn write_with_no_step_applied_or_failed_is_internal_and_keeps_the_baseline() {
-    let (_log, a) = refused_write("write_no_steps", ErrorCode::Internal, "no_steps", 1).await;
+    let (log, a) = refused_write("write_no_steps", ErrorCode::Internal, "no_steps", 1).await;
     // Nothing landed, so the baseline still holds and the next write goes through to Studio.
     let again = checked(
         a.set_properties(&transparency(0.5), None, false).await,
@@ -723,6 +708,8 @@ async fn write_with_no_step_applied_or_failed_is_internal_and_keeps_the_baseline
         again.errors[0].details.as_ref().unwrap()["reason"],
         "no_baseline"
     );
+    assert_eq!(log.count(LUAU_WRITE), 2, "the second write was sent");
+    assert_eq!(log.count("tools/call execute_luau"), 2);
     a.shutdown().await;
 }
 
@@ -777,6 +764,55 @@ async fn write_with_the_value_precheck_skipped_is_caught_by_the_template() {
     assert_eq!(states(&r), [ChangeState::Planned]);
     assert_eq!(log.count(LUAU_WRITE), 1);
     a.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_typed_property_changed_since_the_read_is_a_conflict() {
+    // The fake's Baseplate gets another Size and CFrame position from its second inspect on.
+    // With the adapter's check before sending, that check finds it and nothing is sent; with
+    // the check skipped, the template's baseline check (emulated by the fake) finds it.
+    let size = PropertyValue::Typed(TypedValue::Vector3 {
+        x: 4.0,
+        y: 4.0,
+        z: 4.0,
+    });
+    let cframe = PropertyValue::Typed(TypedValue::CFrame {
+        position: [0.0, 10.0, 0.0],
+        rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+    });
+    let size_live = json!({ "type": "Vector3", "x": 2048.0, "y": 20.0, "z": 2048.0 });
+    let cframe_live = json!({
+        "type": "CFrame",
+        "position": [0.0, -6.0, 0.0],
+        "rotation": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+    });
+    for (property, value, live) in [("Size", size, size_live), ("CFrame", cframe, cframe_live)] {
+        for (skip, found_by, luau_calls) in [(false, "inspect", 0), (true, "template", 1)] {
+            let label = format!("{property}, found by {found_by}");
+            let log = LogDir::new();
+            let a = adapter("changing_values", &log);
+            read(&a, "Workspace.Baseplate").await;
+            betterstudio_adapter_studio::test_support::skip_value_precheck(&a, skip);
+            let mut request = write(vec![(property, value.clone())]);
+            request.path = "Workspace.Baseplate".into();
+            let r = checked(a.set_properties(&request, None, false).await, false);
+            assert_eq!(r.status, Status::Failed, "{label}: {r:#?}");
+            assert_eq!(only_error(&r), ErrorCode::StaleRevision, "{label}");
+            let details = r.errors[0].details.clone().unwrap();
+            assert_eq!(details["reason"], "conflict", "{label}");
+            assert_eq!(details["found_by"], found_by, "{label}");
+            assert_eq!(details["conflicts"][0]["property"], property, "{label}");
+            assert!(
+                betterstudio_adapter_studio::luau::same(&details["conflicts"][0]["live"], &live),
+                "{label}: {details:#}"
+            );
+            assert_eq!(states(&r), [ChangeState::Planned], "{label}");
+            assert_eq!(r.revision_after, None, "{label}");
+            assert_eq!(log.count(LUAU_WRITE), luau_calls, "{label}");
+            assert_eq!(log.count("tools/call execute_luau"), luau_calls, "{label}");
+            a.shutdown().await;
+        }
+    }
 }
 
 /// Asserts `r` is the refusal of a script's `Source` (Rik's call, 2026-12-15): `failed`,

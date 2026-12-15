@@ -34,11 +34,13 @@
 //! The daemon starts its server with no arguments (`BETTERSTUDIO_STUDIO_MCP`), so the scenario
 //! and the log can also come from `BETTERSTUDIO_FAKE_SCENARIO` and `BETTERSTUDIO_FAKE_LOG`.
 //!
-//! Without a write scenario, the write template is emulated: a number, boolean or string step
-//! whose baseline differs from the fake's world is a conflict (as the template's step 2); a
-//! property the instance doesn't have fails its step; the rest are applied to the fake's world,
-//! so later reads see them. Under `changing_values`, the Baseplate's Transparency becomes 0.5 in
-//! the world at its second `inspect_instance`.
+//! Without a write scenario, the write template is emulated: a step whose baseline differs from
+//! the fake's world is a conflict (as the template's step 2; a `Vector3`, `Color3` or `CFrame`
+//! baseline is compared with the world's value read in that type); a property the instance
+//! doesn't have fails its step; the rest are applied to the fake's world, so later reads see
+//! them. Under `changing_values`, the Baseplate's Transparency becomes 0.5, its Size
+//! `2048, 20, 2048` and its CFrame's position `0, -6, 0` in the world at its second
+//! `inspect_instance`.
 
 // Decision 0003: on Windows, only the MSVC toolchain is supported.
 #[cfg(all(windows, not(target_env = "msvc")))]
@@ -500,6 +502,8 @@ impl Fake {
             // Someone else changed it in Studio.
             let props = &mut self.world.get_mut(&found).unwrap()[0].properties;
             props.insert("Transparency".into(), json!(0.5));
+            props.insert("Size".into(), json!("2048, 20, 2048"));
+            props.insert("CFrame.Position".into(), json!("0, -6, 0"));
         }
         let list: Vec<Value> = self.world[&found]
             .iter()
@@ -632,18 +636,14 @@ impl Fake {
         if found[0].class != params["class_name"].as_str().unwrap_or("") {
             return answer(json!({ "refused": { "reason": "class_mismatch" } }));
         }
-        // Step 2: a plain baseline that differs from the world is a conflict.
+        // Step 2: a baseline that differs from the world is a conflict.
         let conflicts: Vec<Value> = steps
             .iter()
             .filter_map(|step| {
-                let base = step.get("baseline").filter(|b| !b.is_object())?;
+                let base = step.get("baseline")?;
                 let property = step["property"].as_str()?;
-                let live = found[0].properties.get(property)?;
-                let differs = match (base.as_f64(), live.as_f64()) {
-                    (Some(a), Some(b)) => (a - b).abs() > 1e-6 * 1f64.max(a.abs()).max(b.abs()),
-                    _ => base != live,
-                };
-                differs.then(|| json!({ "property": property, "live": live }))
+                let live = live_form(property, base, &found[0].properties)?;
+                (!same(base, &live)).then(|| json!({ "property": property, "live": live }))
             })
             .collect();
         if !conflicts.is_empty() && self.scenario != "write_conflict" {
@@ -712,6 +712,53 @@ impl Fake {
             "own_cancelled"
         };
         answer(json!({ "steps": out, "recording": recording }))
+    }
+}
+
+/// The world's value of `name` in the JSON form of `baseline` (as the template reads it): a
+/// `Vector3` or `Color3` from `"x, y, z"`, a `CFrame` from `<name>.Position` and
+/// `<name>.Rotation`, anything else as stored.
+fn live_form(name: &str, baseline: &Value, props: &Map<String, Value>) -> Option<Value> {
+    let numbers = |key: &str| -> Option<Vec<f64>> {
+        props[key]
+            .as_str()?
+            .split(',')
+            .map(|p| p.trim().parse().ok())
+            .collect()
+    };
+    let at = |key: String| props.contains_key(&key).then_some(key);
+    match baseline.get("type").and_then(Value::as_str) {
+        Some("Vector3") => {
+            let [x, y, z] = numbers(&at(name.into())?)?.try_into().ok()?;
+            Some(json!({ "type": "Vector3", "x": x, "y": y, "z": z }))
+        }
+        Some("Color3") => {
+            let [r, g, b] = numbers(&at(name.into())?)?.try_into().ok()?;
+            Some(json!({ "type": "Color3", "r": r, "g": g, "b": b }))
+        }
+        Some("CFrame") => {
+            let position = numbers(&at(format!("{name}.Position"))?)?;
+            let rotation = numbers(&at(format!("{name}.Rotation"))?)?;
+            Some(json!({ "type": "CFrame", "position": position, "rotation": rotation }))
+        }
+        _ => props.get(name).cloned(),
+    }
+}
+
+/// The template's `same`: numbers within a relative 1e-6, objects and arrays member by member.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            let (x, y) = (x.as_f64().unwrap(), y.as_f64().unwrap());
+            (x - y).abs() <= 1e-6 * 1f64.max(x.abs()).max(y.abs())
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same(a, b))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))
+        }
+        _ => a == b,
     }
 }
 
