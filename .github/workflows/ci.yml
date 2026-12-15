@@ -54,6 +54,11 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # Without --all-targets no dev-dependency turns on a test-support feature, so this checks
+      # the build that ships: no fake servers and no test hooks.
+      - name: Lint the shipped build (test-support features off)
+        run: cargo clippy --workspace --locked -- -D warnings
+
       - name: Test
         run: cargo test --workspace --locked
 

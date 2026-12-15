@@ -28,8 +28,10 @@ windows-sys = { workspace = true, features = [
 
 [features]
 # Test-only (spec §24): builds the fake Studio MCP server below. The dev-dependency on this
-# crate turns it on for this crate's own tests, so `cargo build` and `cargo install` never
-# build the fake.
+# crate turns it on for this crate's own tests, so `cargo build`, `cargo install` and every
+# shipped (release) build leave out the fake. Shipped builds don't include the adapter's
+# test hooks either; only test builds of the whole workspace (`cargo test --workspace`)
+# unify the adapter's test-support feature into the daemon.
 test-support = []
 
 [dev-dependencies]
