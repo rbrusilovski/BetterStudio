@@ -9,10 +9,12 @@
 //! `BETTERSTUDIO_EVIDENCE_DIR` (required) as `<test>.json`, with Studio ids replaced by
 //! `<studio-id>` and no user name or home path.
 //!
-//! Nothing here saves, opens or closes a place, inserts or uploads anything, or publishes. Two
-//! tests (`live_atomicity`, `live_player_input_probe`) and the contract check open their own
-//! `rmcp` client to Studio's server, outside the adapter: decision 0007 rule 4's one test-only
-//! exception, and the only code that names a tool off the adapter's allowlist.
+//! Nothing here saves, opens or closes a place, inserts or uploads anything, or publishes. Some
+//! tests (`live_contract`, `live_partial_and_conflict`, `live_template_conflict`,
+//! `live_atomicity`, `live_undo_cost`, `live_player_input_probe`) open their own `rmcp` client to
+//! Studio's server, outside the adapter: decision 0007 rule 4's one test-only exception, and the
+//! only code that names a tool off the adapter's allowlist. `live_template_conflict` also uses
+//! the adapter's test-only `test_support` hook, which exists only in test builds.
 //!
 //! The guard's refusal is tested without Studio, against the fake server
 //! (`guard_refuses_a_place_that_isnt_a_fixture_copy`), so CI runs it.
@@ -27,12 +29,12 @@ use betterstudio_adapter_studio::connection::launch::plan_from_env;
 use betterstudio_adapter_studio::connection::{ConnectionConfig, LaunchCommand, LaunchPlan};
 use betterstudio_adapter_studio::contract::{ContractReport, ToolEntry, ToolStatus};
 use betterstudio_adapter_studio::luau::{
-    self, Params, PropertyValue, Step, StepStatus, TemplateReply,
+    self, Params, PropertyValue, Step, StepStatus, TemplateReply, TypedValue,
 };
 use betterstudio_adapter_studio::{
     ReadOutput, ReadRequest, SetPropertiesRequest, StudioAdapter, WriteOutcome,
 };
-use betterstudio_protocol::{ErrorCode, OperationError, Status};
+use betterstudio_protocol::{ChangeState, ErrorCode, OperationError, Revision, Status};
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
@@ -187,6 +189,16 @@ impl Live {
     }
 
     async fn write(&self, path: &str, props: Vec<(&str, PropertyValue)>) -> WriteOutcome {
+        self.write_expecting(path, props, None).await
+    }
+
+    /// [`Live::write`] with the envelope's `expected_revision`.
+    async fn write_expecting(
+        &self,
+        path: &str,
+        props: Vec<(&str, PropertyValue)>,
+        expected: Option<&Revision>,
+    ) -> WriteOutcome {
         let request = SetPropertiesRequest {
             studio_id: self.studio_id.clone(),
             path: path.into(),
@@ -195,7 +207,7 @@ impl Live {
                 .map(|(k, v)| (k.to_string(), v))
                 .collect::<BTreeMap<_, _>>(),
         };
-        self.adapter.set_properties(&request, None, false).await
+        self.adapter.set_properties(&request, expected, false).await
     }
 
     /// Reads `path` again and sets `props` back, for the tests' clean-up. Records the outcome.
@@ -735,6 +747,229 @@ async fn live_partial_and_conflict() {
     assert_eq!(conflict.status(), Status::Failed);
     assert_eq!(conflict.errors[0].code, ErrorCode::StaleRevision);
     assert!(untouched, "the conflicting write changed Transparency");
+    live.finish().await;
+}
+
+/// The template's own baseline check (0007 rule 10 step 2) finds a conflict on real Studio.
+/// Another writer (the test's own client) changes Transparency after the adapter's read, and the
+/// adapter is told to skip its value check before sending (`test_support::skip_value_precheck`,
+/// test-only), so the chunk is what sees the change. Nothing may be applied.
+#[tokio::test]
+#[ignore = "needs live Studio"]
+async fn live_template_conflict() {
+    let mut live = Live::start("live_template_conflict").await;
+    let read = live.read(ROUND_TRIP).await.expect("read RoundTrip");
+    let original = number(&read, "Transparency");
+    let other = if original < 0.5 { 0.9 } else { 0.1 };
+    let attempted = 0.33;
+    let raw = RawClient::start().await;
+    let code = format!("workspace.FixtureLab.RoundTrip.Transparency = {other}\nreturn \"ok\"");
+    let other_write = raw.luau(&live.studio_id, "Edit", &code).await;
+    raw.close().await;
+    live.evidence.set("other_writer", other_write);
+
+    betterstudio_adapter_studio::test_support::skip_value_precheck(&live.adapter, true);
+    let w = live
+        .write_expecting(
+            ROUND_TRIP,
+            vec![("Transparency", PropertyValue::Number(attempted))],
+            Some(&read.revision),
+        )
+        .await;
+    betterstudio_adapter_studio::test_support::skip_value_precheck(&live.adapter, false);
+    live.evidence.set("write", outcome_json(&w));
+    let now = live
+        .read(ROUND_TRIP)
+        .await
+        .expect("read after the conflict");
+    let after = number(&now, "Transparency");
+    live.evidence.set(
+        "after",
+        json!({
+            "transparency": after,
+            "is_other_writers": luau::near(after, other),
+            "is_attempted": luau::near(after, attempted),
+        }),
+    );
+    live.restore(
+        ROUND_TRIP,
+        vec![("Transparency", PropertyValue::Number(original))],
+    )
+    .await;
+
+    assert_eq!(w.status(), Status::Failed, "{:#?}", w.errors);
+    assert_eq!(w.errors.len(), 1, "{:#?}", w.errors);
+    assert_eq!(w.errors[0].code, ErrorCode::StaleRevision);
+    let details = w.errors[0].details.clone().unwrap_or_default();
+    assert_eq!(details["reason"], "conflict", "{details}");
+    assert_eq!(
+        details["found_by"], "template",
+        "the conflict must come from the chunk, not the adapter's check: {details}"
+    );
+    assert_eq!(details["conflicts"][0]["property"], "Transparency");
+    assert!(
+        details["conflicts"][0]["live"]
+            .as_f64()
+            .is_some_and(|live| luau::near(live, other)),
+        "{details}"
+    );
+    assert!(
+        w.changes.iter().all(|c| c.state == ChangeState::Planned),
+        "{:?}",
+        w.changes
+    );
+    assert!(w.revision_after.is_none());
+    assert!(
+        luau::near(after, other),
+        "the write changed Transparency to {after}: something was applied"
+    );
+    live.finish().await;
+}
+
+/// A rotation by 90 degrees about Y, row by row.
+const TURN_Y: [f64; 9] = [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0];
+/// A rotation by 90 degrees about X, row by row.
+const TURN_X: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0];
+
+/// Typed values on real Studio: writes a `Vector3` (Size), a `Color3` (Color), a `CFrame` with
+/// a rotation (CFrame) and an enum by its item name (Material, a string, 0007 rule 12), checks
+/// each reads back as written (float32 precision) both in the chunk and independently, then
+/// writes other values with the revision the first write returned, which must not be a false
+/// conflict: the second write's baselines come from `inspect_instance`'s text forms and the
+/// template compares them with what it encodes itself. Restores the originals.
+#[tokio::test]
+#[ignore = "needs live Studio"]
+async fn live_typed_values() {
+    let mut live = Live::start("live_typed_values").await;
+    let read = live.read(ROUND_TRIP).await.expect("read RoundTrip");
+    let vector = |x, y, z| PropertyValue::Typed(TypedValue::Vector3 { x, y, z });
+    let color = |r, g, b| PropertyValue::Typed(TypedValue::Color3 { r, g, b });
+    let cframe =
+        |position, rotation| PropertyValue::Typed(TypedValue::CFrame { position, rotation });
+    // A part stores its Color as 8 bits per channel, so the colours are multiples of 1/255
+    // (0.2 is 51/255); any other value would read back rounded and stay `synced`.
+    let first = vec![
+        ("CFrame", cframe([1.5, 6.0, -3.25], TURN_Y)),
+        ("Color", color(0.2, 0.4, 0.8)),
+        ("Material", PropertyValue::String("Neon".into())),
+        ("Size", vector(4.0, 1.5, 2.25)),
+    ];
+    let second = vec![
+        ("CFrame", cframe([-2.0, 5.0, 4.5], TURN_X)),
+        ("Color", color(1.0, 0.0, 0.6)),
+        ("Material", PropertyValue::String("SmoothPlastic".into())),
+        ("Size", vector(3.0, 2.0, 1.0)),
+    ];
+    // The originals, in the adapter's JSON form; an enum by its item's name, as it is written.
+    let originals: Vec<(&str, PropertyValue)> = first
+        .iter()
+        .map(|(name, kind)| {
+            let now = kind
+                .current_in(name, &read.properties)
+                .unwrap_or_else(|| panic!("RoundTrip's {name} isn't readable as {kind:?}"));
+            let value = match now {
+                Value::String(s) => {
+                    PropertyValue::String(s.rsplit('.').next().unwrap_or(&s).to_string())
+                }
+                other => serde_json::from_value(other).expect("a property value"),
+            };
+            (*name, value)
+        })
+        .collect();
+    live.evidence.set(
+        "originals",
+        json!(
+            originals
+                .iter()
+                .map(|(n, v)| (n.to_string(), v.to_json()))
+                .collect::<Map<_, _>>()
+        ),
+    );
+
+    // Each written value as the chunk read it back, and as an independent read finds it.
+    let check = |w: &WriteOutcome, after: &ReadOutput, props: &[(&str, PropertyValue)]| {
+        let mut problems = Vec::new();
+        for (name, value) in props {
+            let chunk = w
+                .output
+                .properties
+                .iter()
+                .find(|p| p.property == *name)
+                .and_then(|p| p.readback.clone());
+            if !chunk.as_ref().is_some_and(|b| value.matches(b)) {
+                problems.push(format!(
+                    "{name}: written {}, read back {chunk:?}",
+                    value.to_json()
+                ));
+            }
+            let independent = value.current_in(name, &after.properties);
+            if !independent.as_ref().is_some_and(|b| value.matches(b)) {
+                problems.push(format!(
+                    "{name}: written {}, studio.read found {independent:?}",
+                    value.to_json()
+                ));
+            }
+        }
+        problems
+    };
+
+    let w1 = live
+        .write_expecting(ROUND_TRIP, first.clone(), Some(&read.revision))
+        .await;
+    let after1 = live
+        .read(ROUND_TRIP)
+        .await
+        .expect("read after the first write");
+    let problems1 = check(&w1, &after1, &first);
+    live.evidence.set("first", outcome_json(&w1));
+    live.evidence.set("first_problems", json!(problems1));
+    let w2 = match &w1.revision_after {
+        Some(revision) => Some(
+            live.write_expecting(ROUND_TRIP, second.clone(), Some(revision))
+                .await,
+        ),
+        None => None,
+    };
+    let after2 = live
+        .read(ROUND_TRIP)
+        .await
+        .expect("read after the second write");
+    let problems2 = w2
+        .as_ref()
+        .map(|w| check(w, &after2, &second))
+        .unwrap_or_default();
+    live.evidence.set(
+        "second",
+        w2.as_ref().map(outcome_json).unwrap_or(Value::Null),
+    );
+    live.evidence.set("second_problems", json!(problems2));
+    live.restore(ROUND_TRIP, originals.clone()).await;
+    let restored = live.read(ROUND_TRIP).await.expect("read after restoring");
+    let unrestored: Vec<&str> = originals
+        .iter()
+        .filter(|(name, value)| {
+            !value
+                .current_in(name, &restored.properties)
+                .is_some_and(|b| value.matches(&b))
+        })
+        .map(|(name, _)| *name)
+        .collect();
+    live.evidence.set("unrestored", json!(unrestored));
+
+    for (label, w) in [("first", Some(&w1)), ("second", w2.as_ref())] {
+        let w = w.unwrap_or_else(|| panic!("the first write returned no revision: {w1:#?}"));
+        assert_eq!(w.status(), Status::Succeeded, "{label}: {:#?}", w.errors);
+        assert!(
+            w.changes.iter().all(|c| c.state == ChangeState::Verified),
+            "{label}: {:?}",
+            w.changes
+        );
+        assert!(w.warnings.is_empty(), "{label}: {:#?}", w.warnings);
+        assert!(w.revision_after.is_some(), "{label}");
+    }
+    assert!(problems1.is_empty(), "first write: {problems1:#?}");
+    assert!(problems2.is_empty(), "second write: {problems2:#?}");
+    assert!(unrestored.is_empty(), "not restored: {unrestored:?}");
     live.finish().await;
 }
 
