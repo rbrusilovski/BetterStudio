@@ -894,25 +894,58 @@ mod tests {
         }
     }
 
+    /// The first thing in `luau` (outside whole-line comments) that may yield, compared without
+    /// regard to case: `wait` (so `WaitForChild` too), `spawn`, `delay`, `defer`, `coroutine`,
+    /// `task.`, `yield`, and any `…Async` method.
+    fn may_yield(luau: &str) -> Option<&'static str> {
+        let code = luau
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_lowercase();
+        [
+            "wait",
+            "spawn",
+            "delay",
+            "defer",
+            "coroutine",
+            "task.",
+            "yield",
+            "async",
+        ]
+        .into_iter()
+        .find(|banned| code.contains(banned))
+    }
+
+    #[test]
+    fn the_yield_check_catches_any_case_waitforchild_and_async() {
+        for code in [
+            "task.wait(1)",
+            "TASK.WAIT(1)",
+            "Wait(1)",
+            "local p = workspace:WaitForChild(\"Part\")",
+            "local id = Players:GetUserIdFromNameAsync(\"x\")",
+            "HttpService:GetASYNC(url)",
+            "task.defer(f)",
+            "Delay(1, f)",
+            "coroutine.wrap(f)()",
+            "Spawn(f)",
+            "coroutine.YIELD()",
+        ] {
+            assert!(may_yield(code).is_some(), "{code}");
+        }
+        assert_eq!(may_yield("-- task.wait() in a comment\nreturn 1"), None);
+    }
+
     #[test]
     fn the_template_never_yields_and_carries_its_version() {
+        assert_eq!(may_yield(SET_PROPERTIES_LUAU), None);
         let code: String = SET_PROPERTIES_LUAU
             .lines()
             .filter(|l| !l.trim_start().starts_with("--"))
             .collect::<Vec<_>>()
             .join("\n");
-        for banned in [
-            "wait",
-            "task.wait",
-            "spawn",
-            "task.spawn",
-            "delay",
-            "coroutine",
-            "task.",
-            "yield",
-        ] {
-            assert!(!code.contains(banned), "{banned}");
-        }
         assert!(SET_PROPERTIES_LUAU.starts_with("-- betterstudio:set_properties v2"));
         assert!(code.contains(&["local TEMPLATE = \"", SET_PROPERTIES_VERSION, "\""].concat()));
         assert_eq!(SET_PROPERTIES_LUAU.matches(PLACEHOLDER).count(), 1);
