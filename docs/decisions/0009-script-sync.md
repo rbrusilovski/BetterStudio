@@ -1,10 +1,10 @@
 # 0009. Script sync: mappings, file revisions, readback and the four states
 
-- **Status:** proposed
+- **Status:** accepted (by Rik, 2026-12-16)
 - **Date:** 2026-12-16
 - **Proposed by:** Rik
 - **Roadmap IDs:** 1.6 (shapes 1.7, 1.8 and 1.10)
-- **Supersedes:** none. Amends [0007](0007-studio-adapter.md) rule 7's `Source` / `LinkedSource` row and rule 13's 1.6 clause (rule 15), and [0008](0008-cli-and-mcp-server.md) rule 8's `studio_id` filling and rule 13's family table (rules 12 and 14). Each amendment is written out below and takes effect only when a person accepts this record; until then 0007 and 0008 are unchanged.
+- **Supersedes:** none. Amends [0007](0007-studio-adapter.md) rule 7's `Source` / `LinkedSource` row and rule 13's 1.6 clause (rule 15), and [0008](0008-cli-and-mcp-server.md) rule 8's `studio_id` filling and rule 13's family table (rules 12 and 14). Each amendment is written out below. All of them took effect when Rik accepted this record on 2026-12-16; 0007 rules 5, 6, 7, 12 and 13 and 0008 rules 8 and 13 were updated in place on 2026-12-16, at Rik's request, with each edit marked and the original text kept.
 
 ## Context
 
@@ -170,7 +170,7 @@ An agent building 1.6 follows these rules. Each is a default Rik or Tay can acce
 
 ### Calls that are Rik's
 
-Rik's answer, 2026-12-16: all seven defaults below, as written. He will install Rojo, so Stage 6 runs a live Rojo check alongside Script Sync (D8 and LIVE.md). The record stays `proposed` until Rik or Tay marks it accepted.
+Rik's answer, 2026-12-16: all seven defaults below, as written. He will install Rojo, so Stage 6 runs a live Rojo check alongside Script Sync (D8 and LIVE.md). Rik accepted the record on 2026-12-16.
 
 - **Who moves scripts** (rule 1): the project's sync tool; BetterStudio writes files and reads back. Default: yes.
 - **Which tools** (rules 3, 4): both Rojo and Script Sync, by reading their mappings, with Script Sync's declared once in `.betterstudio/sync.json` through `sync map`. Live proof uses Script Sync; Rojo is proven by CI only unless Rik installs it (D8). Default: yes.
