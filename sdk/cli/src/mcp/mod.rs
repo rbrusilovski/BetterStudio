@@ -167,7 +167,7 @@ impl Server {
         if invocation.names_studio() {
             return Ok((invocation, Filled::Given));
         }
-        let choice = if studio::requires_studio_id(descriptor) {
+        let choice = if studio::fills_studio_id(descriptor) {
             studio::read_choice(&self.folder)?
         } else {
             None

@@ -91,8 +91,9 @@ fn family_description(intro: &str, ops: &[&OperationDescriptor]) -> String {
     let mut text = format!(
         "{intro}\n\nName the operation in `operation` and give its input in `input` (a JSON \
          object, checked by BetterStudio against the operation's input schema; \
-         describe_operation gives the exact schema). A studio_id an operation requires may be \
-         left out when the project has a chosen Studio (`betterstudio connect`). The result is \
+         describe_operation gives the exact schema). A studio_id an operation requires, and \
+         sync.check's and sync.write_script's, may be left out when the project has a chosen \
+         Studio (`betterstudio connect`). The result is \
          BetterStudio's result envelope.\n\nOperations:\n"
     );
     for d in ops {

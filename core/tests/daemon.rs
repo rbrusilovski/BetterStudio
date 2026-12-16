@@ -607,6 +607,7 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
                 "studio.probe",
                 "studio.read",
                 "studio.set_properties",
+                "sync.check",
                 "sync.status",
             ]
         );

@@ -381,7 +381,7 @@ impl Registry {
 mod tests {
     use super::*;
     use crate::ops::studio::ProbeInput;
-    use crate::ops::sync::{SyncStatusInput, SyncStatusOutput};
+    use crate::ops::sync::{SyncCheckInput, SyncCheckOutput, SyncStatusInput, SyncStatusOutput};
     use crate::ops::{
         DaemonShutdown, DaemonStatus, NoInput, ProjectInfo, ProjectInfoOutput, ShutdownOutput,
         StatusOutput,
@@ -413,6 +413,7 @@ mod tests {
                     1,
                     SideEffects::ChangesProject
                 ),
+                ("sync.check".to_string(), 1, SideEffects::ReadOnly),
                 ("sync.status".to_string(), 1, SideEffects::ReadOnly),
             ]
         );
@@ -433,6 +434,8 @@ mod tests {
             let (duration, editor) = match name {
                 "studio.probe" => (DurationClass::Seconds, false),
                 "studio.read" | "studio.set_properties" => (DurationClass::Instant, true),
+                // 0009 rule 11: one readback per script, and a write waits for Studio.
+                "sync.check" | "sync.write_script" => (DurationClass::Seconds, true),
                 _ => (DurationClass::Instant, false),
             };
             assert_eq!(descriptor.duration, duration, "{name}");
@@ -529,6 +532,11 @@ mod tests {
                 "studio.set_properties",
                 schemas::input_schema::<SetPropertiesRequest>(),
                 schemas::output_schema::<SetPropertiesOutput>(),
+            ),
+            (
+                "sync.check",
+                schemas::input_schema::<SyncCheckInput>(),
+                schemas::output_schema::<SyncCheckOutput>(),
             ),
             (
                 "sync.status",

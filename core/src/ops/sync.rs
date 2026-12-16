@@ -17,12 +17,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
 
+pub mod check;
+pub mod memory;
+pub mod scripts;
+
+pub use check::{SyncCheck, SyncCheckInput, SyncCheckOutput};
+
 /// Why script sync isn't reported yet.
 pub const SCRIPTS_NOT_AVAILABLE: &str = "script sync arrives in roadmap 1.6";
 
 /// Adds the `sync.*` operations to `registry`.
 pub(crate) fn register(registry: &mut Registry) {
     registry.add(SyncStatus);
+    registry.add(SyncCheck);
 }
 
 /// What `sync.status` takes.

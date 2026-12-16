@@ -275,7 +275,7 @@ async fn run_inner(out: Output, args: RunArgs) -> Result<u8, FrontDoorError> {
 
     let mut filled = Filled::Given;
     if !invocation.names_studio() {
-        let needs = descriptor.as_ref().is_some_and(studio::requires_studio_id);
+        let needs = descriptor.as_ref().is_some_and(studio::fills_studio_id);
         let choice = if needs {
             studio::read_choice(&folder)?
         } else {

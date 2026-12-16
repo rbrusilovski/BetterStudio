@@ -232,6 +232,7 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             Case::new("studio.probe", json!({})),
             Case::new("studio.read", json!({ "path": ROUND_TRIP })),
             Case::new("sync.status", json!({})),
+            Case::new("sync.check", json!({})),
         ] {
             let got = sides.compare(&case, false, "read", c).await;
             assert_eq!(got["status"], "succeeded", "{got}");

@@ -203,7 +203,7 @@ pub struct RunArgs {
     pub version: u32,
     /// The input: a JSON object, `@file` to read one from a file, or `@-` for stdin
     /// (default: {}). A studio_id left out is filled from .betterstudio/studio.json when the
-    /// operation requires one.
+    /// operation requires one, and for sync.check and sync.write_script.
     #[arg(long, value_name = "JSON|@FILE")]
     pub input: Option<String>,
     /// Plan only: report the changes the operation would make and apply none.
