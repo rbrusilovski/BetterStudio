@@ -105,6 +105,7 @@ dependencies = [
  "betterstudio-protocol",
  "jsonschema",
  "schemars",
+ "serde",
  "serde_json",
  "tokio",
  "windows-sys",
