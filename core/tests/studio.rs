@@ -539,3 +539,107 @@ async fn e2e_a_write_naming_source_is_permission_denied_before_studio() {
     }
     assert_eq!(log.lines().len(), sent, "nothing reached Studio's server");
 }
+
+// ---------------------------------------------------------------------------------------------
+// sync.status (decision 0008 rules 10 and 11): reads the adapter's memory, never Studio
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_sync_status_lists_nothing_before_any_read_and_starts_no_server() {
+    let (_a, log, _d, project, mut c) = session("normal", AccessLevel::ReadOnly).await;
+    let status = call(&mut c, "sync.status", json!({ "studio_id": STUDIO })).await;
+    assert_eq!(status.status, Status::Succeeded, "{status:#?}");
+    let output = status.output.unwrap();
+    assert_eq!(output["instances"], json!([]));
+    assert_eq!(output["studio_id"], STUDIO);
+    assert_eq!(output["scripts"]["state"], "not_available");
+    assert_eq!(
+        output["scripts"]["reason"],
+        "script sync arrives in roadmap 1.6"
+    );
+    assert_eq!(
+        output["project"],
+        json!(c.project()),
+        "{project:?} is the session's project"
+    );
+    assert!(
+        !log.path().exists(),
+        "the fake never ran: {:?}",
+        log.lines()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_sync_status_after_a_read_and_a_write_reports_the_writes_revision_without_calling_studio()
+ {
+    let (_a, log, _d, _p, mut c) = session("normal", AccessLevel::ReadWrite).await;
+    let before = revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
+    let mut request = c.request("studio.set_properties", 1, transparency(0.5));
+    request.expected_revision = Some(before.clone());
+    let written = c.call(&request).await.unwrap();
+    assert_eq!(written.status, Status::Succeeded, "{written:#?}");
+    let after = written.revision_after.clone().expect("a new revision");
+
+    let calls_before = log.lines();
+    let status = call(&mut c, "sync.status", json!({ "studio_id": STUDIO })).await;
+    assert_eq!(
+        log.lines(),
+        calls_before,
+        "sync.status made no call to Studio's server"
+    );
+    assert_eq!(status.status, Status::Succeeded, "{status:#?}");
+    assert!(status.changes.is_empty());
+    let output = status.output.unwrap();
+    let instances = output["instances"].as_array().unwrap();
+    assert_eq!(instances.len(), 1, "{output:#}");
+    let instance = &instances[0];
+    assert_eq!(instance["studio_id"], STUDIO);
+    assert_eq!(instance["path"], ROUND_TRIP);
+    assert_eq!(instance["revision"], json!(after.as_str()));
+    assert_ne!(instance["revision"], json!(before.as_str()));
+    assert_eq!(instance["resource"]["kind"], "studio_instance");
+    assert!(
+        instance["baseline_properties"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Transparency")),
+        "{instance:#}"
+    );
+    // Nothing in it claims a sync state (spec §23).
+    let text = output.to_string();
+    assert!(
+        !text.contains("synced") && !text.contains("verified"),
+        "{text}"
+    );
+
+    // Another Studio's list is empty; without a studio_id, every Studio's is listed.
+    let other = call(
+        &mut c,
+        "sync.status",
+        json!({ "studio_id": "<studio-id-9>" }),
+    )
+    .await;
+    assert_eq!(other.output.unwrap()["instances"], json!([]));
+    let all = call(&mut c, "sync.status", json!({})).await;
+    assert_eq!(
+        all.output.unwrap()["instances"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        log.lines(),
+        calls_before,
+        "still no call to Studio's server"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_sync_status_is_refused_on_a_control_connection() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let _daemon = daemon(&address, "normal", &log).await;
+    let mut control = control(&address).await;
+    let request = control.request("sync.status", 1, json!({}));
+    let result = control.call(&request).await.unwrap();
+    assert_eq!(kind(&result), (Status::Failed, ErrorCode::PermissionDenied));
+    assert!(!log.path().exists());
+}

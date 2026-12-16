@@ -286,7 +286,7 @@ impl Registry {
     /// A registry with the built-in operations: 1.2's `daemon.status`, `project.info` and
     /// `daemon.shutdown` (decision 0006 rule 9), 1.3's `studio.probe`, `studio.read` and
     /// `studio.set_properties` (decision 0007 rule 12), and 1.4's `daemon.operations` (decision
-    /// 0008 rule 11).
+    /// 0008 rule 11) and `sync.status` (decision 0008 rules 10 and 11).
     pub fn builtin() -> Self {
         let mut registry = Self::new();
         crate::ops::register(&mut registry);
@@ -381,6 +381,7 @@ impl Registry {
 mod tests {
     use super::*;
     use crate::ops::studio::ProbeInput;
+    use crate::ops::sync::{SyncStatusInput, SyncStatusOutput};
     use crate::ops::{
         DaemonShutdown, DaemonStatus, NoInput, ProjectInfo, ProjectInfoOutput, ShutdownOutput,
         StatusOutput,
@@ -412,6 +413,7 @@ mod tests {
                     1,
                     SideEffects::ChangesProject
                 ),
+                ("sync.status".to_string(), 1, SideEffects::ReadOnly),
             ]
         );
     }
@@ -527,6 +529,11 @@ mod tests {
                 "studio.set_properties",
                 schemas::input_schema::<SetPropertiesRequest>(),
                 schemas::output_schema::<SetPropertiesOutput>(),
+            ),
+            (
+                "sync.status",
+                schemas::input_schema::<SyncStatusInput>(),
+                schemas::output_schema::<SyncStatusOutput>(),
             ),
         ];
         let listed = Registry::builtin().list();

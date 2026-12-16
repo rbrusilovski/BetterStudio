@@ -1,8 +1,9 @@
 //! The built-in operations (decision 0006 rule 9): 1.2's `daemon.status`, `project.info` and
 //! `daemon.shutdown`, 1.3's `studio.*` operations in [`studio`] (decision 0007 rule 12), and
-//! 1.4's `daemon.operations` (decision 0008 rule 11).
+//! 1.4's `daemon.operations` and `sync.status` in [`sync`] (decision 0008 rule 11).
 
 pub mod studio;
+pub mod sync;
 
 use betterstudio_protocol::{
     AccessLevel, DurationClass, ENVELOPE_VERSION, OperationError, OperationList, ProjectId,
@@ -22,6 +23,7 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.add(DaemonShutdown);
     registry.add(DaemonOperations);
     studio::register(registry);
+    sync::register(registry);
 }
 
 /// The input of an operation that takes none: `{}`, refusing any field.
@@ -225,7 +227,7 @@ mod tests {
     use super::*;
 
     /// Every built-in operation, as `daemon.operations` must list them.
-    const BUILTIN: [&str; 7] = [
+    const BUILTIN: [&str; 8] = [
         "daemon.operations",
         "daemon.shutdown",
         "daemon.status",
@@ -233,6 +235,7 @@ mod tests {
         "studio.probe",
         "studio.read",
         "studio.set_properties",
+        "sync.status",
     ];
 
     fn request(project: &Value, session: &Value, name: &str, input: Value) -> Vec<u8> {

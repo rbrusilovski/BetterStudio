@@ -59,6 +59,7 @@ The "only session" check and the stop happen under the session table's lock, and
 | `studio.probe` | read-only | Studio's MCP server, the contract check, the open Studios and which `studio.*` operations are ready; with a `studio_id`, that Studio's build, place and fixture marker ([decision 0007](../docs/decisions/0007-studio-adapter.md) rule 12) |
 | `studio.read` | read-only | One instance's properties by dot path in a named Studio, with its revision; records the baseline writes are checked against |
 | `studio.set_properties` | `read_write` | Sets properties of one instance read in this run; `stale_revision` if anyone changed them since, per-property `synced` or `verified`; a script's `Source` or `LinkedSource` is refused (`permission_denied`) until script sync (roadmap 1.6) |
+| `sync.status` | read-only, project session only | The Studio instances the adapter tracks in this daemon run (for one `studio_id`, or all), each with its current revision and the properties its baseline holds, and script sync as `not_available` until roadmap 1.6; never calls Studio and never reports anything as synced or verified ([decision 0008](../docs/decisions/0008-cli-and-mcp-server.md) rule 10) |
 
 The `studio.*` operations go through the daemon's one Studio adapter (`adapters/studio/`). Studio's MCP server starts on the first `studio.*` request, never at daemon start, and stops with the daemon, which confirms it exited before removing its socket. `BETTERSTUDIO_STUDIO_MCP` replaces the server's launch command (tests point it at a fake server).
 
