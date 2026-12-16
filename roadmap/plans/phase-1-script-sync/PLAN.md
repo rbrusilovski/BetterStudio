@@ -92,10 +92,10 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 
 | Phase | Title | Status | Evidence |
 |---|---|---|---|
-| 1.1 | Draft decision 0009 | [ ] | |
-| 1.2 | Check the draft against the spec and 0003–0008 | [ ] | |
-| 2.1 | Live diagnostic test and steps | [ ] | |
-| 2.2 | Rik runs the diagnostic on his Mac | [ ] | |
+| 1.1 | Draft decision 0009 | [x] | 589867a; template headings diff empty; Status proposed |
+| 1.2 | Check the draft against the spec and 0003–0008 | [x] | 32/32 terms found; only 0009 added under docs/decisions/ |
+| 2.1 | Live diagnostic test and steps | [x] | 05677dd; `--test live_scripts` 5 passed, 1 ignored; evidence/DIAGNOSTIC.md |
+| 2.2 | Rik runs the diagnostic on his Mac | [~] | steps sent to Rik 2026-12-16 |
 | 2.3 | Record findings and revise 0009 | [ ] | |
 | 3.1 | `betterstudio-adapter-filesystem` crate (mechanical) | [ ] | |
 | 3.2 | Mappings: Rojo project file and Script Sync `sync.json` | [ ] | |

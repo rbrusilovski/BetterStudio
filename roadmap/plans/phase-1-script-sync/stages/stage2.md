@@ -37,12 +37,12 @@ Optional, if Rik installs Rojo (his call): D8, the same timing as D6 through `ro
 - *Pass signal:* `live_script_diagnostic: test` appears in the ignored list, clippy exits 0, and the grep over the new test finds nothing.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] The test refuses a place whose name doesn't start with `fixture-run-` (a unit test of the name check, run here)
-- [ ] DIAGNOSTIC.md covers D1–D7 and says what to send back
-- [ ] No new operation, and no tool outside 0007's allowlist is reachable
+- [x] Test passes
+- [x] The test refuses a place whose name doesn't start with `fixture-run-` (a unit test of the name check, run here)
+- [x] DIAGNOSTIC.md covers D1–D7 and says what to send back
+- [x] No new operation, and no tool outside 0007's allowlist is reachable
 
-**Status:** [ ]
+**Status:** [x] PASS (boss re-ran 2026-12-16: fmt, clippy -D warnings, `--test live_scripts` 5 passed 1 ignored; worker-1.6a commits 589867a, 05677dd)
 
 **Notes:**
 

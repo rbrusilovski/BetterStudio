@@ -26,12 +26,12 @@
 - *Pass signal:* the `diff` prints nothing, and the Status line reads `proposed`.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] Every PLAN.md Assumption appears as a rule, or the report says why it was changed
-- [ ] Each Rik's call lists its options and the chosen default
-- [ ] No other decision file is edited
+- [x] Test passes
+- [x] Every PLAN.md Assumption appears as a rule, or the report says why it was changed
+- [x] Each Rik's call lists its options and the chosen default
+- [x] No other decision file is edited
 
-**Status:** [ ]
+**Status:** [x] PASS (boss re-ran 2026-12-16: fmt, clippy -D warnings, `--test live_scripts` 5 passed 1 ignored; worker-1.6a commits 589867a, 05677dd)
 
 **Notes:**
 
@@ -52,10 +52,10 @@
 - *Pass signal:* 32/32 terms found (the worker lists each with a line number), and the diff stat names one file.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] No accepted record is edited (the 0007 amendment is written inside 0009 as text to apply on acceptance)
-- [ ] Any place 0009 reads an accepted record differently is listed in the report for Rik
+- [x] Test passes
+- [x] No accepted record is edited (the 0007 amendment is written inside 0009 as text to apply on acceptance)
+- [x] Any place 0009 reads an accepted record differently is listed in the report for Rik
 
-**Status:** [ ]
+**Status:** [x] PASS (boss re-ran 2026-12-16: fmt, clippy -D warnings, `--test live_scripts` 5 passed 1 ignored; worker-1.6a commits 589867a, 05677dd)
 
 **Notes:**
