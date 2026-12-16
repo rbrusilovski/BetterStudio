@@ -15,7 +15,7 @@
 mod support;
 
 use std::ffi::OsString;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use betterstudio_protocol::{
     AccessLevel, ChangeState, ErrorCode, OperationResult, Revision, Status,
@@ -28,104 +28,6 @@ use tempfile::TempDir;
 /// The fake's one Studio and the fixture part the tests write.
 const STUDIO: &str = "<studio-id-1>";
 const ROUND_TRIP: &str = "Workspace.FixtureLab.RoundTrip";
-
-/// The fake server's request log, in a temporary folder. Kills every fake it lists that is still
-/// running when dropped.
-struct FakeLog {
-    dir: TempDir,
-}
-
-impl FakeLog {
-    fn new() -> Self {
-        Self {
-            dir: tempfile::tempdir().unwrap(),
-        }
-    }
-
-    fn path(&self) -> std::path::PathBuf {
-        self.dir.path().join("requests.log")
-    }
-
-    fn lines(&self) -> Vec<String> {
-        std::fs::read_to_string(self.path())
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_string)
-            .collect()
-    }
-
-    fn count(&self, line: &str) -> usize {
-        self.lines().iter().filter(|l| *l == line).count()
-    }
-
-    /// The process IDs of every fake started so far.
-    fn pids(&self) -> Vec<u32> {
-        self.lines()
-            .iter()
-            .filter_map(|l| l.strip_prefix("pid ")?.parse().ok())
-            .collect()
-    }
-}
-
-impl Drop for FakeLog {
-    fn drop(&mut self) {
-        for pid in self.pids() {
-            if process_exists(pid) {
-                kill(pid);
-            }
-        }
-    }
-}
-
-/// Whether a process with this ID exists, asked of the OS.
-fn process_exists(pid: u32) -> bool {
-    if cfg!(windows) {
-        let out = std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
-            .output()
-            .expect("run tasklist");
-        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
-    } else {
-        std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .expect("run kill -0")
-            .success()
-    }
-}
-
-fn kill(pid: u32) {
-    let _ = if cfg!(windows) {
-        std::process::Command::new("taskkill")
-            .args(["/F", "/PID", &pid.to_string()])
-            .output()
-    } else {
-        std::process::Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .output()
-    };
-}
-
-/// Waits, at most [`TIMEOUT`], until no fake this log lists is running.
-async fn all_fakes_gone(log: &FakeLog) {
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        let running: Vec<u32> = log
-            .pids()
-            .into_iter()
-            .filter(|p| process_exists(*p))
-            .collect();
-        if running.is_empty() {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "fake servers still running: {running:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
 
 /// A daemon whose Studio server is the fake in `scenario`, logging to `log`.
 async fn daemon(address: &TestAddress, scenario: &str, log: &FakeLog) -> Daemon {
