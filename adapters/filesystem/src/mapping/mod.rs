@@ -21,7 +21,10 @@ use betterstudio_protocol::{ErrorCode, OperationError};
 use serde_json::{Value, json};
 
 pub use naming::{Naming, RunContext, ScriptClass, ScriptKind};
-pub use sync_file::{SYNC_FILE, SYNC_FORMAT_VERSION, SyncFile, SyncFolder, is_dot_path};
+pub use sync_file::{
+    SYNC_FILE, SYNC_FORMAT_VERSION, SyncFile, SyncFolder, SyncMappingProblem, SyncMappingRule,
+    is_dot_path, validate_sync_file,
+};
 
 use crate::roots::{self, PathRefusal, Resolved, RootCheck, path_key};
 use naming::FileName;
@@ -392,7 +395,11 @@ impl Mapping {
             let Value::Object(fields) = &value else {
                 return Err(MappingError::new(SYNC_FILE, MappingErrorKind::NotAnObject));
             };
-            if fields.get("format_version") != Some(&Value::from(SYNC_FORMAT_VERSION)) {
+            if !fields
+                .get("format_version")
+                .and_then(Value::as_u64)
+                .is_some_and(sync_file::format_version_supported)
+            {
                 return Err(MappingError::new(
                     SYNC_FILE,
                     MappingErrorKind::UnsupportedFormatVersion,
@@ -409,8 +416,11 @@ impl Mapping {
             })?;
             let mut builder = Builder::new(Some(resolved.relative));
             match file {
-                SyncFile::ScriptSync { folders, .. } => {
-                    builder.script_sync(roots, &folders);
+                SyncFile::ScriptSync {
+                    format_version,
+                    folders,
+                } => {
+                    builder.script_sync(roots, format_version, &folders);
                 }
                 SyncFile::Rojo { project_file, .. } => {
                     let project = project_file.as_deref().unwrap_or(DEFAULT_PROJECT_FILE);
@@ -716,13 +726,25 @@ impl Builder {
         }
     }
 
-    /// Script Sync's declared folders (decision 0009 rule 3).
-    fn script_sync(&mut self, roots: &dyn RootCheck, folders: &[SyncFolder]) {
+    /// Script Sync's declared folders (decision 0009 rule 3). [`validate_sync_file`] holds the
+    /// one copy of the mapping's rules: it runs first over the folders as written, which drops a
+    /// folder with a bad `studio_path` before its `dir` is touched, and again over the folders
+    /// that resolve, on their resolved paths, for the rules between folders.
+    fn script_sync(&mut self, roots: &dyn RootCheck, format_version: u32, folders: &[SyncFolder]) {
         self.tool = Some(SyncTool::ScriptSync);
         self.naming = Some(Naming::ScriptSync);
+        let as_written = SyncFile::ScriptSync {
+            format_version,
+            folders: folders.to_vec(),
+        };
+        let bad_studio_path: HashSet<usize> = validate_sync_file(&as_written)
+            .into_iter()
+            .filter(|problem| problem.rule == SyncMappingRule::InvalidStudioPath)
+            .flat_map(|problem| problem.folders)
+            .collect();
         let mut accepted: Vec<(Resolved, String, String)> = Vec::new();
-        for folder in folders {
-            if !is_dot_path(&folder.studio_path) {
+        for (index, folder) in folders.iter().enumerate() {
+            if bad_studio_path.contains(&index) {
                 self.warn(
                     WarningReason::InvalidStudioPath,
                     Some(&folder.dir),
@@ -743,17 +765,25 @@ impl Builder {
             }
             accepted.push((resolved, folder.dir.clone(), folder.studio_path.clone()));
         }
+        let checked = SyncFile::ScriptSync {
+            format_version,
+            folders: accepted
+                .iter()
+                .map(|(resolved, _, studio_path)| SyncFolder {
+                    dir: resolved.relative.clone(),
+                    studio_path: studio_path.clone(),
+                })
+                .collect(),
+        };
         let mut refused = vec![false; accepted.len()];
-        for i in 0..accepted.len() {
-            for j in i + 1..accepted.len() {
-                let (a, b) = (&accepted[i], &accepted[j]);
-                let overlap = roots::strip_dir(&a.0.relative, &b.0.relative).is_some()
-                    || roots::strip_dir(&b.0.relative, &a.0.relative).is_some();
-                let same_studio = a.2.to_lowercase() == b.2.to_lowercase();
-                if overlap || same_studio {
-                    refused[i] = true;
-                    refused[j] = true;
-                    let (reason, why) = if overlap {
+        for problem in validate_sync_file(&checked) {
+            let (reason, message) = match problem.rule {
+                // Warned and dropped above; `format_version` was refused by `Mapping::load`.
+                SyncMappingRule::InvalidStudioPath | SyncMappingRule::UnsupportedFormatVersion => {
+                    continue;
+                }
+                SyncMappingRule::OverlappingFolders | SyncMappingRule::DuplicateStudioPath => {
+                    let (reason, why) = if problem.rule == SyncMappingRule::OverlappingFolders {
                         (WarningReason::OverlappingFolders, "overlap")
                     } else {
                         (
@@ -761,10 +791,19 @@ impl Builder {
                             "name the same studio_path",
                         )
                     };
-                    let message = format!("`{}` and `{}` {why}, so neither is mapped", a.1, b.1);
-                    self.warn(reason, Some(&a.1.clone()), message);
+                    let (a, b) = (problem.folders[0], problem.folders[1]);
+                    let message = format!(
+                        "`{}` and `{}` {why}, so neither is mapped",
+                        accepted[a].1, accepted[b].1
+                    );
+                    (reason, message)
                 }
+            };
+            for &index in &problem.folders {
+                refused[index] = true;
             }
+            let label = accepted[problem.folders[0]].1.clone();
+            self.warn(reason, Some(&label), message);
         }
         for ((resolved, _, studio_path), refused) in accepted.into_iter().zip(refused) {
             if refused {

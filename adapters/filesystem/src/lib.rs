@@ -29,7 +29,8 @@ pub mod write;
 pub use git::{Git, GitReport, GitState, GitUnavailable};
 pub use mapping::{
     FileEntry, FileMapping, MappedScript, Mapping, MappingError, MappingWarning, RunContext,
-    ScriptClass, SyncTool, UnmappedReason, WarningReason,
+    ScriptClass, SyncMappingProblem, SyncMappingRule, SyncTool, UnmappedReason, WarningReason,
+    validate_sync_file,
 };
 pub use revision::{Comparison, compare, file_revision, normalise_for_compare};
 pub use roots::{PathRefusal, Resolved, RootCheck};
