@@ -1,0 +1,12 @@
+{
+  "arguments": {
+    "path": "ServerScriptService.FixtureDoor",
+    "studio_id": "<studio_id>"
+  },
+  "elapsed_ms": 47,
+  "reply": {
+    "is_error": false,
+    "text": "{\"path\":\"ServerScriptService.FixtureDoor\",\"name\":\"FixtureDoor\",\"className\":\"Script\",\"uniqueId\":\"54312ab6-a00e-6fc0-0b30-90f9000008f6\",\"children\":{\"immediateChildren\":[],\"totalDescendants\":0,\"childrenCount\":0},\"properties\":{\"Enabled\":true,\"Capabilities\":\"\",\"Disabled\":false,\"RunContext\":\"Enum.RunContext.Legacy\",\"Sandboxed\":false,\"UniqueId\":\"54312ab6-a00e-6fc0-0b30-90f9000008f6\",\"Archivable\":true,\"Source\":\"--!strict\\n-- The fixture door, on the server (BetterStudio fixture-place/1). A player within reach presses E: the door rises\\n-- for a few seconds and OpenCount goes up by one. The server checks the distance itself instead of trusting the\\n-- prompt, and ignores presses while the door is open.\\nlocal ReplicatedStorage = game:GetService(\\\"ReplicatedStorage\\\")\\nlocal ServerScriptService = game:GetService(\\\"ServerScriptService\\\")\\nlocal Workspace = game:GetService(\\\"Workspace\\\")\\n\\nlocal DoorConfig = require(ReplicatedStorage:WaitForChild(\\\"FixtureShared\\\"):WaitForChild(\\\"DoorConfig\\\"))\\nlocal FixtureDoorLogic = require(ServerScriptService:WaitForChild(\\\"FixtureDoorLogic\\\"))\\n\\nlocal door = Workspace:WaitForChild(\\\"FixtureLab\\\"):WaitForChild(\\\"Door\\\") :: BasePart\\nlocal prompt = door:WaitForChild(\\\"Prompt\\\") :: ProximityPrompt\\nlocal openCount = door:WaitForChild(\\\"OpenCount\\\") :: IntValue\\nlocal closed = door.CFrame\\nlocal isOpen = false\\n\\nlocal function rootPosition(player: Player): Vector3?\\n\\tlocal character = player.Cha... (truncated)\"}}"
+  },
+  "tool": "inspect_instance"
+}

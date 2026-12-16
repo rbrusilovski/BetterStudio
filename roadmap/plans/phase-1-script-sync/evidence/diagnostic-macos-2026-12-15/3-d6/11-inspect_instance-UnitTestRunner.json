@@ -1,0 +1,12 @@
+{
+  "arguments": {
+    "path": "ServerScriptService.UnitTestRunner",
+    "studio_id": "<studio_id>"
+  },
+  "elapsed_ms": 49,
+  "reply": {
+    "is_error": false,
+    "text": "{\"path\":\"ServerScriptService.UnitTestRunner\",\"name\":\"UnitTestRunner\",\"className\":\"Script\",\"uniqueId\":\"54312ab6-a00e-6fc0-0b30-90f9000008f9\",\"children\":{\"immediateChildren\":[],\"totalDescendants\":0,\"childrenCount\":0},\"properties\":{\"Enabled\":false,\"Capabilities\":\"\",\"Disabled\":true,\"RunContext\":\"Enum.RunContext.Legacy\",\"Sandboxed\":false,\"UniqueId\":\"54312ab6-a00e-6fc0-0b30-90f9000008f9\",\"Archivable\":true,\"Source\":\"--!strict\\n-- Disabled on purpose, so tests run only when asked (BetterStudio fixture-place/1). During a playtest, run this on\\n-- the server, for example through Studio's MCP execute_luau with datamodel \\\"Server\\\":\\n--   return require(game:GetService(\\\"ServerStorage\\\").UnitTest.RunUnitTest)(nil, 5)\\n-- or enable this script before pressing Play.\\nlocal ServerStorage = game:GetService(\\\"ServerStorage\\\")\\nlocal RunUnitTest = require(ServerStorage:WaitForChild(\\\"UnitTest\\\"):WaitForChild(\\\"RunUnitTest\\\"))\\nRunUnitTest()\\n\"}}"
+  },
+  "tool": "inspect_instance"
+}

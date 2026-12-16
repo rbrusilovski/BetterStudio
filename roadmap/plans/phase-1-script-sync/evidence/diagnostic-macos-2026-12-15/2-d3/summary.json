@@ -1,0 +1,43 @@
+{
+  "contract": [
+    {
+      "description_changed": false,
+      "status": "matches",
+      "tool": "inspect_instance"
+    },
+    {
+      "description_changed": false,
+      "status": "matches",
+      "tool": "script_read"
+    }
+  ],
+  "files": [
+    "00-list_roblox_studios.json",
+    "01-inspect_instance-marker.json",
+    "02-script_read-FixtureDoorLogic-entire.json",
+    "03-script_read-FixtureDoor-entire.json",
+    "04-script_read-FixtureDoorLogic-lines-1-3.json",
+    "05-script_read-FixtureDoorLogic-no-flags.json",
+    "06-script_read-missing.json",
+    "07-script_read-not-a-script.json",
+    "08-script_read-ambiguous.json",
+    "09-inspect_instance-FixtureDoorLogic.json",
+    "10-inspect_instance-FixtureDoor.json",
+    "11-inspect_instance-UnitTestRunner.json",
+    "12-script_read-FixtureDoorLogic-entire-again.json",
+    "13-watch.json",
+    "summary.json"
+  ],
+  "os": "macos",
+  "server": {
+    "name": "RobloxStudio",
+    "version": "1.0.0"
+  },
+  "test": "live_script_diagnostic",
+  "tools_sent": [
+    "list_roblox_studios",
+    "inspect_instance",
+    "script_read"
+  ],
+  "watch": true
+}

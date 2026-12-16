@@ -1,0 +1,9 @@
+{
+  "arguments": {},
+  "elapsed_ms": 97,
+  "reply": {
+    "is_error": false,
+    "text": "{\"studios\":[{\"file\":\"fixture-run-a.rbxlx\",\"id\":\"<studio_id>\",\"mode\":\"Edit\",\"name\":\"fixture-run-a.rbxlx\",\"persistedToCloud\":false,\"state\":\"- Current Studio Mode: Edit\\n- Available DataModels: Edit\\n- Focused DataModel in the viewport: Edit\"}]}"
+  },
+  "tool": "list_roblox_studios"
+}

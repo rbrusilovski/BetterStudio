@@ -1,0 +1,12 @@
+{
+  "arguments": {
+    "path": "Workspace.BetterStudioFixture",
+    "studio_id": "<studio_id>"
+  },
+  "elapsed_ms": 49,
+  "reply": {
+    "is_error": false,
+    "text": "{\"path\":\"Workspace.BetterStudioFixture\",\"name\":\"BetterStudioFixture\",\"className\":\"StringValue\",\"uniqueId\":\"54312ab6-a00e-6fc0-0b30-90f900000901\",\"children\":{\"immediateChildren\":[],\"totalDescendants\":0,\"childrenCount\":0},\"properties\":{\"Capabilities\":\"\",\"Sandboxed\":false,\"UniqueId\":\"54312ab6-a00e-6fc0-0b30-90f900000901\",\"Archivable\":true,\"Value\":\"fixture-place/1\"}}"
+  },
+  "tool": "inspect_instance"
+}
