@@ -109,7 +109,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 5.3 | `sync.status` v2, CLI `sync status` and `sync map` | [x] | e869ef6, 9642def; Linux pass; CI 49766903484 green Win+mac |
 | 5.4 | MCP `script_change` family, equivalence, docs | [x] | 2379356; Linux pass; CI 49766903484 green Win+mac |
 | 6.1 | Live checklist written (`adapters/filesystem/LIVE.md`) | [x] | 02037a8; adapters/filesystem/LIVE.md, Studio-free CLI steps run on Linux, exit codes match |
-| 6.2 | Live run on macOS (Rik) | [~] | LIVE.md parts A and B sent to Rik 2026-12-16 |
+| 6.2 | Live run on macOS (Rik) | [~] | run 2026-12-16 at 7e89b39: A and B match except Q2 (empty script, fixed 03c56db) and 4 LIVE.md fixes (36068f5); Q2 re-run pending; evidence/macos-2026-12-16/ |
 | 6.3 | Live run on Windows | [~] | steps for Tay (default) in project live-runs/ |
 | 7.1 | Full local check and push | [ ] | |
 | 7.2 | Open the PR (or finish the draft) | [ ] | |
@@ -180,3 +180,4 @@ Stated defaults, not yet settled by a person. Decision 0009 records each one, an
 | 2026-12-16 | 0009 rule 3: services can be synced; Script Sync puts the synced instance's own folder on disk, so `dir` names that folder; `sync map` warns on a name mismatch | D7 |
 | 2026-12-16 | Rik chose to accept the git filter-driver residual risk (0009 rule 10, as written) | decision card |
 | 2026-12-16 | Rik chose: `sync map` keeps refusing an overlapping or same-target entry with a fix-it message (as built, 0009 rule 13 unchanged) | decision card |
+| 2026-12-16 | macOS live run: empty-script `script_read` reply read as empty source (03c56db); 0009 rule 7 gains Q1–Q3 and trailing-newline facts and Script Sync's undo waypoint (70f6a23); LIVE.md fixes (36068f5) | Rik's live run |
