@@ -98,9 +98,9 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 2.2 | Rik runs the diagnostic on his Mac | [~] | steps sent to Rik 2026-12-16 |
 | 2.3 | Record findings and revise 0009 | [ ] | |
 | 3.1 | `betterstudio-adapter-filesystem` crate (mechanical) | [x] | 11d7e3b; lock adds only the crate |
-| 3.2 | Mappings: Rojo project file and Script Sync `sync.json` | [~] | 5d0b4f2; Linux 27 tests pass; Windows/macOS CI pending |
-| 3.3 | File revisions, safe writes, path checks | [~] | 425dbb7; Linux 13 tests pass; Windows/macOS CI pending |
-| 3.4 | Git status, read-only | [~] | 0ff9eee; Linux 13 tests pass; Windows/macOS CI pending |
+| 3.2 | Mappings: Rojo project file and Script Sync `sync.json` | [x] | 5d0b4f2; Linux 27 pass; CI run 49726793678 Win+mac green (windows separators, link refusal) |
+| 3.3 | File revisions, safe writes, path checks | [x] | 425dbb7; Linux 13 pass; CI 49726793678 Win+mac green (rename over file, junction, read-only) |
+| 3.4 | Git status, read-only | [x] | 0ff9eee; Linux 13 pass; CI 49726793678 Win+mac green (real git, stand-in timeout/cap on mac) |
 | 4.1 | Read a script's source back from Studio | [ ] | |
 | 4.2 | Integration check | [ ] | |
 | 4.3 | Fake server: scripts and a fake sync tool | [ ] | |

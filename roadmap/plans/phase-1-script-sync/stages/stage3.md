@@ -23,11 +23,11 @@
 - *Pass signal:* exit 0, and the grep prints exactly `+name = "betterstudio-adapter-filesystem"`.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] Commit is `mechanical:` and holds no logic
-- [ ] `sha2` named in the worker's report with version, purpose, license
+- [x] Test passes
+- [x] Commit is `mechanical:` and holds no logic
+- [x] `sha2` named in the worker's report with version, purpose, license
 
-**Status:** [ ]
+**Status:** [x] PASS (Linux re-run by boss: 567 passed; CI run 49726793678 green on Windows and macOS)
 
 **Notes:**
 
@@ -52,11 +52,11 @@
 - *Pass signal:* `test result: ok`, with assertions on exact paths and classes (not counts).
 
 **Completion criteria:**
-- [ ] Test passes on Linux; Windows and macOS read from CI
-- [ ] No path check duplicated from core (`RootCheck` implemented once in core over `paths.rs`)
-- [ ] Nothing runs Rojo or any program a mapping names
+- [x] Test passes on Linux; Windows and macOS read from CI
+- [x] No path check duplicated from core (`RootCheck` implemented once in core over `paths.rs`)
+- [x] Nothing runs Rojo or any program a mapping names
 
-**Status:** [ ]
+**Status:** [x] PASS (Linux re-run by boss: 567 passed; CI run 49726793678 green on Windows and macOS)
 
 **Notes:**
 
@@ -78,11 +78,11 @@
 - *Pass signal:* `test result: ok`, and the stale-refusal test asserts the file is byte-identical afterwards.
 
 **Completion criteria:**
-- [ ] Test passes on Linux; Windows (rename over an existing file, junctions) and macOS read from CI
-- [ ] A temporary file is never left behind after a failed write (asserted)
-- [ ] The revision string passes `Revision::new`
+- [x] Test passes on Linux; Windows (rename over an existing file, junctions) and macOS read from CI
+- [x] A temporary file is never left behind after a failed write (asserted)
+- [x] The revision string passes `Revision::new`
 
-**Status:** [ ]
+**Status:** [x] PASS (Linux re-run by boss: 567 passed; CI run 49726793678 green on Windows and macOS)
 
 **Notes:**
 
@@ -104,10 +104,10 @@
 - *Pass signal:* `test result: ok`; `git grep -n -E '"(commit|checkout|add|reset|stash|push|pull|merge|rebase)"' adapters/filesystem/src` prints nothing.
 
 **Completion criteria:**
-- [ ] Test passes on Linux; Windows and macOS read from CI
-- [ ] No Git write anywhere (the grep above), and no `sh -c` or `cmd /c`
-- [ ] Every child process is waited for, also on timeout (asserted)
+- [x] Test passes on Linux; Windows and macOS read from CI
+- [x] No Git write anywhere (the grep above), and no `sh -c` or `cmd /c`
+- [x] Every child process is waited for, also on timeout (asserted)
 
-**Status:** [ ]
+**Status:** [x] PASS (Linux re-run by boss: 567 passed; CI run 49726793678 green on Windows and macOS)
 
 **Notes:**
