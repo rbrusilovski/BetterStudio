@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OperationList",
+  "description": "What `daemon.operations` returns (decision 0008 rule 11): every registered operation's\ndescriptor, with its input and output schemas, sorted by name, then version. Both front doors\nbuild their lists of operations from it (decision 0006 rule 9).",
+  "type": "object",
+  "properties": {
+    "operations": {
+      "description": "Every registered operation, sorted by name, then version.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/OperationDescriptor"
+      }
+    }
+  },
+  "required": [
+    "operations"
+  ],
+  "$defs": {
+    "AccessLevel": {
+      "description": "What a session may do (decision 0006 rule 8). `read_only` is lower than `read_write`, so the\ngranted level is the lower (`min`) of what a client asks for and the project's `max_access`.",
+      "oneOf": [
+        {
+          "description": "`read_only`: may run read-only operations only.",
+          "type": "string",
+          "const": "read_only"
+        },
+        {
+          "description": "`read_write`: may also run operations that change the project or the daemon.",
+          "type": "string",
+          "const": "read_write"
+        }
+      ]
+    },
+    "DurationClass": {
+      "description": "How long an operation is expected to take (spec §13.3).",
+      "oneOf": [
+        {
+          "description": "`instant`: well under a second.",
+          "type": "string",
+          "const": "instant"
+        },
+        {
+          "description": "`seconds`: up to about a minute.",
+          "type": "string",
+          "const": "seconds"
+        },
+        {
+          "description": "`minutes`: longer.",
+          "type": "string",
+          "const": "minutes"
+        }
+      ]
+    },
+    "OperationDescriptor": {
+      "description": "One registered operation, as both front doors list it (decision 0006 rule 9, spec §13.3: \"cost,\nexpected duration class, side effects, permissions and whether an interactive editor is\nneeded\").",
+      "type": "object",
+      "properties": {
+        "cost": {
+          "description": "What it costs to run, for people: time, money, quota or load.",
+          "type": "string"
+        },
+        "description": {
+          "description": "What it does, in one line.",
+          "type": "string"
+        },
+        "duration": {
+          "description": "How long it is expected to take.",
+          "$ref": "#/$defs/DurationClass"
+        },
+        "input_schema": {
+          "description": "The JSON Schema of its `input`, generated from its input type."
+        },
+        "name": {
+          "description": "The operation's name, such as `project.info`.",
+          "$ref": "#/$defs/OperationName"
+        },
+        "needs_approval": {
+          "description": "Whether a person must approve each run (from `side_effects`).",
+          "type": "boolean"
+        },
+        "needs_editor": {
+          "description": "Whether it needs an interactive editor (Studio) to be open.",
+          "type": "boolean"
+        },
+        "output_schema": {
+          "description": "The JSON Schema of its `output`, generated from its output type."
+        },
+        "required_access": {
+          "description": "The lowest session access level that may run it (from `side_effects`).",
+          "$ref": "#/$defs/AccessLevel"
+        },
+        "side_effects": {
+          "description": "What running it can change.",
+          "$ref": "#/$defs/SideEffects"
+        },
+        "version": {
+          "description": "The version of its input and output.",
+          "$ref": "#/$defs/OperationVersion"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "description",
+        "side_effects",
+        "required_access",
+        "needs_approval",
+        "duration",
+        "cost",
+        "needs_editor",
+        "input_schema",
+        "output_schema"
+      ]
+    },
+    "OperationName": {
+      "description": "An operation's name: two or more dot-separated lowercase segments, each starting with a letter, such as `sync.status` or `animation.contact_analysis`; at most 128 characters.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+(?![\\s\\S])"
+    },
+    "OperationVersion": {
+      "description": "An operation's version: a positive integer. Each operation numbers its own versions.",
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1
+    },
+    "SideEffects": {
+      "description": "What running an operation can change (decision 0006 rule 9). It sets the access the operation\nneeds and whether a person must approve it.",
+      "oneOf": [
+        {
+          "description": "`read_only`: changes nothing. Any session may run it.",
+          "type": "string",
+          "const": "read_only"
+        },
+        {
+          "description": "`changes_daemon`: changes the daemon's own state, such as stopping it, not the project.\nNeeds `read_write`.",
+          "type": "string",
+          "const": "changes_daemon"
+        },
+        {
+          "description": "`changes_project`: changes files or state of the project. Needs `read_write`.",
+          "type": "string",
+          "const": "changes_project"
+        },
+        {
+          "description": "`external`: reaches outside the machine, such as an asset upload. Needs `read_write` and a\nperson's approval.",
+          "type": "string",
+          "const": "external"
+        },
+        {
+          "description": "`irreversible`: can't be undone, such as a publish. Needs `read_write` and a person's\napproval.",
+          "type": "string",
+          "const": "irreversible"
+        }
+      ]
+    }
+  }
+}

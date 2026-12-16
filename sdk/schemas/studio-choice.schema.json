@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StudioChoice",
+  "description": "The Studio a person chose with `betterstudio connect`, remembered in\n`.betterstudio/studio.json` (decision 0008 rule 8). Both front doors fill `studio_id` from it\ninto a request whose operation's input requires one and leaves it out; nothing else reads it.\nThe names are what the probe showed when the person chose, for people only. Unknown fields\nare refused.",
+  "type": "object",
+  "properties": {
+    "format_version": {
+      "description": "The file's format; `1` today. Any other value is refused.",
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1
+    },
+    "place_name": {
+      "description": "The open place's name as the probe read it, when it read one.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "studio_id": {
+      "description": "The chosen Studio's id, as `studio.probe` listed it. Studio gives a new one when its\nplace closes or it restarts, so the choice can go stale.",
+      "type": "string",
+      "minLength": 1
+    },
+    "studio_name": {
+      "description": "The Studio's name as the probe listed it, when it gave one.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "format_version",
+    "studio_id"
+  ]
+}
