@@ -76,6 +76,7 @@ dependencies = [
 name = "betterstudio-cli"
 version = "0.0.0"
 dependencies = [
+ "betterstudio-adapter-filesystem",
  "betterstudio-cli",
  "betterstudio-core",
  "betterstudio-protocol",

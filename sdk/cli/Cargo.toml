@@ -11,6 +11,9 @@ name = "betterstudio"
 path = "src/main.rs"
 
 [dependencies]
+# `sync map`'s dot-path check and the sync.json name (decision 0009 rules 3 and 13), so the rule
+# lives once. Workspace crate; nothing new is downloaded.
+betterstudio-adapter-filesystem = { path = "../../adapters/filesystem" }
 # `Project::init` for `connect` and the daemon's entry point for `daemon run` only (decision 0008
 # rules 1 and 2); everything else reaches the daemon through the sdk's client.
 betterstudio-core = { path = "../../core" }
