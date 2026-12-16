@@ -1,10 +1,10 @@
 # 0008. Front doors: the `betterstudio` CLI and MCP server
 
-- **Status:** proposed
+- **Status:** accepted (by Rik, 2026-12-16)
 - **Date:** 2026-12-16
 - **Proposed by:** Rik
 - **Roadmap IDs:** 1.4, 1.5 (shapes 1.6, 1.7, 1.8 and 1.9)
-- **Supersedes:** none. If accepted, amends [0006](0006-core-daemon-and-channel.md) rule 4 ("only the CLI's `daemon stop` opens a control connection"; see rule 3) and [0007](0007-studio-adapter.md) rule 6 ("remembers the choice in the session"; see rule 8). Both amendments take effect only once this record is accepted; see Calls that are Rik's.
+- **Supersedes:** none. Amends [0006](0006-core-daemon-and-channel.md) rule 4 ("only the CLI's `daemon stop` opens a control connection"; see rule 3) and [0007](0007-studio-adapter.md) rule 6 ("remembers the choice in the session"; see rule 8). Both amendments took effect when Rik accepted this record on 2026-12-16; 0006 and 0007 themselves are not edited here (see Calls that are Rik's).
 
 ## Context
 
