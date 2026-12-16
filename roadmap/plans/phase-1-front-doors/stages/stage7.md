@@ -104,8 +104,8 @@ The draft PR is opened early, after worker-1.4a's review (see [`../boss/BOSS.md`
 **Completion criteria:**
 - [ ] Handoff note posted
 - [ ] Status board final
-- [ ] 0008's status set by a person, not the boss
+- [x] 0008's status set by a person, not the boss (Rik accepted it 2026-12-16; the boss wrote the line at his request)
 
 **Status:** [ ]
 
-**Notes:**
+**Notes:** Rik accepted 0008 on 2026-12-16 and asked to keep Tay's Windows check of an `mcp`-started daemon (LIVE.md step 8) marked unproven. Handoff note is the PR description's Handoff section. Waiting on Tay's review and merge.
