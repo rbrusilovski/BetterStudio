@@ -89,7 +89,7 @@
 
 **Status:** [x]
 
-**Notes:** Linux PASS: `cargo test -p betterstudio-cli --locked op_` 14 passed, exit codes 0/2/3/4/5/6/7 asserted by number. Boss spot-check: `betterstudio --json op run` prints one JSON error object, exit 2. Deviation: project-free daemon.* ops use a control connection; the CLI refuses changing daemon.* without --write (exit 5). CI run 49691292221 at 7ce36dd: rust (windows-latest) and rust (macos-latest) success, 0 FAILED; the phase tests (incl. daemon_start_status_second_start_stop_status, daemon_two_concurrent_starts_end_with_exactly_one_daemon, onboarding_end_to_end, connect_*) show ok on both.
+**Notes:** Linux PASS: `cargo test -p betterstudio-cli --locked op_` 14 passed, exit codes 0/2/3/4/5/6/7 asserted by number. Boss spot-check: `betterstudio --json op run` prints one JSON error object, exit 2. Deviation: project-free daemon.* ops use a control connection (0008 now amends 0006 rule 4). After the deep review, `op run` refuses every changing daemon.* op even with --write (exit 5, 575e14a); `daemon stop` is the only way to stop the daemon. CI run 49691292221 at 7ce36dd: rust (windows-latest) and rust (macos-latest) success, 0 FAILED; the phase tests (incl. daemon_start_status_second_start_stop_status, daemon_two_concurrent_starts_end_with_exactly_one_daemon, onboarding_end_to_end, connect_*) show ok on both.
 
 ---
 

@@ -166,5 +166,8 @@ Stated defaults, not yet settled by a person. Decision 0008 records each one and
 | 2026-12-16 | Rik's call on 0008: the exit code table approved as proposed. All four calls answered; 0008 stays `proposed` until Rik or Tay accept it | Rik chose "Approve as proposed" |
 | 2026-12-16 | Go to review with the Windows live run (6.3) pending; PR says `progresses 1.4, 1.5` | Rik: "I'll give Tay's windows run later. finish up the pr and continue on to the review" |
 | 2026-12-16 | Tay's Windows run (6.3) arrived, all PASS; LIVE.md and setup.md fixed for the two Windows notes; PR now `completes 1.4, 1.5` | Rik sent Tay's report |
+| 2026-12-16 | Deep review at ddffb8a: changes required. Fixes: `op run` refuses every changing `daemon.*` op (575e14a); MCP retry text, `wait_sessions`, a partially_applied MCP test, LIVE.md step 8 and a setup.md note (d1b78fc, a47076b, c8508bc); 0008 brought in line with the build and amends 0006 rule 4 (1ae2746) | Report pr-review_BetterStudio_15_ddffb8a.md |
+| 2026-12-16 | Rik's call: a changing request whose connection broke or timed out after sending exits 4 (needs readback), not 3 (9d66161) | Rik chose "4: needs a readback" (review C19) |
+| 2026-12-16 | Whether a daemon started by `betterstudio mcp` survives Claude Code exiting on Windows (review C12) is marked unproven until Tay runs LIVE.md step 8 | Rik: mark it unproven and move on; short steps in the project's live-runs/1.4-1.5-windows-mcp-daemon-check-for-Tay.md |
 | 2026-12-16 | Rik chose Tay for the Windows run (6.3) | Rik's answer on the decision card |
 | 2026-12-16 | PR 15 also carries 1.3's Windows live-run fixes (test-only, `adapters/studio/tests/`) and its record (1.3 stage 6.3) | Rik asked that the changes from Tay's 1.3 run go on PR 15 |

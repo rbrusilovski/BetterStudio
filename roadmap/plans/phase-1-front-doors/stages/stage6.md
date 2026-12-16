@@ -37,7 +37,7 @@
 
 **Status:** [x]
 
-**Notes:** PASS: 8 steps (5 and 8 split), fixture stop rule before any write (step 3), Claude Code registration + three prompts, what to send back, scrub rules. Step 1 expects exit 8 per 0008 rules 6 and 9 (stage text said 3). Worker ran every CLI step against the fake server.
+**Notes:** PASS: 8 steps (5 and 8 split), fixture stop rule before any write (step 3), Claude Code registration + three prompts, what to send back, scrub rules. Step 1 expects exit 8 per 0008 rules 6 and 9 (stage text said 3). Worker ran every CLI step against the fake server. After the deep review (c8508bc) LIVE.md has a new step 8 (a daemon started by `betterstudio mcp` outlives Claude Code) and the old 8a/8b are 9a/9b. Rik's and Tay's runs predate it; step 8 on Windows is pending with Tay (review C12), unproven meanwhile by Rik's call.
 
 ---
 
