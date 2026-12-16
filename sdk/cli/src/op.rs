@@ -71,7 +71,7 @@ async fn control() -> Result<ControlClient, FrontDoorError> {
 }
 
 /// `name` at `version`, or its newest version when `version` is `None`.
-fn find<'a>(
+pub fn find<'a>(
     list: &'a OperationList,
     name: &str,
     version: Option<u32>,
@@ -87,7 +87,8 @@ fn changes_something(descriptor: &OperationDescriptor) -> bool {
     descriptor.side_effects != SideEffects::ReadOnly
 }
 
-fn effects_name(effects: SideEffects) -> String {
+/// The `snake_case` name of a side-effects class.
+pub fn effects_name(effects: SideEffects) -> String {
     serde_json::to_value(effects)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
@@ -164,9 +165,15 @@ pub async fn describe(out: Output, args: DescribeArgs) -> u8 {
         out.json(descriptor);
         return exit::SUCCESS;
     }
-    let d = descriptor;
+    out.human(&describe_text(descriptor));
+    exit::SUCCESS
+}
+
+/// One operation described for people: what `op describe` prints, and the text of the MCP
+/// server's `describe_operation` result.
+pub fn describe_text(d: &OperationDescriptor) -> String {
     let pretty = |v: &Value| serde_json::to_string_pretty(v).unwrap_or_default();
-    let text = format!(
+    format!(
         "{} v{}\n{}\n\nside effects: {}{}\naccess needed: {}\nneeds a person's approval: {}\n\
          duration: {}\ncost: {}\nneeds Studio open: {}\n\ninput schema:\n{}\n\noutput schema:\n{}",
         d.name.as_str(),
@@ -191,9 +198,7 @@ pub async fn describe(out: Output, args: DescribeArgs) -> u8 {
         if d.needs_editor { "yes" } else { "no" },
         pretty(&d.input_schema),
         pretty(&d.output_schema),
-    );
-    out.human(&text);
-    exit::SUCCESS
+    )
 }
 
 /// Reads `--input`: a JSON object, `@file`, or `@-` for stdin; `{}` when absent.

@@ -1,8 +1,9 @@
 //! `betterstudio daemon run|start|stop|status` and starting the daemon for other commands
 //! (decision 0008 rules 2 and 7).
 //!
-//! Only `connect`, `daemon start` and, if 0008 keeps it, `mcp` call [`ensure_daemon`]. `doctor`,
-//! `sync status`, `op` and `daemon status` never start the daemon (decision 0006 rule 5).
+//! Only `connect` and `daemon start` call [`ensure_daemon`], and `mcp` calls [`ensure_session`]
+//! (decision 0008 rules 7 and 12). `doctor`, `sync status`, `op` and `daemon status` never start
+//! the daemon (decision 0006 rule 5).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -10,11 +11,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use betterstudio_protocol::channel::Address;
-use betterstudio_protocol::{ErrorCode, SideEffects, Status};
-use betterstudio_sdk::client::{ClientError, Connection, default_address};
+use betterstudio_protocol::channel::{Address, ClientName};
+use betterstudio_protocol::{AccessLevel, ErrorCode, SideEffects, Status};
+use betterstudio_sdk::client::{Client, ClientError, Connection, DEFAULT_TIMEOUT, default_address};
 use betterstudio_sdk::frontdoor::reports::{DaemonCommand, DaemonOutcome, DaemonReport};
-use betterstudio_sdk::frontdoor::{FrontDoorError, exit, open_control};
+use betterstudio_sdk::frontdoor::{FrontDoorError, exit, hello_for, open_control, session_error};
 use serde_json::json;
 
 use crate::output::{Output, client_name};
@@ -62,64 +63,113 @@ pub struct Ensured {
 /// Makes sure a daemon answers at `address`, starting one if nothing does (decision 0008 rule
 /// 7): spawns this executable as `betterstudio daemon run`, detached from the terminal, with
 /// stdin and stdout closed and stderr appended to the log file, then polls the address every
-/// 50 ms for up to 10 seconds. Starters take a lock file beside the log first, so two
-/// `betterstudio` processes never both spawn one. A started daemon that still exits 3 lost a
-/// race with a daemon started some other way; this then connects to the winner. Any other exit, or no answer in time, fails with exit 3 and
-/// the log's last lines.
+/// 50 ms for up to 10 seconds with a `control_hello`. Starters take a lock file beside the log
+/// first, so two `betterstudio` processes never both spawn one. A started daemon that still
+/// exits 3 lost a race with a daemon started some other way; this then connects to the winner.
+/// Any other exit, or no answer in time, fails with exit 3 and the log's last lines.
+///
+/// For the CLI's own commands only: it opens control connections, which the MCP server must
+/// never do (decision 0006 rule 4). The MCP server calls [`ensure_session`].
 pub async fn ensure_daemon(address: &Address) -> Result<Ensured, FrontDoorError> {
-    match open_control(address, client_name()).await {
-        Ok(control) => {
-            return Ok(Ensured {
-                started: false,
-                pid: None,
-                daemon_version: control.welcome().daemon_version.clone(),
-            });
-        }
+    let (daemon_version, pid) = ensure_with(address, || async {
+        open_control(address, client_name())
+            .await
+            .map(|control| control.welcome().daemon_version.clone())
+    })
+    .await
+    .map_err(|failure| match failure {
+        Failure::Client(err) => FrontDoorError::client(&err),
+        Failure::Front(err) => err,
+    })?;
+    Ok(Ensured {
+        started: pid.is_some(),
+        pid,
+        daemon_version,
+    })
+}
+
+/// As [`ensure_daemon`], but asks with the project session's own `hello` instead of a
+/// `control_hello`, and returns that session (decision 0008 rule 12, 0006 rule 4): for `betterstudio
+/// mcp`, which never opens a control connection. Also returns the started daemon's process ID
+/// when this call started it. A `hello` the daemon refuses (no project file, say) fails at once
+/// with the refusal.
+pub async fn ensure_session(
+    address: &Address,
+    folder: &Path,
+    access: AccessLevel,
+    client: ClientName,
+) -> Result<(Client, Option<u32>), FrontDoorError> {
+    let hello = hello_for(folder, access, client)?;
+    ensure_with(address, || {
+        Client::connect(address, &hello, DEFAULT_TIMEOUT)
+    })
+    .await
+    .map_err(|failure| match failure {
+        Failure::Client(err) => session_error(&err),
+        Failure::Front(err) => err,
+    })
+}
+
+/// Why [`ensure_with`] failed: the probe's own error, or starting the daemon.
+enum Failure {
+    Client(ClientError),
+    Front(FrontDoorError),
+}
+
+/// Whether a probe's failure, while a daemon this process started may still be getting ready,
+/// is worth asking again: nothing answers yet, the connection closed, the answer was slow, or
+/// the daemon refused with `not_connected`.
+fn still_starting(err: &ClientError) -> bool {
+    match err {
+        ClientError::Io(_) | ClientError::Closed | ClientError::Timeout => true,
+        ClientError::Refused(error) => error.code == ErrorCode::NotConnected,
+        _ => false,
+    }
+}
+
+/// The start sequence both [`ensure_daemon`] and [`ensure_session`] follow, with `probe` asking
+/// whether a daemon answers. Returns what the probe returned, and the started daemon's process
+/// ID when this call started it.
+async fn ensure_with<T, F, Fut>(address: &Address, probe: F) -> Result<(T, Option<u32>), Failure>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = Result<T, ClientError>>,
+{
+    match probe().await {
+        Ok(value) => return Ok((value, None)),
         Err(err) if nothing_answers(&err) => {}
-        Err(err) => return Err(FrontDoorError::client(&err)),
+        Err(err) => return Err(Failure::Client(err)),
     }
-    let log = log_path(address)?;
+    let log = log_path(address).map_err(Failure::Front)?;
     // One starter at a time per log folder: a second waits, then finds the first's daemon.
-    let _lock = start_lock(&log).await?;
-    if let Ok(control) = open_control(address, client_name()).await {
-        return Ok(Ensured {
-            started: false,
-            pid: None,
-            daemon_version: control.welcome().daemon_version.clone(),
-        });
+    let _lock = start_lock(&log).await.map_err(Failure::Front)?;
+    if let Ok(value) = probe().await {
+        return Ok((value, None));
     }
-    let mut child = spawn_daemon(&log)?;
+    let mut child = spawn_daemon(&log).map_err(Failure::Front)?;
     let pid = child.id();
     let deadline = Instant::now() + START_TIMEOUT;
     let mut lost_race = false;
     loop {
-        match Connection::open(address, POLL_TIMEOUT).await {
-            Ok(connection) => {
-                if let Ok(control) = connection
-                    .control_handshake(&betterstudio_protocol::channel::ControlHello::new(
-                        client_name(),
-                    ))
-                    .await
-                {
-                    return Ok(Ensured {
-                        started: !lost_race,
-                        pid: (!lost_race).then_some(pid),
-                        daemon_version: control.welcome().daemon_version.clone(),
-                    });
-                }
-            }
-            Err(err) if nothing_answers(&err) => {}
-            Err(err) => return Err(FrontDoorError::client(&err)),
+        let answer = tokio::time::timeout(POLL_TIMEOUT, probe())
+            .await
+            .unwrap_or(Err(ClientError::Timeout));
+        match answer {
+            Ok(value) => return Ok((value, (!lost_race).then_some(pid))),
+            Err(err) if still_starting(&err) => {}
+            Err(err) => return Err(Failure::Client(err)),
         }
-        if !lost_race && let Some(status) = child.try_wait().map_err(local)? {
+        if !lost_race
+            && let Some(status) = child.try_wait().map_err(|err| Failure::Front(local(err)))?
+        {
             if status.code() == Some(DAEMON_ALREADY_RUNNING) {
                 // Another starter's daemon holds the address: connect to it.
                 lost_race = true;
             } else {
-                return Err(start_failed(
+                return Err(Failure::Front(start_failed(
                     &format!("the daemon exited with {status} before it answered"),
                     &log,
-                ));
+                )));
             }
         }
         if Instant::now() >= deadline {
@@ -127,13 +177,13 @@ pub async fn ensure_daemon(address: &Address) -> Result<Ensured, FrontDoorError>
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            return Err(start_failed(
+            return Err(Failure::Front(start_failed(
                 &format!(
                     "the daemon didn't answer within {} seconds",
                     START_TIMEOUT.as_secs()
                 ),
                 &log,
-            ));
+            )));
         }
         tokio::time::sleep(POLL).await;
     }

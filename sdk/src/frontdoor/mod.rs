@@ -1,5 +1,5 @@
-//! What both front doors share (decision 0008 rule 1): the `betterstudio` CLI (1.4) now, the MCP
-//! server (1.5) next, and any later client (1.9) without `betterstudio-core`.
+//! What both front doors share (decision 0008 rule 1): the `betterstudio` CLI (1.4), its MCP
+//! server (1.5), and any later client (1.9) without `betterstudio-core`.
 //!
 //! - [`Invocation`]: an operation to run, turned into a [`Request`] through the client's own
 //!   [`Client::request`].
@@ -229,21 +229,34 @@ pub async fn open_session(
     access: AccessLevel,
     client: ClientName,
 ) -> Result<Client, FrontDoorError> {
+    let hello = hello_for(folder, access, client)?;
+    Client::connect(address, &hello, crate::client::DEFAULT_TIMEOUT)
+        .await
+        .map_err(|err| session_error(&err))
+}
+
+/// The `hello` that opens a project session on `folder` asking for `access`.
+pub fn hello_for(
+    folder: &Path,
+    access: AccessLevel,
+    client: ClientName,
+) -> Result<Hello, FrontDoorError> {
     let root = folder
         .to_str()
         .ok_or_else(|| FrontDoorError::invalid("the project folder's path isn't valid Unicode"))?;
-    let hello = Hello::new(client, root, access);
-    Client::connect(address, &hello, crate::client::DEFAULT_TIMEOUT)
-        .await
-        .map_err(|err| {
-            let mut front = FrontDoorError::client(&err);
-            if front.code == ErrorCode::InvalidRequest {
-                front
-                    .message
-                    .push_str("; run `betterstudio doctor` to see what to do next");
-            }
-            front
-        })
+    Ok(Hello::new(client, root, access))
+}
+
+/// A failure to open a project session, as a front door reports it: a refused `hello`
+/// (`invalid_request`: no project file, or a clashing project) says to run `betterstudio doctor`.
+pub fn session_error(err: &ClientError) -> FrontDoorError {
+    let mut front = FrontDoorError::client(err);
+    if front.code == ErrorCode::InvalidRequest {
+        front
+            .message
+            .push_str("; run `betterstudio doctor` to see what to do next");
+    }
+    front
 }
 
 /// Opens a control connection (decision 0006 rules 4 and 8): no project, only `daemon.*`
