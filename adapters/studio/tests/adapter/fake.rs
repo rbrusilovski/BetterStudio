@@ -96,10 +96,11 @@ fn every_fixture_parses_and_names_its_source() {
                 .unwrap_or_else(|e| panic!("{} doesn't parse: {e}", path.display()));
             let file = v["source"]["file"].as_str().unwrap_or("");
             let commit = v["source"]["commit"].as_str().unwrap_or("");
-            // The spikes' evidence, or a live run's evidence under the 1.3 plan.
+            // The spikes' evidence, or a live run's evidence under the 1.3 or 1.6 plan.
             let (spike, live) = (
                 file.starts_with("spikes/studio-bridge/evidence/"),
-                file.starts_with("roadmap/plans/phase-1-studio-adapter/evidence/"),
+                file.starts_with("roadmap/plans/phase-1-studio-adapter/evidence/")
+                    || file.starts_with("roadmap/plans/phase-1-script-sync/evidence/"),
             );
             assert!(spike || live, "{} names no source file", path.display());
             // The spike was deleted, so its files are pinned to a commit. A live run's evidence
@@ -123,6 +124,15 @@ fn every_fixture_parses_and_names_its_source() {
                     "{}'s source {file} doesn't exist",
                     path.display()
                 );
+                // A fixture gathered from several evidence files names the others in `also`.
+                for also in v["source"]["also"].as_array().into_iter().flatten() {
+                    let also = also.as_str().unwrap_or("");
+                    assert!(
+                        also.starts_with("roadmap/plans/") && repo.join(also).is_file(),
+                        "{}'s source {also} doesn't exist",
+                        path.display()
+                    );
+                }
             }
             for banned in ["5f128d87", "44af69ed", "/Users/", "/home/", "C:\\Users"] {
                 assert!(!text.contains(banned), "{} holds {banned}", path.display());
@@ -130,7 +140,7 @@ fn every_fixture_parses_and_names_its_source() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 21);
+    assert_eq!(seen, 28);
 }
 
 #[tokio::test]

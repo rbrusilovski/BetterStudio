@@ -1,0 +1,22 @@
+{
+  "case": "script_read line range",
+  "what": "script_read with a line range and should_read_entire_file left at its default: refused (D1). The adapter never sends a range.",
+  "source": {
+    "file": "roadmap/plans/phase-1-script-sync/evidence/diagnostic-macos-2026-12-15/1-plain/04-script_read-FixtureDoorLogic-lines-1-3.json"
+  },
+  "copied": "Copied for roadmap 1.6 (decision 0009 rule 7) from Rik's live diagnostic on macOS, Studio 0.750.0.7502041, 2026-12-15. The evidence's <studio_id> placeholder is written <studio-id-1>, as in this folder's other files; nothing else changed unless 'note' says so.",
+  "replies": [
+    {
+      "tool": "script_read",
+      "is_error": true,
+      "text": "sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Tools.ReadFileTool:43: `start_line_one_indexed`/`end_line_one_indexed_inclusive` cannot be used when `should_read_entire_file` is true (it defaults to true when omitted), because the line range would be ignored. To read only that range, call again with `should_read_entire_file` set to false. To read the entire script, omit the line range.",
+      "field": "line_range",
+      "arguments": {
+        "end_line_one_indexed_inclusive": 3,
+        "start_line_one_indexed": 1,
+        "studio_id": "<studio-id-1>",
+        "target_file": "ServerScriptService.FixtureDoorLogic"
+      }
+    }
+  ]
+}
