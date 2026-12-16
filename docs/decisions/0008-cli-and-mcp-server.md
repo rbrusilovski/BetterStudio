@@ -4,7 +4,7 @@
 - **Date:** 2026-12-16
 - **Proposed by:** Rik
 - **Roadmap IDs:** 1.4, 1.5 (shapes 1.6, 1.7, 1.8 and 1.9)
-- **Supersedes:** none. Amends [0006](0006-core-daemon-and-channel.md) rule 4 ("only the CLI's `daemon stop` opens a control connection"; see rule 3) and [0007](0007-studio-adapter.md) rule 6 ("remembers the choice in the session"; see rule 8). Both amendments took effect when Rik accepted this record on 2026-12-16; 0006 and 0007 themselves are not edited here (see Calls that are Rik's).
+- **Supersedes:** none. Amends [0006](0006-core-daemon-and-channel.md) rule 4 ("only the CLI's `daemon stop` opens a control connection"; see rule 3) and [0007](0007-studio-adapter.md) rule 6 ("remembers the choice in the session"; see rule 8). Both amendments took effect when Rik accepted this record on 2026-12-16; 0006 rule 4 and 0007 rule 6 were updated in place on 2026-12-16, at Rik's request, with each edit marked and the original text kept.
 
 ## Context
 
@@ -117,7 +117,7 @@ An agent building or extending the CLI or the MCP server follows these rules. Ea
 ### Calls that are Rik's
 
 - **The 0006 rule 4 amendment** (rule 3): the CLI opens control connections for `op list`, `op describe`, `op run` of a read-only `daemon.*` operation, `doctor`'s daemon checks, `daemon status`, `start` and `stop`, and the auto-start poll, because they need no project; `op run` refuses every changing `daemon.*` operation even with `--write`, so `daemon stop` is the only way to stop the daemon; the MCP server still never opens one. Accepting this record amends 0006 rule 4; 0006 itself is edited then, by a person, not by this PR. Open until Rik or Tay accept this record.
-- **The 0007 rule 6 amendment** (rule 8): remember the chosen Studio in `.betterstudio/studio.json`, not in the session, because a CLI session lasts one command. Accepting this record amends 0007 rule 6; 0007 itself is edited then, by a person, not by this PR. **Rik chose this on 2026-12-16.**
+- **The 0007 rule 6 amendment** (rule 8): remember the chosen Studio in `.betterstudio/studio.json`, not in the session, because a CLI session lasts one command. Accepting this record amends 0007 rule 6; 0007 itself is edited then, by a person, not by this PR. *(0007 rule 6 was updated on 2026-12-16 at Rik's request, with the edit marked.)* **Rik chose this on 2026-12-16.**
 - **Whether `betterstudio mcp` starts the daemon** (rules 7 and 12). Default: yes. **Rik chose yes on 2026-12-16.**
 - **`clap` as a new dependency** (Options considered): MIT OR Apache-2.0, features `derive`. The other option is hand-parsed arguments like `betterstudio-daemon`'s. **Rik approved `clap` on 2026-12-16.**
 - **The exit code table** (rule 6). **Rik approved it as proposed on 2026-12-16.**
