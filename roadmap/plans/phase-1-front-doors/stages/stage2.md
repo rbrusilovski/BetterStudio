@@ -23,13 +23,13 @@
 - *Pass signal:* `test result: ok` with the same number of passed tests as `main` (the worker states both counts), and `git diff main -- core/tests/` is empty.
 
 **Completion criteria:**
-- [ ] Test passes with the same count as `main`
-- [ ] No test file changed; usage text and exit codes unchanged
-- [ ] Move commit is `mechanical:`
+- [x] Test passes with the same count as `main`
+- [x] No test file changed; usage text and exit codes unchanged
+- [x] Move commit is `mechanical:`
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS: `cargo test -p betterstudio-core --locked --test daemon` 20 passed on d326e0f and after 293a02d; `git show --stat 293a02d` touches only core/src/bin/betterstudio-daemon.rs, core/src/daemon.rs, core/src/lib.rs.
 
 ---
 
@@ -54,9 +54,9 @@
 - [ ] Works on a control connection and a project session; a `read_only` session may call it
 - [ ] `cargo run -p betterstudio-sdk --bin gen-schemas` leaves the tree clean after the schema commit
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux PASS: `cargo test -p betterstudio-core --locked operations` lib 8 passed, tests/daemon.rs 2 passed; boss re-ran the workspace: core daemon 21 passed. gen-schemas: 7 up to date. Windows and macOS: waiting on PR CI.
 
 ---
 
@@ -81,6 +81,6 @@
 - [ ] The adapter change is read-only and starts nothing (checked by the zero-call assertion and by `git diff main -- adapters/studio/src` showing only the accessor and its test)
 - [ ] `scripts` is `not_available`; no field says `synced` or `verified`
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux PASS: `cargo test -p betterstudio-core --locked sync_status` lib 4, tests/studio.rs 3; fake server request log unchanged by sync.status; adapters diff only revisions.rs accessor + test. Windows and macOS: waiting on PR CI.

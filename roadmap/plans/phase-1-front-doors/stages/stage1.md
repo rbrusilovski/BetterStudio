@@ -39,14 +39,14 @@
 - *Pass signal:* both commands print a match (status line once, rule count ≥ 15), and `diff <(grep '^## ' docs/decisions/0000-template.md) <(grep '^## ' docs/decisions/0008-cli-and-mcp-server.md)` shows only headings 0008 adds.
 
 **Completion criteria:**
-- [ ] Status is `proposed`; "Proposed by: Rik"
-- [ ] Every rule above is present and in plain words
-- [ ] The 0007 rule 6 amendment and every **Rik's call** from PLAN.md are named as calls that are Rik's
-- [ ] Questions table present; options and revisit list present
+- [x] Status is `proposed`; "Proposed by: Rik"
+- [x] Every rule above is present and in plain words
+- [x] The 0007 rule 6 amendment and every **Rik's call** from PLAN.md are named as calls that are Rik's
+- [x] Questions table present; options and revisit list present
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS (boss re-checked 2026-12-16): `grep -n "^- \*\*Status:\*\* proposed"` → line 3; 15 numbered rules; headings match 0000-template.md; Calls that are Rik's list present. Summary sent to Rik 2026-12-16.
 
 ---
 
@@ -63,10 +63,10 @@
 - *Pass signal:* 26/26 terms found, and the `git diff --stat` prints nothing.
 
 **Completion criteria:**
-- [ ] 26/26 terms found, each quoted with its rule number in the report
-- [ ] No accepted decision, the spec, the roadmap or phase files changed
-- [ ] Any place 0008 reads 0006 or 0007 differently is listed in the report's "Design changes" line, not silently built
+- [x] 26/26 terms found, each quoted with its rule number in the report
+- [x] No accepted decision, the spec, the roadmap or phase files changed
+- [x] Any place 0008 reads 0006 or 0007 differently is listed in the report's "Design changes" line, not silently built
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS: 26/26 terms with rule numbers in worker report; `git diff --stat origin/main -- BetterStudio_AI_Capability_Platform.md roadmap/ROADMAP.md roadmap/phases docs/decisions/000[0-7]*` empty. Readings 0008 decides beyond the plan (daemon run keeps its own exit 3; doctor exits 0/8 only; studio_id filled only where required) are in the summary to Rik.
