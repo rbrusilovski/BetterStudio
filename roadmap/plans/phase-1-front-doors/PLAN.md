@@ -104,7 +104,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 5.4 | CLI and MCP equivalence, client registration docs | [x] | eda9904; Linux PASS (`equivalence` 2); CI run 49694077598 (035ea79) Windows + macOS PASS |
 | 6.1 | Live checklist written (`sdk/cli/LIVE.md`) | [x] | sdk/cli/LIVE.md at 6439222; boss reviewed |
 | 6.2 | Live run on macOS (Rik) | [x] | evidence/macos-2026-12-15/RESULTS.md; Rik, macOS 27.2.1 arm64, Studio 0.750.0.7502041, at 035ea79: all steps PASS |
-| 6.3 | Live run on Windows | [ ] | Pending: Tay runs it (Rik chose Tay 2026-12-16); Rik said to finish the PR and go to review meanwhile |
+| 6.3 | Live run on Windows | [x] | evidence/windows-2026-12-16/RESULTS.md; Tay, Windows 10 19045, Studio 0.750.0.7502041, at 1b3caf2: all steps PASS |
 | 7.1 | Full local check and push | [x] | CHAIN-OK at ea4eb1a (Linux); pushed |
 | 7.2 | Open the PR | [ ] | |
 | 7.3 | Boss review and deep PR review (standard) | [ ] | |
@@ -165,5 +165,6 @@ Stated defaults, not yet settled by a person. Decision 0008 records each one and
 | 2026-12-16 | Rik's call on 0008: `clap` 4 approved as a new dependency. Already built that way; no code change | Rik chose "Add clap" |
 | 2026-12-16 | Rik's call on 0008: the exit code table approved as proposed. All four calls answered; 0008 stays `proposed` until Rik or Tay accept it | Rik chose "Approve as proposed" |
 | 2026-12-16 | Go to review with the Windows live run (6.3) pending; PR says `progresses 1.4, 1.5` | Rik: "I'll give Tay's windows run later. finish up the pr and continue on to the review" |
+| 2026-12-16 | Tay's Windows run (6.3) arrived, all PASS; LIVE.md and setup.md fixed for the two Windows notes; PR now `completes 1.4, 1.5` | Rik sent Tay's report |
 | 2026-12-16 | Rik chose Tay for the Windows run (6.3) | Rik's answer on the decision card |
 | 2026-12-16 | PR 15 also carries 1.3's Windows live-run fixes (test-only, `adapters/studio/tests/`) and its record (1.3 stage 6.3) | Rik asked that the changes from Tay's 1.3 run go on PR 15 |

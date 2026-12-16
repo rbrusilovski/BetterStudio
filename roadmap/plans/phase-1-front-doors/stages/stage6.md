@@ -77,10 +77,10 @@
 - *Pass signal:* as 6.2.
 
 **Completion criteria:**
-- [ ] Steps 1–8 PASS, from the person's output
-- [ ] Evidence committed and scrubbed
-- [ ] If Rik chooses to merge before this run (as he did for 1.3), this phase stays `[ ]` with his call recorded here, the PR says `progresses 1.4, 1.5`, and the evidence goes in a follow-up PR
+- [x] Steps 1–8 PASS, from the person's output
+- [x] Evidence committed and scrubbed
+- [x] If Rik chooses to merge before this run (as he did for 1.3), this phase stays `[ ]` with his call recorded here, the PR says `progresses 1.4, 1.5`, and the evidence goes in a follow-up PR
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:** NOT RUN yet. Rik chose Tay for the Windows run (2026-12-16; steps in the project's live-runs/1.4-1.5-windows-steps-for-Tay.md, mirroring sdk/cli/LIVE.md). Rik, 2026-12-16: "I'll give Tay's windows run later. finish up the pr and continue on to the review". Evidence goes under evidence/windows-<date>/ when it arrives.
+**Notes:** PASS (Tay, at 1b3caf2; PowerShell 5.1; Claude Code 2.1.334). Every exit code matched LIVE.md: pre-stop 3, 1→8, 2→0, 3→0 (fixture-place/1), 4→0, 5a/5b/5c→0 (verified 0.5), 6→5, 8a→0, 8b→3 with no betterstudio process left. Claude Code (headless claude -p, one resumed session) listed 4 tools, used scene_read then scene_change with expected_revision :2 → verified 0.25, read 0.25 at :3. After Claude Code exited, daemon status 0 (same daemon, 0 sessions, no mcp process left). No console window from the daemon (re-checked with daemon start). Two step notes fixed in the 1.5 docs commit: full TEMP path in PS 5.1; .cargo\bin not on PATH. Per-step files not attached; summary committed scrubbed.
