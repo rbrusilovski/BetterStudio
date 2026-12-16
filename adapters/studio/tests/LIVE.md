@@ -52,7 +52,7 @@ repo, named for the OS and date.
 |---|---|---|
 | `BETTERSTUDIO_EVIDENCE_DIR` | yes | Where each test writes `<test>.json`. The tests fail without it. |
 | `BETTERSTUDIO_LIVE_STUDIO_ID` | only with several Studio windows | The `studio_id` of the window holding the copy. Without it the tests pick the only window whose place is named `fixture-run-*`. |
-| `BETTERSTUDIO_LIVE_WAIT_SECONDS` | no | How long a hands-on step waits for you (default 20; `live_atomicity` waits up to twice this for your edit). |
+| `BETTERSTUDIO_LIVE_WAIT_SECONDS` | no | How long a hands-on step waits for you (default 60; `live_atomicity` waits up to twice this for your edit). |
 | `BETTERSTUDIO_LIVE_OFFLINE` | only for `live_offline` | Set to `1` once the network is off (step 5). |
 | `BETTERSTUDIO_STUDIO_MCP` | **no: leave it unset** | Replaces the launch command. The Windows run must use the default `cmd.exe /c %LOCALAPPDATA%\Roblox\mcp.bat` (stage 6.3), and the macOS run the default `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP`. |
 
@@ -83,11 +83,12 @@ The tests take a few minutes. Watch the terminal for lines starting `[live]`:
 
 - **`live_atomicity`**: a banner of `#` lines says "live_atomicity NEEDS YOU", 10 seconds before
   the write, and repeats at 5 seconds. Select `Workspace.FixtureLab.RoundTrip` in the Explorer and
-  click into Transparency in the Properties window. When the banner says "NOW", type `0.95` into
-  Transparency and press Enter. Studio should be unresponsive for about 3 seconds while the test's
-  write runs; note whether your edit went in during the freeze or only after it. The test then reads
+  click into Transparency in the Properties window. Then Studio is unresponsive for about 3 seconds
+  while the test's write runs. **Don't type yet:** an edit typed before or during the freeze doesn't
+  stick, because the write refreshes the field (seen on the Windows run). When the second banner
+  says "NOW", after the freeze, type `0.95` into Transparency and press Enter. The test then reads
   Transparency back once a second, reminding you every 10 seconds, until your `0.95` shows up or
-  twice `BETTERSTUDIO_LIVE_WAIT_SECONDS` has passed (40 seconds by default). It passes only if its
+  twice `BETTERSTUDIO_LIVE_WAIT_SECONDS` has passed (120 seconds by default). It passes only if its
   own write applied and your `0.95` landed after it. If it fails with "conflict", your edit landed
   before the chunk started: run it again and edit only after "NOW". If it fails with
   "inconclusive: no edit from the person landed", your edit never went in: run it again and type
@@ -95,6 +96,10 @@ The tests take a few minutes. Watch the terminal for lines starting `[live]`:
 - **`live_undo_cost`**: when it says "press Undo once in Studio now", click in Studio and press
   Cmd+Z on a Mac or Ctrl+Z on Windows **once**. That's all: the test checks that both properties it
   wrote went back and asks Studio itself for the name of the undone step.
+- After each hands-on test, a line says RoundTrip is restored. **Don't edit or press Undo after
+  that** until the next prompt: a late edit or Undo lands on top of the restore and changes the next
+  test's starting Transparency (each test still compares with what it read first, so results
+  stand, but the evidence gets harder to read).
 - **`live_player_input_probe`**: starts a playtest, walks the character to the door, presses E and
   stops the playtest. Don't touch Studio while it runs. If it fails and the playtest is still
   running, stop it with Studio's Stop button.
@@ -158,8 +163,7 @@ hangs or reports a call as `internal`. Note whether Studio showed any sign-in or
    - the evidence folder;
    - the terminal output of steps 4 and 5 (copy it, or `2>&1 | tee` it into a file outside the repo);
    - Studio's build (Help > About, or `probe.studio.value.build` in `live_smoke.json`);
-   - your note on `live_atomicity`: whether your Transparency edit landed during or after the
-     freeze;
+   - your note on `live_atomicity`: confirm your Transparency edit went in after "NOW";
    - for Windows: that `BETTERSTUDIO_STUDIO_MCP` was unset (`live_smoke.json`'s `launch` reads
      `default: cmd.exe /c <LOCALAPPDATA>\Roblox\mcp.bat`), and whether any `StudioMCP.exe` was still
      running in Task Manager after the tests ended.

@@ -54,12 +54,12 @@ fn say(text: &str) {
 }
 
 /// How long a hands-on step waits for the person, in seconds (`BETTERSTUDIO_LIVE_WAIT_SECONDS`,
-/// default 20).
+/// default 60: on the Windows run, 20 was too short to type an edit or press Undo in time).
 fn wait_seconds() -> u64 {
     std::env::var("BETTERSTUDIO_LIVE_WAIT_SECONDS")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(20)
+        .unwrap_or(60)
 }
 
 fn ms(since: Instant) -> u64 {
@@ -973,6 +973,11 @@ async fn live_typed_values() {
     live.finish().await;
 }
 
+/// Said once a hands-on test has put RoundTrip back. A late edit or Undo after this lands on
+/// top of the restore and changes the next test's starting value (seen on the Windows run).
+const HANDS_OFF: &str =
+    "done here and RoundTrip is restored: don't edit or press Undo in Studio until the next prompt";
+
 /// The Transparency the person types during `live_atomicity`.
 const PERSON_VALUE: f64 = 0.95;
 /// Makes a hands-on prompt stand out in the test output.
@@ -1004,8 +1009,9 @@ async fn live_atomicity() {
     let code = code.replacen(anchor, &format!("{busy}{anchor}"), 1);
     let raw = RawClient::start().await;
     let heads_up = "live_atomicity NEEDS YOU: select Workspace.FixtureLab.RoundTrip in Studio's \
-        Explorer and click into Transparency in the Properties window. When told, type 0.95 and \
-        press Enter. Studio will freeze for about 3 seconds while the test writes.";
+        Explorer and click into Transparency in the Properties window. Studio will freeze for about \
+        3 seconds while the test writes. Type 0.95 and press Enter only AFTER the freeze, when the \
+        banner says NOW: an edit typed before or during the freeze doesn't stick.";
     say(&format!("{BANNER}\n[live] {heads_up}\n[live] {BANNER}"));
     for left in (1..=10).rev() {
         if left == 10 || left == 5 {
@@ -1013,9 +1019,7 @@ async fn live_atomicity() {
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    say(&format!(
-        "{BANNER}\n[live] NOW: type 0.95 into RoundTrip.Transparency and press Enter\n[live] {BANNER}"
-    ));
+    say("Studio is about to freeze for about 3 seconds: don't type yet, wait for NOW");
     let sent = Instant::now();
     let reply = raw.luau(&live.studio_id, "Edit", &code).await;
     let chunk_ms = ms(sent);
@@ -1024,8 +1028,8 @@ async fn live_atomicity() {
     // reminding them now and then, for up to twice BETTERSTUDIO_LIVE_WAIT_SECONDS.
     let wait = Duration::from_secs(2 * wait_seconds());
     say(&format!(
-        "the chunk returned after {chunk_ms} ms. If you haven't yet, type 0.95 into \
-         RoundTrip.Transparency and press Enter now: waiting up to {} s for it",
+        "{BANNER}\n[live] NOW: type 0.95 into RoundTrip.Transparency and press Enter (the write \
+         returned after {chunk_ms} ms; waiting up to {} s for your edit)\n[live] {BANNER}",
         wait.as_secs()
     ));
     let waited = Instant::now();
@@ -1073,6 +1077,7 @@ async fn live_atomicity() {
         vec![("Transparency", PropertyValue::Number(original))],
     )
     .await;
+    say(HANDS_OFF);
     // Only a write that applied proves anything about interleaving, and the chunk's own
     // readback must be the written value: nothing changed it between apply and readback.
     match answer {
@@ -1176,6 +1181,7 @@ async fn live_undo_cost() {
         ],
     )
     .await;
+    say(HANDS_OFF);
     assert_eq!(w.status(), Status::Succeeded, "{:#?}", w.errors);
     assert!(
         transparency_reverted && anchored_reverted,
