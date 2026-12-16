@@ -97,10 +97,10 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 2.1 | Live diagnostic test and steps | [x] | 05677dd; `--test live_scripts` 5 passed, 1 ignored; evidence/DIAGNOSTIC.md |
 | 2.2 | Rik runs the diagnostic on his Mac | [~] | steps sent to Rik 2026-12-16 |
 | 2.3 | Record findings and revise 0009 | [ ] | |
-| 3.1 | `betterstudio-adapter-filesystem` crate (mechanical) | [ ] | |
-| 3.2 | Mappings: Rojo project file and Script Sync `sync.json` | [ ] | |
-| 3.3 | File revisions, safe writes, path checks | [ ] | |
-| 3.4 | Git status, read-only | [ ] | |
+| 3.1 | `betterstudio-adapter-filesystem` crate (mechanical) | [x] | 11d7e3b; lock adds only the crate |
+| 3.2 | Mappings: Rojo project file and Script Sync `sync.json` | [~] | 5d0b4f2; Linux 27 tests pass; Windows/macOS CI pending |
+| 3.3 | File revisions, safe writes, path checks | [~] | 425dbb7; Linux 13 tests pass; Windows/macOS CI pending |
+| 3.4 | Git status, read-only | [~] | 0ff9eee; Linux 13 tests pass; Windows/macOS CI pending |
 | 4.1 | Read a script's source back from Studio | [ ] | |
 | 4.2 | Integration check | [ ] | |
 | 4.3 | Fake server: scripts and a fake sync tool | [ ] | |
@@ -174,3 +174,4 @@ Stated defaults, not yet settled by a person. Decision 0009 records each one, an
 | Date | Change | Why |
 |---|---|---|
 | 2026-12-16 | Plan created | Rik asked for a plan for 1.6 and a boss loop to build it |
+| 2026-12-16 | 0009 rule 10: git argument list and environment updated to what stage 3 built (`rev-parse --show-prefix --verify --quiet`, `GIT_LITERAL_PATHSPECS`, cleared `GIT_*` overrides, 16 KiB path batches); filter-driver residual risk named | worker-1.6b found `rev-parse HEAD` alone can't map repository-root paths or handle a repository with no commit |
