@@ -508,7 +508,7 @@ fn op_list_and_describe_need_no_project_and_separate_reads_from_changes() {
 }
 
 #[test]
-fn op_daemon_operations_run_without_a_project_and_changes_need_write() {
+fn op_daemon_operations_run_without_a_project_and_changes_are_refused() {
     let env = Env::new();
     let daemon = Foreground::start(&env);
     let elsewhere = tempfile::tempdir().unwrap();
@@ -518,19 +518,71 @@ fn op_daemon_operations_run_without_a_project_and_changes_need_write() {
     );
     assert_eq!(run.code, 0, "{run:?}");
     assert_eq!(run.envelope().status, Status::Succeeded);
-    let run = env.cli(&["op", "run", "daemon.shutdown", "--json"]);
-    assert_eq!(run.code, 5, "{run:?}");
-    assert_eq!(run.json()["error"]["code"], "permission_denied");
-    assert!(env.answers(), "still running");
-    let run = env.cli(&[
-        "op",
-        "run",
-        "daemon.shutdown",
-        "--dry-run",
-        "--write",
-        "--json",
-    ]);
-    assert_eq!(run.code, 0, "{run:?}");
-    assert!(env.answers(), "a dry run stops nothing");
+    for args in [
+        &["op", "run", "daemon.shutdown", "--json"][..],
+        &[
+            "op",
+            "run",
+            "daemon.shutdown",
+            "--dry-run",
+            "--write",
+            "--json",
+        ][..],
+        // One the daemon doesn't list is refused too, never sent.
+        &["op", "run", "daemon.nothing", "--write", "--json"][..],
+    ] {
+        let run = env.cli(args);
+        assert_eq!(run.code, 5, "{args:?}: {run:?}");
+        assert_eq!(run.json()["error"]["code"], "permission_denied", "{run:?}");
+        assert!(
+            run.json()["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("betterstudio daemon stop"),
+            "{run:?}"
+        );
+        assert!(env.answers(), "{args:?} left it running");
+    }
     daemon.stop();
+}
+
+/// `op run daemon.shutdown --write` would reach the daemon over a control connection, which
+/// skips 0006 rule 5's "only session open" check, so `op run` refuses it and only
+/// `daemon stop` stops the daemon.
+#[test]
+fn op_run_daemon_shutdown_with_write_is_refused_and_the_daemon_keeps_running() {
+    let env = Env::new();
+    let mut guard = Started::new(&env);
+    let run = env.cli(&["daemon", "start", "--json"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let pid = run.json()["pid"]
+        .as_u64()
+        .expect("the started daemon's pid") as u32;
+    guard.pids.push(pid);
+
+    // Human output: the refusal on stderr, exit 5.
+    let run = env.cli(&["op", "run", "daemon.shutdown", "--write"]);
+    assert_eq!(run.code, 5, "{run:?}");
+    assert!(run.stdout.is_empty(), "{run:?}");
+    assert!(run.stderr.contains("daemon.shutdown"), "{run:?}");
+    assert!(run.stderr.contains("betterstudio daemon stop"), "{run:?}");
+
+    // --json: exactly one JSON value on stdout.
+    let run = env.cli(&["op", "run", "daemon.shutdown", "--write", "--json"]);
+    assert_eq!(run.code, 5, "{run:?}");
+    let value: Value = serde_json::from_str(run.stdout.trim()).expect("one JSON value");
+    assert_eq!(value["error"]["code"], "permission_denied", "{run:?}");
+    assert_eq!(run.stdout.trim().lines().count(), 1, "{run:?}");
+
+    // The same daemon still runs.
+    let run = env.cli(&["daemon", "status", "--json"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.json()["outcome"], "running");
+    assert!(process_exists(pid), "the daemon's process is gone");
+    let run = env.cli(&["daemon", "start", "--json"]);
+    assert_eq!(run.json()["outcome"], "already_running", "{run:?}");
+
+    let run = env.cli(&["daemon", "stop", "--json"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(!env.answers(), "daemon stop stopped it");
 }

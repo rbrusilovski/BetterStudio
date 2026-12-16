@@ -177,7 +177,9 @@ pub enum OpCommand {
     /// input and output schemas.
     Describe(DescribeArgs),
     /// Run one operation. [read-only] by default: the session is read-only, so an operation that
-    /// changes something is refused (exit 5). [changes something] with --write.
+    /// changes something is refused (exit 5). [changes something] with --write. A daemon.*
+    /// operation runs only if it is read-only, even with --write: stop the daemon with
+    /// `betterstudio daemon stop`.
     Run(RunArgs),
 }
 

@@ -3,9 +3,11 @@
 //!
 //! `daemon.*` operations need no project: they go over a control connection, which may run only
 //! `daemon.*` operations (decision 0006 rules 4 and 8). A control connection may always send
-//! `daemon.shutdown`, so the CLI itself refuses a `daemon.*` operation that changes something
-//! unless `--write` is given. Every other operation runs in a project session, `read_only`
-//! unless `--write`, so the daemon refuses a changing one (exit 5).
+//! `daemon.shutdown`, skipping the "only session open" check (0006 rule 5), so `op run` sends
+//! only a read-only `daemon.*` operation the daemon lists, and refuses any other (exit 5), even
+//! with `--write`: `betterstudio daemon stop` is the one way to stop the daemon. Every other
+//! operation runs in a project session, `read_only` unless `--write`, so the daemon refuses a
+//! changing one (exit 5).
 
 use std::io::Read;
 
@@ -243,7 +245,7 @@ async fn run_inner(out: Output, args: RunArgs) -> Result<u8, FrontDoorError> {
     invocation.dry_run = args.dry_run;
 
     if is_control_operation(&args.name) {
-        return run_daemon_operation(out, &invocation, args.write).await;
+        return run_daemon_operation(out, &invocation).await;
     }
 
     let folder = project_folder(args.project.project.as_deref())?;
@@ -287,31 +289,31 @@ async fn run_inner(out: Output, args: RunArgs) -> Result<u8, FrontDoorError> {
     Ok(exit::exit_code(&raw.result))
 }
 
-/// A `daemon.*` operation over a control connection, refused here unless it is read-only or
-/// `--write` is given.
-async fn run_daemon_operation(
-    out: Output,
-    invocation: &Invocation,
-    write: bool,
-) -> Result<u8, FrontDoorError> {
+/// A `daemon.*` operation over a control connection. Only a read-only one the daemon lists is
+/// sent, `--write` or not: a control connection skips the "only session open" check that guards
+/// `daemon.shutdown` from a project session (decision 0006 rule 5), so stopping the daemon is
+/// left to `betterstudio daemon stop`, which a person runs on purpose.
+async fn run_daemon_operation(out: Output, invocation: &Invocation) -> Result<u8, FrontDoorError> {
     let mut control = control().await?;
     let list = list_operations(&mut control).await?;
-    let descriptor = find(
-        &list,
-        invocation.operation.as_str(),
-        Some(invocation.version.get()),
-    );
-    if let Some(d) = descriptor
-        && changes_something(d)
-        && !write
-    {
+    let name = invocation.operation.as_str();
+    let version = invocation.version.get();
+    let refusal = match find(&list, name, Some(version)) {
+        Some(d) if !changes_something(d) => None,
+        Some(d) => Some(format!(
+            "op run doesn't run {name} v{version}: it changes the daemon ({}); \
+             to stop the daemon, run `betterstudio daemon stop`",
+            effects_name(d.side_effects)
+        )),
+        None => Some(format!(
+            "op run doesn't run {name} v{version}: the daemon doesn't list it, so it can't be \
+             shown to only read; to stop the daemon, run `betterstudio daemon stop`"
+        )),
+    };
+    if let Some(message) = refusal {
         return Err(FrontDoorError {
             code: ErrorCode::PermissionDenied,
-            message: format!(
-                "{} changes something ({}); pass --write to run it",
-                d.name.as_str(),
-                effects_name(d.side_effects)
-            ),
+            message,
             exit: exit::REFUSED,
         });
     }

@@ -14,7 +14,7 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 | `sync status` | read-only | never |
 | `daemon status` | read-only | never |
 | `op list`, `op describe <name>` | read-only | never |
-| `op run <name>` | read-only; changing with `--write` | never |
+| `op run <name>` | read-only; changing with `--write` (a `daemon.*` operation only if read-only: stop the daemon with `daemon stop`) | never |
 | `connect` | changing: may write `.betterstudio/` (only with `--init` or a yes) | if none is running |
 | `daemon start`, `daemon stop`, `daemon run` | changing | `start` and `run` do |
 | `mcp` | changing: its client may change Studio (unless `--read-only`) | if none is running |
@@ -32,7 +32,7 @@ Every command but `daemon run` ends with one of these (decision 0008 rule 6). A 
 | `2` | the request is wrong: bad arguments or `--input`, not a project, `invalid_request`, `unknown_operation`, `unsupported_version`, `path_outside_project` |
 | `3` | the daemon isn't running or can't be reached |
 | `4` | the outcome needs a readback: `partially_applied`, or a change `unknown` |
-| `5` | refused: `permission_denied` or `approval_required` (such as a changing operation without `--write`) |
+| `5` | refused: `permission_denied` or `approval_required` (such as a changing operation without `--write`, or a changing `daemon.*` operation through `op run`) |
 | `6` | conflict: `stale_revision` |
 | `7` | Studio isn't available: `not_connected`, `capability_unavailable`, or a remembered Studio it no longer knows |
 | `8` | `doctor` found something not ready |
