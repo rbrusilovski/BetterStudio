@@ -13,6 +13,7 @@ pub mod daemon;
 pub mod doctor;
 pub mod op;
 pub mod output;
+pub mod sync;
 
 use std::process::ExitCode;
 
@@ -20,7 +21,7 @@ use betterstudio_sdk::frontdoor::{FrontDoorError, exit};
 use clap::Parser;
 use clap::error::ErrorKind;
 
-use crate::args::{Cli, Command, DaemonCommand, OpCommand};
+use crate::args::{Cli, Command, DaemonCommand, OpCommand, SyncCommand};
 use crate::output::Output;
 
 /// Parses the command line, runs the command and returns its exit code (decision 0008 rule 6).
@@ -51,6 +52,7 @@ async fn run(out: Output, command: Command) -> u8 {
     match command {
         Command::Doctor(args) => doctor::run(out, args).await,
         Command::Connect(args) => connect::run(out, args).await,
+        Command::Sync(SyncCommand::Status(args)) => sync::run(out, args).await,
         Command::Daemon(DaemonCommand::Run) => unreachable!("handled before the runtime starts"),
         Command::Daemon(DaemonCommand::Start) => daemon::start(out).await,
         Command::Daemon(DaemonCommand::Stop) => daemon::stop(out).await,

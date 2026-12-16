@@ -32,6 +32,7 @@ pub const TOP_TEMPLATE: &str = "\
 
 Read-only commands (they change nothing and never start the daemon):
   doctor                 Check what's ready, what isn't and what to do next
+  sync status            Show what the daemon tracks for this project's Studio
   daemon status          Show whether the daemon is running, and its version
   op list                List every operation the daemon offers
   op describe <name>     Show one operation and its input and output schemas
@@ -76,6 +77,9 @@ pub enum Command {
     /// Initialises the folder only with --init or your yes, starts the daemon if needed, and
     /// writes .betterstudio/studio.json.
     Connect(ConnectArgs),
+    /// Script and instance sync.
+    #[command(subcommand)]
+    Sync(SyncCommand),
     /// The BetterStudio daemon.
     #[command(subcommand)]
     Daemon(DaemonCommand),
@@ -118,6 +122,14 @@ pub struct ConnectArgs {
     /// With --init: the highest access the new project file allows agents.
     #[arg(long, value_enum, value_name = "LEVEL", default_value = "read_write")]
     pub max_access: MaxAccess,
+}
+
+/// `sync` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum SyncCommand {
+    /// [read-only] Show the Studio instances the daemon tracks, with their revisions. Script
+    /// sync arrives in roadmap 1.6. Never starts the daemon.
+    Status(ProjectArgs),
 }
 
 /// `daemon` subcommands.
