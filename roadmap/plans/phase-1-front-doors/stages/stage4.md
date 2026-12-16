@@ -24,13 +24,13 @@
 - *Pass signal:* `test result: ok`, with exit codes and the zero-`execute_luau` count asserted.
 
 **Completion criteria:**
-- [ ] Test passes on Linux; Windows and macOS in CI
-- [ ] `doctor` starts no daemon, creates no file and adds no undo waypoint (asserted)
-- [ ] Every non-`ok` check names a next step
+- [x] Test passes on Linux; Windows and macOS in CI
+- [x] `doctor` starts no daemon, creates no file and adds no undo waypoint (asserted)
+- [x] Every non-`ok` check names a next step
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Linux PASS: daemon down exit 8 starts nothing; all ready exit 0 with zero execute_luau calls. States follow 0008 (ok/not_ready/failed) over stage text. Windows/macOS: PR CI.
+**Notes:** Linux PASS: daemon down exit 8 starts nothing; all ready exit 0 with zero execute_luau calls. States follow 0008 (ok/not_ready/failed) over stage text. CI run 49691292221 at 7ce36dd: rust (windows-latest) and rust (macos-latest) success, 0 FAILED; the phase tests (incl. daemon_start_status_second_start_stop_status, daemon_two_concurrent_starts_end_with_exactly_one_daemon, onboarding_end_to_end, connect_*) show ok on both.
 
 ---
 
@@ -49,13 +49,13 @@
 - *Pass signal:* `test result: ok`, with the before/after folder listings asserted equal except for `.betterstudio/`.
 
 **Completion criteria:**
-- [ ] Test passes on Linux; Windows and macOS in CI
-- [ ] Nothing is written outside `.betterstudio/`, and nothing at all without `--init` or a yes
-- [ ] No Studio is ever chosen without `--studio` or a person's pick
+- [x] Test passes on Linux; Windows and macOS in CI
+- [x] Nothing is written outside `.betterstudio/`, and nothing at all without `--init` or a yes
+- [x] No Studio is ever chosen without `--studio` or a person's pick
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Linux PASS: no --init → exit 2, folder unchanged, no daemon; --init --studio writes only .betterstudio/{.gitignore,project.json,studio.json}; unknown studio exit 7; --json without --studio exit 2 listing Studios. Windows/macOS: PR CI.
+**Notes:** Linux PASS: no --init → exit 2, folder unchanged, no daemon; --init --studio writes only .betterstudio/{.gitignore,project.json,studio.json}; unknown studio exit 7; --json without --studio exit 2 listing Studios. CI run 49691292221 at 7ce36dd: rust (windows-latest) and rust (macos-latest) success, 0 FAILED; the phase tests (incl. daemon_start_status_second_start_stop_status, daemon_two_concurrent_starts_end_with_exactly_one_daemon, onboarding_end_to_end, connect_*) show ok on both.
 
 ---
 
@@ -75,10 +75,10 @@
 - *Pass signal:* `test result: ok` for both filters.
 
 **Completion criteria:**
-- [ ] Both tests pass on Linux; Windows and macOS in CI
-- [ ] Nothing in the output says `synced` or `verified` for scripts
-- [ ] Earlier stages' tests still pass (`cargo test --workspace --locked`)
+- [x] Both tests pass on Linux; Windows and macOS in CI
+- [x] Nothing in the output says `synced` or `verified` for scripts
+- [x] Earlier stages' tests still pass (`cargo test --workspace --locked`)
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Linux PASS: sync status lists the write revision_after; never says synced or verified. Windows/macOS: PR CI.
+**Notes:** Linux PASS: sync status lists the write revision_after; never says synced or verified. CI run 49691292221 at 7ce36dd: rust (windows-latest) and rust (macos-latest) success, 0 FAILED; the phase tests (incl. daemon_start_status_second_start_stop_status, daemon_two_concurrent_starts_end_with_exactly_one_daemon, onboarding_end_to_end, connect_*) show ok on both.

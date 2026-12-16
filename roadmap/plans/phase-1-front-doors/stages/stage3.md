@@ -54,13 +54,13 @@
 - *Pass signal:* `test result: ok`, and `grep -n "_ =>" sdk/src/frontdoor.rs` finds no wildcard arm in the exit-code `match`es.
 
 **Completion criteria:**
-- [ ] Test passes; exit-code mapping is exhaustive with no wildcard
-- [ ] `frontdoor` has no dependency on `betterstudio-core` (the sdk still doesn't depend on core on any OS: `cargo tree -p betterstudio-sdk | grep betterstudio-core` prints nothing)
-- [ ] Generated schema committed separately and up to date
+- [x] Test passes; exit-code mapping is exhaustive with no wildcard
+- [x] `frontdoor` has no dependency on `betterstudio-core` (the sdk still doesn't depend on core on any OS: `cargo tree -p betterstudio-sdk | grep betterstudio-core` prints nothing)
+- [x] Generated schema committed separately and up to date
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Linux PASS: `cargo test -p betterstudio-sdk --locked frontdoor` 11 passed; no catch-all in exit map; sdk does not depend on core (also for windows-msvc target). Schemas in mechanical c27acc7. Windows/macOS: PR CI.
+**Notes:** Linux PASS: `cargo test -p betterstudio-sdk --locked frontdoor` 11 passed; no catch-all in exit map; sdk does not depend on core (also for windows-msvc target). Schemas in mechanical c27acc7. CI run 49691292221 at 7ce36dd: rust (windows-latest) and rust (macos-latest) success, 0 FAILED; the phase tests (incl. daemon_start_status_second_start_stop_status, daemon_two_concurrent_starts_end_with_exactly_one_daemon, onboarding_end_to_end, connect_*) show ok on both.
 
 ---
 
@@ -83,13 +83,13 @@
 - *Pass signal:* `test result: ok`, with each exit code asserted by number.
 
 **Completion criteria:**
-- [ ] Test passes on Linux; CI's Windows and macOS jobs pass it
-- [ ] Without `--write`, no changing operation can succeed
-- [ ] `--json` output is exactly one JSON value and equals the envelope the daemon sent (asserted by parsing both)
+- [x] Test passes on Linux; CI's Windows and macOS jobs pass it
+- [x] Without `--write`, no changing operation can succeed
+- [x] `--json` output is exactly one JSON value and equals the envelope the daemon sent (asserted by parsing both)
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Linux PASS: `cargo test -p betterstudio-cli --locked op_` 14 passed, exit codes 0/2/3/4/5/6/7 asserted by number. Boss spot-check: `betterstudio --json op run` prints one JSON error object, exit 2. Deviation: project-free daemon.* ops use a control connection; the CLI refuses changing daemon.* without --write (exit 5). Windows/macOS: PR CI.
+**Notes:** Linux PASS: `cargo test -p betterstudio-cli --locked op_` 14 passed, exit codes 0/2/3/4/5/6/7 asserted by number. Boss spot-check: `betterstudio --json op run` prints one JSON error object, exit 2. Deviation: project-free daemon.* ops use a control connection; the CLI refuses changing daemon.* without --write (exit 5). CI run 49691292221 at 7ce36dd: rust (windows-latest) and rust (macos-latest) success, 0 FAILED; the phase tests (incl. daemon_start_status_second_start_stop_status, daemon_two_concurrent_starts_end_with_exactly_one_daemon, onboarding_end_to_end, connect_*) show ok on both.
 
 ---
 
@@ -113,11 +113,11 @@
 - *Pass signal:* `test result: ok` on Linux, and CI's Windows and macOS jobs show the same tests `ok` (the boss reads the logs).
 
 **Completion criteria:**
-- [ ] Test passes on Linux; Windows and macOS in CI
-- [ ] `daemon status`, `op` and read-only commands never start the daemon (asserted)
-- [ ] No orphaned daemon after any test, on any OS
-- [ ] The log file holds no request inputs, Studio reply text or full home paths (a test greps it)
+- [x] Test passes on Linux; Windows and macOS in CI
+- [x] `daemon status`, `op` and read-only commands never start the daemon (asserted)
+- [x] No orphaned daemon after any test, on any OS
+- [x] The log file holds no request inputs, Studio reply text or full home paths (a test greps it)
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Linux PASS: start/status/second start/stop/status; two concurrent starts leave one daemon (start lock added beyond 0008 rule 7); log 0600 in 0700 folder without inputs or home paths. Windows detached spawn and handle inheritance: PR CI.
+**Notes:** Linux PASS: start/status/second start/stop/status; two concurrent starts leave one daemon (start lock added beyond 0008 rule 7); log 0600 in 0700 folder without inputs or home paths. CI run 49691292221 at 7ce36dd: rust (windows-latest) and rust (macos-latest) success, 0 FAILED; the phase tests (incl. daemon_start_status_second_start_stop_status, daemon_two_concurrent_starts_end_with_exactly_one_daemon, onboarding_end_to_end, connect_*) show ok on both.

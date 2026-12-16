@@ -92,17 +92,17 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 2.2 | `daemon.operations` | [x] | eb74336; Linux PASS; CI run 49687252974 (5b7e371) Windows + macOS PASS |
 | 2.3 | `sync.status` | [x] | 4b3497b, 5dbbcf4; Linux PASS; CI run 49687252974 (5b7e371) Windows + macOS PASS |
 | 3.1 | `betterstudio-cli` crate and `clap` (mechanical) | [x] | f98604b mechanical scaffold + clap 4.6.10; `betterstudio --help` exit 0 |
-| 3.2 | Shared front-door layer and exit codes | [~] | d911b8f; Linux PASS (`frontdoor` 11 passed); Windows/macOS from CI pending |
-| 3.3 | `op list`, `op describe`, `op run` | [~] | adc2d97; Linux PASS (`op_` 14 passed); Windows/macOS from CI pending |
-| 3.4 | `daemon run|start|stop|status` and auto-start | [~] | adc2d97; Linux PASS (`daemon_` 6 passed); Windows/macOS from CI pending |
-| 4.1 | `doctor` | [~] | d47d166; Linux PASS (`doctor_` 6 passed); Windows/macOS from CI pending |
-| 4.2 | `connect` | [~] | e0ed0d4; Linux PASS (`connect_` 9 passed); Windows/macOS from CI pending |
-| 4.3 | `sync status` | [~] | 65f2a68; Linux PASS (`sync_status_` 4, onboarding_end_to_end 1); Windows/macOS from CI pending |
-| 5.1 | `rmcp` server features (mechanical) | [ ] | |
-| 5.2 | `betterstudio mcp`: stdio server and session | [ ] | |
-| 5.3 | Tool families and descriptions | [ ] | |
-| 5.4 | CLI and MCP equivalence, client registration docs | [ ] | |
-| 6.1 | Live checklist written (`sdk/cli/LIVE.md`) | [ ] | |
+| 3.2 | Shared front-door layer and exit codes | [x] | d911b8f; Linux PASS (`frontdoor` 11 passed); CI run 49691292221 (7ce36dd) Windows + macOS PASS |
+| 3.3 | `op list`, `op describe`, `op run` | [x] | adc2d97; Linux PASS (`op_` 14 passed); CI run 49691292221 (7ce36dd) Windows + macOS PASS |
+| 3.4 | `daemon run|start|stop|status` and auto-start | [x] | adc2d97; Linux PASS (`daemon_` 6 passed); CI run 49691292221 (7ce36dd) Windows + macOS PASS |
+| 4.1 | `doctor` | [x] | d47d166; Linux PASS (`doctor_` 6 passed); CI run 49691292221 (7ce36dd) Windows + macOS PASS |
+| 4.2 | `connect` | [x] | e0ed0d4; Linux PASS (`connect_` 9 passed); CI run 49691292221 (7ce36dd) Windows + macOS PASS |
+| 4.3 | `sync status` | [x] | 65f2a68; Linux PASS (`sync_status_` 4, onboarding_end_to_end 1); CI run 49691292221 (7ce36dd) Windows + macOS PASS |
+| 5.1 | `rmcp` server features (mechanical) | [x] | 3c279a6 mechanical; rmcp =3.13.0 + server, transport-io; only new crate pastey (rmcp tree) |
+| 5.2 | `betterstudio mcp`: stdio server and session | [~] | 511913e, 9af747a; Linux PASS (`mcp_session` 6+1); Windows/macOS from CI pending |
+| 5.3 | Tool families and descriptions | [~] | 511913e; Linux PASS (`mcp_tools` 7+2); Windows/macOS from CI pending |
+| 5.4 | CLI and MCP equivalence, client registration docs | [~] | eda9904; Linux PASS (`equivalence` 2); Windows/macOS from CI pending |
+| 6.1 | Live checklist written (`sdk/cli/LIVE.md`) | [x] | sdk/cli/LIVE.md at 6439222; boss reviewed |
 | 6.2 | Live run on macOS (Rik) | [ ] | |
 | 6.3 | Live run on Windows | [ ] | |
 | 7.1 | Full local check and push | [ ] | |

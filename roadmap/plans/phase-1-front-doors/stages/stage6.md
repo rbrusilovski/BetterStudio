@@ -31,13 +31,13 @@
 - *Pass signal:* the boss's review in its report lists the 8 steps with their exit codes and confirms the order.
 
 **Completion criteria:**
-- [ ] LIVE.md has all 8 steps with commands, exit codes and expected fields
-- [ ] The fixture check comes before any write and says to stop
-- [ ] Nothing in it touches a non-fixture place or a real game folder
+- [x] LIVE.md has all 8 steps with commands, exit codes and expected fields
+- [x] The fixture check comes before any write and says to stop
+- [x] Nothing in it touches a non-fixture place or a real game folder
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS: 8 steps (5 and 8 split), fixture stop rule before any write (step 3), Claude Code registration + three prompts, what to send back, scrub rules. Step 1 expects exit 8 per 0008 rules 6 and 9 (stage text said 3). Worker ran every CLI step against the fake server.
 
 ---
 

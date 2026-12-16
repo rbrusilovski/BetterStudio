@@ -22,13 +22,13 @@
 - *Pass signal:* build exit 0, the pin line unchanged, and each `+name` traced to `rmcp` with `cargo tree -i` (the worker lists them).
 
 **Completion criteria:**
-- [ ] Builds; `rmcp` still exactly `=3.13.0`
-- [ ] Only `rmcp`'s feature tree is new, each named with version and license
-- [ ] Commit is `mechanical:`
+- [x] Builds; `rmcp` still exactly `=3.13.0`
+- [x] Only `rmcp`'s feature tree is new, each named with version and license
+- [x] Commit is `mechanical:`
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS: rmcp stays =3.13.0 (Cargo.toml:20); sdk/cli adds server, transport-io (dev: client, transport-child-process). Lock adds only pastey 0.2.3 (MIT OR Apache-2.0) via rmcp server. Commit mechanical.
 
 ---
 
@@ -55,9 +55,9 @@
 - [ ] stdout carries only MCP frames (a test feeds a full session and parses every stdout line as JSON-RPC)
 - [ ] No control connection is ever opened (asserted with the daemon's connection counts or a code search that finds no `control_handshake` under `sdk/cli/src/mcp/`)
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux PASS: one session per server, --read-only, auto-start via project hello (never a control connection), reconnect after daemon restart, stdout only JSON-RPC, exit 0 on stdin close. Windows/macOS: PR CI.
 
 ---
 
@@ -83,9 +83,9 @@
 - [ ] Every description's facts come from `daemon.operations`; no hand-written duplicate of a descriptor
 - [ ] `sdk/tests/mcp_compat.rs` still passes (the schemas still suit MCP)
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux PASS: tools exactly project, scene_read, scene_change, describe_operation with rule 13 hints; descriptions from daemon.operations; no Studio tool text; daemon.shutdown excluded; isError iff failed. Windows/macOS: PR CI.
 
 ---
 
@@ -109,6 +109,6 @@
 - [ ] Every exposed operation compared, including a failure, a refusal and a dry run
 - [ ] Setup docs name the exact registration command and its source
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux PASS: every exposed operation compared CLI vs MCP. Docs: sdk/cli/README.md, docs/setup.md (install, Claude Code registration). Windows/macOS: PR CI.
