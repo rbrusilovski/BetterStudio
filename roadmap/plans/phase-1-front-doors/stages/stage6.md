@@ -54,13 +54,13 @@
 - *Pass signal:* Rik's output shows every step matching; the boss records each step PASS/FAIL in the evidence README.
 
 **Completion criteria:**
-- [ ] Steps 1–8 PASS, from Rik's output
-- [ ] Evidence committed, scrubbed of Studio ids, user names and home paths
-- [ ] Any failure sent to the owning worker, fixed, and the failing step re-run by Rik
+- [x] Steps 1–8 PASS, from Rik's output
+- [x] Evidence committed, scrubbed of Studio ids, user names and home paths
+- [x] Any failure sent to the owning worker, fixed, and the failing step re-run by Rik
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS (Rik, 2026-12-15 local, at 035ea79; Claude Code 2.1.346). Every exit code matched LIVE.md: 1→8, 2→0, 3→0 (fixture-place/1, fixture-run-a.rbxlx), 4→0, 5a/5b/5c→0 (verified readback 0.5; sync status revision = revision_after), 6→5 permission_denied, 8a→0, 8b→3. Claude Code listed the four tools and named scene_change as the only changing one, probed and read (0.5), set 0.25 against revision :2 → :3 with readback, and read 0.25 back. Differences (none a defect): place_name includes .rbxlx; a zsh `#` comment broke the pre-run daemon stop (no effect); /mcp tool count and tool names in prompt 3 not captured on screen. Evidence scrubbed of Studio id, project id and home path.
 
 ---
 

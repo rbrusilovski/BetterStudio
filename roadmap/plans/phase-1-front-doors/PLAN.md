@@ -103,7 +103,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 5.3 | Tool families and descriptions | [x] | 511913e; Linux PASS (`mcp_tools` 7+2); CI run 49694077598 (035ea79) Windows + macOS PASS |
 | 5.4 | CLI and MCP equivalence, client registration docs | [x] | eda9904; Linux PASS (`equivalence` 2); CI run 49694077598 (035ea79) Windows + macOS PASS |
 | 6.1 | Live checklist written (`sdk/cli/LIVE.md`) | [x] | sdk/cli/LIVE.md at 6439222; boss reviewed |
-| 6.2 | Live run on macOS (Rik) | [ ] | |
+| 6.2 | Live run on macOS (Rik) | [x] | evidence/macos-2026-12-15/RESULTS.md; Rik, macOS 27.2.1 arm64, Studio 0.750.0.7502041, at 035ea79: all steps PASS |
 | 6.3 | Live run on Windows | [ ] | |
 | 7.1 | Full local check and push | [ ] | |
 | 7.2 | Open the PR | [ ] | |
