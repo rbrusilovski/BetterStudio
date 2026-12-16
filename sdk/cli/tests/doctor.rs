@@ -121,7 +121,11 @@ fn doctor_all_ready_exits_0_and_sends_no_execute_luau() {
     );
     assert_eq!(operation(&report, "project.info")["status"], "ready");
     let outside = check(&report, "operations_outside_mcp");
-    assert_eq!(outside["details"], serde_json::json!(["daemon.shutdown"]));
+    // sync.write_script joins no family until script_change is added (0008 rule 13).
+    assert_eq!(
+        outside["details"],
+        serde_json::json!(["daemon.shutdown", "sync.write_script"])
+    );
     // The probe ran without a studio_id: no execute_luau, so no undo waypoint in Studio.
     assert!(
         env.fake.count("tools/call list_roblox_studios") >= 1,

@@ -371,7 +371,7 @@ fn mcp_tools_lists_exactly_the_four_tools_with_honest_hints() {
             .filter(|d| mcp_family(d).is_none())
             .map(|d| d.name.as_str())
             .collect();
-        assert_eq!(hidden, ["daemon.shutdown"]);
+        assert_eq!(hidden, ["daemon.shutdown", "sync.write_script"]);
         mcp.close().await;
     });
     daemon.stop();

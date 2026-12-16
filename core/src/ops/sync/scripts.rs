@@ -448,3 +448,40 @@ pub fn assess(
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use betterstudio_adapter_filesystem::file_revision;
+
+    #[test]
+    fn sync_behind_only_while_the_file_is_at_the_written_revision() {
+        let written = Written {
+            revision: file_revision(b"new\n"),
+            prior: Prior::Text(normalised_digest("old\n")),
+        };
+        let at = Some(&written.revision);
+        // Studio still has the replaced text, CRLF or not: behind.
+        assert!(behind(Some(&written), at, Some("old")));
+        assert!(behind(Some(&written), at, Some("old\r\n")));
+        // Anything else is a difference, not lag.
+        assert!(!behind(Some(&written), at, Some("someone typed\nold\n")));
+        assert!(!behind(Some(&written), at, None));
+        // The file moved on since the write: no longer this daemon's write.
+        let other = file_revision(b"edited by hand\n");
+        assert!(!behind(Some(&written), Some(&other), Some("old\n")));
+        assert!(!behind(None, at, Some("old\n")));
+        // A created file is behind while Studio has no script.
+        let created = Written {
+            revision: file_revision(b"new\n"),
+            prior: Prior::Created,
+        };
+        assert!(behind(Some(&created), Some(&created.revision), None));
+        assert!(!behind(Some(&created), Some(&created.revision), Some("x")));
+        let binary = Written {
+            revision: file_revision(b"new\n"),
+            prior: Prior::NotUtf8,
+        };
+        assert!(!behind(Some(&binary), Some(&binary.revision), Some("x")));
+    }
+}

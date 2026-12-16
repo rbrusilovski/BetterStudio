@@ -381,7 +381,10 @@ impl Registry {
 mod tests {
     use super::*;
     use crate::ops::studio::ProbeInput;
-    use crate::ops::sync::{SyncCheckInput, SyncCheckOutput, SyncStatusInput, SyncStatusOutput};
+    use crate::ops::sync::{
+        SyncCheckInput, SyncCheckOutput, SyncStatusInput, SyncStatusOutput, WriteScriptInput,
+        WriteScriptOutput,
+    };
     use crate::ops::{
         DaemonShutdown, DaemonStatus, NoInput, ProjectInfo, ProjectInfoOutput, ShutdownOutput,
         StatusOutput,
@@ -415,6 +418,11 @@ mod tests {
                 ),
                 ("sync.check".to_string(), 1, SideEffects::ReadOnly),
                 ("sync.status".to_string(), 1, SideEffects::ReadOnly),
+                (
+                    "sync.write_script".to_string(),
+                    1,
+                    SideEffects::ChangesProject
+                ),
             ]
         );
     }
@@ -542,6 +550,11 @@ mod tests {
                 "sync.status",
                 schemas::input_schema::<SyncStatusInput>(),
                 schemas::output_schema::<SyncStatusOutput>(),
+            ),
+            (
+                "sync.write_script",
+                schemas::input_schema::<WriteScriptInput>(),
+                schemas::output_schema::<WriteScriptOutput>(),
             ),
         ];
         let listed = Registry::builtin().list();

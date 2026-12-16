@@ -16,7 +16,10 @@ mod support;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use betterstudio_protocol::{AccessLevel, Acknowledgement, ErrorCode, OperationResult, Status};
+use betterstudio_protocol::{
+    AccessLevel, Acknowledgement, ChangeKind, ChangeState, ErrorCode, IdempotencyKey,
+    OperationResult, Revision, Status,
+};
 use betterstudio_sdk::client::Client;
 use serde_json::{Value, json};
 use support::*;
@@ -41,6 +44,10 @@ struct Fixture {
 impl Fixture {
     fn path(&self, relative: &str) -> PathBuf {
         self.project.path().join(relative)
+    }
+
+    fn read(&self, relative: &str) -> Vec<u8> {
+        std::fs::read(self.path(relative)).unwrap()
     }
 
     fn write(&self, relative: &str, text: &str) {
@@ -419,4 +426,373 @@ fn copy_dir(from: &Path, to: &Path) {
             std::fs::copy(entry.path(), &target).unwrap();
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// sync.write_script (Phase 5.2)
+// ---------------------------------------------------------------------------------------------
+
+/// A `sync.write_script` request with the envelope's fields.
+async fn write(
+    client: &mut Client,
+    input: Value,
+    expected: Option<&str>,
+    dry_run: bool,
+    key: Option<&str>,
+) -> OperationResult {
+    let mut request = client.request("sync.write_script", 1, input);
+    request.expected_revision = expected.map(|r| Revision::parse(r).unwrap());
+    request.dry_run = dry_run;
+    request.idempotency_key = key.map(|k| IdempotencyKey::parse(k).unwrap());
+    let result = client.call(&request).await.unwrap();
+    // 0009 rule 8: never verified.
+    assert!(
+        result
+            .changes
+            .iter()
+            .all(|c| c.state != ChangeState::Verified),
+        "{result:#?}"
+    );
+    result
+}
+
+fn edit(text: &str) -> String {
+    format!("-- changed by sync.write_script\n{text}")
+}
+
+/// The revision `sync.check` reports for `path`.
+async fn current(client: &mut Client, path: &str) -> String {
+    let (_, output) = check(client, json!({ "studio_id": STUDIO, "paths": [path] })).await;
+    file(&output, path)["revision"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_happy_path_reaches_integrated_with_a_readback() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+    let content = edit(LOGIC_SOURCE);
+    let result = write(
+        &mut c,
+        json!({ "studio_id": STUDIO, "path": LOGIC, "content": content }),
+        Some(&before),
+        false,
+        None,
+    )
+    .await;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert_eq!(result.acknowledgement, Acknowledgement::Readback);
+    assert_eq!(result.changes.len(), 1);
+    let change = &result.changes[0];
+    assert_eq!(change.resource.kind.as_str(), "file");
+    assert_eq!(change.resource.id.as_str(), LOGIC);
+    assert_eq!(change.kind, ChangeKind::Modified);
+    assert_eq!(change.state, ChangeState::Integrated);
+    let after = betterstudio_adapter_filesystem::file_revision(content.as_bytes());
+    assert_eq!(result.revision_before.as_ref().unwrap().as_str(), before);
+    assert_eq!(result.revision_after.as_ref(), Some(&after));
+    let output = result.output.unwrap();
+    assert_eq!(output["state"], "integrated");
+    assert_eq!(output["studio_checked"], true);
+    assert_eq!(
+        output["studio_path"],
+        "ServerScriptService.FixtureDoorLogic"
+    );
+    assert_eq!(output["revision"], after.as_str());
+    assert_eq!(fx.read(LOGIC), content.as_bytes());
+    assert!(result.warnings.is_empty(), "{:#?}", result.warnings);
+    // sync.check agrees afterwards.
+    let (_, output) = check(&mut c, json!({ "studio_id": STUDIO })).await;
+    assert_eq!(state(&output, LOGIC), st("integrated", None));
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_waits_for_a_slow_sync_tool() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let mut daemon = daemon(&address, "normal,sync_delay_ms=1200", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, DOOR).await;
+    let started = std::time::Instant::now();
+    let result = write(
+        &mut c,
+        json!({ "studio_id": STUDIO, "path": DOOR, "content": "print('door v2')\n" }),
+        Some(&before),
+        false,
+        None,
+    )
+    .await;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Integrated);
+    assert!(started.elapsed() >= std::time::Duration::from_millis(1000));
+    assert!(log.count("tools/call script_read") >= 3, "it polled");
+    stop(&address, &mut daemon, &log).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_without_a_sync_is_partially_applied_timeout_and_check_says_written() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let mut daemon = daemon(&address, "normal,sync_never", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+    let content = edit(LOGIC_SOURCE);
+    let result = write(
+        &mut c,
+        json!({ "studio_id": STUDIO, "path": LOGIC, "content": content, "wait_seconds": 1 }),
+        Some(&before),
+        false,
+        None,
+    )
+    .await;
+    assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+    assert_eq!(result.errors[0].code, ErrorCode::Timeout);
+    assert!(result.errors[0].retriable);
+    assert_eq!(result.changes[0].state, ChangeState::Written);
+    assert_eq!(result.acknowledgement, Acknowledgement::Destination);
+    assert!(result.revision_after.is_some());
+    assert_eq!(result.output.as_ref().unwrap()["reason"], "not_synced_yet");
+    assert_eq!(fx.read(LOGIC), content.as_bytes(), "the file is written");
+
+    // Studio still holds the text the write replaced: behind, so written, not a conflict.
+    let (_, output) = check(&mut c, json!({ "studio_id": STUDIO })).await;
+    assert_eq!(state(&output, LOGIC), st("written", Some("not_synced_yet")));
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_refusals_leave_the_file_untouched() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+    let original = fx.read(LOGIC);
+    let input = json!({ "studio_id": STUDIO, "path": LOGIC, "content": edit(LOGIC_SOURCE) });
+
+    // A wrong expected revision.
+    let wrong = betterstudio_adapter_filesystem::file_revision(b"something else");
+    let result = write(&mut c, input.clone(), Some(wrong.as_str()), false, None).await;
+    assert_eq!(first_error(&result), ErrorCode::StaleRevision);
+    assert_eq!(result.changes[0].state, ChangeState::Planned);
+    assert_eq!(
+        result.errors[0].details.as_ref().unwrap()["reason"],
+        "file_changed"
+    );
+    assert_eq!(fx.read(LOGIC), original);
+
+    // No expected revision for a file that exists: never overwritten blind.
+    let result = write(&mut c, input.clone(), None, false, None).await;
+    assert_eq!(first_error(&result), ErrorCode::StaleRevision);
+    assert_eq!(fx.read(LOGIC), original);
+
+    // A dry run: planned, nothing written, nothing acknowledged.
+    let result = write(&mut c, input.clone(), Some(&before), true, None).await;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert!(result.dry_run);
+    assert_eq!(result.changes[0].state, ChangeState::Planned);
+    assert_eq!(result.acknowledgement, Acknowledgement::None);
+    assert!(result.revision_after.is_none());
+    assert_eq!(result.output.as_ref().unwrap()["studio_checked"], true);
+    assert_eq!(fx.read(LOGIC), original);
+
+    // wait_seconds over 30.
+    let mut long = input.clone();
+    long["wait_seconds"] = json!(31);
+    let result = write(&mut c, long, Some(&before), false, None).await;
+    assert_eq!(first_error(&result), ErrorCode::InvalidRequest);
+    assert_eq!(fx.read(LOGIC), original);
+
+    // A file no mapping covers, and a path outside the project.
+    fx.write("notes/readme.luau", "-- not mapped\n");
+    let unmapped = json!({ "studio_id": STUDIO, "path": "notes/readme.luau", "content": "x" });
+    let expected = betterstudio_adapter_filesystem::file_revision(b"-- not mapped\n");
+    let result = write(&mut c, unmapped, Some(expected.as_str()), false, None).await;
+    assert_eq!(first_error(&result), ErrorCode::InvalidRequest);
+    assert_eq!(fx.read("notes/readme.luau"), b"-- not mapped\n");
+    let outside = json!({ "studio_id": STUDIO, "path": "../outside.luau", "content": "x" });
+    let result = write(&mut c, outside, None, false, None).await;
+    assert_eq!(first_error(&result), ErrorCode::PathOutsideProject);
+
+    // A read-only session: refused before anything.
+    let mut ro = client(&address, &fx, AccessLevel::ReadOnly).await;
+    let result = write(&mut ro, input, Some(&before), false, None).await;
+    assert_eq!(first_error(&result), ErrorCode::PermissionDenied);
+    assert_eq!(fx.read(LOGIC), original);
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_after_a_person_edits_studio_is_stale_and_writes_nothing() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let scenario = "normal,studio_edit=ServerScriptService.FixtureDoorLogic";
+    let mut daemon = daemon(&address, scenario, &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+    let original = fx.read(LOGIC);
+    let result = write(
+        &mut c,
+        json!({ "studio_id": STUDIO, "path": LOGIC, "content": edit(LOGIC_SOURCE) }),
+        Some(&before),
+        false,
+        None,
+    )
+    .await;
+    assert_eq!(first_error(&result), ErrorCode::StaleRevision);
+    assert_eq!(
+        result.errors[0].details.as_ref().unwrap()["reason"],
+        "studio_differs"
+    );
+    assert_eq!(result.changes[0].state, ChangeState::Planned);
+    assert_eq!(fx.read(LOGIC), original, "the file is unchanged");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_creates_a_new_script_and_a_disabled_one_is_synced_with_a_warning() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    const NEW: &str = "scripts/ServerScriptService/NewModule.luau";
+    fx.sync_mapping(json!([
+        { "studio_path": "ServerScriptService.FixtureDoorLogic", "file": LOGIC, "class_name": "ModuleScript" },
+        { "studio_path": "ServerScriptService.UnitTestRunner", "file": RUNNER, "class_name": "Script", "run_context": "Legacy", "enabled": false },
+        { "studio_path": "ServerScriptService.NewModule", "file": NEW, "class_name": "ModuleScript" },
+    ]));
+    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+
+    let result = write(
+        &mut c,
+        json!({ "studio_id": STUDIO, "path": NEW, "content": "return 42\n" }),
+        None,
+        false,
+        None,
+    )
+    .await;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert_eq!(result.changes[0].kind, ChangeKind::Created);
+    assert_eq!(result.changes[0].state, ChangeState::Integrated);
+    assert!(result.revision_before.is_none());
+    assert_eq!(fx.read(NEW), b"return 42\n");
+
+    let before = current(&mut c, RUNNER).await;
+    let result = write(
+        &mut c,
+        json!({ "studio_id": STUDIO, "path": RUNNER, "content": "print('tests v2')\n" }),
+        Some(&before),
+        false,
+        None,
+    )
+    .await;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Synced);
+    assert_eq!(result.acknowledgement, Acknowledgement::Readback);
+    assert_eq!(result.output.as_ref().unwrap()["reason"], "disabled");
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("disabled")),
+        "{result:#?}"
+    );
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_without_studio_is_written_and_partially_applied() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = betterstudio_adapter_filesystem::file_revision(&fx.read(LOGIC));
+
+    // No Studio chosen.
+    let content = edit(LOGIC_SOURCE);
+    let result = write(
+        &mut c,
+        json!({ "path": LOGIC, "content": content }),
+        Some(before.as_str()),
+        false,
+        None,
+    )
+    .await;
+    assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+    assert_eq!(result.errors[0].code, ErrorCode::NotConnected);
+    assert_eq!(
+        result.errors[0].details.as_ref().unwrap()["reason"],
+        "no_studio_chosen"
+    );
+    assert!(!result.errors[0].retriable);
+    assert_eq!(result.changes[0].state, ChangeState::Written);
+    assert_eq!(result.acknowledgement, Acknowledgement::Destination);
+    assert_eq!(result.output.as_ref().unwrap()["studio_checked"], false);
+    assert_eq!(fx.read(LOGIC), content.as_bytes());
+
+    // A Studio that can't be reached: the write still happens, with a warning that Studio
+    // wasn't checked, then not_connected.
+    let before = betterstudio_adapter_filesystem::file_revision(&fx.read(LOGIC));
+    let again = edit(&content);
+    let result = write(
+        &mut c,
+        json!({ "studio_id": "<no-such-studio>", "path": LOGIC, "content": again }),
+        Some(before.as_str()),
+        false,
+        None,
+    )
+    .await;
+    assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+    assert_eq!(result.errors[0].code, ErrorCode::NotConnected);
+    assert_eq!(result.changes[0].state, ChangeState::Written);
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("wasn't checked")),
+        "{result:#?}"
+    );
+    assert_eq!(fx.read(LOGIC), again.as_bytes());
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_an_idempotent_repeat_answers_the_first_result() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+    let input = json!({ "studio_id": STUDIO, "path": LOGIC, "content": edit(LOGIC_SOURCE) });
+    let first = write(&mut c, input.clone(), Some(&before), false, Some("k-1")).await;
+    assert_eq!(first.status, Status::Succeeded, "{first:#?}");
+    let reads = log.count("tools/call script_read");
+    // The same request again: the first result, without running (a second run would be stale).
+    let second = write(&mut c, input, Some(&before), false, Some("k-1")).await;
+    assert_eq!(second, first);
+    assert_eq!(
+        log.count("tools/call script_read"),
+        reads,
+        "nothing ran again"
+    );
+    stop(&address, &mut daemon, &log).await;
 }

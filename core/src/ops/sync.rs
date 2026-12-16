@@ -20,8 +20,10 @@ use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
 pub mod check;
 pub mod memory;
 pub mod scripts;
+pub mod write;
 
 pub use check::{SyncCheck, SyncCheckInput, SyncCheckOutput};
+pub use write::{SyncWriteScript, WriteScriptInput, WriteScriptOutput};
 
 /// Why script sync isn't reported yet.
 pub const SCRIPTS_NOT_AVAILABLE: &str = "script sync arrives in roadmap 1.6";
@@ -30,6 +32,7 @@ pub const SCRIPTS_NOT_AVAILABLE: &str = "script sync arrives in roadmap 1.6";
 pub(crate) fn register(registry: &mut Registry) {
     registry.add(SyncStatus);
     registry.add(SyncCheck);
+    registry.add(SyncWriteScript);
 }
 
 /// What `sync.status` takes.
