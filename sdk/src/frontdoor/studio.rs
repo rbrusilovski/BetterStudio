@@ -81,13 +81,21 @@ pub fn parse_choice(text: &str) -> Result<StudioChoice, FrontDoorError> {
 /// choice or the new one. Replaces an earlier choice. `.betterstudio/` must already exist as a
 /// real folder (the project is initialised); nothing is written through a link.
 pub fn write_choice(folder: &Path, choice: &StudioChoice) -> Result<(), FrontDoorError> {
+    let json = serde_json::to_string_pretty(choice).expect("a Studio choice always serializes");
+    write_config_file(folder, STUDIO_CHOICE_FILE, json.as_bytes())
+}
+
+/// Writes `name` in the project's `.betterstudio/` folder through a temporary file there and a
+/// rename, replacing any earlier file. `.betterstudio/` must already exist as a real folder (the
+/// project is initialised); nothing is written through a link, and nothing outside it.
+pub fn write_config_file(folder: &Path, name: &str, bytes: &[u8]) -> Result<(), FrontDoorError> {
+    let shown = format!("{CONFIG_DIR}/{name}");
     let config = folder.join(CONFIG_DIR);
     match fs::symlink_metadata(&config) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => {
             return Err(FrontDoorError::local(format!(
-                "{CONFIG_DIR} isn't a folder, so {} wasn't written",
-                shown()
+                "{CONFIG_DIR} isn't a folder, so {shown} wasn't written"
             )));
         }
         Err(err) => {
@@ -96,19 +104,12 @@ pub fn write_choice(folder: &Path, choice: &StudioChoice) -> Result<(), FrontDoo
             )));
         }
     }
-    let json = serde_json::to_string_pretty(choice).expect("a Studio choice always serializes");
-    let temp = config.join(format!(
-        "{STUDIO_CHOICE_FILE}.{}-{}.tmp",
-        std::process::id(),
-        nanos()
-    ));
-    let written =
-        write_new(&temp, json.as_bytes()).and_then(|()| fs::rename(&temp, choice_path(folder)));
+    let temp = config.join(format!("{name}.{}-{}.tmp", std::process::id(), nanos()));
+    let written = write_new(&temp, bytes).and_then(|()| fs::rename(&temp, config.join(name)));
     if let Err(err) = written {
         let _ = fs::remove_file(&temp);
         return Err(FrontDoorError::local(format!(
-            "couldn't write {}: {err}",
-            shown()
+            "couldn't write {shown}: {err}"
         )));
     }
     Ok(())

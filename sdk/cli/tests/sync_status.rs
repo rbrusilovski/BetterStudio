@@ -1,10 +1,13 @@
-//! `betterstudio sync status` (roadmap 1.4, stage 4.3; decision 0008 rule 10), and the stage's
-//! end-to-end walk through spec §13.2's onboarding order.
+//! `betterstudio sync status` (roadmap 1.4, stage 4.3; decision 0008 rule 10; its scripts
+//! section from decision 0009 rule 11), `betterstudio sync map` (decision 0009 rule 13), and
+//! roadmap 1.4's end-to-end walk through spec §13.2's onboarding order.
 
 mod support;
 
-use betterstudio_protocol::{ChangeState, Status};
-use serde_json::json;
+use std::path::Path;
+
+use betterstudio_protocol::{AccessLevel, ChangeState, Status};
+use serde_json::{Value, json};
 use support::*;
 
 #[test]
@@ -52,7 +55,7 @@ fn sync_status_on_a_fresh_daemon_lists_nothing_and_scripts_not_available() {
     assert_eq!(run.code, 0, "{run:?}");
     assert!(
         run.stdout
-            .contains("Script sync: not available yet (roadmap 1.6)"),
+            .contains("Script sync: not available (no_sync_tool)"),
         "{run:?}"
     );
     assert!(run.stdout.contains("none yet"), "{run:?}");
@@ -214,4 +217,296 @@ fn onboarding_end_to_end() {
     assert_eq!(output["instances"][0]["revision"], json!(after.as_str()));
 
     env.stop_and_check();
+}
+
+// ---------------------------------------------------------------------------------------------
+// sync map (decision 0009 rule 13) and the scripts section of sync status (rule 11)
+// ---------------------------------------------------------------------------------------------
+
+const MAPPED_DIR: &str = "scripts/ServerScriptService";
+const LOGIC: &str = "scripts/ServerScriptService/FixtureDoorLogic.luau";
+
+fn sync_json(folder: &Path) -> Option<Value> {
+    let path = folder.join(".betterstudio/sync.json");
+    path.exists()
+        .then(|| serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap())
+}
+
+fn map(env: &Env, folder: &Path, extra: &[&str]) -> Run {
+    let p = arg(folder);
+    let mut args = vec!["sync", "map"];
+    args.extend_from_slice(extra);
+    args.extend_from_slice(&["--project", &p]);
+    env.cli(&args)
+}
+
+#[test]
+fn sync_map_without_yes_and_no_terminal_exits_2_and_writes_nothing() {
+    let env = Env::new();
+    let project = project(AccessLevel::ReadWrite);
+    std::fs::create_dir_all(project.path().join(MAPPED_DIR)).unwrap();
+    let before = listing(project.path());
+    for extra in [
+        &[MAPPED_DIR, "ServerScriptService"][..],
+        &[MAPPED_DIR, "ServerScriptService", "--json"][..],
+    ] {
+        let run = map(&env, project.path(), extra);
+        assert_eq!(run.code, 2, "{run:?}");
+        assert_eq!(listing(project.path()), before, "nothing was written");
+    }
+    let run = map(
+        &env,
+        project.path(),
+        &[MAPPED_DIR, "ServerScriptService", "--json"],
+    );
+    assert_eq!(run.json()["error"]["code"], "invalid_request");
+    assert!(
+        run.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--yes"),
+        "{run:?}"
+    );
+    assert!(!env.answers(), "sync map never starts the daemon");
+}
+
+#[test]
+fn sync_map_with_yes_writes_exactly_the_mapping() {
+    let env = Env::new();
+    let project = project(AccessLevel::ReadWrite);
+    std::fs::create_dir_all(project.path().join(MAPPED_DIR)).unwrap();
+    let run = map(
+        &env,
+        project.path(),
+        &[MAPPED_DIR, "ServerScriptService", "--yes", "--json"],
+    );
+    assert_eq!(run.code, 0, "{run:?}");
+    let report = run.json();
+    assert_eq!(report["file"], ".betterstudio/sync.json");
+    assert_eq!(report["replaced"], false);
+    assert_eq!(report["warnings"], json!([]));
+    let expected = json!({
+        "tool": "script_sync",
+        "format_version": 1,
+        "folders": [{ "dir": MAPPED_DIR, "studio_path": "ServerScriptService" }]
+    });
+    assert_eq!(report["mapping"], expected);
+    assert_eq!(sync_json(project.path()), Some(expected));
+    // Only sync.json was added.
+    let files: Vec<String> = listing(project.path())
+        .into_iter()
+        .filter(|f| f.starts_with(".betterstudio/"))
+        .collect();
+    assert!(files.contains(&".betterstudio/sync.json".to_string()));
+    assert!(!files.iter().any(|f| f.ends_with(".tmp")), "{files:?}");
+    assert!(!env.answers(), "sync map never starts the daemon");
+
+    // Human text says what it wrote.
+    let run = map(
+        &env,
+        project.path(),
+        &[MAPPED_DIR, "ServerScriptService", "--yes"],
+    );
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.contains("replaced the entry"), "{run:?}");
+}
+
+#[test]
+fn sync_map_merges_replaces_and_refuses_overlaps() {
+    let env = Env::new();
+    let project = project(AccessLevel::ReadWrite);
+    let folder = project.path();
+    for dir in [MAPPED_DIR, "scripts/ReplicatedStorage"] {
+        std::fs::create_dir_all(folder.join(dir)).unwrap();
+    }
+    let ok = |extra: &[&str]| {
+        let mut args = extra.to_vec();
+        args.extend_from_slice(&["--yes", "--json"]);
+        let run = map(&env, folder, &args);
+        assert_eq!(run.code, 0, "{run:?}");
+        run.json()
+    };
+    ok(&[MAPPED_DIR, "ServerScriptService"]);
+    ok(&["scripts/ReplicatedStorage", "ReplicatedStorage"]);
+    // The same dir again replaces its entry and keeps the other.
+    let report = ok(&[MAPPED_DIR, "ServerScriptService.Server"]);
+    assert_eq!(report["replaced"], true);
+    assert_eq!(
+        sync_json(folder).unwrap()["folders"],
+        json!([
+            { "dir": MAPPED_DIR, "studio_path": "ServerScriptService.Server" },
+            { "dir": "scripts/ReplicatedStorage", "studio_path": "ReplicatedStorage" },
+        ])
+    );
+    let before = sync_json(folder);
+    // An overlapping folder, and a Studio path already mapped, are refused.
+    for extra in [
+        &["scripts", "Workspace"][..],
+        &["scripts/ServerScriptService/Inner", "Workspace.Inner"][..],
+        &["scripts/Other", "ReplicatedStorage"][..],
+    ] {
+        let mut args = extra.to_vec();
+        args.extend_from_slice(&["--yes", "--json"]);
+        let run = map(&env, folder, &args);
+        assert_eq!(run.code, 2, "{extra:?}: {run:?}");
+        assert_eq!(sync_json(folder), before, "{extra:?}");
+    }
+}
+
+#[test]
+fn sync_map_refuses_bad_paths_and_a_rojo_mapping() {
+    let env = Env::new();
+    let project = project(AccessLevel::ReadWrite);
+    let folder = project.path();
+    std::fs::write(folder.join("a-file.luau"), "return 1\n").unwrap();
+    for (extra, code, error) in [
+        (
+            &["../outside", "ServerScriptService"][..],
+            2,
+            "path_outside_project",
+        ),
+        (
+            &[".betterstudio", "ServerScriptService"][..],
+            2,
+            "path_outside_project",
+        ),
+        (&[".", "ServerScriptService"][..], 2, "path_outside_project"),
+        (&["scripts/X", "Server..Script"][..], 2, "invalid_request"),
+        (&["scripts/X", ""][..], 2, "invalid_request"),
+        (
+            &["a-file.luau", "ServerScriptService"][..],
+            2,
+            "invalid_request",
+        ),
+    ] {
+        let mut args = extra.to_vec();
+        args.extend_from_slice(&["--yes", "--json"]);
+        let run = map(&env, folder, &args);
+        assert_eq!(run.code, code, "{extra:?}: {run:?}");
+        assert_eq!(run.json()["error"]["code"], error, "{extra:?}");
+        assert_eq!(sync_json(folder), None, "{extra:?}");
+    }
+    // sync.json naming Rojo, and a malformed one, are refused and left as they were.
+    for text in [
+        r#"{"format_version":1,"tool":"rojo"}"#,
+        r#"{"format_version":1,"tool":"script_sync","folders":[],"surprise":1}"#,
+    ] {
+        std::fs::write(folder.join(".betterstudio/sync.json"), text).unwrap();
+        let run = map(&env, folder, &["scripts/X", "X", "--yes", "--json"]);
+        assert_eq!(run.code, 2, "{run:?}");
+        assert_eq!(
+            std::fs::read_to_string(folder.join(".betterstudio/sync.json")).unwrap(),
+            text
+        );
+    }
+    // Not a project: nothing is written.
+    let bare = tempfile::tempdir().unwrap();
+    let run = map(&env, bare.path(), &["scripts/X", "X", "--yes", "--json"]);
+    assert_eq!(run.code, 2, "{run:?}");
+    assert!(listing(bare.path()).is_empty());
+}
+
+#[test]
+fn sync_map_warns_when_the_folder_isnt_named_after_the_instance() {
+    let env = Env::new();
+    let project = project(AccessLevel::ReadWrite);
+    // The folder the person picked in Script Sync's dialog, not the one it created inside.
+    std::fs::create_dir_all(project.path().join("scripts")).unwrap();
+    let run = map(
+        &env,
+        project.path(),
+        &["scripts", "ServerScriptService", "--yes", "--json"],
+    );
+    assert_eq!(run.code, 0, "{run:?}");
+    let warnings = run.json()["warnings"].clone();
+    assert_eq!(warnings.as_array().unwrap().len(), 1, "{warnings:#}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .contains("scripts/ServerScriptService"),
+        "{warnings:#}"
+    );
+    // A folder that doesn't exist yet is a warning too, and the mapping is still written.
+    let other_project = support::project(AccessLevel::ReadWrite);
+    let run = map(
+        &env,
+        other_project.path(),
+        &[MAPPED_DIR, "ServerScriptService", "--yes"],
+    );
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stderr.contains("doesn't exist yet"), "{run:?}");
+    assert!(sync_json(other_project.path()).is_some());
+}
+
+/// The fake sync tool's mapping (`FAKE_STUDIO_SYNC`) for the fixture scripts.
+fn fake_sync(env: &mut Env, folder: &Path, holder: &Path) {
+    let file = holder.join("fake-sync.json");
+    std::fs::write(
+        &file,
+        json!({
+            "project": folder,
+            "scripts": [
+                { "studio_path": "ServerScriptService.FixtureDoorLogic", "file": LOGIC,
+                  "class_name": "ModuleScript" },
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    env.set("FAKE_STUDIO_SYNC", file);
+}
+
+#[test]
+fn sync_status_lists_mapped_scripts_and_the_last_check() {
+    let mut env = Env::new();
+    let project = connected_project();
+    let folder = project.path();
+    std::fs::create_dir_all(folder.join(MAPPED_DIR)).unwrap();
+    std::fs::write(
+        folder.join(LOGIC),
+        "--!strict\nlocal Logic = {}\nLogic.Speed = 1\nreturn Logic\n",
+    )
+    .unwrap();
+    let holder = tempfile::tempdir().unwrap();
+    fake_sync(&mut env, folder, holder.path());
+    let run = map(&env, folder, &[MAPPED_DIR, "ServerScriptService", "--yes"]);
+    assert_eq!(run.code, 0, "{run:?}");
+
+    let daemon = Foreground::start(&env);
+    let p = arg(folder);
+    let run = env.cli(&["sync", "status", "--json", "--project", &p]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let output = run.envelope().output.unwrap();
+    let scripts = &output["scripts"];
+    assert_eq!(scripts["state"], "available");
+    assert_eq!(scripts["tool"], "script_sync");
+    let file = &scripts["files"][0];
+    assert_eq!(file["path"], LOGIC);
+    assert!(file.get("last_state").is_none(), "{file:#}");
+    let revision = file["revision"].as_str().unwrap().to_string();
+    let run = env.cli(&["sync", "status", "--project", &p]);
+    assert!(run.stdout.contains("Script sync: Script Sync"), "{run:?}");
+    assert!(run.stdout.contains(&revision), "{run:?}");
+    assert!(run.stdout.contains("not checked yet"), "{run:?}");
+    assert!(
+        env.fake.lines().is_empty(),
+        "sync status never starts Studio's server"
+    );
+
+    let check = env.cli(&["op", "run", "sync.check", "--json", "--project", &p]);
+    assert_eq!(check.code, 0, "{check:?}");
+    let checked = check.envelope().output.unwrap();
+    assert_eq!(checked["files"][0]["state"], "integrated", "{checked:#}");
+    let calls = env.fake.lines();
+    let run = env.cli(&["sync", "status", "--project", &p]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.contains("last seen integrated at"), "{run:?}");
+    assert!(!run.stdout.contains("verified"), "{run:?}");
+    assert_eq!(
+        env.fake.lines(),
+        calls,
+        "sync status made no call to Studio"
+    );
+    daemon.stop();
 }

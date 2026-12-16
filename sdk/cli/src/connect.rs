@@ -63,12 +63,12 @@ pub async fn run(out: Output, args: ConnectArgs) -> u8 {
 }
 
 /// Whether connect may ask the person: not with `--json`, and only on a terminal.
-fn can_ask(out: Output) -> bool {
+pub(crate) fn can_ask(out: Output) -> bool {
     !out.json && std::io::stdin().is_terminal()
 }
 
 /// Asks on the terminal and reads one line.
-fn ask(question: &str) -> Result<String, FrontDoorError> {
+pub(crate) fn ask(question: &str) -> Result<String, FrontDoorError> {
     eprint!("{question}");
     let _ = std::io::stderr().flush();
     let mut line = String::new();

@@ -59,6 +59,7 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Doctor(args) => doctor::run(out, args).await,
         Command::Connect(args) => connect::run(out, args).await,
         Command::Sync(SyncCommand::Status(args)) => sync::run(out, args).await,
+        Command::Sync(SyncCommand::Map(args)) => sync::map(out, args),
         Command::Daemon(DaemonCommand::Run) => unreachable!("handled before the runtime starts"),
         Command::Daemon(DaemonCommand::Start) => daemon::start(out).await,
         Command::Daemon(DaemonCommand::Stop) => daemon::stop(out).await,

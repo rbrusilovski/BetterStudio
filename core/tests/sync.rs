@@ -796,3 +796,75 @@ async fn sync_write_an_idempotent_repeat_answers_the_first_result() {
     );
     stop(&address, &mut daemon, &log).await;
 }
+
+// ---------------------------------------------------------------------------------------------
+// sync.status v2 (Phase 5.3): the scripts section, instant, never calls Studio
+// ---------------------------------------------------------------------------------------------
+
+/// The entry for `path` in a `sync.status` output's scripts section.
+fn status_file<'a>(output: &'a Value, path: &str) -> &'a Value {
+    output["scripts"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == path)
+        .unwrap_or_else(|| panic!("no {path} in {output:#}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_status_lists_mapped_scripts_and_remembers_the_last_check_without_calling_studio() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadOnly).await;
+
+    // Before any check: every mapped file with its revision, no remembered state.
+    let calls = log.lines();
+    let status = call_version(&mut c, "sync.status", 2, json!({ "studio_id": STUDIO })).await;
+    assert_eq!(status.status, Status::Succeeded, "{status:#?}");
+    assert!(status.changes.is_empty());
+    assert_eq!(log.lines(), calls, "sync.status made no call to Studio");
+    let output = status.output.unwrap();
+    let scripts = &output["scripts"];
+    assert_eq!(scripts["state"], "available");
+    assert_eq!(scripts["tool"], "script_sync");
+    assert_eq!(scripts["mapping_source"], ".betterstudio/sync.json");
+    assert_eq!(scripts["files"].as_array().unwrap().len(), 3, "{output:#}");
+    let logic = status_file(&output, LOGIC);
+    assert_eq!(logic["studio_path"], "ServerScriptService.FixtureDoorLogic");
+    assert_eq!(logic["class_name"], "ModuleScript");
+    let revision = logic["revision"].as_str().unwrap().to_string();
+    assert!(revision.starts_with("file:sha256:"), "{revision}");
+    assert!(logic.get("last_state").is_none(), "{logic:#}");
+    assert!(logic.get("last_checked").is_none(), "{logic:#}");
+    assert!(logic.get("changed_since_last_check").is_none(), "{logic:#}");
+    assert!(!output.to_string().contains("verified"), "{output:#}");
+
+    // After a check: the states it found, while each file is unchanged.
+    check(&mut c, json!({ "studio_id": STUDIO })).await;
+    let calls = log.lines();
+    let status = call_version(&mut c, "sync.status", 2, json!({ "studio_id": STUDIO })).await;
+    assert_eq!(log.lines(), calls, "sync.status made no call to Studio");
+    let output = status.output.unwrap();
+    let logic = status_file(&output, LOGIC);
+    assert_eq!(logic["revision"], json!(revision));
+    assert_eq!(logic["last_state"], "integrated");
+    assert!(logic["last_checked"].as_str().unwrap().ends_with('Z'));
+    let runner = status_file(&output, RUNNER);
+    assert_eq!(runner["last_state"], "synced");
+    assert_eq!(runner["last_reason"], "disabled");
+
+    // A file edited on disk since: no remembered state, and it says so.
+    fx.write(LOGIC, "return 'edited on disk'\n");
+    let status = call_version(&mut c, "sync.status", 2, json!({ "studio_id": STUDIO })).await;
+    let output = status.output.unwrap();
+    let logic = status_file(&output, LOGIC);
+    assert_ne!(logic["revision"], json!(revision));
+    assert!(logic.get("last_state").is_none(), "{logic:#}");
+    assert_eq!(logic["changed_since_last_check"], true);
+    assert_eq!(status_file(&output, DOOR)["last_state"], "integrated");
+    assert_eq!(log.lines(), calls, "still no call to Studio");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}

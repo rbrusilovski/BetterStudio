@@ -417,7 +417,7 @@ mod tests {
                     SideEffects::ChangesProject
                 ),
                 ("sync.check".to_string(), 1, SideEffects::ReadOnly),
-                ("sync.status".to_string(), 1, SideEffects::ReadOnly),
+                ("sync.status".to_string(), 2, SideEffects::ReadOnly),
                 (
                     "sync.write_script".to_string(),
                     1,

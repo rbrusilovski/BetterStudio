@@ -449,16 +449,13 @@ async fn e2e_a_write_naming_source_is_permission_denied_before_studio() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e2e_sync_status_lists_nothing_before_any_read_and_starts_no_server() {
     let (_a, log, _d, project, mut c) = session("normal", AccessLevel::ReadOnly).await;
-    let status = call(&mut c, "sync.status", json!({ "studio_id": STUDIO })).await;
+    let status = call_version(&mut c, "sync.status", 2, json!({ "studio_id": STUDIO })).await;
     assert_eq!(status.status, Status::Succeeded, "{status:#?}");
     let output = status.output.unwrap();
     assert_eq!(output["instances"], json!([]));
     assert_eq!(output["studio_id"], STUDIO);
     assert_eq!(output["scripts"]["state"], "not_available");
-    assert_eq!(
-        output["scripts"]["reason"],
-        "script sync arrives in roadmap 1.6"
-    );
+    assert_eq!(output["scripts"]["reason"], "no_sync_tool");
     assert_eq!(
         output["project"],
         json!(c.project()),
@@ -483,7 +480,7 @@ async fn e2e_sync_status_after_a_read_and_a_write_reports_the_writes_revision_wi
     let after = written.revision_after.clone().expect("a new revision");
 
     let calls_before = log.lines();
-    let status = call(&mut c, "sync.status", json!({ "studio_id": STUDIO })).await;
+    let status = call_version(&mut c, "sync.status", 2, json!({ "studio_id": STUDIO })).await;
     assert_eq!(
         log.lines(),
         calls_before,
@@ -515,14 +512,15 @@ async fn e2e_sync_status_after_a_read_and_a_write_reports_the_writes_revision_wi
     );
 
     // Another Studio's list is empty; without a studio_id, every Studio's is listed.
-    let other = call(
+    let other = call_version(
         &mut c,
         "sync.status",
+        2,
         json!({ "studio_id": "<studio-id-9>" }),
     )
     .await;
     assert_eq!(other.output.unwrap()["instances"], json!([]));
-    let all = call(&mut c, "sync.status", json!({})).await;
+    let all = call_version(&mut c, "sync.status", 2, json!({})).await;
     assert_eq!(
         all.output.unwrap()["instances"].as_array().unwrap().len(),
         1
@@ -540,7 +538,7 @@ async fn e2e_sync_status_is_refused_on_a_control_connection() {
     let log = FakeLog::new();
     let _daemon = daemon(&address, "normal", &log).await;
     let mut control = control(&address).await;
-    let request = control.request("sync.status", 1, json!({}));
+    let request = control.request("sync.status", 2, json!({}));
     let result = control.call(&request).await.unwrap();
     assert_eq!(kind(&result), (Status::Failed, ErrorCode::PermissionDenied));
     assert!(!log.path().exists());

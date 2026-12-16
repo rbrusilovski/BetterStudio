@@ -32,7 +32,7 @@ pub const TOP_TEMPLATE: &str = "\
 
 Read-only commands (they change nothing and never start the daemon):
   doctor                 Check what's ready, what isn't and what to do next
-  sync status            Show what the daemon tracks for this project's Studio
+  sync status            Show the project's script sync and what the daemon tracks
   daemon status          Show whether the daemon is running, and its version
   op list                List every operation the daemon offers
   op describe <name>     Show one operation and its input and output schemas
@@ -44,6 +44,8 @@ Commands that change something:
   daemon start           Start the daemon in the background
   daemon stop            Stop the daemon, ending every session
   daemon run             Run the daemon in the foreground
+  sync map <dir> <path>  Declare a Script Sync folder in .betterstudio/sync.json (asks
+                         first, or --yes)
   op run --write <name>  Run an operation, letting it change the project or Studio
   mcp                    Serve the operations to an MCP client (such as Claude Code) over
                          stdin and stdout; starts the daemon if needed
@@ -144,9 +146,44 @@ pub struct ConnectArgs {
 /// `sync` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum SyncCommand {
-    /// [read-only] Show the Studio instances the daemon tracks, with their revisions. Script
-    /// sync arrives in roadmap 1.6. Never starts the daemon.
+    /// [read-only] Show the project's script sync (the sync tool, each mapped script file's
+    /// revision and Git state, and the state a check or write last saw) and the Studio
+    /// instances the daemon tracks. Never calls Studio and never starts the daemon.
     Status(ProjectArgs),
+    /// [changes something] Declare that Script Sync keeps <DIR> in step with the Studio
+    /// instance <STUDIO_PATH>, in .betterstudio/sync.json. Asks first on a terminal; --yes
+    /// skips the question, and --json or no terminal needs it. Writes only that file and never
+    /// starts the daemon.
+    Map(MapArgs),
+}
+
+/// The sync tools `sync map` can declare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub enum MapTool {
+    /// Roblox Studio's built-in Script Sync. A Rojo project needs no `sync map`: its
+    /// default.project.json is read as it is.
+    ScriptSync,
+}
+
+/// `sync map`'s arguments.
+#[derive(Debug, Args)]
+pub struct MapArgs {
+    /// The folder Script Sync writes the instance into, relative to the project folder. Script
+    /// Sync creates a folder named after the synced instance inside the folder you pick, so
+    /// this is that inner folder, such as scripts/ServerScriptService.
+    pub dir: String,
+    /// The Studio instance whose children are the folder's contents, as a dot path such as
+    /// ServerScriptService or ReplicatedStorage.Shared.
+    pub studio_path: String,
+    /// The sync tool.
+    #[arg(long, value_enum, default_value = "script_sync")]
+    pub tool: MapTool,
+    /// Write without asking.
+    #[arg(long)]
+    pub yes: bool,
+    #[command(flatten)]
+    pub project: ProjectArgs,
 }
 
 /// `daemon` subcommands.

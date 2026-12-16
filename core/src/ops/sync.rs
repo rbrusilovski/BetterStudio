@@ -1,16 +1,20 @@
-//! `sync.status` (decision 0008 rules 10 and 11): what the daemon knows about a project's sync
-//! today. Before roadmap 1.6 that is the Studio instances the adapter tracks, with their
-//! revisions and baselines, and script sync as `not_available`. 1.6 fills in scripts here.
+//! The `sync.*` operations (decision 0008 rules 10 and 11, decision 0009 rule 11):
 //!
-//! It reads the adapter's memory only: it never starts Studio's MCP server, never calls Studio
-//! and never reports anything as synced or verified (spec §23). The adapter tracks instances per
-//! daemon, not per project (decision 0007 rules 8 and 9), so the list holds every instance any
-//! session of this daemon read or wrote in that Studio.
+//! - `sync.status` v2 (here): what the daemon knows about a project's sync: the Studio instances
+//!   the adapter tracks, with their revisions and baselines, and script sync: the mapping, each
+//!   mapped file's revision and Git state from disk, and the state a `sync.check` or
+//!   `sync.write_script` of this daemon last saw it in. It never starts Studio's MCP server,
+//!   never calls Studio, and shows no state no check or write in this daemon run saw (spec §23).
+//!   The adapter tracks instances per daemon, not per project (decision 0007 rules 8 and 9), so
+//!   the list holds every instance any session of this daemon read or wrote in that Studio.
+//! - `sync.check` ([`check`]) and `sync.write_script` ([`write`]), joining the filesystem and
+//!   Studio adapters ([`scripts`]), with the daemon's memory of script states ([`memory`]).
 
+use betterstudio_adapter_filesystem::file_revision;
 use betterstudio_adapter_studio::read::instance_resource;
 use betterstudio_adapter_studio::revisions::{InstanceKey, TrackedSummary};
 use betterstudio_protocol::{
-    DurationClass, OperationError, ProjectId, ResourceRef, Revision, SideEffects,
+    DurationClass, OperationError, ProjectId, ResourceRef, Revision, SideEffects, Warning,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,8 +29,7 @@ pub mod write;
 pub use check::{SyncCheck, SyncCheckInput, SyncCheckOutput};
 pub use write::{SyncWriteScript, WriteScriptInput, WriteScriptOutput};
 
-/// Why script sync isn't reported yet.
-pub const SCRIPTS_NOT_AVAILABLE: &str = "script sync arrives in roadmap 1.6";
+use scripts::{GitAnswer, GitStateName, Loaded, MAX_FILES, MappingNote, ToolName};
 
 /// Adds the `sync.*` operations to `registry`.
 pub(crate) fn register(registry: &mut Registry) {
@@ -57,7 +60,8 @@ pub struct SyncStatusOutput {
     /// daemon run: read with `studio.read` or written by an acknowledged `studio.set_properties`,
     /// and not dropped since. Nothing is persisted, so the list is empty after a restart.
     pub instances: Vec<TrackedInstance>,
-    /// Script sync, which roadmap 1.6 adds.
+    /// Script sync: the mapping, each mapped file's revision and Git state, and the last state
+    /// this daemon saw it in.
     pub scripts: ScriptSync,
 }
 
@@ -82,20 +86,74 @@ pub struct TrackedInstance {
     pub baseline_properties: Vec<String>,
 }
 
-/// The state of script sync.
+/// Script sync, as far as the daemon knows it without calling Studio.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ScriptSync {
-    /// Whether it can be reported.
+    /// `available` when the project has a sync tool; `not_available` otherwise.
     pub state: ScriptSyncState,
-    /// Why not, for people.
-    pub reason: String,
+    /// Why it isn't available: `no_sync_tool`, or the mapping file's problem.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The sync tool: `rojo` or `script_sync`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<ToolName>,
+    /// The file the mapping came from, relative to the project folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mapping_source: Option<String>,
+    /// What the mapping couldn't use; the rest still works.
+    pub warnings: Vec<MappingNote>,
+    /// The repository's `HEAD` commit, when Git answered and has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_head: Option<String>,
+    /// Every mapped script file, sorted by path, at most 500.
+    pub files: Vec<ScriptFile>,
 }
+
+/// One mapped script file, from disk and the daemon's memory.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ScriptFile {
+    /// Relative to the project folder, with `/`.
+    pub path: String,
+    /// The Studio script it maps to, as a dot path.
+    pub studio_path: String,
+    /// The class its name implies.
+    pub class_name: String,
+    /// The `RunContext` its name implies, where the tool's naming gives one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_context: Option<String>,
+    /// The file's revision now; absent when the file doesn't exist.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<Revision>,
+    /// What Git says about the file.
+    pub git_state: GitStateName,
+    /// The state a `sync.check` or `sync.write_script` of this daemon last saw, shown only while
+    /// the file is still at the revision it was seen at. Absent when nothing in this daemon run
+    /// looked, or the file changed since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_state: Option<FileStateName>,
+    /// That state's reason, when it had one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_reason: Option<String>,
+    /// When the file was last checked or written, as an RFC 3339 UTC time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_checked: Option<String>,
+    /// `true` when the file has changed since it was last seen, so its old state isn't shown:
+    /// run `sync.check`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed_since_last_check: Option<bool>,
+}
+
+/// A remembered state's name, as `sync.check` or `sync.write_script` reported it (`written`,
+/// `synced`, `integrated`, `studio_differs`, `missing_in_studio`, `unmapped`, `not_checked`).
+pub type FileStateName = String;
 
 /// Whether script sync can be reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ScriptSyncState {
-    /// `not_available`: nothing syncs scripts yet (roadmap 1.6).
+    /// `available`: the project has a sync tool, and its mapped files are listed.
+    Available,
+    /// `not_available`: no sync tool, or its mapping couldn't be read (`reason` says which).
     NotAvailable,
 }
 
@@ -110,15 +168,19 @@ impl Handler for SyncStatus {
     fn info(&self) -> OperationInfo {
         OperationInfo {
             name: "sync.status",
-            version: 1,
-            description: "Reports what the daemon knows about this project's sync: every Studio \
-                          instance its adapter tracks in this daemon run (for one Studio, or \
-                          all), with its current revision and the properties its baseline holds, \
-                          and script sync, which is not available until roadmap 1.6. Never \
-                          reports anything as synced or verified.",
+            version: 2,
+            description: "Reports what the daemon knows about this project's sync without \
+                          asking Studio: every Studio instance its adapter tracks in this daemon \
+                          run (for one Studio, or all), with its current revision and the \
+                          properties its baseline holds; and script sync: the sync tool, each \
+                          mapped script file's revision and Git state, and the state a sync.check \
+                          or sync.write_script in this daemon run last saw it in, while the file \
+                          is unchanged since. Never reports a state nothing in this run saw, and \
+                          never anything as verified; run sync.check for Studio's current state.",
             side_effects: SideEffects::ReadOnly,
             duration: DurationClass::Instant,
-            cost: "None: reads the daemon's memory; never starts or calls Studio.",
+            cost: "Reads the daemon's memory, the mapping and the mapped files from disk, and \
+                   runs one git status; never starts or calls Studio.",
             needs_editor: false,
         }
     }
@@ -139,16 +201,100 @@ impl Handler for SyncStatus {
             .into_iter()
             .map(instance)
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Outcome::output(SyncStatusOutput {
+        let (scripts, warnings) = script_sync(ctx)?;
+        let mut outcome = Outcome::output(SyncStatusOutput {
             project: session.project_id().clone(),
             studio_id: input.studio_id,
             instances,
-            scripts: ScriptSync {
-                state: ScriptSyncState::NotAvailable,
-                reason: SCRIPTS_NOT_AVAILABLE.to_string(),
-            },
-        }))
+            scripts,
+        });
+        outcome.warnings = warnings;
+        Ok(outcome)
     }
+}
+
+/// The scripts section of `sync.status`: from disk and memory, never from Studio.
+fn script_sync(ctx: &Context<'_>) -> Result<(ScriptSync, Vec<Warning>), OperationError> {
+    let session = ctx.project_session()?;
+    let project = session.project();
+    let loaded = Loaded::load(project.roots());
+    let mut warnings = Vec::new();
+    let Some(mapping) = loaded.mapping.as_ref().filter(|m| m.tool().is_some()) else {
+        let reason = match &loaded.error {
+            Some(err) => scripts::details_str(err, "reason")
+                .unwrap_or("mapping_unreadable")
+                .to_string(),
+            None => "no_sync_tool".to_string(),
+        };
+        warnings.extend(loaded.warning());
+        return Ok((
+            ScriptSync {
+                state: ScriptSyncState::NotAvailable,
+                reason: Some(reason),
+                tool: None,
+                mapping_source: loaded.source(),
+                warnings: loaded.notes(),
+                git_head: None,
+                files: Vec::new(),
+            },
+            warnings,
+        ));
+    };
+    let mut mapped: Vec<_> = mapping
+        .mapped_files()
+        .filter(|(path, _)| ctx.resolve_path(path).is_ok())
+        .collect();
+    if mapped.len() > MAX_FILES {
+        warnings.push(Warning {
+            message: format!(
+                "{} mapped script files; only the first {MAX_FILES} by path are listed",
+                mapped.len()
+            ),
+            resource: None,
+        });
+        mapped.truncate(MAX_FILES);
+    }
+    let paths: Vec<String> = mapped.iter().map(|(p, _)| p.to_string()).collect();
+    let git = GitAnswer::ask(ctx.daemon().studio(), project.folder(), &paths);
+    warnings.extend(git.warning());
+    let memory = ctx.daemon().scripts();
+    let files = mapped
+        .into_iter()
+        .map(|(path, script)| {
+            let bytes = scripts::read_relative(project.roots(), path).ok().flatten();
+            let revision = bytes.as_deref().map(file_revision);
+            let seen = memory.last_seen(session.project_id(), path);
+            let current = seen.as_ref().filter(|s| s.revision == revision);
+            ScriptFile {
+                path: path.to_string(),
+                studio_path: script.studio_path.clone(),
+                class_name: script.class.as_str().to_string(),
+                run_context: script.run_context.map(|rc| rc.as_str().to_string()),
+                git_state: if bytes.is_some() {
+                    git.state(path)
+                } else {
+                    GitStateName::NotAvailable
+                },
+                revision,
+                last_state: current.map(|s| s.state.clone()),
+                last_reason: current.and_then(|s| s.reason.clone()),
+                last_checked: seen.as_ref().map(|s| memory::rfc3339(s.at)),
+                changed_since_last_check: (seen.is_some() && current.is_none()).then_some(true),
+            }
+        })
+        .collect();
+    Ok((
+        ScriptSync {
+            state: ScriptSyncState::Available,
+            reason: None,
+            tool: Some(loaded.tool()),
+            mapping_source: loaded.source(),
+            warnings: loaded.notes(),
+            git_head: git.head.clone(),
+            files,
+        },
+        warnings,
+    ))
 }
 
 fn instance(t: TrackedSummary) -> Result<TrackedInstance, OperationError> {
@@ -215,7 +361,7 @@ mod tests {
                 "envelope_version": 1,
                 "project": self.session.project_id(),
                 "session": self.session.id(),
-                "operation": { "name": "sync.status", "version": 1 },
+                "operation": { "name": "sync.status", "version": 2 },
                 "input": input,
             });
             let result = self
@@ -247,7 +393,12 @@ mod tests {
         assert!(output.get("studio_id").is_none());
         assert_eq!(
             output["scripts"],
-            json!({ "state": "not_available", "reason": "script sync arrives in roadmap 1.6" })
+            json!({
+                "state": "not_available",
+                "reason": "no_sync_tool",
+                "warnings": [],
+                "files": [],
+            })
         );
         assert_eq!(h.dispatcher.state().studio().adapter().server_starts(), 0);
     }
@@ -303,7 +454,7 @@ mod tests {
             "envelope_version": 1,
             "project": "daemon",
             "session": control.id(),
-            "operation": { "name": "sync.status", "version": 1 },
+            "operation": { "name": "sync.status", "version": 2 },
         });
         let result = h
             .dispatcher
@@ -315,7 +466,7 @@ mod tests {
             "envelope_version": 1,
             "project": h.session.project_id(),
             "session": h.session.id(),
-            "operation": { "name": "sync.status", "version": 1 },
+            "operation": { "name": "sync.status", "version": 2 },
             "input": { "studio": "s1" },
         });
         let result = h

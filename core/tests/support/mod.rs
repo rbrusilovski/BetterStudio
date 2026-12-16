@@ -259,7 +259,16 @@ pub async fn connect_control(address: &TestAddress) -> Result<ControlClient, Cli
 }
 
 pub async fn call(client: &mut Client, name: &str, input: Value) -> OperationResult {
-    let request = client.request(name, 1, input);
+    call_version(client, name, 1, input).await
+}
+
+pub async fn call_version(
+    client: &mut Client,
+    name: &str,
+    version: u32,
+    input: Value,
+) -> OperationResult {
+    let request = client.request(name, version, input);
     client.call(&request).await.unwrap()
 }
 
