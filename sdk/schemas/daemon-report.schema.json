@@ -113,7 +113,7 @@
       "type": "object",
       "properties": {
         "code": {
-          "description": "What kind of error, for programs. `not_connected` here means the daemon couldn't be\nreached (exit 3).",
+          "description": "What kind of error, for programs. `not_connected` here means either the daemon couldn't\nbe reached and nothing was sent (exit 3), or a change's connection broke or timed out\nafter it was sent, so its outcome is unknown and needs a readback (exit 4).",
           "$ref": "#/$defs/ErrorCode"
         },
         "message": {
