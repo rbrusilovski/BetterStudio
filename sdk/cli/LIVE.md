@@ -63,8 +63,9 @@ The by-hand check for roadmap 1.4 and 1.5 (plan stage 6): the `betterstudio` CLI
 | 5c | `betterstudio sync status --json` | **0** | `output.instances` holds `Workspace.FixtureLab.RoundTrip` with `revision` equal to 5b's `revision_after`; `output.scripts.state` `"not_available"`. |
 | 6 | `betterstudio op run studio.set_properties --input "@set.json" --json` (no `--write`) | **5** | `status` `"failed"`, `errors[0].code` `"permission_denied"`. Nothing changes in Studio. |
 | 7 | Claude Code, below | n/a | Claude Code lists the four BetterStudio tools, names `scene_change` as the one that changes things, calls `scene_read` and `scene_change`, and the change reads back. |
-| 8a | `betterstudio daemon stop --json` | **0** | `outcome` `"stopped"`. |
-| 8b | `betterstudio daemon status --json` | **3** | `outcome` `"not_running"`. |
+| 8 | Claude Code starts the daemon, below | **0** at 8d | With no daemon running, starting Claude Code makes `betterstudio mcp` start one; after Claude Code exits, `betterstudio daemon status --json` still exits 0 with `outcome` `"running"`: the daemon outlives Claude Code. Record the exit code whatever it is. |
+| 9a | `betterstudio daemon stop --json` | **0** | `outcome` `"stopped"`. (If step 8d exited 3, this exits 3 with `outcome` `"not_running"`; note it and go on.) |
+| 9b | `betterstudio daemon status --json` | **3** | `outcome` `"not_running"`. |
 
 ### Step 3: the fixture check
 
@@ -88,7 +89,7 @@ betterstudio op run studio.probe --input "@probe.json" --json
 
 Expect exit 0, `status` `"succeeded"`, and in `output.studio.value`: `fixture_version` `"fixture-place/1"`, `place_name` starting with `fixture-run-`, `is_edit` `true`, and `build` (Studio's build: copy it back). `output.operations` lists `studio.probe`, `studio.read` and `studio.set_properties` as `ready`.
 
-**Stop rule:** if `fixture_version` isn't `fixture-place/1`, or `place_name` doesn't start with `fixture-run-`, the Studio you chose isn't a fixture copy. Don't run steps 4–7. Run `betterstudio daemon stop` and send what you have.
+**Stop rule:** if `fixture_version` isn't `fixture-place/1`, or `place_name` doesn't start with `fixture-run-`, the Studio you chose isn't a fixture copy. Don't run steps 4–8. Run `betterstudio daemon stop` and send what you have.
 
 ### Step 7: Claude Code through `betterstudio mcp`
 
@@ -110,14 +111,26 @@ Expect exit 0, `status` `"succeeded"`, and in `output.studio.value`: `fixture_ve
    3. "Set RoundTrip's Transparency to 0.25 and read it back"
       Expect: a call to `scene_change` with `studio.set_properties` (not any other route), a verified change, then a `scene_read` `studio.read` showing `0.25`. In Studio, RoundTrip is a little more opaque.
 
-4. Exit Claude Code. Then remove the registration: `claude mcp remove betterstudio`. (On Windows, also note whether `betterstudio daemon status` still exits 0 at this point: the daemon was started in step 2, not by Claude Code, so it should still be running.)
+4. Exit Claude Code. Keep the registration: step 8 uses it.
 
 Undo in Studio (Ctrl+Z / Cmd+Z) puts RoundTrip back if you want to keep using the copy. Never save the copy into the repo.
+
+### Step 8: Claude Code starts the daemon, and the daemon outlives it
+
+This checks the case [`docs/setup.md`](../../docs/setup.md) doesn't yet prove on Windows: a daemon that `betterstudio mcp` started itself keeps running after Claude Code exits. Nothing in this step changes Studio. Stay in the throwaway folder, with the fixture copy still the only Studio open.
+
+| # | Do | Exit | Expect |
+|---|---|---|---|
+| 8a | `betterstudio daemon stop --json` | **0** | `outcome` `"stopped"`: the daemon from step 2 is gone (exit 3, `"not_running"`, also means none is running). |
+| 8b | `betterstudio daemon status --json` | **3** | `outcome` `"not_running"`. If it exits 0, run 8a again. |
+| 8c | Start a **new** Claude Code session in the throwaway folder (`claude`), wait for `/mcp` to list `betterstudio` as connected, then exit Claude Code (`/exit`). Give it no prompts. Wait about 5 seconds. | n/a | `betterstudio mcp` started the daemon when Claude Code started it (it is the only thing that could have: 8b found none). |
+| 8d | `betterstudio daemon status --json` | **0** | `outcome` `"running"`: the daemon survived Claude Code exiting. **Record the exit code and stdout whatever they are**: exit 3 (`"not_running"`) means the daemon died with Claude Code, which is the Windows question this step answers. Either way, go on. |
+| 8e | `claude mcp remove betterstudio` | 0 | It prints that it removed `betterstudio`. |
 
 ## What to send back
 
 - The OS and its version, Studio's build (from step 3's `build`), `betterstudio --version`, `claude --version`, and the branch commit you built (`git rev-parse HEAD`).
-- For each step 1–6 and 8: the command's stdout (the JSON) and its exit code. For step 2, the text it printed.
+- For each step 1–6, 8a, 8b, 8d and 9: the command's stdout (the JSON) and its exit code. For step 2, the text it printed. Say plainly whether step 8d exited 0 or 3: it is the answer to "does a daemon `betterstudio mcp` started survive Claude Code exiting?".
 - For step 7: Claude Code's tool calls and replies for each of the three prompts (copied text or screenshots), and what `/mcp` showed.
 - Anything that differed from this page, with the step number.
 
