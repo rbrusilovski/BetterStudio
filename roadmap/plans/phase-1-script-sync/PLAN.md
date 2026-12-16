@@ -104,13 +104,13 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 4.1 | Read a script's source back from Studio | [x] | bb785ff; CI 49760773093 green Win+mac |
 | 4.2 | Integration check | [x] | f7e4f53; CI 49760773093 green Win+mac |
 | 4.3 | Fake server: scripts and a fake sync tool | [x] | 7a87267; CI 49760773093 green Win+mac |
-| 5.1 | `sync.check` | [~] | c5b6580; Linux pass (636 total); Win+mac CI pending |
-| 5.2 | `sync.write_script` | [~] | dd790e8; Linux pass; Win+mac CI pending |
-| 5.3 | `sync.status` v2, CLI `sync status` and `sync map` | [~] | e869ef6, 9642def; Linux pass; Win+mac CI pending |
-| 5.4 | MCP `script_change` family, equivalence, docs | [~] | 2379356; Linux pass; Win+mac CI pending |
+| 5.1 | `sync.check` | [x] | c5b6580; Linux pass (636 total); CI 49766903484 green Win+mac |
+| 5.2 | `sync.write_script` | [x] | dd790e8; Linux pass; CI 49766903484 green Win+mac |
+| 5.3 | `sync.status` v2, CLI `sync status` and `sync map` | [x] | e869ef6, 9642def; Linux pass; CI 49766903484 green Win+mac |
+| 5.4 | MCP `script_change` family, equivalence, docs | [x] | 2379356; Linux pass; CI 49766903484 green Win+mac |
 | 6.1 | Live checklist written (`adapters/filesystem/LIVE.md`) | [x] | 02037a8; adapters/filesystem/LIVE.md, Studio-free CLI steps run on Linux, exit codes match |
-| 6.2 | Live run on macOS (Rik) | [ ] | |
-| 6.3 | Live run on Windows | [ ] | |
+| 6.2 | Live run on macOS (Rik) | [~] | LIVE.md parts A and B sent to Rik 2026-12-16 |
+| 6.3 | Live run on Windows | [~] | steps for Tay (default) in project live-runs/ |
 | 7.1 | Full local check and push | [ ] | |
 | 7.2 | Open the PR (or finish the draft) | [ ] | |
 | 7.3 | Boss review and deep PR review (standard) | [ ] | |

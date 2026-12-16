@@ -26,11 +26,11 @@
 - *Pass signal:* `test result: ok`, with assertions on each file's state and reason.
 
 **Completion criteria:**
-- [ ] Test passes on Linux; Windows and macOS from CI
-- [ ] No undo waypoint: the fake server's call log shows no `execute_luau` during `sync.check` (asserted)
-- [ ] Schemas regenerated in their own commit
+- [x] Test passes on Linux; Windows and macOS from CI
+- [x] No undo waypoint: the fake server's call log shows no `execute_luau` during `sync.check` (asserted)
+- [x] Schemas regenerated in their own commit
 
-**Status:** [ ]
+**Status:** [x] PASS (boss re-ran Linux: 636 passed, preserve_order ok, schemas up to date; CI run 49766903484 green on Windows and macOS)
 
 **Notes:**
 
@@ -55,11 +55,11 @@
 - *Pass signal:* `test result: ok`, and each refusal test asserts the file's bytes are unchanged.
 
 **Completion criteria:**
-- [ ] Test passes on Linux; Windows and macOS from CI
-- [ ] Never sets `verified` (a test asserts no result from this operation has a `verified` change)
-- [ ] Never calls `execute_luau` (fake server call log)
+- [x] Test passes on Linux; Windows and macOS from CI
+- [x] Never sets `verified` (a test asserts no result from this operation has a `verified` change)
+- [x] Never calls `execute_luau` (fake server call log)
 
-**Status:** [ ]
+**Status:** [x] PASS (boss re-ran Linux: 636 passed, preserve_order ok, schemas up to date; CI run 49766903484 green on Windows and macOS)
 
 **Notes:**
 
@@ -82,11 +82,11 @@
 - *Pass signal:* `test result: ok`, and the no-`--yes` test asserts `.betterstudio/sync.json` doesn't exist.
 
 **Completion criteria:**
-- [ ] Test passes on Linux; Windows and macOS from CI
-- [ ] `sync status` and `sync.status` call no Studio tool (fake server call log empty)
-- [ ] `sync map` never writes outside `.betterstudio/`
+- [x] Test passes on Linux; Windows and macOS from CI
+- [x] `sync status` and `sync.status` call no Studio tool (fake server call log empty)
+- [x] `sync map` never writes outside `.betterstudio/`
 
-**Status:** [ ]
+**Status:** [x] PASS (boss re-ran Linux: 636 passed, preserve_order ok, schemas up to date; CI run 49766903484 green on Windows and macOS)
 
 **Notes:**
 
@@ -109,10 +109,10 @@
 - *Pass signal:* `test result: ok`, with assertions on the family names and on envelope equality.
 
 **Completion criteria:**
-- [ ] Test passes on Linux; Windows and macOS from CI
-- [ ] No Studio tool text in any MCP description (0007 R27)
-- [ ] Docs name both tools and say what BetterStudio does and doesn't do
+- [x] Test passes on Linux; Windows and macOS from CI
+- [x] No Studio tool text in any MCP description (0007 R27)
+- [x] Docs name both tools and say what BetterStudio does and doesn't do
 
-**Status:** [ ]
+**Status:** [x] PASS (boss re-ran Linux: 636 passed, preserve_order ok, schemas up to date; CI run 49766903484 green on Windows and macOS)
 
 **Notes:**
