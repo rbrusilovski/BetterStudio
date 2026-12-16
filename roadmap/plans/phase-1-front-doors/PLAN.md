@@ -99,9 +99,9 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 4.2 | `connect` | [x] | e0ed0d4; Linux PASS (`connect_` 9 passed); CI run 49691292221 (7ce36dd) Windows + macOS PASS |
 | 4.3 | `sync status` | [x] | 65f2a68; Linux PASS (`sync_status_` 4, onboarding_end_to_end 1); CI run 49691292221 (7ce36dd) Windows + macOS PASS |
 | 5.1 | `rmcp` server features (mechanical) | [x] | 3c279a6 mechanical; rmcp =3.13.0 + server, transport-io; only new crate pastey (rmcp tree) |
-| 5.2 | `betterstudio mcp`: stdio server and session | [~] | 511913e, 9af747a; Linux PASS (`mcp_session` 6+1); Windows/macOS from CI pending |
-| 5.3 | Tool families and descriptions | [~] | 511913e; Linux PASS (`mcp_tools` 7+2); Windows/macOS from CI pending |
-| 5.4 | CLI and MCP equivalence, client registration docs | [~] | eda9904; Linux PASS (`equivalence` 2); Windows/macOS from CI pending |
+| 5.2 | `betterstudio mcp`: stdio server and session | [x] | 511913e, 9af747a; Linux PASS (`mcp_session` 6+1); CI run 49694077598 (035ea79) Windows + macOS PASS |
+| 5.3 | Tool families and descriptions | [x] | 511913e; Linux PASS (`mcp_tools` 7+2); CI run 49694077598 (035ea79) Windows + macOS PASS |
+| 5.4 | CLI and MCP equivalence, client registration docs | [x] | eda9904; Linux PASS (`equivalence` 2); CI run 49694077598 (035ea79) Windows + macOS PASS |
 | 6.1 | Live checklist written (`sdk/cli/LIVE.md`) | [x] | sdk/cli/LIVE.md at 6439222; boss reviewed |
 | 6.2 | Live run on macOS (Rik) | [ ] | |
 | 6.3 | Live run on Windows | [ ] | |

@@ -51,13 +51,13 @@
 - *Pass signal:* `test result: ok`, with the session counts from `daemon.status` asserted.
 
 **Completion criteria:**
-- [ ] Test passes on Linux; Windows and macOS in CI
-- [ ] stdout carries only MCP frames (a test feeds a full session and parses every stdout line as JSON-RPC)
-- [ ] No control connection is ever opened (asserted with the daemon's connection counts or a code search that finds no `control_handshake` under `sdk/cli/src/mcp/`)
+- [x] Test passes on Linux; Windows and macOS in CI
+- [x] stdout carries only MCP frames (a test feeds a full session and parses every stdout line as JSON-RPC)
+- [x] No control connection is ever opened (asserted with the daemon's connection counts or a code search that finds no `control_handshake` under `sdk/cli/src/mcp/`)
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Linux PASS: one session per server, --read-only, auto-start via project hello (never a control connection), reconnect after daemon restart, stdout only JSON-RPC, exit 0 on stdin close. Windows/macOS: PR CI.
+**Notes:** Linux PASS: one session per server, --read-only, auto-start via project hello (never a control connection), reconnect after daemon restart, stdout only JSON-RPC, exit 0 on stdin close. CI run 49694077598 at 035ea79: rust (windows-latest) and rust (macos-latest) success, 0 FAILED; every mcp_session_*, mcp_tools_* and equivalence_* test shows ok on both (18 of 18).
 
 ---
 
@@ -79,13 +79,13 @@
 - *Pass signal:* `test result: ok`, with the four tool names, the annotations and the description contents asserted.
 
 **Completion criteria:**
-- [ ] Test passes on Linux; Windows and macOS in CI
-- [ ] Every description's facts come from `daemon.operations`; no hand-written duplicate of a descriptor
-- [ ] `sdk/tests/mcp_compat.rs` still passes (the schemas still suit MCP)
+- [x] Test passes on Linux; Windows and macOS in CI
+- [x] Every description's facts come from `daemon.operations`; no hand-written duplicate of a descriptor
+- [x] `sdk/tests/mcp_compat.rs` still passes (the schemas still suit MCP)
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Linux PASS: tools exactly project, scene_read, scene_change, describe_operation with rule 13 hints; descriptions from daemon.operations; no Studio tool text; daemon.shutdown excluded; isError iff failed. Windows/macOS: PR CI.
+**Notes:** Linux PASS: tools exactly project, scene_read, scene_change, describe_operation with rule 13 hints; descriptions from daemon.operations; no Studio tool text; daemon.shutdown excluded; isError iff failed. CI run 49694077598 at 035ea79: rust (windows-latest) and rust (macos-latest) success, 0 FAILED; every mcp_session_*, mcp_tools_* and equivalence_* test shows ok on both (18 of 18).
 
 ---
 
@@ -105,10 +105,10 @@
 - *Pass signal:* `test result: ok`, and the test fails if an exposed operation is missing from its comparison list (it reads the list from `daemon.operations`).
 
 **Completion criteria:**
-- [ ] Test passes on Linux; Windows and macOS in CI
-- [ ] Every exposed operation compared, including a failure, a refusal and a dry run
-- [ ] Setup docs name the exact registration command and its source
+- [x] Test passes on Linux; Windows and macOS in CI
+- [x] Every exposed operation compared, including a failure, a refusal and a dry run
+- [x] Setup docs name the exact registration command and its source
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Linux PASS: every exposed operation compared CLI vs MCP. Docs: sdk/cli/README.md, docs/setup.md (install, Claude Code registration). Windows/macOS: PR CI.
+**Notes:** Linux PASS: every exposed operation compared CLI vs MCP. Docs: sdk/cli/README.md, docs/setup.md (install, Claude Code registration). CI run 49694077598 at 035ea79: rust (windows-latest) and rust (macos-latest) success, 0 FAILED; every mcp_session_*, mcp_tools_* and equivalence_* test shows ok on both (18 of 18).
