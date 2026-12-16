@@ -115,7 +115,7 @@ An agent building or extending the CLI or the MCP server follows these rules. Ea
 ### Calls that are Rik's
 
 - **The 0007 rule 6 amendment** (rule 8): remember the chosen Studio in `.betterstudio/studio.json`, not in the session, because a CLI session lasts one command. Accepting this record amends 0007 rule 6; 0007 itself is edited then, by a person, not by this PR. **Rik chose this on 2026-12-16.**
-- **Whether `betterstudio mcp` starts the daemon** (rules 7 and 12). Default: yes.
+- **Whether `betterstudio mcp` starts the daemon** (rules 7 and 12). Default: yes. **Rik chose yes on 2026-12-16.**
 - **`clap` as a new dependency** (Options considered): MIT OR Apache-2.0, features `derive`. The other option is hand-parsed arguments like `betterstudio-daemon`'s.
 
 ### Questions this record answers
