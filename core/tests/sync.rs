@@ -5,8 +5,8 @@
 //! The fixture project mirrors what Script Sync wrote on Rik's Mac (1.6 diagnostic, D7):
 //! `scripts/ServerScriptService/` holds `FixtureDoorLogic.luau` (a ModuleScript),
 //! `FixtureDoor.legacy.luau` and the disabled `UnitTestRunner.legacy.luau`, declared in
-//! `.betterstudio/sync.json`. A Rojo case runs over a copy of the filesystem adapter's
-//! `rojo-basic` fixture.
+//! `.betterstudio/sync.json`. A Rojo check and a Rojo write run over a copy of the filesystem
+//! adapter's `rojo-basic` fixture.
 //!
 //! Every daemon is killed by its drop guard and every fake server by [`FakeLog`]'s. Every result
 //! is read with `OperationResult::from_json`, which runs `validate()`.
@@ -365,16 +365,7 @@ async fn sync_check_with_no_mapping_is_unmapped_with_a_warning() {
 async fn sync_check_over_a_rojo_project() {
     let address = TestAddress::new();
     let log = FakeLog::new();
-    let project = project_dir(AccessLevel::ReadWrite);
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../adapters/filesystem/tests/fixtures/rojo-basic");
-    copy_dir(&source, project.path());
-    let sync = tempfile::tempdir().unwrap();
-    let fx = Fixture {
-        project,
-        sync_file: sync.path().join("sync.json"),
-        _sync: sync,
-    };
+    let fx = rojo_fixture();
     fx.sync_mapping(json!([
         { "studio_path": "ServerScriptService.Door", "file": "src/server/Door.server.luau", "class_name": "Script" },
         { "studio_path": "ReplicatedStorage.Shared.Config", "file": "src/shared/Config.luau", "class_name": "ModuleScript" },
@@ -412,6 +403,21 @@ async fn sync_check_over_a_rojo_project() {
     );
     assert_no_luau(&log);
     stop(&address, &mut daemon, &log).await;
+}
+
+/// A copy of the filesystem adapter's `rojo-basic` fixture; the test writes the fake sync tool's
+/// mapping.
+fn rojo_fixture() -> Fixture {
+    let project = project_dir(AccessLevel::ReadWrite);
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../adapters/filesystem/tests/fixtures/rojo-basic");
+    copy_dir(&source, project.path());
+    let sync = tempfile::tempdir().unwrap();
+    Fixture {
+        project,
+        sync_file: sync.path().join("sync.json"),
+        _sync: sync,
+    }
 }
 
 /// Copies a fixture folder.
@@ -510,6 +516,78 @@ async fn sync_write_happy_path_reaches_integrated_with_a_readback() {
     // sync.check agrees afterwards.
     let (_, output) = check(&mut c, json!({ "studio_id": STUDIO })).await;
     assert_eq!(state(&output, LOGIC), st("integrated", None));
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_over_a_rojo_project_reaches_integrated_for_a_file_and_an_init_script() {
+    const DOOR_FILE: &str = "src/server/Door.server.luau";
+    const LIGHTS_INIT: &str = "src/server/Lights/init.server.luau";
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = rojo_fixture();
+    // Rojo's default naming (emitLegacyScripts true): `.server.luau` is a `Script`, and
+    // `Lights/init.server.luau` is the `Lights` script itself, with `Helper` as its child.
+    fx.sync_mapping(json!([
+        { "studio_path": "ServerScriptService.Door", "file": DOOR_FILE, "class_name": "Script" },
+        { "studio_path": "ServerScriptService.Lights", "file": LIGHTS_INIT, "class_name": "Script" },
+        { "studio_path": "ServerScriptService.Lights.Helper", "file": "src/server/Lights/Helper.luau", "class_name": "ModuleScript" },
+    ]));
+    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+
+    for (path, studio_path, content) in [
+        (
+            DOOR_FILE,
+            "ServerScriptService.Door",
+            "-- changed by sync.write_script\nprint(\"door v2\")\n",
+        ),
+        (
+            LIGHTS_INIT,
+            "ServerScriptService.Lights",
+            "-- changed by sync.write_script\nprint(\"lights v2\")\n",
+        ),
+    ] {
+        let before = current(&mut c, path).await;
+        let result = write(
+            &mut c,
+            json!({ "studio_id": STUDIO, "path": path, "content": content }),
+            Some(&before),
+            false,
+            None,
+        )
+        .await;
+        assert_eq!(result.status, Status::Succeeded, "{path}: {result:#?}");
+        assert_eq!(result.acknowledgement, Acknowledgement::Readback);
+        assert_eq!(result.changes.len(), 1);
+        let change = &result.changes[0];
+        assert_eq!(change.resource.kind.as_str(), "file");
+        assert_eq!(change.resource.id.as_str(), path);
+        assert_eq!(change.kind, ChangeKind::Modified);
+        assert_eq!(change.state, ChangeState::Integrated, "{path}");
+        let after = betterstudio_adapter_filesystem::file_revision(content.as_bytes());
+        assert_eq!(result.revision_before.as_ref().unwrap().as_str(), before);
+        assert_eq!(result.revision_after.as_ref(), Some(&after));
+        let output = result.output.unwrap();
+        assert_eq!(output["state"], "integrated", "{path}");
+        assert_eq!(output["studio_checked"], true);
+        assert_eq!(output["studio_path"], studio_path);
+        assert_eq!(output["class_name"], "Script");
+        assert_eq!(output["revision"], after.as_str());
+        assert_eq!(fx.read(path), content.as_bytes());
+        assert!(result.warnings.is_empty(), "{path}: {:#?}", result.warnings);
+    }
+
+    // sync.check agrees afterwards, and the init script's child is untouched.
+    let (_, output) = check(&mut c, json!({ "studio_id": STUDIO })).await;
+    assert_eq!(output["tool"], "rojo");
+    assert_eq!(state(&output, DOOR_FILE), st("integrated", None));
+    assert_eq!(state(&output, LIGHTS_INIT), st("integrated", None));
+    assert_eq!(
+        state(&output, "src/server/Lights/Helper.luau"),
+        st("integrated", None)
+    );
     assert_no_luau(&log);
     stop(&address, &mut daemon, &log).await;
 }
