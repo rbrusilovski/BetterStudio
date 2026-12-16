@@ -24,10 +24,25 @@ BetterStudio never installs, starts or stops Script Sync or Rojo, never writes a
    run() { local name=$1; shift; "$@" > "$name.json"; local code=$?; echo "$name exit $code" | tee -a exits.txt; }
    F=scripts/ServerScriptService/FixtureDoorLogic.luau
    rev() { python3 -c "import json,sys;print([f for f in json.load(open(sys.argv[1]))['output']['files'] if f['path']==sys.argv[2]][0]['revision'])" "$1" "$2"; }
-   edit() { python3 -c "import json,sys;p=sys.argv[1];print(json.dumps({'path':p,'content':open(p).read()+sys.argv[2]+'\n'}))" "$1" "$2"; }
+   edit() { python3 -c "import json,sys;p=sys.argv[1];c=open(p,newline='').read();c+='' if c=='' or c.endswith('\n') else '\n';print(json.dumps({'path':p,'content':c+sys.argv[2]+'\n'}))" "$1" "$2"; }
    ```
 
-   `run s1 betterstudio …` saves stdout to `s1.json` and prints `s1 exit <code>`. `rev <file.json> <path>` prints a file's revision from a `sync.check` output; `edit <path> <line>` prints a `sync.write_script` input that appends `<line>` to the file. Exit codes are [decision 0008](../../docs/decisions/0008-cli-and-mcp-server.md)'s: 0 success, 2 bad request, 3 no daemon, 4 needs a readback (such as `partially_applied`), 5 refused, 6 conflict (`stale_revision`), 7 Studio unavailable.
+   `run s1 betterstudio …` saves stdout to `s1.json` and prints `s1 exit <code>`. `rev <file.json> <path>` prints a file's revision from a `sync.check` output; `edit <path> <line>` prints a `sync.write_script` input that appends `<line>` to the file on a line of its own, adding the missing newline first when the file doesn't end with one (Script Sync saves a script edited in Studio without a trailing newline).
+
+   Two rules for every block on this page, because `run` writes `<name>.json`: an input file never has the same name as a `run` output (inputs are named `*-in.json`, `write*.json` or `probe.json`), or the shell empties the input before BetterStudio reads it. And the blocks carry no `# comments`, so they paste into zsh, macOS's default shell, as they are. Exit codes are [decision 0008](../../docs/decisions/0008-cli-and-mcp-server.md)'s: 0 success, 2 bad request, 3 no daemon, 4 needs a readback (such as `partially_applied`), 5 refused, 6 conflict (`stale_revision`), 7 Studio unavailable.
+
+## Re-running one step
+
+Each step needs the setup before it, not the whole run. Rebuild and install the CLI first if the step is being re-run after a fix, and run `betterstudio daemon stop`, so the new daemon starts. For example, to re-run only **Q2** (the empty script):
+
+1. Copy the fixture place again as `fixture-run-a.rbxlx` (the earlier copy was closed without saving, so it is safe to replace) and open it, the only place open.
+2. In `/tmp/bs-live-sync`, paste the helpers from "Before you start" step 5.
+3. `betterstudio connect` (the folder is already initialised, so no `--init`), choose `fixture-run-a`, then the fixture check of step 0. Stop if it fails.
+4. `rm -f scripts/ServerScriptService/LiveEmpty.luau`: Q2 creates a new file, and a write without `--expected-revision` onto a file that exists is refused as `stale_revision`.
+5. Turn Script Sync on as in A2. The folder isn't empty, so a "choose a version to keep" dialog appears: choose **Disk version** and note it.
+6. Run Q2's block, then step 7's clean-up.
+
+`run` overwrites the step's `.json` files and appends to `exits.txt`, so the re-run's lines come last there.
 
 ## Part A: Script Sync
 
@@ -126,8 +141,8 @@ These settle how Studio's `script_read` behaves where the 1.6 diagnostic didn't 
 - **Q1, CRLF line endings.** Write a new script whose lines end in CRLF, then look at the file and the check:
 
   ```sh
-  python3 -c "import json;print(json.dumps({'path':'scripts/ServerScriptService/LiveCrlf.luau','content':'return \"crlf\"\r\n-- second line\r\n'}))" > q1.json
-  run q1 betterstudio op run sync.write_script --write --input "@q1.json" --json
+  python3 -c "import json;print(json.dumps({'path':'scripts/ServerScriptService/LiveCrlf.luau','content':'return \"crlf\"\r\n-- second line\r\n'}))" > q1-in.json
+  run q1 betterstudio op run sync.write_script --write --input "@q1-in.json" --json
   sleep 3; python3 -c "print(open('scripts/ServerScriptService/LiveCrlf.luau','rb').read())"
   run q1c betterstudio op run sync.check --input '{"paths":["scripts/ServerScriptService/LiveCrlf.luau"]}' --json
   ```
@@ -136,12 +151,12 @@ These settle how Studio's `script_read` behaves where the 1.6 diagnostic didn't 
 - **Q2, an empty script.**
 
   ```sh
-  echo '{"path":"scripts/ServerScriptService/LiveEmpty.luau","content":""}' > q2.json
-  run q2 betterstudio op run sync.write_script --write --input "@q2.json" --json
+  echo '{"path":"scripts/ServerScriptService/LiveEmpty.luau","content":""}' > q2-in.json
+  run q2 betterstudio op run sync.write_script --write --input "@q2-in.json" --json
   run q2c betterstudio op run sync.check --input '{"paths":["scripts/ServerScriptService/LiveEmpty.luau"]}' --json
   ```
 
-  Expect `integrated` both times. Record the states and reasons whatever they are, and whether Studio made a `LiveEmpty` ModuleScript.
+  Expect `q2` exit 0 and `q2c` exit 0, `integrated` both times. Studio's `script_read` answers an empty script with no output at all; Rik's macOS run (2026-12-16) found that, and before the fix BetterStudio read it as `partially_applied` / `capability_unavailable`. Record the states and reasons whatever they are, and whether Studio made a `LiveEmpty` ModuleScript.
 - **Q3, does Studio match paths case-insensitively?** Map the folder to a lower-case service name for one check, then put it back:
 
   ```sh
@@ -154,7 +169,7 @@ These settle how Studio's `script_read` behaves where the 1.6 diagnostic didn't 
 
 #### Step 7: clean-up
 
-1. **7a (optional).** In Studio, press Undo (Cmd+Z) once and say whether the last script change disappeared from the editor: that tells whether the sync tool's own edit added an undo waypoint.
+1. **7a (optional).** In Studio, press Undo (Cmd+Z) once and record what disappeared, in Studio and on disk (`ls scripts/ServerScriptService`): that tells whether the sync tool's own edit added an undo waypoint. On Rik's macOS run it did: Script Sync's creation of a script adds an undo waypoint, so one Undo removed `LiveEmpty` from the Explorer, and because Script Sync was still on, it deleted `LiveEmpty.luau` from disk too. **So 7a may delete `LiveEmpty.luau` or `LiveCrlf.luau` from the folder; that's expected**, not a BetterStudio write.
 2. **7b.** Stop Script Sync as in 5a and choose **Done**. Close the copy **without saving**.
 3. **7c.** `run s7 betterstudio daemon stop --json`: exit 0, `outcome` `"stopped"`.
 
@@ -185,8 +200,15 @@ You install Rojo and its Studio plugin; BetterStudio never installs, starts or s
    ```
 
    Paste the `run`, `rev` and `edit` helpers from "Before you start" again if this is a new terminal, and set `F=src/server/RojoModule.luau`.
-3. In a **second** terminal in `/tmp/bs-live-rojo`, run `rojo serve` and leave it running. In Studio, open the Rojo plugin and **Connect**; accept the changes it shows (it adds `ServerScriptService.LiveRojo` with `RojoModule` and `RojoProbe`). Note Rojo's version (`rojo --version`) and anything the plugin asked.
-4. `betterstudio connect --init`, choosing `fixture-run-b`, then the fixture check as step 0 of part A (save it as `r0`). **Stop if it fails.** No `sync map`: BetterStudio reads `default.project.json` as it is.
+3. **Before connecting Rojo**, `betterstudio connect --init`, choosing `fixture-run-b`, then the fixture check, saved as `r0` (exit **0**, `fixture_version` `"fixture-place/1"`, `place_name` starting with `fixture-run-`). **Stop if it fails.** It must come first because Rojo's first sync renames the place to the project's `"name"` (`bs-live-rojo`), after which `place_name` no longer starts with `fixture-run-`. No `sync map`: BetterStudio reads `default.project.json` as it is.
+
+   ```sh
+   STUDIO_ID=$(python3 -c "import json;print(json.load(open('.betterstudio/studio.json'))['studio_id'])")
+   printf '{"studio_id":"%s"}\n' "$STUDIO_ID" > probe.json
+   run r0 betterstudio op run studio.probe --input "@probe.json" --json
+   ```
+
+4. Then, in a **second** terminal in `/tmp/bs-live-rojo`, run `rojo serve` and leave it running (if Rokit says it can't find `rojo`, `rokit add --global rojo-rbx/rojo` first). In Studio, open the Rojo plugin and **Connect** (the plugin may offer to connect on its own); accept the changes it shows (it adds `ServerScriptService.LiveRojo` with `RojoModule` and `RojoProbe`). Note Rojo's version (`rojo --version`) and anything the plugin asked. From here on Studio names the place `bs-live-rojo`: that's Rojo, and expected.
 
 ### Steps
 
@@ -194,9 +216,27 @@ You install Rojo and its Studio plugin; BetterStudio never installs, starts or s
 |---|---|---|---|
 | R1 | `run r1 betterstudio sync status --json` | **0** | `output.scripts.tool` `"rojo"`, `mapping_source` `"default.project.json"`, and `files` lists `src/server/RojoModule.luau` (`ServerScriptService.LiveRojo.RojoModule`, `ModuleScript`) and `src/server/RojoProbe.server.luau` (`ServerScriptService.LiveRojo.RojoProbe`, `Script`), with revisions, `git_state` `"untracked"` and no `last_state`. |
 | R2 | `run r2 betterstudio op run sync.check --json` | **0** | Both files `"integrated"`. |
-| R3 | `edit "$F" "-- BetterStudio Rojo check" > r3.json` then `run r3 betterstudio op run sync.write_script --write --input "@r3.json" --expected-revision "$(rev r2.json "$F")" --json` | **0** | `status` `"succeeded"`, `acknowledgement` `"readback"`, change and `output.state` `"integrated"`. In Studio, `LiveRojo.RojoModule` ends with the comment. Note roughly how long the command took. |
-| R4 | Stop `rojo serve` (Ctrl+C in its terminal), then `run r4a betterstudio op run sync.check --json`, `edit "$F" "-- written while Rojo was off" > r4.json` and `run r4 betterstudio op run sync.write_script --write --input "@r4.json" --expected-revision "$(rev r4a.json "$F")" --json` | **4** at r4 | `status` `"partially_applied"`, `errors[0].code` `"timeout"`, change `"written"`, after about 10 seconds. `run r4c betterstudio op run sync.check --json` (exit 0) shows the file `"written"` with `reason` `"not_synced_yet"`. |
+| R3 | The write, below | **0** | `status` `"succeeded"`, `acknowledgement` `"readback"`, change and `output.state` `"integrated"`. In Studio, `LiveRojo.RojoModule` ends with the comment. Note the `took … s` line it prints. |
+| R4 | Rojo stopped, below | **4** at r4 | `status` `"partially_applied"`, `errors[0].code` `"timeout"`, change `"written"`, after about 10 seconds. r4c (exit 0) shows the file `"written"` with `reason` `"not_synced_yet"`. |
 | R5 | Clean-up: disconnect the Rojo plugin, close `fixture-run-b` **without saving**, then `run r5 betterstudio daemon stop --json` | **0** | `outcome` `"stopped"`. |
+
+R3, a write that reaches Studio through Rojo. The `took` line is there because zsh's `time` prints nothing for a shell function such as `run`:
+
+```sh
+edit "$F" "-- BetterStudio Rojo check" > r3-in.json
+T0=$SECONDS
+run r3 betterstudio op run sync.write_script --write --input "@r3-in.json" --expected-revision "$(rev r2.json "$F")" --json
+echo "took $((SECONDS - T0)) s"
+```
+
+R4: stop `rojo serve` (Ctrl+C in its terminal), then:
+
+```sh
+run r4a betterstudio op run sync.check --json
+edit "$F" "-- written while Rojo was off" > r4-in.json
+run r4 betterstudio op run sync.write_script --write --input "@r4-in.json" --expected-revision "$(rev r4a.json "$F")" --json
+run r4c betterstudio op run sync.check --json
+```
 
 ## Studio-free check (no Studio needed)
 
