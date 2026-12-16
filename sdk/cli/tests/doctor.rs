@@ -1,0 +1,196 @@
+//! `betterstudio doctor` (roadmap 1.4, stage 4.1; decision 0008 rule 9): read-only, never starts
+//! the daemon, writes no file and sends Studio no `execute_luau`. Exit 0 when every check is
+//! `ok`, 8 otherwise.
+
+mod support;
+
+use betterstudio_protocol::AccessLevel;
+use serde_json::Value;
+use support::*;
+
+fn check<'a>(report: &'a Value, name: &str) -> &'a Value {
+    report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == name)
+        .unwrap_or_else(|| panic!("no {name} check: {report:#}"))
+}
+
+fn operation<'a>(report: &'a Value, name: &str) -> &'a Value {
+    report["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["operation"] == name)
+        .unwrap_or_else(|| panic!("no {name}: {report:#}"))
+}
+
+/// Every check that isn't `ok` names a next step.
+fn every_problem_names_a_next_step(report: &Value) {
+    for c in report["checks"].as_array().unwrap() {
+        if c["state"] != "ok" {
+            let reason = c["reason"].as_str().unwrap();
+            assert!(
+                reason.contains("run `")
+                    || reason.contains("open ")
+                    || reason.contains("not checked")
+                    || reason.contains("pass --")
+                    || reason.contains("update ")
+                    || reason.contains("fix ")
+                    || reason.contains("use "),
+                "{} has no next step: {reason}",
+                c["name"]
+            );
+        }
+    }
+}
+
+#[test]
+fn doctor_daemon_down_exits_8_starts_nothing_and_creates_nothing() {
+    let env = Env::new();
+    let folder = tempfile::tempdir().unwrap();
+    let run = env.cli_in(Some(folder.path()), &["doctor", "--json"]);
+    assert_eq!(run.code, 8, "{run:?}");
+    let report = run.json();
+    assert_eq!(report["side_effects"], "read_only");
+    assert_eq!(check(&report, "cli_version")["state"], "ok");
+    assert_eq!(check(&report, "daemon")["state"], "not_ready");
+    let project = check(&report, "project");
+    assert_eq!(project["state"], "failed");
+    assert!(
+        project["reason"]
+            .as_str()
+            .unwrap()
+            .contains("betterstudio connect")
+    );
+    every_problem_names_a_next_step(&report);
+    assert!(
+        listing(folder.path()).is_empty(),
+        "no .betterstudio/ created"
+    );
+    assert!(!env.answers(), "no daemon started");
+    assert!(!env.log_file().exists(), "no daemon spawned");
+    // The human form says the same and exits the same.
+    let run = env.cli_in(Some(folder.path()), &["doctor"]);
+    assert_eq!(run.code, 8, "{run:?}");
+    assert!(run.stdout.contains("NOT READY  daemon"), "{run:?}");
+}
+
+#[test]
+fn doctor_daemon_up_but_folder_not_initialised_fails_the_project_check() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let folder = tempfile::tempdir().unwrap();
+    let run = env.cli(&["doctor", "--json", "--project", &arg(folder.path())]);
+    assert_eq!(run.code, 8, "{run:?}");
+    let report = run.json();
+    assert_eq!(check(&report, "daemon")["state"], "ok");
+    assert_eq!(check(&report, "versions")["state"], "ok");
+    let project = check(&report, "project");
+    assert_eq!(project["state"], "failed");
+    assert!(
+        project["reason"]
+            .as_str()
+            .unwrap()
+            .contains("betterstudio connect")
+    );
+    every_problem_names_a_next_step(&report);
+    assert!(
+        listing(folder.path()).is_empty(),
+        "no .betterstudio/ created"
+    );
+    daemon.stop();
+}
+
+#[test]
+fn doctor_all_ready_exits_0_and_sends_no_execute_luau() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let before = listing(project.path());
+    let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let report = run.json();
+    for c in report["checks"].as_array().unwrap() {
+        assert_eq!(c["state"], "ok", "{c:#}");
+    }
+    assert_eq!(
+        operation(&report, "studio.set_properties")["status"],
+        "ready"
+    );
+    assert_eq!(operation(&report, "project.info")["status"], "ready");
+    let outside = check(&report, "operations_outside_mcp");
+    assert_eq!(outside["details"], serde_json::json!(["daemon.shutdown"]));
+    // The probe ran without a studio_id: no execute_luau, so no undo waypoint in Studio.
+    assert!(
+        env.fake.count("tools/call list_roblox_studios") >= 1,
+        "{:?}",
+        env.fake.lines()
+    );
+    assert_eq!(
+        env.fake.count("tools/call execute_luau"),
+        0,
+        "{:?}",
+        env.fake.lines()
+    );
+    assert_eq!(listing(project.path()), before, "doctor wrote nothing");
+    let run = env.cli(&["doctor", "--project", &arg(project.path())]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.stdout.contains("Everything is ready."), "{run:?}");
+    assert_eq!(env.fake.count("tools/call execute_luau"), 0);
+    daemon.stop();
+}
+
+#[test]
+fn doctor_changed_contract_exits_8_with_operations_unavailable_for_contract() {
+    let env = Env::with_scenario("tool_missing");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+    assert_eq!(run.code, 8, "{run:?}");
+    let report = run.json();
+    assert_eq!(check(&report, "studio_contract")["state"], "not_ready");
+    let write = operation(&report, "studio.set_properties");
+    assert_eq!(write["status"], "unavailable", "{report:#}");
+    assert_eq!(write["reason"], "contract");
+    assert_eq!(check(&report, "operations")["state"], "not_ready");
+    every_problem_names_a_next_step(&report);
+    assert_eq!(env.fake.count("tools/call execute_luau"), 0);
+    daemon.stop();
+}
+
+#[test]
+fn doctor_a_remembered_studio_that_is_not_open_says_to_connect_again() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let project = project(AccessLevel::ReadWrite);
+    remember(project.path(), "<studio-id-9>");
+    let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+    assert_eq!(run.code, 8, "{run:?}");
+    let report = run.json();
+    let choice = check(&report, "studio_choice");
+    assert_eq!(choice["state"], "not_ready");
+    assert!(
+        choice["reason"]
+            .as_str()
+            .unwrap()
+            .contains("betterstudio connect")
+    );
+    every_problem_names_a_next_step(&report);
+    daemon.stop();
+}
+
+#[test]
+fn doctor_no_studio_open_is_not_ready() {
+    let env = Env::with_scenario("no_studios");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+    assert_eq!(run.code, 8, "{run:?}");
+    let report = run.json();
+    assert_eq!(check(&report, "studio_instances")["state"], "not_ready");
+    assert_eq!(operation(&report, "studio.read")["status"], "unavailable");
+    every_problem_names_a_next_step(&report);
+    daemon.stop();
+}

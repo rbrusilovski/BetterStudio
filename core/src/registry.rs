@@ -132,11 +132,12 @@ pub enum Caller<'a> {
 }
 
 /// What a handler can see: who called (a session and its project, or a control connection), the
-/// request and the daemon.
+/// request, the daemon and its operation registry.
 pub struct Context<'a> {
     pub(crate) caller: Caller<'a>,
     pub(crate) request: &'a Request,
     pub(crate) daemon: &'a DaemonState,
+    pub(crate) registry: &'a Registry,
 }
 
 impl Context<'_> {
@@ -187,6 +188,11 @@ impl Context<'_> {
     /// The daemon's shared state.
     pub fn daemon(&self) -> &DaemonState {
         self.daemon
+    }
+
+    /// The registry the request was dispatched from: every operation this daemon offers.
+    pub fn registry(&self) -> &Registry {
+        self.registry
     }
 
     /// Checks a path from the operation's input: it must be inside the project
@@ -278,8 +284,9 @@ impl Registry {
     }
 
     /// A registry with the built-in operations: 1.2's `daemon.status`, `project.info` and
-    /// `daemon.shutdown` (decision 0006 rule 9), and 1.3's `studio.probe`, `studio.read` and
-    /// `studio.set_properties` (decision 0007 rule 12).
+    /// `daemon.shutdown` (decision 0006 rule 9), 1.3's `studio.probe`, `studio.read` and
+    /// `studio.set_properties` (decision 0007 rule 12), and 1.4's `daemon.operations` (decision
+    /// 0008 rule 11) and `sync.status` (decision 0008 rules 10 and 11).
     pub fn builtin() -> Self {
         let mut registry = Self::new();
         crate::ops::register(&mut registry);
@@ -374,6 +381,7 @@ impl Registry {
 mod tests {
     use super::*;
     use crate::ops::studio::ProbeInput;
+    use crate::ops::sync::{SyncStatusInput, SyncStatusOutput};
     use crate::ops::{
         DaemonShutdown, DaemonStatus, NoInput, ProjectInfo, ProjectInfoOutput, ShutdownOutput,
         StatusOutput,
@@ -381,6 +389,7 @@ mod tests {
     use betterstudio_adapter_studio::{
         ProbeReport, ReadOutput, ReadRequest, SetPropertiesOutput, SetPropertiesRequest,
     };
+    use betterstudio_protocol::OperationList;
     use serde::Deserialize;
 
     #[test]
@@ -393,6 +402,7 @@ mod tests {
         assert_eq!(
             listed,
             [
+                ("daemon.operations".to_string(), 1, SideEffects::ReadOnly),
                 ("daemon.shutdown".to_string(), 1, SideEffects::ChangesDaemon),
                 ("daemon.status".to_string(), 1, SideEffects::ReadOnly),
                 ("project.info".to_string(), 1, SideEffects::ReadOnly),
@@ -403,6 +413,7 @@ mod tests {
                     1,
                     SideEffects::ChangesProject
                 ),
+                ("sync.status".to_string(), 1, SideEffects::ReadOnly),
             ]
         );
     }
@@ -485,6 +496,11 @@ mod tests {
         use betterstudio_sdk::schemas;
         let expected = [
             (
+                "daemon.operations",
+                schemas::input_schema::<NoInput>(),
+                schemas::output_schema::<OperationList>(),
+            ),
+            (
                 "daemon.shutdown",
                 schemas::input_schema::<NoInput>(),
                 schemas::output_schema::<ShutdownOutput>(),
@@ -513,6 +529,11 @@ mod tests {
                 "studio.set_properties",
                 schemas::input_schema::<SetPropertiesRequest>(),
                 schemas::output_schema::<SetPropertiesOutput>(),
+            ),
+            (
+                "sync.status",
+                schemas::input_schema::<SyncStatusInput>(),
+                schemas::output_schema::<SyncStatusOutput>(),
             ),
         ];
         let listed = Registry::builtin().list();

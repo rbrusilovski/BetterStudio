@@ -570,3 +570,71 @@ async fn e2e_the_welcome_lists_roots_outside_the_project_folder() {
         "{outside:?}"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// daemon.operations (decision 0008 rule 11)
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_connection() {
+    use betterstudio_core::registry::Registry;
+    use betterstudio_protocol::OperationList;
+
+    let address = TestAddress::new();
+    let mut daemon = Daemon::start(&address).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut session = connect(&address, &project, AccessLevel::ReadOnly)
+        .await
+        .unwrap();
+    let mut control = connect_control(&address).await.unwrap();
+
+    let from_session = call(&mut session, "daemon.operations", json!({})).await;
+    let request = control.request("daemon.operations", 1, json!({}));
+    let from_control = control.call(&request).await.unwrap();
+
+    let expected = Registry::builtin().list();
+    for result in [&from_session, &from_control] {
+        assert_eq!(result.status, Status::Succeeded, "{result:?}");
+        let list: OperationList = serde_json::from_value(result.output.clone().unwrap()).unwrap();
+        let names: Vec<&str> = list.operations.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "daemon.operations",
+                "daemon.shutdown",
+                "daemon.status",
+                "project.info",
+                "studio.probe",
+                "studio.read",
+                "studio.set_properties",
+                "sync.status",
+            ]
+        );
+        for descriptor in &list.operations {
+            assert!(
+                descriptor
+                    .input_schema
+                    .as_object()
+                    .is_some_and(|s| !s.is_empty()),
+                "{}",
+                descriptor.name
+            );
+            assert!(
+                descriptor
+                    .output_schema
+                    .as_object()
+                    .is_some_and(|s| !s.is_empty()),
+                "{}",
+                descriptor.name
+            );
+        }
+        // Each schema is the registry's own for that operation, unchanged (0006 rule 9).
+        assert_eq!(list.operations, expected);
+    }
+
+    drop(session);
+    let request = control.request("daemon.shutdown", 1, json!({}));
+    let stopped = control.call(&request).await.unwrap();
+    assert_eq!(stopped.status, Status::Succeeded, "{stopped:?}");
+    assert_eq!(daemon.exited().await.code(), Some(0), "{}", daemon.stderr());
+}

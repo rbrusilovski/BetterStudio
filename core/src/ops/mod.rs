@@ -1,10 +1,13 @@
 //! The built-in operations (decision 0006 rule 9): 1.2's `daemon.status`, `project.info` and
-//! `daemon.shutdown`, and 1.3's `studio.*` operations in [`studio`] (decision 0007 rule 12).
+//! `daemon.shutdown`, 1.3's `studio.*` operations in [`studio`] (decision 0007 rule 12), and
+//! 1.4's `daemon.operations` and `sync.status` in [`sync`] (decision 0008 rule 11).
 
 pub mod studio;
+pub mod sync;
 
 use betterstudio_protocol::{
-    AccessLevel, DurationClass, ENVELOPE_VERSION, OperationError, ProjectId, SessionId, SideEffects,
+    AccessLevel, DurationClass, ENVELOPE_VERSION, OperationError, OperationList, ProjectId,
+    SessionId, SideEffects,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -18,7 +21,9 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.add(DaemonStatus);
     registry.add(ProjectInfo);
     registry.add(DaemonShutdown);
+    registry.add(DaemonOperations);
     studio::register(registry);
+    sync::register(registry);
 }
 
 /// The input of an operation that takes none: `{}`, refusing any field.
@@ -173,5 +178,158 @@ impl Handler for DaemonShutdown {
         Ok(Outcome::output(ShutdownOutput {
             stopping: !ctx.dry_run(),
         }))
+    }
+}
+
+/// `daemon.operations`: every registered operation's descriptor, with its generated input and
+/// output schemas, so both front doors build their lists from the daemon (decision 0006 rule 9,
+/// decision 0008 rule 11). Allowed on a control connection and on any project session.
+#[derive(Debug, Clone, Copy)]
+pub struct DaemonOperations;
+
+impl Handler for DaemonOperations {
+    type Input = NoInput;
+    type Output = OperationList;
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "daemon.operations",
+            version: 1,
+            description: "Lists every operation this daemon offers, sorted by name then version, \
+                          each with its description, side effects, required access, approval, \
+                          duration class, cost, editor need and its input and output schemas.",
+            side_effects: SideEffects::ReadOnly,
+            duration: DurationClass::Instant,
+            cost: "None: reads the operation registry.",
+            needs_editor: false,
+        }
+    }
+
+    fn run(&self, ctx: &Context<'_>, _: NoInput) -> Result<Outcome<OperationList>, OperationError> {
+        Ok(Outcome::output(OperationList {
+            operations: ctx.registry().list(),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use betterstudio_protocol::{ErrorCode, OperationResult, Status};
+    use serde_json::{Value, json};
+
+    use crate::dispatch::{DEFAULT_IDEMPOTENCY_CAP, Dispatcher};
+    use crate::registry::Registry;
+    use crate::session::tests::{client, project};
+    use crate::session::{ControlConnection, SessionTable};
+
+    use super::*;
+
+    /// Every built-in operation, as `daemon.operations` must list them.
+    const BUILTIN: [&str; 8] = [
+        "daemon.operations",
+        "daemon.shutdown",
+        "daemon.status",
+        "project.info",
+        "studio.probe",
+        "studio.read",
+        "studio.set_properties",
+        "sync.status",
+    ];
+
+    fn request(project: &Value, session: &Value, name: &str, input: Value) -> Vec<u8> {
+        json!({
+            "envelope_version": 1,
+            "project": project,
+            "session": session,
+            "operation": { "name": name, "version": 1 },
+            "input": input,
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    fn listed(result: &OperationResult) -> OperationList {
+        assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+        serde_json::from_value(result.output.clone().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn daemon_operations_lists_the_registry_from_a_read_only_session_and_a_control_connection() {
+        let (_dir, project) = project(AccessLevel::ReadOnly);
+        let sessions = Arc::new(SessionTable::new());
+        let session = sessions
+            .open(project, AccessLevel::ReadOnly, vec![], client())
+            .unwrap();
+        let dispatcher = Dispatcher::new(Registry::builtin(), sessions, DEFAULT_IDEMPOTENCY_CAP);
+        let expected = Registry::builtin().list();
+
+        let from_session = dispatcher.handle(
+            &session,
+            &request(
+                &json!(session.project_id()),
+                &json!(session.id()),
+                "daemon.operations",
+                json!({}),
+            ),
+        );
+        let control = ControlConnection::new(client());
+        let from_control = dispatcher.handle_control(
+            &control,
+            &request(
+                &json!("daemon"),
+                &json!(control.id()),
+                "daemon.operations",
+                json!({}),
+            ),
+        );
+        for result in [&from_session, &from_control] {
+            let list = listed(result);
+            let names: Vec<&str> = list.operations.iter().map(|d| d.name.as_str()).collect();
+            assert_eq!(names, BUILTIN);
+            // The registry's own descriptors, schemas included, unchanged.
+            assert_eq!(list.operations, expected);
+            for descriptor in &list.operations {
+                assert!(descriptor.input_schema.is_object(), "{}", descriptor.name);
+                assert!(descriptor.output_schema.is_object(), "{}", descriptor.name);
+            }
+        }
+        assert_eq!(from_session.output, from_control.output);
+    }
+
+    #[test]
+    fn daemon_operations_refuses_input_fields() {
+        let (_dir, project) = project(AccessLevel::ReadOnly);
+        let sessions = Arc::new(SessionTable::new());
+        let session = sessions
+            .open(project, AccessLevel::ReadOnly, vec![], client())
+            .unwrap();
+        let dispatcher = Dispatcher::new(Registry::builtin(), sessions, DEFAULT_IDEMPOTENCY_CAP);
+        let result = dispatcher.handle(
+            &session,
+            &request(
+                &json!(session.project_id()),
+                &json!(session.id()),
+                "daemon.operations",
+                json!({ "name": "project.info" }),
+            ),
+        );
+        assert_eq!(result.status, Status::Failed, "{result:#?}");
+        assert_eq!(result.errors[0].code, ErrorCode::InvalidRequest);
+    }
+
+    #[test]
+    fn daemon_operations_describes_itself_as_a_free_read() {
+        let descriptor = Registry::builtin()
+            .list()
+            .into_iter()
+            .find(|d| d.name.as_str() == "daemon.operations")
+            .unwrap();
+        assert_eq!(descriptor.side_effects, SideEffects::ReadOnly);
+        assert_eq!(descriptor.required_access, AccessLevel::ReadOnly);
+        assert_eq!(descriptor.duration, DurationClass::Instant);
+        assert!(!descriptor.needs_editor);
+        assert!(!descriptor.needs_approval);
     }
 }

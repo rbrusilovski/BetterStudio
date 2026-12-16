@@ -1,0 +1,571 @@
+//! `betterstudio doctor` (decision 0008 rule 9): what's ready, what isn't and what to do next.
+//!
+//! It only reads. It never starts the daemon, writes no file, and runs `studio.probe` without a
+//! `studio_id`, which sends Studio no `execute_luau`, so it adds nothing to Studio's undo history
+//! (decision 0007 rule 12). A failing check never stops the others (spec §13.6). Exit 0 when
+//! every check is `ok`, 8 otherwise.
+
+use std::path::Path;
+
+use betterstudio_core::project::{Project, ProjectError};
+use betterstudio_protocol::channel::PROTOCOL_VERSION;
+use betterstudio_protocol::{ENVELOPE_VERSION, OperationList, SideEffects, Status, StudioChoice};
+use betterstudio_sdk::client::{Client, ClientError};
+use betterstudio_sdk::frontdoor::reports::{
+    CheckState, DoctorCheck, DoctorReport, OperationReadiness, ProbeView, Readiness,
+};
+use betterstudio_sdk::frontdoor::{
+    FrontDoorError, exit, mcp_family, open_control, open_session, project_folder, studio,
+};
+use serde_json::{Value, json};
+
+use crate::args::ProjectArgs;
+use crate::daemon::address;
+use crate::output::{Output, client_name};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn check(name: &str, state: CheckState, reason: impl Into<String>) -> DoctorCheck {
+    DoctorCheck {
+        name: name.into(),
+        state,
+        reason: reason.into(),
+        details: None,
+    }
+}
+
+fn with(mut check: DoctorCheck, details: Value) -> DoctorCheck {
+    check.details = Some(details);
+    check
+}
+
+/// `betterstudio doctor`.
+pub async fn run(out: Output, args: ProjectArgs) -> u8 {
+    let folder = match project_folder(args.project.as_deref()) {
+        Ok(folder) => folder,
+        Err(err) => return out.fail(&err),
+    };
+    let report = diagnose(&folder).await;
+    let code = if report.checks.iter().all(|c| c.state == CheckState::Ok) {
+        exit::SUCCESS
+    } else {
+        exit::NOT_READY
+    };
+    if out.json {
+        out.json(&report);
+    } else {
+        out.human(&render(&report, code));
+    }
+    code
+}
+
+/// Runs every check on the project in `folder`.
+async fn diagnose(folder: &Path) -> DoctorReport {
+    let mut checks = vec![check(
+        "cli_version",
+        CheckState::Ok,
+        format!("betterstudio {VERSION}"),
+    )];
+    let mut operations = Vec::new();
+
+    // The daemon: reached over a control connection, never started (decision 0006 rule 5).
+    let mut list: Option<OperationList> = None;
+    let mut daemon_up = false;
+    match address().await {
+        Err(err) => checks.push(check(
+            "daemon",
+            CheckState::Failed,
+            format!("{}; fix BETTERSTUDIO_DAEMON_ADDR or unset it", err.message),
+        )),
+        Ok(address) => match open_control(&address, client_name()).await {
+            Err(ClientError::Io(_)) => checks.push(check(
+                "daemon",
+                CheckState::NotReady,
+                "the daemon isn't running: run `betterstudio connect` (or `betterstudio daemon \
+                 start`)",
+            )),
+            Err(err) => checks.push(check(
+                "daemon",
+                CheckState::Failed,
+                format!(
+                    "{}; run `betterstudio daemon stop`, then try again",
+                    FrontDoorError::client(&err).message
+                ),
+            )),
+            Ok(mut control) => {
+                daemon_up = true;
+                let welcome = control.welcome().clone();
+                checks.push(check(
+                    "daemon",
+                    CheckState::Ok,
+                    format!("the daemon {} is running", welcome.daemon_version),
+                ));
+                let versions_match = welcome.protocol_version == PROTOCOL_VERSION
+                    && welcome.envelope_version == ENVELOPE_VERSION;
+                let same_build = welcome.daemon_version == VERSION;
+                let state = if !versions_match {
+                    CheckState::Failed
+                } else if !same_build {
+                    CheckState::NotReady
+                } else {
+                    CheckState::Ok
+                };
+                let reason = match state {
+                    CheckState::Ok => "protocol and envelope versions match this build".into(),
+                    _ => format!(
+                        "the daemon is {} (protocol {}, envelope {}) and this betterstudio is {VERSION} \
+                         (protocol {PROTOCOL_VERSION}, envelope {ENVELOPE_VERSION}): run \
+                         `betterstudio daemon stop`, then `betterstudio connect`",
+                        welcome.daemon_version, welcome.protocol_version, welcome.envelope_version
+                    ),
+                };
+                checks.push(with(
+                    check("versions", state, reason),
+                    json!({
+                        "daemon_version": welcome.daemon_version,
+                        "protocol_version": welcome.protocol_version,
+                        "envelope_version": welcome.envelope_version,
+                    }),
+                ));
+                let request = control.request("daemon.operations", 1, json!({}));
+                if let Ok(result) = control.call(&request).await
+                    && result.status == Status::Succeeded
+                {
+                    list = result
+                        .output
+                        .and_then(|output| serde_json::from_value(output).ok());
+                }
+            }
+        },
+    }
+    if !daemon_up {
+        checks.push(check(
+            "versions",
+            CheckState::NotReady,
+            "not checked: the daemon isn't running",
+        ));
+    }
+
+    // The project: from the daemon's hello when it runs, else read here (read only).
+    let mut session: Option<Client> = None;
+    if daemon_up {
+        let address = address().await.ok();
+        let opened = match &address {
+            Some(address) => {
+                open_session(
+                    address,
+                    folder,
+                    betterstudio_protocol::AccessLevel::ReadOnly,
+                    client_name(),
+                )
+                .await
+            }
+            None => Err(FrontDoorError::local("no address")),
+        };
+        match opened {
+            Ok(client) => {
+                let welcome = client.welcome();
+                checks.push(with(
+                    check(
+                        "project",
+                        CheckState::Ok,
+                        format!(
+                            "a BetterStudio project; this session's access is {}",
+                            access_name(welcome.access)
+                        ),
+                    ),
+                    json!({ "project": welcome.project, "access": welcome.access }),
+                ));
+                checks.push(roots_check(&welcome.roots_outside_project));
+                session = Some(client);
+            }
+            Err(err) => {
+                checks.push(project_problem(folder, Some(&err)));
+                checks.push(check(
+                    "roots_outside_project",
+                    CheckState::NotReady,
+                    "not checked: the project file isn't valid",
+                ));
+            }
+        }
+    } else {
+        match Project::open(folder) {
+            Ok(project) => {
+                checks.push(check(
+                    "project",
+                    CheckState::Ok,
+                    "a BetterStudio project (read here: the daemon isn't running)",
+                ));
+                checks.push(roots_check(&project.roots_outside_folder()));
+            }
+            Err(_) => {
+                checks.push(project_problem(folder, None));
+                checks.push(check(
+                    "roots_outside_project",
+                    CheckState::NotReady,
+                    "not checked: the project file isn't valid",
+                ));
+            }
+        }
+    }
+
+    // The remembered Studio, read here; whether Studio lists it comes from the probe.
+    let choice = studio::read_choice(folder);
+
+    // Studio, through the probe without a studio_id (no execute_luau, no undo waypoint).
+    let probe = match session.as_mut() {
+        Some(client) => {
+            let request = client.request("studio.probe", 1, json!({}));
+            match client.call(&request).await {
+                Ok(result) if result.status == Status::Succeeded => {
+                    ProbeView::parse(result.output.as_ref()).ok_or_else(|| {
+                        "the daemon's probe output didn't read; run `betterstudio daemon stop`, \
+                         then `betterstudio connect`"
+                            .to_string()
+                    })
+                }
+                Ok(result) => Err(format!(
+                    "the probe failed: {}",
+                    result
+                        .errors
+                        .first()
+                        .map_or("no error given", |e| e.message.as_str())
+                )),
+                Err(err) => Err(format!("the probe failed: {err}")),
+            }
+        }
+        None => Err(if daemon_up {
+            "not checked: no project session".to_string()
+        } else {
+            "not checked: the daemon isn't running".to_string()
+        }),
+    };
+    checks.extend(studio_checks(&probe, &choice));
+
+    // Each operation's readiness, and which ones MCP clients don't see.
+    if let Some(list) = &list {
+        for d in &list.operations {
+            let from_probe = probe
+                .as_ref()
+                .ok()
+                .and_then(|p| p.operations.iter().find(|o| o.operation == d.name.as_str()));
+            let readiness = match from_probe {
+                Some(o) => o.clone(),
+                None if d.needs_editor && probe.is_err() => OperationReadiness {
+                    operation: d.name.as_str().into(),
+                    status: Readiness::Unavailable,
+                    reason: Some("not_checked".into()),
+                },
+                None => OperationReadiness {
+                    operation: d.name.as_str().into(),
+                    status: if d.side_effects.needs_approval() {
+                        Readiness::NeedsApproval
+                    } else {
+                        Readiness::Ready
+                    },
+                    reason: None,
+                },
+            };
+            if !operations
+                .iter()
+                .any(|o: &OperationReadiness| o.operation == readiness.operation)
+            {
+                operations.push(readiness);
+            }
+        }
+        let unavailable: Vec<String> = operations
+            .iter()
+            .filter(|o| o.status == Readiness::Unavailable)
+            .map(|o| {
+                format!(
+                    "{} ({})",
+                    o.operation,
+                    o.reason.as_deref().unwrap_or("no reason given")
+                )
+            })
+            .collect();
+        checks.push(if unavailable.is_empty() {
+            check("operations", CheckState::Ok, "every operation is ready")
+        } else {
+            check(
+                "operations",
+                CheckState::NotReady,
+                format!(
+                    "unavailable: {}; {}",
+                    unavailable.join(", "),
+                    next_steps(&operations)
+                ),
+            )
+        });
+        let outside: Vec<&str> = list
+            .operations
+            .iter()
+            .filter(|d| mcp_family(d).is_none())
+            .map(|d| d.name.as_str())
+            .collect();
+        checks.push(with(
+            check(
+                "operations_outside_mcp",
+                CheckState::Ok,
+                if outside.is_empty() {
+                    "MCP clients see every operation".to_string()
+                } else {
+                    format!(
+                        "not offered to MCP clients (CLI only): {}",
+                        outside.join(", ")
+                    )
+                },
+            ),
+            json!(outside),
+        ));
+    } else {
+        checks.push(check(
+            "operations",
+            CheckState::NotReady,
+            "not checked: the daemon isn't running",
+        ));
+    }
+
+    DoctorReport {
+        betterstudio_version: VERSION.into(),
+        project: folder.display().to_string(),
+        side_effects: SideEffects::ReadOnly,
+        checks,
+        operations,
+    }
+}
+
+/// What to do about the unavailable operations, from their reasons.
+fn next_steps(operations: &[OperationReadiness]) -> String {
+    let mut steps: Vec<&str> = Vec::new();
+    for o in operations
+        .iter()
+        .filter(|o| o.status == Readiness::Unavailable)
+    {
+        let step = match o.reason.as_deref() {
+            Some("contract") => "update BetterStudio for this Studio build",
+            Some("no_studio") => "open a place in Roblox Studio with its MCP server on",
+            Some("os") => "use BetterStudio's Studio operations on Windows or macOS",
+            Some("not_checked") => "fix the checks above (not checked yet)",
+            _ => "run `betterstudio connect` to reconnect to Studio",
+        };
+        if !steps.contains(&step) {
+            steps.push(step);
+        }
+    }
+    steps.join("; ")
+}
+
+fn access_name(access: betterstudio_protocol::AccessLevel) -> &'static str {
+    match access {
+        betterstudio_protocol::AccessLevel::ReadOnly => "read_only",
+        betterstudio_protocol::AccessLevel::ReadWrite => "read_write",
+    }
+}
+
+fn roots_check(roots: &[String]) -> DoctorCheck {
+    let reason = if roots.is_empty() {
+        "agents reach only the project folder".to_string()
+    } else {
+        format!(
+            "the project file also lets agents reach: {}",
+            roots.join(", ")
+        )
+    };
+    with(
+        check("roots_outside_project", CheckState::Ok, reason),
+        json!(roots),
+    )
+}
+
+/// The project check when the daemon refused the folder, or it was read here and failed.
+fn project_problem(folder: &Path, from_daemon: Option<&FrontDoorError>) -> DoctorCheck {
+    match Project::open(folder) {
+        Err(ProjectError::NotInitialised) => check(
+            "project",
+            CheckState::Failed,
+            "the folder isn't a BetterStudio project yet: run `betterstudio connect --init` (it \
+             writes only .betterstudio/)",
+        ),
+        Err(ProjectError::NotAFolder) => check(
+            "project",
+            CheckState::Failed,
+            "the project folder doesn't exist: pass --project with a game folder",
+        ),
+        Err(err) => check(
+            "project",
+            CheckState::Failed,
+            format!(
+                "{err}: fix or remove .betterstudio/project.json, then run `betterstudio connect`"
+            ),
+        ),
+        Ok(_) => check(
+            "project",
+            CheckState::Failed,
+            format!(
+                "the daemon refused the project: {}",
+                from_daemon.map_or("no reason given", |e| e.message.as_str())
+            ),
+        ),
+    }
+}
+
+/// The Studio checks from the probe (or why it didn't run) and the remembered Studio.
+fn studio_checks(
+    probe: &Result<ProbeView, String>,
+    choice: &Result<Option<StudioChoice>, FrontDoorError>,
+) -> Vec<DoctorCheck> {
+    let mut checks = Vec::new();
+    let view = match probe {
+        Ok(view) => view,
+        Err(why) => {
+            let choice_check = match choice {
+                Err(err) => check("studio_choice", CheckState::Failed, err.message.clone()),
+                Ok(None) => check(
+                    "studio_choice",
+                    CheckState::NotReady,
+                    "no Studio is chosen for this project: run `betterstudio connect`",
+                ),
+                Ok(Some(c)) => check(
+                    "studio_choice",
+                    CheckState::NotReady,
+                    format!("{} is remembered; whether it is open is {why}", c.studio_id),
+                ),
+            };
+            checks.push(choice_check);
+            for name in ["studio_server", "studio_contract", "studio_instances"] {
+                checks.push(check(name, CheckState::NotReady, why.clone()));
+            }
+            return checks;
+        }
+    };
+    let studios = view.studios();
+    checks.push(match choice {
+        Err(err) => check("studio_choice", CheckState::Failed, err.message.clone()),
+        Ok(None) => check(
+            "studio_choice",
+            CheckState::NotReady,
+            "no Studio is chosen for this project: run `betterstudio connect`",
+        ),
+        Ok(Some(c)) if studios.iter().any(|s| s.studio_id == c.studio_id) => with(
+            check(
+                "studio_choice",
+                CheckState::Ok,
+                format!("the remembered Studio {} is open", c.studio_id),
+            ),
+            json!(c),
+        ),
+        Ok(Some(c)) => with(
+            check(
+                "studio_choice",
+                CheckState::NotReady,
+                format!(
+                    "the remembered Studio {} isn't open (Studio gives a new id when its place \
+                     closes or it restarts): run `betterstudio connect` to choose a Studio again",
+                    c.studio_id
+                ),
+            ),
+            json!(c),
+        ),
+    });
+    checks.push(match (&view.server.value, &view.server.error) {
+        (Some(server), _) => with(
+            check(
+                "studio_server",
+                CheckState::Ok,
+                "Studio's MCP server answers",
+            ),
+            server.clone(),
+        ),
+        (None, error) => check(
+            "studio_server",
+            CheckState::NotReady,
+            format!(
+                "{}: open Roblox Studio and turn its MCP server on",
+                error
+                    .as_ref()
+                    .map_or("Studio's MCP server didn't answer", |e| e.message.as_str())
+            ),
+        ),
+    });
+    checks.push(match (&view.contract.value, &view.contract.error) {
+        (Some(contract), _) if contract.disabled.is_empty() => check(
+            "studio_contract",
+            CheckState::Ok,
+            "Studio's tools match what BetterStudio was built against",
+        ),
+        (Some(contract), _) => with(
+            check(
+                "studio_contract",
+                CheckState::NotReady,
+                "Studio's tools changed, so some features are off: update BetterStudio for this \
+                 Studio build",
+            ),
+            json!(contract.disabled),
+        ),
+        (None, error) => check(
+            "studio_contract",
+            CheckState::NotReady,
+            format!(
+                "not checked: {}",
+                error
+                    .as_ref()
+                    .map_or("no contract report", |e| e.message.as_str())
+            ),
+        ),
+    });
+    checks.push(if studios.is_empty() {
+        check(
+            "studio_instances",
+            CheckState::NotReady,
+            "no Studio is open: open a place in Roblox Studio with its MCP server on",
+        )
+    } else {
+        with(
+            check(
+                "studio_instances",
+                CheckState::Ok,
+                format!("{} Studio(s) open", studios.len()),
+            ),
+            json!(studios),
+        )
+    });
+    checks
+}
+
+fn render(report: &DoctorReport, code: u8) -> String {
+    let mut text = format!(
+        "betterstudio {} doctor for {}\n",
+        report.betterstudio_version, report.project
+    );
+    for c in &report.checks {
+        let state = match c.state {
+            CheckState::Ok => "ok",
+            CheckState::NotReady => "NOT READY",
+            CheckState::Failed => "FAILED",
+        };
+        text.push_str(&format!("  {state:<10} {}: {}\n", c.name, c.reason));
+    }
+    if !report.operations.is_empty() {
+        text.push_str("Operations:\n");
+        for o in &report.operations {
+            let status = match o.status {
+                Readiness::Ready => "ready",
+                Readiness::Unavailable => "unavailable",
+                Readiness::NeedsApproval => "needs approval",
+            };
+            match &o.reason {
+                Some(reason) => {
+                    text.push_str(&format!("  {:<24} {status} ({reason})\n", o.operation))
+                }
+                None => text.push_str(&format!("  {:<24} {status}\n", o.operation)),
+            }
+        }
+    }
+    text.push_str(if code == exit::SUCCESS {
+        "Everything is ready.\n"
+    } else {
+        "Something isn't ready yet; each line above says what to do.\n"
+    });
+    text
+}

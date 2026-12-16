@@ -11,7 +11,11 @@ use std::io;
 use std::path::Path;
 
 use betterstudio_protocol::channel::{ControlHello, Hello, HelloReply};
-use betterstudio_protocol::{OperationDescriptor, OperationResult, ProjectFile, Request};
+use betterstudio_protocol::{
+    OperationDescriptor, OperationList, OperationResult, ProjectFile, Request, StudioChoice,
+};
+
+use crate::frontdoor::reports::{ConnectReport, DaemonReport, DoctorReport, ErrorReport};
 
 /// File name suffix of every generated schema file.
 pub const SCHEMA_SUFFIX: &str = ".schema.json";
@@ -28,7 +32,8 @@ pub struct SchemaEntry {
 
 /// Every type whose JSON Schema is published in `sdk/schemas/`: the request and result envelope
 /// (spec §13.3, decision 0005), the project identity file (decision 0006 rule 6), the operation
-/// descriptor (decision 0006 rule 9) and the channel's handshake frames (decision 0006 rule 4).
+/// descriptor (decision 0006 rule 9), the channel's handshake frames (decision 0006 rule 4), the
+/// remembered Studio and the front doors' `--json` objects (decision 0008 rules 5, 8 and 9).
 pub fn registry() -> Vec<SchemaEntry> {
     vec![
         SchemaEntry {
@@ -64,6 +69,38 @@ pub fn registry() -> Vec<SchemaEntry> {
         SchemaEntry {
             name: "channel-welcome",
             schema: output_schema::<HelloReply>(),
+        },
+        // `.betterstudio/studio.json`: written by `betterstudio connect`, read by both front
+        // doors, so the schema says what they accept.
+        SchemaEntry {
+            name: "studio-choice",
+            schema: input_schema::<StudioChoice>(),
+        },
+        // `daemon.operations`' output, and what `betterstudio op list --json` prints.
+        SchemaEntry {
+            name: "operation-list",
+            schema: output_schema::<OperationList>(),
+        },
+        // What `betterstudio doctor --json` prints.
+        SchemaEntry {
+            name: "doctor-report",
+            schema: output_schema::<DoctorReport>(),
+        },
+        // What `betterstudio connect --json` prints.
+        SchemaEntry {
+            name: "connect-report",
+            schema: output_schema::<ConnectReport>(),
+        },
+        // What `betterstudio daemon start|stop|status --json` prints.
+        SchemaEntry {
+            name: "daemon-report",
+            schema: output_schema::<DaemonReport>(),
+        },
+        // What a `betterstudio` command prints with `--json` when it fails before it has
+        // anything else to print.
+        SchemaEntry {
+            name: "front-door-error",
+            schema: output_schema::<ErrorReport>(),
         },
     ]
 }

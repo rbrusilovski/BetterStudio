@@ -34,6 +34,6 @@ pub use ids::{
 };
 pub use rules::{EnvelopeError, RuleViolation};
 pub use service::{
-    AccessLevel, DurationClass, OperationDescriptor, PROJECT_FILE_FORMAT_VERSION, ProjectFile,
-    SideEffects,
+    AccessLevel, DurationClass, OperationDescriptor, OperationList, PROJECT_FILE_FORMAT_VERSION,
+    ProjectFile, STUDIO_CHOICE_FILE, STUDIO_CHOICE_FORMAT_VERSION, SideEffects, StudioChoice,
 };

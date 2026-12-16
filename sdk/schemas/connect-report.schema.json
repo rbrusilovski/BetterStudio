@@ -1,0 +1,337 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ConnectReport",
+  "description": "What `betterstudio connect --json` prints (decision 0008 rule 8).",
+  "type": "object",
+  "properties": {
+    "access": {
+      "description": "The access the daemon granted this command's session, when it opened one.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AccessLevel"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "error": {
+      "description": "Why `connect` stopped, when it did.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ErrorBody"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "initialised": {
+      "description": "Whether this run initialised the project (only with `--init` or a person's yes).",
+      "type": "boolean"
+    },
+    "max_access": {
+      "description": "The highest access the project file allows agents, when the daemon reported it.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AccessLevel"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "operations": {
+      "description": "The chosen Studio's operations: ready, unavailable or needs approval (spec §13.2).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/OperationReadiness"
+      }
+    },
+    "project": {
+      "description": "The project folder.",
+      "type": "string"
+    },
+    "roots_outside_project": {
+      "description": "Extra roots the project file lets agents reach outside the project folder (decision 0006\nrule 6).",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "side_effects": {
+      "description": "What `connect` can change: `changes_project` (it may write `.betterstudio/`).",
+      "$ref": "#/$defs/SideEffects"
+    },
+    "started_daemon": {
+      "description": "Whether this run started the daemon.",
+      "type": "boolean"
+    },
+    "studio": {
+      "description": "The Studio chosen and written to `.betterstudio/studio.json`, when one was.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StudioChoice"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "studios": {
+      "description": "The Studios the probe listed.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ListedStudio"
+      }
+    }
+  },
+  "required": [
+    "project",
+    "side_effects",
+    "initialised",
+    "started_daemon",
+    "roots_outside_project",
+    "studios",
+    "operations"
+  ],
+  "$defs": {
+    "AccessLevel": {
+      "description": "What a session may do (decision 0006 rule 8). `read_only` is lower than `read_write`, so the\ngranted level is the lower (`min`) of what a client asks for and the project's `max_access`.",
+      "oneOf": [
+        {
+          "description": "`read_only`: may run read-only operations only.",
+          "type": "string",
+          "const": "read_only"
+        },
+        {
+          "description": "`read_write`: may also run operations that change the project or the daemon.",
+          "type": "string",
+          "const": "read_write"
+        }
+      ]
+    },
+    "ErrorBody": {
+      "description": "One front-door error: a 0005 code and a message.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "What kind of error, for programs. `not_connected` here means either the daemon couldn't\nbe reached and nothing was sent (exit 3), or a change's connection broke or timed out\nafter it was sent, so its outcome is unknown and needs a readback (exit 4).",
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "description": "What happened and what to do next, for people.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "ErrorCode": {
+      "description": "What kind of error (0005 rule 5). Partial failure is not a code: it is status\n`partially_applied` plus an error saying what stopped it.",
+      "oneOf": [
+        {
+          "description": "`capability_unavailable`: the destination can't do this, for example a missing tool or\nan older Studio build (§23).",
+          "type": "string",
+          "const": "capability_unavailable"
+        },
+        {
+          "description": "`permission_denied`: the session, the project settings or the destination refused (§23).",
+          "type": "string",
+          "const": "permission_denied"
+        },
+        {
+          "description": "`not_connected`: the destination isn't reachable (§23). If the connection dropped\npartway, a change that may or may not have landed is `unknown`.",
+          "type": "string",
+          "const": "not_connected"
+        },
+        {
+          "description": "`stale_revision`: `expected_revision` didn't match: a conflict, and the mutation stopped;\n`changes` says what landed before it was found\n(§13.6, §23).",
+          "type": "string",
+          "const": "stale_revision"
+        },
+        {
+          "description": "`invalid_request`: the envelope or the operation's input is malformed (§13.6).",
+          "type": "string",
+          "const": "invalid_request"
+        },
+        {
+          "description": "`unknown_operation`: no operation has this name.",
+          "type": "string",
+          "const": "unknown_operation"
+        },
+        {
+          "description": "`unsupported_version`: the operation or envelope version isn't supported.",
+          "type": "string",
+          "const": "unsupported_version"
+        },
+        {
+          "description": "`path_outside_project`: a path resolves outside the project's configured roots (§13.6).",
+          "type": "string",
+          "const": "path_outside_project"
+        },
+        {
+          "description": "`approval_required`: the action needs a person's separate approval, such as an upload or\npublish (§13.6).",
+          "type": "string",
+          "const": "approval_required"
+        },
+        {
+          "description": "`timeout`: the operation ran out of time; `changes` says what happened, and a change\nthat may or may not have landed is `unknown` (§13.6).",
+          "type": "string",
+          "const": "timeout"
+        },
+        {
+          "description": "`internal`: a bug or unexpected failure inside BetterStudio.",
+          "type": "string",
+          "const": "internal"
+        }
+      ]
+    },
+    "ListedStudio": {
+      "description": "One Studio `studio.probe` listed.",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "description": "Studio's mode, as Studio gave it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The place's name, when Studio gave one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "`ready`, or `starting` while Studio is still starting.",
+          "type": "string"
+        },
+        "studio_id": {
+          "description": "The id to choose it by.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "studio_id",
+        "state"
+      ]
+    },
+    "OperationReadiness": {
+      "description": "One operation's readiness.",
+      "type": "object",
+      "properties": {
+        "operation": {
+          "description": "The operation's name.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why not, when it can't: the probe's reason, such as `contract` or `no_studio`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "Whether it can run now.",
+          "$ref": "#/$defs/Readiness"
+        }
+      },
+      "required": [
+        "operation",
+        "status"
+      ]
+    },
+    "Readiness": {
+      "description": "Whether an operation can run now (spec §13.2), as `studio.probe` reports it for Studio's\noperations; operations that need no Studio are `ready` whenever the daemon answers.",
+      "oneOf": [
+        {
+          "description": "`ready`: it can run now.",
+          "type": "string",
+          "const": "ready"
+        },
+        {
+          "description": "`unavailable`: it can't run now; see the reason.",
+          "type": "string",
+          "const": "unavailable"
+        },
+        {
+          "description": "`needs_approval`: it would need a person's separate approval.",
+          "type": "string",
+          "const": "needs_approval"
+        }
+      ]
+    },
+    "SideEffects": {
+      "description": "What running an operation can change (decision 0006 rule 9). It sets the access the operation\nneeds and whether a person must approve it.",
+      "oneOf": [
+        {
+          "description": "`read_only`: changes nothing. Any session may run it.",
+          "type": "string",
+          "const": "read_only"
+        },
+        {
+          "description": "`changes_daemon`: changes the daemon's own state, such as stopping it, not the project.\nNeeds `read_write`.",
+          "type": "string",
+          "const": "changes_daemon"
+        },
+        {
+          "description": "`changes_project`: changes files or state of the project. Needs `read_write`.",
+          "type": "string",
+          "const": "changes_project"
+        },
+        {
+          "description": "`external`: reaches outside the machine, such as an asset upload. Needs `read_write` and a\nperson's approval.",
+          "type": "string",
+          "const": "external"
+        },
+        {
+          "description": "`irreversible`: can't be undone, such as a publish. Needs `read_write` and a person's\napproval.",
+          "type": "string",
+          "const": "irreversible"
+        }
+      ]
+    },
+    "StudioChoice": {
+      "description": "The Studio a person chose with `betterstudio connect`, remembered in\n`.betterstudio/studio.json` (decision 0008 rule 8). Both front doors fill `studio_id` from it\ninto a request whose operation's input requires one and leaves it out; nothing else reads it.\nThe names are what the probe showed when the person chose, for people only. Unknown fields\nare refused.",
+      "type": "object",
+      "properties": {
+        "format_version": {
+          "description": "The file's format; `1` today. Any other value is refused.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1
+        },
+        "place_name": {
+          "description": "The open place's name as the probe read it, when it read one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "studio_id": {
+          "description": "The chosen Studio's id, as `studio.probe` listed it. Studio gives a new one when its\nplace closes or it restarts, so the choice can go stale.",
+          "type": "string",
+          "minLength": 1
+        },
+        "studio_name": {
+          "description": "The Studio's name as the probe listed it, when it gave one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "format_version",
+        "studio_id"
+      ]
+    }
+  }
+}

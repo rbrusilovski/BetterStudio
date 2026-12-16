@@ -187,6 +187,7 @@ impl Dispatcher {
             caller,
             request: &request,
             daemon: &self.state,
+            registry: &self.registry,
         };
         let ran = catch_unwind(AssertUnwindSafe(|| prepared(&ctx)));
         let result = match ran {

@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DoctorReport",
+  "description": "What `betterstudio doctor --json` prints (decision 0008 rule 9). `doctor` only reads: it never\nstarts the daemon, writes no file and adds nothing to Studio's undo history.",
+  "type": "object",
+  "properties": {
+    "betterstudio_version": {
+      "description": "This `betterstudio`'s version.",
+      "type": "string"
+    },
+    "checks": {
+      "description": "Every check, in order; a check that couldn't run says why.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DoctorCheck"
+      }
+    },
+    "operations": {
+      "description": "Each registered operation's readiness, when the daemon answered.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/OperationReadiness"
+      }
+    },
+    "project": {
+      "description": "The project folder checked.",
+      "type": "string"
+    },
+    "side_effects": {
+      "description": "What `doctor` can change: always `read_only`.",
+      "$ref": "#/$defs/SideEffects"
+    }
+  },
+  "required": [
+    "betterstudio_version",
+    "project",
+    "side_effects",
+    "checks",
+    "operations"
+  ],
+  "$defs": {
+    "CheckState": {
+      "description": "How one `doctor` check came out (decision 0008 rule 9).",
+      "oneOf": [
+        {
+          "description": "`ok`: ready.",
+          "type": "string",
+          "const": "ok"
+        },
+        {
+          "description": "`not_ready`: something to do before BetterStudio can work fully; the reason says what.",
+          "type": "string",
+          "const": "not_ready"
+        },
+        {
+          "description": "`failed`: something is broken; the reason says what.",
+          "type": "string",
+          "const": "failed"
+        }
+      ]
+    },
+    "DoctorCheck": {
+      "description": "One `doctor` check.",
+      "type": "object",
+      "properties": {
+        "details": {
+          "description": "More, as JSON, when the check has more to show."
+        },
+        "name": {
+          "description": "The check's name, such as `daemon` or `studio_choice`.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "One line: what was found, and for anything not `ok`, what to do next.",
+          "type": "string"
+        },
+        "state": {
+          "description": "How it came out.",
+          "$ref": "#/$defs/CheckState"
+        }
+      },
+      "required": [
+        "name",
+        "state",
+        "reason"
+      ]
+    },
+    "OperationReadiness": {
+      "description": "One operation's readiness.",
+      "type": "object",
+      "properties": {
+        "operation": {
+          "description": "The operation's name.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why not, when it can't: the probe's reason, such as `contract` or `no_studio`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "Whether it can run now.",
+          "$ref": "#/$defs/Readiness"
+        }
+      },
+      "required": [
+        "operation",
+        "status"
+      ]
+    },
+    "Readiness": {
+      "description": "Whether an operation can run now (spec §13.2), as `studio.probe` reports it for Studio's\noperations; operations that need no Studio are `ready` whenever the daemon answers.",
+      "oneOf": [
+        {
+          "description": "`ready`: it can run now.",
+          "type": "string",
+          "const": "ready"
+        },
+        {
+          "description": "`unavailable`: it can't run now; see the reason.",
+          "type": "string",
+          "const": "unavailable"
+        },
+        {
+          "description": "`needs_approval`: it would need a person's separate approval.",
+          "type": "string",
+          "const": "needs_approval"
+        }
+      ]
+    },
+    "SideEffects": {
+      "description": "What running an operation can change (decision 0006 rule 9). It sets the access the operation\nneeds and whether a person must approve it.",
+      "oneOf": [
+        {
+          "description": "`read_only`: changes nothing. Any session may run it.",
+          "type": "string",
+          "const": "read_only"
+        },
+        {
+          "description": "`changes_daemon`: changes the daemon's own state, such as stopping it, not the project.\nNeeds `read_write`.",
+          "type": "string",
+          "const": "changes_daemon"
+        },
+        {
+          "description": "`changes_project`: changes files or state of the project. Needs `read_write`.",
+          "type": "string",
+          "const": "changes_project"
+        },
+        {
+          "description": "`external`: reaches outside the machine, such as an asset upload. Needs `read_write` and a\nperson's approval.",
+          "type": "string",
+          "const": "external"
+        },
+        {
+          "description": "`irreversible`: can't be undone, such as a publish. Needs `read_write` and a person's\napproval.",
+          "type": "string",
+          "const": "irreversible"
+        }
+      ]
+    }
+  }
+}

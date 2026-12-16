@@ -148,7 +148,7 @@ pub async fn default_address() -> Result<Address, ClientError> {
 /// This process's effective user ID. std has no safe `geteuid`: the peer credentials of a
 /// socket pair this process holds both ends of are its own.
 #[cfg(unix)]
-fn current_uid() -> io::Result<u32> {
+pub fn current_uid() -> io::Result<u32> {
     let (ours, _other) = tokio::net::UnixStream::pair()?;
     Ok(ours.peer_cred()?.uid())
 }
@@ -396,9 +396,19 @@ impl Connection {
     /// result must name the request's operation and version, or `daemon.unreadable_request`
     /// version 1; anything else breaks the connection.
     async fn call(&mut self, request: &Request) -> Result<OperationResult, ClientError> {
+        self.call_raw(request).await.map(|raw| raw.result)
+    }
+
+    /// As [`Connection::call`], also keeping the result's frame exactly as the daemon sent it.
+    async fn call_raw(&mut self, request: &Request) -> Result<RawResult, ClientError> {
         let bytes = encode_frame(request).map_err(|err| ClientError::Malformed(err.to_string()))?;
         self.send_bytes(&bytes).await?;
-        let result = self.read_result().await?;
+        let frame = self.read_frame().await?;
+        let text = String::from_utf8(frame)
+            .map_err(|_| ClientError::Malformed("a result isn't UTF-8".into()))?;
+        let result = OperationResult::from_json(&text).map_err(|err: EnvelopeError| {
+            ClientError::Malformed(format!("an invalid result: {err}"))
+        })?;
         let unreadable = result.operation.name.as_str() == UNREADABLE_OPERATION
             && result.operation.version.get() == 1;
         if result.operation != request.operation && !unreadable {
@@ -408,8 +418,18 @@ impl Connection {
                 got: result.operation,
             });
         }
-        Ok(result)
+        Ok(RawResult { result, text })
     }
+}
+
+/// A result as the daemon sent it: checked and parsed, and the frame's text unchanged, so a
+/// front door can print exactly what the daemon said (decision 0008 rule 5).
+#[derive(Debug, Clone)]
+pub struct RawResult {
+    /// The result, checked with `OperationResult::from_json`.
+    pub result: OperationResult,
+    /// The result's frame as received, without its `\n`.
+    pub text: String,
 }
 
 /// A request for `name` at `version` with `input`, carrying `project` and `session`.
@@ -568,6 +588,11 @@ impl Client {
         self.connection.call(request).await
     }
 
+    /// As [`Self::call`], also keeping the result's frame exactly as the daemon sent it.
+    pub async fn call_raw(&mut self, request: &Request) -> Result<RawResult, ClientError> {
+        self.connection.call_raw(request).await
+    }
+
     /// The raw connection, to send frames a [`Request`] can't hold.
     pub fn connection(&mut self) -> &mut Connection {
         &mut self.connection
@@ -611,6 +636,11 @@ impl ControlClient {
     /// Sends `request` and reads its result, as [`Client::call`] does.
     pub async fn call(&mut self, request: &Request) -> Result<OperationResult, ClientError> {
         self.connection.call(request).await
+    }
+
+    /// As [`Self::call`], also keeping the result's frame exactly as the daemon sent it.
+    pub async fn call_raw(&mut self, request: &Request) -> Result<RawResult, ClientError> {
+        self.connection.call_raw(request).await
     }
 
     /// The raw connection, to send frames a [`Request`] can't hold.

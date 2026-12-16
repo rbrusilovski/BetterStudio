@@ -1,6 +1,6 @@
 # Cargo workspace for BetterStudio's Rust code (decisions 0003 and 0004).
 [workspace]
-members = ["core", "sdk", "sdk/protocol", "adapters/studio"]
+members = ["core", "sdk", "sdk/cli", "sdk/protocol", "adapters/studio"]
 # Spike crates keep their own manifests and lockfiles; without this, Cargo refuses to build them.
 exclude = ["spikes"]
 resolver = "3"
@@ -11,6 +11,10 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+# The `betterstudio` CLI's arguments, help text and usage errors (decision 0008 rule 1). Only
+# `betterstudio-cli` uses it. Default features off drops colour and suggestions, and their
+# crates; `derive` builds the parser from types.
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 # The MCP SDK, pinned exactly (decision 0003 rule 3): an upgrade is its own PR that re-runs the
 # live Studio tests. The Studio adapter uses the client side (decision 0007).
 rmcp = { version = "=3.13.0", default-features = false }

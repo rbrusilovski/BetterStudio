@@ -1,0 +1,380 @@
+//! `betterstudio mcp` (decision 0008 rules 12–14): an MCP server over stdio for one project,
+//! which an MCP client such as Claude Code starts as a child process.
+//!
+//! - **stdout carries only MCP messages.** Nothing in this module prints; notes go to stderr
+//!   through [`note`], without request inputs, Studio's text or full paths.
+//! - **One daemon session at a time**, `read_write` unless `--read-only` (never above the
+//!   project's `max_access`), opened at start and again on the next call after the connection
+//!   broke ([`session`]). The daemon is started if none answers, asking with the session's own
+//!   `hello`: this server **never opens a control connection** (decision 0006 rule 4), so it
+//!   can't reach `daemon.shutdown`, which is in no family either.
+//! - **Tools** ([`tools`]): one per family and side-effect class, plus `describe_operation`,
+//!   built from `daemon.operations`.
+//! - **Results** are those of `betterstudio op run --json`: `structuredContent` is the daemon's
+//!   result envelope, unchanged; the text is the CLI's summary; `isError` is true exactly when
+//!   the status is `failed` (rule 14).
+//!
+//! When the client closes stdin, the server stops, closes its daemon connection and exits 0.
+
+pub mod session;
+pub mod tools;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterstudio_protocol::{AccessLevel, OperationResult, SideEffects, Status};
+use betterstudio_sdk::client::RawResult;
+use betterstudio_sdk::frontdoor::studio::{self, Filled};
+use betterstudio_sdk::frontdoor::{FrontDoorError, Invocation, project_folder, summarize};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+use crate::args::McpArgs;
+use crate::op::{describe_text, find};
+use session::Daemon;
+use tools::{DESCRIBE, DescribeCall, FamilyCall, arguments, exposed};
+
+/// The name the server gives in `initialize`.
+pub const SERVER_NAME: &str = "betterstudio";
+
+/// Writes a note on stderr, never stdout (stdout is the MCP protocol).
+pub fn note(text: &str) {
+    eprintln!("betterstudio mcp: {text}");
+}
+
+/// BetterStudio's own instructions for the client, sent in `initialize`.
+pub fn instructions(read_only: bool) -> String {
+    let mut text = String::from(
+        "BetterStudio runs typed operations on this game project and its open Roblox Studio \
+         place, through the BetterStudio daemon. Tools: `project` (the project, the daemon and \
+         what is tracked for sync; read-only), `scene_read` (probe and read the open Studio \
+         place; read-only), `scene_change` (change the open Studio place) and \
+         `describe_operation` (one operation's exact input and output schemas). Each family \
+         tool takes `operation` and that operation's `input`; each description lists, per \
+         operation, its side effects, duration, cost, the access it needs and whether Studio \
+         must be open. Read an instance with scene_read before changing it, and pass the \
+         revision it returned as `expected_revision`. structuredContent is BetterStudio's result \
+         envelope; isError is true when its status is `failed`. A result whose status is \
+         `partially_applied`, or with a change whose state is `unknown`, needs a read before \
+         you build on it. When a call reports `not_connected` because the daemon connection \
+         broke, the next call opens a new session, but whether the broken request ran is \
+         unknown: only read-only tools (`project`, `scene_read`, `describe_operation`) may \
+         simply be called again. After a broken scene_change, call scene_read to see what \
+         happened before trying the change again.",
+    );
+    if read_only {
+        text.push_str(
+            " This server was started with --read-only: scene_change is refused \
+             (permission_denied).",
+        );
+    }
+    text
+}
+
+/// The MCP server's handler: the daemon session behind a lock, so calls run one at a time on
+/// the one connection.
+#[derive(Clone)]
+pub struct Server {
+    daemon: Arc<Mutex<Daemon>>,
+    folder: PathBuf,
+    read_only: bool,
+}
+
+impl Server {
+    fn new(folder: PathBuf, read_only: bool) -> Self {
+        let access = if read_only {
+            AccessLevel::ReadOnly
+        } else {
+            AccessLevel::ReadWrite
+        };
+        Self {
+            daemon: Arc::new(Mutex::new(Daemon::new(folder.clone(), access))),
+            folder,
+            read_only,
+        }
+    }
+
+    /// Runs a family tool's operation.
+    async fn run_family(&self, family: &str, call: FamilyCall) -> Result<CallToolResult, McpError> {
+        let mut daemon = self.daemon.lock().await;
+        if let Err(err) = daemon.connect().await {
+            return Ok(front_door_error(&err));
+        }
+        let ops = exposed(daemon.operations(), Some(family));
+        let Some(descriptor) = ops
+            .iter()
+            .find(|d| d.name.as_str() == call.operation)
+            .map(|d| (*d).clone())
+        else {
+            let names: Vec<&str> = ops.iter().map(|d| d.name.as_str()).collect();
+            return Err(McpError::invalid_params(
+                format!(
+                    "{family} has no operation {:?}; its operations are: {}",
+                    call.operation,
+                    names.join(", ")
+                ),
+                Some(json!({ "operations": names })),
+            ));
+        };
+        let invocation = match self.invocation(&call, &descriptor) {
+            Ok(invocation) => invocation,
+            Err(err) => return Ok(front_door_error(&err)),
+        };
+        let (mut invocation, filled) = invocation;
+        if filled == Filled::NoChoice {
+            note(studio::CHOOSE_FIRST);
+        }
+        invocation.dry_run = call.dry_run;
+        // A read whose connection turned out to be broken is sent once more on a new session:
+        // it changes nothing, so sending it again is safe. A change is never sent twice, and one
+        // whose connection broke after sending says its outcome is unknown.
+        let read_only = descriptor.side_effects == SideEffects::ReadOnly;
+        match daemon.call(&invocation, read_only).await {
+            Ok(raw) => {
+                let choose_again =
+                    matches!(filled, Filled::FromChoice(_))
+                        && raw.result.errors.first().is_some_and(|e| {
+                            e.code == betterstudio_protocol::ErrorCode::NotConnected
+                        });
+                Ok(envelope_result(&raw, choose_again))
+            }
+            Err(err) => Ok(front_door_error(&err)),
+        }
+    }
+
+    /// The invocation for `call`, with the remembered `studio_id` filled in when the operation
+    /// requires one and the input leaves it out (decision 0008 rule 8).
+    fn invocation(
+        &self,
+        call: &FamilyCall,
+        descriptor: &betterstudio_protocol::OperationDescriptor,
+    ) -> Result<(Invocation, Filled), FrontDoorError> {
+        let mut invocation = Invocation::new(
+            &call.operation,
+            descriptor.version.get(),
+            call.input.clone(),
+        )?
+        .with_expected_revision(call.expected_revision.as_deref())?
+        .with_idempotency_key(call.idempotency_key.as_deref())?;
+        if invocation.names_studio() {
+            return Ok((invocation, Filled::Given));
+        }
+        let choice = if studio::requires_studio_id(descriptor) {
+            studio::read_choice(&self.folder)?
+        } else {
+            None
+        };
+        let filled = studio::fill_studio_id(&mut invocation, Some(descriptor), choice.as_ref());
+        Ok((invocation, filled))
+    }
+
+    /// `describe_operation`: `daemon.operations`, then the one entry.
+    async fn describe(&self, call: DescribeCall) -> Result<CallToolResult, McpError> {
+        let mut daemon = self.daemon.lock().await;
+        if let Err(err) = daemon.connect().await {
+            return Ok(front_door_error(&err));
+        }
+        let list = match daemon.refresh_operations().await {
+            Ok(list) => list,
+            Err(err) => return Ok(front_door_error(&err)),
+        };
+        let exposed_names: Vec<String> = exposed(&list.operations, None)
+            .iter()
+            .map(|d| d.name.as_str().to_string())
+            .collect();
+        let descriptor = exposed_names
+            .contains(&call.operation)
+            .then(|| find(&list, &call.operation, call.version))
+            .flatten();
+        let Some(descriptor) = descriptor else {
+            return Err(McpError::invalid_params(
+                format!(
+                    "no operation {:?}{} to describe; the operations are: {}",
+                    call.operation,
+                    call.version
+                        .map(|v| format!(" version {v}"))
+                        .unwrap_or_default(),
+                    exposed_names.join(", ")
+                ),
+                Some(json!({ "operations": exposed_names })),
+            ));
+        };
+        let value = serde_json::to_value(descriptor).unwrap_or(Value::Null);
+        let mut result =
+            CallToolResult::success(vec![ContentBlock::text(describe_text(descriptor))]);
+        result.structured_content = Some(value);
+        Ok(result)
+    }
+}
+
+/// A result envelope as a tool result (decision 0008 rule 14).
+fn envelope_result(raw: &RawResult, choose_again: bool) -> CallToolResult {
+    let mut content = vec![ContentBlock::text(summarize(&raw.result))];
+    if choose_again {
+        content.push(ContentBlock::text(studio::CHOOSE_AGAIN));
+    }
+    let mut result = if is_error(&raw.result) {
+        CallToolResult::error(content)
+    } else {
+        CallToolResult::success(content)
+    };
+    // The envelope exactly as the daemon sent it; `call_raw` already parsed this text.
+    result.structured_content = Some(serde_json::from_str(&raw.text).unwrap_or(Value::Null));
+    result
+}
+
+/// Whether a result is an MCP error: exactly when its status is `failed`. A `partially_applied`
+/// result is not: its changes say what happened.
+pub fn is_error(result: &OperationResult) -> bool {
+    result.status == Status::Failed
+}
+
+/// A front door's own failure as a tool result: the CLI's JSON error object as
+/// `structuredContent`, its message as text, `isError` true.
+fn front_door_error(err: &FrontDoorError) -> CallToolResult {
+    let mut result = CallToolResult::error(vec![ContentBlock::text(err.message.clone())]);
+    result.structured_content = serde_json::to_value(err.report()).ok();
+    result
+}
+
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(SERVER_NAME, env!("CARGO_PKG_VERSION")))
+            .with_instructions(instructions(self.read_only))
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        let mut daemon = self.daemon.lock().await;
+        if daemon.operations().is_empty()
+            && let Err(err) = daemon.connect().await
+        {
+            return Err(McpError::internal_error(err.message, None));
+        }
+        Ok(ListToolsResult::with_all_items(tools::tools(
+            daemon.operations(),
+        )))
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let name = request.name.as_ref();
+        let result = if name == DESCRIBE {
+            let call =
+                arguments(request.arguments).map_err(|m| McpError::invalid_params(m, None))?;
+            self.describe(call).await?
+        } else if tools::FAMILIES.iter().any(|(family, _)| *family == name) {
+            let call =
+                arguments(request.arguments).map_err(|m| McpError::invalid_params(m, None))?;
+            self.run_family(name, call).await?
+        } else {
+            return Err(McpError::invalid_params(
+                format!(
+                    "no tool {name:?}; the tools are: {}",
+                    tools::TOOL_NAMES.join(", ")
+                ),
+                None,
+            ));
+        };
+        Ok(result.into())
+    }
+}
+
+/// `betterstudio mcp`: serves until the client closes stdin. Exits 0 then; 2 for a project
+/// folder that can't be used; 1 if the MCP session couldn't start.
+pub fn main(args: McpArgs) -> ExitCode {
+    let folder = match project_folder(args.project.project.as_deref()) {
+        Ok(folder) => folder,
+        Err(err) => {
+            note(&err.message);
+            return ExitCode::from(err.exit);
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            note(&format!("couldn't start the async runtime: {err}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = runtime.block_on(serve(folder, args.read_only));
+    // Reading stdin happens on a blocking thread that can't be cancelled; don't wait on it.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    code
+}
+
+async fn serve(folder: PathBuf, read_only: bool) -> ExitCode {
+    let server = Server::new(folder, read_only);
+    // Open the session before answering `initialize`, so the first tool list is ready. If it
+    // can't open, the server still starts, and each call says why and tries again.
+    if let Err(err) = server.daemon.lock().await.connect().await {
+        note(&format!("no daemon session yet: {}", err.message));
+    }
+    let daemon = server.daemon.clone();
+    let running = match server.serve(rmcp::transport::stdio()).await {
+        Ok(running) => running,
+        Err(err) => {
+            note(&format!("the MCP session didn't start: {err}"));
+            daemon.lock().await.close();
+            return ExitCode::FAILURE;
+        }
+    };
+    let reason = running.waiting().await;
+    daemon.lock().await.close();
+    match reason {
+        Ok(_) => {
+            note("the client closed the connection; stopping");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            note(&format!("the MCP session ended with an error: {err}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// This server never opens a control connection (decision 0006 rule 4): no code under
+    /// `src/mcp/` names one.
+    #[test]
+    fn mcp_session_never_opens_a_control_connection() {
+        let sources = [
+            ("mod.rs", include_str!("mod.rs")),
+            ("session.rs", include_str!("session.rs")),
+            ("tools.rs", include_str!("tools.rs")),
+        ];
+        let forbidden = [
+            ["open", "_control"].concat(),
+            ["control", "_handshake"].concat(),
+            ["connect", "_control"].concat(),
+            ["Control", "Hello"].concat(),
+            ["Control", "Client"].concat(),
+            ["ensure", "_daemon("].concat(),
+        ];
+        for (file, source) in sources {
+            for word in &forbidden {
+                assert!(!source.contains(word.as_str()), "{file} names {word}");
+            }
+        }
+    }
+}

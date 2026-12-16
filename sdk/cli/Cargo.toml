@@ -1,0 +1,52 @@
+[package]
+name = "betterstudio-cli"
+version = "0.0.0"
+description = "The betterstudio command: BetterStudio's CLI front door to the core daemon (decision 0008)."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "betterstudio"
+path = "src/main.rs"
+
+[dependencies]
+# `Project::init` for `connect` and the daemon's entry point for `daemon run` only (decision 0008
+# rules 1 and 2); everything else reaches the daemon through the sdk's client.
+betterstudio-core = { path = "../../core" }
+betterstudio-protocol = { path = "../protocol" }
+betterstudio-sdk = { path = ".." }
+clap.workspace = true
+# `betterstudio mcp` (decision 0008 rule 12): an MCP server over stdio only. No `macros`: the tools
+# are built at run time from `daemon.operations`.
+rmcp = { workspace = true, features = ["server", "transport-io"] }
+# The --json reports (decision 0008 rule 5).
+serde.workspace = true
+serde_json.workspace = true
+# The runtime the client side runs on; `daemon run` builds its own in betterstudio-core.
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+
+[features]
+# Test-only (spec §24): builds the fake Studio MCP server below. The dev-dependency on this
+# crate turns it on for this crate's own tests, so `cargo build`, `cargo install` and every
+# shipped (release) build leave out the fake.
+test-support = []
+
+[dev-dependencies]
+# This crate itself, with its test-only feature on, for its own tests (see [features]).
+betterstudio-cli = { path = ".", features = ["test-support"] }
+# Drives `betterstudio mcp` as a real MCP client would: started as a child, spoken to over stdio.
+rmcp = { workspace = true, features = ["client", "transport-child-process"] }
+tempfile.workspace = true
+
+# Test-only, built only with the test-support feature: the fake Studio MCP server, built from the
+# adapter's test source (no copy), so the CLI's tests can start it through
+# BETTERSTUDIO_STUDIO_MCP: Cargo gives integration tests the paths of their own package's
+# binaries only. Nothing ships or starts it outside tests.
+[[bin]]
+name = "betterstudio-cli-fake-studio-mcp"
+path = "../../adapters/studio/tests/support/fake_studio_mcp.rs"
+required-features = ["test-support"]
+test = false
+bench = false
+doc = false

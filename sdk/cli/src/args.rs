@@ -1,0 +1,293 @@
+//! The command line (decision 0008 rules 3–6): every command, its flags and its help. Help lists
+//! the commands under "Read-only" and "Changes something", so a person sees at a glance which
+//! commands change things.
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+/// What every exit code means (decision 0008 rule 6), shown at the end of the help.
+pub const EXIT_CODES: &str = "\
+Exit codes:
+  0  success
+  1  failed for another reason (timeout, internal error, a file that couldn't be written)
+  2  the request is wrong (bad arguments or --input, not a project, unknown operation)
+  3  the daemon isn't running or can't be reached
+  4  the outcome needs a readback (partially applied, or a change is unknown)
+  5  refused (permission denied, or approval required)
+  6  conflict (stale revision)
+  7  Studio isn't available (not connected, or a capability is missing)
+  8  doctor found something not ready
+`daemon run` exits like betterstudio-daemon instead: 0 stopped, 1 couldn't start,
+3 already running.
+
+With --json, every command prints exactly one JSON value on stdout.";
+
+/// The top-level help: the command list grouped by what each command can change (decision 0008
+/// rule 3), then the options and the exit codes. A test checks that every command appears in
+/// exactly one group.
+pub const TOP_TEMPLATE: &str = "\
+{about-with-newline}
+{usage-heading} {usage}
+
+Read-only commands (they change nothing and never start the daemon):
+  doctor                 Check what's ready, what isn't and what to do next
+  sync status            Show what the daemon tracks for this project's Studio
+  daemon status          Show whether the daemon is running, and its version
+  op list                List every operation the daemon offers
+  op describe <name>     Show one operation and its input and output schemas
+  op run <name>          Run an operation in a read-only session
+
+Commands that change something:
+  connect                Set up a game folder (only with --init or your yes), start the
+                         daemon if needed and choose which Studio BetterStudio talks to
+  daemon start           Start the daemon in the background
+  daemon stop            Stop the daemon, ending every session
+  daemon run             Run the daemon in the foreground
+  op run --write <name>  Run an operation, letting it change the project or Studio
+  mcp                    Serve the operations to an MCP client (such as Claude Code) over
+                         stdin and stdout; starts the daemon if needed
+
+Options:
+{options}{after-help}";
+
+/// BetterStudio's command-line front door to the core daemon.
+#[derive(Debug, Parser)]
+#[command(
+    name = "betterstudio",
+    version,
+    about,
+    help_template = TOP_TEMPLATE,
+    after_help = EXIT_CODES,
+    subcommand_value_name = "COMMAND",
+)]
+pub struct Cli {
+    /// Print exactly one JSON value on stdout and nothing else there.
+    #[arg(long, global = true)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// Every top-level command.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// [read-only] Check what's ready, what isn't and what to do next. Never starts the daemon,
+    /// writes no file and adds nothing to Studio's undo history.
+    Doctor(ProjectArgs),
+    /// [changes something] Set up a game folder and choose which Studio BetterStudio talks to.
+    /// Initialises the folder only with --init or your yes, starts the daemon if needed, and
+    /// writes .betterstudio/studio.json.
+    Connect(ConnectArgs),
+    /// Script and instance sync.
+    #[command(subcommand)]
+    Sync(SyncCommand),
+    /// The BetterStudio daemon.
+    #[command(subcommand)]
+    Daemon(DaemonCommand),
+    /// Operations the daemon offers.
+    #[command(subcommand)]
+    Op(OpCommand),
+    /// [changes something] Serve BetterStudio's operations to an MCP client over stdin and
+    /// stdout, for the client to start as a child process. Starts the daemon if needed and holds
+    /// one session, read-write unless --read-only, so its client can change Studio. --json does
+    /// nothing here: stdout carries only MCP messages, and logs go to stderr.
+    Mcp(McpArgs),
+}
+
+/// `mcp`'s flags.
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    #[command(flatten)]
+    pub project: ProjectArgs,
+    /// Open a read-only session, so nothing the client asks for can change anything.
+    #[arg(long)]
+    pub read_only: bool,
+}
+
+/// `--project`, for commands that work on one project.
+#[derive(Debug, Args)]
+pub struct ProjectArgs {
+    /// The game folder (default: the current folder).
+    #[arg(long, value_name = "FOLDER")]
+    pub project: Option<PathBuf>,
+}
+
+/// The highest access a new project file allows agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub enum MaxAccess {
+    /// Agents may only read.
+    ReadOnly,
+    /// Agents may also change the project and Studio.
+    ReadWrite,
+}
+
+/// `connect`'s flags.
+#[derive(Debug, Args)]
+pub struct ConnectArgs {
+    #[command(flatten)]
+    pub project: ProjectArgs,
+    /// The Studio to talk to, by the id `doctor` or `connect` lists. Without it, connect asks on
+    /// a terminal; with --json it stops (exit 2) and lists the Studios.
+    #[arg(long, value_name = "ID")]
+    pub studio: Option<String>,
+    /// Initialise the folder if it isn't a BetterStudio project yet (writes only .betterstudio/).
+    /// Needed when connect can't ask, such as with --json.
+    #[arg(long)]
+    pub init: bool,
+    /// With --init: the highest access the new project file allows agents.
+    #[arg(long, value_enum, value_name = "LEVEL", default_value = "read_write")]
+    pub max_access: MaxAccess,
+}
+
+/// `sync` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum SyncCommand {
+    /// [read-only] Show the Studio instances the daemon tracks, with their revisions. Script
+    /// sync arrives in roadmap 1.6. Never starts the daemon.
+    Status(ProjectArgs),
+}
+
+/// `daemon` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum DaemonCommand {
+    /// [changes something] Run the daemon in the foreground until Ctrl-C or `daemon stop`.
+    /// Exits like betterstudio-daemon: 0 stopped, 1 couldn't start, 3 already running (here 3
+    /// doesn't mean "not running").
+    Run,
+    /// [changes something] Start the daemon in the background if it isn't running, and wait
+    /// until it answers (up to 10 seconds). Exits 0 if it was already running.
+    Start,
+    /// [changes something] Stop the daemon, ending every session of every project, and wait
+    /// until it has stopped (up to 15 seconds). Exits 3 if it wasn't running.
+    Stop,
+    /// [read-only] Show whether the daemon is running, its version, sessions and uptime. Never
+    /// starts it; exits 3 if it isn't running.
+    Status,
+}
+
+/// `op` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum OpCommand {
+    /// [read-only] List every operation the daemon offers, grouped by whether it changes
+    /// something.
+    List,
+    /// [read-only] Show one operation: what it does, its side effects, cost, duration, and its
+    /// input and output schemas.
+    Describe(DescribeArgs),
+    /// Run one operation. [read-only] by default: the session is read-only, so an operation that
+    /// changes something is refused (exit 5). [changes something] with --write. A daemon.*
+    /// operation runs only if it is read-only, even with --write: stop the daemon with
+    /// `betterstudio daemon stop`.
+    Run(RunArgs),
+}
+
+/// `op describe`'s arguments.
+#[derive(Debug, Args)]
+pub struct DescribeArgs {
+    /// The operation's name, such as studio.read.
+    pub name: String,
+    /// Which version (default: the newest the daemon offers).
+    #[arg(long, value_name = "N")]
+    pub version: Option<u32>,
+}
+
+/// `op run`'s arguments.
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    /// The operation's name, such as studio.read.
+    pub name: String,
+    /// Which version of its input and output to speak.
+    #[arg(long, value_name = "N", default_value_t = 1)]
+    pub version: u32,
+    /// The input: a JSON object, `@file` to read one from a file, or `@-` for stdin
+    /// (default: {}). A studio_id left out is filled from .betterstudio/studio.json when the
+    /// operation requires one.
+    #[arg(long, value_name = "JSON|@FILE")]
+    pub input: Option<String>,
+    /// Plan only: report the changes the operation would make and apply none.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Stop with a conflict (exit 6) if the current revision isn't this one.
+    #[arg(long, value_name = "REVISION")]
+    pub expected_revision: Option<String>,
+    /// Apply at most once per project; a repeat gets the first result.
+    #[arg(long, value_name = "KEY")]
+    pub idempotency_key: Option<String>,
+    /// Open a read-write session, so the operation may change the project or Studio. Without
+    /// it, nothing can change.
+    #[arg(long)]
+    pub write: bool,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// Every leaf command, as `group sub` paths.
+    fn leaves() -> Vec<(String, String)> {
+        fn walk(prefix: &str, command: &clap::Command, out: &mut Vec<(String, String)>) {
+            for sub in command.get_subcommands() {
+                let path = format!("{prefix}{}", sub.get_name()).trim().to_string();
+                if sub.has_subcommands() {
+                    walk(&format!("{path} "), sub, out);
+                } else {
+                    let about = sub.get_about().map(|a| a.to_string()).unwrap_or_default();
+                    out.push((path, about));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk("", &Cli::command(), &mut out);
+        out
+    }
+
+    #[test]
+    fn help_lists_every_command_under_read_only_or_changes_something() {
+        let (read_only, changes) = TOP_TEMPLATE
+            .split_once("Commands that change something:")
+            .unwrap();
+        let read_only = read_only.split_once("Read-only commands").unwrap().1;
+        let changes = changes.split_once("Options:").unwrap().0;
+        let listed = |group: &str, path: &str| {
+            group
+                .lines()
+                .filter(|line| {
+                    line.strip_prefix("  ")
+                        .and_then(|rest| rest.strip_prefix(path))
+                        .is_some_and(|rest| rest.starts_with(' '))
+                })
+                .count()
+        };
+        let all = leaves();
+        assert!(all.len() >= 7, "{all:?}");
+        for (path, about) in all {
+            let (r, c) = (listed(read_only, &path), listed(changes, &path));
+            if path == "op run" {
+                // Read-only by default, changing with --write: listed once in each group.
+                assert_eq!((r, c), (1, 1), "{path}");
+                assert!(about.contains("[read-only]") && about.contains("[changes something]"));
+            } else {
+                assert_eq!(r + c, 1, "{path} must be in exactly one group");
+                let tag = if r == 1 {
+                    "[read-only]"
+                } else {
+                    "[changes something]"
+                };
+                assert!(
+                    about.starts_with(tag),
+                    "{path}'s help starts with {tag}: {about}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_arguments_are_consistent() {
+        Cli::command().debug_assert();
+    }
+}

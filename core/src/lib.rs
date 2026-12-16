@@ -10,12 +10,15 @@
 //! - [`channel`]: the daemon's side of the channel: socket or named pipe, handshake, frames
 //!   (0006 rules 2–5).
 //! - [`state`]: daemon-wide state, including the shutdown flag (0006 rule 5).
+//! - [`daemon`]: the daemon's entry point, shared by `betterstudio-daemon` and the CLI (0008
+//!   rule 2).
 
 // Decision 0003: on Windows, only the MSVC toolchain is supported.
 #[cfg(all(windows, not(target_env = "msvc")))]
 compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
 
 pub mod channel;
+pub mod daemon;
 pub mod dispatch;
 pub mod ops;
 pub mod paths;

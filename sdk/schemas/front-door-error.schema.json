@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ErrorReport",
+  "description": "What a front door prints with `--json` when it fails before it has anything else to print: a\nusage error, a daemon that isn't running, a file it couldn't read (decision 0008 rule 5).",
+  "type": "object",
+  "properties": {
+    "error": {
+      "description": "What went wrong.",
+      "$ref": "#/$defs/ErrorBody"
+    }
+  },
+  "required": [
+    "error"
+  ],
+  "$defs": {
+    "ErrorBody": {
+      "description": "One front-door error: a 0005 code and a message.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "description": "What kind of error, for programs. `not_connected` here means either the daemon couldn't\nbe reached and nothing was sent (exit 3), or a change's connection broke or timed out\nafter it was sent, so its outcome is unknown and needs a readback (exit 4).",
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "description": "What happened and what to do next, for people.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "ErrorCode": {
+      "description": "What kind of error (0005 rule 5). Partial failure is not a code: it is status\n`partially_applied` plus an error saying what stopped it.",
+      "oneOf": [
+        {
+          "description": "`capability_unavailable`: the destination can't do this, for example a missing tool or\nan older Studio build (§23).",
+          "type": "string",
+          "const": "capability_unavailable"
+        },
+        {
+          "description": "`permission_denied`: the session, the project settings or the destination refused (§23).",
+          "type": "string",
+          "const": "permission_denied"
+        },
+        {
+          "description": "`not_connected`: the destination isn't reachable (§23). If the connection dropped\npartway, a change that may or may not have landed is `unknown`.",
+          "type": "string",
+          "const": "not_connected"
+        },
+        {
+          "description": "`stale_revision`: `expected_revision` didn't match: a conflict, and the mutation stopped;\n`changes` says what landed before it was found\n(§13.6, §23).",
+          "type": "string",
+          "const": "stale_revision"
+        },
+        {
+          "description": "`invalid_request`: the envelope or the operation's input is malformed (§13.6).",
+          "type": "string",
+          "const": "invalid_request"
+        },
+        {
+          "description": "`unknown_operation`: no operation has this name.",
+          "type": "string",
+          "const": "unknown_operation"
+        },
+        {
+          "description": "`unsupported_version`: the operation or envelope version isn't supported.",
+          "type": "string",
+          "const": "unsupported_version"
+        },
+        {
+          "description": "`path_outside_project`: a path resolves outside the project's configured roots (§13.6).",
+          "type": "string",
+          "const": "path_outside_project"
+        },
+        {
+          "description": "`approval_required`: the action needs a person's separate approval, such as an upload or\npublish (§13.6).",
+          "type": "string",
+          "const": "approval_required"
+        },
+        {
+          "description": "`timeout`: the operation ran out of time; `changes` says what happened, and a change\nthat may or may not have landed is `unknown` (§13.6).",
+          "type": "string",
+          "const": "timeout"
+        },
+        {
+          "description": "`internal`: a bug or unexpected failure inside BetterStudio.",
+          "type": "string",
+          "const": "internal"
+        }
+      ]
+    }
+  }
+}

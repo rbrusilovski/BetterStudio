@@ -4,6 +4,9 @@
 //! - [`AccessLevel`]: what a session may do (0006 rule 8).
 //! - [`OperationDescriptor`]: how the registry describes an operation to both front doors, with
 //!   its [`SideEffects`] and [`DurationClass`] (0006 rule 9, spec §13.3).
+//! - [`OperationList`]: every descriptor, as `daemon.operations` returns them (0008 rule 11).
+//! - [`StudioChoice`]: the Studio a person chose with `betterstudio connect`,
+//!   `.betterstudio/studio.json` (0008 rule 8).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -119,4 +122,42 @@ pub struct OperationDescriptor {
     pub input_schema: Value,
     /// The JSON Schema of its `output`, generated from its output type.
     pub output_schema: Value,
+}
+
+/// What `daemon.operations` returns (decision 0008 rule 11): every registered operation's
+/// descriptor, with its input and output schemas, sorted by name, then version. Both front doors
+/// build their lists of operations from it (decision 0006 rule 9).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OperationList {
+    /// Every registered operation, sorted by name, then version.
+    pub operations: Vec<OperationDescriptor>,
+}
+
+/// The only `format_version` of [`StudioChoice`] this crate reads and writes.
+pub const STUDIO_CHOICE_FORMAT_VERSION: u32 = 1;
+
+/// The file inside the project's `.betterstudio/` folder that holds the [`StudioChoice`].
+pub const STUDIO_CHOICE_FILE: &str = "studio.json";
+
+/// The Studio a person chose with `betterstudio connect`, remembered in
+/// `.betterstudio/studio.json` (decision 0008 rule 8). Both front doors fill `studio_id` from it
+/// into a request whose operation's input requires one and leaves it out; nothing else reads it.
+/// The names are what the probe showed when the person chose, for people only. Unknown fields
+/// are refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StudioChoice {
+    /// The file's format; `1` today. Any other value is refused.
+    #[schemars(range(min = 1, max = 4_294_967_295u32))]
+    pub format_version: u32,
+    /// The chosen Studio's id, as `studio.probe` listed it. Studio gives a new one when its
+    /// place closes or it restarts, so the choice can go stale.
+    #[schemars(length(min = 1))]
+    pub studio_id: String,
+    /// The Studio's name as the probe listed it, when it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub studio_name: Option<String>,
+    /// The open place's name as the probe read it, when it read one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place_name: Option<String>,
 }
