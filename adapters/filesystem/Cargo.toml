@@ -17,6 +17,13 @@ sha2 = { version = "0.11", default-features = false }
 # The read-only `git` child process, with a timeout and an output cap (decision 0009 rule 10).
 tokio = { workspace = true, features = ["process", "time", "io-util"] }
 
+[features]
+# Test-only: hooks that let tests run a stand-in for `git` with a short timeout. Only the
+# dev-dependency on this crate below turns it on, so shipped builds leave the hooks out.
+test-support = []
+
 [dev-dependencies]
+# This crate itself, with its test-only feature on, for its own tests (see [features]).
+betterstudio-adapter-filesystem = { path = ".", features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros"] }

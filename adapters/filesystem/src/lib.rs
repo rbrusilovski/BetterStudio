@@ -7,6 +7,7 @@
 //! - [`mapping`]: which Studio script each script file becomes, for Rojo or a declared Script
 //!   Sync mapping, and back (0009 rules 3–5).
 //! - [`revision`]: file revisions and the one comparison rule (0009 rule 6).
+//! - [`git`]: each file's Git state and `HEAD`, through read-only `git` commands (0009 rule 10).
 //! - [`write`]: the atomic script write that refuses stale or out-of-root paths (0009 rule 9).
 //!
 //! It depends on `betterstudio-protocol` only, never on core or the Studio adapter, and never
@@ -19,11 +20,13 @@
 #[cfg(all(windows, not(target_env = "msvc")))]
 compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
 
+pub mod git;
 pub mod mapping;
 pub mod revision;
 pub mod roots;
 pub mod write;
 
+pub use git::{Git, GitReport, GitState, GitUnavailable};
 pub use mapping::{
     FileEntry, FileMapping, MappedScript, Mapping, MappingError, MappingWarning, RunContext,
     ScriptClass, SyncTool, UnmappedReason, WarningReason,
