@@ -1,5 +1,3 @@
 # adapters/filesystem
 
-Filesystem adapter: ownership, sync and Git integration.
-
-Empty until its roadmap work starts. Layout and conventions: [decision 0004](../../docs/decisions/0004-repo-layout-and-conventions.md).
+The filesystem adapter, crate `betterstudio-adapter-filesystem` (spec §26: ownership, sync and Git integration). It owns everything BetterStudio knows about a game's script files: reading the project's mapping (a Rojo project file, or a Script Sync mapping declared in `.betterstudio/sync.json`) to say which Studio script each file becomes, file revisions (`file:sha256:<hex>`) and the one rule for comparing a file with Studio's text, atomic script writes that refuse stale or out-of-root paths, and each file's Git state through read-only `git` commands. It depends only on `betterstudio-protocol`; path checks come from core through the `RootCheck` trait, and it never runs Rojo, Script Sync or any program a mapping names. The design is [decision 0009](../../docs/decisions/0009-script-sync.md); layout and conventions are [decision 0004](../../docs/decisions/0004-repo-layout-and-conventions.md).
