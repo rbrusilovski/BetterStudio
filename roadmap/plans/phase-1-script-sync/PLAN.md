@@ -113,8 +113,8 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 6.3 | Live run on Windows | [~] | NOT RUN: Rik's call 2026-12-16 to go ahead without it; Tay's results to follow (Rik) |
 | 7.1 | Full local check and push | [x] | CHAIN-OK at 22824b5: 641 passed; preserve_order 48 passed; schemas up to date |
 | 7.2 | Open the PR (or finish the draft) | [x] | PR #16, body final, completes 1.6 |
-| 7.3 | Boss review and deep PR review (standard) | [~] | checklist 12/12; deep review requested from the review thread |
-| 7.4 | Update the progress sheet | [ ] | |
+| 7.3 | Boss review and deep PR review (standard) | [~] | checklist 12/12; PR ready, CI green at a09b59c; deep review requested from the review thread |
+| 7.4 | Update the progress sheet | [x] | row 1.6 read back: Agent committed (waiting for review), Rik, PR #16, Dec 16, 2026 |
 | 7.5 | Hand off to Tay and close out | [ ] | |
 
 ## Human checkpoints
