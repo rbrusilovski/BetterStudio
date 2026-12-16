@@ -89,8 +89,8 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 1.1 | Draft decision 0008 | [x] | docs/decisions/0008 at 9033013; status proposed, 15 rules, template headings match |
 | 1.2 | Check the draft against the spec and 0003–0007 | [x] | 26/26 terms found (worker-1.4a report); no accepted record changed |
 | 2.1 | Daemon entry point in the core library (mechanical move) | [x] | 293a02d mechanical move; `--test daemon` 20 passed before and after |
-| 2.2 | `daemon.operations` | [~] | eb74336; Linux PASS (lib 8, e2e 2); Windows/macOS from CI pending |
-| 2.3 | `sync.status` | [~] | 4b3497b, 5dbbcf4; Linux PASS (lib 4, studio 3); Windows/macOS from CI pending |
+| 2.2 | `daemon.operations` | [x] | eb74336; Linux PASS; CI run 49687252974 (5b7e371) Windows + macOS PASS |
+| 2.3 | `sync.status` | [x] | 4b3497b, 5dbbcf4; Linux PASS; CI run 49687252974 (5b7e371) Windows + macOS PASS |
 | 3.1 | `betterstudio-cli` crate and `clap` (mechanical) | [x] | f98604b mechanical scaffold + clap 4.6.10; `betterstudio --help` exit 0 |
 | 3.2 | Shared front-door layer and exit codes | [~] | d911b8f; Linux PASS (`frontdoor` 11 passed); Windows/macOS from CI pending |
 | 3.3 | `op list`, `op describe`, `op run` | [~] | adc2d97; Linux PASS (`op_` 14 passed); Windows/macOS from CI pending |

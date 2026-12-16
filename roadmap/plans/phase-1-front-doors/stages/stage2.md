@@ -50,13 +50,13 @@
 - *Pass signal:* `test result: ok`, and the test asserts the operation-name list and schema equality (not only a count).
 
 **Completion criteria:**
-- [ ] Test passes; the list names every builtin operation and nothing else
-- [ ] Works on a control connection and a project session; a `read_only` session may call it
-- [ ] `cargo run -p betterstudio-sdk --bin gen-schemas` leaves the tree clean after the schema commit
+- [x] Test passes; the list names every builtin operation and nothing else
+- [x] Works on a control connection and a project session; a `read_only` session may call it
+- [x] `cargo run -p betterstudio-sdk --bin gen-schemas` leaves the tree clean after the schema commit
 
 **Status:** [~]
 
-**Notes:** Linux PASS: `cargo test -p betterstudio-core --locked operations` lib 8 passed, tests/daemon.rs 2 passed; boss re-ran the workspace: core daemon 21 passed. gen-schemas: 7 up to date. Windows and macOS: waiting on PR CI.
+**Notes:** PASS. Linux: `cargo test -p betterstudio-core --locked operations` lib 8, e2e 2. CI run 49687252974 at 5b7e371: rust (windows-latest) and rust (macos-latest) both show e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_connection ... ok and the ops::tests units ok, 0 FAILED.
 
 ---
 
@@ -77,10 +77,10 @@
 - *Pass signal:* `test result: ok`, with the revision equality and the zero-call count asserted.
 
 **Completion criteria:**
-- [ ] Test passes on Linux; CI's Windows and macOS jobs pass the same tests
-- [ ] The adapter change is read-only and starts nothing (checked by the zero-call assertion and by `git diff main -- adapters/studio/src` showing only the accessor and its test)
-- [ ] `scripts` is `not_available`; no field says `synced` or `verified`
+- [x] Test passes on Linux; CI's Windows and macOS jobs pass the same tests
+- [x] The adapter change is read-only and starts nothing (checked by the zero-call assertion and by `git diff main -- adapters/studio/src` showing only the accessor and its test)
+- [x] `scripts` is `not_available`; no field says `synced` or `verified`
 
 **Status:** [~]
 
-**Notes:** Linux PASS: `cargo test -p betterstudio-core --locked sync_status` lib 4, tests/studio.rs 3; fake server request log unchanged by sync.status; adapters diff only revisions.rs accessor + test. Windows and macOS: waiting on PR CI.
+**Notes:** PASS. Linux: lib 4, tests/studio.rs 3. CI run 49687252974 at 5b7e371: Windows and macOS logs show e2e_sync_status_after_a_read_and_a_write_reports_the_writes_revision_without_calling_studio, _is_refused_on_a_control_connection, _lists_nothing_before_any_read_and_starts_no_server ... ok; 0 FAILED.
