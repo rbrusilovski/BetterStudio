@@ -25,8 +25,10 @@ The by-hand check for roadmap 1.4 and 1.5 (plan stage 6): the `betterstudio` CLI
    ```
 
    ```powershell
-   New-Item -ItemType Directory -Force "$env:TEMP\bs-live" | Out-Null; Set-Location "$env:TEMP\bs-live"   # Windows
+   $live = Join-Path (Get-Item $env:TEMP).FullName "bs-live"; New-Item -ItemType Directory -Force $live | Out-Null; Set-Location $live   # Windows
    ```
+
+   On Windows, `(Get-Item $env:TEMP).FullName` turns an 8.3 short path such as `C:\Users\ABCDEF~1\…` (a user name with a space) into the full one: in Windows PowerShell 5.1, `Set-Location` on the short form fails and the steps would then run in the wrong folder. Check with `Get-Location` that you are in `bs-live`.
 
    Run every step below **in that folder**.
 

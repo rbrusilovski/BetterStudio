@@ -50,7 +50,7 @@ claude mcp add --transport stdio betterstudio -- betterstudio mcp --project <abs
 
 - Everything after `--` is the command Claude Code runs, passed untouched, so `--project` reaches `betterstudio`. Give the folder's absolute path, so the server doesn't depend on the folder Claude Code starts it in.
 - Without `--scope` the server is added in Claude Code's default **local** scope: only for the folder you ran the command in, stored in your own `~/.claude.json`, not in the repo. Don't use `--scope project` for a real game: it writes `.mcp.json` into the project, with your path in it.
-- If `betterstudio` isn't on `PATH`, give its full path instead (for a build, `<repo>/target/debug/betterstudio`).
+- If `betterstudio` isn't on `PATH`, give its full path instead (for a build, `<repo>/target/debug/betterstudio`). On Windows, rustup doesn't always add `%USERPROFILE%\.cargo\bin` to `PATH` (check with `Get-Command betterstudio`); if it's missing, register `"$env:USERPROFILE\.cargo\bin\betterstudio.exe"`, or add that folder to `PATH` and open a new terminal.
 - Add `--read-only` after `mcp` for a server that can only read.
 
 Check it with `claude mcp get betterstudio` (or `claude mcp list`), and inside Claude Code with `/mcp`. Remove it with `claude mcp remove betterstudio`. The server starts the BetterStudio daemon if none is running; the daemon keeps running after Claude Code exits, until `betterstudio daemon stop`.
