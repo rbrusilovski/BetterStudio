@@ -31,6 +31,7 @@ pub const TOP_TEMPLATE: &str = "\
 {usage-heading} {usage}
 
 Read-only commands (they change nothing and never start the daemon):
+  doctor                 Check what's ready, what isn't and what to do next
   daemon status          Show whether the daemon is running, and its version
   op list                List every operation the daemon offers
   op describe <name>     Show one operation and its input and output schemas
@@ -66,6 +67,9 @@ pub struct Cli {
 /// Every top-level command.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// [read-only] Check what's ready, what isn't and what to do next. Never starts the daemon,
+    /// writes no file and adds nothing to Studio's undo history.
+    Doctor(ProjectArgs),
     /// The BetterStudio daemon.
     #[command(subcommand)]
     Daemon(DaemonCommand),
