@@ -207,13 +207,17 @@ fn mcp_session_stdout_carries_only_mcp_messages_and_stdin_close_exits_0() {
         writeln!(stdin, "{message}").unwrap();
     }
     stdin.flush().unwrap();
-    // Read stdout until every request has an answer, then close stdin.
-    let mut stdout = child.stdout.take().unwrap();
+    // Read stdout line by line until every request has an answer, then close stdin.
+    let stdout = child.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stdout.read_to_string(&mut text);
-        let _ = tx.send(text);
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
     });
     let mut stderr = child.stderr.take().unwrap();
     let (etx, erx) = std::sync::mpsc::channel();
@@ -222,12 +226,19 @@ fn mcp_session_stdout_carries_only_mcp_messages_and_stdin_close_exits_0() {
         let _ = stderr.read_to_string(&mut text);
         let _ = etx.send(text);
     });
-    // Give the server time to answer, then close stdin: it must exit 0 on its own.
     let deadline = Instant::now() + TIMEOUT;
-    while env.fake.count("luau set_properties") == 0 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
+    let mut lines = Vec::new();
+    while lines.len() < 6 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(line) => lines.push(line),
+            Err(_) => {
+                let _ = child.kill();
+                panic!("only {} answers within {TIMEOUT:?}: {lines:?}", lines.len());
+            }
+        }
     }
-    std::thread::sleep(Duration::from_millis(500));
+    // Closing stdin must make it exit 0 on its own.
     drop(stdin);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -240,10 +251,14 @@ fn mcp_session_stdout_carries_only_mcp_messages_and_stdin_close_exits_0() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(status.code(), Some(0));
-    let out = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    // Nothing more after the answers: the reader ends when stdout closes.
+    while let Ok(line) = rx.recv_timeout(Duration::from_secs(10)) {
+        lines.push(line);
+    }
     let err = erx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let out = lines.join("\n");
     let mut answered = Vec::new();
-    for line in out.lines() {
+    for line in &lines {
         let message: Value = serde_json::from_str(line)
             .unwrap_or_else(|e| panic!("a stdout line that isn't JSON ({e}): {line:?}"));
         assert_eq!(message["jsonrpc"], "2.0", "{line}");
