@@ -324,6 +324,20 @@ impl Env {
         run.json()["status"]["sessions"].as_u64().unwrap()
     }
 
+    /// Polls [`Env::sessions`] until it is `n` or [`TIMEOUT`] passes, and returns the last count:
+    /// the daemon drops a closed session asynchronously, so one read right after a client exits
+    /// can still count it.
+    pub fn wait_sessions(&self, n: u64) -> u64 {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let count = self.sessions();
+            if count == n || Instant::now() >= deadline {
+                return count;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Starts `betterstudio mcp --project <folder> <extra>` as an MCP client would, with
     /// `rmcp`'s own client over the child's stdin and stdout, and waits for `initialize`.
     pub async fn mcp(&self, folder: &Path, extra: &[&str]) -> McpClient {

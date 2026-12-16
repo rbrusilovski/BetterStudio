@@ -79,7 +79,11 @@ fn mcp_session_initialize_then_one_session_while_it_runs_and_none_after() {
         mcp.close().await;
         assert!(!process_exists(pid), "the server exited");
     });
-    assert_eq!(env.sessions(), 0, "no session after the client closed");
+    assert_eq!(
+        env.wait_sessions(0),
+        0,
+        "no session after the client closed"
+    );
     daemon.stop();
 }
 
@@ -137,7 +141,7 @@ fn mcp_session_starts_the_daemon_when_none_answers() {
     });
     // The daemon outlives the server, like one `connect` started; the person stops it.
     assert!(env.answers());
-    assert_eq!(env.sessions(), 0);
+    assert_eq!(env.wait_sessions(0), 0);
     env.stop_and_check();
 }
 
@@ -282,7 +286,7 @@ fn mcp_session_stdout_carries_only_mcp_messages_and_stdin_close_exits_0() {
     assert!(!err.contains(&folder), "{err}");
     assert!(!err.contains("Transparency"), "{err}");
     assert!(err.contains("session open (read_write)"), "{err}");
-    assert_eq!(env.sessions(), 0);
+    assert_eq!(env.wait_sessions(0), 0);
     daemon.stop();
 }
 
@@ -477,6 +481,37 @@ fn mcp_tools_results_carry_the_envelope_and_is_error_follows_failed() {
         assert_eq!(result.is_error, Some(false), "{result:?}");
         assert_eq!(structured(&result)["dry_run"], true);
         assert_eq!(env.fake.count("luau set_properties"), 1, "nothing sent");
+        mcp.close().await;
+    });
+    daemon.stop();
+}
+
+#[test]
+fn mcp_tools_a_partially_applied_change_is_not_an_error_result() {
+    // Decision 0008 rule 14: isError follows `failed` only; a partial change is a result the
+    // agent must read, not an error.
+    let env = Env::with_scenario("write_partial");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    runtime().block_on(async {
+        let mcp = env.mcp(project.path(), &[]).await;
+        let read = mcp.call("scene_read", read_args()).await;
+        assert_eq!(read.is_error, Some(false), "{read:?}");
+        let change = json!({
+            "operation": "studio.set_properties",
+            "input": {
+                "path": ROUND_TRIP,
+                "properties": { "Anchored": false, "Reflectance": 0.25, "Transparency": 0.5 }
+            }
+        });
+        let result = mcp.call("scene_change", change).await;
+        assert_eq!(result.is_error, Some(false), "{result:?}");
+        assert_eq!(
+            structured(&result)["status"],
+            "partially_applied",
+            "{result:?}"
+        );
+        assert_eq!(env.fake.count("luau set_properties"), 1);
         mcp.close().await;
     });
     daemon.stop();
