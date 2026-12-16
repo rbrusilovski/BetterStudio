@@ -95,5 +95,22 @@ pub fn adapter_with_timeout(
     betterstudio_adapter_studio::StudioAdapter::new(config)
 }
 
+/// [`adapter`], with the fake sync tool reading the mapping file `sync` (Phase 4.3).
+pub fn adapter_with_sync(
+    scenario: &str,
+    log: &LogDir,
+    sync: &Path,
+) -> betterstudio_adapter_studio::StudioAdapter {
+    use betterstudio_adapter_studio::connection::{ConnectionConfig, LaunchCommand, LaunchPlan};
+    let mut args = fake_args(scenario, log);
+    args.extend(["--sync".to_string(), sync.to_string_lossy().into_owned()]);
+    let mut config = ConnectionConfig::new(LaunchPlan::Command(
+        LaunchCommand::program(fake_bin()).with_args(args),
+    ));
+    config.call_timeout = std::time::Duration::from_secs(5);
+    config.init_timeout = std::time::Duration::from_secs(5);
+    betterstudio_adapter_studio::StudioAdapter::new(config)
+}
+
 /// The fake's one Studio.
 pub const STUDIO: &str = "<studio-id-1>";

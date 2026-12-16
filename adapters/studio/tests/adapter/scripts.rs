@@ -86,7 +86,7 @@ async fn scripts_read_back_byte_for_byte() {
         format_script_read(&door.source),
         recorded("script-read-entire-macos.json", "door")
     );
-    a.shutdown().await;
+    assert!(a.shutdown().await.exited);
 }
 
 #[tokio::test]
@@ -104,7 +104,7 @@ async fn scripts_keep_crlf_and_a_missing_final_newline() {
         .unwrap();
     assert_eq!(bare.source, "return 'no newline at the end'");
     assert_eq!(log.count(READ_ARGS), 2);
-    a.shutdown().await;
+    assert!(a.shutdown().await.exited);
 }
 
 #[tokio::test]
@@ -116,7 +116,7 @@ async fn scripts_read_issues_no_revision_or_baseline() {
         a.revisions().find_path(STUDIO, DOOR_LOGIC).is_none(),
         "script readback is tracked by file revision, not a Studio baseline (0009 rule 7)"
     );
-    a.shutdown().await;
+    assert!(a.shutdown().await.exited);
 }
 
 #[tokio::test]
@@ -133,7 +133,7 @@ async fn scripts_missing_path_is_invalid_request_before_script_read() {
     assert_eq!(d["reply"], "instance_not_found");
     assert_eq!(d["path"], "ServerScriptService.NoSuchScript");
     assert_eq!(log.count("tools/call script_read"), 0);
-    a.shutdown().await;
+    assert!(a.shutdown().await.exited);
 }
 
 #[tokio::test]
@@ -156,7 +156,7 @@ async fn scripts_non_script_is_invalid_request_from_script_read() {
         recorded("script-read-not-a-script-macos.json", "folder")
     );
     assert_eq!(log.count("tools/call script_read"), 1);
-    a.shutdown().await;
+    assert!(a.shutdown().await.exited);
 }
 
 #[tokio::test]
@@ -183,7 +183,7 @@ async fn scripts_ambiguous_path_is_refused_before_script_read() {
                 "{scenario} {path}"
             );
             assert_eq!(log.count("tools/call script_read"), 0, "{scenario} {path}");
-            a.shutdown().await;
+            assert!(a.shutdown().await.exited);
         }
     }
 }
@@ -199,7 +199,7 @@ async fn scripts_unknown_studio_is_not_connected() {
     assert_eq!(e.code, ErrorCode::NotConnected);
     assert!(e.retriable);
     assert!(e.details.unwrap()["studio_text"].is_string());
-    a.shutdown().await;
+    assert!(a.shutdown().await.exited);
 }
 
 #[tokio::test]
@@ -220,7 +220,7 @@ async fn scripts_unnumbered_reply_is_unexpected_reply() {
             .starts_with("--!strict\n")
     );
     assert!(!e.message.contains("strict"));
-    a.shutdown().await;
+    assert!(a.shutdown().await.exited);
 }
 
 #[tokio::test]
@@ -232,7 +232,7 @@ async fn scripts_bad_input_is_refused_before_anything_starts() {
         assert_eq!(e.code, ErrorCode::InvalidRequest);
     }
     assert_eq!(a.server_starts(), 0);
-    a.shutdown().await;
+    assert!(a.shutdown().await.exited);
 }
 
 #[tokio::test]
@@ -277,7 +277,7 @@ async fn scripts_without_script_read_turn_off_only_script_readback() {
     };
     let outcome = a.set_properties(&write, Some(&current), false).await;
     assert_eq!(outcome.status(), Status::Succeeded, "{:#?}", outcome.errors);
-    a.shutdown().await;
+    assert!(a.shutdown().await.exited);
 }
 
 // Phase 4.2: the integration check (decision 0009 rule 8).
@@ -294,7 +294,7 @@ async fn integration(
         .check_integration(STUDIO, path, class, run_context)
         .await
         .unwrap_or_else(|e| panic!("{path}: {e:#?}"));
-    a.shutdown().await;
+    assert!(a.shutdown().await.exited);
     (got, log)
 }
 
@@ -383,7 +383,7 @@ async fn integration_of_an_ambiguous_path_is_an_error() {
             .unwrap_err();
         assert_eq!(e.code, ErrorCode::InvalidRequest, "{scenario}");
         assert_eq!(reason(&e), "ambiguous_path", "{scenario}");
-        a.shutdown().await;
+        assert!(a.shutdown().await.exited);
     }
 }
 
@@ -396,7 +396,7 @@ async fn integration_errors_are_not_connected_and_contract() {
         .await
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::NotConnected);
-    a.shutdown().await;
+    assert!(a.shutdown().await.exited);
     let log = LogDir::new();
     let a = adapter("script_read_missing", &log);
     let e = a
@@ -405,7 +405,7 @@ async fn integration_errors_are_not_connected_and_contract() {
         .unwrap_err();
     assert_eq!(e.code, ErrorCode::CapabilityUnavailable);
     assert_eq!(reason(&e), "contract");
-    a.shutdown().await;
+    assert!(a.shutdown().await.exited);
 }
 
 #[tokio::test]
@@ -445,5 +445,5 @@ async fn integration_from_a_readback_needs_no_second_call() {
         })
     );
     assert_eq!(log.count("tools/call inspect_instance"), 3);
-    a.shutdown().await;
+    assert!(a.shutdown().await.exited);
 }

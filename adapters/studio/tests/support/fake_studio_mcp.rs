@@ -23,21 +23,42 @@
 //!   `uniqueId`); `no_unique_id` (RoundTrip's reply has no `uniqueId`); and
 //!   `ignore_stdin_close`, which keeps running for a minute after its stdin closes;
 //!   `not_fixture`, whose one Studio has another place open (no fixture marker), for the live
-//!   tests' guard; and for script readback (roadmap 1.6), `script_read_missing` (the tool is
-//!   absent from the tool list) and `script_read_unnumbered` (`script_read` answers without line
-//!   numbers, a format change).
-//! - `script_read` answers as the 1.6 diagnostic recorded (D1, D2) for the fake's scripts (see
-//!   `Fake::build_scripts`), and logs `script_read args <names> entire=<flag>` after its
-//!   `tools/call` line so tests can check which arguments came.
+//!   tests' guard; and `script_read_unnumbered` (`script_read` answers without line numbers, a
+//!   format change). A scenario may add sync options after commas (roadmap 1.6, see below):
+//!   `sync_delay_ms=<n>`, `sync_never`, `studio_edit=<path>` (repeatable) and
+//!   `script_read_missing` (the tool is absent from the tool list), as in
+//!   `twins_matches,sync_never`; alone, they run with `normal`.
 //! - `--log <file>`: appends one line per received request (`initialize`, `tools/list`,
 //!   `tools/call <tool>`, and `luau set_properties` for the write template), plus `started` and
 //!   `pid <n>` when the process starts, so tests can count them across restarts and check that
 //!   no server is left running.
 //! - `--replay <file>`: with `replay`, a recorded reply file whose replies answer every call
 //!   (first reply with the same tool name, else the first reply).
+//! - `--sync <file>` (or `FAKE_STUDIO_SYNC`): turns on the fake sync tool with this mapping.
 //!
-//! The daemon starts its server with no arguments (`BETTERSTUDIO_STUDIO_MCP`), so the scenario
-//! and the log can also come from `BETTERSTUDIO_FAKE_SCENARIO` and `BETTERSTUDIO_FAKE_LOG`.
+//! The daemon starts its server with no arguments (`BETTERSTUDIO_STUDIO_MCP`), so the scenario,
+//! the log and the sync mapping can also come from `BETTERSTUDIO_FAKE_SCENARIO`,
+//! `BETTERSTUDIO_FAKE_LOG` and `FAKE_STUDIO_SYNC`.
+//!
+//! **Scripts** (roadmap 1.6): the fake holds the fixture's scripts with their recorded sources
+//! (see `Fake::build_scripts`), and `inspect_instance` and `script_read` answer for them in the
+//! shapes the 1.6 diagnostic recorded (D1, D2, D5). After its `tools/call` line, each
+//! `script_read` logs `script_read args <argument names> entire=<flag>`.
+//!
+//! **The fake sync tool** stands in for Script Sync or Rojo. Its mapping is a JSON file the test
+//! writes: `{"project": "<folder>", "scripts": [{"studio_path": "ServerScriptService.X",
+//! "file": "src/X.server.luau", "class_name": "Script", "run_context": "Server",
+//! "enabled": true}]}` (`run_context` and `enabled` optional; a new `Script` without one is
+//! `Legacy`). It syncs once at start, then before every `inspect_instance`, `search_game_tree`
+//! and `script_read`: each mapped file's current bytes become its script's source, creating the
+//! script (and Folders above it) for a new file; a missing file leaves Studio as it was; an
+//! instance already at the path keeps its class. It reads only files inside `project`
+//! (relative names, no `..`, links followed and checked), and logs `sync refused <file>` for any
+//! other. Options: `sync_delay_ms=<n>` (after the start, a change reaches Studio only `n` ms
+//! after the file's modification time), `sync_never` (after the start, nothing reaches Studio),
+//! `studio_edit=<path>` (a person typed `-- edited in Studio by a person` at the top of that
+//! script once it first synced; it no longer follows its file). It logs `sync started` and
+//! `sync delivered <studio path>`, never a source.
 //!
 //! Without a write scenario, the write template is emulated: a step whose baseline differs from
 //! the fake's world is a conflict (as the template's step 2; a `Vector3`, `Color3` or `CFrame`
@@ -100,6 +121,7 @@ fn main() {
         .or_else(|| env("BETTERSTUDIO_FAKE_SCENARIO"))
         .unwrap_or_else(|| "normal".into());
     let log = arg("--log").or_else(|| env("BETTERSTUDIO_FAKE_LOG"));
+    let sync = arg("--sync").or_else(|| env("FAKE_STUDIO_SYNC"));
     let replay = arg("--replay").map(|p| {
         let text = std::fs::read_to_string(&p).expect("read the --replay file");
         serde_json::from_str::<Value>(&text).expect("parse the --replay file")
@@ -107,6 +129,9 @@ fn main() {
     let mut fake = Fake::new(scenario, log, replay);
     fake.log("started");
     fake.log(&format!("pid {}", std::process::id()));
+    if let Some(file) = sync {
+        fake.start_sync(&file);
+    }
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -133,7 +158,17 @@ struct Instance {
 }
 
 struct Fake {
+    /// The scenario, without the sync options a comma-separated scenario may carry.
     scenario: String,
+    /// The sync options from the scenario.
+    options: SyncOptions,
+    /// The fake sync tool, when a test named a mapping.
+    sync: Option<SyncTool>,
+    /// Scripts a "person" edited in Studio (`studio_edit`): their source no longer follows
+    /// the file.
+    edited: std::collections::BTreeSet<String>,
+    /// Instances the sync tool created, for their made-up ids.
+    created: usize,
     log: Option<String>,
     replay: Option<Value>,
     /// Paths to instances, in the fake's one place.
@@ -147,8 +182,13 @@ struct Fake {
 
 impl Fake {
     fn new(scenario: String, log: Option<String>, replay: Option<Value>) -> Self {
+        let (scenario, options) = SyncOptions::parse(&scenario);
         let mut fake = Fake {
             scenario,
+            options,
+            sync: None,
+            edited: Default::default(),
+            created: 0,
             log,
             replay,
             world: BTreeMap::new(),
@@ -451,7 +491,7 @@ impl Fake {
             .unwrap()
             .iter()
             .filter(|t| !(self.scenario == "tool_missing" && t["name"] == "execute_luau"))
-            .filter(|t| !(self.scenario == "script_read_missing" && t["name"] == "script_read"))
+            .filter(|t| !(self.options.script_read_missing && t["name"] == "script_read"))
             .map(|t| {
                 let mut t = t.as_object().unwrap().clone();
                 // The fixtures keep a hash of each description, not its text.
@@ -564,6 +604,13 @@ impl Fake {
         let sid = args["studio_id"].as_str().unwrap_or("");
         if sid != STUDIO_ID || self.scenario == "no_studios" {
             return (true, Self::unknown_id_text());
+        }
+        if matches!(
+            tool,
+            "inspect_instance" | "search_game_tree" | "script_read"
+        ) {
+            // The sync tool moves files into Studio before Studio answers.
+            self.sync_now(false);
         }
         match tool {
             "inspect_instance" => self.inspect(args["path"].as_str().unwrap_or("")),
@@ -908,6 +955,235 @@ impl Fake {
             "own_cancelled"
         };
         answer(json!({ "steps": out, "recording": recording }))
+    }
+}
+
+/// The options a scenario may add, comma-separated, to any other scenario (roadmap 1.6 plan,
+/// Phase 4.3): `sync_delay_ms=<n>`, `sync_never`, `studio_edit=<path>` (repeatable) and
+/// `script_read_missing`.
+#[derive(Default)]
+struct SyncOptions {
+    delay: Option<std::time::Duration>,
+    never: bool,
+    studio_edits: Vec<String>,
+    script_read_missing: bool,
+}
+
+impl SyncOptions {
+    /// Splits `scenario` into its first other part (`normal` if none) and the sync options.
+    fn parse(scenario: &str) -> (String, SyncOptions) {
+        let mut options = SyncOptions::default();
+        let mut rest = Vec::new();
+        for part in scenario.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            if let Some(ms) = part.strip_prefix("sync_delay_ms=") {
+                let ms = ms.parse().expect("sync_delay_ms=<milliseconds>");
+                options.delay = Some(std::time::Duration::from_millis(ms));
+            } else if part == "sync_never" {
+                options.never = true;
+            } else if let Some(path) = part.strip_prefix("studio_edit=") {
+                options.studio_edits.push(path.to_string());
+            } else if part == "script_read_missing" {
+                options.script_read_missing = true;
+            } else {
+                rest.push(part);
+            }
+        }
+        let scenario = rest.first().copied().unwrap_or("normal").to_string();
+        (scenario, options)
+    }
+}
+
+/// The fake sync tool: a project folder and which file each script's source comes from.
+struct SyncTool {
+    /// The project folder, canonicalised. The fake reads no file outside it.
+    project: std::path::PathBuf,
+    scripts: Vec<SyncedScript>,
+}
+
+struct SyncedScript {
+    studio_path: String,
+    /// Relative to the project folder, with `/`.
+    file: String,
+    class: String,
+    run_context: Option<String>,
+    enabled: bool,
+}
+
+/// What a person typing in Studio puts at the top of a script (`studio_edit`).
+const STUDIO_EDIT_LINE: &str = "-- edited in Studio by a person\n";
+
+impl Fake {
+    /// Reads the sync mapping `file`: `{"project": "<folder>", "scripts": [{"studio_path",
+    /// "file", "class_name", "run_context"?, "enabled"?}]}`. `file` is relative to the project
+    /// folder. A mapping it can't read is logged (`sync mapping unreadable: …`) and the fake runs
+    /// without a sync tool. Then syncs once, as a sync tool already running when Studio opened.
+    fn start_sync(&mut self, file: &str) {
+        match read_mapping(file) {
+            Ok(tool) => {
+                self.sync = Some(tool);
+                self.log("sync started");
+                self.sync_now(true);
+            }
+            Err(why) => self.log(&format!("sync mapping unreadable: {why}")),
+        }
+    }
+
+    /// Moves each mapped file's current bytes into its script, as Script Sync or Rojo would:
+    /// creating the script (and missing folders above it) if the file is new, leaving Studio as
+    /// it was if the file is absent. `initial` is the sync at start, which ignores `sync_never`
+    /// and `sync_delay_ms`; after it, `sync_never` moves nothing and `sync_delay_ms=<n>` moves a
+    /// file only `n` ms after its modification time. A `studio_edit` script gets
+    /// [`STUDIO_EDIT_LINE`] above its file's text once, then no longer follows the file.
+    fn sync_now(&mut self, initial: bool) {
+        let Some(tool) = self.sync.take() else {
+            return;
+        };
+        if initial || !self.options.never {
+            for script in &tool.scripts {
+                self.sync_one(&tool.project, script, initial);
+            }
+        }
+        self.sync = Some(tool);
+    }
+
+    fn sync_one(&mut self, project: &std::path::Path, script: &SyncedScript, initial: bool) {
+        if self.edited.contains(&script.studio_path) {
+            return;
+        }
+        let path = match inside(project, &script.file) {
+            Err(()) => {
+                self.log(&format!("sync refused {}", script.file));
+                return;
+            }
+            // No file: Studio stays as it was.
+            Ok(None) => return,
+            Ok(Some(path)) => path,
+        };
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return;
+        };
+        if let (Some(delay), false) = (self.options.delay, initial) {
+            let age = meta
+                .modified()
+                .ok()
+                .and_then(|m| std::time::SystemTime::now().duration_since(m).ok())
+                .unwrap_or_default();
+            if age < delay {
+                return;
+            }
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let mut source = String::from_utf8_lossy(&bytes).into_owned();
+        if self.options.studio_edits.contains(&script.studio_path) {
+            source = format!("{STUDIO_EDIT_LINE}{source}");
+            self.edited.insert(script.studio_path.clone());
+        }
+        self.deliver(script, source);
+    }
+
+    /// Puts `source` into the script at the mapped path, creating it (and Folders above it)
+    /// if it isn't there. An instance already there keeps its class: a mapping can point at a
+    /// script of another class, as a person's place can.
+    fn deliver(&mut self, script: &SyncedScript, source: String) {
+        let path = script.studio_path.clone();
+        if let Some(existing) = self.world.get_mut(&path) {
+            existing[0]
+                .properties
+                .insert("Source".into(), json!(source));
+            self.log(&format!("sync delivered {path}"));
+            return;
+        }
+        let mut ancestor = path.as_str();
+        while let Some(parent) = parent_of(ancestor) {
+            if !self.world.contains_key(parent) {
+                let id = self.next_id();
+                let class = if parent.contains('.') {
+                    "Folder"
+                } else {
+                    parent
+                };
+                self.world.insert(
+                    parent.to_string(),
+                    vec![Instance {
+                        class: class.into(),
+                        unique_id: id,
+                        properties: Map::new(),
+                    }],
+                );
+            }
+            ancestor = parent;
+        }
+        let id = self.next_id();
+        let mut properties = Map::from_iter([
+            ("Source".to_string(), json!(source)),
+            ("UniqueId".to_string(), json!(id)),
+        ]);
+        if script.class != "ModuleScript" {
+            properties.insert("Enabled".into(), json!(script.enabled));
+            properties.insert("Disabled".into(), json!(!script.enabled));
+        }
+        if script.class == "Script" {
+            let rc = script.run_context.as_deref().unwrap_or("Legacy");
+            properties.insert("RunContext".into(), json!(format!("Enum.RunContext.{rc}")));
+        }
+        self.world.insert(
+            path.clone(),
+            vec![Instance {
+                class: script.class.clone(),
+                unique_id: id,
+                properties,
+            }],
+        );
+        self.log(&format!("sync delivered {path}"));
+    }
+
+    fn next_id(&mut self) -> String {
+        self.created += 1;
+        format!(
+            "54312ab6-a00e-6fc0-0b30-90f900000{:03x}",
+            0xb00 + self.created
+        )
+    }
+}
+
+fn read_mapping(file: &str) -> Result<SyncTool, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("can't read it: {e}"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("not JSON: {e}"))?;
+    let project = v["project"].as_str().ok_or("no project folder")?;
+    let project = std::fs::canonicalize(project).map_err(|e| format!("project folder: {e}"))?;
+    let mut scripts = Vec::new();
+    for entry in v["scripts"].as_array().ok_or("no scripts list")? {
+        let field = |k: &str| entry[k].as_str().map(str::to_string);
+        scripts.push(SyncedScript {
+            studio_path: field("studio_path").ok_or("a script without studio_path")?,
+            file: field("file").ok_or("a script without file")?,
+            class: field("class_name").ok_or("a script without class_name")?,
+            run_context: field("run_context"),
+            enabled: entry["enabled"].as_bool().unwrap_or(true),
+        });
+    }
+    Ok(SyncTool { project, scripts })
+}
+
+/// `file` under `project`, with links followed, if it exists (`Ok(None)` if it doesn't). `Err`
+/// for a name that isn't relative, holds `..`, or leads outside `project` once links are
+/// followed, so the fake never reads outside the folder the test named.
+fn inside(project: &std::path::Path, file: &str) -> Result<Option<std::path::PathBuf>, ()> {
+    use std::path::Component;
+    let relative = std::path::Path::new(file);
+    if file.is_empty()
+        || !relative
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(());
+    }
+    match std::fs::canonicalize(project.join(relative)) {
+        Ok(real) if real.starts_with(project) => Ok(Some(real)),
+        Ok(_) => Err(()),
+        Err(_) => Ok(None),
     }
 }
 
