@@ -64,8 +64,11 @@ pub fn instructions(read_only: bool) -> String {
          revision it returned as `expected_revision`. structuredContent is BetterStudio's result \
          envelope; isError is true when its status is `failed`. A result whose status is \
          `partially_applied`, or with a change whose state is `unknown`, needs a read before \
-         you build on it. A call that reports `not_connected` because the daemon connection \
-         broke can be retried: the next call opens a new session.",
+         you build on it. When a call reports `not_connected` because the daemon connection \
+         broke, the next call opens a new session, but whether the broken request ran is \
+         unknown: only read-only tools (`project`, `scene_read`, `describe_operation`) may \
+         simply be called again. After a broken scene_change, call scene_read to see what \
+         happened before trying the change again.",
     );
     if read_only {
         text.push_str(

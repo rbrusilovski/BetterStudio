@@ -61,6 +61,12 @@ fn mcp_session_initialize_then_one_session_while_it_runs_and_none_after() {
         assert_eq!(server.version, env!("CARGO_PKG_VERSION"));
         let instructions = info.instructions.clone().unwrap();
         assert!(instructions.starts_with("BetterStudio "), "{instructions}");
+        // A broken scene_change may have run: the instructions send the agent to a read first.
+        assert!(!instructions.contains("can be retried"), "{instructions}");
+        assert!(
+            instructions.contains("After a broken scene_change, call scene_read"),
+            "{instructions}"
+        );
         assert!(info.capabilities.tools.is_some());
         assert_eq!(env.sessions(), 1, "one session while the server runs");
         let result = mcp

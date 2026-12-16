@@ -87,8 +87,9 @@ impl Daemon {
 
     /// Sends `invocation` in the session and returns the result as the daemon sent it. If the
     /// connection broke, the session is dropped so the next call opens a new one, and this call
-    /// fails with `not_connected` (exit 3's meaning, retriable), unless `retry` is set and the
-    /// request never got an answer at all: then it is sent once more on a new session.
+    /// fails with `not_connected` (exit 3's meaning; only a read-only call may simply be sent
+    /// again), unless `retry` is set and the request never got an answer at all: then it is
+    /// sent once more on a new session.
     pub async fn call(
         &mut self,
         invocation: &Invocation,
