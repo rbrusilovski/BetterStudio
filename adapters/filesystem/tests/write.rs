@@ -13,7 +13,7 @@ use betterstudio_adapter_filesystem::{
 use betterstudio_protocol::ErrorCode;
 use support::{TestRoots, link_folder, write};
 
-const SECRET: &str = "print('do-not-echo-this')";
+const MARKER: &str = "print('do-not-echo-this')";
 
 /// A Script Sync project with `src` mapped to `ServerScriptService` and one script in it.
 fn project(dir: &Path) -> TestRoots {
@@ -123,7 +123,7 @@ fn write_stale_revision_changes_nothing() {
             &roots,
             &mapping,
             "src/Door.server.luau",
-            SECRET,
+            MARKER,
             expected.as_ref(),
         )
         .unwrap_err();
@@ -143,7 +143,7 @@ fn write_stale_revision_changes_nothing() {
     }
 
     // A revision for a file that doesn't exist.
-    let err = write_script(&roots, &mapping, "src/New.luau", SECRET, Some(&current)).unwrap_err();
+    let err = write_script(&roots, &mapping, "src/New.luau", MARKER, Some(&current)).unwrap_err();
     assert!(
         matches!(err, WriteError::Stale { current: None, .. }),
         "{err:?}"
@@ -154,7 +154,7 @@ fn write_stale_revision_changes_nothing() {
     let prepared = prepare_write(&roots, &mapping, "src/Door.server.luau", Some(&current)).unwrap();
     fs::write(&file, "print('edited by a person')\n").unwrap();
     let edited = snapshot(&file);
-    let err = prepared.commit(&roots, SECRET).unwrap_err();
+    let err = prepared.commit(&roots, MARKER).unwrap_err();
     assert_eq!(err.code(), ErrorCode::StaleRevision);
     assert_eq!(snapshot(&file), edited);
     assert!(leftover_temp_files(dir.path()).is_empty());
@@ -172,7 +172,7 @@ fn write_outside_the_roots_is_refused() {
         "src/../../Outside.server.luau".to_string(),
         outside.to_str().unwrap().to_string(),
     ] {
-        let err = write_script(&roots, &mapping, &input, SECRET, None).unwrap_err();
+        let err = write_script(&roots, &mapping, &input, MARKER, None).unwrap_err();
         assert_eq!(
             err.code(),
             ErrorCode::PathOutsideProject,
@@ -187,25 +187,25 @@ fn write_through_a_link_that_leads_outside_is_refused() {
     let outer = tempfile::tempdir().unwrap();
     let game = outer.path().join("game");
     let elsewhere = outer.path().join("elsewhere");
-    write(&elsewhere, "Secret.server.luau", "print('outside')\n");
+    write(&elsewhere, "Hidden.server.luau", "print('outside')\n");
     let roots = project(&game);
     link_folder(&elsewhere, &game.join("src").join("Escape"));
     let mapping = Mapping::load(&roots).unwrap();
-    let target = elsewhere.join("Secret.server.luau");
+    let target = elsewhere.join("Hidden.server.luau");
     let before = snapshot(&target);
     for expected in [None, Some(file_revision(b"print('outside')\n"))] {
         let err = write_script(
             &roots,
             &mapping,
-            "src/Escape/Secret.server.luau",
-            SECRET,
+            "src/Escape/Hidden.server.luau",
+            MARKER,
             expected.as_ref(),
         )
         .unwrap_err();
         assert_eq!(err.code(), ErrorCode::PathOutsideProject, "{err:?}");
     }
     let err =
-        write_script(&roots, &mapping, "src/Escape/New.server.luau", SECRET, None).unwrap_err();
+        write_script(&roots, &mapping, "src/Escape/New.server.luau", MARKER, None).unwrap_err();
     assert_eq!(err.code(), ErrorCode::PathOutsideProject, "{err:?}");
     assert_eq!(snapshot(&target), before);
     assert!(!elsewhere.join("New.server.luau").exists());
@@ -241,7 +241,7 @@ fn write_to_a_read_only_file_is_permission_denied() {
         &roots,
         &mapping,
         "src/Door.server.luau",
-        SECRET,
+        MARKER,
         Some(&file_revision(b"print('door')\n")),
     )
     .unwrap_err();
@@ -275,7 +275,7 @@ fn write_refuses_paths_that_arent_mapped_scripts() {
         ("src/door.luau", UnmappedReason::DuplicateName),
     ];
     for (input, reason) in cases {
-        let err = write_script(&roots, &mapping, input, SECRET, None).unwrap_err();
+        let err = write_script(&roots, &mapping, input, MARKER, None).unwrap_err();
         assert_eq!(
             err,
             WriteError::NotMapped {
@@ -288,7 +288,7 @@ fn write_refuses_paths_that_arent_mapped_scripts() {
         let now = fs::read_to_string(dir.path().join(input)).unwrap_or_default();
         assert!(!now.contains("do-not-echo"), "{input} was written");
     }
-    let err = write_script(&roots, &mapping, "src/Folder.luau", SECRET, None).unwrap_err();
+    let err = write_script(&roots, &mapping, "src/Folder.luau", MARKER, None).unwrap_err();
     assert_eq!(
         err,
         WriteError::IsFolder {
@@ -304,7 +304,7 @@ fn write_with_no_sync_tool_is_refused() {
     write(dir.path(), "src/A.luau", "");
     let roots = TestRoots::new(dir.path());
     let mapping = Mapping::load(&roots).unwrap();
-    let err = write_script(&roots, &mapping, "src/B.luau", SECRET, None).unwrap_err();
+    let err = write_script(&roots, &mapping, "src/B.luau", MARKER, None).unwrap_err();
     assert_eq!(
         err,
         WriteError::NotMapped {

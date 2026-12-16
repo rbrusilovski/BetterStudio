@@ -220,7 +220,7 @@ fn mapping_link_leading_outside_is_refused() {
     let outer = tempfile::tempdir().unwrap();
     let project = outer.path().join("game");
     let outside = outer.path().join("outside");
-    write(&outside, "Secret.server.luau", "print('outside')");
+    write(&outside, "Hidden.server.luau", "print('outside')");
     write(&project, "src/Inside.server.luau", "");
     write(
         &project,
@@ -255,7 +255,7 @@ fn mapping_link_leading_outside_is_refused() {
     );
     assert!(
         mapping
-            .lookup(&roots, "src/Escape/Secret.server.luau")
+            .lookup(&roots, "src/Escape/Hidden.server.luau")
             .is_err()
     );
 }
@@ -517,22 +517,22 @@ fn mapping_sync_json_is_refused_as_a_whole_without_echoing_contents() {
     assert_eq!(err.code(), ErrorCode::InvalidRequest);
 
     let err = load(
-        r#"{ "format_version": 1, "tool": "script_sync", "folders": [], "hunter2_secret": 1 }"#,
+        r#"{ "format_version": 1, "tool": "script_sync", "folders": [], "zz_marker_field": 1 }"#,
     );
     assert!(
         matches!(err.kind, MappingErrorKind::InvalidShape { .. }),
         "{err:?}"
     );
     let shown = err.to_operation_error();
-    assert!(!shown.message.contains("hunter2"), "{}", shown.message);
-    assert!(!shown.details.unwrap().to_string().contains("hunter2"));
+    assert!(!shown.message.contains("zz_marker"), "{}", shown.message);
+    assert!(!shown.details.unwrap().to_string().contains("zz_marker"));
 
-    let err = load(r#"{ "format_version": 1, "tool": "script_sync", hunter2 }"#);
+    let err = load(r#"{ "format_version": 1, "tool": "script_sync", zz_marker }"#);
     assert!(
         matches!(err.kind, MappingErrorKind::Malformed { line: 1, .. }),
         "{err:?}"
     );
-    assert!(!err.to_string().contains("hunter2"));
+    assert!(!err.to_string().contains("zz_marker"));
 
     let err = load(&format!(
         r#"{{ "format_version": 1, "x": {}1{} }}"#,
