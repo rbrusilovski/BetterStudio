@@ -7,7 +7,8 @@
 //! only a read-only `daemon.*` operation the daemon lists, and refuses any other (exit 5), even
 //! with `--write`: `betterstudio daemon stop` is the one way to stop the daemon. Every other
 //! operation runs in a project session, `read_only` unless `--write`, so the daemon refuses a
-//! changing one (exit 5).
+//! changing one (exit 5). A change whose connection broke or timed out after it was sent exits 4
+//! (the outcome needs a readback), not 3: it may have applied.
 
 use std::io::Read;
 
@@ -258,27 +259,41 @@ async fn run_inner(out: Output, args: RunArgs) -> Result<u8, FrontDoorError> {
     let mut client = open_session(&address, &folder, access, client_name()).await?;
     let granted = client.welcome().access;
 
+    // The descriptor is needed to fill a remembered studio_id, and in a read_write session to
+    // know whether the request changes something.
+    let descriptor = if !invocation.names_studio() || granted == AccessLevel::ReadWrite {
+        let list = list_in_session(&mut client).await?;
+        find(&list, &args.name, Some(args.version)).cloned()
+    } else {
+        None
+    };
+    // Only a listed operation that isn't read_only, in a session that may change things, can
+    // have applied when its connection breaks: the daemon refuses a change in a read_only
+    // session and answers an operation it doesn't list with an error.
+    let changing =
+        granted == AccessLevel::ReadWrite && descriptor.as_ref().is_some_and(changes_something);
+
     let mut filled = Filled::Given;
     if !invocation.names_studio() {
-        let list = list_in_session(&mut client).await?;
-        let descriptor = find(&list, &args.name, Some(args.version));
-        let needs = descriptor.is_some_and(studio::requires_studio_id);
+        let needs = descriptor.as_ref().is_some_and(studio::requires_studio_id);
         let choice = if needs {
             studio::read_choice(&folder)?
         } else {
             None
         };
-        filled = studio::fill_studio_id(&mut invocation, descriptor, choice.as_ref());
+        filled = studio::fill_studio_id(&mut invocation, descriptor.as_ref(), choice.as_ref());
     }
     if filled == Filled::NoChoice {
         out.note(studio::CHOOSE_FIRST);
     }
 
     let request = invocation.to_request(&client);
+    // A change whose connection broke or timed out after sending may have applied: exit 4,
+    // read back before trying again (Rik's call, 2026-12-16). A read stays exit 3.
     let raw = client
         .call_raw(&request)
         .await
-        .map_err(|err| FrontDoorError::client(&err))?;
+        .map_err(|err| FrontDoorError::after_sending(&err, &args.name, changing))?;
     let hint = matches!(filled, Filled::FromChoice(_))
         && raw
             .result

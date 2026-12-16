@@ -611,3 +611,43 @@ fn mcp_tools_side_effects_of_each_exposed_operation_match_its_tool() {
     }
     daemon.stop();
 }
+
+#[test]
+fn mcp_tools_a_change_whose_daemon_dies_mid_request_says_to_read_back() {
+    // Rik's call (2026-12-16): a scene_change whose connection broke after it was sent may have
+    // applied, so the result says its outcome is unknown and to read back; it stays an error
+    // with not_connected.
+    let env = Env::with_scenario("write_hang");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    runtime().block_on(async {
+        let mcp = env.mcp(project.path(), &[]).await;
+        let read = mcp.call("scene_read", read_args()).await;
+        assert_eq!(read.is_error, Some(false), "{read:?}");
+        let kill = async {
+            // The write reached Studio and hangs there; the daemon dies before it answers.
+            let deadline = Instant::now() + TIMEOUT;
+            while env.fake.count("luau set_properties") == 0 {
+                assert!(
+                    Instant::now() < deadline,
+                    "the write never reached the fake"
+                );
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            daemon.kill();
+        };
+        let (result, ()) = tokio::join!(mcp.call("scene_change", set_args(0.5)), kill);
+        assert_eq!(result.is_error, Some(true), "{result:?}");
+        assert_eq!(
+            structured(&result)["error"]["code"],
+            "not_connected",
+            "{result:?}"
+        );
+        let message = text(&result);
+        assert!(message.contains("outcome is unknown"), "{message}");
+        assert!(message.contains("scene_read"), "{message}");
+        assert_eq!(env.fake.count("luau set_properties"), 1, "sent once");
+        mcp.close().await;
+    });
+    assert!(!env.answers(), "the killed daemon still answers");
+}

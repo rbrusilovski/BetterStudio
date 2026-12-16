@@ -18,9 +18,10 @@ pub const FAILED: u8 = 1;
 /// or the daemon's `invalid_request`, `unknown_operation`, `unsupported_version` or
 /// `path_outside_project`.
 pub const INVALID: u8 = 2;
-/// `3`: the daemon isn't running or can't be reached.
+/// `3`: the daemon isn't running or can't be reached, or a read-only request's connection broke.
 pub const DAEMON_UNREACHABLE: u8 = 3;
-/// `4`: the outcome needs a readback: `partially_applied`, or any change `unknown`.
+/// `4`: the outcome needs a readback: `partially_applied`, any change `unknown`, or a changing
+/// request whose connection broke or timed out after it was sent.
 pub const NEEDS_READBACK: u8 = 4;
 /// `5`: refused: `permission_denied` or `approval_required`.
 pub const REFUSED: u8 = 5;
@@ -86,6 +87,29 @@ pub fn exit_code_for(err: &ClientError) -> u8 {
         ClientError::FrameTooLong | ClientError::Malformed(_) | ClientError::WrongResult { .. } => {
             FAILED
         }
+    }
+}
+
+/// Whether a client failure while waiting on a request leaves its outcome unknown: the
+/// connection broke or timed out, so the daemon may have run the request without this client
+/// hearing the result.
+pub fn outcome_unknown(err: &ClientError) -> bool {
+    matches!(
+        err,
+        ClientError::Io(_) | ClientError::Timeout | ClientError::Closed
+    )
+}
+
+/// The exit code for a client failure after a request was sent (Rik's call, 2026-12-16): a
+/// changing request (`changing`: its operation's side effects aren't `read_only` and the session
+/// may change things) whose connection broke or timed out may have applied, so it needs a
+/// readback (4). Anything else, and every read-only request, maps as [`exit_code_for`] does:
+/// 3 for a broken connection, since sending a read again is safe.
+pub fn exit_code_after_sending(err: &ClientError, changing: bool) -> u8 {
+    if changing && outcome_unknown(err) {
+        NEEDS_READBACK
+    } else {
+        exit_code_for(err)
     }
 }
 
@@ -306,5 +330,41 @@ mod tests {
             error_code_for(&ClientError::FrameTooLong),
             ErrorCode::Internal
         );
+    }
+
+    #[test]
+    fn a_change_whose_connection_broke_after_sending_needs_a_readback() {
+        let broke = || std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset");
+        for err in [
+            ClientError::Io(broke()),
+            ClientError::Timeout,
+            ClientError::Closed,
+        ] {
+            assert!(outcome_unknown(&err), "{err}");
+            assert_eq!(exit_code_after_sending(&err, true), 4, "changing, {err}");
+            assert_eq!(exit_code_after_sending(&err, false), 3, "read-only, {err}");
+            assert_eq!(error_code_for(&err), ErrorCode::NotConnected);
+        }
+        // A reply that arrived but can't be read, or a refusal, keeps its own code either way.
+        for err in [
+            ClientError::Malformed("x".into()),
+            ClientError::FrameTooLong,
+            ClientError::Untrusted("x".into()),
+        ] {
+            assert!(!outcome_unknown(&err), "{err}");
+            assert_eq!(
+                exit_code_after_sending(&err, true),
+                exit_code_for(&err),
+                "{err}"
+            );
+        }
+        let refused = ClientError::Refused(OperationError {
+            code: ErrorCode::NotConnected,
+            message: "m".into(),
+            resource: None,
+            details: None,
+            retriable: false,
+        });
+        assert_eq!(exit_code_after_sending(&refused, true), 3);
     }
 }

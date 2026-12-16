@@ -134,9 +134,10 @@ impl Server {
         }
         invocation.dry_run = call.dry_run;
         // A read whose connection turned out to be broken is sent once more on a new session:
-        // it changes nothing, so sending it again is safe. A change is never sent twice.
-        let retry = descriptor.side_effects == SideEffects::ReadOnly;
-        match daemon.call(&invocation, retry).await {
+        // it changes nothing, so sending it again is safe. A change is never sent twice, and one
+        // whose connection broke after sending says its outcome is unknown.
+        let read_only = descriptor.side_effects == SideEffects::ReadOnly;
+        match daemon.call(&invocation, read_only).await {
             Ok(raw) => {
                 let choose_again =
                     matches!(filled, Filled::FromChoice(_))

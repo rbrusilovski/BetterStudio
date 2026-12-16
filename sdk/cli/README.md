@@ -30,8 +30,8 @@ Every command but `daemon run` ends with one of these (decision 0008 rule 6). A 
 | `0` | success |
 | `1` | failed for another reason: `timeout`, `internal`, a file that couldn't be written |
 | `2` | the request is wrong: bad arguments or `--input`, not a project, `invalid_request`, `unknown_operation`, `unsupported_version`, `path_outside_project` |
-| `3` | the daemon isn't running or can't be reached |
-| `4` | the outcome needs a readback: `partially_applied`, or a change `unknown` |
+| `3` | the daemon isn't running or can't be reached: nothing was sent, or a read-only operation's connection broke |
+| `4` | the outcome needs a readback: `partially_applied`, a change `unknown`, or an `op run --write` of a changing operation whose connection broke or timed out after it was sent (it may have applied: read back, for example with `studio.read`, before trying again) |
 | `5` | refused: `permission_denied` or `approval_required` (such as a changing operation without `--write`, or a changing `daemon.*` operation through `op run`) |
 | `6` | conflict: `stale_revision` |
 | `7` | Studio isn't available: `not_connected`, `capability_unavailable`, or a remembered Studio it no longer knows |

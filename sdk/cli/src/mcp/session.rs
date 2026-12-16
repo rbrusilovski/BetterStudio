@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use betterstudio_protocol::{AccessLevel, OperationDescriptor, OperationList};
 use betterstudio_sdk::client::{Client, ClientError, RawResult};
-use betterstudio_sdk::frontdoor::{FrontDoorError, Invocation};
+use betterstudio_sdk::frontdoor::{FrontDoorError, Invocation, exit};
 
 use super::note;
 use crate::daemon::{address, ensure_session};
@@ -86,31 +86,44 @@ impl Daemon {
     }
 
     /// Sends `invocation` in the session and returns the result as the daemon sent it. If the
-    /// connection broke, the session is dropped so the next call opens a new one, and this call
-    /// fails with `not_connected` (exit 3's meaning; only a read-only call may simply be sent
-    /// again), unless `retry` is set and the request never got an answer at all: then it is
-    /// sent once more on a new session.
+    /// connection broke, the session is dropped so the next call opens a new one. A read-only
+    /// call (`read_only`) that never got an answer at all is sent once more on a new session;
+    /// otherwise a broken read fails with `not_connected` (exit 3's meaning). A change whose
+    /// connection broke or timed out after it was sent fails with `not_connected` and exit 4's
+    /// meaning (Rik's call, 2026-12-16): it may have applied, so its outcome is unknown and the
+    /// client must read back before trying again. It is never sent twice.
     pub async fn call(
         &mut self,
         invocation: &Invocation,
-        retry: bool,
+        read_only: bool,
     ) -> Result<RawResult, FrontDoorError> {
         let mut retried = false;
         loop {
             let client = self.connect().await?;
+            // The daemon refuses a change in a read_only session, so only a read_write one can
+            // have applied it.
+            let changing = !read_only && client.welcome().access == AccessLevel::ReadWrite;
             let request = invocation.to_request(client);
             match client.call_raw(&request).await {
                 Ok(raw) => return Ok(raw),
                 Err(err) => {
                     let broke = self.drop_if_broken();
                     let unanswered = matches!(err, ClientError::Io(_) | ClientError::Closed);
-                    if broke && unanswered && retry && !retried {
+                    if broke && unanswered && read_only && !retried {
                         note("the daemon connection broke; opening a new session");
                         retried = true;
                         continue;
                     }
-                    let mut front = FrontDoorError::client(&err);
-                    if broke {
+                    let operation = invocation.operation.as_str();
+                    let mut front = FrontDoorError::after_sending(&err, operation, changing);
+                    if front.exit == exit::NEEDS_READBACK {
+                        front.message = format!(
+                            "the connection to the BetterStudio daemon broke after {operation} \
+                             was sent ({err}); its outcome is unknown: the change may have \
+                             applied. Read back with scene_read (for example studio.read) \
+                             before trying it again. The next call opens a new session."
+                        );
+                    } else if broke {
                         front.message = format!(
                             "the connection to the BetterStudio daemon broke ({err}); whether this \
                              request ran is unknown. The next call opens a new session."

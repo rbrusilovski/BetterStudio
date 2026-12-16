@@ -88,6 +88,23 @@ impl FrontDoorError {
         }
     }
 
+    /// A client failure after `operation`'s request was sent. A changing request (`changing`)
+    /// whose connection broke or timed out may have applied: that is `not_connected` with exit 4
+    /// (needs a readback, Rik's call 2026-12-16) and a message saying the outcome is unknown and
+    /// to read back before trying again. Anything else is [`Self::client`].
+    pub fn after_sending(err: &ClientError, operation: &str, changing: bool) -> Self {
+        let mut front = Self::client(err);
+        if changing && exit::outcome_unknown(err) {
+            front.exit = exit::exit_code_after_sending(err, changing);
+            front.message = format!(
+                "the connection to the BetterStudio daemon broke after {operation} was sent \
+                 ({err}); its outcome is unknown: the change may have applied. Read back what it \
+                 changes (for example with studio.read) before trying it again."
+            );
+        }
+        front
+    }
+
     /// The JSON error object (decision 0008 rule 5).
     pub fn report(&self) -> reports::ErrorReport {
         reports::ErrorReport {
@@ -296,6 +313,24 @@ pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_broken_change_says_its_outcome_is_unknown_and_to_read_back() {
+        let changed =
+            FrontDoorError::after_sending(&ClientError::Closed, "studio.set_properties", true);
+        assert_eq!(changed.exit, exit::NEEDS_READBACK);
+        assert_eq!(changed.code, ErrorCode::NotConnected);
+        assert!(changed.message.contains("outcome is unknown"), "{changed}");
+        assert!(changed.message.contains("studio.read"), "{changed}");
+        let read = FrontDoorError::after_sending(&ClientError::Closed, "studio.read", false);
+        assert_eq!(read, FrontDoorError::client(&ClientError::Closed));
+        assert_eq!(read.exit, exit::DAEMON_UNREACHABLE);
+        let malformed = ClientError::Malformed("x".into());
+        assert_eq!(
+            FrontDoorError::after_sending(&malformed, "studio.set_properties", true),
+            FrontDoorError::client(&malformed)
+        );
+    }
 
     #[test]
     fn an_invocation_checks_its_name_version_and_input() {

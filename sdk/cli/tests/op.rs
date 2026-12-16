@@ -586,3 +586,109 @@ fn op_run_daemon_shutdown_with_write_is_refused_and_the_daemon_keeps_running() {
     assert_eq!(run.code, 0, "{run:?}");
     assert!(!env.answers(), "daemon stop stopped it");
 }
+
+/// Waits until the fake Studio server has logged `line`, so the daemon is inside that call.
+fn wait_logged(env: &Env, line: &str) {
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while !env.fake.lines().iter().any(|l| l.as_str() == line) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the fake never logged {line:?}: {:?}",
+            env.fake.lines()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
+/// Rik's call (2026-12-16): a change whose daemon connection breaks after it was sent may have
+/// applied, so it exits 4 (the outcome needs a readback), not 3, and says to read back.
+#[test]
+fn op_a_change_whose_daemon_dies_mid_request_exits_4_and_says_to_read_back() {
+    let env = Env::with_scenario("write_hang");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let p = arg(project.path());
+    let read = env.cli(&[
+        "op",
+        "run",
+        "studio.read",
+        "--json",
+        "--input",
+        &read_input(),
+        "--project",
+        &p,
+    ]);
+    assert_eq!(read.code, 0, "{read:?}");
+    let input = transparency(0.5);
+    let run = std::thread::scope(|scope| {
+        let cli = scope.spawn(|| {
+            env.cli(&[
+                "op",
+                "run",
+                "studio.set_properties",
+                "--write",
+                "--json",
+                "--input",
+                &input,
+                "--project",
+                &p,
+            ])
+        });
+        // The write reached Studio and hangs there; the daemon dies before it answers.
+        wait_logged(&env, "luau set_properties");
+        daemon.kill();
+        cli.join().unwrap()
+    });
+    assert_eq!(run.code, 4, "{run:?}");
+    let error = &run.json()["error"];
+    assert_eq!(error["code"], "not_connected", "{run:?}");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("outcome is unknown"), "{run:?}");
+    assert!(message.contains("studio.read"), "{run:?}");
+    assert!(!env.answers(), "the killed daemon still answers");
+}
+
+/// The read-only counterpart: a read whose daemon dies mid-request changed nothing, so it stays
+/// exit 3.
+#[test]
+fn op_a_read_whose_daemon_dies_mid_request_exits_3() {
+    let env = Env::with_scenario("hang");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let p = arg(project.path());
+    let input = read_input();
+    let run = std::thread::scope(|scope| {
+        let cli = scope.spawn(|| {
+            env.cli(&[
+                "op",
+                "run",
+                "studio.read",
+                "--write",
+                "--json",
+                "--input",
+                &input,
+                "--project",
+                &p,
+            ])
+        });
+        let deadline = std::time::Instant::now() + TIMEOUT;
+        while !env
+            .fake
+            .lines()
+            .iter()
+            .any(|l| l.starts_with("tools/call "))
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the read never reached the fake: {:?}",
+                env.fake.lines()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        daemon.kill();
+        cli.join().unwrap()
+    });
+    assert_eq!(run.code, 3, "{run:?}");
+    assert_eq!(run.json()["error"]["code"], "not_connected", "{run:?}");
+    assert!(!env.answers(), "the killed daemon still answers");
+}
