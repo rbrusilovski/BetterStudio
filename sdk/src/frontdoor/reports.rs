@@ -22,8 +22,9 @@ pub struct ErrorReport {
 /// One front-door error: a 0005 code and a message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ErrorBody {
-    /// What kind of error, for programs. `not_connected` here means the daemon couldn't be
-    /// reached (exit 3).
+    /// What kind of error, for programs. `not_connected` here means either the daemon couldn't
+    /// be reached and nothing was sent (exit 3), or a change's connection broke or timed out
+    /// after it was sent, so its outcome is unknown and needs a readback (exit 4).
     pub code: ErrorCode,
     /// What happened and what to do next, for people.
     pub message: String,
