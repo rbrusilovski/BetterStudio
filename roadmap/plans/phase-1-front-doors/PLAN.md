@@ -163,5 +163,6 @@ Stated defaults, not yet settled by a person. Decision 0008 records each one and
 | 2026-12-16 | Rik's call on 0008: remember the chosen Studio in `.betterstudio/studio.json` (amends 0007 rule 6 once 0008 is accepted). Already built that way; no code change | Rik chose "Save it in studio.json" |
 | 2026-12-16 | Rik's call on 0008: `betterstudio mcp` starts the daemon when none is running. Already built that way; no code change | Rik chose "Yes, auto-start" |
 | 2026-12-16 | Rik's call on 0008: `clap` 4 approved as a new dependency. Already built that way; no code change | Rik chose "Add clap" |
+| 2026-12-16 | Rik's call on 0008: the exit code table approved as proposed. All four calls answered; 0008 stays `proposed` until Rik or Tay accept it | Rik chose "Approve as proposed" |
 | 2026-12-16 | Rik chose Tay for the Windows run (6.3) | Rik's answer on the decision card |
 | 2026-12-16 | PR 15 also carries 1.3's Windows live-run fixes (test-only, `adapters/studio/tests/`) and its record (1.3 stage 6.3) | Rik asked that the changes from Tay's 1.3 run go on PR 15 |
