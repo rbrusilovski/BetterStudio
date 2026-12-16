@@ -91,13 +91,13 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 2.1 | Daemon entry point in the core library (mechanical move) | [x] | 293a02d mechanical move; `--test daemon` 20 passed before and after |
 | 2.2 | `daemon.operations` | [~] | eb74336; Linux PASS (lib 8, e2e 2); Windows/macOS from CI pending |
 | 2.3 | `sync.status` | [~] | 4b3497b, 5dbbcf4; Linux PASS (lib 4, studio 3); Windows/macOS from CI pending |
-| 3.1 | `betterstudio-cli` crate and `clap` (mechanical) | [ ] | |
-| 3.2 | Shared front-door layer and exit codes | [ ] | |
-| 3.3 | `op list`, `op describe`, `op run` | [ ] | |
-| 3.4 | `daemon run|start|stop|status` and auto-start | [ ] | |
-| 4.1 | `doctor` | [ ] | |
-| 4.2 | `connect` | [ ] | |
-| 4.3 | `sync status` | [ ] | |
+| 3.1 | `betterstudio-cli` crate and `clap` (mechanical) | [x] | f98604b mechanical scaffold + clap 4.6.10; `betterstudio --help` exit 0 |
+| 3.2 | Shared front-door layer and exit codes | [~] | d911b8f; Linux PASS (`frontdoor` 11 passed); Windows/macOS from CI pending |
+| 3.3 | `op list`, `op describe`, `op run` | [~] | adc2d97; Linux PASS (`op_` 14 passed); Windows/macOS from CI pending |
+| 3.4 | `daemon run|start|stop|status` and auto-start | [~] | adc2d97; Linux PASS (`daemon_` 6 passed); Windows/macOS from CI pending |
+| 4.1 | `doctor` | [~] | d47d166; Linux PASS (`doctor_` 6 passed); Windows/macOS from CI pending |
+| 4.2 | `connect` | [~] | e0ed0d4; Linux PASS (`connect_` 9 passed); Windows/macOS from CI pending |
+| 4.3 | `sync status` | [~] | 65f2a68; Linux PASS (`sync_status_` 4, onboarding_end_to_end 1); Windows/macOS from CI pending |
 | 5.1 | `rmcp` server features (mechanical) | [ ] | |
 | 5.2 | `betterstudio mcp`: stdio server and session | [ ] | |
 | 5.3 | Tool families and descriptions | [ ] | |

@@ -24,13 +24,13 @@
 - *Pass signal:* `exit=0`, and every `+name` line is `clap` or a crate `cargo tree -p betterstudio-cli -i <name>` shows comes in through `clap` (the worker lists them).
 
 **Completion criteria:**
-- [ ] Builds and prints help, exit 0
-- [ ] Only `clap`'s tree is new in `Cargo.lock`; each named in the report with version and license
-- [ ] Commit is `mechanical:` and has no logic beyond `--help`
+- [x] Builds and prints help, exit 0
+- [x] Only `clap`'s tree is new in `Cargo.lock`; each named in the report with version and license
+- [x] Commit is `mechanical:` and has no logic beyond `--help`
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS: `cargo build -p betterstudio-cli --locked && ./target/debug/betterstudio --help` exit 0. New lock entries only clap, clap_builder, clap_derive, clap_lex, anstyle (MIT OR Apache-2.0), plus betterstudio-cli. Commit f98604b is mechanical (Cargo.toml, sdk/cli scaffold only).
 
 ---
 
@@ -58,9 +58,9 @@
 - [ ] `frontdoor` has no dependency on `betterstudio-core` (the sdk still doesn't depend on core on any OS: `cargo tree -p betterstudio-sdk | grep betterstudio-core` prints nothing)
 - [ ] Generated schema committed separately and up to date
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux PASS: `cargo test -p betterstudio-sdk --locked frontdoor` 11 passed; no catch-all in exit map; sdk does not depend on core (also for windows-msvc target). Schemas in mechanical c27acc7. Windows/macOS: PR CI.
 
 ---
 
@@ -87,9 +87,9 @@
 - [ ] Without `--write`, no changing operation can succeed
 - [ ] `--json` output is exactly one JSON value and equals the envelope the daemon sent (asserted by parsing both)
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux PASS: `cargo test -p betterstudio-cli --locked op_` 14 passed, exit codes 0/2/3/4/5/6/7 asserted by number. Boss spot-check: `betterstudio --json op run` prints one JSON error object, exit 2. Deviation: project-free daemon.* ops use a control connection; the CLI refuses changing daemon.* without --write (exit 5). Windows/macOS: PR CI.
 
 ---
 
@@ -118,6 +118,6 @@
 - [ ] No orphaned daemon after any test, on any OS
 - [ ] The log file holds no request inputs, Studio reply text or full home paths (a test greps it)
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux PASS: start/status/second start/stop/status; two concurrent starts leave one daemon (start lock added beyond 0008 rule 7); log 0600 in 0700 folder without inputs or home paths. Windows detached spawn and handle inheritance: PR CI.

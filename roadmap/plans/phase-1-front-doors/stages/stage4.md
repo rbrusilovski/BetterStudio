@@ -28,9 +28,9 @@
 - [ ] `doctor` starts no daemon, creates no file and adds no undo waypoint (asserted)
 - [ ] Every non-`ok` check names a next step
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux PASS: daemon down exit 8 starts nothing; all ready exit 0 with zero execute_luau calls. States follow 0008 (ok/not_ready/failed) over stage text. Windows/macOS: PR CI.
 
 ---
 
@@ -53,9 +53,9 @@
 - [ ] Nothing is written outside `.betterstudio/`, and nothing at all without `--init` or a yes
 - [ ] No Studio is ever chosen without `--studio` or a person's pick
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux PASS: no --init → exit 2, folder unchanged, no daemon; --init --studio writes only .betterstudio/{.gitignore,project.json,studio.json}; unknown studio exit 7; --json without --studio exit 2 listing Studios. Windows/macOS: PR CI.
 
 ---
 
@@ -79,6 +79,6 @@
 - [ ] Nothing in the output says `synced` or `verified` for scripts
 - [ ] Earlier stages' tests still pass (`cargo test --workspace --locked`)
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Linux PASS: sync status lists the write revision_after; never says synced or verified. Windows/macOS: PR CI.
