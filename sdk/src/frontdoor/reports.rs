@@ -1,0 +1,270 @@
+//! The documented JSON objects a front door prints with `--json` (decision 0008 rule 5), each
+//! with its schema generated into `sdk/schemas/`, and the read-only view of `studio.probe`'s
+//! output that `doctor` and `connect` use.
+//!
+//! `op run` and `sync status` print the daemon's result envelope instead, unchanged; `op list`
+//! prints [`betterstudio_protocol::OperationList`] and `op describe` one
+//! [`betterstudio_protocol::OperationDescriptor`].
+
+use betterstudio_protocol::{AccessLevel, ErrorCode, OperationError, SideEffects, StudioChoice};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// What a front door prints with `--json` when it fails before it has anything else to print: a
+/// usage error, a daemon that isn't running, a file it couldn't read (decision 0008 rule 5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ErrorReport {
+    /// What went wrong.
+    pub error: ErrorBody,
+}
+
+/// One front-door error: a 0005 code and a message.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ErrorBody {
+    /// What kind of error, for programs. `not_connected` here means the daemon couldn't be
+    /// reached (exit 3).
+    pub code: ErrorCode,
+    /// What happened and what to do next, for people.
+    pub message: String,
+}
+
+/// How one `doctor` check came out (decision 0008 rule 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckState {
+    /// `ok`: ready.
+    Ok,
+    /// `not_ready`: something to do before BetterStudio can work fully; the reason says what.
+    NotReady,
+    /// `failed`: something is broken; the reason says what.
+    Failed,
+}
+
+/// One `doctor` check.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DoctorCheck {
+    /// The check's name, such as `daemon` or `studio_choice`.
+    pub name: String,
+    /// How it came out.
+    pub state: CheckState,
+    /// One line: what was found, and for anything not `ok`, what to do next.
+    pub reason: String,
+    /// More, as JSON, when the check has more to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Value>,
+}
+
+/// Whether an operation can run now (spec §13.2), as `studio.probe` reports it for Studio's
+/// operations; operations that need no Studio are `ready` whenever the daemon answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Readiness {
+    /// `ready`: it can run now.
+    Ready,
+    /// `unavailable`: it can't run now; see the reason.
+    Unavailable,
+    /// `needs_approval`: it would need a person's separate approval.
+    NeedsApproval,
+}
+
+/// One operation's readiness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OperationReadiness {
+    /// The operation's name.
+    pub operation: String,
+    /// Whether it can run now.
+    pub status: Readiness,
+    /// Why not, when it can't: the probe's reason, such as `contract` or `no_studio`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// What `betterstudio doctor --json` prints (decision 0008 rule 9). `doctor` only reads: it never
+/// starts the daemon, writes no file and adds nothing to Studio's undo history.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DoctorReport {
+    /// This `betterstudio`'s version.
+    pub betterstudio_version: String,
+    /// The project folder checked.
+    pub project: String,
+    /// What `doctor` can change: always `read_only`.
+    pub side_effects: SideEffects,
+    /// Every check, in order; a check that couldn't run says why.
+    pub checks: Vec<DoctorCheck>,
+    /// Each registered operation's readiness, when the daemon answered.
+    pub operations: Vec<OperationReadiness>,
+}
+
+/// One Studio `studio.probe` listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListedStudio {
+    /// The id to choose it by.
+    pub studio_id: String,
+    /// The place's name, when Studio gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Studio's mode, as Studio gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// `ready`, or `starting` while Studio is still starting.
+    pub state: String,
+}
+
+/// What `betterstudio connect --json` prints (decision 0008 rule 8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectReport {
+    /// The project folder.
+    pub project: String,
+    /// What `connect` can change: `changes_project` (it may write `.betterstudio/`).
+    pub side_effects: SideEffects,
+    /// Whether this run initialised the project (only with `--init` or a person's yes).
+    pub initialised: bool,
+    /// Whether this run started the daemon.
+    pub started_daemon: bool,
+    /// The access the daemon granted this command's session, when it opened one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<AccessLevel>,
+    /// The highest access the project file allows agents, when the daemon reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_access: Option<AccessLevel>,
+    /// Extra roots the project file lets agents reach outside the project folder (decision 0006
+    /// rule 6).
+    pub roots_outside_project: Vec<String>,
+    /// The Studios the probe listed.
+    pub studios: Vec<ListedStudio>,
+    /// The Studio chosen and written to `.betterstudio/studio.json`, when one was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub studio: Option<StudioChoice>,
+    /// The chosen Studio's operations: ready, unavailable or needs approval (spec §13.2).
+    pub operations: Vec<OperationReadiness>,
+    /// Why `connect` stopped, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorBody>,
+}
+
+/// Which `betterstudio daemon` command printed a [`DaemonReport`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonCommand {
+    /// `daemon start`.
+    Start,
+    /// `daemon stop`.
+    Stop,
+    /// `daemon status`.
+    Status,
+}
+
+/// What `betterstudio daemon start`, `stop` or `status` found or did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonOutcome {
+    /// `started`: nothing answered, so a daemon was started and now answers.
+    Started,
+    /// `already_running`: a daemon already answered; nothing was started.
+    AlreadyRunning,
+    /// `stopped`: the daemon was asked to stop and no longer answers.
+    Stopped,
+    /// `running`: a daemon answers.
+    Running,
+    /// `not_running`: nothing answers at the address.
+    NotRunning,
+    /// `failed`: the command couldn't do what it was asked; see `error`.
+    Failed,
+}
+
+/// What `betterstudio daemon start|stop|status --json` prints (decision 0008 rule 5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DaemonReport {
+    /// The command.
+    pub command: DaemonCommand,
+    /// What it can change: `changes_daemon` for `start` and `stop`, `read_only` for `status`.
+    pub side_effects: SideEffects,
+    /// What it found or did.
+    pub outcome: DaemonOutcome,
+    /// The daemon's version, when one answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_version: Option<String>,
+    /// The process ID of the daemon `start` spawned, when it spawned one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// `daemon.status`'s output, for `status` when a daemon answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<Value>,
+    /// Why it failed, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorBody>,
+}
+
+/// One part of `studio.probe`'s output: its value, or why it is missing.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ProbePart<T> {
+    /// The part's value, when it was found.
+    pub value: Option<T>,
+    /// Why it wasn't.
+    #[serde(default)]
+    pub error: Option<OperationError>,
+}
+
+/// `studio.probe`'s output as a front door reads it: only what `doctor` and `connect` show. It
+/// ignores fields it doesn't know, so a newer daemon's probe still reads.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ProbeView {
+    /// Studio's MCP server's name and version.
+    pub server: ProbePart<Value>,
+    /// The contract check: `disabled` lists the features turned off.
+    pub contract: ProbePart<ContractView>,
+    /// The open Studios.
+    pub instances: ProbePart<Vec<ListedStudio>>,
+    /// The named Studio's details, when the probe was given a `studio_id`.
+    #[serde(default)]
+    pub studio: Option<ProbePart<Value>>,
+    /// Each Studio operation's readiness.
+    #[serde(default)]
+    pub operations: Vec<OperationReadiness>,
+}
+
+/// The part of the contract report a front door shows.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ContractView {
+    /// The features turned off because a tool they need is missing or changed.
+    #[serde(default)]
+    pub disabled: Vec<Value>,
+}
+
+impl ProbeView {
+    /// Reads a probe's output; `None` if it isn't one.
+    pub fn parse(output: Option<&Value>) -> Option<Self> {
+        serde_json::from_value(output?.clone()).ok()
+    }
+
+    /// The Studios listed, or none.
+    pub fn studios(&self) -> &[ListedStudio] {
+        self.instances.value.as_deref().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_probe_output_reads_as_a_view() {
+        let output = json!({
+            "server": { "value": { "name": "RobloxStudio", "version": "1.0.0" } },
+            "contract": { "value": { "tools": [], "disabled": ["write"] } },
+            "instances": { "value": [ { "studio_id": "a", "name": "Fixture", "state": "ready" } ] },
+            "operations": [
+                { "operation": "studio.read", "status": "ready" },
+                { "operation": "studio.set_properties", "status": "unavailable", "reason": "contract" }
+            ],
+            "later_field": true
+        });
+        let view = ProbeView::parse(Some(&output)).unwrap();
+        assert_eq!(view.studios()[0].studio_id, "a");
+        assert_eq!(view.contract.value.unwrap().disabled, [json!("write")]);
+        assert_eq!(view.operations[1].reason.as_deref(), Some("contract"));
+        assert!(ProbeView::parse(Some(&json!({}))).is_none());
+    }
+}

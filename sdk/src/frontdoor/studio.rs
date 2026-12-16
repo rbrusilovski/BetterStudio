@@ -1,0 +1,336 @@
+//! The remembered Studio (decision 0008 rule 8): `.betterstudio/studio.json`, written by
+//! `betterstudio connect` when a person chooses a Studio, and read by both front doors to fill
+//! `studio_id` into a request whose operation's input requires one and leaves it out.
+//!
+//! `studio.probe`'s `studio_id` is optional, so it is never filled: no command adds a hidden undo
+//! waypoint in Studio (decision 0007 rule 12). Nothing here ever picks a Studio.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use betterstudio_protocol::{
+    OperationDescriptor, STUDIO_CHOICE_FILE, STUDIO_CHOICE_FORMAT_VERSION, StudioChoice,
+};
+use serde_json::Value;
+
+use super::{FrontDoorError, Invocation};
+
+/// The project's BetterStudio folder, as `betterstudio_core::project::CONFIG_DIR` names it. The
+/// sdk can't depend on core, so the name is repeated here; a CLI test checks they agree.
+pub const CONFIG_DIR: &str = ".betterstudio";
+
+/// What the person sees for the file, relative to the project folder.
+fn shown() -> String {
+    format!("{CONFIG_DIR}/{STUDIO_CHOICE_FILE}")
+}
+
+/// `<folder>/.betterstudio/studio.json`.
+pub fn choice_path(folder: &Path) -> PathBuf {
+    folder.join(CONFIG_DIR).join(STUDIO_CHOICE_FILE)
+}
+
+/// Reads the remembered Studio of the project in `folder`: `None` if there is no
+/// `studio.json`. A file that isn't a valid choice is `invalid_request` (exit 2), with the file
+/// named relative to the project folder.
+pub fn read_choice(folder: &Path) -> Result<Option<StudioChoice>, FrontDoorError> {
+    let text = match fs::read_to_string(choice_path(folder)) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(FrontDoorError::local(format!(
+                "couldn't read {}: {err}",
+                shown()
+            )));
+        }
+    };
+    parse_choice(&text).map(Some)
+}
+
+/// Parses a `studio.json`, checking `format_version` first so it gets its own message.
+pub fn parse_choice(text: &str) -> Result<StudioChoice, FrontDoorError> {
+    let malformed = |reason: String| {
+        FrontDoorError::invalid(format!(
+            "{} is malformed: {reason}; run `betterstudio connect` to choose a Studio again",
+            shown()
+        ))
+    };
+    let value: Value = serde_json::from_str(text).map_err(|err| malformed(err.to_string()))?;
+    match value.get("format_version") {
+        Some(found) if found.as_u64() != Some(u64::from(STUDIO_CHOICE_FORMAT_VERSION)) => {
+            return Err(FrontDoorError::invalid(format!(
+                "{} has format_version {found}; this build reads {STUDIO_CHOICE_FORMAT_VERSION}",
+                shown()
+            )));
+        }
+        _ => {}
+    }
+    let choice: StudioChoice =
+        serde_json::from_value(value).map_err(|err| malformed(err.to_string()))?;
+    if choice.studio_id.is_empty() {
+        return Err(malformed("studio_id is empty".into()));
+    }
+    Ok(choice)
+}
+
+/// Writes `choice` as the project's remembered Studio, through a temporary file in
+/// `.betterstudio/` and a rename, so a crash never leaves half a file and a reader sees the old
+/// choice or the new one. Replaces an earlier choice. `.betterstudio/` must already exist as a
+/// real folder (the project is initialised); nothing is written through a link.
+pub fn write_choice(folder: &Path, choice: &StudioChoice) -> Result<(), FrontDoorError> {
+    let config = folder.join(CONFIG_DIR);
+    match fs::symlink_metadata(&config) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            return Err(FrontDoorError::local(format!(
+                "{CONFIG_DIR} isn't a folder, so {} wasn't written",
+                shown()
+            )));
+        }
+        Err(err) => {
+            return Err(FrontDoorError::local(format!(
+                "couldn't find {CONFIG_DIR}: {err}"
+            )));
+        }
+    }
+    let json = serde_json::to_string_pretty(choice).expect("a Studio choice always serializes");
+    let temp = config.join(format!(
+        "{STUDIO_CHOICE_FILE}.{}-{}.tmp",
+        std::process::id(),
+        nanos()
+    ));
+    let written =
+        write_new(&temp, json.as_bytes()).and_then(|()| fs::rename(&temp, choice_path(folder)));
+    if let Err(err) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(FrontDoorError::local(format!(
+            "couldn't write {}: {err}",
+            shown()
+        )));
+    }
+    Ok(())
+}
+
+/// Something that differs between two temporary files of one process.
+fn nanos() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos())
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Whether an operation's input requires a `studio_id`: its input schema lists `studio_id` as
+/// `required`. `studio.probe`'s is optional, so it is never filled.
+pub fn requires_studio_id(descriptor: &OperationDescriptor) -> bool {
+    descriptor
+        .input_schema
+        .get("required")
+        .and_then(Value::as_array)
+        .is_some_and(|required| required.iter().any(|field| field == "studio_id"))
+}
+
+/// What [`fill_studio_id`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Filled {
+    /// The caller's input already names a `studio_id`; it is kept.
+    Given,
+    /// The operation's input doesn't require one (or the operation isn't known), so nothing was
+    /// added.
+    NotRequired,
+    /// It is required, but no Studio has been chosen: the daemon will refuse the request.
+    NoChoice,
+    /// The remembered Studio's id was added.
+    FromChoice(String),
+}
+
+/// Fills the remembered `studio_id` into `invocation`'s input when its operation's input
+/// requires one and the input leaves it out (decision 0008 rule 8). Never overrides a
+/// `studio_id` the caller gave, and never fills one into an operation whose `studio_id` is
+/// optional.
+pub fn fill_studio_id(
+    invocation: &mut Invocation,
+    descriptor: Option<&OperationDescriptor>,
+    choice: Option<&StudioChoice>,
+) -> Filled {
+    if invocation.names_studio() {
+        return Filled::Given;
+    }
+    if !descriptor.is_some_and(requires_studio_id) {
+        return Filled::NotRequired;
+    }
+    let Some(choice) = choice else {
+        return Filled::NoChoice;
+    };
+    let Some(input) = invocation.input.as_object_mut() else {
+        return Filled::NotRequired;
+    };
+    input.insert("studio_id".into(), Value::String(choice.studio_id.clone()));
+    Filled::FromChoice(choice.studio_id.clone())
+}
+
+/// The hint a front door adds when a request whose `studio_id` came from `studio.json` got
+/// `not_connected` (decision 0008 rule 8).
+pub const CHOOSE_AGAIN: &str = "run `betterstudio connect` to choose a Studio again";
+
+/// The hint when an operation needs a Studio and none has been chosen.
+pub const CHOOSE_FIRST: &str = "no Studio is chosen for this project: run `betterstudio connect`, or give studio_id in the input";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use betterstudio_protocol::{
+        DurationClass, ErrorCode, OperationName, OperationVersion, SideEffects,
+    };
+    use serde_json::json;
+
+    fn descriptor(name: &str, required: &[&str]) -> OperationDescriptor {
+        OperationDescriptor {
+            name: OperationName::parse(name).unwrap(),
+            version: OperationVersion::new(1).unwrap(),
+            description: String::new(),
+            side_effects: SideEffects::ReadOnly,
+            required_access: SideEffects::ReadOnly.required_access(),
+            needs_approval: false,
+            duration: DurationClass::Instant,
+            cost: String::new(),
+            needs_editor: true,
+            input_schema: json!({ "type": "object", "required": required }),
+            output_schema: json!({}),
+        }
+    }
+
+    fn choice(id: &str) -> StudioChoice {
+        StudioChoice {
+            format_version: 1,
+            studio_id: id.into(),
+            studio_name: Some("Fixture".into()),
+            place_name: None,
+        }
+    }
+
+    fn temp_project() -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("bs-frontdoor-{}-{}", std::process::id(), nanos()));
+        fs::create_dir_all(dir.join(CONFIG_DIR)).unwrap();
+        dir
+    }
+
+    #[test]
+    fn frontdoor_studio_id_is_filled_only_where_required_and_missing() {
+        let read = descriptor("studio.read", &["path", "studio_id"]);
+        let probe = descriptor("studio.probe", &[]);
+        let remembered = choice("<studio-id-1>");
+
+        let mut inv = Invocation::new("studio.read", 1, json!({ "path": "Workspace" })).unwrap();
+        assert_eq!(
+            fill_studio_id(&mut inv, Some(&read), Some(&remembered)),
+            Filled::FromChoice("<studio-id-1>".into())
+        );
+        assert_eq!(inv.input["studio_id"], "<studio-id-1>");
+
+        // The caller's own id is kept.
+        let mut inv = Invocation::new(
+            "studio.read",
+            1,
+            json!({ "path": "Workspace", "studio_id": "<mine>" }),
+        )
+        .unwrap();
+        assert_eq!(
+            fill_studio_id(&mut inv, Some(&read), Some(&remembered)),
+            Filled::Given
+        );
+        assert_eq!(inv.input["studio_id"], "<mine>");
+
+        // Never for the probe, whose studio_id is optional.
+        let mut inv = Invocation::new("studio.probe", 1, json!({})).unwrap();
+        assert_eq!(
+            fill_studio_id(&mut inv, Some(&probe), Some(&remembered)),
+            Filled::NotRequired
+        );
+        assert_eq!(inv.input, json!({}));
+
+        // No choice: nothing added.
+        let mut inv = Invocation::new("studio.read", 1, json!({ "path": "Workspace" })).unwrap();
+        assert_eq!(
+            fill_studio_id(&mut inv, Some(&read), None),
+            Filled::NoChoice
+        );
+        assert!(inv.input.get("studio_id").is_none());
+
+        // An operation the daemon didn't list: nothing added.
+        let mut inv = Invocation::new("studio.read", 1, json!({})).unwrap();
+        assert_eq!(
+            fill_studio_id(&mut inv, None, Some(&remembered)),
+            Filled::NotRequired
+        );
+    }
+
+    #[test]
+    fn frontdoor_studio_choice_absent_present_and_replaced() {
+        let project = temp_project();
+        assert_eq!(read_choice(&project).unwrap(), None, "absent file");
+        write_choice(&project, &choice("<studio-id-1>")).unwrap();
+        assert_eq!(
+            read_choice(&project).unwrap(),
+            Some(choice("<studio-id-1>"))
+        );
+        write_choice(&project, &choice("<studio-id-2>")).unwrap();
+        assert_eq!(
+            read_choice(&project).unwrap(),
+            Some(choice("<studio-id-2>"))
+        );
+        let left: Vec<_> = fs::read_dir(project.join(CONFIG_DIR))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(left, ["studio.json"], "no temporary file is left");
+        fs::remove_dir_all(&project).unwrap();
+    }
+
+    #[test]
+    fn frontdoor_malformed_studio_choice_is_invalid_request_named_relative() {
+        let project = temp_project();
+        let path = choice_path(&project);
+        for (text, needle) in [
+            ("not json", "malformed"),
+            (r#"{"format_version":1}"#, "studio_id"),
+            (r#"{"format_version":1,"studio_id":"a","extra":1}"#, "extra"),
+            (
+                r#"{"format_version":2,"studio_id":"a"}"#,
+                "format_version 2",
+            ),
+            (r#"{"format_version":1,"studio_id":""}"#, "empty"),
+        ] {
+            fs::write(&path, text).unwrap();
+            let err = read_choice(&project).unwrap_err();
+            assert_eq!(
+                (err.code, err.exit),
+                (ErrorCode::InvalidRequest, 2),
+                "{text}"
+            );
+            assert!(err.message.contains(".betterstudio/studio.json"), "{err}");
+            assert!(err.message.contains(needle), "{text}: {err}");
+            let full = project.to_string_lossy().into_owned();
+            assert!(!err.message.contains(&full), "no full path: {err}");
+        }
+        fs::remove_dir_all(&project).unwrap();
+    }
+
+    #[test]
+    fn frontdoor_studio_choice_is_not_written_without_the_config_folder() {
+        let project = temp_project();
+        fs::remove_dir(project.join(CONFIG_DIR)).unwrap();
+        let err = write_choice(&project, &choice("a")).unwrap_err();
+        assert_eq!(err.exit, 1);
+        assert!(!project.join(CONFIG_DIR).exists(), "nothing created");
+        fs::remove_dir_all(&project).unwrap();
+    }
+}

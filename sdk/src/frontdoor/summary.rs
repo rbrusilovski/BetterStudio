@@ -1,0 +1,101 @@
+//! The short human text for a result: what the CLI prints without `--json`, and what the MCP
+//! server returns as a tool result's text content (decision 0008 rule 14).
+
+use std::fmt::Write;
+
+use betterstudio_protocol::{OperationResult, Status};
+use serde_json::Value;
+
+/// A few lines saying how `result` ended: the operation and status, revisions, each change,
+/// the output as indented JSON, warnings and errors. It says only what the result says, so it
+/// never calls anything synced or verified that the result doesn't (spec §23).
+pub fn summarize(result: &OperationResult) -> String {
+    let mut text = String::new();
+    let status = name_of(&result.status);
+    let _ = write!(
+        text,
+        "{} v{}: {status}",
+        result.operation.name.as_str(),
+        result.operation.version.get()
+    );
+    if result.dry_run {
+        text.push_str(" (dry run: nothing was applied)");
+    }
+    text.push('\n');
+    if let Some(before) = &result.revision_before {
+        let _ = writeln!(text, "revision before: {}", before.as_str());
+    }
+    if let Some(after) = &result.revision_after {
+        let _ = writeln!(text, "revision after: {}", after.as_str());
+    }
+    for change in &result.changes {
+        let _ = writeln!(
+            text,
+            "change: {} {} {}: {}",
+            name_of(&change.kind),
+            change.resource.kind.as_str(),
+            change.resource.id.as_str(),
+            name_of(&change.state)
+        );
+    }
+    if let Some(output) = &result.output {
+        let pretty = serde_json::to_string_pretty(output).unwrap_or_else(|_| output.to_string());
+        text.push_str("output:\n");
+        for line in pretty.lines() {
+            let _ = writeln!(text, "  {line}");
+        }
+    }
+    for warning in &result.warnings {
+        let _ = writeln!(text, "warning: {}", warning.message);
+    }
+    for error in &result.errors {
+        let _ = writeln!(text, "error ({}): {}", name_of(&error.code), error.message);
+    }
+    if result.status == Status::PartiallyApplied
+        || result
+            .changes
+            .iter()
+            .any(|c| c.state == betterstudio_protocol::ChangeState::Unknown)
+    {
+        text.push_str("read the current state back before retrying or building on this\n");
+    }
+    text
+}
+
+/// The `snake_case` name a value serializes as.
+fn name_of<T: serde::Serialize>(value: &T) -> String {
+    match serde_json::to_value(value) {
+        Ok(Value::String(name)) => name,
+        _ => "unknown".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_summary_names_status_changes_and_errors() {
+        let text = r#"{"envelope_version":1,"operation":{"name":"studio.set_properties","version":1},
+            "status":"partially_applied","revision_before":"r1","revision_after":"r2",
+            "acknowledgement":"readback",
+            "changes":[{"resource":{"kind":"studio_instance","id":"a"},"kind":"modified","state":"verified"},
+                       {"resource":{"kind":"studio_instance","id":"b"},"kind":"modified","state":"planned"}],
+            "errors":[{"code":"invalid_request","message":"no such property"}]}"#;
+        let result = OperationResult::from_json(text).unwrap();
+        let summary = summarize(&result);
+        assert!(
+            summary.starts_with("studio.set_properties v1: partially_applied\n"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("change: modified studio_instance a: verified"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("error (invalid_request): no such property"),
+            "{summary}"
+        );
+        assert!(summary.contains("read the current state back"), "{summary}");
+    }
+}
