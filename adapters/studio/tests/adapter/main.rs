@@ -9,5 +9,6 @@ mod fake;
 mod probe;
 mod read;
 mod revisions;
+mod scripts;
 mod support;
 mod write;

@@ -23,7 +23,12 @@
 //!   `uniqueId`); `no_unique_id` (RoundTrip's reply has no `uniqueId`); and
 //!   `ignore_stdin_close`, which keeps running for a minute after its stdin closes;
 //!   `not_fixture`, whose one Studio has another place open (no fixture marker), for the live
-//!   tests' guard.
+//!   tests' guard; and for script readback (roadmap 1.6), `script_read_missing` (the tool is
+//!   absent from the tool list) and `script_read_unnumbered` (`script_read` answers without line
+//!   numbers, a format change).
+//! - `script_read` answers as the 1.6 diagnostic recorded (D1, D2) for the fake's scripts (see
+//!   `Fake::build_scripts`), and logs `script_read args <names> entire=<flag>` after its
+//!   `tools/call` line so tests can check which arguments came.
 //! - `--log <file>`: appends one line per received request (`initialize`, `tools/list`,
 //!   `tools/call <tool>`, and `luau set_properties` for the write template), plus `started` and
 //!   `pid <n>` when the process starts, so tests can count them across restarts and check that
@@ -64,6 +69,18 @@ const LIST_STUDIOS: &str = include_str!("../fixtures/replies/list-studios-macos.
 const PROBE: &str = include_str!("../fixtures/replies/probe-luau-windows.json");
 /// The "not connected" reply for an unknown `studio_id` (0.2 case C).
 const UNKNOWN_ID: &str = include_str!("../fixtures/replies/C-unknown-studio-id.json");
+/// `inspect_instance` of the fixture's three scripts (1.6 diagnostic, D5).
+const INSPECT_SCRIPTS: &str = include_str!("../fixtures/replies/inspect-scripts-macos.json");
+/// `script_read` of the fixture's scripts (1.6 diagnostic, D1).
+const SCRIPT_READ_ENTIRE: &str = include_str!("../fixtures/replies/script-read-entire-macos.json");
+/// `script_read`'s refusal of a line range with the whole-file flag (1.6 diagnostic, D1).
+const SCRIPT_READ_RANGE: &str =
+    include_str!("../fixtures/replies/script-read-line-range-macos.json");
+/// What every recorded `script_read` error starts with (1.6 diagnostic, D2).
+const READ_FILE_TOOL: &str =
+    "sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Tools.ReadFileTool";
+/// The classes `script_read` reads.
+const SCRIPT_CLASSES: [&str; 3] = ["Script", "LocalScript", "ModuleScript"];
 
 /// The `studio_id` the fake's one Studio has (as recorded, with the id replaced).
 const STUDIO_ID: &str = "<studio-id-1>";
@@ -145,9 +162,10 @@ impl Fake {
     }
 
     /// The fixture place's instances the tests use: the recorded Baseplate, the marker, the
-    /// round-trip part and the two `Twin`s (`Workspace.FixtureLab.Twins`). Ids other than the
-    /// recorded ones are made up.
+    /// round-trip part and the two `Twin`s (`Workspace.FixtureLab.Twins`), and the scripts (see
+    /// [`Fake::build_scripts`]). Ids other than the recorded ones are made up.
     fn build_world(&mut self) {
+        self.build_scripts();
         let recorded: Value = serde_json::from_str(READ_BASEPLATE).unwrap();
         let text = recorded["replies"][0]["text"].as_str().unwrap();
         let baseplate: Value = serde_json::from_str(text).unwrap();
@@ -203,6 +221,126 @@ impl Fake {
             vec![
                 part("54312ab6-a00e-6fc0-0b30-90f9000008e6"),
                 part("54312ab6-a00e-6fc0-0b30-90f9000008e7"),
+            ],
+        );
+    }
+
+    /// The fixture's scripts as the 1.6 diagnostic recorded them (D1, D5):
+    /// `ServerScriptService.FixtureDoorLogic` (a `ModuleScript`), `.FixtureDoor` (an enabled
+    /// `Script`, `RunContext` Legacy) and `.UnitTestRunner` (a disabled one), with their recorded
+    /// sources (FixtureDoor's from `script_read`, since `inspect_instance` cut it). Made up, for
+    /// the cases the place doesn't have: `StarterPlayer.StarterPlayerScripts.FixtureClient`, an
+    /// enabled `LocalScript`; two `ModuleScript`s both at `ServerScriptService.TwinModule`; and
+    /// `ServerScriptService.CrlfModule` (CRLF line ends) and `.NoNewlineModule` (no final LF).
+    fn build_scripts(&mut self) {
+        let recorded: Value = serde_json::from_str(INSPECT_SCRIPTS).unwrap();
+        for reply in recorded["replies"].as_array().unwrap() {
+            let v: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+            let path = v["path"].as_str().unwrap().to_string();
+            let mut properties = v["properties"].as_object().unwrap().clone();
+            if path == "ServerScriptService.FixtureDoor" {
+                let read: Value = serde_json::from_str(SCRIPT_READ_ENTIRE).unwrap();
+                let text = read["replies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r["arguments"]["target_file"] == path.as_str())
+                    .unwrap()["text"]
+                    .as_str()
+                    .unwrap();
+                properties.insert("Source".into(), json!(strip_line_numbers(text)));
+            }
+            self.world.insert(
+                path,
+                vec![Instance {
+                    class: v["className"].as_str().unwrap().into(),
+                    unique_id: v["uniqueId"].as_str().unwrap().into(),
+                    properties,
+                }],
+            );
+        }
+        let container = |class: &str, id: &str| Instance {
+            class: class.into(),
+            unique_id: id.into(),
+            properties: Map::new(),
+        };
+        let script = |class: &str, id: &str, source: &str, enabled: bool| {
+            let mut properties = Map::from_iter([
+                ("Source".to_string(), json!(source)),
+                ("UniqueId".to_string(), json!(id)),
+            ]);
+            if class != "ModuleScript" {
+                properties.insert("Enabled".into(), json!(enabled));
+                properties.insert("Disabled".into(), json!(!enabled));
+            }
+            Instance {
+                class: class.into(),
+                unique_id: id.into(),
+                properties,
+            }
+        };
+        for (path, class, id) in [
+            (
+                "ServerScriptService",
+                "ServerScriptService",
+                "54312ab6-a00e-6fc0-0b30-90f9000003f0",
+            ),
+            (
+                "StarterPlayer",
+                "StarterPlayer",
+                "54312ab6-a00e-6fc0-0b30-90f9000003f1",
+            ),
+            (
+                "StarterPlayer.StarterPlayerScripts",
+                "StarterPlayerScripts",
+                "54312ab6-a00e-6fc0-0b30-90f9000003f2",
+            ),
+        ] {
+            self.world.insert(path.into(), vec![container(class, id)]);
+        }
+        self.world.insert(
+            "StarterPlayer.StarterPlayerScripts.FixtureClient".into(),
+            vec![script(
+                "LocalScript",
+                "54312ab6-a00e-6fc0-0b30-90f900000a01",
+                "-- A made-up LocalScript for the integration check's tests.\n",
+                true,
+            )],
+        );
+        // Line-ending cases for the readback's byte-for-byte tests.
+        self.world.insert(
+            "ServerScriptService.CrlfModule".into(),
+            vec![script(
+                "ModuleScript",
+                "54312ab6-a00e-6fc0-0b30-90f900000a04",
+                "local a = 1\r\nreturn a\r\n",
+                true,
+            )],
+        );
+        self.world.insert(
+            "ServerScriptService.NoNewlineModule".into(),
+            vec![script(
+                "ModuleScript",
+                "54312ab6-a00e-6fc0-0b30-90f900000a05",
+                "return 'no newline at the end'",
+                true,
+            )],
+        );
+        self.world.insert(
+            "ServerScriptService.TwinModule".into(),
+            vec![
+                script(
+                    "ModuleScript",
+                    "54312ab6-a00e-6fc0-0b30-90f900000a02",
+                    "return 1\n",
+                    true,
+                ),
+                script(
+                    "ModuleScript",
+                    "54312ab6-a00e-6fc0-0b30-90f900000a03",
+                    "return 2\n",
+                    true,
+                ),
             ],
         );
     }
@@ -271,6 +409,19 @@ impl Fake {
                 let tool = msg["params"]["name"].as_str().unwrap_or("").to_string();
                 let args = msg["params"]["arguments"].clone();
                 self.log(&format!("tools/call {tool}"));
+                if tool == "script_read" {
+                    // Which arguments came, so tests can check no line range was ever sent.
+                    let keys: Vec<&String> = args
+                        .as_object()
+                        .map(|o| o.keys().collect())
+                        .unwrap_or_default();
+                    let keys: Vec<&str> = keys.iter().map(|k| k.as_str()).collect();
+                    let entire = &args["should_read_entire_file"];
+                    self.log(&format!(
+                        "script_read args {} entire={entire}",
+                        keys.join(",")
+                    ));
+                }
                 self.calls += 1;
                 self.call(id, &tool, &args)
             }
@@ -300,6 +451,7 @@ impl Fake {
             .unwrap()
             .iter()
             .filter(|t| !(self.scenario == "tool_missing" && t["name"] == "execute_luau"))
+            .filter(|t| !(self.scenario == "script_read_missing" && t["name"] == "script_read"))
             .map(|t| {
                 let mut t = t.as_object().unwrap().clone();
                 // The fixtures keep a hash of each description, not its text.
@@ -417,6 +569,7 @@ impl Fake {
             "inspect_instance" => self.inspect(args["path"].as_str().unwrap_or("")),
             "search_game_tree" => self.search(args),
             "execute_luau" => self.luau(args["code"].as_str().unwrap_or("")),
+            "script_read" => self.script_read(args),
             "get_studio_state" => (
                 false,
                 "- Current Studio Mode: Edit\n- Available DataModels: Edit".into(),
@@ -524,6 +677,49 @@ impl Fake {
             });
             (false, answer.to_string())
         }
+    }
+
+    /// `script_read` as the 1.6 diagnostic recorded it (D1, D2): a line range with the
+    /// whole-file flag (true by default) is refused with the recorded text; a missing path and a
+    /// non-script get the recorded errors; a path naming several instances silently reads the
+    /// first, as Studio did; a script's source comes back line-numbered.
+    fn script_read(&self, args: &Value) -> (bool, String) {
+        let path = args["target_file"].as_str().unwrap_or("");
+        let entire = args["should_read_entire_file"].as_bool().unwrap_or(true);
+        let ranged = args.get("start_line_one_indexed").is_some()
+            || args.get("end_line_one_indexed_inclusive").is_some();
+        if entire && ranged {
+            let recorded: Value = serde_json::from_str(SCRIPT_READ_RANGE).unwrap();
+            return (
+                true,
+                recorded["replies"][0]["text"].as_str().unwrap().into(),
+            );
+        }
+        if !entire {
+            return (true, "The fake server reads only whole scripts".into());
+        }
+        let Some((_, found)) = self.find(path) else {
+            return (
+                true,
+                format!("{READ_FILE_TOOL}:55: Script not found at path: {path}"),
+            );
+        };
+        let first = &found[0];
+        if !SCRIPT_CLASSES.contains(&first.class.as_str()) {
+            return (
+                true,
+                format!(
+                    "{READ_FILE_TOOL}:59: Object at path is not a script type. Found: {}",
+                    first.class
+                ),
+            );
+        }
+        let source = first.properties["Source"].as_str().unwrap_or("");
+        if self.scenario == "script_read_unnumbered" {
+            // A format change: the source with no line numbers.
+            return (false, source.into());
+        }
+        (false, number_lines(source))
     }
 
     fn search(&self, args: &Value) -> (bool, String) {
@@ -803,6 +999,29 @@ fn inspect_form(name: &str, value: &Value) -> Vec<(String, Value)> {
         ],
         _ => vec![(name.into(), value.clone())],
     }
+}
+
+/// A script's source as `script_read` shows it (1.6 diagnostic, D1): each line's number
+/// right-aligned in six columns, `→`, the line's text; lines joined with LF.
+fn number_lines(source: &str) -> String {
+    source
+        .split('\n')
+        .enumerate()
+        .map(|(i, line)| format!("{:>6}\u{2192}{line}", i + 1))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The inverse of [`number_lines`], for the recorded replies the fake is seeded from.
+fn strip_line_numbers(text: &str) -> String {
+    text.split('\n')
+        .enumerate()
+        .map(|(i, line)| {
+            line.strip_prefix(&format!("{:>6}\u{2192}", i + 1))
+                .expect("a recorded line-numbered reply")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn parent_of(path: &str) -> Option<&str> {

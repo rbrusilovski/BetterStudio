@@ -48,7 +48,15 @@ async fn a_changed_schema_turns_off_exactly_the_features_that_use_it() {
             assert_eq!(status(&report, t.name()), ToolStatus::Matches, "{t}");
         }
     }
-    assert_eq!(report.disabled, [Feature::Read, Feature::SetProperties]);
+    // Script readback (0009 rule 7) needs inspect_instance too.
+    assert_eq!(
+        report.disabled,
+        [
+            Feature::Read,
+            Feature::SetProperties,
+            Feature::ScriptReadback
+        ]
+    );
     assert!(report.allows(Feature::ProbeInstances));
     assert!(report.allows(Feature::ProbeBuild));
     c.shutdown().await;
@@ -89,7 +97,15 @@ async fn list_changed_updates_the_report_without_a_reconnect() {
         status(&report, "inspect_instance"),
         ToolStatus::SchemaChanged
     );
-    assert_eq!(report.disabled, [Feature::Read, Feature::SetProperties]);
+    // Script readback (0009 rule 7) needs inspect_instance too.
+    assert_eq!(
+        report.disabled,
+        [
+            Feature::Read,
+            Feature::SetProperties,
+            Feature::ScriptReadback
+        ]
+    );
     assert_eq!(log.count("initialize"), 1, "no reconnect");
     assert_eq!(
         log.count("tools/list"),

@@ -149,6 +149,13 @@ pub(crate) fn parse_inspect(
     }
 }
 
+fn inspect_args(studio_id: &str, path: &str) -> Map<String, Value> {
+    Map::from_iter([
+        ("studio_id".to_string(), json!(studio_id)),
+        ("path".to_string(), json!(path)),
+    ])
+}
+
 /// Refuses input that can't be sent: empty, too long, or holding control characters.
 pub(crate) fn check_text(field: &str, value: &str, max: usize) -> Result<(), OperationError> {
     if value.is_empty() || value.len() > max || value.chars().any(char::is_control) {
@@ -237,6 +244,18 @@ impl StudioAdapter {
             .call(tool, args)
             .await
             .map_err(|e| errors::from_call_error(&e))?;
+        self.reply_text(tool, studio_id, path, reply)
+    }
+
+    /// A read tool's reply as text, or the error it stands for, dropping the Studio's baselines
+    /// when the server says it isn't connected (0007 rule 6).
+    pub(crate) fn reply_text(
+        &self,
+        tool: StudioTool,
+        studio_id: &str,
+        path: &str,
+        reply: crate::ToolReply,
+    ) -> Result<String, OperationError> {
         let cx = ReplyContext {
             studio_id: Some(studio_id),
             path: Some(path),
@@ -259,17 +278,15 @@ impl StudioAdapter {
         path: &str,
     ) -> Result<Inspected, OperationError> {
         let tool = StudioTool::InspectInstance;
-        let args = Map::from_iter([
-            ("studio_id".to_string(), json!(studio_id)),
-            ("path".to_string(), json!(path)),
-        ]);
-        let text = self.read_call(tool, studio_id, path, args).await?;
+        let text = self
+            .read_call(tool, studio_id, path, inspect_args(studio_id, path))
+            .await?;
         parse_inspect(&text, studio_id, path)
     }
 
     /// Confirms with `search_game_tree` that the instance's path names exactly one instance
     /// under its parent. Top-level paths (services) aren't checked (0007 rule 8).
-    async fn confirm_unique(
+    pub(crate) async fn confirm_unique(
         &self,
         studio_id: &str,
         instance: &Inspected,

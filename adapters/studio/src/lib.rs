@@ -13,6 +13,7 @@
 //! - [`probe`]: `studio.probe` (0007 rule 12).
 //! - [`read`]: `studio.read` (0007 rules 8 and 12).
 //! - [`write`]: `studio.set_properties` (0007 rules 9–11).
+//! - [`scripts`]: script readback for script sync (0009 rule 7).
 //! - [`luau`]: the write template and its parameters, the only route from input to Luau (0007
 //!   rule 10).
 
@@ -30,6 +31,7 @@ pub mod luau;
 pub mod probe;
 pub mod read;
 pub mod revisions;
+pub mod scripts;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support;
@@ -42,6 +44,7 @@ pub use connection::{CallError, Connection, ConnectionConfig, ShutdownReport, To
 pub use probe::ProbeReport;
 pub use read::{ReadOutput, ReadRequest};
 pub use revisions::Revisions;
+pub use scripts::ScriptSource;
 pub use tools::StudioTool;
 pub use write::{SetPropertiesOutput, SetPropertiesRequest, WriteOutcome};
 

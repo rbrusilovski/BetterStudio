@@ -111,6 +111,13 @@ pub enum ReplyKind {
     /// Luau's sandbox refused ("lacking capability …", 0.2's read probe): a limit, not a
     /// person's or Studio's refusal.
     LuauCapability,
+    /// "… Script not found at path: …" from `script_read`, with `isError` (1.6 diagnostic D2).
+    ScriptNotFound,
+    /// "… Object at path is not a script type. Found: …" from `script_read`, with `isError`
+    /// (1.6 diagnostic D2). Also what it says for a path naming several instances, one of them
+    /// not a script: it picks one without saying so, which is why script readback checks
+    /// ambiguity itself (0009 rule 7).
+    NotAScript,
     /// Any other reply flagged `isError` (0.2 F's raw text, and anything never seen).
     Unrecognised,
 }
@@ -125,6 +132,8 @@ impl ReplyKind {
             ReplyKind::InstanceNotFound => "instance_not_found",
             ReplyKind::NotAValidMember => "not_a_valid_member",
             ReplyKind::LuauCapability => "luau_capability",
+            ReplyKind::ScriptNotFound => "script_not_found",
+            ReplyKind::NotAScript => "not_a_script",
             ReplyKind::Unrecognised => "unrecognised",
         }
     }
@@ -145,6 +154,10 @@ pub fn reply_kind(reply: &ToolReply) -> ReplyKind {
         ReplyKind::NotAValidMember
     } else if reply.is_error && text.contains("lacking capability") {
         ReplyKind::LuauCapability
+    } else if reply.is_error && text.contains("Script not found at path: ") {
+        ReplyKind::ScriptNotFound
+    } else if reply.is_error && text.contains("Object at path is not a script type.") {
+        ReplyKind::NotAScript
     } else if reply.is_error {
         ReplyKind::Unrecognised
     } else {
@@ -198,6 +211,16 @@ pub fn from_reply(
             "Studio's Luau sandbox can't do this.".to_string(),
             false,
         ),
+        ReplyKind::ScriptNotFound => (
+            ErrorCode::InvalidRequest,
+            format!("No script{at}."),
+            false,
+        ),
+        ReplyKind::NotAScript => (
+            ErrorCode::InvalidRequest,
+            format!("The instance{at} isn't a script."),
+            false,
+        ),
         ReplyKind::Unrecognised => (
             ErrorCode::CapabilityUnavailable,
             format!("Studio's MCP server answered {} with an error BetterStudio doesn't recognise.", tool.name()),
@@ -207,9 +230,10 @@ pub fn from_reply(
     Some(error(code, message, details, retriable))
 }
 
-/// A reply that isn't an error but isn't the JSON the adapter expected either: unknown text,
-/// so `capability_unavailable` with the text attached (0001 rule 6: `isError: false` alone
-/// doesn't make a read good).
+/// A reply that isn't an error but isn't the JSON or text the adapter expected either: unknown
+/// text, so `capability_unavailable`, `details.reason` `unexpected_reply`, with the text
+/// attached (0001 rule 6: `isError: false` alone doesn't make a read good; 0009 rule 7: a
+/// `script_read` reply whose line numbers aren't exactly as recorded).
 pub fn unexpected_reply(tool: StudioTool, reply: &ToolReply, expected: &str) -> OperationError {
     error(
         ErrorCode::CapabilityUnavailable,
@@ -217,7 +241,39 @@ pub fn unexpected_reply(tool: StudioTool, reply: &ToolReply, expected: &str) -> 
             "Studio's MCP server answered {} with something other than {expected}.",
             tool.name()
         ),
-        json!({ "tool": tool.name(), "reply": "unexpected", "studio_text": reply.text }),
+        json!({
+            "reason": "unexpected_reply",
+            "tool": tool.name(),
+            "reply": "unexpected",
+            "studio_text": reply.text,
+        }),
+        false,
+    )
+}
+
+/// A property whose value isn't in the form the adapter reads (for example a `RunContext` that
+/// isn't `Enum.RunContext.<Name>`, or a script with neither `Enabled` nor `Disabled`): like
+/// [`unexpected_reply`], with the value as JSON text in `details.studio_text`.
+pub fn unexpected_value(
+    tool: StudioTool,
+    path: &str,
+    property: &str,
+    value: Option<&Value>,
+) -> OperationError {
+    let text = value.map(Value::to_string).unwrap_or_default();
+    error(
+        ErrorCode::CapabilityUnavailable,
+        format!(
+            "Studio's MCP server answered {} for {path} with a {property} BetterStudio can't read.",
+            tool.name()
+        ),
+        json!({
+            "reason": "unexpected_reply",
+            "tool": tool.name(),
+            "path": path,
+            "property": property,
+            "studio_text": text,
+        }),
         false,
     )
 }
