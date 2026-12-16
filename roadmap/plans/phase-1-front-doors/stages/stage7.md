@@ -40,13 +40,13 @@ The draft PR is opened early, after worker-1.4a's review (see [`../boss/BOSS.md`
 - *Pass signal:* title as above, base `main`; the bot comment lists `1.4` and `1.5`; `rust (windows-latest)`, `rust (macos-latest)` and `fixtures` all `success` on the head commit.
 
 **Completion criteria:**
-- [ ] Every template section filled
-- [ ] CI green on the head commit
-- [ ] Marked ready for review (`gh api -X POST repos/rbrusilovski/BetterStudio/pulls/<n>/ccr/ready_for_review`) only after CI is green and 6.2 is `[x]` (and 6.3, unless Rik has said to go without it)
+- [x] Every template section filled
+- [x] CI green on the head commit
+- [x] Marked ready for review (`gh api -X POST repos/rbrusilovski/BetterStudio/pulls/<n>/ccr/ready_for_review`) only after CI is green and 6.2 is `[x]` (and 6.3, unless Rik has said to go without it)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS: every template section filled (What this does with short plan, Roadmap completes 1.4, 1.5, Evidence with CI run links and both live runs, Made by Rik, New dependencies, Where to look, mechanical commits, 0008 proposed + 0007 rule 6 note, branch note, handoff). Check runs at 3e83b02: rust (windows-latest), rust (macos-latest), fixtures, roadmap-ids all success. Marked ready for review 2026-12-16.
 
 ---
 
@@ -61,13 +61,13 @@ The draft PR is opened early, after worker-1.4a's review (see [`../boss/BOSS.md`
 - *Pass signal:* checklist 12/12 PASS; the latest report's verdict is merge-ready, or every required fix it lists is marked done with the commit that did it.
 
 **Completion criteria:**
-- [ ] Checklist 12/12 PASS
+- [x] Checklist 12/12 PASS
 - [ ] Deep review report saved; every required fix done or answered with Rik's call
 - [ ] A fix that touches auto-start, the MCP server's stdio handling or `connect`'s writes gets the affected live step re-run by the person
 
-**Status:** [ ]
+**Status:** [~]
 
-**Notes:**
+**Notes:** Boss checklist at 3e83b02, all PASS: 1 branch (claude/project-thread-8yobo0, nothing on main); 2 one purpose (plus 1.3's test-only Windows fixes and record, by Rik's ask); 3 mechanical commits 293a02d, f98604b, 21e5003, c27acc7, 8ed46aa, 3c279a6 hold no logic; 4 evidence re-run and CI logs read; 5 spec fit spot-checked (one JSON value, --write, doctor starts nothing, connect writes only .betterstudio/); 6 0008 proposed, Rik's 4 calls recorded, 0007 untouched; 7 new crates only clap tree + pastey (rmcp server); 8 gen-schemas 13 up to date, preserve_order tests pass; 9 no secrets, home paths or Studio ids in changed files or evidence; 10 no TCP listener, no unsafe in sdk/cli, no new #[ignore]; 11 every stage criterion ticked from evidence; 12 PR title, completes 1.4, 1.5, sections, bot comment, CI green. Deep review (standard) requested from the review thread on 3e83b02.
 
 ---
 
@@ -82,12 +82,12 @@ The draft PR is opened early, after worker-1.4a's review (see [`../boss/BOSS.md`
 - *Pass signal:* reading the rows back shows the values above. Never **Complete** (AGENTS.md).
 
 **Completion criteria:**
-- [ ] Both rows read back as above
-- [ ] Neither row set to Complete
+- [x] Both rows read back as above
+- [x] Neither row set to Complete
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS: written with the Sheets connector and read back. Neither row Complete. (A first write hit row 11, 1.3, by an off-by-one; restored at once to its exact earlier values and read back.)
 
 ---
 

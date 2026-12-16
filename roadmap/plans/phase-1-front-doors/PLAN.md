@@ -106,9 +106,9 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 6.2 | Live run on macOS (Rik) | [x] | evidence/macos-2026-12-15/RESULTS.md; Rik, macOS 27.2.1 arm64, Studio 0.750.0.7502041, at 035ea79: all steps PASS |
 | 6.3 | Live run on Windows | [x] | evidence/windows-2026-12-16/RESULTS.md; Tay, Windows 10 19045, Studio 0.750.0.7502041, at 1b3caf2: all steps PASS |
 | 7.1 | Full local check and push | [x] | CHAIN-OK at ea4eb1a (Linux); pushed |
-| 7.2 | Open the PR | [ ] | |
-| 7.3 | Boss review and deep PR review (standard) | [ ] | |
-| 7.4 | Update the progress sheet | [ ] | |
+| 7.2 | Open the PR | [x] | PR 15, title and base main; bot lists completes 1.4, 1.5; CI green at 3e83b02 (Windows, macOS, fixtures) |
+| 7.3 | Boss review and deep PR review (standard) | [~] | Checklist 12/12 PASS at 3e83b02; deep review (standard) requested |
+| 7.4 | Update the progress sheet | [x] | Rows 1.4, 1.5: Agent committed (waiting for review), Owner Rik, PR 15, Dec 16, 2026; read back |
 | 7.5 | Hand off to Tay and close out | [ ] | |
 
 ## Human checkpoints
