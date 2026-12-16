@@ -14,10 +14,11 @@ use betterstudio_sdk::frontdoor::mcp_family;
 use serde_json::{Value, json};
 use support::*;
 
-const FAMILY_TOOLS: [&str; 4] = [
+const FAMILY_TOOLS: [&str; 5] = [
     "project",
     "scene_read",
     "scene_change",
+    "script_change",
     "describe_operation",
 ];
 
@@ -293,7 +294,7 @@ fn mcp_session_stdout_carries_only_mcp_messages_and_stdin_close_exits_0() {
 // ----- Stage 5.3: the tool families and their descriptions -----
 
 #[test]
-fn mcp_tools_lists_exactly_the_four_tools_with_honest_hints() {
+fn mcp_tools_lists_exactly_the_five_tools_with_honest_hints() {
     let env = Env::new();
     let daemon = Foreground::start(&env);
     let project = connected_project();
@@ -306,8 +307,8 @@ fn mcp_tools_lists_exactly_the_four_tools_with_honest_hints() {
         for tool in &tools {
             let hints = tool.annotations.clone().unwrap();
             assert_eq!(hints.open_world_hint, Some(false), "{}", tool.name);
-            if tool.name == "scene_change" {
-                assert_eq!(hints.read_only_hint, Some(false));
+            if tool.name == "scene_change" || tool.name == "script_change" {
+                assert_eq!(hints.read_only_hint, Some(false), "{}", tool.name);
                 assert_eq!(hints.destructive_hint, Some(true));
                 assert_eq!(hints.idempotent_hint, Some(false));
             } else {
@@ -334,6 +335,13 @@ fn mcp_tools_lists_exactly_the_four_tools_with_honest_hints() {
                 let mut expected: Vec<&str> = family.iter().map(|d| d.name.as_str()).collect();
                 expected.dedup();
                 assert_eq!(listed, expected, "{}", tool.name);
+                // Decision 0009 rule 14: script_change holds sync.write_script alone, and
+                // sync.check joins project with no code of its own.
+                match tool.name.as_ref() {
+                    "script_change" => assert_eq!(listed, ["sync.write_script"]),
+                    "project" => assert!(listed.iter().any(|n| n == "sync.check"), "{listed:?}"),
+                    _ => {}
+                }
                 let required = schema["required"].as_array().unwrap();
                 assert_eq!(required, &[json!("operation")]);
                 for key in ["input", "expected_revision", "dry_run", "idempotency_key"] {
@@ -371,7 +379,7 @@ fn mcp_tools_lists_exactly_the_four_tools_with_honest_hints() {
             .filter(|d| mcp_family(d).is_none())
             .map(|d| d.name.as_str())
             .collect();
-        assert_eq!(hidden, ["daemon.shutdown", "sync.write_script"]);
+        assert_eq!(hidden, ["daemon.shutdown"]);
         mcp.close().await;
     });
     daemon.stop();
@@ -599,12 +607,15 @@ fn mcp_tools_describe_operation_gives_the_same_schemas_as_daemon_operations() {
 
 #[test]
 fn mcp_tools_side_effects_of_each_exposed_operation_match_its_tool() {
-    // A read-only tool holds only read-only operations; scene_change only changing ones.
+    // A read-only tool holds only read-only operations; scene_change and script_change only
+    // changing ones.
     let env = Env::new();
     let daemon = Foreground::start(&env);
     for d in operations(&env) {
         match mcp_family(&d) {
-            Some("scene_change") => assert_ne!(d.side_effects, SideEffects::ReadOnly),
+            Some("scene_change" | "script_change") => {
+                assert_ne!(d.side_effects, SideEffects::ReadOnly)
+            }
             Some(_) => assert_eq!(d.side_effects, SideEffects::ReadOnly, "{}", d.name.as_str()),
             None => {}
         }

@@ -287,7 +287,9 @@ pub async fn open_control(
 
 /// The MCP tool family an operation belongs to (decision 0008 rule 13), or `None` when the MCP
 /// server doesn't expose it: `daemon.shutdown`, any `external` or `irreversible` operation, and
-/// any operation whose name falls in no family.
+/// any operation whose name falls in no family. `sync.write_script` is `script_change` (decision
+/// 0009 rule 14); any other changing `sync.*` operation stays out until a decision names its
+/// family.
 pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     let name = descriptor.name.as_str();
     if descriptor.side_effects.needs_approval() {
@@ -295,6 +297,9 @@ pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     }
     if name == "daemon.operations" {
         return Some("describe_operation");
+    }
+    if name == "sync.write_script" && descriptor.side_effects == SideEffects::ChangesProject {
+        return Some("script_change");
     }
     if name.starts_with("project.") || name.starts_with("sync.") || name == "daemon.status" {
         return (descriptor.side_effects == SideEffects::ReadOnly).then_some("project");
@@ -378,6 +383,9 @@ mod tests {
             ("project.info", ReadOnly, Some("project")),
             ("daemon.status", ReadOnly, Some("project")),
             ("sync.status", ReadOnly, Some("project")),
+            ("sync.check", ReadOnly, Some("project")),
+            ("sync.write_script", ChangesProject, Some("script_change")),
+            ("sync.delete_script", ChangesProject, None),
             ("studio.probe", ReadOnly, Some("scene_read")),
             ("studio.read", ReadOnly, Some("scene_read")),
             (
