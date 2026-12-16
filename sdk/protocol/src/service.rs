@@ -4,6 +4,7 @@
 //! - [`AccessLevel`]: what a session may do (0006 rule 8).
 //! - [`OperationDescriptor`]: how the registry describes an operation to both front doors, with
 //!   its [`SideEffects`] and [`DurationClass`] (0006 rule 9, spec §13.3).
+//! - [`OperationList`]: every descriptor, as `daemon.operations` returns them (0008 rule 11).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -119,4 +120,13 @@ pub struct OperationDescriptor {
     pub input_schema: Value,
     /// The JSON Schema of its `output`, generated from its output type.
     pub output_schema: Value,
+}
+
+/// What `daemon.operations` returns (decision 0008 rule 11): every registered operation's
+/// descriptor, with its input and output schemas, sorted by name, then version. Both front doors
+/// build their lists of operations from it (decision 0006 rule 9).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OperationList {
+    /// Every registered operation, sorted by name, then version.
+    pub operations: Vec<OperationDescriptor>,
 }
