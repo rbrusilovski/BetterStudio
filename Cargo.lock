@@ -67,6 +67,7 @@ dependencies = [
  "betterstudio-protocol",
  "betterstudio-sdk",
  "clap",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
