@@ -165,6 +165,8 @@ An agent building 1.6 follows these rules. Each is a default Rik or Tay can acce
 
 ### Calls that are Rik's
 
+Rik's answer, 2026-12-16: all seven defaults below, as written. He will install Rojo, so Stage 6 runs a live Rojo check alongside Script Sync (D8 and LIVE.md). The record stays `proposed` until Rik or Tay marks it accepted.
+
 - **Who moves scripts** (rule 1): the project's sync tool; BetterStudio writes files and reads back. Default: yes.
 - **Which tools** (rules 3, 4): both Rojo and Script Sync, by reading their mappings, with Script Sync's declared once in `.betterstudio/sync.json` through `sync map`. Live proof uses Script Sync; Rojo is proven by CI only unless Rik installs it (D8). Default: yes.
 - **What each state means, and never `verified` in 1.6** (rule 8). Default: as written.

@@ -175,3 +175,4 @@ Stated defaults, not yet settled by a person. Decision 0009 records each one, an
 |---|---|---|
 | 2026-12-16 | Plan created | Rik asked for a plan for 1.6 and a boss loop to build it |
 | 2026-12-16 | 0009 rule 10: git argument list and environment updated to what stage 3 built (`rev-parse --show-prefix --verify --quiet`, `GIT_LITERAL_PATHSPECS`, cleared `GIT_*` overrides, 16 KiB path batches); filter-driver residual risk named | worker-1.6b found `rev-parse HEAD` alone can't map repository-root paths or handle a repository with no commit |
+| 2026-12-16 | Rik accepted all seven 0009 defaults and will install Rojo: Stage 6 (LIVE.md, 6.2) adds a live Rojo run beside Script Sync; D8 in the diagnostic becomes worth doing | Rik's calls on 0009 |
