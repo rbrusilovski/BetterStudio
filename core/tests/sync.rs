@@ -717,6 +717,64 @@ async fn sync_write_creates_a_new_script_and_a_disabled_one_is_synced_with_a_war
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn sync_write_an_empty_script_is_integrated_and_check_agrees() {
+    // Rik's live run, macOS, 2026-12-16, Q2: Studio's `script_read` answers an empty script with
+    // no output at all, which once ended `partially_applied` / `capability_unavailable` here.
+    // Both shapes of "no output" (an empty text item, no content item) read as an empty source.
+    const EMPTY: &str = "scripts/ServerScriptService/LiveEmpty.luau";
+    for scenario in ["normal", "normal,script_read_no_content"] {
+        let address = TestAddress::new();
+        let log = FakeLog::new();
+        let fx = script_sync_fixture(false);
+        fx.sync_mapping(json!([
+            { "studio_path": "ServerScriptService.FixtureDoorLogic", "file": LOGIC, "class_name": "ModuleScript" },
+            { "studio_path": "ServerScriptService.LiveEmpty", "file": EMPTY, "class_name": "ModuleScript" },
+        ]));
+        let mut daemon = daemon(&address, scenario, &log, &fx).await;
+        let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+
+        let result = write(
+            &mut c,
+            json!({ "studio_id": STUDIO, "path": EMPTY, "content": "" }),
+            None,
+            false,
+            None,
+        )
+        .await;
+        assert_eq!(result.status, Status::Succeeded, "{scenario}: {result:#?}");
+        assert!(result.errors.is_empty(), "{scenario}: {result:#?}");
+        assert_eq!(result.acknowledgement, Acknowledgement::Readback);
+        assert_eq!(result.changes[0].kind, ChangeKind::Created);
+        assert_eq!(result.changes[0].state, ChangeState::Integrated);
+        let output = result.output.as_ref().unwrap();
+        assert_eq!(output["state"], "integrated", "{scenario}");
+        assert_eq!(output["studio_checked"], true);
+        assert_eq!(fx.read(EMPTY), b"");
+
+        let (_, output) = check(&mut c, json!({ "studio_id": STUDIO })).await;
+        assert_eq!(state(&output, EMPTY), st("integrated", None), "{scenario}");
+        assert_eq!(state(&output, LOGIC), st("integrated", None), "{scenario}");
+
+        // Emptying a script that had text reaches Studio the same way.
+        let before = current(&mut c, LOGIC).await;
+        let result = write(
+            &mut c,
+            json!({ "studio_id": STUDIO, "path": LOGIC, "content": "" }),
+            Some(&before),
+            false,
+            None,
+        )
+        .await;
+        assert_eq!(result.status, Status::Succeeded, "{scenario}: {result:#?}");
+        assert_eq!(result.changes[0].state, ChangeState::Integrated);
+        let (_, output) = check(&mut c, json!({ "studio_id": STUDIO, "paths": [LOGIC] })).await;
+        assert_eq!(state(&output, LOGIC), st("integrated", None), "{scenario}");
+        assert_no_luau(&log);
+        stop(&address, &mut daemon, &log).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sync_write_without_studio_is_written_and_partially_applied() {
     let address = TestAddress::new();
     let log = FakeLog::new();

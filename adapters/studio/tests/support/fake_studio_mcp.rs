@@ -25,8 +25,9 @@
 //!   `not_fixture`, whose one Studio has another place open (no fixture marker), for the live
 //!   tests' guard; and `script_read_unnumbered` (`script_read` answers without line numbers, a
 //!   format change). A scenario may add sync options after commas (roadmap 1.6, see below):
-//!   `sync_delay_ms=<n>`, `sync_never`, `studio_edit=<path>` (repeatable) and
-//!   `script_read_missing` (the tool is absent from the tool list), as in
+//!   `sync_delay_ms=<n>`, `sync_never`, `studio_edit=<path>` (repeatable),
+//!   `script_read_missing` (the tool is absent from the tool list) and
+//!   `script_read_no_content` (an empty script's reply has no content item), as in
 //!   `twins_matches,sync_never`; alone, they run with `normal`.
 //! - `--log <file>`: appends one line per received request (`initialize`, `tools/list`,
 //!   `tools/call <tool>`, and `luau set_properties` for the write template), plus `started` and
@@ -42,7 +43,9 @@
 //!
 //! **Scripts** (roadmap 1.6): the fake holds the fixture's scripts with their recorded sources
 //! (see `Fake::build_scripts`), and `inspect_instance` and `script_read` answer for them in the
-//! shapes the 1.6 diagnostic recorded (D1, D2, D5). After its `tools/call` line, each
+//! shapes the 1.6 diagnostic recorded (D1, D2, D5). A script whose source is empty gets no
+//! output at all, as Rik's live run saw (macOS, 2026-12-16, Q2): one empty text item, or no
+//! content item under `script_read_no_content`. After its `tools/call` line, each
 //! `script_read` logs `script_read args <argument names> entire=<flag>`.
 //!
 //! **The fake sync tool** stands in for Script Sync or Rojo. Its mapping is a JSON file the test
@@ -566,7 +569,16 @@ impl Fake {
             }
         }
         let (is_error, text) = self.answer(tool, args);
-        self.text_result(id, is_error, &text);
+        if tool == "script_read"
+            && !is_error
+            && text.is_empty()
+            && self.options.script_read_no_content
+        {
+            // An empty script's other possible "no output at all": no content item.
+            self.reply(id, json!({ "content": [], "isError": false }));
+        } else {
+            self.text_result(id, is_error, &text);
+        }
         if self.scenario == "list_changed" && !self.sent_list_changed {
             self.sent_list_changed = true;
             self.send(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
@@ -959,14 +971,15 @@ impl Fake {
 }
 
 /// The options a scenario may add, comma-separated, to any other scenario (roadmap 1.6 plan,
-/// Phase 4.3): `sync_delay_ms=<n>`, `sync_never`, `studio_edit=<path>` (repeatable) and
-/// `script_read_missing`.
+/// Phase 4.3): `sync_delay_ms=<n>`, `sync_never`, `studio_edit=<path>` (repeatable),
+/// `script_read_missing` and `script_read_no_content`.
 #[derive(Default)]
 struct SyncOptions {
     delay: Option<std::time::Duration>,
     never: bool,
     studio_edits: Vec<String>,
     script_read_missing: bool,
+    script_read_no_content: bool,
 }
 
 impl SyncOptions {
@@ -984,6 +997,8 @@ impl SyncOptions {
                 options.studio_edits.push(path.to_string());
             } else if part == "script_read_missing" {
                 options.script_read_missing = true;
+            } else if part == "script_read_no_content" {
+                options.script_read_no_content = true;
             } else {
                 rest.push(part);
             }
@@ -1278,8 +1293,12 @@ fn inspect_form(name: &str, value: &Value) -> Vec<(String, Value)> {
 }
 
 /// A script's source as `script_read` shows it (1.6 diagnostic, D1): each line's number
-/// right-aligned in six columns, `→`, the line's text; lines joined with LF.
+/// right-aligned in six columns, `→`, the line's text; lines joined with LF. An empty source is
+/// no output at all (Rik's live run, macOS, 2026-12-16, Q2).
 fn number_lines(source: &str) -> String {
+    if source.is_empty() {
+        return String::new();
+    }
     source
         .split('\n')
         .enumerate()

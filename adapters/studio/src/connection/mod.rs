@@ -533,3 +533,33 @@ fn reply_of(result: &rmcp::model::CallToolResult) -> ToolReply {
         text,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn reply(result: Value) -> ToolReply {
+        let result: rmcp::model::CallToolResult = serde_json::from_value(result).unwrap();
+        reply_of(&result)
+    }
+
+    #[test]
+    fn a_reply_with_no_text_reads_as_empty_text() {
+        // Rik's live run, macOS, 2026-12-16, Q2: `script_read` of an empty script answered with
+        // no output at all. With no content item and with one empty text item, the adapter sees
+        // the same thing: a reply that isn't an error, with empty text.
+        let empty = ToolReply {
+            is_error: false,
+            text: String::new(),
+        };
+        assert_eq!(reply(json!({ "content": [], "isError": false })), empty);
+        assert_eq!(reply(json!({ "content": [] })), empty);
+        assert_eq!(
+            reply(json!({ "content": [{ "type": "text", "text": "" }], "isError": false })),
+            empty
+        );
+        // An error flag is kept, so an empty error stays an error.
+        assert!(reply(json!({ "content": [], "isError": true })).is_error);
+    }
+}

@@ -335,3 +335,95 @@ async fn fake_sync_reads_its_mapping_from_the_environment() {
         .unwrap();
     assert_eq!(log.count("sync started"), 1);
 }
+
+const EMPTY_SCRIPT: &str = "ServerScriptService.LiveEmpty";
+const EMPTY_FILE: &str = "src/server/LiveEmpty.luau";
+
+/// A project whose one mapped file is an empty ModuleScript, as in Rik's live run (Q2).
+fn empty_project() -> Project {
+    let p = Project::with_scripts(json!([
+        { "studio_path": EMPTY_SCRIPT, "file": EMPTY_FILE, "class_name": "ModuleScript" },
+    ]));
+    p.write(EMPTY_FILE, "");
+    p
+}
+
+/// `script_read` of `path`, sent straight to the fake (no adapter), to see the reply's shape.
+async fn raw_script_read(scenario: &str, mapping: &Path, path: &str) -> Value {
+    let log = LogDir::new();
+    let mut child = tokio::process::Command::new(fake_bin())
+        .args(["--scenario", scenario, "--sync"])
+        .arg(mapping)
+        .env("BETTERSTUDIO_FAKE_LOG", log.path())
+        .env_remove("BETTERSTUDIO_FAKE_SCENARIO")
+        .env_remove("FAKE_STUDIO_SYNC")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let io = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
+    let client = tokio::time::timeout(Duration::from_secs(10), ().serve(io))
+        .await
+        .unwrap()
+        .unwrap();
+    let args = json!({
+        "studio_id": STUDIO,
+        "target_file": path,
+        "should_read_entire_file": true,
+    });
+    let reply = client
+        .call_tool(
+            CallToolRequestParams::new("script_read")
+                .with_arguments(args.as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap();
+    client.cancel().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), child.wait())
+        .await
+        .expect("the fake exits when its stdin closes")
+        .unwrap();
+    serde_json::to_value(reply).unwrap()
+}
+
+#[tokio::test]
+async fn fake_sync_empty_script_replies_with_no_output() {
+    // Rik's live run, macOS, 2026-12-16, Q2: no output at all, not an error. By default one
+    // empty text item; under `script_read_no_content`, no content item.
+    let p = empty_project();
+    let reply = raw_script_read("normal", &p.mapping, EMPTY_SCRIPT).await;
+    assert_eq!(reply["isError"], json!(false), "{reply}");
+    assert_eq!(
+        reply["content"],
+        json!([{ "type": "text", "text": "" }]),
+        "{reply}"
+    );
+    let reply = raw_script_read("script_read_no_content", &p.mapping, EMPTY_SCRIPT).await;
+    assert_eq!(reply["isError"], json!(false), "{reply}");
+    assert_eq!(reply["content"], json!([]), "{reply}");
+}
+
+#[tokio::test]
+async fn fake_sync_empty_script_reads_back_as_an_empty_source() {
+    for scenario in ["normal", "script_read_no_content"] {
+        let p = empty_project();
+        let log = LogDir::new();
+        let a = adapter_with_sync(scenario, &log, &p.mapping);
+        assert_eq!(source(&a, EMPTY_SCRIPT).await, "", "{scenario}");
+        assert_eq!(
+            a.check_integration(STUDIO, EMPTY_SCRIPT, "ModuleScript", None)
+                .await
+                .unwrap(),
+            Integration::Integrated,
+            "{scenario}"
+        );
+        // Text written later still arrives, and emptying it again reads back as empty.
+        p.write(EMPTY_FILE, "return {}\n");
+        assert_eq!(source(&a, EMPTY_SCRIPT).await, "return {}\n", "{scenario}");
+        p.write(EMPTY_FILE, "");
+        assert_eq!(source(&a, EMPTY_SCRIPT).await, "", "{scenario}");
+        assert!(a.shutdown().await.exited);
+    }
+}

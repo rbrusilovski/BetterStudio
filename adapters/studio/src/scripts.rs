@@ -12,8 +12,8 @@
 //! (D4): `inspect_instance` for the instance, `search_game_tree` under its parent to confirm
 //! the path names exactly one instance (as `studio.read` does, 0007 rule 8: `script_read`
 //! doesn't detect ambiguity, D2), then `script_read` with the whole-file flag and no line range
-//! (D1). Its reply is line-numbered; [`parse_script_read`] strips the numbers or refuses the
-//! whole reply.
+//! (D1). Its reply is line-numbered (empty for an empty script); [`parse_script_read`] strips the
+//! numbers or refuses the whole reply.
 //!
 //! The integration check reads `className`, `Enabled`, `Disabled` and `RunContext` from
 //! `inspect_instance` (D5). A script that simply isn't integrated is an answer, not an error.
@@ -181,9 +181,15 @@ fn assess(
 /// Strips `script_read`'s line numbers (0009 rule 7, D1). Each line of the reply must be its
 /// number (1, 2, 3, … with no gap) right-aligned in six columns, then `→`, then the line's text,
 /// and lines are joined with LF. The source is the stripped lines joined with LF, so a source
-/// ending in LF ends with an empty numbered line. Any other shape is `None`: the reply is
-/// refused as a whole, so a format change can't silently corrupt a comparison.
+/// ending in LF ends with an empty numbered line. An empty reply is an empty source: Studio
+/// answers `script_read` of a script whose `Source` is `""` with no output at all (Rik's live
+/// run, macOS, 2026-12-16, Q2), and the connection reads a reply with no text content item and
+/// one with an empty text item alike, as `""`. Any other shape is `None`: the reply is refused
+/// as a whole, so a format change can't silently corrupt a comparison.
 pub fn parse_script_read(text: &str) -> Option<String> {
+    if text.is_empty() {
+        return Some(String::new());
+    }
     let mut lines = Vec::new();
     for (i, line) in text.split('\n').enumerate() {
         let prefix = format!("{:>6}{LINE_ARROW}", i + 1);
@@ -192,9 +198,12 @@ pub fn parse_script_read(text: &str) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-/// `script_read`'s reply for `source`: the inverse of [`parse_script_read`]. For tests and the
-/// fake server's self-checks.
+/// `script_read`'s reply for `source`: the inverse of [`parse_script_read`], with an empty
+/// source as an empty reply, as Studio sends it. For tests and the fake server's self-checks.
 pub fn format_script_read(source: &str) -> String {
+    if source.is_empty() {
+        return String::new();
+    }
     source
         .split('\n')
         .enumerate()
@@ -612,6 +621,31 @@ mod tests {
     }
 
     #[test]
+    fn script_read_empty_reply_is_an_empty_source() {
+        // Rik's live run, macOS, 2026-12-16, Q2: `script_read` of a ModuleScript whose Source is
+        // "" answered with no output at all, not an error.
+        let reply = ToolReply {
+            is_error: false,
+            text: String::new(),
+        };
+        assert_eq!(from_reply(StudioTool::ScriptRead, &reply, CX), None);
+        assert_eq!(parse_script_read(&reply.text).as_deref(), Some(""));
+        assert_eq!(format_script_read(""), "");
+        // One empty numbered line is the same empty source, should Studio ever send it.
+        assert_eq!(parse_script_read("     1\u{2192}").as_deref(), Some(""));
+        // An empty reply flagged as an error stays an error, and whitespace isn't empty.
+        let failed = ToolReply {
+            is_error: true,
+            text: String::new(),
+        };
+        let e = from_reply(StudioTool::ScriptRead, &failed, CX).unwrap();
+        assert_eq!(e.code, ErrorCode::CapabilityUnavailable);
+        for text in [" ", "\n", "\r\n", "\u{2192}"] {
+            assert_eq!(parse_script_read(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
     fn line_numbers_past_six_digits_keep_counting() {
         let source = "\n".repeat(1_000_000);
         let text = format_script_read(&source);
@@ -623,7 +657,6 @@ mod tests {
     fn any_other_shape_is_refused() {
         for text in [
             "return {}",
-            "",
             "     1\u{2192}a\n     3\u{2192}b",
             "     2\u{2192}a",
             "    1\u{2192}a",
