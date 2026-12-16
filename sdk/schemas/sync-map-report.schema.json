@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SyncMapReport",
+  "description": "What `betterstudio sync map --json` prints (decision 0009 rule 13).",
+  "type": "object",
+  "properties": {
+    "file": {
+      "description": "The file written, relative to the project folder: `.betterstudio/sync.json`.",
+      "type": "string"
+    },
+    "folder": {
+      "description": "The folder this run added or replaced.",
+      "$ref": "#/$defs/SyncFolder"
+    },
+    "mapping": {
+      "description": "The whole mapping as written.",
+      "$ref": "#/$defs/SyncFile"
+    },
+    "replaced": {
+      "description": "Whether it replaced an entry with the same `dir`.",
+      "type": "boolean"
+    },
+    "warnings": {
+      "description": "Things the person should check, such as a `dir` whose last part isn't the Studio\ninstance's name, or a folder that doesn't exist yet.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "file",
+    "folder",
+    "replaced",
+    "mapping",
+    "warnings"
+  ],
+  "$defs": {
+    "SyncFile": {
+      "description": "`.betterstudio/sync.json`: which sync tool a project uses and, for Script Sync, which folders\nmap to which Studio instances (decision 0009 rule 3). Written by `betterstudio sync map`\nwith the person's permission; unknown fields are refused.",
+      "oneOf": [
+        {
+          "description": "Roblox Studio's built-in Script Sync, which keeps its own mapping inside the place, where\nBetterStudio can't read it, so the person declares it here.",
+          "type": "object",
+          "properties": {
+            "folders": {
+              "description": "The synced folders. `dir`s may not overlap, and two entries may not name the same\n`studio_path`.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SyncFolder"
+              }
+            },
+            "format_version": {
+              "description": "Always `1`.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "tool": {
+              "type": "string",
+              "const": "script_sync"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "tool",
+            "format_version",
+            "folders"
+          ]
+        },
+        {
+          "description": "Rojo, with its project file.",
+          "type": "object",
+          "properties": {
+            "format_version": {
+              "description": "Always `1`.",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "project_file": {
+              "description": "The Rojo project file, relative to the project folder. Default `default.project.json`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tool": {
+              "type": "string",
+              "const": "rojo"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "tool",
+            "format_version"
+          ]
+        }
+      ]
+    },
+    "SyncFolder": {
+      "description": "One folder Script Sync keeps in step with a Studio instance.",
+      "type": "object",
+      "properties": {
+        "dir": {
+          "description": "The folder, relative to the project folder, with `/` separators.",
+          "type": "string"
+        },
+        "studio_path": {
+          "description": "The Studio instance whose children are the folder's contents, as a dot path such as\n`ServerScriptService.Server`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "dir",
+        "studio_path"
+      ]
+    }
+  }
+}
