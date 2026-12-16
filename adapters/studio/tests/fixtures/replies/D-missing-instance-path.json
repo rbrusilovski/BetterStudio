@@ -1,0 +1,29 @@
+{
+  "case": "D",
+  "what": "An instance path that doesn't exist",
+  "source": {
+    "file": "spikes/studio-bridge/evidence/failures/D-missing-instance-path.json",
+    "commit": "bbb6a23"
+  },
+  "copied": "Copied for roadmap 1.3 (decision 0007). Studio ids replaced with <studio-id-N>; nothing else changed unless 'note' says so.",
+  "replies": [
+    {
+      "tool": "inspect_instance",
+      "is_error": false,
+      "text": "Error: Could not find any instances at path 'Workspace.DoesNotExist_0_2_Spike'",
+      "field": "inspect_instance"
+    },
+    {
+      "tool": "search_game_tree",
+      "is_error": false,
+      "text": "Error: Could not find instance at path 'Workspace.DoesNotExist_0_2_Spike'",
+      "field": "search_game_tree"
+    },
+    {
+      "tool": "execute_luau",
+      "is_error": true,
+      "text": "sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Tools.ExecuteLuauTool:101: sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Util.CommandExecution:54: DoesNotExist_0_2_Spike is not a valid member of Workspace \"Workspace\"",
+      "field": "execute_luau_write"
+    }
+  ]
+}

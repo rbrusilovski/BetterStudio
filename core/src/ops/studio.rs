@@ -1,0 +1,206 @@
+//! The `studio.*` operations (decision 0007 rule 12): `studio.probe`, `studio.read` and
+//! `studio.set_properties`, each a thin handler over the daemon's one [`StudioAdapter`].
+//!
+//! Handlers are sync and run on tokio's blocking pool (the channel's `spawn_blocking`); the
+//! adapter is async, so a handler waits on it through the daemon's runtime handle
+//! ([`StudioHost::run`]), never by starting a second runtime (roadmap 1.3 plan, Conventions).
+
+use std::future::Future;
+
+use betterstudio_adapter_studio::{
+    ProbeReport, ReadOutput, ReadRequest, SetPropertiesOutput, SetPropertiesRequest, StudioAdapter,
+};
+use betterstudio_protocol::{DurationClass, ErrorCode, OperationError, SideEffects};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use tokio::runtime::Handle;
+
+use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
+
+/// Adds the `studio.*` operations to `registry`.
+pub(crate) fn register(registry: &mut Registry) {
+    registry.add(StudioProbe);
+    registry.add(StudioRead);
+    registry.add(StudioSetProperties);
+}
+
+/// The daemon's Studio adapter and the runtime its handlers wait on. Created with the daemon;
+/// Studio's server starts only when a `studio.*` operation first needs it (0007 rule 1).
+pub struct StudioHost {
+    adapter: StudioAdapter,
+    runtime: Option<Handle>,
+}
+
+impl std::fmt::Debug for StudioHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StudioHost").finish_non_exhaustive()
+    }
+}
+
+impl StudioHost {
+    /// Hosts `adapter`, waiting on the runtime this is called in, if any.
+    pub fn new(adapter: StudioAdapter) -> Self {
+        Self {
+            adapter,
+            runtime: Handle::try_current().ok(),
+        }
+    }
+
+    /// Hosts an adapter that launches Studio's server as 0007 rule 2 says for this machine
+    /// (this OS's command, or `BETTERSTUDIO_STUDIO_MCP`). Starts nothing.
+    pub fn from_env() -> Self {
+        Self::new(StudioAdapter::from_env())
+    }
+
+    /// The adapter.
+    pub fn adapter(&self) -> &StudioAdapter {
+        &self.adapter
+    }
+
+    /// Runs `future` to completion on the daemon's runtime, from a handler on the blocking pool.
+    /// `internal` if there is no runtime (a handler called outside the daemon).
+    pub fn run<F: Future>(&self, future: F) -> Result<F::Output, OperationError> {
+        let handle = match &self.runtime {
+            Some(handle) => handle.clone(),
+            None => Handle::try_current().map_err(|_| OperationError {
+                code: ErrorCode::Internal,
+                message: "the Studio adapter needs the daemon's async runtime, and there is none"
+                    .into(),
+                resource: None,
+                details: None,
+                retriable: false,
+            })?,
+        };
+        Ok(handle.block_on(future))
+    }
+}
+
+/// What `studio.probe` takes.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeInput {
+    /// A Studio from an earlier probe, to also read its build, place and fixture marker. Costs
+    /// one undo waypoint in that Studio.
+    #[serde(default)]
+    pub studio_id: Option<String>,
+}
+
+/// `studio.probe`: what Studio can do right now (§13.2, §23).
+#[derive(Debug, Clone, Copy)]
+pub struct StudioProbe;
+
+impl Handler for StudioProbe {
+    type Input = ProbeInput;
+    type Output = ProbeReport;
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "studio.probe",
+            version: 1,
+            description: "Reports Studio's MCP server, whether its tools still match what \
+                          BetterStudio was built against, the open Studios, and which studio.* \
+                          operations are ready; with a studio_id, also that Studio's build, place \
+                          and whether it is a fixture copy.",
+            side_effects: SideEffects::ReadOnly,
+            duration: DurationClass::Seconds,
+            cost: "Starts Studio's MCP server if it isn't running. With a studio_id, one \
+                   execute_luau call, which adds one undo waypoint in that Studio; without, none.",
+            needs_editor: false,
+        }
+    }
+
+    fn run(
+        &self,
+        ctx: &Context<'_>,
+        input: ProbeInput,
+    ) -> Result<Outcome<ProbeReport>, OperationError> {
+        let host = ctx.daemon().studio();
+        let report = host.run(host.adapter().probe(input.studio_id.as_deref()))?;
+        Ok(Outcome::output(report))
+    }
+}
+
+/// `studio.read`: one instance's properties, with a revision (0007 rules 8 and 9).
+#[derive(Debug, Clone, Copy)]
+pub struct StudioRead;
+
+impl Handler for StudioRead {
+    type Input = ReadRequest;
+    type Output = ReadOutput;
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "studio.read",
+            version: 1,
+            description: "Reads one instance's properties by dot path in a named Studio, records \
+                          them as the baseline later writes are checked against, and returns its \
+                          revision. A path that names more than one instance is refused.",
+            side_effects: SideEffects::ReadOnly,
+            duration: DurationClass::Instant,
+            cost: "Two calls to Studio's MCP server (inspect_instance, search_game_tree); no undo \
+                   waypoint.",
+            needs_editor: true,
+        }
+    }
+
+    fn run(
+        &self,
+        ctx: &Context<'_>,
+        input: ReadRequest,
+    ) -> Result<Outcome<ReadOutput>, OperationError> {
+        let host = ctx.daemon().studio();
+        let output = host.run(host.adapter().read(&input))??;
+        Ok(Outcome::output(output))
+    }
+}
+
+/// `studio.set_properties`: writes properties of one instance (0007 rules 9–11).
+#[derive(Debug, Clone, Copy)]
+pub struct StudioSetProperties;
+
+impl Handler for StudioSetProperties {
+    type Input = SetPropertiesRequest;
+    type Output = SetPropertiesOutput;
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "studio.set_properties",
+            version: 1,
+            description: "Sets properties of one instance read with studio.read in this run, \
+                          stopping with stale_revision if anyone changed them since; reports per \
+                          property whether it was applied and confirmed by an independent read. \
+                          Refuses a script's Source or LinkedSource with permission_denied: \
+                          script source changes go through script sync (roadmap 1.6). Changes the \
+                          open place; never saves it.",
+            side_effects: SideEffects::ChangesProject,
+            duration: DurationClass::Instant,
+            cost: "One execute_luau call, which adds one undo waypoint in that Studio, plus two \
+                   inspect_instance calls (before, and the readback after). A dry run, or a \
+                   write naming Source or LinkedSource, calls nothing.",
+            needs_editor: true,
+        }
+    }
+
+    fn run(
+        &self,
+        ctx: &Context<'_>,
+        input: SetPropertiesRequest,
+    ) -> Result<Outcome<SetPropertiesOutput>, OperationError> {
+        let host = ctx.daemon().studio();
+        let expected = ctx.request().expected_revision.as_ref();
+        let written = host.run(
+            host.adapter()
+                .set_properties(&input, expected, ctx.dry_run()),
+        )?;
+        Ok(Outcome {
+            output: Some(written.output),
+            changes: written.changes,
+            warnings: written.warnings,
+            errors: written.errors,
+            revision_before: written.revision_before,
+            revision_after: written.revision_after,
+            acknowledgement: written.acknowledgement,
+            evidence_ids: Vec::new(),
+        })
+    }
+}

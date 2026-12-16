@@ -1,0 +1,25 @@
+{
+  "atomicity": {
+    "chunk_ms": 3057,
+    "chunk_readback": 0.6000000238418579,
+    "final_is_original": false,
+    "final_is_written": true,
+    "final_transparency": 0.6000000238418579,
+    "note": "Expected: Studio froze during the chunk, the written value landed, and the person's edit (0.95) landed after it. A conflict means the edit landed before the chunk started: retry.",
+    "original": 0.0,
+    "parsed": "Ok(Steps { steps: [StepResult { property: \"Transparency\", status: Applied, readback: Some(Number(0.6000000238418579)), error: None }], recording: Studio })",
+    "reply": {
+      "is_error": false,
+      "text": "{\"recording\":\"studio\",\"template\":\"set_properties/2\",\"steps\":[{\"status\":\"applied\",\"property\":\"Transparency\",\"readback\":0.6000000238418579}]}"
+    },
+    "written": 0.6
+  },
+  "completed": true,
+  "launch": "default: StudioMCP",
+  "os": "macos",
+  "restore": {
+    "errors": [],
+    "status": "succeeded"
+  },
+  "test": "live_atomicity"
+}

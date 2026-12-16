@@ -41,8 +41,9 @@ python3 -m unittest discover -s fixtures/blender -p "test_*.py" -v
   `textures/fixture_label.png`.
 - `verify_fixtures.py -- --dir <folder>` opens each `.blend` in the folder and compares it with the committed JSON
   in this folder. It prints `OK <fixture>` or the differences, and exits 1 if any fixture differs or is missing.
-  Numbers may differ by up to 1e-5, so another 5.2.x patch or another OS should pass. So far it has run only on
-  Windows with 5.2.5.
+  Numbers may differ by up to 1e-5, so another 5.2.x patch or another OS should pass. It has passed on
+  Windows and on macOS (Apple silicon), both with 5.2.5; on macOS (2026-12-14) the committed files and a
+  regenerated scratch copy each printed `OK` for all three fixtures.
 - To check that your Blender reproduces the committed fixtures without changing them, run the commands above with
   `--out <scratch>` for the generator and `--dir <scratch>` for the verifier, where `<scratch>` is a folder outside
   the repo. The verifier always compares with the JSON committed here, so generating into `fixtures/blender` first

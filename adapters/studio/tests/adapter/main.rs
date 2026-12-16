@@ -1,0 +1,13 @@
+//! Integration tests of the Studio adapter against the fake Studio MCP server
+//! (`tests/support/fake_studio_mcp.rs`). Nothing here starts the real `StudioMCP`.
+//!
+//! Each module's tests run with `cargo test -p betterstudio-adapter-studio --locked <module>::`.
+
+mod connection;
+mod contract;
+mod fake;
+mod probe;
+mod read;
+mod revisions;
+mod support;
+mod write;

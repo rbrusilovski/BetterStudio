@@ -1,0 +1,19 @@
+{
+  "case": "probe",
+  "what": "execute_luau running the spike's read probe (version(), game name, edit data model) on a fixture copy",
+  "source": {
+    "file": "spikes/studio-bridge/evidence/fixture-0.6-windows/read-probe-run1.json",
+    "commit": "f0281a1"
+  },
+  "copied": "Copied for roadmap 1.3 (decision 0007). Studio ids replaced with <studio-id-N>; nothing else changed unless 'note' says so.",
+  "replies": [
+    {
+      "tool": "execute_luau",
+      "is_error": false,
+      "text": "{\"baseplateGetDebugId\":\"0_2735641\",\"studioVersion\":\"0.750.0.7502041\",\"placeId\":0,\"placeVersion\":0,\"baseplateFullName\":\"Workspace.Baseplate\",\"workspaceChildCount\":6,\"isEditDataModel\":true,\"gameName\":\"fixture-run-a.rbxlx\",\"baseplateUniqueIdProp\":\"ERROR: The current thread cannot read 'UniqueId' (lacking capability RobloxScript)\",\"baseplateHasTags\":0,\"changeHistoryCanUndo\":\"true Assistant 1\"}",
+      "arguments": {
+        "datamodel_type": "Edit"
+      }
+    }
+  ]
+}

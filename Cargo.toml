@@ -11,6 +11,9 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+# The MCP SDK, pinned exactly (decision 0003 rule 3): an upgrade is its own PR that re-runs the
+# live Studio tests. The Studio adapter uses the client side (decision 0007).
+rmcp = { version = "=3.13.0", default-features = false }
 # Dev-dependency only: checks sdk/schemas/ with a general JSON Schema validator. Default features
 # off drops its HTTP and file resolvers, which these tests don't need.
 jsonschema = { version = "0.66", default-features = false }

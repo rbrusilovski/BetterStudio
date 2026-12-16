@@ -1,0 +1,21 @@
+{
+  "completed": true,
+  "error": {
+    "code": "invalid_request",
+    "details": {
+      "matches": [
+        { "class_name": "Part", "path": "Workspace.FixtureLab.Twins.Twin", "unique_id": "<unique-id>" },
+        { "class_name": "Part", "path": "Workspace.FixtureLab.Twins.Twin", "unique_id": "<unique-id>" }
+      ],
+      "path": "Workspace.FixtureLab.Twins.Twin",
+      "reason": "ambiguous_path",
+      "studio_id": "<studio-id>",
+      "unique_ids": [ "<unique-id>", "<unique-id>" ]
+    },
+    "message": "Workspace.FixtureLab.Twins.Twin names 2 instances, so BetterStudio can't tell which one is meant. Rename one, or address it another way.",
+    "retriable": false
+  },
+  "launch": "default: StudioMCP",
+  "os": "macos",
+  "test": "live_twins"
+}

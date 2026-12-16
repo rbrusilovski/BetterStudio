@@ -1,0 +1,11 @@
+{
+  "case": "G",
+  "what": "The server program doesn't exist: the spawn fails at once",
+  "source": {
+    "file": "spikes/studio-bridge/evidence/failures/G-server-binary-missing.json",
+    "commit": "bbb6a23"
+  },
+  "copied": "Copied for roadmap 1.3 (decision 0007). Studio ids replaced with <studio-id-N>; nothing else changed unless 'note' says so.",
+  "replies": [],
+  "note": "No reply: the launch fails. The spike's error was: ENOENT, spawn /nonexistent/StudioMCP ENOENT"
+}

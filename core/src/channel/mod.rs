@@ -232,6 +232,21 @@ pub async fn serve(mut listener: Listener, dispatcher: Arc<Dispatcher>, options:
     }
     // Every connection closed its own session; this catches any left by a bug.
     close_all(dispatcher.state().sessions());
+    // Studio's MCP server, if one was started: stdin closed, killed if it doesn't exit, and the
+    // exit confirmed before the socket goes (decision 0003 rule 4, 0007 rule 1). A studio call
+    // still in flight is cut short.
+    let studio = dispatcher.state().studio().adapter().shutdown().await;
+    if let Some(pid) = studio.pid {
+        let how = if studio.killed { "killed" } else { "exited" };
+        if studio.exited {
+            eprintln!("betterstudio-daemon: Studio's MCP server (pid {pid}) {how}");
+        } else {
+            eprintln!(
+                "betterstudio-daemon: Studio's MCP server (pid {pid}) may still be running; \
+                 its exit couldn't be confirmed"
+            );
+        }
+    }
     drop(listener);
 }
 

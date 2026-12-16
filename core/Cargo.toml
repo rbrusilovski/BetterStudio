@@ -7,6 +7,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The Studio adapter, which the daemon hosts (decision 0007 rules 1 and 12).
+betterstudio-adapter-studio = { path = "../adapters/studio" }
 betterstudio-protocol = { path = "../sdk/protocol" }
 schemars.workspace = true
 serde.workspace = true
@@ -24,8 +26,30 @@ windows-sys = { workspace = true, features = [
     "Win32_Security_Authorization",
 ] }
 
+[features]
+# Test-only (spec §24): builds the fake Studio MCP server below. The dev-dependency on this
+# crate turns it on for this crate's own tests, so `cargo build`, `cargo install` and every
+# shipped (release) build leave out the fake. Shipped builds don't include the adapter's
+# test hooks either; only test builds of the whole workspace (`cargo test --workspace`)
+# unify the adapter's test-support feature into the daemon.
+test-support = []
+
 [dev-dependencies]
+# This crate itself, with its test-only feature on, for its own tests (see [features]).
+betterstudio-core = { path = ".", features = ["test-support"] }
 # The schema registry and its settings, to check operation descriptors against them. The sdk
 # never depends on core, so this makes no cycle (roadmap 1.2 plan, Conventions).
 betterstudio-sdk = { path = "../sdk" }
 tempfile.workspace = true
+
+# Test-only, built only with the test-support feature: the fake Studio MCP server, built from the
+# adapter's test source (no copy), so the daemon's tests can start it through
+# BETTERSTUDIO_STUDIO_MCP: Cargo gives integration tests the paths of their own package's
+# binaries only. Nothing ships or starts it outside tests.
+[[bin]]
+name = "betterstudio-core-fake-studio-mcp"
+path = "../adapters/studio/tests/support/fake_studio_mcp.rs"
+required-features = ["test-support"]
+test = false
+bench = false
+doc = false

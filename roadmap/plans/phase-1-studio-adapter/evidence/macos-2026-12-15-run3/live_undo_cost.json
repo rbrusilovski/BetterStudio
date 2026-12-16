@@ -1,0 +1,48 @@
+{
+  "after_one_undo": {
+    "anchored": true,
+    "anchored_reverted": true,
+    "redo": {
+      "is_error": false,
+      "text": "{\"ok\":true,\"can_redo\":true,\"redo_name\":\"Assistant 49\"}"
+    },
+    "transparency": 0.0,
+    "transparency_reverted": true
+  },
+  "completed": true,
+  "launch": "default: StudioMCP",
+  "os": "macos",
+  "restore": {
+    "errors": [],
+    "status": "succeeded"
+  },
+  "steps": [
+    {
+      "after": "nothing",
+      "undo": {
+        "is_error": false,
+        "text": "{\"ok\":true,\"last\":\"Assistant 43\",\"can_undo\":true}"
+      }
+    },
+    {
+      "after": "probe with build",
+      "ok": true,
+      "undo": {
+        "is_error": false,
+        "text": "{\"ok\":true,\"last\":\"Assistant 43\",\"can_undo\":true}"
+      }
+    },
+    {
+      "after": "read",
+      "undo": {
+        "is_error": false,
+        "text": "{\"ok\":true,\"last\":\"Assistant 43\",\"can_undo\":true}"
+      }
+    },
+    {
+      "after": "write of Anchored and Transparency (not measured, so Undo acts on it)",
+      "status": "succeeded"
+    }
+  ],
+  "test": "live_undo_cost"
+}

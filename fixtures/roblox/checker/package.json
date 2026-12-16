@@ -1,0 +1,11 @@
+{
+  "name": "betterstudio-fixture-check",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Checks an open copy of the Roblox fixture place against its manifest through Studio's built-in MCP server.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  }
+}

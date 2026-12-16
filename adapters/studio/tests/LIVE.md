@@ -1,0 +1,180 @@
+# Live Studio tests (roadmap 1.3, stage 6)
+
+`tests/live.rs` runs the Studio adapter against a real Roblox Studio. Every live test is marked
+`#[ignore = "needs live Studio"]`, so `cargo test` and CI skip them. Run them only as this page says:
+on a **copy** of the fixture place, never the original file and never a real project (decision 0001,
+R28). The tests refuse any other place.
+
+What the tests do in Studio: they read and write properties of `Workspace.FixtureLab.RoundTrip`
+(Transparency, Anchored, and in `live_typed_values` its Size, Color, CFrame and Material) and put
+them back, read `Workspace.FixtureLab.Twins.Twin`, and start and stop one playtest. They never
+save, open or close a place, insert or upload anything, or publish. Each write and each probe adds an
+"Assistant" step to Studio's undo history: close the copy without saving when you're done.
+
+You need: this branch checked out, Rust installed ([`docs/setup.md`](../../../docs/setup.md)), and
+Roblox Studio signed in. Two steps need you at the keyboard: an edit during `live_atomicity`, and
+pressing Undo during `live_undo_cost`. `live_offline` runs on its own afterwards, with the network
+off.
+
+## 1. Open a fixture copy
+
+Copy the fixture place outside the repo, as `fixtures/roblox/README.md` says, and name the copy
+`fixture-run-<something>.rbxlx`.
+
+macOS, from the repo root:
+
+```sh
+mkdir -p /tmp/bs-fixture
+cp fixtures/roblox/fixture-place.rbxlx /tmp/bs-fixture/fixture-run-a.rbxlx
+```
+
+Windows PowerShell, from the repo root:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:TEMP\bs-fixture" | Out-Null
+Copy-Item fixtures\roblox\fixture-place.rbxlx "$env:TEMP\bs-fixture\fixture-run-a.rbxlx"
+```
+
+Open the copy in Studio with File > Open from File. Keep only this one place open if you can; with
+several Studio windows, set `BETTERSTUDIO_LIVE_STUDIO_ID` (step 3).
+
+## 2. Turn on Studio's MCP server
+
+In Studio, turn the MCP server on in the Assistant's settings. Leave any other MCP client (Claude
+Desktop, Cursor and so on) alone: the tests start their own connection to the server.
+
+## 3. Set the environment
+
+The tests write one JSON file per test into `BETTERSTUDIO_EVIDENCE_DIR`. Pick a folder outside the
+repo, named for the OS and date.
+
+| Variable | Needed | What it does |
+|---|---|---|
+| `BETTERSTUDIO_EVIDENCE_DIR` | yes | Where each test writes `<test>.json`. The tests fail without it. |
+| `BETTERSTUDIO_LIVE_STUDIO_ID` | only with several Studio windows | The `studio_id` of the window holding the copy. Without it the tests pick the only window whose place is named `fixture-run-*`. |
+| `BETTERSTUDIO_LIVE_WAIT_SECONDS` | no | How long a hands-on step waits for you (default 20; `live_atomicity` waits up to twice this for your edit). |
+| `BETTERSTUDIO_LIVE_OFFLINE` | only for `live_offline` | Set to `1` once the network is off (step 5). |
+| `BETTERSTUDIO_STUDIO_MCP` | **no: leave it unset** | Replaces the launch command. The Windows run must use the default `cmd.exe /c %LOCALAPPDATA%\Roblox\mcp.bat` (stage 6.3), and the macOS run the default `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP`. |
+
+macOS:
+
+```sh
+export BETTERSTUDIO_EVIDENCE_DIR=/tmp/bs-evidence/macos-$(date +%F)
+unset BETTERSTUDIO_STUDIO_MCP
+```
+
+Windows PowerShell:
+
+```powershell
+$env:BETTERSTUDIO_EVIDENCE_DIR = "$env:TEMP\bs-evidence\windows-$(Get-Date -Format yyyy-MM-dd)"
+Remove-Item Env:BETTERSTUDIO_STUDIO_MCP -ErrorAction SilentlyContinue
+```
+
+## 4. Run the live tests
+
+From the repo root, the same command on both OSes. `--test-threads=1` runs one test at a time, and
+`--nocapture` shows the prompts as they come:
+
+```sh
+cargo test -p betterstudio-adapter-studio --locked --test live -- --ignored --test-threads=1 --nocapture --skip live_offline
+```
+
+The tests take a few minutes. Watch the terminal for lines starting `[live]`:
+
+- **`live_atomicity`**: a banner of `#` lines says "live_atomicity NEEDS YOU", 10 seconds before
+  the write, and repeats at 5 seconds. Select `Workspace.FixtureLab.RoundTrip` in the Explorer and
+  click into Transparency in the Properties window. When the banner says "NOW", type `0.95` into
+  Transparency and press Enter. Studio should be unresponsive for about 3 seconds while the test's
+  write runs; note whether your edit went in during the freeze or only after it. The test then reads
+  Transparency back once a second, reminding you every 10 seconds, until your `0.95` shows up or
+  twice `BETTERSTUDIO_LIVE_WAIT_SECONDS` has passed (40 seconds by default). It passes only if its
+  own write applied and your `0.95` landed after it. If it fails with "conflict", your edit landed
+  before the chunk started: run it again and edit only after "NOW". If it fails with
+  "inconclusive: no edit from the person landed", your edit never went in: run it again and type
+  `0.95` when asked.
+- **`live_undo_cost`**: when it says "press Undo once in Studio now", click in Studio and press
+  Cmd+Z on a Mac or Ctrl+Z on Windows **once**. That's all: the test checks that both properties it
+  wrote went back and asks Studio itself for the name of the undone step.
+- **`live_player_input_probe`**: starts a playtest, walks the character to the door, presses E and
+  stops the playtest. Don't touch Studio while it runs. If it fails and the playtest is still
+  running, stop it with Studio's Stop button.
+
+Expected: `test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out`: every
+`live_*` test but `live_offline`, which step 5 runs (the two guard tests, which run without Studio,
+and `live_offline` are the 3 filtered out).
+
+Two tests need nothing from you but are new since the macOS runs of 2026-12-14:
+
+- **`live_template_conflict`**: changes RoundTrip's Transparency through a second connection after
+  the adapter's read, then writes with the adapter's own check before sending switched off (a
+  test-only switch), so the write template's check inside Studio is what must find the change.
+  Passes when the write fails as a conflict found by the template and Transparency is still the
+  other writer's value.
+- **`live_typed_values`**: writes RoundTrip's Size, Color, CFrame (turned 90 degrees) and Material,
+  checks each reads back as written, writes them again using the revision the first write returned
+  (which must not be reported as a conflict), and puts the originals back. You'll see the part move
+  and change colour.
+
+The evidence folder then holds one JSON file per test.
+
+To run one test again, name it, for example
+`cargo test -p betterstudio-adapter-studio --locked --test live -- --ignored --nocapture live_twins`.
+
+## 5. Run the offline case
+
+1. Leave Studio open on the copy, with the MCP server on.
+2. Turn the network off: Wi-Fi off (and unplug Ethernet).
+3. Run, from the repo root:
+
+   macOS:
+
+   ```sh
+   BETTERSTUDIO_LIVE_OFFLINE=1 cargo test -p betterstudio-adapter-studio --locked --offline --test live -- --ignored --nocapture live_offline
+   ```
+
+   Windows PowerShell:
+
+   ```powershell
+   $env:BETTERSTUDIO_LIVE_OFFLINE = "1"
+   cargo test -p betterstudio-adapter-studio --locked --offline --test live -- --ignored --nocapture live_offline
+   Remove-Item Env:BETTERSTUDIO_LIVE_OFFLINE
+   ```
+
+   (`--offline` stops Cargo itself from trying the network; the build from step 4 is reused.)
+4. Turn the network back on.
+
+A failed call while offline is a finding, not a test failure: the test fails only if the adapter
+hangs or reports a call as `internal`. Note whether Studio showed any sign-in or connection message.
+
+## 6. Clean up and send back
+
+1. Stop any playtest, then close the copy **without saving** (File > Close, then "Don't Save").
+2. Look through the evidence folder: every file should be there (`live_smoke.json`,
+   `live_contract.json`, `live_error_texts.json`, `live_twins.json`, `live_partial_and_conflict.json`,
+   `live_template_conflict.json`, `live_typed_values.json`, `live_atomicity.json`, `live_undo_cost.json`, `live_offline.json`, `live_player_input_probe.json`,
+   and `live_contract-snapshot.json` only if the contract changed). Studio ids are already replaced
+   with `<studio-id>`; check that no file holds your user name or a home folder path.
+3. Send back to whoever is running the boss loop:
+   - the evidence folder;
+   - the terminal output of steps 4 and 5 (copy it, or `2>&1 | tee` it into a file outside the repo);
+   - Studio's build (Help > About, or `probe.studio.value.build` in `live_smoke.json`);
+   - your note on `live_atomicity`: whether your Transparency edit landed during or after the
+     freeze;
+   - for Windows: that `BETTERSTUDIO_STUDIO_MCP` was unset (`live_smoke.json`'s `launch` reads
+     `default: cmd.exe /c <LOCALAPPDATA>\Roblox\mcp.bat`), and whether any `StudioMCP.exe` was still
+     running in Task Manager after the tests ended.
+
+Don't commit the evidence yourself: the boss commits it under
+`roadmap/plans/phase-1-studio-adapter/evidence/<os>-<date>/`.
+
+## If something goes wrong
+
+- **"live test guard: …"**: the tests refused to run. The message says why: Studio not reachable,
+  no `fixture-run-*` place, several of them (set `BETTERSTUDIO_LIVE_STUDIO_ID`), or a place that
+  isn't a fixture copy. Fix that and run again; nothing was changed in Studio.
+- **`live_contract` failed**: Studio's tool list no longer matches the snapshot BetterStudio was
+  built against. The test wrote the differences and a regenerated snapshot
+  (`live_contract-snapshot.json`) to the evidence folder. Send them back; don't copy the snapshot into
+  `adapters/studio/contract/` yourself (a person approves that change in its own commit).
+- **Any other failure**: send the output and the evidence folder as they are. A test that failed
+  still writes its file, with `"completed": false`.

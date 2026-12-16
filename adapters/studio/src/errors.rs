@@ -1,0 +1,778 @@
+//! Every failure the adapter meets becomes exactly one 0005 error, here and nowhere else
+//! (decision 0001 rule 6, 0007 rule 7).
+//!
+//! Studio's reply texts go in `details.studio_text`, never in `message`: they are written for
+//! an agent to act on ("Call `list_roblox_studios` …, then continue …"), and BetterStudio passes
+//! them on only as data (R27).
+
+use betterstudio_protocol::{ErrorCode, OperationError};
+use serde_json::{Value, json};
+
+use crate::connection::{CallError, Stage, ToolReply};
+use crate::contract::{ContractReport, Feature};
+use crate::tools::StudioTool;
+
+fn error(
+    code: ErrorCode,
+    message: impl Into<String>,
+    details: Value,
+    retriable: bool,
+) -> OperationError {
+    OperationError {
+        code,
+        message: message.into(),
+        resource: None,
+        details: Some(details),
+        retriable,
+    }
+}
+
+fn stage_name(stage: Stage) -> String {
+    stage.to_string()
+}
+
+/// The error for a request that got no answer (0007 rule 7's launch, transport and timeout rows).
+pub fn from_call_error(e: &CallError) -> OperationError {
+    match e {
+        CallError::Unsupported => error(
+            ErrorCode::CapabilityUnavailable,
+            "Roblox Studio doesn't run on this operating system, so BetterStudio can't reach it.",
+            json!({ "reason": "os" }),
+            false,
+        ),
+        CallError::Misconfigured(why) => error(
+            ErrorCode::NotConnected,
+            format!("Can't start Studio's MCP server: {why}."),
+            json!({ "reason": "launch_misconfigured" }),
+            false,
+        ),
+        CallError::LaunchFailed { program, detail } => error(
+            ErrorCode::NotConnected,
+            format!(
+                "Can't start Studio's MCP server at {program}: {detail}. Is Roblox Studio installed?"
+            ),
+            json!({ "reason": "launch_failed", "program": program }),
+            false,
+        ),
+        CallError::Timeout { stage, after } => error(
+            ErrorCode::Timeout,
+            format!(
+                "Studio's MCP server didn't answer {} within {} s; BetterStudio stopped it and will start it again on the next request.",
+                stage_name(*stage),
+                after.as_secs()
+            ),
+            json!({ "stage": stage_name(*stage), "after_ms": after.as_millis() as u64 }),
+            true,
+        ),
+        CallError::Disconnected { stage, detail } => error(
+            ErrorCode::NotConnected,
+            format!(
+                "Lost the connection to Studio's MCP server during {}; the next request starts it again.",
+                stage_name(*stage)
+            ),
+            json!({ "stage": stage_name(*stage), "transport": detail }),
+            true,
+        ),
+        CallError::Rejected { stage, message } => error(
+            ErrorCode::CapabilityUnavailable,
+            format!("Studio's MCP server refused {}.", stage_name(*stage)),
+            json!({ "stage": stage_name(*stage), "studio_text": message }),
+            false,
+        ),
+    }
+}
+
+/// What the adapter knows about the request a reply answers, for the error's details.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReplyContext<'a> {
+    /// The `studio_id` the request named, if any.
+    pub studio_id: Option<&'a str>,
+    /// The instance path the request named, if any.
+    pub path: Option<&'a str>,
+}
+
+/// The kinds of reply text 0007 rule 7 tells apart. Every pattern here was seen in a recorded
+/// reply (`tests/fixtures/replies/`); a test per recorded reply fails by name if Studio changes
+/// one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyKind {
+    /// Nothing recognised as an error. For reads, the caller still checks the text parses as
+    /// the JSON it expects (`isError` alone isn't trusted).
+    Ok,
+    /// "The requested `studio_id` is not connected …" (0.2 B follow-up, C).
+    StudioIdNotConnected,
+    /// "Place is not open" (0.2 B, a Studio still starting).
+    PlaceNotOpen,
+    /// "Error: Could not find …" from `inspect_instance` or `search_game_tree`, with
+    /// `isError: false` (0.2 D).
+    InstanceNotFound,
+    /// "… is not a valid member of …" from `execute_luau` (0.2 D, E).
+    NotAValidMember,
+    /// Luau's sandbox refused ("lacking capability …", 0.2's read probe): a limit, not a
+    /// person's or Studio's refusal.
+    LuauCapability,
+    /// Any other reply flagged `isError` (0.2 F's raw text, and anything never seen).
+    Unrecognised,
+}
+
+impl ReplyKind {
+    /// The kind's name, as error details carry it (`details.reply`).
+    pub fn name(self) -> &'static str {
+        match self {
+            ReplyKind::Ok => "ok",
+            ReplyKind::StudioIdNotConnected => "studio_id_not_connected",
+            ReplyKind::PlaceNotOpen => "place_not_open",
+            ReplyKind::InstanceNotFound => "instance_not_found",
+            ReplyKind::NotAValidMember => "not_a_valid_member",
+            ReplyKind::LuauCapability => "luau_capability",
+            ReplyKind::Unrecognised => "unrecognised",
+        }
+    }
+}
+
+/// Recognises a reply's text, whatever its `isError` says.
+pub fn reply_kind(reply: &ToolReply) -> ReplyKind {
+    // Patterns anchor at the start of the text, or need isError, so a value inside a good JSON
+    // reply (a property or a pcall'd message) can't look like an error.
+    let text = reply.text.trim();
+    if text.starts_with("The requested `studio_id` is not connected") {
+        ReplyKind::StudioIdNotConnected
+    } else if text == "Place is not open" {
+        ReplyKind::PlaceNotOpen
+    } else if text.starts_with("Error: Could not find") {
+        ReplyKind::InstanceNotFound
+    } else if reply.is_error && text.contains(" is not a valid member of ") {
+        ReplyKind::NotAValidMember
+    } else if reply.is_error && text.contains("lacking capability") {
+        ReplyKind::LuauCapability
+    } else if reply.is_error {
+        ReplyKind::Unrecognised
+    } else {
+        ReplyKind::Ok
+    }
+}
+
+/// The error a reply stands for, or `None` if it isn't one (0007 rule 7's reply rows).
+pub fn from_reply(
+    tool: StudioTool,
+    reply: &ToolReply,
+    cx: ReplyContext<'_>,
+) -> Option<OperationError> {
+    let kind = reply_kind(reply);
+    let mut details = json!({
+        "tool": tool.name(),
+        "reply": kind.name(),
+        "studio_text": reply.text,
+    });
+    if let Some(id) = cx.studio_id {
+        details["studio_id"] = json!(id);
+    }
+    if let Some(path) = cx.path {
+        details["path"] = json!(path);
+    }
+    let at = cx.path.map(|p| format!(" at {p}")).unwrap_or_default();
+    let (code, message, retriable) = match kind {
+        ReplyKind::Ok => return None,
+        ReplyKind::StudioIdNotConnected => (
+            ErrorCode::NotConnected,
+            "That Studio isn't connected: it was closed, its place was unloaded, or the studio_id is wrong. Run studio.probe for the open Studios.".to_string(),
+            true,
+        ),
+        ReplyKind::PlaceNotOpen => (
+            ErrorCode::NotConnected,
+            "That Studio has no place open yet; it may still be starting.".to_string(),
+            true,
+        ),
+        ReplyKind::InstanceNotFound => (
+            ErrorCode::InvalidRequest,
+            format!("No instance{at}."),
+            false,
+        ),
+        ReplyKind::NotAValidMember => (
+            ErrorCode::InvalidRequest,
+            format!("A child or property named in the request doesn't exist{at}."),
+            false,
+        ),
+        ReplyKind::LuauCapability => (
+            ErrorCode::CapabilityUnavailable,
+            "Studio's Luau sandbox can't do this.".to_string(),
+            false,
+        ),
+        ReplyKind::Unrecognised => (
+            ErrorCode::CapabilityUnavailable,
+            format!("Studio's MCP server answered {} with an error BetterStudio doesn't recognise.", tool.name()),
+            false,
+        ),
+    };
+    Some(error(code, message, details, retriable))
+}
+
+/// A reply that isn't an error but isn't the JSON the adapter expected either: unknown text,
+/// so `capability_unavailable` with the text attached (0001 rule 6: `isError: false` alone
+/// doesn't make a read good).
+pub fn unexpected_reply(tool: StudioTool, reply: &ToolReply, expected: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        format!(
+            "Studio's MCP server answered {} with something other than {expected}.",
+            tool.name()
+        ),
+        json!({ "tool": tool.name(), "reply": "unexpected", "studio_text": reply.text }),
+        false,
+    )
+}
+
+/// A `studio_id` that `list_roblox_studios` doesn't list (0.2 A: server off, no Studio, or
+/// Studio restarting all look like this).
+pub fn studio_not_listed(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::NotConnected,
+        "That Studio isn't open, or Studio's MCP server is off. Run studio.probe for the open Studios.",
+        json!({ "reason": "studio_not_listed", "studio_id": studio_id }),
+        true,
+    )
+}
+
+/// A feature the contract check turned off (0007 rule 5).
+pub fn feature_off(feature: Feature, report: &ContractReport) -> OperationError {
+    let tools: Vec<Value> = report
+        .blockers(feature)
+        .iter()
+        .map(|c| json!({ "tool": c.tool, "status": c.status }))
+        .collect();
+    error(
+        ErrorCode::CapabilityUnavailable,
+        format!(
+            "{} is off: Studio's MCP server no longer offers a tool it needs in the form BetterStudio was built against.",
+            feature.name()
+        ),
+        json!({ "reason": "contract", "feature": feature.name(), "tools": tools }),
+        false,
+    )
+}
+
+/// Agent input the adapter refuses before sending anything.
+pub fn invalid_input(message: impl Into<String>) -> OperationError {
+    error(
+        ErrorCode::InvalidRequest,
+        message,
+        json!({ "reason": "invalid_input" }),
+        false,
+    )
+}
+
+/// A requested property the instance doesn't have (`inspect_instance` leaves it out, 0.2 E).
+pub fn missing_property(path: &str, property: &str) -> OperationError {
+    error(
+        ErrorCode::InvalidRequest,
+        format!("The instance at {path} has no property {property}."),
+        json!({ "reason": "property_not_found", "path": path, "property": property }),
+        false,
+    )
+}
+
+/// A path that names more than one instance (0007 rule 8). `matches` lists each one: path and
+/// class, and its `uniqueId` when the caller has it (`inspect_instance` returns every match with
+/// its `uniqueId`; the tree search gives none). `known_unique_ids` holds the `uniqueId`s known.
+pub fn ambiguous_path(
+    studio_id: &str,
+    path: &str,
+    matches: Vec<Value>,
+    known_unique_ids: Vec<String>,
+) -> OperationError {
+    error(
+        ErrorCode::InvalidRequest,
+        format!(
+            "{path} names {} instances, so BetterStudio can't tell which one is meant. Rename one, or address it another way.",
+            matches.len()
+        ),
+        json!({
+            "reason": "ambiguous_path",
+            "studio_id": studio_id,
+            "path": path,
+            "matches": matches,
+            "unique_ids": known_unique_ids,
+        }),
+        false,
+    )
+}
+
+/// A path the tree search couldn't find under its parent, so it can't be confirmed to name
+/// exactly one instance (for example a name with a dot in it).
+pub fn unconfirmed_path(studio_id: &str, path: &str) -> OperationError {
+    error(
+        ErrorCode::InvalidRequest,
+        format!("Can't confirm that {path} names exactly one instance."),
+        json!({ "reason": "path_not_confirmed", "studio_id": studio_id, "path": path }),
+        false,
+    )
+}
+
+/// A write to an instance this run has no baseline for (0007 rule 9): nothing was sent.
+pub fn no_baseline(studio_id: &str, path: &str) -> OperationError {
+    error(
+        ErrorCode::StaleRevision,
+        format!(
+            "BetterStudio hasn't read {path} in this Studio yet, so it can't tell whether a write would overwrite someone else's change. Read it first with studio.read."
+        ),
+        json!({ "reason": "no_baseline", "studio_id": studio_id, "path": path }),
+        false,
+    )
+}
+
+/// A write whose `expected_revision` isn't the instance's current revision: nothing was sent.
+pub fn revision_mismatch(path: &str, expected: &str, current: &str) -> OperationError {
+    error(
+        ErrorCode::StaleRevision,
+        format!(
+            "{path} is at another revision than the request expected. Read it again with studio.read."
+        ),
+        json!({ "reason": "revision_mismatch", "path": path, "expected": expected, "current": current }),
+        false,
+    )
+}
+
+/// Properties whose live values differ from the baseline: someone else changed them since the
+/// read, so nothing was applied (0007 rule 10 step 2). `conflicts` lists each property with its
+/// live value, which is Studio's data. `found_by` says which check saw it: `inspect` (the read
+/// before sending) or `template` (inside the write's own chunk).
+pub fn conflict(
+    studio_id: &str,
+    path: &str,
+    conflicts: Vec<Value>,
+    found_by: &str,
+) -> OperationError {
+    let names: Vec<&str> = conflicts
+        .iter()
+        .filter_map(|c| c.get("property").and_then(Value::as_str))
+        .collect();
+    error(
+        ErrorCode::StaleRevision,
+        format!(
+            "Someone else changed {} on {path} since BetterStudio read it, so nothing was written. Read it again with studio.read.",
+            names.join(", ")
+        ),
+        json!({
+            "reason": "conflict",
+            "studio_id": studio_id,
+            "path": path,
+            "conflicts": conflicts,
+            "found_by": found_by,
+        }),
+        false,
+    )
+}
+
+/// The instance at the path isn't the one that was read (another `uniqueId` or class, or none
+/// at all): nothing was applied.
+pub fn instance_changed(studio_id: &str, path: &str, reason: &str) -> OperationError {
+    error(
+        ErrorCode::StaleRevision,
+        format!(
+            "The instance at {path} isn't the one BetterStudio read, so nothing was written. Read it again with studio.read."
+        ),
+        json!({ "reason": reason, "studio_id": studio_id, "path": path }),
+        false,
+    )
+}
+
+/// An instance read without a `uniqueId`: readable, never written (0007 rule 8).
+pub fn not_writable(studio_id: &str, path: &str) -> OperationError {
+    error(
+        ErrorCode::InvalidRequest,
+        format!(
+            "Studio gave no uniqueId for {path}, so BetterStudio can read it but not write it."
+        ),
+        json!({ "reason": "no_unique_id", "studio_id": studio_id, "path": path }),
+        false,
+    )
+}
+
+/// The details `reason` of [`script_source_refused`].
+pub const SCRIPT_SOURCE_REASON: &str = "script_source_until_1_6";
+
+/// A write naming a script's `Source` or `LinkedSource`: refused until script sync (roadmap 1.6) owns script
+/// writes (0007 rules 7, 12 and 13), before anything is sent to Studio.
+pub fn script_source_refused(studio_id: &str, path: &str, property: &str) -> OperationError {
+    error(
+        ErrorCode::PermissionDenied,
+        format!(
+            "studio.set_properties doesn't write {property} on {path}: script source changes go through script sync (roadmap 1.6), so nothing was written."
+        ),
+        json!({
+            "reason": SCRIPT_SOURCE_REASON,
+            "studio_id": studio_id,
+            "path": path,
+            "property": property,
+        }),
+        false,
+    )
+}
+
+/// A write step that raised a Luau error inside the template (0007 rule 7): a property the
+/// instance doesn't have is `invalid_request`; Luau's sandbox and any other text are
+/// `capability_unavailable`, with the text attached.
+pub fn step_failed(path: &str, property: &str, text: &str) -> OperationError {
+    let reply = ToolReply {
+        is_error: true,
+        text: text.to_string(),
+    };
+    let kind = reply_kind(&reply);
+    let (code, message) = match kind {
+        ReplyKind::NotAValidMember => (
+            ErrorCode::InvalidRequest,
+            format!("The instance at {path} has no property {property}, or it can't be set."),
+        ),
+        _ => (
+            ErrorCode::CapabilityUnavailable,
+            format!("Studio refused to set {property} on {path}."),
+        ),
+    };
+    error(
+        code,
+        message,
+        json!({
+            "reason": "step_failed",
+            "path": path,
+            "property": property,
+            "reply": kind.name(),
+            "studio_text": text,
+        }),
+        false,
+    )
+}
+
+/// No per-call recording was open and Studio wouldn't start one for the template
+/// (`TryBeginRecording` returned nil), so it applied nothing (0007 rule 10, step 3).
+pub fn recording_unavailable(path: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        format!("Studio wouldn't start an undo recording for {path}, so nothing was written."),
+        json!({ "reason": "recording_unavailable", "path": path }),
+        false,
+    )
+}
+
+/// An answer from the write template that isn't the shape it writes: `internal`, with the text
+/// attached. The write treats it like a lost connection: every sent change is `unknown`.
+pub fn template_reply_unreadable(why: &str, text: &str) -> OperationError {
+    error(
+        ErrorCode::Internal,
+        format!("The write template's answer couldn't be read: {why}."),
+        json!({ "reason": "template_reply", "studio_text": text }),
+        false,
+    )
+}
+
+/// The template didn't accept its own parameters: a bug in BetterStudio.
+pub fn template_refused(reason: &str, detail: Option<&str>) -> OperationError {
+    error(
+        ErrorCode::Internal,
+        "The write template refused its parameters (a bug in BetterStudio); nothing was written.",
+        json!({ "reason": reason, "studio_text": detail }),
+        false,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// The replies recorded in `tests/fixtures/replies/<file>`.
+    fn recorded(file: &str) -> Vec<(StudioTool, ToolReply)> {
+        let path = format!(
+            "{}/tests/fixtures/replies/{file}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        v["replies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    StudioTool::from_name(r["tool"].as_str().unwrap()).unwrap(),
+                    ToolReply {
+                        is_error: r["is_error"].as_bool().unwrap(),
+                        text: r["text"].as_str().unwrap().to_string(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    const CX: ReplyContext<'static> = ReplyContext {
+        studio_id: Some("<studio-id-1>"),
+        path: Some("Workspace.DoesNotExist_0_2_Spike"),
+    };
+
+    /// Every recorded reply in `file` maps to `code`, keeps its text out of `message` and in
+    /// `details.studio_text`.
+    fn all_map_to(file: &str, code: ErrorCode, retriable: bool) {
+        let replies = recorded(file);
+        assert!(!replies.is_empty(), "{file}");
+        for (tool, reply) in replies {
+            let e =
+                from_reply(tool, &reply, CX).unwrap_or_else(|| panic!("{file} {tool}: no error"));
+            assert_eq!(e.code, code, "{file} {tool}");
+            assert_eq!(e.retriable, retriable, "{file} {tool}");
+            assert!(
+                !e.message.contains(reply.text.trim()),
+                "{file} {tool}: text in message"
+            );
+            assert_eq!(
+                e.details.unwrap()["studio_text"],
+                reply.text,
+                "{file} {tool}"
+            );
+        }
+    }
+
+    #[test]
+    fn fixture_reply_a_no_studios() {
+        // An empty list isn't an error; a studio_id the list doesn't hold is not_connected.
+        let [(tool, reply)] = recorded("A-no-studios.json").try_into().unwrap();
+        assert_eq!(from_reply(tool, &reply, ReplyContext::default()), None);
+        let v: Value = serde_json::from_str(&reply.text).unwrap();
+        assert_eq!(v["studios"], json!([]));
+        let e = studio_not_listed("<studio-id-1>");
+        assert_eq!(e.code, ErrorCode::NotConnected);
+        assert!(e.retriable);
+    }
+
+    #[test]
+    fn fixture_reply_b_studio_restart() {
+        let replies = recorded("B-studio-restart.json");
+        assert_eq!(
+            from_reply(replies[0].0, &replies[0].1, CX),
+            None,
+            "the list itself"
+        );
+        let e = from_reply(replies[1].0, &replies[1].1, CX).unwrap();
+        assert_eq!(reply_kind(&replies[1].1), ReplyKind::PlaceNotOpen);
+        assert_eq!(e.code, ErrorCode::NotConnected);
+        assert!(e.retriable);
+    }
+
+    #[test]
+    fn fixture_reply_b_followup_stale_studio_id() {
+        all_map_to(
+            "B-followup-stale-studio-id.json",
+            ErrorCode::NotConnected,
+            true,
+        );
+    }
+
+    #[test]
+    fn fixture_reply_c_unknown_studio_id() {
+        all_map_to("C-unknown-studio-id.json", ErrorCode::NotConnected, true);
+    }
+
+    #[test]
+    fn fixture_reply_c_windows_unknown_studio_id() {
+        all_map_to(
+            "windows-C-unknown-studio-id.json",
+            ErrorCode::NotConnected,
+            true,
+        );
+    }
+
+    #[test]
+    fn fixture_reply_d_missing_instance_path() {
+        // inspect_instance and search_game_tree say isError: false; the text still decides.
+        let replies = recorded("D-missing-instance-path.json");
+        assert!(!replies[0].1.is_error && !replies[1].1.is_error);
+        all_map_to(
+            "D-missing-instance-path.json",
+            ErrorCode::InvalidRequest,
+            false,
+        );
+    }
+
+    #[test]
+    fn fixture_reply_d_windows_missing_instance_path() {
+        all_map_to(
+            "windows-D-missing-instance-path.json",
+            ErrorCode::InvalidRequest,
+            false,
+        );
+    }
+
+    #[test]
+    fn fixture_reply_e_missing_property() {
+        all_map_to("E-missing-property.json", ErrorCode::InvalidRequest, false);
+        // inspect_instance just leaves the property out; the read reports it.
+        let [(_, read)] = recorded("read-baseplate-macos.json").try_into().unwrap();
+        let v: Value = serde_json::from_str(&read.text).unwrap();
+        assert!(v["properties"].get("NotARealProperty").is_none());
+        assert_eq!(
+            missing_property("Workspace.Baseplate", "NotARealProperty").code,
+            ErrorCode::InvalidRequest
+        );
+    }
+
+    #[test]
+    fn fixture_reply_e_windows_missing_property() {
+        all_map_to(
+            "windows-E-missing-property.json",
+            ErrorCode::InvalidRequest,
+            false,
+        );
+    }
+
+    #[test]
+    fn fixture_reply_inspect_twins_is_ambiguous() {
+        // Studio answers a path that names two instances with every match and its uniqueId
+        // (macOS run 1): the ambiguous-path invalid_request, naming each match.
+        let [(tool, reply)] = recorded("inspect-twins-macos.json").try_into().unwrap();
+        assert_eq!(tool, StudioTool::InspectInstance);
+        assert_eq!(from_reply(tool, &reply, CX), None, "not an error text");
+        let path = "Workspace.FixtureLab.Twins.Twin";
+        let e = match crate::read::parse_inspect(&reply.text, "<studio-id-1>", path) {
+            Err(e) => e,
+            Ok(_) => panic!("an ambiguous path was read as one instance"),
+        };
+        assert_eq!(e.code, ErrorCode::InvalidRequest);
+        assert!(!e.retriable);
+        let d = e.details.unwrap();
+        assert_eq!(d["reason"], "ambiguous_path");
+        assert_eq!(d["path"], path);
+        assert_eq!(
+            d["matches"],
+            json!([
+                { "path": path, "class_name": "Part", "unique_id": "<unique-id-1>" },
+                { "path": path, "class_name": "Part", "unique_id": "<unique-id-2>" },
+            ])
+        );
+        assert_eq!(d["unique_ids"], json!(["<unique-id-1>", "<unique-id-2>"]));
+    }
+
+    #[test]
+    fn fixture_reply_f_partial_failure() {
+        // The raw text alone says nothing about which step landed: capability_unavailable with
+        // the text attached. Inside the write template, its per-step result decides (stage 4).
+        all_map_to(
+            "F-partial-failure.json",
+            ErrorCode::CapabilityUnavailable,
+            false,
+        );
+    }
+
+    #[test]
+    fn fixture_reply_f_windows_partial_failure() {
+        all_map_to(
+            "windows-F-partial-failure.json",
+            ErrorCode::CapabilityUnavailable,
+            false,
+        );
+    }
+
+    #[test]
+    fn fixture_reply_g_server_binary_missing() {
+        let e = from_call_error(&CallError::LaunchFailed {
+            program: "/nonexistent/StudioMCP".into(),
+            detail: "No such file or directory (os error 2)".into(),
+        });
+        assert_eq!(e.code, ErrorCode::NotConnected);
+        assert!(e.message.contains("/nonexistent/StudioMCP"));
+        assert!(!e.retriable);
+    }
+
+    #[test]
+    fn fixture_reply_reads_are_not_errors() {
+        for file in [
+            "read-baseplate-macos.json",
+            "read-baseplate-windows.json",
+            "list-studios-macos.json",
+            "probe-luau-windows.json",
+            "search-workspace-windows.json",
+        ] {
+            for (tool, reply) in recorded(file) {
+                assert_eq!(from_reply(tool, &reply, CX), None, "{file}");
+            }
+        }
+    }
+
+    #[test]
+    fn unseen_text_is_capability_unavailable_with_the_text() {
+        let reply = ToolReply {
+            is_error: true,
+            text: "Something Studio never said before".into(),
+        };
+        let e = from_reply(StudioTool::ExecuteLuau, &reply, CX).unwrap();
+        assert_eq!(e.code, ErrorCode::CapabilityUnavailable);
+        assert!(!e.retriable);
+        assert_eq!(e.details.unwrap()["studio_text"], reply.text);
+        // Not an error by its flag, but not the JSON a read expects either.
+        let odd = ToolReply {
+            is_error: false,
+            text: "Error: something new".into(),
+        };
+        assert_eq!(from_reply(StudioTool::InspectInstance, &odd, CX), None);
+        let e = unexpected_reply(StudioTool::InspectInstance, &odd, "an instance");
+        assert_eq!(e.code, ErrorCode::CapabilityUnavailable);
+        assert_eq!(e.details.unwrap()["studio_text"], odd.text);
+    }
+
+    #[test]
+    fn timeouts_and_lost_connections() {
+        let t = from_call_error(&CallError::Timeout {
+            stage: Stage::Call(StudioTool::InspectInstance),
+            after: Duration::from_secs(30),
+        });
+        assert_eq!(t.code, ErrorCode::Timeout);
+        assert!(t.retriable);
+        let d = from_call_error(&CallError::Disconnected {
+            stage: Stage::Initialize,
+            detail: "Transport closed".into(),
+        });
+        assert_eq!(d.code, ErrorCode::NotConnected);
+        assert!(d.retriable);
+        let r = from_call_error(&CallError::Rejected {
+            stage: Stage::Call(StudioTool::ExecuteLuau),
+            message: "Invalid params".into(),
+        });
+        assert_eq!(r.code, ErrorCode::CapabilityUnavailable);
+        assert_eq!(r.details.unwrap()["studio_text"], "Invalid params");
+    }
+
+    #[test]
+    fn a_luau_sandbox_limit_is_not_permission_denied() {
+        // The text the 0.2 read probe caught with pcall, as an uncaught error would carry it.
+        let reply = ToolReply {
+            is_error: true,
+            text: "The current thread cannot read 'UniqueId' (lacking capability RobloxScript)"
+                .into(),
+        };
+        let e = from_reply(StudioTool::ExecuteLuau, &reply, CX).unwrap();
+        assert_eq!(e.code, ErrorCode::CapabilityUnavailable);
+    }
+
+    #[test]
+    fn script_source_is_permission_denied_until_1_6() {
+        let e = script_source_refused("<studio-id-1>", "Workspace.Door.Script", "Source");
+        assert_eq!(e.code, ErrorCode::PermissionDenied);
+        assert!(!e.retriable);
+        assert!(
+            e.message.contains("script sync (roadmap 1.6)"),
+            "{}",
+            e.message
+        );
+        let d = e.details.unwrap();
+        assert_eq!(d["reason"], "script_source_until_1_6");
+        assert_eq!(d["property"], "Source");
+        assert_eq!(d["path"], "Workspace.Door.Script");
+    }
+
+    #[test]
+    fn linked_source_is_permission_denied_until_1_6() {
+        let e = script_source_refused("<studio-id-1>", "Workspace.Door.Script", "LinkedSource");
+        assert_eq!(e.code, ErrorCode::PermissionDenied);
+        assert!(!e.retriable);
+        assert!(e.message.contains("LinkedSource"), "{}", e.message);
+        let d = e.details.unwrap();
+        assert_eq!(d["reason"], "script_source_until_1_6");
+        assert_eq!(d["property"], "LinkedSource");
+    }
+}
