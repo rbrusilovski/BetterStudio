@@ -350,6 +350,12 @@ fn sync_map_merges_replaces_and_refuses_overlaps() {
         let run = map(&env, folder, &args);
         assert_eq!(run.code, 2, "{extra:?}: {run:?}");
         assert_eq!(sync_json(folder), before, "{extra:?}");
+        // It says how to move a mapping, since the same dir is the only thing it replaces.
+        let message = run.json()["error"]["message"].as_str().unwrap().to_string();
+        assert!(
+            message.contains("delete .betterstudio/sync.json"),
+            "{message}"
+        );
     }
 }
 

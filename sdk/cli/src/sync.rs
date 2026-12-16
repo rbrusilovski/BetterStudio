@@ -321,13 +321,15 @@ fn map_folder(out: Output, args: &MapArgs) -> Result<SyncMapReport, FrontDoorErr
         if overlaps(&other.dir, &dir) {
             return Err(FrontDoorError::invalid(format!(
                 "{dir} overlaps {} already in {shown}; folders may not overlap, so nothing was \
-                 written",
+                 written. To map {dir} instead, delete {shown} (or that entry in it) and run \
+                 sync map again",
                 other.dir
             )));
         }
         if other.studio_path == entry.studio_path {
             return Err(FrontDoorError::invalid(format!(
-                "{} is already mapped to {} in {shown}; nothing was written",
+                "{} is already mapped to {} in {shown}; nothing was written. To map it to {dir} \
+                 instead, delete {shown} (or that entry in it) and run sync map again",
                 entry.studio_path, other.dir
             )));
         }
