@@ -24,11 +24,11 @@
 - *Pass signal:* `test result: ok`, with one named test per recorded reply.
 
 **Completion criteria:**
-- [ ] Test passes on Linux; Windows and macOS from CI
-- [ ] `git grep -n execute_luau adapters/studio/src/scripts.rs` prints nothing
-- [ ] Every Stage 2 reply file has a test
+- [x] Test passes on Linux; Windows and macOS from CI
+- [x] `git grep -n execute_luau adapters/studio/src/scripts.rs` prints nothing
+- [x] Every Stage 2 reply file has a test
 
-**Status:** [ ]
+**Status:** [x] PASS (boss re-ran Linux: 611 passed; CI run 49760773093 green on Windows and macOS)
 
 **Notes:**
 
@@ -49,11 +49,11 @@
 - *Pass signal:* `test result: ok`, with an assertion per case; the `script_source_until_1_6` tests still assert that reason code.
 
 **Completion criteria:**
-- [ ] Test passes on Linux; Windows and macOS from CI
-- [ ] `details.reason` for the `Source` refusal unchanged
-- [ ] No 1.3 test removed or weakened (`git diff origin/main --stat -- adapters/studio/tests` shows additions, and changed assertions only on the refusal message)
+- [x] Test passes on Linux; Windows and macOS from CI
+- [x] `details.reason` for the `Source` refusal unchanged
+- [x] No 1.3 test removed or weakened (`git diff origin/main --stat -- adapters/studio/tests` shows additions, and changed assertions only on the refusal message)
 
-**Status:** [ ]
+**Status:** [x] PASS (boss re-ran Linux: 611 passed; CI run 49760773093 green on Windows and macOS)
 
 **Notes:**
 
@@ -75,10 +75,10 @@
 - *Pass signal:* `test result: ok`, with a timing assertion that tolerates CI jitter (old before 400 ms, new by 2 s).
 
 **Completion criteria:**
-- [ ] Test passes on Linux; Windows and macOS from CI
-- [ ] No copy of the fake server elsewhere; `core` and `sdk/cli` reuse it the way 1.3 and 1.4 do
-- [ ] The fake never reads a file outside the folder the test names
+- [x] Test passes on Linux; Windows and macOS from CI
+- [x] No copy of the fake server elsewhere; `core` and `sdk/cli` reuse it the way 1.3 and 1.4 do
+- [x] The fake never reads a file outside the folder the test names
 
-**Status:** [ ]
+**Status:** [x] PASS (boss re-ran Linux: 611 passed; CI run 49760773093 green on Windows and macOS)
 
 **Notes:**

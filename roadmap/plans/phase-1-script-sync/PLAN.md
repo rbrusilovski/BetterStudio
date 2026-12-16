@@ -101,14 +101,14 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 3.2 | Mappings: Rojo project file and Script Sync `sync.json` | [x] | 5d0b4f2; Linux 27 pass; CI run 49726793678 Win+mac green (windows separators, link refusal) |
 | 3.3 | File revisions, safe writes, path checks | [x] | 425dbb7; Linux 13 pass; CI 49726793678 Win+mac green (rename over file, junction, read-only) |
 | 3.4 | Git status, read-only | [x] | 0ff9eee; Linux 13 pass; CI 49726793678 Win+mac green (real git, stand-in timeout/cap on mac) |
-| 4.1 | Read a script's source back from Studio | [ ] | |
-| 4.2 | Integration check | [ ] | |
-| 4.3 | Fake server: scripts and a fake sync tool | [ ] | |
-| 5.1 | `sync.check` | [ ] | |
-| 5.2 | `sync.write_script` | [ ] | |
-| 5.3 | `sync.status` v2, CLI `sync status` and `sync map` | [ ] | |
-| 5.4 | MCP `script_change` family, equivalence, docs | [ ] | |
-| 6.1 | Live checklist written (`adapters/filesystem/LIVE.md`) | [ ] | |
+| 4.1 | Read a script's source back from Studio | [x] | bb785ff; CI 49760773093 green Win+mac |
+| 4.2 | Integration check | [x] | f7e4f53; CI 49760773093 green Win+mac |
+| 4.3 | Fake server: scripts and a fake sync tool | [x] | 7a87267; CI 49760773093 green Win+mac |
+| 5.1 | `sync.check` | [~] | c5b6580; Linux pass (636 total); Win+mac CI pending |
+| 5.2 | `sync.write_script` | [~] | dd790e8; Linux pass; Win+mac CI pending |
+| 5.3 | `sync.status` v2, CLI `sync status` and `sync map` | [~] | e869ef6, 9642def; Linux pass; Win+mac CI pending |
+| 5.4 | MCP `script_change` family, equivalence, docs | [~] | 2379356; Linux pass; Win+mac CI pending |
+| 6.1 | Live checklist written (`adapters/filesystem/LIVE.md`) | [x] | 02037a8; adapters/filesystem/LIVE.md, Studio-free CLI steps run on Linux, exit codes match |
 | 6.2 | Live run on macOS (Rik) | [ ] | |
 | 6.3 | Live run on Windows | [ ] | |
 | 7.1 | Full local check and push | [ ] | |
