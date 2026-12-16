@@ -17,6 +17,9 @@ betterstudio-core = { path = "../../core" }
 betterstudio-protocol = { path = "../protocol" }
 betterstudio-sdk = { path = ".." }
 clap.workspace = true
+# `betterstudio mcp` (decision 0008 rule 12): an MCP server over stdio only. No `macros`: the tools
+# are built at run time from `daemon.operations`.
+rmcp = { workspace = true, features = ["server", "transport-io"] }
 # The --json reports (decision 0008 rule 5).
 serde.workspace = true
 serde_json.workspace = true
@@ -32,6 +35,8 @@ test-support = []
 [dev-dependencies]
 # This crate itself, with its test-only feature on, for its own tests (see [features]).
 betterstudio-cli = { path = ".", features = ["test-support"] }
+# Drives `betterstudio mcp` as a real MCP client would: started as a child, spoken to over stdio.
+rmcp = { workspace = true, features = ["client", "transport-child-process"] }
 tempfile.workspace = true
 
 # Test-only, built only with the test-support feature: the fake Studio MCP server, built from the
