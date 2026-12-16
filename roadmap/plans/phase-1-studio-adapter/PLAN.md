@@ -106,14 +106,14 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 5.3 | End to end: the five failure kinds through the daemon | [x] | PASS: Linux; CI 49422553893 Windows + macOS 15 passed each |
 | 6.1 | Live tests written (`#[ignore = "needs live Studio"]`) | [x] | PASS: 11 live tests (9 at 72e325a, live_template_conflict and live_typed_values at 2b64840) + 2 guard tests; LIVE.md |
 | 6.2 | Live run on macOS (Rik) | [x] | PASS: run 2 at 2c009e7 (8 + offline), run 3 at 32c538f (10/10; atomicity inconclusive, run 2 counts) |
-| 6.3 | Live run on Windows | [ ] | |
+| 6.3 | Live run on Windows | [ ] | PENDING (Rik, 2026-12-16): merged without it; Tay runs it later and the evidence goes in a follow-up PR under `evidence/windows-<date>/` |
 | 7.1 | Move the fixture checker, pin evidence links, CI job | [x] | PASS: checker moved, links pinned, CI fixtures job green at cde895a |
 | 7.2 | Delete `spikes/studio-bridge/` | [x] | PASS: cde895a spike deleted; stack-0.4 untouched; CI green |
 | 8.1 | Full local check and push | [x] | PASS: full chain incl. fixtures and checker tests; pushed |
-| 8.2 | Open the PR | [ ] | |
-| 8.3 | Boss review and deep PR review (standard) | [ ] | |
-| 8.4 | Update the progress sheet | [ ] | |
-| 8.5 | Hand off to Tay and close out | [ ] | |
+| 8.2 | Open the PR | [x] | PASS: PR 14, CI green Windows + macOS at every head |
+| 8.3 | Boss review and deep PR review (standard) | [x] | PASS: deep review at 88f5b7f and re-review at e718c13, both merge after small fixes; fixes done |
+| 8.4 | Update the progress sheet | [x] | PASS: row 1.3 Complete on Rik's OK (2026-12-16), Windows run noted as pending |
+| 8.5 | Hand off to Tay and close out | [ ] | Rik merged without Tay's review (2026-12-16); Tay's Windows run is the open handoff |
 
 ## Human checkpoints
 
@@ -168,3 +168,4 @@ Stated defaults, not yet settled by a person. Decision 0007 records each one and
 | 2026-12-14 | Decision 0007 accepted by Rik, with one undo step per write (pending stage 6) and worker-1.3a's four changes; Tay does the Windows live run | Rik's answers in the 1.3 thread |
 | 2026-12-14 | macOS run 1 found the write template's own undo recording refused inside execute_luau; Rik approved the fix (use Studio's per-call recording, amend 0007 rule 10); run 2 passed | evidence/macos-2026-12-14-run1/ and -run2/ |
 | 2026-12-15 | Deep review fixes (template conflict and typed-value live tests, write-branch tests, nits) and Rik's calls (refuse Source until 1.6; Node checker is a 0007 test tool) built; macOS run 3 passed 10/10, with live_atomicity inconclusive (no person's edit; run 2 covers it); re-review nits and LinkedSource refusal (Rik) after | evidence/macos-2026-12-15-run3/ |
+| 2026-12-16 | Rik: merge without the Windows run; 6.3 stays pending for a follow-up PR | Tay's Windows run was taking too long |
