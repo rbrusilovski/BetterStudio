@@ -179,3 +179,4 @@ Stated defaults, not yet settled by a person. Decision 0009 records each one, an
 | 2026-12-16 | 0009 rule 7 rewritten from the diagnostic: `script_read` replies are line-numbered (strict parser, `unexpected_reply`), no line ranges, no ambiguity detection in `script_read` | D1, D2 |
 | 2026-12-16 | 0009 rule 3: services can be synced; Script Sync puts the synced instance's own folder on disk, so `dir` names that folder; `sync map` warns on a name mismatch | D7 |
 | 2026-12-16 | Rik chose to accept the git filter-driver residual risk (0009 rule 10, as written) | decision card |
+| 2026-12-16 | Rik chose: `sync map` keeps refusing an overlapping or same-target entry with a fix-it message (as built, 0009 rule 13 unchanged) | decision card |
