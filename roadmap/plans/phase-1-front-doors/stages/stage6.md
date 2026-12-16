@@ -83,4 +83,4 @@
 
 **Status:** [ ]
 
-**Notes:**
+**Notes:** NOT RUN yet. Rik chose Tay for the Windows run (2026-12-16; steps in the project's live-runs/1.4-1.5-windows-steps-for-Tay.md, mirroring sdk/cli/LIVE.md). Rik, 2026-12-16: "I'll give Tay's windows run later. finish up the pr and continue on to the review". Evidence goes under evidence/windows-<date>/ when it arrives.

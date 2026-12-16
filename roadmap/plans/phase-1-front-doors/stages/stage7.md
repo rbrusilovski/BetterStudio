@@ -20,12 +20,12 @@ The draft PR is opened early, after worker-1.4a's review (see [`../boss/BOSS.md`
 - *Pass signal:* `CHAIN-OK` printed (Linux; CI covers Windows and macOS), and `git ls-remote origin <branch>` shows the local HEAD.
 
 **Completion criteria:**
-- [ ] Chain prints `CHAIN-OK`
-- [ ] Pushed; remote HEAD equals local HEAD
+- [x] Chain prints `CHAIN-OK`
+- [x] Pushed; remote HEAD equals local HEAD
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PASS: the full chain (fmt, clippy -D warnings, workspace tests, sdk preserve_order tests, stack-0.4 cargo metadata, fixtures roblox+blender unittest OK, checker node --test pass 25 fail 0) printed CHAIN-OK at ea4eb1a. No betterstudio process left.
 
 ---
 
