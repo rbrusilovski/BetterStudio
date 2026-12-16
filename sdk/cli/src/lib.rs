@@ -1,7 +1,8 @@
 //! The `betterstudio` command (decision 0008): BetterStudio's CLI front door to the core
-//! daemon. Code the MCP server shares with it lives in `betterstudio_sdk::frontdoor`; this crate
-//! holds the argument parsing, rendering, starting the daemon ([`daemon::ensure_daemon`]) and
-//! `connect`'s `init` through `betterstudio-core`.
+//! daemon, and its MCP server ([`mcp`], `betterstudio mcp`). Code both share with later clients
+//! lives in `betterstudio_sdk::frontdoor`; this crate holds the argument parsing, rendering,
+//! starting the daemon ([`daemon::ensure_daemon`], [`daemon::ensure_session`]) and `connect`'s
+//! `init` through `betterstudio-core`.
 
 // Decision 0003: on Windows, only the MSVC toolchain is supported.
 #[cfg(all(windows, not(target_env = "msvc")))]
@@ -11,6 +12,7 @@ pub mod args;
 pub mod connect;
 pub mod daemon;
 pub mod doctor;
+pub mod mcp;
 pub mod op;
 pub mod output;
 pub mod sync;
@@ -30,10 +32,14 @@ pub fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(err) => return usage_error(&err),
     };
-    if let Command::Daemon(DaemonCommand::Run) = cli.command {
+    let command = match cli.command {
         // The daemon itself, with betterstudio-daemon's exit codes (0008 rule 2).
-        return betterstudio_core::daemon::run();
-    }
+        Command::Daemon(DaemonCommand::Run) => return betterstudio_core::daemon::run(),
+        // The MCP server, with its own runtime: stdout is the MCP protocol, so `--json` and the
+        // human text don't apply (0008 rule 12).
+        Command::Mcp(args) => return mcp::main(args),
+        command => command,
+    };
     let out = Output { json: cli.json };
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -45,7 +51,7 @@ pub fn main() -> ExitCode {
             return ExitCode::from(out.fail(&err));
         }
     };
-    ExitCode::from(runtime.block_on(run(out, cli.command)))
+    ExitCode::from(runtime.block_on(run(out, command)))
 }
 
 async fn run(out: Output, command: Command) -> u8 {
@@ -60,6 +66,7 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Op(OpCommand::List) => op::list(out).await,
         Command::Op(OpCommand::Describe(args)) => op::describe(out, args).await,
         Command::Op(OpCommand::Run(args)) => op::run(out, args).await,
+        Command::Mcp(_) => unreachable!("handled before the runtime starts"),
     }
 }
 

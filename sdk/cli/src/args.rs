@@ -45,6 +45,8 @@ Commands that change something:
   daemon stop            Stop the daemon, ending every session
   daemon run             Run the daemon in the foreground
   op run --write <name>  Run an operation, letting it change the project or Studio
+  mcp                    Serve the operations to an MCP client (such as Claude Code) over
+                         stdin and stdout; starts the daemon if needed
 
 Options:
 {options}{after-help}";
@@ -86,6 +88,21 @@ pub enum Command {
     /// Operations the daemon offers.
     #[command(subcommand)]
     Op(OpCommand),
+    /// [changes something] Serve BetterStudio's operations to an MCP client over stdin and
+    /// stdout, for the client to start as a child process. Starts the daemon if needed and holds
+    /// one session, read-write unless --read-only, so its client can change Studio. --json does
+    /// nothing here: stdout carries only MCP messages, and logs go to stderr.
+    Mcp(McpArgs),
+}
+
+/// `mcp`'s flags.
+#[derive(Debug, Args)]
+pub struct McpArgs {
+    #[command(flatten)]
+    pub project: ProjectArgs,
+    /// Open a read-only session, so nothing the client asks for can change anything.
+    #[arg(long)]
+    pub read_only: bool,
 }
 
 /// `--project`, for commands that work on one project.

@@ -290,6 +290,14 @@ impl<'a> Foreground<'a> {
     }
 }
 
+impl Foreground<'_> {
+    /// Kills it, as a crash would: no `daemon stop`, so its sessions' connections just break.
+    pub fn kill(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 impl Drop for Foreground<'_> {
     fn drop(&mut self) {
         if let Ok(None) = self.child.try_wait() {
@@ -305,6 +313,130 @@ impl Drop for Foreground<'_> {
             let _ = self.child.wait();
         }
     }
+}
+
+impl Env {
+    /// How many project sessions the daemon has open, from `daemon status --json` (a control
+    /// connection, which isn't counted).
+    pub fn sessions(&self) -> u64 {
+        let run = self.cli(&["daemon", "status", "--json"]);
+        assert_eq!(run.code, 0, "{run:?}");
+        run.json()["status"]["sessions"].as_u64().unwrap()
+    }
+
+    /// Starts `betterstudio mcp --project <folder> <extra>` as an MCP client would, with
+    /// `rmcp`'s own client over the child's stdin and stdout, and waits for `initialize`.
+    pub async fn mcp(&self, folder: &Path, extra: &[&str]) -> McpClient {
+        use rmcp::ServiceExt;
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_betterstudio"));
+        command
+            .arg("mcp")
+            .arg("--project")
+            .arg(folder)
+            .args(extra)
+            .envs(self.vars());
+        let (transport, _) = rmcp::transport::TokioChildProcess::builder(command)
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("betterstudio mcp starts");
+        let pid = transport.id().expect("a process ID");
+        let service = tokio::time::timeout(TIMEOUT, ().serve(transport))
+            .await
+            .expect("initialize answered in time")
+            .expect("initialize succeeded");
+        McpClient {
+            service: Some(service),
+            pid,
+        }
+    }
+}
+
+/// A running `betterstudio mcp` and the `rmcp` client talking to it. Dropping it kills the
+/// server if it still runs; [`McpClient::close`] closes its stdin and checks it exits.
+pub struct McpClient {
+    service: Option<rmcp::service::RunningService<rmcp::RoleClient, ()>>,
+    /// The server's process ID.
+    pub pid: u32,
+}
+
+impl McpClient {
+    fn service(&self) -> &rmcp::service::RunningService<rmcp::RoleClient, ()> {
+        self.service.as_ref().expect("still open")
+    }
+
+    /// What the server said in `initialize`.
+    pub fn server_info(&self) -> rmcp::model::ServerPeerInfo {
+        (*self.service().peer_info().expect("initialized")).clone()
+    }
+
+    /// Every tool the server lists.
+    pub async fn tools(&self) -> Vec<rmcp::model::Tool> {
+        self.service().list_all_tools().await.expect("tools/list")
+    }
+
+    /// Calls `tool` with `arguments` (a JSON object); a protocol error fails the test.
+    pub async fn call(&self, tool: &str, arguments: Value) -> rmcp::model::CallToolResult {
+        self.try_call(tool, arguments)
+            .await
+            .unwrap_or_else(|err| panic!("{tool} failed: {err}"))
+    }
+
+    /// Calls `tool` with `arguments`, returning a protocol error as it came.
+    pub async fn try_call(
+        &self,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<rmcp::model::CallToolResult, rmcp::ServiceError> {
+        let Value::Object(arguments) = arguments else {
+            panic!("tool arguments are a JSON object")
+        };
+        let params =
+            rmcp::model::CallToolRequestParams::new(tool.to_string()).with_arguments(arguments);
+        tokio::time::timeout(TIMEOUT, self.service().peer().call_tool(params))
+            .await
+            .expect("tools/call answered in time")
+    }
+
+    /// Closes the client, which closes the server's stdin, and checks the server exits.
+    pub async fn close(mut self) {
+        let service = self.service.take().expect("still open");
+        let _ = tokio::time::timeout(TIMEOUT, service.cancel()).await;
+        wait_gone(self.pid);
+    }
+}
+
+impl Drop for McpClient {
+    fn drop(&mut self) {
+        if process_exists(self.pid) {
+            kill(self.pid);
+        }
+    }
+}
+
+/// A runtime for a test's async part (the MCP client).
+pub fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+/// A tool result's `structuredContent`.
+pub fn structured(result: &rmcp::model::CallToolResult) -> Value {
+    result
+        .structured_content
+        .clone()
+        .unwrap_or_else(|| panic!("no structuredContent: {result:?}"))
+}
+
+/// A tool result's first text.
+pub fn text(result: &rmcp::model::CallToolResult) -> String {
+    result
+        .content
+        .first()
+        .and_then(|c| c.as_text())
+        .map(|t| t.text.clone())
+        .unwrap_or_default()
 }
 
 /// A daemon started by the CLI itself (`daemon start`, `connect`): not this test's child. On
