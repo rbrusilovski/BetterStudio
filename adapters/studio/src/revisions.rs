@@ -38,6 +38,24 @@ pub struct Tracked {
     pub class: String,
 }
 
+/// One tracked instance as [`Revisions::tracked`] summarises it, for reporting (`sync.status`,
+/// decision 0008 rule 10). Every listed instance holds a baseline: a dropped one is forgotten.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackedSummary {
+    /// The Studio it was read in.
+    pub studio_id: String,
+    /// How the adapter names it.
+    pub key: InstanceKey,
+    /// The path it was read at.
+    pub path: String,
+    /// Its class.
+    pub class: String,
+    /// Its current revision.
+    pub revision: Revision,
+    /// The names of the properties its baseline holds, sorted.
+    pub baseline_properties: Vec<String>,
+}
+
 /// What a read did to an instance's revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Observation {
@@ -207,6 +225,36 @@ impl Revisions {
         gone
     }
 
+    /// Every tracked instance of `studio_id`, or of every Studio when `None`, sorted by Studio,
+    /// path, then `uniqueId` (or class). Reads memory only.
+    pub fn tracked(&self, studio_id: Option<&str>) -> Vec<TrackedSummary> {
+        let mut listed: Vec<TrackedSummary> = self
+            .tracked
+            .iter()
+            .filter(|((sid, _), _)| studio_id.is_none_or(|wanted| sid == wanted))
+            .map(|((sid, key), t)| {
+                let mut baseline_properties: Vec<String> = t.baseline.keys().cloned().collect();
+                baseline_properties.sort();
+                TrackedSummary {
+                    studio_id: sid.clone(),
+                    key: key.clone(),
+                    path: t.path.clone(),
+                    class: t.class.clone(),
+                    revision: t.revision.clone(),
+                    baseline_properties,
+                }
+            })
+            .collect();
+        listed.sort_by(|a, b| {
+            let tie = |s: &TrackedSummary| match &s.key {
+                InstanceKey::UniqueId(id) => (0, id.clone()),
+                InstanceKey::PathClass { class, .. } => (1, class.clone()),
+            };
+            (&a.studio_id, &a.path, tie(a)).cmp(&(&b.studio_id, &b.path, tie(b)))
+        });
+        listed
+    }
+
     /// How many instances are tracked.
     pub fn len(&self) -> usize {
         self.tracked.len()
@@ -321,6 +369,36 @@ mod tests {
             json!(0.75)
         );
         assert!(!r.set_baseline("s9", &uid("a"), props(0.0)));
+    }
+
+    #[test]
+    fn tracked_lists_one_studio_or_all_sorted_with_current_revisions() {
+        let mut r = Revisions::new();
+        assert!(r.tracked(None).is_empty());
+        r.observe("s2", uid("z"), "Workspace.A", "Part", props(0.0));
+        let b = r.observe("s1", uid("b"), "Workspace.B", "Part", props(0.0));
+        r.observe("s1", uid("a"), "Workspace.A", "Part", props(0.0));
+        let written = r.record_write("s1", &uid("b"), props(0.5)).unwrap();
+        assert_ne!(written, b.revision);
+
+        let s1 = r.tracked(Some("s1"));
+        let paths: Vec<&str> = s1.iter().map(|t| t.path.as_str()).collect();
+        assert_eq!(paths, ["Workspace.A", "Workspace.B"]);
+        assert_eq!(s1[1].key, uid("b"));
+        assert_eq!(
+            s1[1].revision, written,
+            "the write's revision, not the read's"
+        );
+        assert_eq!(s1[1].baseline_properties, ["Transparency"]);
+        assert_eq!(s1[1].class, "Part");
+
+        let all = r.tracked(None);
+        let all: Vec<&str> = all.iter().map(|t| t.studio_id.as_str()).collect();
+        assert_eq!(all, ["s1", "s1", "s2"]);
+        assert!(r.tracked(Some("s9")).is_empty());
+        // Reading the list changes nothing.
+        assert_eq!(r.len(), 3);
+        assert_eq!(r.current("s1", &uid("b")).unwrap().revision, written);
     }
 
     #[test]
