@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 /// What every exit code means (decision 0008 rule 6), shown at the end of the help.
 pub const EXIT_CODES: &str = "\
@@ -38,6 +38,8 @@ Read-only commands (they change nothing and never start the daemon):
   op run <name>          Run an operation in a read-only session
 
 Commands that change something:
+  connect                Set up a game folder (only with --init or your yes), start the
+                         daemon if needed and choose which Studio BetterStudio talks to
   daemon start           Start the daemon in the background
   daemon stop            Stop the daemon, ending every session
   daemon run             Run the daemon in the foreground
@@ -70,6 +72,10 @@ pub enum Command {
     /// [read-only] Check what's ready, what isn't and what to do next. Never starts the daemon,
     /// writes no file and adds nothing to Studio's undo history.
     Doctor(ProjectArgs),
+    /// [changes something] Set up a game folder and choose which Studio BetterStudio talks to.
+    /// Initialises the folder only with --init or your yes, starts the daemon if needed, and
+    /// writes .betterstudio/studio.json.
+    Connect(ConnectArgs),
     /// The BetterStudio daemon.
     #[command(subcommand)]
     Daemon(DaemonCommand),
@@ -84,6 +90,34 @@ pub struct ProjectArgs {
     /// The game folder (default: the current folder).
     #[arg(long, value_name = "FOLDER")]
     pub project: Option<PathBuf>,
+}
+
+/// The highest access a new project file allows agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub enum MaxAccess {
+    /// Agents may only read.
+    ReadOnly,
+    /// Agents may also change the project and Studio.
+    ReadWrite,
+}
+
+/// `connect`'s flags.
+#[derive(Debug, Args)]
+pub struct ConnectArgs {
+    #[command(flatten)]
+    pub project: ProjectArgs,
+    /// The Studio to talk to, by the id `doctor` or `connect` lists. Without it, connect asks on
+    /// a terminal; with --json it stops (exit 2) and lists the Studios.
+    #[arg(long, value_name = "ID")]
+    pub studio: Option<String>,
+    /// Initialise the folder if it isn't a BetterStudio project yet (writes only .betterstudio/).
+    /// Needed when connect can't ask, such as with --json.
+    #[arg(long)]
+    pub init: bool,
+    /// With --init: the highest access the new project file allows agents.
+    #[arg(long, value_enum, value_name = "LEVEL", default_value = "read_write")]
+    pub max_access: MaxAccess,
 }
 
 /// `daemon` subcommands.

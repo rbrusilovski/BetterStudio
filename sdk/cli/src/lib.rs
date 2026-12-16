@@ -8,6 +8,7 @@
 compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
 
 pub mod args;
+pub mod connect;
 pub mod daemon;
 pub mod doctor;
 pub mod op;
@@ -49,6 +50,7 @@ pub fn main() -> ExitCode {
 async fn run(out: Output, command: Command) -> u8 {
     match command {
         Command::Doctor(args) => doctor::run(out, args).await,
+        Command::Connect(args) => connect::run(out, args).await,
         Command::Daemon(DaemonCommand::Run) => unreachable!("handled before the runtime starts"),
         Command::Daemon(DaemonCommand::Start) => daemon::start(out).await,
         Command::Daemon(DaemonCommand::Stop) => daemon::stop(out).await,
