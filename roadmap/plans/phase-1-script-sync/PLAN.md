@@ -109,11 +109,11 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 5.3 | `sync.status` v2, CLI `sync status` and `sync map` | [x] | e869ef6, 9642def; Linux pass; CI 49766903484 green Win+mac |
 | 5.4 | MCP `script_change` family, equivalence, docs | [x] | 2379356; Linux pass; CI 49766903484 green Win+mac |
 | 6.1 | Live checklist written (`adapters/filesystem/LIVE.md`) | [x] | 02037a8; adapters/filesystem/LIVE.md, Studio-free CLI steps run on Linux, exit codes match |
-| 6.2 | Live run on macOS (Rik) | [~] | run 2026-12-16 at 7e89b39: A and B match except Q2 (empty script, fixed 03c56db) and 4 LIVE.md fixes (36068f5); Q2 re-run pending; evidence/macos-2026-12-16/ |
-| 6.3 | Live run on Windows | [~] | steps for Tay (default) in project live-runs/ |
-| 7.1 | Full local check and push | [ ] | |
-| 7.2 | Open the PR (or finish the draft) | [ ] | |
-| 7.3 | Boss review and deep PR review (standard) | [ ] | |
+| 6.2 | Live run on macOS (Rik) | [x] | 2026-12-16 at 7e89b39, evidence/macos-2026-12-16/: A and B PASS; Q2 FAIL fixed 03c56db, live re-run PASS (q2-rerun/: exit 0 integrated, q2c integrated); r0 INCONCLUSIVE (page order, fixed 36068f5) |
+| 6.3 | Live run on Windows | [~] | NOT RUN: Rik's call 2026-12-16 to go ahead without it; Tay's results to follow (Rik) |
+| 7.1 | Full local check and push | [x] | CHAIN-OK at 22824b5: 641 passed; preserve_order 48 passed; schemas up to date |
+| 7.2 | Open the PR (or finish the draft) | [x] | PR #16, body final, completes 1.6 |
+| 7.3 | Boss review and deep PR review (standard) | [~] | checklist 12/12; deep review requested from the review thread |
 | 7.4 | Update the progress sheet | [ ] | |
 | 7.5 | Hand off to Tay and close out | [ ] | |
 
@@ -181,3 +181,4 @@ Stated defaults, not yet settled by a person. Decision 0009 records each one, an
 | 2026-12-16 | Rik chose to accept the git filter-driver residual risk (0009 rule 10, as written) | decision card |
 | 2026-12-16 | Rik chose: `sync map` keeps refusing an overlapping or same-target entry with a fix-it message (as built, 0009 rule 13 unchanged) | decision card |
 | 2026-12-16 | macOS live run: empty-script `script_read` reply read as empty source (03c56db); 0009 rule 7 gains Q1–Q3 and trailing-newline facts and Script Sync's undo waypoint (70f6a23); LIVE.md fixes (36068f5) | Rik's live run |
+| 2026-12-16 | Rik's call: go ahead without the Windows run (6.3); Tay's results follow later | Rik |

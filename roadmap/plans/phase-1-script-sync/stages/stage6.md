@@ -30,11 +30,11 @@
 - *Pass signal:* the boss's review lists steps 1–7 each as matching, and the Studio-free runs' exit codes equal LIVE.md's.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] LIVE.md never asks for a real game, a save or a publish
-- [ ] The conflict step (4) is in it
+- [x] Test passes
+- [x] LIVE.md never asks for a real game, a save or a publish
+- [x] The conflict step (4) is in it
 
-**Status:** [ ]
+**Status:** [x] PASS — adapters/filesystem/LIVE.md (02037a8, fixes 36068f5 after the macOS run)
 
 **Notes:**
 
@@ -55,11 +55,11 @@
 - *Pass signal:* RESULTS.md shows PASS for steps 1–7, each with its JSON.
 
 **Completion criteria:**
-- [ ] Every step PASS, or FAIL fixed and re-run
-- [ ] Evidence committed by the boss, scrubbed
-- [ ] Studio and OS versions and the commit recorded
+- [x] Every step PASS, or FAIL fixed and re-run
+- [x] Evidence committed by the boss, scrubbed
+- [x] Studio and OS versions and the commit recorded
 
-**Status:** [ ]
+**Status:** [x] PASS — Rik, macOS 27.2.1, Studio 0.750.0.7502041, Rojo 7.8.0, 2026-12-16 at 7e89b39; evidence/macos-2026-12-16/. Part A and B match LIVE.md; Q2 (empty script) failed, fixed in 03c56db and passed on live re-run (q2-rerun/); r0 INCONCLUSIVE because Rojo renamed the place before the check (page order, fixed 36068f5); R1–R4 PASS.
 
 **Notes:**
 
@@ -84,6 +84,6 @@
 - [ ] Evidence committed by the boss, scrubbed
 - [ ] Studio and OS versions and the commit recorded
 
-**Status:** [ ]
+**Status:** [~] NOT RUN — Rik's call 2026-12-16: go ahead without it; Tay's results to follow (steps in the project's live-runs/1.6-windows-steps-for-Tay.md).
 
 **Notes:**
