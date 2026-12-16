@@ -235,7 +235,15 @@ pub async fn open_session(
     let hello = Hello::new(client, root, access);
     Client::connect(address, &hello, crate::client::DEFAULT_TIMEOUT)
         .await
-        .map_err(|err| FrontDoorError::client(&err))
+        .map_err(|err| {
+            let mut front = FrontDoorError::client(&err);
+            if front.code == ErrorCode::InvalidRequest {
+                front
+                    .message
+                    .push_str("; run `betterstudio doctor` to see what to do next");
+            }
+            front
+        })
 }
 
 /// Opens a control connection (decision 0006 rules 4 and 8): no project, only `daemon.*`

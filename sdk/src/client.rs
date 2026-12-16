@@ -148,7 +148,7 @@ pub async fn default_address() -> Result<Address, ClientError> {
 /// This process's effective user ID. std has no safe `geteuid`: the peer credentials of a
 /// socket pair this process holds both ends of are its own.
 #[cfg(unix)]
-fn current_uid() -> io::Result<u32> {
+pub fn current_uid() -> io::Result<u32> {
     let (ours, _other) = tokio::net::UnixStream::pair()?;
     Ok(ours.peer_cred()?.uid())
 }

@@ -11,13 +11,42 @@ use std::io;
 use std::os::windows::io::{AsHandle, AsRawHandle};
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation,
+};
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{GetTokenInformation, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+
+/// Stops this process's standard input, output and error handles from being inherited by the
+/// processes it starts from now on.
+///
+/// Windows hands every inheritable handle of a process to each process it starts with
+/// `CreateProcess`, which `std::process::Command` calls with inheritance on. A process whose
+/// standard output is a pipe from its parent holds that pipe's write end as an inheritable
+/// handle, so a long-lived child it starts, such as an auto-started daemon (decision 0008
+/// rule 7), would keep the pipe open after this process exits, and the parent reading it, such
+/// as an MCP client, would never see it close. The handles the child should have (`Stdio::null`,
+/// a log file) are passed separately, so they still reach it. Best effort: a handle that isn't
+/// there or can't be changed is left as it is.
+pub fn stop_standard_handles_inheriting() {
+    let handles = [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ];
+    for handle in handles {
+        if handle.is_null() {
+            continue;
+        }
+        // SAFETY: SetHandleInformation takes a handle value and two flags and changes only that
+        // handle's inheritance flag; a handle that isn't valid makes it fail, which is ignored.
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+    }
+}
 
 /// The current user's SID in string form, such as `S-1-5-21-…`, read from this process's token.
 pub fn current_user_sid() -> io::Result<String> {
