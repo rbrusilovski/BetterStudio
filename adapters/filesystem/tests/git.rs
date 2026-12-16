@@ -113,6 +113,51 @@ async fn git_reports_each_state_and_head() {
 }
 
 #[tokio::test]
+async fn git_ignores_a_repository_set_to_hide_untracked_files() {
+    if !have_git() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    init(root);
+    // `git` refuses `--ignored=matching` with this setting unless `--untracked-files` is given.
+    git(root, &["config", "status.showUntrackedFiles", "no"]);
+    write(root, ".gitignore", "Ignored.luau\n");
+    write(root, "src/Tracked.luau", "return 1\n");
+    write(root, "src/Modified.luau", "return 1\n");
+    git(root, &["add", "."]);
+    git(root, &["commit", "-q", "-m", "first"]);
+    write(root, "src/Modified.luau", "return 2\n");
+    write(root, "src/New.luau", "return 3\n");
+    write(root, "src/Ignored.luau", "return 4\n");
+    let head = git(root, &["rev-parse", "HEAD"]).trim().to_string();
+
+    let paths = strings(&[
+        "src/Tracked.luau",
+        "src/Modified.luau",
+        "src/New.luau",
+        "src/Ignored.luau",
+    ]);
+    let report = Git::new().report(root, &paths).await;
+    let expected: BTreeMap<String, GitState> = [
+        ("src/Tracked.luau", GitState::Tracked),
+        ("src/Modified.luau", GitState::Modified),
+        ("src/New.luau", GitState::Untracked),
+        ("src/Ignored.luau", GitState::Ignored),
+    ]
+    .into_iter()
+    .map(|(p, s)| (p.to_string(), s))
+    .collect();
+    assert_eq!(
+        report,
+        GitReport::Available {
+            head: Some(head),
+            files: expected
+        }
+    );
+}
+
+#[tokio::test]
 async fn git_maps_paths_when_the_project_folder_is_below_the_repository_root() {
     if !have_git() {
         return;

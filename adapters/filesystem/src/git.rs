@@ -36,14 +36,16 @@ pub const REV_PARSE_ARGS: [&str; 7] = [
     "HEAD",
 ];
 
-/// `git status`, machine-readable and NUL-separated, listing ignored files too; the files to ask
-/// about follow.
-pub const STATUS_ARGS: [&str; 7] = [
+/// `git status`, machine-readable and NUL-separated, listing untracked and ignored files too; the
+/// files to ask about follow. `--untracked-files=all` overrides a repository's or the person's
+/// `status.showUntrackedFiles=no`, which `git` refuses to combine with `--ignored=matching`.
+pub const STATUS_ARGS: [&str; 8] = [
     "-c",
     "core.fsmonitor=false",
     "status",
     "--porcelain=v2",
     "-z",
+    "--untracked-files=all",
     "--ignored=matching",
     "--",
 ];
