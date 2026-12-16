@@ -90,6 +90,7 @@ dependencies = [
 name = "betterstudio-core"
 version = "0.0.0"
 dependencies = [
+ "betterstudio-adapter-filesystem",
  "betterstudio-adapter-studio",
  "betterstudio-core",
  "betterstudio-protocol",
