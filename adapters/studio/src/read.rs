@@ -284,6 +284,25 @@ impl StudioAdapter {
         parse_inspect(&text, studio_id, path)
     }
 
+    /// [`Self::inspect`], with "nothing at that path" as `None` instead of an error.
+    pub(crate) async fn inspect_if_present(
+        &self,
+        studio_id: &str,
+        path: &str,
+    ) -> Result<Option<Inspected>, OperationError> {
+        let tool = StudioTool::InspectInstance;
+        let reply = self
+            .connection()
+            .call(tool, inspect_args(studio_id, path))
+            .await
+            .map_err(|e| errors::from_call_error(&e))?;
+        if errors::reply_kind(&reply) == ReplyKind::InstanceNotFound {
+            return Ok(None);
+        }
+        let text = self.reply_text(tool, studio_id, path, reply)?;
+        parse_inspect(&text, studio_id, path).map(Some)
+    }
+
     /// Confirms with `search_game_tree` that the instance's path names exactly one instance
     /// under its parent. Top-level paths (services) aren't checked (0007 rule 8).
     pub(crate) async fn confirm_unique(

@@ -822,7 +822,7 @@ fn source_refused(r: &OperationResult, property: &str) {
     assert_eq!(only_error(r), ErrorCode::PermissionDenied);
     assert!(!r.errors[0].retriable);
     assert!(
-        r.errors[0].message.contains("script sync (roadmap 1.6)"),
+        r.errors[0].message.contains("sync.write_script"),
         "{}",
         r.errors[0].message
     );

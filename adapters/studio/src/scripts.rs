@@ -1,4 +1,6 @@
-//! Script readback: a script's source as Studio holds it (decision 0009 rule 7).
+//! Script readback and the integration check: a script's source as Studio holds it, and
+//! whether the script is in place, of the right class and run context, and enabled (decision
+//! 0009 rules 7 and 8).
 //!
 //! BetterStudio never writes a script's source into Studio; the project's sync tool does
 //! (0009 rule 1). This module reads it back so core can say whether a file reached Studio. It
@@ -6,11 +8,15 @@
 //! the filesystem adapter's `normalise_for_compare`, because the two adapters don't know each
 //! other (0009 rule 2).
 //!
-//! A readback is three read calls, none of them running Luau, so none adds an undo waypoint (D4):
-//! `inspect_instance` for the instance, `search_game_tree` under its parent to confirm the path
-//! names exactly one instance (as `studio.read` does, 0007 rule 8: `script_read` doesn't detect
-//! ambiguity, D2), then `script_read` with the whole-file flag and no line range (D1). Its reply
-//! is line-numbered; [`parse_script_read`] strips the numbers or refuses the whole reply.
+//! A readback is three read calls, none of them running Luau, so none adds an undo waypoint
+//! (D4): `inspect_instance` for the instance, `search_game_tree` under its parent to confirm
+//! the path names exactly one instance (as `studio.read` does, 0007 rule 8: `script_read`
+//! doesn't detect ambiguity, D2), then `script_read` with the whole-file flag and no line range
+//! (D1). Its reply is line-numbered; [`parse_script_read`] strips the numbers or refuses the
+//! whole reply.
+//!
+//! The integration check reads `className`, `Enabled`, `Disabled` and `RunContext` from
+//! `inspect_instance` (D5). A script that simply isn't integrated is an answer, not an error.
 //!
 //! Script readback issues no Studio revision or baseline (0007 rule 9): a script is tracked by
 //! its file revision.
@@ -51,6 +57,126 @@ pub struct ScriptSource {
 
 /// The properties of a script the integration check reads (0009 rule 8, D5).
 pub(crate) const FACT_PROPERTIES: [&str; 3] = ["Enabled", "Disabled", "RunContext"];
+
+/// What `inspect_instance` writes before a `RunContext`'s name (D5: `Enum.RunContext.Legacy`).
+pub const RUN_CONTEXT_PREFIX: &str = "Enum.RunContext.";
+
+/// Whether a script is integrated (0009 rule 8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Integration {
+    /// At the mapped path, with the expected class (and run context, where one is expected),
+    /// and, for a `Script` or `LocalScript`, enabled.
+    Integrated,
+    /// Not integrated, and why.
+    NotIntegrated {
+        /// The first check that failed, in the order missing, class, run context, enabled.
+        reason: NotIntegrated,
+    },
+}
+
+/// Why a script isn't integrated (0009 rule 8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotIntegrated {
+    /// Nothing at the mapped path.
+    Missing,
+    /// Something of another class is there.
+    WrongClass {
+        /// The class found.
+        found: String,
+    },
+    /// A `Script` with another `RunContext` (its name, such as `Legacy`).
+    WrongRunContext {
+        /// The run context found.
+        found: String,
+    },
+    /// A `Script` or `LocalScript` whose `Enabled` is false.
+    Disabled,
+}
+
+impl NotIntegrated {
+    /// The reason's code, as results carry it: `missing`, `wrong_class`, `wrong_run_context`
+    /// or `disabled`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            NotIntegrated::Missing => "missing",
+            NotIntegrated::WrongClass { .. } => "wrong_class",
+            NotIntegrated::WrongRunContext { .. } => "wrong_run_context",
+            NotIntegrated::Disabled => "disabled",
+        }
+    }
+}
+
+impl ScriptSource {
+    /// Whether this script, as `inspect_instance` described it during the readback, is
+    /// integrated as `expected_class` with `expected_run_context` (a `RunContext` name such as
+    /// `Server`, or `None` when the naming table gives none). Needs no further call to Studio, so
+    /// `sync.check` costs one `inspect_instance` per script (0009 rule 11).
+    pub fn integration(
+        &self,
+        expected_class: &str,
+        expected_run_context: Option<&str>,
+    ) -> Result<Integration, OperationError> {
+        assess(
+            &self.path,
+            &self.class_name,
+            &self.facts,
+            expected_class,
+            expected_run_context,
+        )
+    }
+}
+
+/// The integration check on one instance's class and properties: class first, then run
+/// context (only when one is expected), then `Enabled` (only for a `Script` or `LocalScript`; a
+/// `ModuleScript` has none). A value in a form the adapter doesn't read is
+/// `capability_unavailable`, reason `unexpected_reply`.
+fn assess(
+    path: &str,
+    class: &str,
+    properties: &Map<String, Value>,
+    expected_class: &str,
+    expected_run_context: Option<&str>,
+) -> Result<Integration, OperationError> {
+    let not = |reason| Ok(Integration::NotIntegrated { reason });
+    if class != expected_class {
+        return not(NotIntegrated::WrongClass {
+            found: class.to_string(),
+        });
+    }
+    if let Some(expected) = expected_run_context {
+        let value = properties.get("RunContext");
+        let found = value
+            .and_then(Value::as_str)
+            .and_then(|v| v.strip_prefix(RUN_CONTEXT_PREFIX))
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| {
+                errors::unexpected_value(StudioTool::InspectInstance, path, "RunContext", value)
+            })?;
+        if found != expected {
+            return not(NotIntegrated::WrongRunContext {
+                found: found.to_string(),
+            });
+        }
+    }
+    if class == "Script" || class == "LocalScript" {
+        let enabled = match (properties.get("Enabled"), properties.get("Disabled")) {
+            (Some(Value::Bool(enabled)), _) => *enabled,
+            (None, Some(Value::Bool(disabled))) => !disabled,
+            (value, _) => {
+                return Err(errors::unexpected_value(
+                    StudioTool::InspectInstance,
+                    path,
+                    "Enabled",
+                    value,
+                ));
+            }
+        };
+        if !enabled {
+            return not(NotIntegrated::Disabled);
+        }
+    }
+    Ok(Integration::Integrated)
+}
 
 /// Strips `script_read`'s line numbers (0009 rule 7, D1). Each line of the reply must be its
 /// number (1, 2, 3, … with no gap) right-aligned in six columns, then `→`, then the line's text,
@@ -129,6 +255,40 @@ impl StudioAdapter {
             source,
             facts,
         })
+    }
+
+    /// Checks that the script at `path` is integrated (0009 rule 8): there, of `expected_class`,
+    /// with `expected_run_context` when one is given (a `RunContext` name such as `Server`), and,
+    /// for a `Script` or `LocalScript`, enabled. Two read calls (`inspect_instance` and the tree
+    /// search that confirms the path names one instance), no Luau.
+    ///
+    /// A script that isn't integrated is `Ok(NotIntegrated { reason })`, never an error; nothing
+    /// at the path is `missing`. Errors are only for what stops the check: a path naming several
+    /// instances (`invalid_request`, ambiguous), a Studio that isn't connected, the contract
+    /// check turning script readback off, or a reply the adapter can't read.
+    pub async fn check_integration(
+        &self,
+        studio_id: &str,
+        path: &str,
+        expected_class: &str,
+        expected_run_context: Option<&str>,
+    ) -> Result<Integration, OperationError> {
+        check_text("studio_id", studio_id, 256)?;
+        check_text("path", path, 1024)?;
+        self.script_readback_allowed().await?;
+        let Some(instance) = self.inspect_if_present(studio_id, path).await? else {
+            return Ok(Integration::NotIntegrated {
+                reason: NotIntegrated::Missing,
+            });
+        };
+        self.confirm_unique(studio_id, &instance).await?;
+        assess(
+            &instance.path,
+            &instance.class,
+            &instance.properties,
+            expected_class,
+            expected_run_context,
+        )
     }
 
     /// Fails with `capability_unavailable`, reason `contract`, when the contract check turned
@@ -317,6 +477,116 @@ mod tests {
         assert_eq!(d["reason"], "unexpected_reply");
         assert_eq!(d["studio_text"], reply.text);
         assert!(!e.message.contains("FixtureDoorLogic"));
+    }
+
+    /// `inspect_instance`'s recorded answer for `field` (D5): class and properties.
+    fn inspected(field: &str) -> (String, String, Map<String, Value>) {
+        let (_, _, reply) = recorded("inspect-scripts-macos.json")
+            .into_iter()
+            .find(|(f, _, _)| f == field)
+            .unwrap();
+        let v: Value = serde_json::from_str(&reply.text).unwrap();
+        (
+            v["path"].as_str().unwrap().to_string(),
+            v["className"].as_str().unwrap().to_string(),
+            v["properties"].as_object().unwrap().clone(),
+        )
+    }
+
+    fn check(field: &str, class: &str, run_context: Option<&str>) -> Integration {
+        let (path, found, props) = inspected(field);
+        assess(&path, &found, &props, class, run_context).unwrap()
+    }
+
+    fn not(reason: NotIntegrated) -> Integration {
+        Integration::NotIntegrated { reason }
+    }
+
+    #[test]
+    fn fixture_reply_inspect_scripts_integration() {
+        // D5, as recorded: the ModuleScript has no Enabled; FixtureDoor is an enabled Legacy
+        // Script; UnitTestRunner is a disabled one.
+        assert_eq!(
+            check("door_logic", "ModuleScript", None),
+            Integration::Integrated
+        );
+        assert_eq!(
+            check("door", "Script", Some("Legacy")),
+            Integration::Integrated
+        );
+        assert_eq!(check("door", "Script", None), Integration::Integrated);
+        assert_eq!(
+            check("door", "Script", Some("Server")),
+            not(NotIntegrated::WrongRunContext {
+                found: "Legacy".into()
+            })
+        );
+        assert_eq!(
+            check("door", "ModuleScript", None),
+            not(NotIntegrated::WrongClass {
+                found: "Script".into()
+            })
+        );
+        assert_eq!(
+            check("unit_test_runner", "Script", Some("Legacy")),
+            not(NotIntegrated::Disabled)
+        );
+        // The class is checked before the run context, the run context before Enabled.
+        assert_eq!(
+            check("unit_test_runner", "Script", Some("Client")),
+            not(NotIntegrated::WrongRunContext {
+                found: "Legacy".into()
+            })
+        );
+    }
+
+    #[test]
+    fn unreadable_integration_values_are_unexpected_reply() {
+        let (path, class, props) = inspected("door");
+        for (key, value) in [
+            ("RunContext", Some(json!("Legacy"))),
+            ("RunContext", Some(json!(0))),
+            ("RunContext", Some(json!("Enum.RunContext."))),
+            ("RunContext", None),
+        ] {
+            let mut p = props.clone();
+            match value {
+                Some(v) => p.insert(key.into(), v),
+                None => p.remove(key),
+            };
+            let e = assess(&path, &class, &p, "Script", Some("Legacy")).unwrap_err();
+            assert_eq!(e.code, ErrorCode::CapabilityUnavailable);
+            let d = e.details.unwrap();
+            assert_eq!(d["reason"], "unexpected_reply");
+            assert_eq!(d["property"], "RunContext");
+        }
+        // Without Enabled, Disabled decides; without either, the reply is unreadable.
+        let mut p = props.clone();
+        p.remove("Enabled");
+        assert_eq!(
+            assess(&path, &class, &p, "Script", None).unwrap(),
+            Integration::Integrated
+        );
+        p.remove("Disabled");
+        let e = assess(&path, &class, &p, "Script", None).unwrap_err();
+        assert_eq!(e.details.unwrap()["reason"], "unexpected_reply");
+        let mut p = props;
+        p.insert("Enabled".into(), json!("true"));
+        assert!(assess(&path, &class, &p, "Script", None).is_err());
+    }
+
+    #[test]
+    fn reason_codes() {
+        assert_eq!(NotIntegrated::Missing.code(), "missing");
+        assert_eq!(
+            NotIntegrated::WrongClass { found: "X".into() }.code(),
+            "wrong_class"
+        );
+        assert_eq!(
+            NotIntegrated::WrongRunContext { found: "X".into() }.code(),
+            "wrong_run_context"
+        );
+        assert_eq!(NotIntegrated::Disabled.code(), "disabled");
     }
 
     #[test]

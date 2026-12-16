@@ -447,13 +447,15 @@ pub fn not_writable(studio_id: &str, path: &str) -> OperationError {
 /// The details `reason` of [`script_source_refused`].
 pub const SCRIPT_SOURCE_REASON: &str = "script_source_until_1_6";
 
-/// A write naming a script's `Source` or `LinkedSource`: refused until script sync (roadmap 1.6) owns script
-/// writes (0007 rules 7, 12 and 13), before anything is sent to Studio.
+/// A write naming a script's `Source` or `LinkedSource`: refused for good, before anything is
+/// sent to Studio (0007 rules 7, 12 and 13, as decision 0009 rule 15 amends them). A script's
+/// source changes through its file, with `sync.write_script` and the project's sync tool. The
+/// `details.reason` keeps its old name, so clients that match on it don't break.
 pub fn script_source_refused(studio_id: &str, path: &str, property: &str) -> OperationError {
     error(
         ErrorCode::PermissionDenied,
         format!(
-            "studio.set_properties doesn't write {property} on {path}: script source changes go through script sync (roadmap 1.6), so nothing was written."
+            "studio.set_properties doesn't write {property} on {path}: a script's source changes through its file, with sync.write_script and the project's sync tool, so nothing was written."
         ),
         json!({
             "reason": SCRIPT_SOURCE_REASON,
@@ -810,11 +812,7 @@ mod tests {
         let e = script_source_refused("<studio-id-1>", "Workspace.Door.Script", "Source");
         assert_eq!(e.code, ErrorCode::PermissionDenied);
         assert!(!e.retriable);
-        assert!(
-            e.message.contains("script sync (roadmap 1.6)"),
-            "{}",
-            e.message
-        );
+        assert!(e.message.contains("sync.write_script"), "{}", e.message);
         let d = e.details.unwrap();
         assert_eq!(d["reason"], "script_source_until_1_6");
         assert_eq!(d["property"], "Source");
