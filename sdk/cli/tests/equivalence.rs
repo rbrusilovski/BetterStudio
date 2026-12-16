@@ -1,0 +1,360 @@
+//! The two front doors give the same results (roadmap 1.5, stage 5.4; decision 0008 rule 14):
+//! against one test daemon on the fake Studio MCP server, every operation the MCP server exposes
+//! is run through `betterstudio op run --json` and through its MCP tool, and the two result
+//! envelopes are compared as JSON after removing only the fields rule 14 names. The list of
+//! operations to compare is checked against `daemon.operations`, so an operation added to a
+//! family without a comparison here fails the test.
+
+mod support;
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use betterstudio_protocol::{OperationDescriptor, OperationResult};
+use betterstudio_sdk::frontdoor::{exit, mcp_family};
+use serde_json::{Value, json};
+use support::*;
+
+/// Removes the fields decision 0008 rule 14 lets differ per session or per run, and nothing
+/// else: revisions issued by different reads, `daemon.status`' uptime and session count, and
+/// `project.info`'s session and access.
+fn normalize(operation: &str, mut envelope: Value) -> Value {
+    let top = envelope.as_object_mut().expect("an envelope is an object");
+    top.remove("revision_before");
+    top.remove("revision_after");
+    if let Some(output) = top.get_mut("output").and_then(Value::as_object_mut) {
+        output.remove("revision");
+        match operation {
+            "daemon.status" => {
+                output.remove("uptime_seconds");
+                output.remove("sessions");
+            }
+            "project.info" => {
+                output.remove("session");
+                output.remove("access");
+            }
+            "sync.status" => {
+                for instance in output
+                    .get_mut("instances")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    instance.as_object_mut().unwrap().remove("revision");
+                }
+            }
+            _ => {}
+        }
+    }
+    envelope
+}
+
+/// One request, as both front doors take it.
+#[derive(Clone)]
+struct Case {
+    operation: &'static str,
+    input: Value,
+    dry_run: bool,
+    expected_revision: Option<String>,
+}
+
+impl Case {
+    fn new(operation: &'static str, input: Value) -> Self {
+        Self {
+            operation,
+            input,
+            dry_run: false,
+            expected_revision: None,
+        }
+    }
+}
+
+/// The daemon's operations, from `op list --json` (`daemon.operations`).
+fn operations(env: &Env) -> Vec<OperationDescriptor> {
+    let run = env.cli(&["op", "list", "--json"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    serde_json::from_value(run.json()["operations"].clone()).unwrap()
+}
+
+fn version_of(ops: &[OperationDescriptor], name: &str) -> u32 {
+    ops.iter()
+        .filter(|d| d.name.as_str() == name)
+        .map(|d| d.version.get())
+        .max()
+        .unwrap_or_else(|| panic!("the daemon offers no {name}"))
+}
+
+/// `betterstudio op run` for `case`, `--write` when `write`; returns the printed envelope,
+/// checking it is one JSON value and the exit code follows it (rule 6).
+fn cli_run(
+    env: &Env,
+    folder: &Path,
+    ops: &[OperationDescriptor],
+    case: &Case,
+    write: bool,
+) -> Value {
+    let input = case.input.to_string();
+    let version = version_of(ops, case.operation).to_string();
+    let folder = arg(folder);
+    let mut args = vec![
+        "op",
+        "run",
+        case.operation,
+        "--json",
+        "--version",
+        &version,
+        "--input",
+        &input,
+        "--project",
+        &folder,
+    ];
+    if write {
+        args.push("--write");
+    }
+    if case.dry_run {
+        args.push("--dry-run");
+    }
+    if let Some(revision) = &case.expected_revision {
+        args.extend(["--expected-revision", revision]);
+    }
+    let run = env.cli(&args);
+    let envelope: OperationResult = run.envelope();
+    assert_eq!(run.code, i32::from(exit::exit_code(&envelope)), "{run:?}");
+    run.json()
+}
+
+/// The same request through the MCP tool of its family; returns `structuredContent`, checking
+/// `isError` is true exactly when the status is `failed`.
+async fn mcp_run(mcp: &McpClient, ops: &[OperationDescriptor], case: &Case) -> Value {
+    let descriptor = ops
+        .iter()
+        .find(|d| d.name.as_str() == case.operation)
+        .unwrap();
+    let tool = mcp_family(descriptor).expect("an exposed operation");
+    let mut args = json!({ "operation": case.operation, "input": case.input });
+    if case.dry_run {
+        args["dry_run"] = json!(true);
+    }
+    if let Some(revision) = &case.expected_revision {
+        args["expected_revision"] = json!(revision);
+    }
+    let result = mcp.call(tool, args).await;
+    let envelope = structured(&result);
+    assert_eq!(
+        result.is_error,
+        Some(envelope["status"] == "failed"),
+        "{result:?}"
+    );
+    envelope
+}
+
+/// Both front doors on one project: the CLI and an MCP server.
+struct Sides<'a> {
+    env: &'a Env,
+    mcp: &'a McpClient,
+    folder: &'a Path,
+    ops: &'a [OperationDescriptor],
+}
+
+impl Sides<'_> {
+    /// Runs `case` both ways (the CLI with `--write` when `write`) and asserts the envelopes
+    /// are equal after [`normalize`]. Returns the MCP side's envelope.
+    async fn compare(
+        &self,
+        case: &Case,
+        write: bool,
+        label: &str,
+        compared: &mut BTreeSet<String>,
+    ) -> Value {
+        let cli = cli_run(self.env, self.folder, self.ops, case, write);
+        let over_mcp = mcp_run(self.mcp, self.ops, case).await;
+        assert_eq!(
+            normalize(case.operation, cli.clone()),
+            normalize(case.operation, over_mcp.clone()),
+            "{} ({label}): the CLI's envelope and the MCP tool's differ\nCLI: {cli}\nMCP: {over_mcp}",
+            case.operation
+        );
+        println!(
+            "compared {} ({label}): status {}",
+            case.operation, over_mcp["status"]
+        );
+        compared.insert(case.operation.to_string());
+        over_mcp
+    }
+}
+
+fn transparency(t: f64) -> Value {
+    json!({ "path": ROUND_TRIP, "properties": { "Transparency": t } })
+}
+
+/// A fresh read's revision, through the CLI.
+fn current_revision(env: &Env, folder: &Path) -> String {
+    let input = json!({ "path": ROUND_TRIP }).to_string();
+    let run = env.cli(&[
+        "op",
+        "run",
+        "studio.read",
+        "--json",
+        "--input",
+        &input,
+        "--project",
+        &arg(folder),
+    ]);
+    assert_eq!(run.code, 0, "{run:?}");
+    run.json()["output"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let folder = project.path();
+    let ops = operations(&env);
+    runtime().block_on(async {
+        let mcp = env.mcp(folder, &[]).await;
+        let sides = Sides {
+            env: &env,
+            mcp: &mcp,
+            folder,
+            ops: &ops,
+        };
+        let mut compared = BTreeSet::new();
+        let c = &mut compared;
+
+        // Reads, in an order that leaves the same state for both sides.
+        for case in [
+            Case::new("daemon.status", json!({})),
+            Case::new("project.info", json!({})),
+            Case::new("studio.probe", json!({})),
+            Case::new("studio.read", json!({ "path": ROUND_TRIP })),
+            Case::new("sync.status", json!({})),
+        ] {
+            let got = sides.compare(&case, false, "read", c).await;
+            assert_eq!(got["status"], "succeeded", "{got}");
+        }
+
+        // A change, from the same starting value on each side: the CLI sets 0.5 and puts 0
+        // back, then MCP does the same.
+        let write = Case::new("studio.set_properties", transparency(0.5));
+        let cli = cli_run(&env, folder, &ops, &write, true);
+        let reset = Case::new("studio.set_properties", transparency(0.0));
+        cli_run(&env, folder, &ops, &reset, true);
+        let over_mcp = mcp_run(&mcp, &ops, &write).await;
+        mcp_run(&mcp, &ops, &reset).await;
+        assert_eq!(over_mcp["status"], "succeeded", "{over_mcp}");
+        assert_eq!(
+            normalize(write.operation, cli),
+            normalize(write.operation, over_mcp)
+        );
+        println!("compared studio.set_properties (change): status \"succeeded\"");
+        assert_eq!(env.fake.count("luau set_properties"), 4);
+
+        // A dry run: nothing is sent to Studio on either side.
+        let mut dry = Case::new("studio.set_properties", transparency(0.75));
+        dry.dry_run = true;
+        let got = sides.compare(&dry, true, "dry run", c).await;
+        assert_eq!(got["dry_run"], true);
+        assert_eq!(
+            env.fake.count("luau set_properties"),
+            4,
+            "a dry run sends nothing"
+        );
+
+        // A failure: a stale expected revision, refused before anything is sent.
+        let mut stale = Case::new("studio.set_properties", transparency(0.25));
+        stale.expected_revision = Some(format!("{}0", current_revision(&env, folder)));
+        let got = sides.compare(&stale, true, "stale_revision", c).await;
+        assert_eq!(got["errors"][0]["code"], "stale_revision", "{got}");
+        assert_eq!(env.fake.count("luau set_properties"), 4, "nothing sent");
+
+        // describe_operation against `op describe --json` and `op run daemon.operations`.
+        let listing = env.cli(&["op", "run", "daemon.operations", "--json"]);
+        assert_eq!(listing.code, 0, "{listing:?}");
+        let listed = listing.json()["output"]["operations"].clone();
+        for d in ops.iter().filter(|d| mcp_family(d).is_some()) {
+            let name = d.name.as_str();
+            let version = d.version.get().to_string();
+            let run = env.cli(&["op", "describe", name, "--version", &version, "--json"]);
+            assert_eq!(run.code, 0, "{run:?}");
+            let result = mcp
+                .call(
+                    "describe_operation",
+                    json!({ "operation": name, "version": d.version.get() }),
+                )
+                .await;
+            let got = structured(&result);
+            assert_eq!(run.json(), got, "describe {name}");
+            let entry = listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["name"] == name && e["version"] == d.version.get())
+                .unwrap();
+            assert_eq!(entry, &got, "daemon.operations' entry for {name}");
+            println!("compared describe_operation {name} with op describe and daemon.operations");
+        }
+        compared.insert("daemon.operations".to_string());
+        compared.insert("studio.set_properties".to_string());
+
+        // Every operation the MCP server exposes was compared.
+        let exposed: BTreeSet<String> = ops
+            .iter()
+            .filter(|d| mcp_family(d).is_some())
+            .map(|d| d.name.as_str().to_string())
+            .collect();
+        let missing: Vec<&String> = exposed.difference(&compared).collect();
+        assert!(missing.is_empty(), "not compared: {missing:?}");
+        let tools: BTreeSet<String> = mcp
+            .tools()
+            .await
+            .iter()
+            .filter(|t| t.name != "describe_operation")
+            .flat_map(|t| {
+                t.input_schema["properties"]["operation"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap().to_string())
+                    .collect::<Vec<_>>()
+            })
+            .chain(["daemon.operations".to_string()])
+            .collect();
+        assert_eq!(tools, exposed, "the tools expose exactly these operations");
+        mcp.close().await;
+    });
+    daemon.stop();
+}
+
+#[test]
+fn equivalence_a_refusal_from_a_read_only_session_is_the_same_both_ways() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let folder = project.path();
+    let ops = operations(&env);
+    runtime().block_on(async {
+        let mcp = env.mcp(folder, &["--read-only"]).await;
+        let sides = Sides {
+            env: &env,
+            mcp: &mcp,
+            folder,
+            ops: &ops,
+        };
+        let mut compared = BTreeSet::new();
+        let read = Case::new("studio.read", json!({ "path": ROUND_TRIP }));
+        sides.compare(&read, false, "read", &mut compared).await;
+        // The CLI without --write opens a read_only session, like `mcp --read-only`.
+        let write = Case::new("studio.set_properties", transparency(0.5));
+        let got = sides
+            .compare(&write, false, "permission_denied", &mut compared)
+            .await;
+        assert_eq!(got["errors"][0]["code"], "permission_denied", "{got}");
+        assert_eq!(env.fake.count("luau set_properties"), 0);
+        mcp.close().await;
+    });
+    daemon.stop();
+}
