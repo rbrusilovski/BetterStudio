@@ -95,8 +95,8 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 1.1 | Draft decision 0009 | [x] | 589867a; template headings diff empty; Status proposed |
 | 1.2 | Check the draft against the spec and 0003–0008 | [x] | 32/32 terms found; only 0009 added under docs/decisions/ |
 | 2.1 | Live diagnostic test and steps | [x] | 05677dd; `--test live_scripts` 5 passed, 1 ignored; evidence/DIAGNOSTIC.md |
-| 2.2 | Rik runs the diagnostic on his Mac | [~] | steps sent to Rik 2026-12-16 |
-| 2.3 | Record findings and revise 0009 | [ ] | |
+| 2.2 | Rik runs the diagnostic on his Mac | [x] | evidence/diagnostic-macos-2026-12-15/ (3f2cbc3) |
+| 2.3 | Record findings and revise 0009 | [x] | stage2.md Notes; 0009 rule 7 (37a58cd), rule 3 (77f5c78) |
 | 3.1 | `betterstudio-adapter-filesystem` crate (mechanical) | [x] | 11d7e3b; lock adds only the crate |
 | 3.2 | Mappings: Rojo project file and Script Sync `sync.json` | [x] | 5d0b4f2; Linux 27 pass; CI run 49726793678 Win+mac green (windows separators, link refusal) |
 | 3.3 | File revisions, safe writes, path checks | [x] | 425dbb7; Linux 13 pass; CI 49726793678 Win+mac green (rename over file, junction, read-only) |
@@ -176,3 +176,6 @@ Stated defaults, not yet settled by a person. Decision 0009 records each one, an
 | 2026-12-16 | Plan created | Rik asked for a plan for 1.6 and a boss loop to build it |
 | 2026-12-16 | 0009 rule 10: git argument list and environment updated to what stage 3 built (`rev-parse --show-prefix --verify --quiet`, `GIT_LITERAL_PATHSPECS`, cleared `GIT_*` overrides, 16 KiB path batches); filter-driver residual risk named | worker-1.6b found `rev-parse HEAD` alone can't map repository-root paths or handle a repository with no commit |
 | 2026-12-16 | Rik accepted all seven 0009 defaults and will install Rojo: Stage 6 (LIVE.md, 6.2) adds a live Rojo run beside Script Sync; D8 in the diagnostic becomes worth doing | Rik's calls on 0009 |
+| 2026-12-16 | 0009 rule 7 rewritten from the diagnostic: `script_read` replies are line-numbered (strict parser, `unexpected_reply`), no line ranges, no ambiguity detection in `script_read` | D1, D2 |
+| 2026-12-16 | 0009 rule 3: services can be synced; Script Sync puts the synced instance's own folder on disk, so `dir` names that folder; `sync map` warns on a name mismatch | D7 |
+| 2026-12-16 | Rik chose to accept the git filter-driver residual risk (0009 rule 10, as written) | decision card |

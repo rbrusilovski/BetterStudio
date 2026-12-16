@@ -63,11 +63,11 @@ Optional, if Rik installs Rojo (his call): D8, the same timing as D6 through `ro
 - *Pass signal:* `test result: ok. 1 passed`, the JSON files exist, and NOTES.md has an entry for each of D3, D4, D6 and D7.
 
 **Completion criteria:**
-- [ ] Test passes on Rik's Mac (his output pasted or attached)
-- [ ] Evidence committed by the boss, scrubbed
-- [ ] Studio version and OS recorded
+- [x] Test passes on Rik's Mac (his output pasted or attached)
+- [x] Evidence committed by the boss, scrubbed
+- [x] Studio version and OS recorded
 
-**Status:** [ ]
+**Status:** [x] PASS 2026-12-15, Studio 0.750.0.7502041 (arm64), macOS 27.2.1; `evidence/diagnostic-macos-2026-12-15/` (3f2cbc3). Plain run `1 passed`, 14 files; D8 skipped (Rojo not yet installed).
 
 **Notes:**
 
@@ -90,10 +90,20 @@ Optional, if Rik installs Rojo (his call): D8, the same timing as D6 through `ro
 - *Pass signal:* the grep counts 7, and each FAIL item names the commit that changed 0009.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] Every FAIL item has a matching 0009 change and Revision log line
-- [ ] Rik told about any change; any blocking question asked before stage 4 starts
+- [x] Test passes
+- [x] Every FAIL item has a matching 0009 change and Revision log line
+- [x] Rik told about any change; any blocking question asked before stage 4 starts
 
-**Status:** [ ]
+**Status:** [x] PASS (7 answered below; 0009 commits 37a58cd, 77f5c78)
 
 **Notes:**
+
+- **D1 FAIL** (0009 rule 7, 37a58cd): `script_read`'s reply is line-numbered, `"     1→--!strict\n     2→…\n    23→"` (`1-plain/02-script_read-FixtureDoorLogic-entire.json`); stripped and LF-joined it equals `inspect_instance`'s `Source` byte for byte. Sending a line range with the entire-file flag is refused (`04-…`). LF line endings, trailing LF shown as an empty last numbered line.
+- **D2 FAIL** (0009 rule 7, 37a58cd): same dot path as `inspect_instance`. Missing: "Script not found at path: …" (`06-…`); non-script: "Object at path is not a script type. Found: Folder" (`07-…`); ambiguous `Twins.Twin` silently resolved to one Part (`08-…`), so the adapter's own ambiguity check is required.
+- **D3 PASS** (matches default; wording sharpened in 37a58cd): the reply follows the editor's live text keystroke by keystroke ("-- typing te--!strict" at 5748 ms, `2-d3/13-watch.json`); closing the tab changed nothing more. No separate saved state, so typing = `studio_differs`. Not a stop case.
+- **D4 PASS**: no undo waypoint. macOS's Edit menu shows only "Undo" both times, but one Undo after the run reverted Rik's own Transparency change (NOTES.md).
+- **D5 PASS**: `inspect_instance` gives `className`, `Enabled`, `Disabled`, `RunContext` as `"Enum.RunContext.Legacy"`, and `Source` for Script and ModuleScript (`09`–`11-…`).
+- **D6 PASS**: 731 ms from save (1797401026928) to changed reply (1797401027659), poll ~300 ms (`3-d6/13-watch.json`). No dialog on an empty folder; stopping sync shows "Script Sync Disabled" with Done / Delete Folder(s). Default `wait_seconds` 10 kept.
+- **D7 FAIL** (0009 rule 3, 77f5c78): a service can be synced (menu "Script Sync > Sync to…", picker button "Save to Folder"); the synced instance's own name appears as a subfolder (`/tmp/bs-sync/server/ServerScriptService/FixtureDoorLogic.luau`); Legacy-RunContext scripts are `.legacy.luau`; disabled `UnitTestRunner` has no mark in its name.
+- **D8**: skipped; Rik will install Rojo for stage 6.
+- Rik's note: the D3 typing and D6 edit were driven by automation on his Mac, so timings reflect Studio. During cleanup FixtureDoorLogic was deleted and restored with one Undo, after D3 and before D6; no effect on answers.
