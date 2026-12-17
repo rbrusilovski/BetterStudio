@@ -77,6 +77,7 @@ async fn write_without_a_read_is_stale_revision_and_sends_nothing() {
         r.errors[0].details.as_ref().unwrap()["reason"],
         "no_baseline"
     );
+    no_baseline_message_says_read_again(&r.errors[0].message);
     assert!(r.changes.is_empty());
     assert_eq!(log.count("tools/call execute_luau"), 0);
     a.shutdown().await;
@@ -229,7 +230,8 @@ async fn write_conflict_in_the_template_is_stale_revision_and_drops_the_baseline
     assert_eq!(details["cause"], "template");
     assert_eq!(states(&r), [ChangeState::Planned]);
     assert_eq!(r.revision_after, None);
-    // 0007 rule 9: the baseline is gone, so the next write needs a fresh read.
+    // 0007 rule 9: the baseline is gone, so the next write needs a fresh read, and its message
+    // says so rather than that the instance was never read (Rik's macOS live run, step 1).
     let again = checked(
         a.set_properties(&transparency(0.5), None, false).await,
         false,
@@ -238,6 +240,7 @@ async fn write_conflict_in_the_template_is_stale_revision_and_drops_the_baseline
         again.errors[0].details.as_ref().unwrap()["reason"],
         "no_baseline"
     );
+    no_baseline_message_says_read_again(&again.errors[0].message);
     a.shutdown().await;
 }
 
@@ -600,6 +603,25 @@ async fn baseline_dropped(a: &StudioAdapter) {
     assert_eq!(
         again.errors[0].details.as_ref().unwrap()["reason"],
         "no_baseline"
+    );
+    no_baseline_message_says_read_again(&again.errors[0].message);
+}
+
+/// The `no_baseline` message covers a dropped baseline as well as no read at all, and says to
+/// read again (Rik's macOS live run, step 1 note: "hasn't read … yet" after a conflict misled).
+fn no_baseline_message_says_read_again(message: &str) {
+    assert!(!message.contains("yet"), "{message}");
+    assert!(
+        message.contains("hasn't read it in this daemon run"),
+        "{message}"
+    );
+    assert!(
+        message.contains("dropped that read after a conflict or after losing the Studio"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Read it again with studio.read"),
+        "{message}"
     );
 }
 
