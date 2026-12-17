@@ -58,6 +58,6 @@
 - [x] Any place 0010 reads an accepted record differently is listed in the report for Rik
 
 **Status:** [x]
-1.2 (boss): 33/33 terms found. 0010 reads 0007 rule 7 as fixing the error code, not the `details.reason` names, so 1.3's `details.reason` values change (old value kept in `cause`): flagged to Rik.
 
 **Notes:**
+1.2 (boss): 33/33 terms found. 0010 reads 0007 rule 7 as fixing the error code, not the `details.reason` names, so 1.3's `details.reason` values change (old value kept in `cause`): flagged to Rik.
