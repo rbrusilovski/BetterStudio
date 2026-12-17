@@ -315,8 +315,8 @@ fn map_folder(out: Output, args: &MapArgs) -> Result<SyncMapReport, FrontDoorErr
     };
 
     // 3. Merge with the existing file, which is untrusted input like any mapping, then check
-    // the result with the same rules the loader applies (decision 0009 rule 3), so `sync map`
-    // never writes a mapping the loader would refuse.
+    // the result with the same rules the loader applies, on the same resolved `dir`s (decision
+    // 0009 rule 3), so `sync map` never writes a mapping the loader would refuse.
     let mut folders = read_existing(&folder, &shown)?;
     let (index, replaced) = match folders.iter().position(|f| same_sync_dir(&f.dir, &dir)) {
         Some(index) => {
@@ -328,11 +328,28 @@ fn map_folder(out: Output, args: &MapArgs) -> Result<SyncMapReport, FrontDoorErr
             (folders.len() - 1, false)
         }
     };
+    // The loader checks each `dir` in its resolved, project-relative form, so a hand-edited
+    // spelling of a folder (`x/../scripts/A`) compares equal to the plain one; check the same
+    // form here. A `dir` the path check refuses is compared as written (the loader drops it with
+    // a warning). The file keeps every `dir` as written.
+    let checked = SyncFile::ScriptSync {
+        format_version: SYNC_MAPPING_FORMAT_VERSION,
+        folders: folders
+            .iter()
+            .map(|f| SyncFolder {
+                dir: project
+                    .roots()
+                    .resolve(&f.dir)
+                    .map_or_else(|_| f.dir.clone(), |resolved| resolved.relative_string()),
+                studio_path: f.studio_path.clone(),
+            })
+            .collect(),
+    };
     let mapping = SyncFile::ScriptSync {
         format_version: SYNC_MAPPING_FORMAT_VERSION,
         folders,
     };
-    if let Some(problem) = validate_sync_file(&mapping).first() {
+    if let Some(problem) = validate_sync_file(&checked).first() {
         return Err(mapping_refused(problem, &mapping, index, &shown));
     }
 

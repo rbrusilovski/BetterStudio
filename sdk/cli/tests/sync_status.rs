@@ -424,6 +424,58 @@ fn sync_map_refuses_a_studio_path_differing_only_in_case() {
     assert_eq!(sync_json(folder), before, "nothing was written");
 }
 
+// PR 16 re-review nit: an existing entry is checked in the resolved form the loader uses, so a
+// hand-edited spelling of the same folder (`scripts/Other/../ServerScriptService`) is caught as
+// an overlap instead of being written for the loader to refuse.
+#[test]
+fn sync_map_checks_existing_entries_in_their_resolved_form() {
+    let env = Env::new();
+    let project = project(AccessLevel::ReadWrite);
+    let folder = project.path();
+    for dir in [MAPPED_DIR, "scripts/Other"] {
+        std::fs::create_dir_all(folder.join(dir)).unwrap();
+    }
+    std::fs::write(
+        folder.join(".betterstudio/sync.json"),
+        json!({
+            "format_version": 1,
+            "tool": "script_sync",
+            "folders": [
+                { "dir": "scripts/Other/../ServerScriptService", "studio_path": "ServerScriptService" },
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let before = sync_json(folder);
+    let run = map(&env, folder, &[MAPPED_DIR, "Workspace", "--yes", "--json"]);
+    assert_eq!(run.code, 2, "{run:?}");
+    assert_eq!(run.json()["error"]["code"], "invalid_request");
+    let message = run.json()["error"]["message"].as_str().unwrap().to_string();
+    assert!(
+        message.contains("overlaps scripts/Other/../ServerScriptService"),
+        "{message}"
+    );
+    assert!(message.contains("nothing was written"), "{message}");
+    assert_eq!(sync_json(folder), before, "nothing was written");
+
+    // A folder that only looks alike as written is still fine.
+    let run = map(
+        &env,
+        folder,
+        &["scripts/Other", "ReplicatedStorage", "--yes", "--json"],
+    );
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(
+        sync_json(folder).unwrap()["folders"],
+        json!([
+            { "dir": "scripts/Other/../ServerScriptService", "studio_path": "ServerScriptService" },
+            { "dir": "scripts/Other", "studio_path": "ReplicatedStorage" },
+        ]),
+        "existing entries keep their spelling"
+    );
+}
+
 #[test]
 fn sync_map_refuses_bad_paths_and_a_rojo_mapping() {
     let env = Env::new();
