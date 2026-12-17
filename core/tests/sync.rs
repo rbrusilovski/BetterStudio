@@ -1024,6 +1024,159 @@ async fn sync_write_a_studio_edit_after_a_lagging_write_is_still_stale() {
     stop(&address, &mut daemon, &log).await;
 }
 
+// PR 16 review, should-fix 4: a person's edit landing in Studio while the write waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_a_studio_edit_during_the_wait_is_partially_applied_stale() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    // script_read 1: sync.check; 2: the write's Studio check; 3: the first readback of the wait
+    // (Studio behind); 4: the second, just before which the person types in Studio.
+    let scenario = "normal,sync_never,studio_edit_at=4:ServerScriptService.FixtureDoorLogic";
+    let mut daemon = daemon(&address, scenario, &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+    let content = edit(LOGIC_SOURCE);
+    let input =
+        json!({ "studio_id": STUDIO, "path": LOGIC, "content": content, "wait_seconds": 5 });
+    let started = std::time::Instant::now();
+    let result = write(&mut c, input, Some(&before), false, None).await;
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "it stopped at the edit"
+    );
+    assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+    assert_eq!(result.errors[0].code, ErrorCode::StaleRevision);
+    assert_eq!(
+        result.errors[0].details.as_ref().unwrap()["reason"],
+        "studio_differs"
+    );
+    assert!(!result.errors[0].retriable);
+    assert_eq!(result.changes[0].state, ChangeState::Written);
+    assert_eq!(result.acknowledgement, Acknowledgement::Destination);
+    assert!(result.revision_after.is_some());
+    assert_eq!(fx.read(LOGIC), content.as_bytes(), "the file is written");
+    assert_eq!(log.count("tools/call script_read"), 4);
+
+    let (_, output) = check(&mut c, json!({ "studio_id": STUDIO })).await;
+    assert_eq!(
+        state(&output, LOGIC),
+        st("studio_differs", Some("content_differs"))
+    );
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+// A readback that fails while waiting: the file stays written, with that error.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_a_readback_failing_during_the_wait_is_partially_applied_with_its_error() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    // script_read 1: sync.check; 2: the write's Studio check; 3 on: no line numbers.
+    let mut daemon = daemon(
+        &address,
+        "normal,sync_never,script_read_fail_from=3",
+        &log,
+        &fx,
+    )
+    .await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+    let content = edit(LOGIC_SOURCE);
+    let input =
+        json!({ "studio_id": STUDIO, "path": LOGIC, "content": content, "wait_seconds": 5 });
+    let result = write(&mut c, input, Some(&before), false, None).await;
+    assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+    assert_eq!(result.errors[0].code, ErrorCode::CapabilityUnavailable);
+    assert_eq!(result.changes[0].state, ChangeState::Written);
+    assert_eq!(result.acknowledgement, Acknowledgement::Destination);
+    assert_eq!(
+        result.output.as_ref().unwrap()["reason"],
+        "capability_unavailable"
+    );
+    assert_eq!(fx.read(LOGIC), content.as_bytes());
+    assert_eq!(
+        log.count("tools/call script_read"),
+        3,
+        "it stopped at the failure"
+    );
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+// PR 16 review, should-fix 4: a new file where Studio already has a script with other text.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_a_new_file_where_studio_has_another_script_is_stale_and_writes_nothing() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    const NEW: &str = "scripts/ServerScriptService/NewModule.luau";
+    fx.sync_mapping(json!([
+        { "studio_path": "ServerScriptService.FixtureDoorLogic", "file": LOGIC, "class_name": "ModuleScript" },
+        { "studio_path": "ServerScriptService.NewModule", "file": NEW, "class_name": "ModuleScript" },
+    ]));
+    // The fake sync tool's start (at the first Studio call) puts NewModule into Studio; then
+    // the file goes, and Studio keeps its script (a missing file leaves Studio as it was).
+    fx.write(NEW, "return 'made in Studio'\n");
+    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let (_, output) = check(&mut c, json!({ "studio_id": STUDIO, "paths": [NEW] })).await;
+    assert_eq!(file(&output, NEW)["state"], "integrated");
+    std::fs::remove_file(fx.path(NEW)).unwrap();
+
+    let input = json!({ "studio_id": STUDIO, "path": NEW, "content": "return 'mine'\n" });
+    let result = write(&mut c, input, None, false, None).await;
+    assert_eq!(first_error(&result), ErrorCode::StaleRevision);
+    assert_eq!(
+        result.errors[0].details.as_ref().unwrap()["reason"],
+        "studio_has_script"
+    );
+    assert_eq!(result.changes[0].state, ChangeState::Planned);
+    assert_eq!(result.changes[0].kind, ChangeKind::Created);
+    assert!(!fx.path(NEW).exists(), "nothing written");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+// PR 16 review, should-fix 5: two writes from the same revision at once; the project's write
+// lock lets exactly one through.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_two_writes_at_once_from_one_revision_one_wins_one_is_stale() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let mut a = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let mut b = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut a, LOGIC).await;
+    let text_a = format!("-- from A\n{LOGIC_SOURCE}");
+    let text_b = format!("-- from B\n{LOGIC_SOURCE}");
+    let input_a = json!({ "studio_id": STUDIO, "path": LOGIC, "content": text_a });
+    let input_b = json!({ "studio_id": STUDIO, "path": LOGIC, "content": text_b });
+    let (ra, rb) = tokio::join!(
+        write(&mut a, input_a, Some(&before), false, None),
+        write(&mut b, input_b, Some(&before), false, None),
+    );
+    let (winner, loser, text) = match (ra.status, rb.status) {
+        (Status::Succeeded, Status::Failed) => (ra, rb, text_a),
+        (Status::Failed, Status::Succeeded) => (rb, ra, text_b),
+        _ => panic!("exactly one write wins: {ra:#?} {rb:#?}"),
+    };
+    assert_eq!(winner.changes[0].state, ChangeState::Integrated);
+    assert_eq!(loser.errors[0].code, ErrorCode::StaleRevision, "{loser:#?}");
+    assert_eq!(loser.changes[0].state, ChangeState::Planned);
+    assert!(loser.revision_after.is_none());
+    assert_eq!(
+        fx.read(LOGIC),
+        text.as_bytes(),
+        "the file holds the winner's bytes"
+    );
+    assert_eq!(winner.revision_after.as_ref().unwrap().as_str(), rev(&text));
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
 // ---------------------------------------------------------------------------------------------
 // sync.status v2 (Phase 5.3): the scripts section, instant, never calls Studio
 // ---------------------------------------------------------------------------------------------
