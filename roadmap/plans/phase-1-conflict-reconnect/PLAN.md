@@ -96,8 +96,8 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 1.1 | Draft decision 0010 | [x] | `docs/decisions/0010-conflict-and-reconnect.md` (c91de9d); headings diff empty; Status `proposed` |
 | 1.2 | Check the draft against the spec and 0003–0009 | [x] | 33/33 terms found in 0010 (boss grep); `git diff --stat origin/main -- docs/decisions/` names only 0010 |
 | 2.1 | Live diagnostic test and steps | [x] | `live_reconnect`: 8 passed, 1 ignored (needs live Studio); hooks behind `test-support` feature; `evidence/DIAGNOSTIC.md` (2764fd5) |
-| 2.2 | Rik runs the diagnostic on his Mac | [ ] | |
-| 2.3 | Record findings and revise 0010 | [ ] | |
+| 2.2 | Rik runs the diagnostic on his Mac | [x] | `evidence/diagnostic-macos-2026-12-16/` (run1 D1–D6, run2 D4), Studio 0.751, macOS 27.2.1 |
+| 2.3 | Record findings and revise 0010 | [x] | D1–D6 in stage2.md 2.3 Notes; 0010 rules 10, 11, 12, 13 revised (Revision log) |
 | 3.1 | The conflict report type (protocol) | [x] | `cargo test -p betterstudio-protocol --locked conflict` 8 passed; schema up to date (5579a52, 461c126) |
 | 3.2 | Every `stale_revision` fills the report | [x] | `cargo test --workspace --locked conflict_report` 12 passed, every reason but `in_doubt` (stage 4) (6f68def) |
 | 3.3 | Resolving a script conflict: `sync.read_script`, `expected_studio_revision` | [x] | `--test sync resolve` 5 passed; equivalence 2 passed (0bfe2a9). Windows/macOS: CI on PR 17 |

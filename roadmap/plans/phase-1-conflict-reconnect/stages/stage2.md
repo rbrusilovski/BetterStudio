@@ -55,13 +55,16 @@
 - *Pass signal:* the folder holds a `summary.json` with an entry for each of D1–D6.
 
 **Completion criteria:**
-- [ ] Output saved and scrubbed
-- [ ] Studio and macOS versions recorded
-- [ ] D4's undo count recorded
+- [x] Output saved and scrubbed
+- [x] Studio and macOS versions recorded
+- [x] D4's undo count recorded
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+---
+Rik ran it 2026-12-16 (PT) on Studio 0.751.0.7511587, macOS 27.2.1: run1 D1–D6 passed; run2 re-ran D4 (run1 recorded no Undo presses) and passed. Evidence: `evidence/diagnostic-macos-2026-12-16/`. Studio 0.751 changed two tool schemas, which turned off writes under the old contract snapshot; Rik's commit 554f5d7 (merged) records the 0.751 list. NOTES.md's D2/D3 lines are still blank; NOTES.md names that commit 084bd9d (its pre-rebase id).
 
 ---
 
@@ -82,10 +85,18 @@
 - *Pass signal:* six answers in Notes, each naming a file under `evidence/diagnostic-macos-<date>/`.
 
 **Completion criteria:**
-- [ ] D1–D6 answered with evidence
-- [ ] 0010 revised (or Notes say why nothing changed)
-- [ ] Rik told what changed
+- [x] D1–D6 answered with evidence
+- [x] 0010 revised (or Notes say why nothing changed)
+- [x] Rik told what changed
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+Files are under `evidence/diagnostic-macos-2026-12-16/`.
+- **D1, StudioMCP killed** (`run1/D1-studiomcp-killed.json`): a new child started; same `studio_id`, same `uniqueId`, same values, same revision; first answer 114 ms. Identity survives a StudioMCP restart, so 0010 rule 14 stands and no question for Rik before stage 4.
+- **D2, MCP server toggled** (`run1/D2-mcp-server-toggled.json`): while off, `list_roblox_studios` answered `[]` in 1 ms and a read answered at once with "No Roblox Studio instances are connected", which 1.3 classes `capability_unavailable`/`unrecognised`. After turning it on: same `studio_id` and `uniqueId`, first answer 436 ms. 0010 rule 11 revised (recognised reply, `not_connected`).
+- **D3, place reopened** (`run1/D3-place-reopened.json`): new `studio_id`, same `uniqueId`; the old id answers `not_connected` ("studio_id is not connected"); first answer 439 ms. Matches 0010 rules 11 and 14; no change.
+- **D4, cut at send** (`run1/` and `run2/D4-write-cut-at-send.json`): all three writes landed, but two read back at the baseline ~110 ms after the cut and landed afterwards (run1 the same). Each write left exactly one undo step; the macOS Edit menu shows only "Undo". 0010 rules 12, 13 (second readback after 3 s; a baseline value stays `unknown`, never retriable) and 10 (`not_landed` only 5 s after the cut-off) revised.
+- **D5, cut 2 s after sending** (`run1/D5-write-cut-after-2s.json`): Studio answered before the cut every time, all three landed, readback 126 ms. "Answered but not received" doesn't happen at 2 s; the cut-at-send case (D4) is the real one.
+- **D6, timings** (`run1/D6-timings.json`): new child 114 ms; server back on 436 ms; reopened place 439 ms; readbacks 111–211 ms. The 20 s recovery budget is ample; kept.
+- Also seen: `list_roblox_studios` listed two `studio_id`s with one Studio running and no place open (NOTES.md). No rule change: `connect` already asks (§13.1); stage 6 should watch for it.
