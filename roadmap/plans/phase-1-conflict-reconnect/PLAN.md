@@ -164,3 +164,4 @@ Stated defaults, not yet settled by a person. Decision 0010 records each one, an
 |---|---|---|
 | 2026-12-17 | Plan created | Rik asked for a plan for 1.7 and a boss loop to build it |
 | 2026-12-17 | 0010 rule 8: `op run` without `--version` runs the newest version the daemon lists; `sync.write_script` v1 stays removed. Built by worker-1.7d (front doors) | Rik's call on the boss's decision card: removing v1 broke a plain `op run` |
+| 2026-12-17 | 0010 rules 12, 13, 23 (R3): a recovery readback that sees a sent value still at its baseline reads once more 3 s later and, if still there, leaves the change `unknown` and the instance in doubt (`not_landed_yet`); never `planned`, never retriable | Diagnostic D4 (`evidence/diagnostic-macos-2026-12-16/run2/D4-write-cut-at-send.json`): two of three cut-off writes read back at the baseline after ~110 ms and landed afterwards |
