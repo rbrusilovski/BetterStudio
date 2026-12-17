@@ -552,8 +552,10 @@ pub async fn status(out: Output) -> u8 {
     } else {
         let output = result.output.unwrap_or_default();
         out.line(&format!(
-            "The BetterStudio daemon {version} is running: {} session(s) open, up {} s.",
-            output["sessions"], output["uptime_seconds"]
+            "The BetterStudio daemon {version} is running: {} session(s) open, up {} s, run {}.",
+            output["sessions"],
+            output["uptime_seconds"],
+            output["daemon_run"].as_str().unwrap_or("unknown")
         ));
     }
     exit::SUCCESS

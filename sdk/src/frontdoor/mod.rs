@@ -285,31 +285,21 @@ pub async fn open_control(
     Client::connect_control(address, client, crate::client::DEFAULT_TIMEOUT).await
 }
 
-/// The most seconds `sync.write_script` waits for Studio (decision 0009 rule 9): the daemon
-/// refuses a larger `wait_seconds`. Core's `MAX_WAIT_SECONDS` is the same number (the sdk can't
-/// depend on core); a test in `betterstudio-cli` checks they agree.
-pub const MAX_SCRIPT_WAIT_SECONDS: u64 = 30;
+/// How much longer than an operation's `deadline_seconds` a front door waits for its result
+/// (decision 0010 rule 18): the daemon answers by the deadline, so a front door that gives up
+/// means the daemon itself is gone or stuck, not that Studio was slow.
+pub const DEADLINE_MARGIN: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// How long a front door waits for `request`'s result (PR 16 review, must-fix 2). Every
-/// operation gets the client's [`DEFAULT_TIMEOUT`](crate::client::DEFAULT_TIMEOUT). A
-/// `sync.write_script` that isn't a dry run also waits up to `wait_seconds` for Studio after its
-/// readback and write, then reads Studio back once more, so it gets that usual budget **plus**
-/// its wait: at the 30-second maximum it answers `partially_applied` with `timeout` well before
-/// the client gives up, instead of the client reporting an unknown outcome. A `wait_seconds`
-/// left out or not a whole number counts as the maximum (the front doors don't copy the daemon's
-/// default; a longer allowance only matters if the daemon hangs), and one over the maximum
-/// counts as the maximum too (the daemon refuses it at once).
-pub fn read_timeout(request: &Request) -> std::time::Duration {
-    let usual = crate::client::DEFAULT_TIMEOUT;
-    if request.operation.name.as_str() != "sync.write_script" || request.dry_run {
-        return usual;
+/// How long a front door waits for the result of a request to `descriptor`'s operation
+/// (decision 0010 rule 18): its `deadline_seconds` plus [`DEADLINE_MARGIN`], or the client's
+/// usual [`DEFAULT_TIMEOUT`](crate::client::DEFAULT_TIMEOUT) for an operation with no deadline
+/// or one the daemon didn't list. The same for a dry run: the daemon answers it by the same
+/// deadline.
+pub fn read_timeout(descriptor: Option<&OperationDescriptor>) -> std::time::Duration {
+    match descriptor.and_then(|d| d.deadline_seconds) {
+        Some(seconds) => std::time::Duration::from_secs(u64::from(seconds)) + DEADLINE_MARGIN,
+        None => crate::client::DEFAULT_TIMEOUT,
     }
-    let wait = request
-        .input
-        .get("wait_seconds")
-        .and_then(Value::as_u64)
-        .map_or(MAX_SCRIPT_WAIT_SECONDS, |w| w.min(MAX_SCRIPT_WAIT_SECONDS));
-    usual + std::time::Duration::from_secs(wait)
 }
 
 /// The MCP tool family an operation belongs to (decision 0008 rule 13), or `None` when the MCP
@@ -347,43 +337,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_script_write_waits_its_wait_on_top_of_the_usual_timeout() {
+    fn read_timeout_is_the_descriptors_deadline_plus_ten_seconds() {
         use std::time::Duration;
-        let usual = crate::client::DEFAULT_TIMEOUT;
-        let request = |name: &str, input: Value, dry_run: bool| {
-            let mut request = crate::client::new_request(
-                betterstudio_protocol::ProjectId::parse("p").unwrap(),
-                betterstudio_protocol::SessionId::parse("s").unwrap(),
-                name,
-                1,
-                input,
-            );
-            request.dry_run = dry_run;
-            request
-        };
-        let write = |input| read_timeout(&request("sync.write_script", input, false));
-        assert_eq!(
-            write(json!({ "wait_seconds": 30 })),
-            usual + Duration::from_secs(30)
-        );
-        assert_eq!(write(json!({ "wait_seconds": 0 })), usual);
-        assert_eq!(
-            write(json!({ "wait_seconds": 5 })),
-            usual + Duration::from_secs(5)
-        );
-        assert_eq!(write(json!({})), usual + Duration::from_secs(30));
-        assert_eq!(
-            write(json!({ "wait_seconds": 99 })),
-            usual + Duration::from_secs(30)
-        );
-        assert_eq!(
-            write(json!({ "wait_seconds": "x" })),
-            usual + Duration::from_secs(30)
-        );
-        let dry = request("sync.write_script", json!({ "wait_seconds": 30 }), true);
-        assert_eq!(read_timeout(&dry), usual);
-        let check = request("sync.check", json!({ "wait_seconds": 30 }), false);
-        assert_eq!(read_timeout(&check), usual);
+        let mut d = descriptor("sync.write_script", SideEffects::ChangesProject);
+        d.deadline_seconds = Some(55);
+        assert_eq!(read_timeout(Some(&d)), Duration::from_secs(65));
+        d.deadline_seconds = Some(10);
+        assert_eq!(read_timeout(Some(&d)), Duration::from_secs(20));
+        d.deadline_seconds = None;
+        assert_eq!(read_timeout(Some(&d)), crate::client::DEFAULT_TIMEOUT);
+        assert_eq!(read_timeout(None), crate::client::DEFAULT_TIMEOUT);
     }
 
     #[test]

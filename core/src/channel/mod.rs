@@ -434,6 +434,7 @@ async fn connection<S>(
                 daemon_version: DAEMON_VERSION.to_string(),
                 max_frame_bytes: options.max_frame_bytes as u64,
                 roots_outside_project: session.project().roots_outside_folder(),
+                daemon_run: Some(dispatcher.state().daemon_run().to_string()),
             });
             let guard = SessionGuard {
                 session,

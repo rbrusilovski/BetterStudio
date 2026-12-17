@@ -305,6 +305,15 @@ pub struct Welcome {
     /// project file can come from anyone's repository, so a client shows these to the person,
     /// who can see where agents may reach (decision 0006 rule 6).
     pub roots_outside_project: Vec<String>,
+    /// The daemon's run: a v4 UUID as 32 lowercase hex digits, made when the daemon starts and
+    /// never persisted. It is also the `<run>` of every Studio revision the daemon issues
+    /// (`studio:<run>:<n>`). A client compares it across reconnects to tell a broken
+    /// connection (the same run, whose idempotency keys still hold) from a restarted daemon (a
+    /// new run, which knows nothing from before), decision 0010 rules 17 and 19. Left out by a
+    /// daemon older than 1.7; a client that reads a `welcome` without it treats every
+    /// reconnect as a new run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_run: Option<String>,
 }
 
 /// A `control_welcome`: the daemon opened a control connection (decision 0006 rules 4 and 8). It
@@ -818,6 +827,64 @@ mod tests {
         assert!(is_control_operation("daemon.shutdown"));
         assert!(!is_control_operation("project.info"));
         assert!(!is_control_operation("daemonx.status"));
+    }
+
+    /// Decision 0010 rule 17: `daemon_run` is optional both ways. A 1.6 `welcome` (without it)
+    /// still reads, as no run; and a client built on the 1.6 type, which doesn't know the field,
+    /// still reads a 1.7 `welcome`.
+    #[test]
+    fn welcome_daemon_run_is_optional_to_old_and_new_readers() {
+        let old_welcome = json!({
+            "type": "welcome",
+            "protocol_version": 1,
+            "session": "s1",
+            "project": "p1",
+            "access": "read_write",
+            "envelope_version": 1,
+            "daemon_version": "0.0.0",
+            "max_frame_bytes": MAX_FRAME_BYTES,
+            "roots_outside_project": []
+        });
+        let HelloReply::Welcome(parsed) = HelloReply::from_json(&old_welcome.to_string()).unwrap()
+        else {
+            panic!("expected a welcome");
+        };
+        assert_eq!(parsed.daemon_run, None);
+        let written = serde_json::to_value(HelloReply::Welcome(parsed.clone())).unwrap();
+        assert_eq!(
+            written, old_welcome,
+            "no daemon_run is written when there is none"
+        );
+
+        let run = "0123456789abcdef0123456789abcdef";
+        let new_welcome = HelloReply::Welcome(Welcome {
+            daemon_run: Some(run.to_string()),
+            ..parsed
+        });
+        let text = serde_json::to_string(&new_welcome).unwrap();
+        let HelloReply::Welcome(again) = HelloReply::from_json(&text).unwrap() else {
+            panic!("expected a welcome");
+        };
+        assert_eq!(again.daemon_run.as_deref(), Some(run));
+
+        /// The 1.6 `welcome`, field for field, as an older client's copy of the type.
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum OldReply {
+            Welcome {
+                session: crate::SessionId,
+                max_frame_bytes: u64,
+                roots_outside_project: Vec<String>,
+            },
+        }
+        let OldReply::Welcome {
+            session,
+            max_frame_bytes,
+            roots_outside_project,
+        } = serde_json::from_str(&text).unwrap();
+        assert_eq!(session.as_str(), "s1");
+        assert_eq!(max_frame_bytes, MAX_FRAME_BYTES as u64);
+        assert!(roots_outside_project.is_empty());
     }
 
     #[test]

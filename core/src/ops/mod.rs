@@ -47,6 +47,9 @@ pub struct StatusOutput {
     pub sessions: usize,
     /// Seconds since the daemon started.
     pub uptime_seconds: u64,
+    /// The daemon's run (decision 0010 rule 17): the same as the `welcome`'s, and the `<run>`
+    /// of every Studio revision this daemon issues. A new one after every restart.
+    pub daemon_run: String,
 }
 
 impl Handler for DaemonStatus {
@@ -57,7 +60,7 @@ impl Handler for DaemonStatus {
         OperationInfo {
             name: "daemon.status",
             version: 1,
-            description: "Reports the daemon's version, open session count and uptime.",
+            description: "Reports the daemon's version, open session count, uptime and run.",
             side_effects: SideEffects::ReadOnly,
             duration: DurationClass::Instant,
             cost: "None: reads in-memory state.",
@@ -72,6 +75,7 @@ impl Handler for DaemonStatus {
             envelope_version: ENVELOPE_VERSION,
             sessions: ctx.daemon().sessions().len(),
             uptime_seconds: ctx.daemon().started().elapsed().as_secs(),
+            daemon_run: ctx.daemon().daemon_run().to_string(),
         }))
     }
 }

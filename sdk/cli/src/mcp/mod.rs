@@ -24,7 +24,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterstudio_protocol::{AccessLevel, OperationResult, SideEffects, Status};
+use betterstudio_protocol::{AccessLevel, OperationResult, Status};
 use betterstudio_sdk::client::RawResult;
 use betterstudio_sdk::frontdoor::studio::{self, Filled};
 use betterstudio_sdk::frontdoor::{FrontDoorError, Invocation, project_folder, summarize};
@@ -139,8 +139,7 @@ impl Server {
         // A read whose connection turned out to be broken is sent once more on a new session:
         // it changes nothing, so sending it again is safe. A change is never sent twice, and one
         // whose connection broke after sending says its outcome is unknown.
-        let read_only = descriptor.side_effects == SideEffects::ReadOnly;
-        match daemon.call(&invocation, read_only).await {
+        match daemon.call(&invocation, &descriptor).await {
             Ok(raw) => {
                 let choose_again =
                     matches!(filled, Filled::FromChoice(_))

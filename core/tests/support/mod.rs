@@ -178,6 +178,16 @@ impl Daemon {
         }
     }
 
+    /// Kills the daemon, as a crash would (no `daemon.shutdown`), and waits for it to exit. Only
+    /// this test's own child, by its handle.
+    pub fn kill(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+        self.join_reader();
+    }
+
     pub fn is_running(&mut self) -> bool {
         self.child.try_wait().unwrap().is_none()
     }

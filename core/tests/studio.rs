@@ -221,6 +221,48 @@ async fn session(
     (address, log, daemon, project, c)
 }
 
+/// Decision 0010 rule 17: the daemon's run is in the `welcome` and `daemon.status`, names every
+/// Studio revision the daemon issues, and is new after a restart at the same address.
+#[tokio::test(flavor = "multi_thread")]
+async fn daemon_run_in_the_welcome_and_status_names_the_revisions_and_changes_on_restart() {
+    let (address, log, mut first, project, mut c) = session("normal", AccessLevel::ReadWrite).await;
+    let run = c
+        .welcome()
+        .daemon_run
+        .clone()
+        .expect("the welcome names the run");
+    assert_eq!(run.len(), 32, "{run}");
+    assert!(
+        run.chars()
+            .all(|ch| ch.is_ascii_digit() || ('a'..='f').contains(&ch)),
+        "{run}"
+    );
+    let status = call(&mut c, "daemon.status", json!({})).await;
+    assert_eq!(status.output.unwrap()["daemon_run"], json!(run));
+    let revision = revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
+    assert_eq!(
+        run_of(&revision),
+        run,
+        "a revision's run is the daemon's run"
+    );
+    // A second session on the same daemon: the same run.
+    let other = client(&address, &project, AccessLevel::ReadOnly).await;
+    assert_eq!(other.welcome().daemon_run.as_deref(), Some(run.as_str()));
+    drop((c, other));
+
+    first.kill();
+    let _second = daemon(&address, "normal", &log).await;
+    let mut c = client(&address, &project, AccessLevel::ReadWrite).await;
+    let again = c
+        .welcome()
+        .daemon_run
+        .clone()
+        .expect("the welcome names the run");
+    assert_ne!(again, run, "a restarted daemon has a new run");
+    let revision = revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
+    assert_eq!(run_of(&revision), again);
+}
+
 async fn capability_unavailable() -> OperationResult {
     let (_a, log, _d, _p, mut c) = session("tool_missing", AccessLevel::ReadWrite).await;
     revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);

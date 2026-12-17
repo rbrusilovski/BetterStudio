@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use betterstudio_protocol::{AccessLevel, OperationDescriptor, OperationList};
+use betterstudio_protocol::{AccessLevel, OperationDescriptor, OperationList, SideEffects};
 use betterstudio_sdk::client::{Client, ClientError, RawResult};
 use betterstudio_sdk::frontdoor::{FrontDoorError, Invocation, exit, read_timeout};
 
@@ -95,8 +95,9 @@ impl Daemon {
     pub async fn call(
         &mut self,
         invocation: &Invocation,
-        read_only: bool,
+        descriptor: &OperationDescriptor,
     ) -> Result<RawResult, FrontDoorError> {
+        let read_only = descriptor.side_effects == SideEffects::ReadOnly;
         let mut retried = false;
         loop {
             let client = self.connect().await?;
@@ -104,9 +105,9 @@ impl Daemon {
             // have applied it.
             let changing = !read_only && client.welcome().access == AccessLevel::ReadWrite;
             let request = invocation.to_request(client);
-            // A script write waits for Studio, so its result may take longer than others'.
+            // Wait as long as the daemon may take: the deadline plus 10 s (0010 rule 18).
             match client
-                .call_raw_within(&request, read_timeout(&request))
+                .call_raw_within(&request, read_timeout(Some(descriptor)))
                 .await
             {
                 Ok(raw) => return Ok(raw),

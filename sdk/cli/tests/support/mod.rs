@@ -25,8 +25,8 @@ use tempfile::TempDir;
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// How long a test waits for a `sync.write_script` at its longest `wait_seconds` (30): longer
-/// than the front doors' own allowance for it (the usual 30 s plus the wait), so a front door
-/// timing out shows as its own result, not as the test giving up.
+/// than the front doors' own allowance for it (its 55 s deadline plus 10 s, decision 0010 rule
+/// 18), so a front door timing out shows as its own result, not as the test giving up.
 pub const LONG_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// The fake's one Studio, and the fixture part tests read and write.
