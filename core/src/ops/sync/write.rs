@@ -112,9 +112,10 @@ impl Handler for SyncWriteScript {
             side_effects: SideEffects::ChangesProject,
             duration: DurationClass::Seconds,
             cost: "One file write in the project. Studio calls as sync.check for one script \
-                   (script_read, inspect_instance, search_game_tree), plus one script_read every \
-                   250 ms while waiting; no execute_luau, so no undo waypoint from BetterStudio \
-                   (the sync tool's own edit in Studio may add one). A dry run writes nothing.",
+                   (script_read, inspect_instance, search_game_tree), then the same three calls \
+                   for each 250 ms poll while waiting; no execute_luau, so no undo waypoint from \
+                   BetterStudio (the sync tool's own edit in Studio may add one). A dry run \
+                   writes nothing.",
             needs_editor: true,
         }
     }
