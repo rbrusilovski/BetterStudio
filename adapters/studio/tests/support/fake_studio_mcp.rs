@@ -531,7 +531,14 @@ impl Fake {
         // leaves the next one half a world.
         let partial = format!("{path}.{}.partial", std::process::id());
         std::fs::write(&partial, saved.to_string()).expect("write the --state file");
-        std::fs::rename(&partial, path).expect("replace the --state file");
+        // On Windows a rename over a file another process (a virus scanner, the indexer) has
+        // just opened fails for a moment with "access denied"; try again for up to 2 s.
+        let mut tries = 0;
+        while let Err(err) = std::fs::rename(&partial, path) {
+            tries += 1;
+            assert!(tries < 40, "replace the --state file: {err}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     /// The one Studio's `studio_id` in this process.

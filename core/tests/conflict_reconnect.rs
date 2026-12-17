@@ -42,7 +42,7 @@ fn world(scenario: &str) -> Harness {
         scenario,
         world: true,
         configure: |config| {
-            config.call_timeout = Duration::from_millis(1500);
+            config.call_timeout = Duration::from_secs(5);
             config.recovery_budget = Duration::from_secs(10);
             config.second_readback_after = Duration::from_millis(100);
             config.settle_after = Duration::from_millis(300);

@@ -27,7 +27,7 @@ const ROUND_TRIP_ID: &str = "54312ab6-a00e-6fc0-0b30-90f9000008e3";
 const LUAU_WRITE: &str = "luau set_properties";
 
 fn adapter(scenario: &str, log: &LogDir) -> StudioAdapter {
-    let mut config = world_config(scenario, log, Duration::from_millis(1500));
+    let mut config = world_config(scenario, log, Duration::from_secs(5));
     config.second_readback_after = Duration::from_millis(100);
     config.settle_after = Duration::from_millis(300);
     config.recovery_budget = Duration::from_secs(10);
@@ -370,7 +370,7 @@ async fn recovery_has_nothing_to_do_for_a_write_that_failed_before_sending() {
 async fn recovery_with_no_budget_is_not_attempted() {
     // Decision 0010 rule 16: a recovery with no time left sends nothing and says so.
     let log = LogDir::new();
-    let mut config = world_config("write_hang", &log, Duration::from_millis(1500));
+    let mut config = world_config("write_hang", &log, Duration::from_secs(5));
     config.recovery_budget = Duration::ZERO;
     let a = StudioAdapter::new(config);
     let first = read(&a).await;

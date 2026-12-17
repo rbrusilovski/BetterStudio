@@ -28,7 +28,7 @@ const LUAU_WRITE: &str = "luau set_properties";
 /// An adapter on the fake in `scenario` with a world file, 1.5 s per call, and short 1.7 waits:
 /// `settle_after` before a read may report `not_landed`, 100 ms to a second readback.
 fn adapter(scenario: &str, log: &LogDir, settle_after: Duration) -> StudioAdapter {
-    let mut config = world_config(scenario, log, Duration::from_millis(1500));
+    let mut config = world_config(scenario, log, Duration::from_secs(5));
     config.settle_after = settle_after;
     config.second_readback_after = Duration::from_millis(100);
     config.recovery_budget = Duration::from_secs(10);
