@@ -933,6 +933,97 @@ async fn sync_write_an_idempotent_repeat_answers_the_first_result() {
     stop(&address, &mut daemon, &log).await;
 }
 
+/// The revision of `text` as a file.
+fn rev(text: &str) -> String {
+    betterstudio_adapter_filesystem::file_revision(text.as_bytes())
+        .as_str()
+        .to_string()
+}
+
+/// A write that ended `partially_applied` with `timeout`, the change `written` and the file
+/// holding `content`.
+fn assert_timed_out(result: &OperationResult, fx: &Fixture, path: &str, content: &str) {
+    assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+    assert_eq!(result.errors.len(), 1, "{result:#?}");
+    assert_eq!(result.errors[0].code, ErrorCode::Timeout, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Written);
+    assert_eq!(result.output.as_ref().unwrap()["reason"], "not_synced_yet");
+    assert_eq!(fx.read(path), content.as_bytes());
+}
+
+// PR 16 review, must-fix 1: a second write while Studio still lags the first is lag, not a
+// person's edit, and doesn't block later writes.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_twice_while_studio_lags_is_still_written_and_a_third_write_is_accepted() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let mut daemon = daemon(&address, "normal,sync_never", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+
+    // Write 1 times out (Studio still holds the original text).
+    let v1 = edit(LOGIC_SOURCE);
+    let input = json!({ "studio_id": STUDIO, "path": LOGIC, "content": v1, "wait_seconds": 1 });
+    let result = write(&mut c, input, Some(&before), false, None).await;
+    assert_timed_out(&result, &fx, LOGIC, &v1);
+
+    // Write 2, after the timed-out write 1, with wait_seconds 0: Studio is behind both.
+    let v2 = edit(&v1);
+    let input = json!({ "studio_id": STUDIO, "path": LOGIC, "content": v2, "wait_seconds": 0 });
+    let result = write(&mut c, input, Some(&rev(&v1)), false, None).await;
+    assert_timed_out(&result, &fx, LOGIC, &v2);
+    assert_eq!(result.output.as_ref().unwrap()["studio_checked"], true);
+
+    let (_, output) = check(&mut c, json!({ "studio_id": STUDIO })).await;
+    assert_eq!(state(&output, LOGIC), st("written", Some("not_synced_yet")));
+
+    // Write 3 is accepted too.
+    let v3 = edit(&v2);
+    let input = json!({ "studio_id": STUDIO, "path": LOGIC, "content": v3, "wait_seconds": 0 });
+    let result = write(&mut c, input, Some(&rev(&v2)), false, None).await;
+    assert_timed_out(&result, &fx, LOGIC, &v3);
+    let (_, output) = check(&mut c, json!({ "studio_id": STUDIO })).await;
+    assert_eq!(state(&output, LOGIC), st("written", Some("not_synced_yet")));
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+// ... and a person's edit in Studio between the two writes is still caught.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_a_studio_edit_after_a_lagging_write_is_still_stale() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    // script_read 1: sync.check; 2: write 1's Studio check; 3: its one readback; 4: write 2's
+    // Studio check, just before which the person types in Studio.
+    let scenario = "normal,sync_never,studio_edit_at=4:ServerScriptService.FixtureDoorLogic";
+    let mut daemon = daemon(&address, scenario, &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+    let v1 = edit(LOGIC_SOURCE);
+    let input = json!({ "studio_id": STUDIO, "path": LOGIC, "content": v1, "wait_seconds": 0 });
+    let result = write(&mut c, input, Some(&before), false, None).await;
+    assert_timed_out(&result, &fx, LOGIC, &v1);
+
+    let input =
+        json!({ "studio_id": STUDIO, "path": LOGIC, "content": edit(&v1), "wait_seconds": 0 });
+    let result = write(&mut c, input, Some(&rev(&v1)), false, None).await;
+    assert_eq!(
+        log.count("studio edited ServerScriptService.FixtureDoorLogic"),
+        1
+    );
+    assert_eq!(first_error(&result), ErrorCode::StaleRevision);
+    assert_eq!(
+        result.errors[0].details.as_ref().unwrap()["reason"],
+        "studio_differs"
+    );
+    assert_eq!(result.changes[0].state, ChangeState::Planned);
+    assert_eq!(fx.read(LOGIC), v1.as_bytes(), "nothing written");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
 // ---------------------------------------------------------------------------------------------
 // sync.status v2 (Phase 5.3): the scripts section, instant, never calls Studio
 // ---------------------------------------------------------------------------------------------

@@ -26,6 +26,7 @@
 //!   tests' guard; and `script_read_unnumbered` (`script_read` answers without line numbers, a
 //!   format change). A scenario may add sync options after commas (roadmap 1.6, see below):
 //!   `sync_delay_ms=<n>`, `sync_never`, `studio_edit=<path>` (repeatable),
+//!   `studio_edit_at=<n>:<path>` (repeatable), `script_read_fail_from=<n>`,
 //!   `script_read_missing` (the tool is absent from the tool list) and
 //!   `script_read_no_content` (an empty script's reply has no content item), as in
 //!   `twins_matches,sync_never`; alone, they run with `normal`.
@@ -60,8 +61,13 @@
 //! other. Options: `sync_delay_ms=<n>` (after the start, a change reaches Studio only `n` ms
 //! after the file's modification time), `sync_never` (after the start, nothing reaches Studio),
 //! `studio_edit=<path>` (a person typed `-- edited in Studio by a person` at the top of that
-//! script once it first synced; it no longer follows its file). It logs `sync started` and
-//! `sync delivered <studio path>`, never a source.
+//! script once it first synced; it no longer follows its file), `studio_edit_at=<n>:<path>` (the
+//! same person types the same line at the top of whatever that script holds in Studio just
+//! before the server answers its `n`th `script_read`, counted from 1 over the process's life, so
+//! an edit can land while a write waits; from then on it no longer follows its file) and
+//! `script_read_fail_from=<n>` (from its `n`th `script_read` on, the reply has no line numbers,
+//! a format change the adapter refuses). It logs `sync started`, `sync delivered <studio path>`
+//! and `studio edited <studio path>`, never a source.
 //!
 //! Without a write scenario, the write template is emulated: a step whose baseline differs from
 //! the fake's world is a conflict (as the template's step 2; a `Vector3`, `Color3` or `CFrame`
@@ -172,6 +178,8 @@ struct Fake {
     edited: std::collections::BTreeSet<String>,
     /// Instances the sync tool created, for their made-up ids.
     created: usize,
+    /// `script_read` calls so far, for `studio_edit_at` and `script_read_fail_from`.
+    script_reads: usize,
     log: Option<String>,
     replay: Option<Value>,
     /// Paths to instances, in the fake's one place.
@@ -192,6 +200,7 @@ impl Fake {
             sync: None,
             edited: Default::default(),
             created: 0,
+            script_reads: 0,
             log,
             replay,
             world: BTreeMap::new(),
@@ -624,6 +633,10 @@ impl Fake {
             // The sync tool moves files into Studio before Studio answers.
             self.sync_now(false);
         }
+        if tool == "script_read" {
+            self.script_reads += 1;
+            self.person_edits_now();
+        }
         match tool {
             "inspect_instance" => self.inspect(args["path"].as_str().unwrap_or("")),
             "search_game_tree" => self.search(args),
@@ -774,7 +787,11 @@ impl Fake {
             );
         }
         let source = first.properties["Source"].as_str().unwrap_or("");
-        if self.scenario == "script_read_unnumbered" {
+        let failing = self
+            .options
+            .script_read_fail_from
+            .is_some_and(|n| self.script_reads >= n);
+        if self.scenario == "script_read_unnumbered" || failing {
             // A format change: the source with no line numbers.
             return (false, source.into());
         }
@@ -972,12 +989,16 @@ impl Fake {
 
 /// The options a scenario may add, comma-separated, to any other scenario (roadmap 1.6 plan,
 /// Phase 4.3): `sync_delay_ms=<n>`, `sync_never`, `studio_edit=<path>` (repeatable),
+/// `studio_edit_at=<n>:<path>` (repeatable), `script_read_fail_from=<n>`,
 /// `script_read_missing` and `script_read_no_content`.
 #[derive(Default)]
 struct SyncOptions {
     delay: Option<std::time::Duration>,
     never: bool,
     studio_edits: Vec<String>,
+    /// `studio_edit_at=<n>:<path>`: (n, path).
+    studio_edits_at: Vec<(usize, String)>,
+    script_read_fail_from: Option<usize>,
     script_read_missing: bool,
     script_read_no_content: bool,
 }
@@ -995,6 +1016,13 @@ impl SyncOptions {
                 options.never = true;
             } else if let Some(path) = part.strip_prefix("studio_edit=") {
                 options.studio_edits.push(path.to_string());
+            } else if let Some(at) = part.strip_prefix("studio_edit_at=") {
+                let (n, path) = at.split_once(':').expect("studio_edit_at=<n>:<path>");
+                let n = n.parse().expect("studio_edit_at=<n>:<path>");
+                options.studio_edits_at.push((n, path.to_string()));
+            } else if let Some(n) = part.strip_prefix("script_read_fail_from=") {
+                let n = n.parse().expect("script_read_fail_from=<n>");
+                options.script_read_fail_from = Some(n);
             } else if part == "script_read_missing" {
                 options.script_read_missing = true;
             } else if part == "script_read_no_content" {
@@ -1059,6 +1087,35 @@ impl Fake {
             }
         }
         self.sync = Some(tool);
+    }
+
+    /// A person's `studio_edit_at` edits due at this `script_read`: [`STUDIO_EDIT_LINE`] goes
+    /// at the top of what the script holds now, and the script stops following its file.
+    fn person_edits_now(&mut self) {
+        let due: Vec<String> = self
+            .options
+            .studio_edits_at
+            .iter()
+            .filter(|(n, _)| *n == self.script_reads)
+            .map(|(_, path)| path.clone())
+            .collect();
+        for path in due {
+            let Some(found) = self.world.get_mut(&path) else {
+                continue;
+            };
+            let source = found[0]
+                .properties
+                .get("Source")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            found[0].properties.insert(
+                "Source".into(),
+                json!(format!("{STUDIO_EDIT_LINE}{source}")),
+            );
+            self.edited.insert(path.clone());
+            self.log(&format!("studio edited {path}"));
+        }
     }
 
     fn sync_one(&mut self, project: &std::path::Path, script: &SyncedScript, initial: bool) {

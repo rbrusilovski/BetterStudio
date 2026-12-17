@@ -5,9 +5,11 @@
 //! - each file's **last observed state**, with the file revision it was seen at and when, for
 //!   `sync.status` (rule 11);
 //! - each file **this daemon wrote** with `sync.write_script` and hasn't yet seen in Studio: the
-//!   revision it wrote and a digest of the normalised text it replaced, for rule 8's "behind"
-//!   check (Studio still holding the replaced text means the sync tool hasn't delivered yet,
-//!   not that someone edited Studio);
+//!   revision it wrote and digests of the normalised texts it replaced, for rule 8's "behind"
+//!   check (Studio still holding a replaced text means the sync tool hasn't delivered yet, not
+//!   that someone edited Studio). A second write made while Studio is still behind the first
+//!   keeps the first's replaced texts as well as its own, so Studio catching up one write at a
+//!   time is still lag (PR 16 review, must-fix 1);
 //! - the **write lock** that keeps one write's file check and rename together (rule 9 step 5).
 //!   The wait for Studio runs outside it.
 //!
@@ -44,13 +46,37 @@ pub enum Prior {
     NotUtf8,
 }
 
+/// The most replaced texts one file's pending write keeps: older ones are dropped first, so an
+/// agent writing a file many times while the sync tool is stopped can't grow memory without
+/// bound. Dropping one only makes a very late sync tool look like a Studio edit, the safe side.
+pub const MAX_PRIORS: usize = 16;
+
 /// A write this daemon made that Studio hasn't been seen to have yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {
     /// The revision the write left the file at.
     pub revision: Revision,
-    /// What it replaced.
-    pub prior: Prior,
+    /// What Studio may still hold while it is behind: the text this write replaced (last) and,
+    /// when this write followed earlier writes of this daemon that Studio hadn't got yet, the
+    /// texts those replaced (oldest first). At most [`MAX_PRIORS`].
+    pub priors: Vec<Prior>,
+}
+
+impl Written {
+    /// A write that leaves the file at `revision`, replacing `replaced`, after the earlier
+    /// pending writes' replaced texts `carried` (oldest first; empty when Studio wasn't behind
+    /// an earlier write).
+    pub fn new(revision: Revision, carried: Vec<Prior>, replaced: Prior) -> Self {
+        let mut priors: Vec<Prior> = Vec::with_capacity(carried.len() + 1);
+        for prior in carried.into_iter().chain(std::iter::once(replaced)) {
+            priors.retain(|p| *p != prior);
+            priors.push(prior);
+        }
+        if priors.len() > MAX_PRIORS {
+            priors.drain(..priors.len() - MAX_PRIORS);
+        }
+        Self { revision, priors }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -193,15 +219,34 @@ mod tests {
         memory.observe(&a, "src/A.luau", seen.clone());
         assert_eq!(memory.last_seen(&a, "src/A.luau"), Some(seen));
         assert_eq!(memory.last_seen(&b, "src/A.luau"), None);
-        let written = Written {
-            revision: betterstudio_adapter_filesystem::file_revision(b"x"),
-            prior: Prior::Created,
-        };
+        let written = Written::new(
+            betterstudio_adapter_filesystem::file_revision(b"x"),
+            Vec::new(),
+            Prior::Created,
+        );
         memory.record_write(&a, "src/A.luau", written.clone());
         assert_eq!(memory.pending_write(&a, "src/A.luau"), Some(written));
         memory.clear_write(&a, "src/A.luau");
         assert_eq!(memory.pending_write(&a, "src/A.luau"), None);
         assert!(Arc::ptr_eq(&memory.write_lock(&a), &memory.write_lock(&a)));
         assert!(!Arc::ptr_eq(&memory.write_lock(&a), &memory.write_lock(&b)));
+    }
+
+    #[test]
+    fn sync_memory_a_write_keeps_the_replaced_texts_it_follows_capped_oldest_first() {
+        let rev = betterstudio_adapter_filesystem::file_revision(b"v2");
+        let text = |n: usize| Prior::Text(format!("digest-{n}"));
+        let first = Written::new(rev.clone(), Vec::new(), Prior::Created);
+        assert_eq!(first.priors, vec![Prior::Created]);
+        let second = Written::new(rev.clone(), first.priors.clone(), text(1));
+        assert_eq!(second.priors, vec![Prior::Created, text(1)]);
+        // A text written again moves to the end instead of being kept twice.
+        let again = Written::new(rev.clone(), vec![text(1), text(2)], text(1));
+        assert_eq!(again.priors, vec![text(2), text(1)]);
+        let many: Vec<Prior> = (0..MAX_PRIORS + 5).map(text).collect();
+        let capped = Written::new(rev, many, text(99));
+        assert_eq!(capped.priors.len(), MAX_PRIORS);
+        assert_eq!(capped.priors.last(), Some(&text(99)));
+        assert_eq!(capped.priors[0], text(6));
     }
 }

@@ -178,7 +178,7 @@ impl Handler for SyncWriteScript {
             script: script.clone(),
             before: before.clone(),
         };
-        let prior = match prepared.current_bytes() {
+        let replaced = match prepared.current_bytes() {
             None => Prior::Created,
             Some(bytes) => match std::str::from_utf8(bytes) {
                 Ok(text) => Prior::Text(normalised_digest(text)),
@@ -186,17 +186,23 @@ impl Handler for SyncWriteScript {
             },
         };
 
-        // Step 3: Studio's copy, when a Studio is named and answers.
+        // Step 3: Studio's copy, when a Studio is named and answers. `still_behind` says
+        // whether Studio may still be behind an earlier write of this daemon to this file (rule
+        // 8): then this write keeps that write's replaced texts, so Studio catching up one
+        // write at a time isn't taken for a person's edit (PR 16 review, must-fix 1). It is
+        // also assumed when Studio wasn't read, since nothing showed Studio got the earlier
+        // write; `behind` still needs the file to be at that write's revision.
         let mut warnings = Vec::new();
         let pending = memory.pending_write(project_id, &path);
-        let studio_checked = match &input.studio_id {
-            None => false,
+        let (studio_checked, still_behind) = match &input.studio_id {
+            None => (false, true),
             Some(studio_id) => match Readback::read(host, studio_id, &script.studio_path) {
                 Readback::Script(source) => {
+                    let lagging = behind(pending.as_ref(), before.as_ref(), Some(&source.source));
                     let conflict = match prepared.current_bytes() {
                         Some(bytes) => (compare(bytes, &source.source) != Comparison::Matches
-                            && !behind(pending.as_ref(), before.as_ref(), Some(&source.source)))
-                        .then_some("studio_differs"),
+                            && !lagging)
+                            .then_some("studio_differs"),
                         None => (normalise_for_compare(&source.source)
                             != normalise_for_compare(&input.content))
                         .then_some("studio_has_script"),
@@ -204,9 +210,9 @@ impl Handler for SyncWriteScript {
                     if let Some(reason) = conflict {
                         return Ok(report.studio_conflict(reason));
                     }
-                    true
+                    (true, lagging)
                 }
-                Readback::Missing => true,
+                Readback::Missing => (true, behind(pending.as_ref(), before.as_ref(), None)),
                 Readback::Failed(err) => {
                     warnings.push(Warning {
                         message: format!(
@@ -217,9 +223,15 @@ impl Handler for SyncWriteScript {
                         ),
                         resource: Some(resource.clone()),
                     });
-                    false
+                    (false, true)
                 }
             },
+        };
+        let carried = match &pending {
+            Some(pending) if still_behind && before.as_ref() == Some(&pending.revision) => {
+                pending.priors.clone()
+            }
+            _ => Vec::new(),
         };
 
         // Step 4: a dry run stops here.
@@ -249,10 +261,7 @@ impl Handler for SyncWriteScript {
             }
             Ok(WriteOutcome::Written { revision_after, .. }) => revision_after,
         };
-        let written = Written {
-            revision: after.clone(),
-            prior,
-        };
+        let written = Written::new(after.clone(), carried, replaced);
         memory.record_write(project_id, &path, written.clone());
         drop(guard);
 

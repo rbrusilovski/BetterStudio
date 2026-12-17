@@ -372,8 +372,9 @@ impl Assessed {
     }
 }
 
-/// Whether Studio's text is the text a pending write of this daemon replaced, while the file is
-/// still at the revision that write left (0009 rule 8, "behind").
+/// Whether Studio's text is a text a pending write of this daemon replaced (the write's own, or
+/// one an earlier write that Studio was still behind replaced), while the file is still at the
+/// revision that write left (0009 rule 8, "behind").
 pub fn behind(pending: Option<&Written>, current: Option<&Revision>, studio: Option<&str>) -> bool {
     let Some(pending) = pending else {
         return false;
@@ -381,11 +382,12 @@ pub fn behind(pending: Option<&Written>, current: Option<&Revision>, studio: Opt
     if current != Some(&pending.revision) {
         return false;
     }
-    match (&pending.prior, studio) {
+    let digest = studio.map(normalised_digest);
+    pending.priors.iter().any(|prior| match (prior, &digest) {
         (Prior::Created, None) => true,
-        (Prior::Text(digest), Some(text)) => *digest == normalised_digest(text),
+        (Prior::Text(replaced), Some(digest)) => replaced == digest,
         _ => false,
-    }
+    })
 }
 
 /// The state of a mapped file from its bytes now and what Studio returned (0009 rules 6–8).
@@ -456,10 +458,11 @@ mod tests {
 
     #[test]
     fn sync_behind_only_while_the_file_is_at_the_written_revision() {
-        let written = Written {
-            revision: file_revision(b"new\n"),
-            prior: Prior::Text(normalised_digest("old\n")),
-        };
+        let written = Written::new(
+            file_revision(b"new\n"),
+            Vec::new(),
+            Prior::Text(normalised_digest("old\n")),
+        );
         let at = Some(&written.revision);
         // Studio still has the replaced text, CRLF or not: behind.
         assert!(behind(Some(&written), at, Some("old")));
@@ -472,16 +475,32 @@ mod tests {
         assert!(!behind(Some(&written), Some(&other), Some("old\n")));
         assert!(!behind(None, at, Some("old\n")));
         // A created file is behind while Studio has no script.
-        let created = Written {
-            revision: file_revision(b"new\n"),
-            prior: Prior::Created,
-        };
+        let created = Written::new(file_revision(b"new\n"), Vec::new(), Prior::Created);
         assert!(behind(Some(&created), Some(&created.revision), None));
         assert!(!behind(Some(&created), Some(&created.revision), Some("x")));
-        let binary = Written {
-            revision: file_revision(b"new\n"),
-            prior: Prior::NotUtf8,
-        };
+        let binary = Written::new(file_revision(b"new\n"), Vec::new(), Prior::NotUtf8);
         assert!(!behind(Some(&binary), Some(&binary.revision), Some("x")));
+        // A second write while Studio was still behind the first: Studio holding either
+        // replaced text is lag; any other text is still a difference.
+        let second = Written::new(
+            file_revision(b"v2\n"),
+            written.priors.clone(),
+            Prior::Text(normalised_digest("new\n")),
+        );
+        let at = Some(&second.revision);
+        assert!(behind(Some(&second), at, Some("old\n")));
+        assert!(behind(Some(&second), at, Some("new\n")));
+        assert!(!behind(Some(&second), at, Some("someone typed\nold\n")));
+        assert!(!behind(Some(&second), at, None));
+        let after_create = Written::new(
+            file_revision(b"v2\n"),
+            created.priors.clone(),
+            Prior::Text(normalised_digest("new\n")),
+        );
+        assert!(behind(
+            Some(&after_create),
+            Some(&after_create.revision),
+            None
+        ));
     }
 }
