@@ -286,10 +286,17 @@ pub struct Foreground<'a> {
 
 impl<'a> Foreground<'a> {
     pub fn start(env: &'a Env) -> Self {
+        Self::start_with(env, &[])
+    }
+
+    /// As [`Foreground::start`], with `extra` environment variables after the test's own (so
+    /// one of them replaces the test's value).
+    pub fn start_with(env: &'a Env, extra: &[(&str, &str)]) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_betterstudio"));
         command
             .args(["daemon", "run"])
             .envs(env.vars())
+            .envs(extra.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -711,4 +718,39 @@ pub fn file_revision_of(bytes: &[u8]) -> String {
     betterstudio_adapter_filesystem::file_revision(bytes)
         .as_str()
         .to_string()
+}
+
+/// Removes the fields decision 0008 rule 14 lets differ between the two front doors' envelopes
+/// for the same request, and nothing else: revisions issued by different reads,
+/// `daemon.status`' uptime and session count, `project.info`'s session and access, and
+/// `sync.status` entries' revisions.
+pub fn normalize_envelope(operation: &str, mut envelope: Value) -> Value {
+    let top = envelope.as_object_mut().expect("an envelope is an object");
+    top.remove("revision_before");
+    top.remove("revision_after");
+    if let Some(output) = top.get_mut("output").and_then(Value::as_object_mut) {
+        output.remove("revision");
+        match operation {
+            "daemon.status" => {
+                output.remove("uptime_seconds");
+                output.remove("sessions");
+            }
+            "project.info" => {
+                output.remove("session");
+                output.remove("access");
+            }
+            "sync.status" => {
+                for instance in output
+                    .get_mut("instances")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    instance.as_object_mut().unwrap().remove("revision");
+                }
+            }
+            _ => {}
+        }
+    }
+    envelope
 }

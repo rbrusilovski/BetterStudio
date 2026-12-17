@@ -30,7 +30,11 @@ pub const FAMILIES: [(&str, &str); 4] = [
         "Changes the open Roblox Studio place. Studio can undo a change; BetterStudio can't. \
          Read the instance with scene_read's studio.read first and pass the revision it returned \
          as expected_revision, so a change made by anyone else since stops the write \
-         (stale_revision). dry_run reports what would change and applies nothing.",
+         (stale_revision). dry_run reports what would change and applies nothing. If the \
+         daemon connection breaks mid-change, this server asks the same daemon for the result by \
+         the change's idempotency key and never sends it to a restarted daemon: that answer is \
+         not_connected, outcome unknown, with a studio.read of the instance in \
+         details.readback.",
     ),
     (
         "script_change",
@@ -45,7 +49,10 @@ pub const FAMILIES: [(&str, &str); 4] = [
          can run as mapped); never verified. A timeout is partially_applied: the file stays \
          written, so check again before writing more. Git, or Studio's own undo for what the \
          sync tool applied, are how a person takes a change back; BetterStudio can't. dry_run \
-         reports what would change and writes nothing.",
+         reports what would change and writes nothing. If the daemon connection breaks \
+         mid-write, this server asks the same daemon for the result by the write's idempotency \
+         key and never sends it to a restarted daemon: that answer is not_connected, outcome \
+         unknown, with a sync.check of the file in details.readback.",
     ),
 ];
 

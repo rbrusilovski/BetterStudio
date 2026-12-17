@@ -51,6 +51,11 @@ pub fn summarize(result: &OperationResult) -> String {
     for error in &result.errors {
         let _ = writeln!(text, "error ({}): {}", name_of(&error.code), error.message);
     }
+    // A conflict names the read that settles it, from its report's `next` (decision 0010
+    // rules 5 and 20).
+    for hint in super::readback::conflict_hints(result) {
+        let _ = writeln!(text, "{hint}");
+    }
     if result.status == Status::PartiallyApplied
         || result
             .changes

@@ -18,38 +18,10 @@ use betterstudio_sdk::frontdoor::{exit, mcp_family};
 use serde_json::{Value, json};
 use support::*;
 
-/// Removes the fields decision 0008 rule 14 lets differ per session or per run, and nothing
-/// else: revisions issued by different reads, `daemon.status`' uptime and session count, and
-/// `project.info`'s session and access.
-fn normalize(operation: &str, mut envelope: Value) -> Value {
-    let top = envelope.as_object_mut().expect("an envelope is an object");
-    top.remove("revision_before");
-    top.remove("revision_after");
-    if let Some(output) = top.get_mut("output").and_then(Value::as_object_mut) {
-        output.remove("revision");
-        match operation {
-            "daemon.status" => {
-                output.remove("uptime_seconds");
-                output.remove("sessions");
-            }
-            "project.info" => {
-                output.remove("session");
-                output.remove("access");
-            }
-            "sync.status" => {
-                for instance in output
-                    .get_mut("instances")
-                    .and_then(Value::as_array_mut)
-                    .into_iter()
-                    .flatten()
-                {
-                    instance.as_object_mut().unwrap().remove("revision");
-                }
-            }
-            _ => {}
-        }
-    }
-    envelope
+/// Removes the fields decision 0008 rule 14 lets differ, and nothing else (shared with the
+/// gate suite's F8 in `reconnect.rs`).
+fn normalize(operation: &str, envelope: Value) -> Value {
+    normalize_envelope(operation, envelope)
 }
 
 /// One request, as both front doors take it.

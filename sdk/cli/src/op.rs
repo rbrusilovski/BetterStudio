@@ -60,6 +60,7 @@ fn parse_list(
                 .map_or(ErrorCode::Internal, |e| e.code),
             message: summarize(result),
             exit: exit::exit_code(result),
+            details: None,
         });
     }
     serde_json::from_value(output.clone().unwrap_or_default()).map_err(|err| {
@@ -162,6 +163,7 @@ pub async fn describe(out: Output, args: DescribeArgs) -> u8 {
                     .unwrap_or_default()
             ),
             exit: exit::INVALID,
+            details: None,
         };
         return out.fail(&err);
     };
@@ -300,13 +302,16 @@ async fn run_inner(out: Output, args: RunArgs) -> Result<u8, FrontDoorError> {
     }
 
     let request = invocation.to_request(&client);
-    // A change whose connection broke or timed out after sending may have applied: exit 4,
-    // read back before trying again (Rik's call, 2026-12-16). A read stays exit 3.
+    // A change whose connection broke or timed out after sending may have applied: exit 4, with
+    // the read that settles it (Rik's call, 2026-12-16; decision 0010 rule 20). The CLI never
+    // sends it again. A read stays exit 3.
     // Wait as long as the daemon may take: the operation's deadline plus 10 s (rule 18).
     let raw = client
         .call_raw_within(&request, read_timeout(descriptor.as_ref()))
         .await
-        .map_err(|err| FrontDoorError::after_sending(&err, &args.name, changing))?;
+        .map_err(|err| {
+            FrontDoorError::after_sending(&err, &args.name, &invocation.input, changing)
+        })?;
     let hint = matches!(filled, Filled::FromChoice(_))
         && raw
             .result
@@ -351,6 +356,7 @@ async fn run_daemon_operation(
             code: ErrorCode::PermissionDenied,
             message,
             exit: exit::REFUSED,
+            details: None,
         });
     }
     let request = invocation.to_control_request(&control);

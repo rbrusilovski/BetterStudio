@@ -66,12 +66,16 @@ pub fn instructions(read_only: bool) -> String {
          sync.check before writing it with script_change. structuredContent is BetterStudio's result \
          envelope; isError is true when its status is `failed`. A result whose status is \
          `partially_applied`, or with a change whose state is `unknown`, needs a read before \
-         you build on it. When a call reports `not_connected` because the daemon connection \
-         broke, the next call opens a new session, but whether the broken request ran is \
-         unknown: only read-only tools (`project`, `scene_read`, `describe_operation`) may \
-         simply be called again. After a broken scene_change, call scene_read to see what \
-         happened before trying the change again, and after a broken script_change, call \
-         sync.check.",
+         you build on it. A `stale_revision` error's details is a conflict report whose `next` \
+         names the read that shows what is there now. If the daemon connection breaks, this \
+         server sends a read-only call once more on a new session; a change it sends with an \
+         idempotency key (yours, or one it makes) and asks the same daemon for its result by \
+         that key, but it never sends a change to a restarted daemon: then the call reports \
+         `not_connected`, the outcome is unknown, and details.readback holds a read of what is \
+         there now (studio.read after scene_change, sync.check after script_change). Only \
+         read-only tools (`project`, `scene_read`, `describe_operation`) may simply be called \
+         again. After a broken scene_change, call scene_read to see what happened before trying \
+         the change again, and after a broken script_change, call sync.check.",
     );
     if read_only {
         text.push_str(
@@ -137,8 +141,8 @@ impl Server {
         }
         invocation.dry_run = call.dry_run;
         // A read whose connection turned out to be broken is sent once more on a new session:
-        // it changes nothing, so sending it again is safe. A change is never sent twice, and one
-        // whose connection broke after sending says its outcome is unknown.
+        // it changes nothing, so sending it again is safe. A change is sent again only to the
+        // same daemon run with the same idempotency key (decision 0010 rule 19).
         match daemon.call(&invocation, &descriptor).await {
             Ok(raw) => {
                 let choose_again =

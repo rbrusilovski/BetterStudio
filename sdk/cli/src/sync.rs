@@ -231,6 +231,7 @@ fn refused(code: ErrorCode, message: impl Into<String>) -> FrontDoorError {
         code,
         message: message.into(),
         exit: exit::exit_code_for_error(code),
+        details: None,
     }
 }
 

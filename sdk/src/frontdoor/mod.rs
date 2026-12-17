@@ -11,11 +11,14 @@
 //! - [`summarize`]: the short human text for a result, which the CLI prints and the MCP server
 //!   returns as a tool result's text (0008 rule 14).
 //! - [`mcp_family`]: which MCP tool family an operation belongs to, if any (0008 rule 13).
+//! - [`readback`]: the read that settles a change whose outcome is unknown or that conflicted
+//!   (decision 0010 rules 19 and 20).
 //!
 //! Nothing here depends on `betterstudio-core`: front doors reach the daemon only through the
 //! channel, and logic that needs the daemon's state is a daemon operation.
 
 pub mod exit;
+pub mod readback;
 pub mod reports;
 pub mod studio;
 mod summary;
@@ -44,6 +47,9 @@ pub struct FrontDoorError {
     pub message: String,
     /// The exit code (decision 0008 rule 6).
     pub exit: u8,
+    /// More for programs, shown as the JSON error's `details`: the MCP server's readback after
+    /// a change whose daemon restarted (`{"readback": …}`, decision 0010 rule 19). Usually none.
+    pub details: Option<Value>,
 }
 
 impl FrontDoorError {
@@ -53,6 +59,7 @@ impl FrontDoorError {
             code: ErrorCode::InvalidRequest,
             message: message.into(),
             exit: exit::INVALID,
+            details: None,
         }
     }
 
@@ -62,6 +69,7 @@ impl FrontDoorError {
             code: ErrorCode::Internal,
             message: message.into(),
             exit: exit::FAILED,
+            details: None,
         }
     }
 
@@ -85,21 +93,29 @@ impl FrontDoorError {
             code: exit::error_code_for(err),
             message,
             exit: exit::exit_code_for(err),
+            details: None,
         }
     }
 
-    /// A client failure after `operation`'s request was sent. A changing request (`changing`)
-    /// whose connection broke or timed out may have applied: that is `not_connected` with exit 4
-    /// (needs a readback, Rik's call 2026-12-16) and a message saying the outcome is unknown and
-    /// to read back before trying again. Anything else is [`Self::client`].
-    pub fn after_sending(err: &ClientError, operation: &str, changing: bool) -> Self {
+    /// A client failure after `operation`'s request, with `input`, was sent. A changing request
+    /// (`changing`) whose connection broke or timed out may have applied: that is
+    /// `not_connected` with exit 4 (needs a readback, Rik's call 2026-12-16) and a message
+    /// saying the outcome is unknown, that it wasn't sent again, and which read settles it, built
+    /// from the request's own input (decision 0010 rule 20). Anything else is [`Self::client`].
+    pub fn after_sending(
+        err: &ClientError,
+        operation: &str,
+        input: &Value,
+        changing: bool,
+    ) -> Self {
         let mut front = Self::client(err);
         if changing && exit::outcome_unknown(err) {
             front.exit = exit::exit_code_after_sending(err, changing);
             front.message = format!(
                 "the connection to the BetterStudio daemon broke after {operation} was sent \
-                 ({err}); its outcome is unknown: the change may have applied. Read back what it \
-                 changes (for example with studio.read) before trying it again."
+                 ({err}); its outcome is unknown: the change may have applied, and it was not \
+                 sent again. Before trying it again, {}.",
+                readback::unknown_outcome_hint(operation, input)
             );
         }
         front
@@ -111,6 +127,7 @@ impl FrontDoorError {
             error: reports::ErrorBody {
                 code: self.code,
                 message: self.message.clone(),
+                details: self.details.clone(),
             },
         }
     }
@@ -351,18 +368,43 @@ mod tests {
 
     #[test]
     fn a_broken_change_says_its_outcome_is_unknown_and_to_read_back() {
-        let changed =
-            FrontDoorError::after_sending(&ClientError::Closed, "studio.set_properties", true);
+        let input = json!({ "studio_id": "s1", "path": "W.P", "properties": { "X": 1 } });
+        let changed = FrontDoorError::after_sending(
+            &ClientError::Closed,
+            "studio.set_properties",
+            &input,
+            true,
+        );
         assert_eq!(changed.exit, exit::NEEDS_READBACK);
         assert_eq!(changed.code, ErrorCode::NotConnected);
         assert!(changed.message.contains("outcome is unknown"), "{changed}");
-        assert!(changed.message.contains("studio.read"), "{changed}");
-        let read = FrontDoorError::after_sending(&ClientError::Closed, "studio.read", false);
+        assert!(
+            changed
+                .message
+                .contains("betterstudio op run studio.read --input"),
+            "{changed}"
+        );
+        let script = json!({ "path": "src/a.luau", "content": "x" });
+        let changed = FrontDoorError::after_sending(
+            &ClientError::Timeout,
+            "sync.write_script",
+            &script,
+            true,
+        );
+        assert_eq!(changed.exit, exit::NEEDS_READBACK);
+        assert!(
+            changed
+                .message
+                .contains(r#"betterstudio op run sync.check --input '{"paths":["src/a.luau"]}'"#),
+            "{changed}"
+        );
+        let read =
+            FrontDoorError::after_sending(&ClientError::Closed, "studio.read", &input, false);
         assert_eq!(read, FrontDoorError::client(&ClientError::Closed));
         assert_eq!(read.exit, exit::DAEMON_UNREACHABLE);
         let malformed = ClientError::Malformed("x".into());
         assert_eq!(
-            FrontDoorError::after_sending(&malformed, "studio.set_properties", true),
+            FrontDoorError::after_sending(&malformed, "studio.set_properties", &input, true),
             FrontDoorError::client(&malformed)
         );
     }

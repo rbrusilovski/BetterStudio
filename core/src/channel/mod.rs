@@ -477,6 +477,18 @@ async fn connection<S>(
         };
         match next {
             Ok(Some(frame)) => {
+                #[cfg(feature = "test-support")]
+                let cut = test_cut::cut_for(&peer, &frame);
+                #[cfg(feature = "test-support")]
+                if cut == Some(test_cut::Cut::During)
+                    && let Peer::Session(guard) = &peer
+                {
+                    // Run the request to its end without waiting, and close the connection now.
+                    let dispatcher = Arc::clone(&dispatcher);
+                    let session = Arc::clone(&guard.session);
+                    tokio::task::spawn_blocking(move || dispatcher.handle(&session, &frame));
+                    return;
+                }
                 let ran = {
                     let dispatcher = Arc::clone(&dispatcher);
                     match &peer {
@@ -501,6 +513,12 @@ async fn connection<S>(
                          made changes, so read back before retrying",
                     )
                 });
+                #[cfg(feature = "test-support")]
+                if cut == Some(test_cut::Cut::After) {
+                    // The request ran to its end and its key holds the result; the answer is
+                    // never written.
+                    return;
+                }
                 if !write_frame(&mut stream, &result).await {
                     return;
                 }
@@ -581,6 +599,54 @@ fn error(code: ErrorCode, message: &str) -> OperationError {
         resource: None,
         details: None,
         retriable: false,
+    }
+}
+
+/// Test-only (the `test-support` feature; never in a shipped daemon): cuts a session's
+/// connection around one request, as a broken network would, so the front doors' resend rule
+/// (decision 0010 rule 19) can be tested against a real daemon. `BETTERSTUDIO_TEST_CUT=<operation>
+/// :after` closes the connection once that operation's handler has finished, without writing
+/// its result (its idempotency key holds it); `<operation>:during` starts the handler and closes
+/// the connection at once, leaving it running. Each acts on the first such request (not a dry
+/// run) in the daemon's life, once.
+#[cfg(feature = "test-support")]
+mod test_cut {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::Peer;
+
+    /// The environment variable that asks for a cut.
+    const VAR: &str = "BETTERSTUDIO_TEST_CUT";
+
+    /// When to cut.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Cut {
+        After,
+        During,
+    }
+
+    /// The cut to make for `frame` on `peer`, if this is the request the variable names and no
+    /// cut was made yet.
+    pub(super) fn cut_for(peer: &Peer, frame: &[u8]) -> Option<Cut> {
+        static DONE: AtomicBool = AtomicBool::new(false);
+        if !matches!(peer, Peer::Session(_)) || DONE.load(Ordering::SeqCst) {
+            return None;
+        }
+        let wanted = std::env::var(VAR).ok()?;
+        let (operation, when) = wanted.split_once(':')?;
+        let cut = match when {
+            "after" => Cut::After,
+            "during" => Cut::During,
+            _ => return None,
+        };
+        let request: serde_json::Value = serde_json::from_slice(frame).ok()?;
+        let named = request["operation"]["name"].as_str() == Some(operation);
+        let dry_run = request["dry_run"].as_bool().unwrap_or(false);
+        if !named || dry_run || DONE.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        eprintln!("betterstudio-daemon: test cut: closing the connection {when} {operation}");
+        Some(cut)
     }
 }
 
