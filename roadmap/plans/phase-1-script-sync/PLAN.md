@@ -112,8 +112,8 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 6.2 | Live run on macOS (Rik) | [x] | 2026-12-16 at 7e89b39, evidence/macos-2026-12-16/: A and B PASS; Q2 FAIL fixed 03c56db, live re-run PASS (q2-rerun/: exit 0 integrated, q2c integrated); r0 INCONCLUSIVE (page order, fixed 36068f5) |
 | 6.3 | Live run on Windows | [~] | NOT RUN: Rik's call 2026-12-16 to go ahead without it; Tay's results to follow (Rik) |
 | 7.1 | Full local check and push | [x] | CHAIN-OK at 22824b5: 641 passed; preserve_order 48 passed; schemas up to date |
-| 7.2 | Open the PR (or finish the draft) | [x] | PR #16, body final, completes 1.6 |
-| 7.3 | Boss review and deep PR review (standard) | [~] | checklist 12/12; PR ready, CI green at a09b59c; deep review requested from the review thread |
+| 7.2 | Open the PR (or finish the draft) | [x] | PR #16, body final, completes 1.6 (Windows run 6.3 not run: Rik's call 2026-12-16 "go ahead, i will get you tays results later") |
+| 7.3 | Boss review and deep PR review (standard) | [~] | deep review at 06318b7: changes required (pr-review_BetterStudio_16_06318b7.md); all 8 fixes done (fe906b5..be34809); re-review requested |
 | 7.4 | Update the progress sheet | [x] | row 1.6 read back: Agent committed (waiting for review), Rik, PR #16, Dec 16, 2026 |
 | 7.5 | Hand off to Tay and close out | [ ] | |
 
@@ -182,3 +182,4 @@ Stated defaults, not yet settled by a person. Decision 0009 records each one, an
 | 2026-12-16 | Rik chose: `sync map` keeps refusing an overlapping or same-target entry with a fix-it message (as built, 0009 rule 13 unchanged) | decision card |
 | 2026-12-16 | macOS live run: empty-script `script_read` reply read as empty source (03c56db); 0009 rule 7 gains Q1–Q3 and trailing-newline facts and Script Sync's undo waypoint (70f6a23); LIVE.md fixes (36068f5) | Rik's live run |
 | 2026-12-16 | Rik's call: go ahead without the Windows run (6.3); Tay's results follow later | Rik |
+| 2026-12-16 | Deep review fixes: lagging second write no longer stale (58e6a84), front doors wait 30 s + wait_seconds for a script write (32ca19a), `sync map` uses the loader's mapping check (b971ca5, b08ffe3), `git status --untracked-files=all` (fe906b5), new tests; 0009 rules 8, 9, 10, 11, 13 follow | PR 16 review |
