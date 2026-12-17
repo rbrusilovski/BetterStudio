@@ -1,8 +1,8 @@
 //! Read-only Git status (decision 0009 rule 10; roadmap 1.6 plan, Phase 3.4). Every test name
 //! starts with `git_` so the phase's command selects them.
 //!
-//! The tests make their own repositories with `git init`. If `git` isn't installed they say so and
-//! return; CI's Windows and macOS images and the Linux sandbox have it.
+//! The tests make their own repositories with `git init`. If `git` isn't installed they fail on CI
+//! (the `CI` variable set; CI's Windows and macOS images have it), and locally say so and return.
 
 mod support;
 
@@ -35,10 +35,17 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+/// Whether `git` can run. Every CI runner has it, so on CI (the `CI` variable set, as GitHub
+/// Actions sets it) a missing `git` fails the test instead of skipping it; only a local run
+/// without `git` skips, and says so.
 fn have_git() -> bool {
     let found = Command::new("git").arg("--version").output().is_ok();
     if !found {
-        eprintln!("SKIPPED: `git` isn't installed on this runner");
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "`git` isn't installed, but CI is set: every CI runner has git, so this test must run"
+        );
+        eprintln!("SKIPPED: `git` isn't installed on this machine (not on CI, so not a failure)");
     }
     found
 }
