@@ -1,0 +1,1 @@
+{"command":"status","side_effects":"read_only","outcome":"running","daemon_version":"0.0.0","status":{"daemon_run":"eaa143ee04d94e42aeacfb4501ae46e6","daemon_version":"0.0.0","envelope_version":1,"sessions":0,"uptime_seconds":0}}
