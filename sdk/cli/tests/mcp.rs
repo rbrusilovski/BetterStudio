@@ -479,36 +479,98 @@ fn mcp_tools_script_change_from_a_read_only_server_is_permission_denied() {
 }
 
 // PR 16 review, must-fix 2: a script write at the longest wait (30 s) whose sync tool never
-// delivers answers partially_applied with timeout through the MCP server's real read timeout,
-// instead of the server giving up first and saying the outcome is unknown.
+// delivers answers partially_applied with timeout through each front door's real read timeout
+// (the usual 30 s plus the wait), instead of the front door giving up first and saying the
+// outcome is unknown. Only a wait of 30 s proves that, since a shorter one ends inside the usual
+// 30 s, so the CLI's write and the MCP server's run at once, on two files of one project, against
+// one daemon: both still take their full 30 s, and the test takes about 30 s instead of a minute
+// (PR 16 re-review nit).
 #[test]
-fn mcp_tools_script_change_at_the_longest_wait_is_partially_applied() {
+fn mcp_tools_script_change_and_the_cli_at_the_longest_wait_are_partially_applied() {
+    const NEW_SCRIPT: &str = "scripts/ServerScriptService/LongWait.luau";
     let mut env = Env::with_scenario("normal,sync_never");
     let project = connected_project();
+    let folder = project.path();
     let holder = tempfile::tempdir().unwrap();
-    map_logic_script(&mut env, project.path(), holder.path());
+    map_logic_script(&mut env, folder, holder.path());
     let daemon = Foreground::start(&env);
-    runtime().block_on(async {
-        let mcp = env.mcp(project.path(), &[]).await;
-        let content = format!("-- edited\n{LOGIC_SCRIPT_SOURCE}");
-        let change = json!({
-            "operation": "sync.write_script",
-            "input": { "path": LOGIC_SCRIPT, "content": content, "wait_seconds": 30 },
-            "expected_revision": file_revision_of(LOGIC_SCRIPT_SOURCE.as_bytes()),
+    let p = arg(folder);
+    let cli_content = format!("-- edited\n{LOGIC_SCRIPT_SOURCE}");
+    let cli_input =
+        json!({ "path": LOGIC_SCRIPT, "content": cli_content, "wait_seconds": 30 }).to_string();
+    let expected = file_revision_of(LOGIC_SCRIPT_SOURCE.as_bytes());
+    let mcp_content = "return 'long wait'\n";
+    let (cli, mcp_took) = std::thread::scope(|scope| {
+        let cli = scope.spawn(|| {
+            let started = Instant::now();
+            let run = env.cli_within(
+                LONG_TIMEOUT,
+                &[
+                    "op",
+                    "run",
+                    "sync.write_script",
+                    "--write",
+                    "--json",
+                    "--input",
+                    &cli_input,
+                    "--expected-revision",
+                    &expected,
+                    "--project",
+                    &p,
+                ],
+            );
+            (run, started.elapsed())
         });
-        let started = Instant::now();
-        let result = mcp
-            .try_call_within(LONG_TIMEOUT, "script_change", change)
-            .await
-            .expect("script_change answered");
-        assert!(started.elapsed() >= Duration::from_secs(30));
-        assert_eq!(result.is_error, Some(false), "{result:?}");
-        let envelope = structured(&result);
-        assert_eq!(envelope["status"], "partially_applied", "{result:?}");
-        assert_eq!(envelope["errors"][0]["code"], "timeout");
-        assert_eq!(envelope["changes"][0]["state"], "written");
-        mcp.close().await;
+        let mcp_took = runtime().block_on(async {
+            let mcp = env.mcp(folder, &[]).await;
+            let change = json!({
+                "operation": "sync.write_script",
+                "input": { "path": NEW_SCRIPT, "content": mcp_content, "wait_seconds": 30 },
+            });
+            let started = Instant::now();
+            let result = mcp
+                .try_call_within(LONG_TIMEOUT, "script_change", change)
+                .await
+                .expect("script_change answered");
+            let took = started.elapsed();
+            assert_eq!(result.is_error, Some(false), "{result:?}");
+            let envelope = structured(&result);
+            assert_eq!(envelope["status"], "partially_applied", "{result:?}");
+            assert_eq!(envelope["errors"][0]["code"], "timeout");
+            assert_eq!(envelope["changes"][0]["state"], "written");
+            assert_eq!(envelope["changes"][0]["kind"], "created");
+            mcp.close().await;
+            took
+        });
+        (cli.join().unwrap(), mcp_took)
     });
+    assert!(mcp_took >= Duration::from_secs(30), "{mcp_took:?}");
+    assert_eq!(
+        std::fs::read(folder.join(NEW_SCRIPT)).unwrap(),
+        mcp_content.as_bytes()
+    );
+
+    let (run, cli_took) = cli;
+    assert_eq!(run.code, 4, "{run:?}");
+    let envelope = run.envelope();
+    assert_eq!(
+        envelope.status,
+        betterstudio_protocol::Status::PartiallyApplied,
+        "{run:?}"
+    );
+    assert_eq!(
+        envelope.errors[0].code,
+        betterstudio_protocol::ErrorCode::Timeout
+    );
+    assert_eq!(
+        envelope.changes[0].state,
+        betterstudio_protocol::ChangeState::Written
+    );
+    assert!(cli_took >= Duration::from_secs(30), "{cli_took:?}");
+    assert_eq!(
+        std::fs::read(folder.join(LOGIC_SCRIPT)).unwrap(),
+        cli_content.as_bytes()
+    );
     daemon.stop();
 }
 

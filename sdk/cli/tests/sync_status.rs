@@ -634,51 +634,6 @@ fn sync_status_lists_mapped_scripts_and_the_last_check() {
     daemon.stop();
 }
 
-// PR 16 review, must-fix 2: a script write at the longest wait (30 s) whose sync tool never
-// delivers answers partially_applied with timeout through the CLI's real read timeout (exit 4),
-// instead of the CLI giving up first and reporting an unknown outcome.
-#[test]
-fn sync_write_at_the_longest_wait_is_partially_applied_through_the_cli() {
-    let mut env = Env::with_scenario("normal,sync_never");
-    let project = connected_project();
-    let folder = project.path();
-    let holder = tempfile::tempdir().unwrap();
-    map_logic_script(&mut env, folder, holder.path());
-    let daemon = Foreground::start(&env);
-    let p = arg(folder);
-    let content = format!("-- edited\n{LOGIC_SCRIPT_SOURCE}");
-    let input = json!({ "path": LOGIC_SCRIPT, "content": content, "wait_seconds": 30 }).to_string();
-    let expected = file_revision_of(LOGIC_SCRIPT_SOURCE.as_bytes());
-    let started = std::time::Instant::now();
-    let run = env.cli_within(
-        LONG_TIMEOUT,
-        &[
-            "op",
-            "run",
-            "sync.write_script",
-            "--write",
-            "--json",
-            "--input",
-            &input,
-            "--expected-revision",
-            &expected,
-            "--project",
-            &p,
-        ],
-    );
-    let took = started.elapsed();
-    assert_eq!(run.code, 4, "{run:?}");
-    let envelope = run.envelope();
-    assert_eq!(envelope.status, Status::PartiallyApplied, "{run:?}");
-    assert_eq!(
-        envelope.errors[0].code,
-        betterstudio_protocol::ErrorCode::Timeout
-    );
-    assert_eq!(envelope.changes[0].state, ChangeState::Written);
-    assert!(took >= std::time::Duration::from_secs(30), "{took:?}");
-    assert_eq!(
-        std::fs::read(folder.join(LOGIC_SCRIPT)).unwrap(),
-        content.as_bytes()
-    );
-    daemon.stop();
-}
+// PR 16 review, must-fix 2: a script write at the longest wait (30 s) through the CLI is
+// tested in `mcp.rs`, alongside the MCP server's, so the two 30 s waits run at once
+// (`mcp_tools_script_change_and_the_cli_at_the_longest_wait_are_partially_applied`).
