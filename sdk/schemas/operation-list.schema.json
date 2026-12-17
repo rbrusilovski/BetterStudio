@@ -59,6 +59,15 @@
           "description": "What it costs to run, for people: time, money, quota or load.",
           "type": "string"
         },
+        "deadline_seconds": {
+          "description": "The longest the operation can take for any input, in seconds, measured by the daemon\nfrom when its handler starts (decision 0010 rule 16): the daemon answers by then. Every\noperation that isn't `read_only` has one; a front door waits this plus 10 s for its\nresult, and the usual 30 s for an operation without one.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "description": {
           "description": "What it does, in one line.",
           "type": "string"
