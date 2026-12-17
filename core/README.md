@@ -83,4 +83,6 @@ cargo test --workspace --locked --test conflict_reconnect           # Phase 1's 
 
 `--features test-support` (on for this crate's own tests and the CLI's) also builds a test-only hook that cuts a session's connection around one request (`BETTERSTUDIO_TEST_CUT=<operation>:after|during`), for the front doors' resend tests; no shipped daemon has it.
 
+A real Studio, a killed `StudioMCP`, a reopened place, Rojo and Claude Code are checked by hand with [`LIVE.md`](LIVE.md).
+
 `channel::windows::` tests run only on Windows and `channel::unix::` tests only on macOS and Linux; CI runs both.
