@@ -1,0 +1,285 @@
+{
+  "answers": {
+    "answered_before_cut": [
+      false,
+      false,
+      false
+    ],
+    "file": "D4-write-cut-at-send.json",
+    "outcomes": [
+      "not_landed",
+      "not_landed",
+      "landed"
+    ],
+    "readback_ms": [
+      110,
+      112,
+      128
+    ],
+    "undo_presses_that_changed_transparency": 3
+  },
+  "completed": true,
+  "cut_after_ms": 0,
+  "launch": "default: StudioMCP",
+  "os": "macos",
+  "test": "D4-write-cut-at-send",
+  "tries": [
+    {
+      "before": {
+        "changed_since_last_read": false,
+        "class_name": "Part",
+        "ms": 99,
+        "ok": true,
+        "revision": "studio:9fe0a460ce194630ba40773415ba715c:1",
+        "transparency": 0,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      },
+      "cut": {
+        "answer_before_cut": null,
+        "cut_after_ms": 1,
+        "request_written": true,
+        "written_after_ms": 0
+      },
+      "outcome": "not_landed",
+      "readback": {
+        "changed_since_last_read": false,
+        "class_name": "Part",
+        "ms": 110,
+        "ok": true,
+        "revision": "studio:9fe0a460ce194630ba40773415ba715c:2",
+        "transparency": 0,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      },
+      "server_restarted_for_readback": true,
+      "value": 0.15,
+      "write": {
+        "acknowledgement": "none",
+        "changes": [
+          {
+            "kind": "modified",
+            "resource": {
+              "id": "<studio-id-2>:54312ab6-a00e-6fc0-0b30-90f9000008e3#Transparency",
+              "kind": "studio_property"
+            },
+            "state": "unknown"
+          }
+        ],
+        "errors": [
+          {
+            "code": "not_connected",
+            "details": {
+              "stage": "tools/call execute_luau",
+              "transport": "cut off by a test hook"
+            },
+            "message": "Lost the connection to Studio's MCP server during tools/call execute_luau; the next request starts it again.",
+            "retriable": true
+          }
+        ],
+        "has_revision_after": false,
+        "has_revision_before": true,
+        "output": {
+          "path": "Workspace.FixtureLab.RoundTrip",
+          "properties": [
+            {
+              "property": "Transparency",
+              "state": "unknown"
+            }
+          ],
+          "resource": {
+            "id": "<studio-id-2>:54312ab6-a00e-6fc0-0b30-90f9000008e3",
+            "kind": "studio_instance"
+          },
+          "studio_id": "<studio-id-2>",
+          "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+        },
+        "status": "failed",
+        "warnings": []
+      }
+    },
+    {
+      "before": {
+        "changed_since_last_read": true,
+        "class_name": "Part",
+        "ms": 100,
+        "ok": true,
+        "revision": "studio:9fe0a460ce194630ba40773415ba715c:3",
+        "transparency": 0.15000000596046448,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      },
+      "cut": {
+        "answer_before_cut": null,
+        "cut_after_ms": 1,
+        "request_written": true,
+        "written_after_ms": 0
+      },
+      "outcome": "not_landed",
+      "readback": {
+        "changed_since_last_read": false,
+        "class_name": "Part",
+        "ms": 112,
+        "ok": true,
+        "revision": "studio:9fe0a460ce194630ba40773415ba715c:4",
+        "transparency": 0.15000000596046448,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      },
+      "server_restarted_for_readback": true,
+      "value": 0.35,
+      "write": {
+        "acknowledgement": "none",
+        "changes": [
+          {
+            "kind": "modified",
+            "resource": {
+              "id": "<studio-id-2>:54312ab6-a00e-6fc0-0b30-90f9000008e3#Transparency",
+              "kind": "studio_property"
+            },
+            "state": "unknown"
+          }
+        ],
+        "errors": [
+          {
+            "code": "not_connected",
+            "details": {
+              "stage": "tools/call execute_luau",
+              "transport": "cut off by a test hook"
+            },
+            "message": "Lost the connection to Studio's MCP server during tools/call execute_luau; the next request starts it again.",
+            "retriable": true
+          }
+        ],
+        "has_revision_after": false,
+        "has_revision_before": true,
+        "output": {
+          "path": "Workspace.FixtureLab.RoundTrip",
+          "properties": [
+            {
+              "property": "Transparency",
+              "state": "unknown"
+            }
+          ],
+          "resource": {
+            "id": "<studio-id-2>:54312ab6-a00e-6fc0-0b30-90f9000008e3",
+            "kind": "studio_instance"
+          },
+          "studio_id": "<studio-id-2>",
+          "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+        },
+        "status": "failed",
+        "warnings": []
+      }
+    },
+    {
+      "before": {
+        "changed_since_last_read": true,
+        "class_name": "Part",
+        "ms": 99,
+        "ok": true,
+        "revision": "studio:9fe0a460ce194630ba40773415ba715c:5",
+        "transparency": 0.3499999940395355,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      },
+      "cut": {
+        "answer_before_cut": null,
+        "cut_after_ms": 1,
+        "request_written": true,
+        "written_after_ms": 0
+      },
+      "outcome": "landed",
+      "readback": {
+        "changed_since_last_read": false,
+        "class_name": "Part",
+        "ms": 128,
+        "ok": true,
+        "revision": "studio:9fe0a460ce194630ba40773415ba715c:6",
+        "transparency": 0.550000011920929,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      },
+      "server_restarted_for_readback": true,
+      "value": 0.55,
+      "write": {
+        "acknowledgement": "none",
+        "changes": [
+          {
+            "kind": "modified",
+            "resource": {
+              "id": "<studio-id-2>:54312ab6-a00e-6fc0-0b30-90f9000008e3#Transparency",
+              "kind": "studio_property"
+            },
+            "state": "unknown"
+          }
+        ],
+        "errors": [
+          {
+            "code": "not_connected",
+            "details": {
+              "stage": "tools/call execute_luau",
+              "transport": "cut off by a test hook"
+            },
+            "message": "Lost the connection to Studio's MCP server during tools/call execute_luau; the next request starts it again.",
+            "retriable": true
+          }
+        ],
+        "has_revision_after": false,
+        "has_revision_before": true,
+        "output": {
+          "path": "Workspace.FixtureLab.RoundTrip",
+          "properties": [
+            {
+              "property": "Transparency",
+              "state": "unknown"
+            }
+          ],
+          "resource": {
+            "id": "<studio-id-2>:54312ab6-a00e-6fc0-0b30-90f9000008e3",
+            "kind": "studio_instance"
+          },
+          "studio_id": "<studio-id-2>",
+          "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+        },
+        "status": "failed",
+        "warnings": []
+      }
+    }
+  ],
+  "undo_presses": [
+    {
+      "changed": true,
+      "press": 1,
+      "read": {
+        "changed_since_last_read": true,
+        "class_name": "Part",
+        "ms": 88,
+        "ok": true,
+        "revision": "studio:9fe0a460ce194630ba40773415ba715c:7",
+        "transparency": 0.3499999940395355,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      }
+    },
+    {
+      "changed": true,
+      "press": 2,
+      "read": {
+        "changed_since_last_read": true,
+        "class_name": "Part",
+        "ms": 87,
+        "ok": true,
+        "revision": "studio:9fe0a460ce194630ba40773415ba715c:8",
+        "transparency": 0.15000000596046448,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      }
+    },
+    {
+      "changed": true,
+      "press": 3,
+      "read": {
+        "changed_since_last_read": true,
+        "class_name": "Part",
+        "ms": 96,
+        "ok": true,
+        "revision": "studio:9fe0a460ce194630ba40773415ba715c:9",
+        "transparency": 0,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      }
+    }
+  ]
+}

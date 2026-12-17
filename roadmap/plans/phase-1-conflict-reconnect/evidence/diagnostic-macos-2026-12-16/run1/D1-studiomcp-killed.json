@@ -1,0 +1,44 @@
+{
+  "after_kill": {
+    "changed_since_last_read": false,
+    "class_name": "Part",
+    "ms": 114,
+    "ok": true,
+    "revision": "studio:478f8ddd99734801957092c96f6d71fc:1",
+    "transparency": 0,
+    "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+  },
+  "answers": {
+    "file": "D1-studiomcp-killed.json",
+    "first_answer_ms": 114,
+    "new_server_started": true,
+    "same_revision": true,
+    "same_studio_id": true,
+    "same_unique_id": true,
+    "same_values": true,
+    "server_killed": true
+  },
+  "before": {
+    "changed_since_last_read": false,
+    "class_name": "Part",
+    "ms": 97,
+    "ok": true,
+    "revision": "studio:478f8ddd99734801957092c96f6d71fc:1",
+    "transparency": 0,
+    "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+  },
+  "completed": true,
+  "launch": "default: StudioMCP",
+  "listed_after": {
+    "value": [
+      {
+        "mode": "Edit",
+        "name": "fixture-run-a.rbxlx",
+        "state": "ready",
+        "studio_id": "<studio-id>"
+      }
+    ]
+  },
+  "os": "macos",
+  "test": "D1-studiomcp-killed"
+}

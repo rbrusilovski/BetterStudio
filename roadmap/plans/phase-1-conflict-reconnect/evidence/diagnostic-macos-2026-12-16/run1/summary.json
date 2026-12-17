@@ -1,0 +1,136 @@
+{
+  "D1": {
+    "file": "D1-studiomcp-killed.json",
+    "first_answer_ms": 114,
+    "new_server_started": true,
+    "same_revision": true,
+    "same_studio_id": true,
+    "same_unique_id": true,
+    "same_values": true,
+    "server_killed": true
+  },
+  "D2": {
+    "answered_again": true,
+    "file": "D2-mcp-server-toggled.json",
+    "first_answer_ms": 436,
+    "same_studio_id": true,
+    "same_unique_id": true,
+    "while_off_list_ms": 1,
+    "while_off_read_ms": 0,
+    "while_off_read_ok": false
+  },
+  "D3": {
+    "answered_again": true,
+    "file": "D3-place-reopened.json",
+    "first_answer_ms": 439,
+    "new_studio_id": true,
+    "old_studio_id_answer": "not_connected",
+    "same_unique_id": true
+  },
+  "D4": {
+    "answered_before_cut": [
+      false,
+      false,
+      false
+    ],
+    "file": "D4-write-cut-at-send.json",
+    "outcomes": [
+      "landed",
+      "not_landed",
+      "not_landed"
+    ],
+    "readback_ms": [
+      211,
+      111,
+      112
+    ],
+    "undo_presses_that_changed_transparency": 0
+  },
+  "D5": {
+    "answered_before_cut": [
+      true,
+      true,
+      true
+    ],
+    "file": "D5-write-cut-after-2s.json",
+    "outcomes": [
+      "landed",
+      "landed",
+      "landed"
+    ],
+    "readback_ms": [
+      126,
+      126,
+      126
+    ]
+  },
+  "D6": {
+    "d1_killed_to_first_answer_ms": 114,
+    "d2_on_enter_to_first_answer_ms": 436,
+    "d2_while_off_list_ms": 1,
+    "d2_while_off_read_ms": 0,
+    "d3_reopen_enter_to_first_answer_ms": 439,
+    "d4_readback_ms": [
+      211,
+      111,
+      112
+    ],
+    "d5_readback_ms": [
+      126,
+      126,
+      126
+    ],
+    "file": "D6-timings.json"
+  },
+  "completed": true,
+  "launch": "default: StudioMCP",
+  "original_transparency": 0.0,
+  "os": "macos",
+  "restore": {
+    "needed": true,
+    "outcome": {
+      "acknowledgement": "readback",
+      "changes": [
+        {
+          "kind": "modified",
+          "resource": {
+            "id": "<studio-id-2>:54312ab6-a00e-6fc0-0b30-90f9000008e3#Transparency",
+            "kind": "studio_property"
+          },
+          "state": "verified"
+        }
+      ],
+      "errors": [],
+      "has_revision_after": true,
+      "has_revision_before": true,
+      "output": {
+        "path": "Workspace.FixtureLab.RoundTrip",
+        "properties": [
+          {
+            "property": "Transparency",
+            "readback": 0,
+            "state": "verified",
+            "step": "applied"
+          }
+        ],
+        "resource": {
+          "id": "<studio-id-2>:54312ab6-a00e-6fc0-0b30-90f9000008e3",
+          "kind": "studio_instance"
+        },
+        "studio_id": "<studio-id-2>",
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      },
+      "status": "succeeded",
+      "warnings": []
+    }
+  },
+  "steps_run": [
+    "D1",
+    "D2",
+    "D3",
+    "D4",
+    "D5",
+    "D6"
+  ],
+  "test": "summary"
+}
