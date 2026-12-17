@@ -96,6 +96,19 @@ fn in_doubt(a: &StudioAdapter) -> bool {
 /// `failed`, the change `unknown`, the error not retriable, no `revision_after`, the instance in
 /// doubt with its revision kept.
 async fn cut_off_write(a: &StudioAdapter, before: &Revision) -> OperationResult {
+    let r = cut_off_write_to_a_gone_studio(a, before).await;
+    assert!(in_doubt(a), "the instance is in doubt (0010 rule 9)");
+    assert_eq!(
+        a.revisions().current(STUDIO, &key()).unwrap().revision,
+        *before,
+        "the last known revision is kept"
+    );
+    r
+}
+
+/// [`cut_off_write`] where the write's own recovery readback (Phase 4.3) may already find the
+/// Studio gone, so the record may already be on the lost list.
+async fn cut_off_write_to_a_gone_studio(a: &StudioAdapter, before: &Revision) -> OperationResult {
     let r = checked(
         a.set_properties(&transparency(0.5), None, false).await,
         false,
@@ -108,12 +121,6 @@ async fn cut_off_write(a: &StudioAdapter, before: &Revision) -> OperationResult 
     );
     assert_eq!(r.revision_before.as_ref(), Some(before));
     assert_eq!(r.revision_after, None, "R12");
-    assert!(in_doubt(a), "the instance is in doubt (0010 rule 9)");
-    assert_eq!(
-        a.revisions().current(STUDIO, &key()).unwrap().revision,
-        *before,
-        "the last known revision is kept"
-    );
     r
 }
 
@@ -314,7 +321,7 @@ async fn in_doubt_records_move_to_the_lost_list_after_restart_new_id() {
         Duration::from_millis(1),
     );
     let (first, _) = read(&a).await;
-    cut_off_write(&a, &first.revision).await;
+    cut_off_write_to_a_gone_studio(&a, &first.revision).await;
     let gone = a.read_reporting(&read_request(STUDIO)).await;
     assert_eq!(gone.unwrap_err().code, ErrorCode::NotConnected);
     {
@@ -356,7 +363,7 @@ async fn in_doubt_no_studio_connected_loses_the_record_and_the_same_studio_settl
         Duration::from_millis(1),
     );
     let (first, _) = read(&a).await;
-    cut_off_write(&a, &first.revision).await;
+    cut_off_write_to_a_gone_studio(&a, &first.revision).await;
     // The write's recovery may already have seen the server off (Phase 4.3); a read surely does.
     let off = a.read_reporting(&read_request(STUDIO)).await.unwrap_err();
     assert_eq!(off.code, ErrorCode::NotConnected);

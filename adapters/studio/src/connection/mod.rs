@@ -8,6 +8,7 @@
 //! [`Connection::call`] is the only place in the adapter that sends `tools/call`, and it takes a
 //! [`StudioTool`], so only allowlisted tools can be named (0007 rule 4).
 
+pub mod deadline;
 pub mod launch;
 #[cfg(feature = "test-support")]
 pub(crate) mod test_hooks;
@@ -148,6 +149,12 @@ pub enum CallError {
         /// What `rmcp` reported, for people.
         detail: String,
     },
+    /// The operation's phase had less than `min_call_time` left, so the request wasn't sent
+    /// (decision 0010 rule 16). Nothing reached the server.
+    NoTimeLeft {
+        /// Which request.
+        stage: Stage,
+    },
     /// The server answered the request with a JSON-RPC error.
     Rejected {
         /// Which request.
@@ -272,9 +279,11 @@ impl Connection {
         tool: StudioTool,
         arguments: Map<String, Value>,
     ) -> Result<ToolReply, CallError> {
+        let stage = Stage::Call(tool);
+        self.time_for(self.config.call_timeout, stage)?;
         let mut guard = self.live.lock().await;
         let live = self.ensure(&mut guard).await?;
-        let stage = Stage::Call(tool);
+        let cap = self.time_for(self.config.call_timeout, stage)?;
         let params = CallToolRequestParams::new(tool.name()).with_arguments(arguments);
         // Registered before the flag is read, so a shutdown can't slip between the two.
         let stop = self.stop_requested.notified();
@@ -300,7 +309,7 @@ impl Connection {
         }
         let answer = tokio::select! {
             answer = tokio::time::timeout(
-                self.config.call_timeout,
+                cap,
                 live.client.peer().call_tool(params),
             ) => answer,
             _ = stop => {
@@ -312,10 +321,7 @@ impl Connection {
         match answer {
             Err(_) => {
                 Self::stop(guard.take(), Duration::ZERO).await;
-                Err(CallError::Timeout {
-                    stage,
-                    after: self.config.call_timeout,
-                })
+                Err(CallError::Timeout { stage, after: cap })
             }
             Ok(Err(e)) => {
                 let err = service_error(stage, e);
@@ -366,6 +372,12 @@ impl Connection {
         self.stopping.load(Ordering::SeqCst)
     }
 
+    /// The timeout a request at `stage` capped at `cap` gets now (decision 0010 rule 16:
+    /// `min(cap, time left)`), or `NoTimeLeft` when less than `min_call_time` is left.
+    fn time_for(&self, cap: Duration, stage: Stage) -> Result<Duration, CallError> {
+        deadline::cap(cap, self.config.min_call_time).ok_or(CallError::NoTimeLeft { stage })
+    }
+
     fn stopping_error(stage: Stage) -> CallError {
         CallError::Disconnected {
             stage,
@@ -394,7 +406,8 @@ impl Connection {
         }
         let live = slot.as_mut().expect("just started");
         if live.list_changed.swap(false, Ordering::SeqCst) {
-            match list_tools(&live.client, self.config.init_timeout).await {
+            let cap = self.time_for(self.config.init_timeout, Stage::ListTools)?;
+            match list_tools(&live.client, cap).await {
                 Ok(tools) => live.contract = self.check(&tools),
                 Err(e) => {
                     let disconnected = !matches!(e, CallError::Rejected { .. });
@@ -422,6 +435,7 @@ impl Connection {
             LaunchPlan::Unsupported => return Err(CallError::Unsupported),
             LaunchPlan::Misconfigured(why) => return Err(CallError::Misconfigured(why.clone())),
         };
+        let init_cap = self.time_for(self.config.init_timeout, Stage::Initialize)?;
         let mut child = Command::new(&command.program)
             .args(&command.args)
             .stdin(Stdio::piped())
@@ -448,26 +462,23 @@ impl Connection {
         let handler = Handler {
             list_changed: list_changed.clone(),
         };
-        let client =
-            match tokio::time::timeout(self.config.init_timeout, handler.serve((stdout, stdin)))
-                .await
-            {
-                Ok(Ok(client)) => client,
-                Ok(Err(e)) => {
-                    Self::kill_and_reap(&mut child).await;
-                    return Err(CallError::Disconnected {
-                        stage: Stage::Initialize,
-                        detail: e.to_string(),
-                    });
-                }
-                Err(_) => {
-                    Self::kill_and_reap(&mut child).await;
-                    return Err(CallError::Timeout {
-                        stage: Stage::Initialize,
-                        after: self.config.init_timeout,
-                    });
-                }
-            };
+        let client = match tokio::time::timeout(init_cap, handler.serve((stdout, stdin))).await {
+            Ok(Ok(client)) => client,
+            Ok(Err(e)) => {
+                Self::kill_and_reap(&mut child).await;
+                return Err(CallError::Disconnected {
+                    stage: Stage::Initialize,
+                    detail: e.to_string(),
+                });
+            }
+            Err(_) => {
+                Self::kill_and_reap(&mut child).await;
+                return Err(CallError::Timeout {
+                    stage: Stage::Initialize,
+                    after: init_cap,
+                });
+            }
+        };
         let server = client
             .peer_info()
             .and_then(|i| i.server_info.clone())
@@ -479,7 +490,11 @@ impl Connection {
                 name: String::new(),
                 version: String::new(),
             });
-        let tools = match list_tools(&client, self.config.init_timeout).await {
+        let listed = match self.time_for(self.config.init_timeout, Stage::ListTools) {
+            Ok(cap) => list_tools(&client, cap).await,
+            Err(e) => Err(e),
+        };
+        let tools = match listed {
             Ok(tools) => tools,
             Err(e) => {
                 let _ = client.cancel().await;

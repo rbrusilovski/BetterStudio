@@ -1115,6 +1115,46 @@ async fn sync_write_a_readback_failing_during_the_wait_is_partially_applied_with
     stop(&address, &mut daemon, &log).await;
 }
 
+// Roadmap 1.7, decision 0010 rule 15: a server that dies during the wait doesn't end it; the
+// next poll starts a new one, and the change still reaches Studio. The file is written once.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_recovery_a_server_dying_mid_wait_reconnects_and_syncs() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    // tools/call 1-3: the write's Studio check; 4 on: the wait's polls. The 5th dies.
+    let mut daemon = daemon(
+        &address,
+        "normal,sync_delay_ms=1200,die_on_call=5",
+        &log,
+        &fx,
+    )
+    .await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let content = edit(LOGIC_SOURCE);
+    let input =
+        json!({ "studio_id": STUDIO, "path": LOGIC, "content": content, "wait_seconds": 10 });
+    let result = write(&mut c, input, Some(&rev(LOGIC_SOURCE)), false, None).await;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Integrated);
+    assert_eq!(
+        result.revision_after.as_ref().unwrap().as_str(),
+        rev(&content)
+    );
+    assert_eq!(fx.read(LOGIC), content.as_bytes());
+    let lines = log.lines();
+    let died = lines
+        .iter()
+        .position(|l| l == "died")
+        .expect("the fake died mid-wait");
+    assert!(
+        lines[died..].iter().any(|l| l == "started"),
+        "a new server started for the next poll: {lines:#?}"
+    );
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
 // PR 16 review, should-fix 4: a new file where Studio already has a script with other text.
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_write_a_new_file_where_studio_has_another_script_is_stale_and_writes_nothing() {

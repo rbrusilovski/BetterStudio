@@ -30,6 +30,7 @@ pub mod errors;
 pub mod luau;
 pub mod probe;
 pub mod read;
+mod recover;
 pub mod revisions;
 pub mod scripts;
 #[cfg(feature = "test-support")]

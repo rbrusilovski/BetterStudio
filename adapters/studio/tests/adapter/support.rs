@@ -96,6 +96,7 @@ pub fn world_config(
     ));
     config.call_timeout = call_timeout;
     config.init_timeout = std::time::Duration::from_secs(5);
+    config.second_readback_after = std::time::Duration::from_millis(100);
     config
 }
 
@@ -144,6 +145,7 @@ pub fn adapter_with_timeout(
     ));
     config.call_timeout = call_timeout;
     config.init_timeout = std::time::Duration::from_secs(5);
+    config.second_readback_after = std::time::Duration::from_millis(100);
     betterstudio_adapter_studio::StudioAdapter::new(config)
 }
 

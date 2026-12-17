@@ -12,6 +12,12 @@
 //! template, which checks the baseline again in the same unyielding chunk, applies the
 //! properties in order and reads them back. Last, an independent `inspect_instance` confirms
 //! what landed: those changes are `verified`.
+//!
+//! A write whose template was sent and whose answer didn't come (roadmap 1.7, decision 0010
+//! rules 9, 12 and 13) marks the instance in doubt and reads it back within the recovery budget
+//! (`recover.rs`), never sending the write again: what the readback finds at the value sent is
+//! `verified`; everything else stays `unknown`, and the instance stays in doubt until a read
+//! settles it. A write to an instance in doubt is refused before anything is sent.
 
 use std::collections::BTreeMap;
 
@@ -30,6 +36,7 @@ use crate::contract::Feature;
 use crate::errors::{self, ReplyContext, ReplyKind};
 use crate::luau::{self, Params, PropertyValue, Step, StepStatus, TemplateReply};
 use crate::read::{check_text, instance_resource};
+use crate::recover::{Found, RecoveryState, Target};
 use crate::revisions::{InDoubt, InstanceKey, SentProperty};
 use crate::tools::StudioTool;
 
@@ -256,17 +263,6 @@ impl Draft {
         self.outcome.errors.push(error);
         self.outcome
     }
-
-    /// Stops with `error` after the call was sent: the write may or may not have landed, so
-    /// every change is `unknown` (0007 rule 3). The error is never retriable: the same request
-    /// is never simply sent again (decision 0010 rules 13 and 22).
-    fn unknown(mut self, mut error: OperationError) -> WriteOutcome {
-        for i in 0..self.outcome.changes.len() {
-            self.set_state(i, ChangeState::Unknown);
-        }
-        error.retriable = false;
-        self.fail(error)
-    }
 }
 
 /// Refuses input that can't be sent.
@@ -306,11 +302,10 @@ impl StudioAdapter {
     /// Marks `key` in doubt after a write whose template was sent and whose outcome is unknown
     /// (decision 0010 rule 9, amending 0007 rules 3 and 9): its baseline and revision are kept
     /// with what was sent.
-    fn mark_in_doubt(&self, sid: &str, key: &InstanceKey, params: &Params, error: &OperationError) {
+    fn mark_in_doubt(&self, sid: &str, key: &InstanceKey, steps: &[Step], error: &OperationError) {
         let record = InDoubt {
             operation: "studio.set_properties".into(),
-            properties: params
-                .steps
+            properties: steps
                 .iter()
                 .map(|s| SentProperty {
                     property: s.property.clone(),
@@ -326,6 +321,84 @@ impl StudioAdapter {
             cut_off: std::time::Instant::now(),
         };
         self.revisions().mark_in_doubt(sid, key, record);
+    }
+
+    /// A write whose template was sent and whose outcome is unknown (decision 0010 rules 9, 12
+    /// and 13): marks the instance in doubt, reads it back (never writing again), and settles
+    /// what the readback proves. The result keeps `error` first, never retriable, with
+    /// `details.recovery`; a change the readback found at the value sent is `verified`
+    /// (acknowledgement `readback`), every other stays `unknown`, and one found at neither the
+    /// baseline nor the value sent adds a `values_changed` conflict. Only when every change is
+    /// verified is the readback the new baseline, with a revision; otherwise the instance stays
+    /// in doubt for the properties still unsettled.
+    async fn cut_off(
+        &self,
+        mut draft: Draft,
+        target: &Target<'_>,
+        key: &InstanceKey,
+        subject: &errors::Conflicted,
+        mut error: OperationError,
+    ) -> WriteOutcome {
+        let sid = target.studio_id;
+        self.mark_in_doubt(sid, key, target.steps, &error);
+        for i in 0..draft.outcome.changes.len() {
+            draft.set_state(i, ChangeState::Unknown);
+        }
+        let back = self.recovery_readback(target).await;
+        let mut changed = Vec::new();
+        if let Some((found, properties)) = &back.found {
+            let mut unsettled = Vec::new();
+            for (i, (f, step)) in found.iter().zip(target.steps).enumerate() {
+                match f {
+                    Found::Sent(live) => {
+                        draft.set_state(i, ChangeState::Verified);
+                        draft.outcome.output.properties[i].readback = Some(live.clone());
+                    }
+                    Found::Baseline(_) => unsettled.push(step.property.clone()),
+                    Found::Other(live) => {
+                        unsettled.push(step.property.clone());
+                        changed.push(PropertyConflict {
+                            property: step.property.clone(),
+                            baseline: step.baseline.clone(),
+                            live: live.clone(),
+                            sent: Some(step.value.to_json()),
+                        });
+                    }
+                }
+            }
+            if found.iter().any(|f| matches!(f, Found::Sent(_))) {
+                draft.outcome.acknowledgement = Acknowledgement::Readback;
+            }
+            if back.state == RecoveryState::Settled {
+                // Independent inspection confirmed every change (0005 R7, 0007 rule 9).
+                let observed = self.revisions().observe(
+                    sid,
+                    key.clone(),
+                    target.path,
+                    target.class,
+                    properties.clone(),
+                );
+                draft.outcome.revision_after = Some(observed.revision);
+            } else {
+                self.revisions().narrow_in_doubt(sid, key, &unsettled);
+            }
+        }
+        error.retriable = false;
+        let mut details = match error.details.take() {
+            Some(Value::Object(map)) => map,
+            Some(other) => Map::from_iter([("detail".to_string(), other)]),
+            None => Map::new(),
+        };
+        details.insert("recovery".into(), back.details());
+        error.details = Some(Value::Object(details));
+        draft.outcome.errors.push(error);
+        if !changed.is_empty() {
+            draft
+                .outcome
+                .errors
+                .push(errors::changed_during_recovery(subject, changed));
+        }
+        draft.outcome
     }
 
     /// Writes properties of one instance (`studio.set_properties`). `expected_revision` is the
@@ -541,13 +614,19 @@ impl StudioAdapter {
             ("code".to_string(), json!(code)),
         ]);
         let tool = StudioTool::ExecuteLuau;
+        let target = Target {
+            studio_id: sid,
+            path: &now.path,
+            unique_id: uid,
+            class: &tracked.class,
+            steps: &params.steps,
+        };
         let reply = match self.connection().call(tool, args).await {
             Ok(reply) => reply,
             Err(e) => {
                 let error = errors::from_call_error(&e);
                 if maybe_sent(&e) {
-                    self.mark_in_doubt(sid, &key, &params, &error);
-                    return draft.unknown(error);
+                    return self.cut_off(draft, &target, &key, &subject, error).await;
                 }
                 return draft.fail(error);
             }
@@ -563,15 +642,11 @@ impl StudioAdapter {
                 return draft.fail(error);
             }
             // The chunk raised an error outside its own pcalls: what it did is unknown.
-            self.mark_in_doubt(sid, &key, &params, &error);
-            return draft.unknown(error);
+            return self.cut_off(draft, &target, &key, &subject, error).await;
         }
         let answer = match luau::parse_reply(&reply.text, &params) {
             Ok(answer) => answer,
-            Err(error) => {
-                self.mark_in_doubt(sid, &key, &params, &error);
-                return draft.unknown(error);
-            }
+            Err(error) => return self.cut_off(draft, &target, &key, &subject, error).await,
         };
 
         let steps = match answer {

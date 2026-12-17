@@ -365,6 +365,20 @@ impl Revisions {
         }
     }
 
+    /// Keeps only the properties named in `unsettled` in `key`'s in-doubt record: a recovery
+    /// readback settled the others (decision 0010 rule 13).
+    pub fn narrow_in_doubt(&mut self, studio_id: &str, key: &InstanceKey, unsettled: &[String]) {
+        if let Some(record) = self
+            .tracked
+            .get_mut(&(studio_id.to_string(), key.clone()))
+            .and_then(|t| t.in_doubt.as_mut())
+        {
+            record
+                .properties
+                .retain(|p| unsettled.contains(&p.property));
+        }
+    }
+
     /// A read found another instance at the path of `key`: the old one is forgotten, and its
     /// in-doubt record, if any, moves to the lost list as `instance_replaced` (decision 0010
     /// rule 10). `true` if a record moved.

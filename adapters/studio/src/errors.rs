@@ -76,6 +76,15 @@ pub fn from_call_error(e: &CallError) -> OperationError {
             json!({ "stage": stage_name(*stage), "transport": detail }),
             true,
         ),
+        CallError::NoTimeLeft { stage } => error(
+            ErrorCode::Timeout,
+            format!(
+                "The operation ran out of time before {}, so it wasn't sent.",
+                stage_name(*stage)
+            ),
+            json!({ "stage": stage_name(*stage), "reason": "deadline" }),
+            true,
+        ),
         CallError::Rejected { stage, message } => error(
             ErrorCode::CapabilityUnavailable,
             format!("Studio's MCP server refused {}.", stage_name(*stage)),
@@ -483,6 +492,17 @@ pub fn instance_changed(subject: &Conflicted, cause: &str) -> OperationError {
             "The instance at {} isn't the one BetterStudio read, so nothing was written. Read it again with studio.read.",
             subject.path
         ))
+}
+
+/// Whether `e` is a failure of the connection to Studio's MCP server itself (a call or its
+/// server's start timed out, or the connection broke), not a Studio reply, a launch failure or
+/// an operation out of time: the next call starts a new server (0007 rule 1), so a wait may go
+/// on (decision 0010 rule 15).
+pub fn connection_broke(e: &OperationError) -> bool {
+    matches!(e.code, ErrorCode::Timeout | ErrorCode::NotConnected)
+        && e.details.as_ref().is_some_and(|d| {
+            d.get("stage").is_some() && d.get("reply").is_none() && d["reason"] != "deadline"
+        })
 }
 
 /// Whether a reply says the Studio it named is gone, so its baselines are dropped and its

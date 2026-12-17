@@ -11,6 +11,7 @@ mod fake_sync;
 mod in_doubt;
 mod probe;
 mod read;
+mod recovery;
 mod revisions;
 mod scripts;
 mod support;

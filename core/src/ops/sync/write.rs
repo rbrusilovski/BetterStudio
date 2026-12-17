@@ -18,6 +18,7 @@ use betterstudio_adapter_filesystem::{
     prepare_write, studio_text_revision,
 };
 use betterstudio_adapter_studio::ScriptSource;
+use betterstudio_adapter_studio::errors;
 use betterstudio_adapter_studio::scripts::Integration;
 use betterstudio_protocol::{
     Acknowledgement, Change, ChangeKind, ChangeState, ConflictReason, ConflictReport,
@@ -396,6 +397,10 @@ impl Handler for SyncWriteScript {
                     }
                 }
                 Readback::Missing => {}
+                // The server timed out or its connection broke: the next poll starts a new one
+                // and the wait goes on (decision 0010 rule 15). A Studio reply, such as its
+                // `studio_id` answering "not connected" (the place closed), ends it.
+                Readback::Failed(err) if errors::connection_broke(&err) => {}
                 Readback::Failed(err) => break Waited::Failed(err),
             }
             if started >= deadline {
