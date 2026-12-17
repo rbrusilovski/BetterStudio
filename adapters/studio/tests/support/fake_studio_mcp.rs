@@ -527,7 +527,11 @@ impl Fake {
             "late": self.late,
             "world": world,
         });
-        std::fs::write(path, saved.to_string()).expect("write the --state file");
+        // Written whole, then renamed over the old file, so a process killed mid-save never
+        // leaves the next one half a world.
+        let partial = format!("{path}.{}.partial", std::process::id());
+        std::fs::write(&partial, saved.to_string()).expect("write the --state file");
+        std::fs::rename(&partial, path).expect("replace the --state file");
     }
 
     /// The one Studio's `studio_id` in this process.
