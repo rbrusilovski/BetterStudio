@@ -19,7 +19,8 @@ use betterstudio_protocol::{
 use betterstudio_sdk::client::{Client, ControlClient, RawResult};
 use betterstudio_sdk::frontdoor::studio::{self, Filled};
 use betterstudio_sdk::frontdoor::{
-    FrontDoorError, Invocation, exit, open_control, open_session, project_folder, summarize,
+    FrontDoorError, Invocation, exit, open_control, open_session, project_folder, read_timeout,
+    summarize,
 };
 use serde_json::{Value, json};
 
@@ -290,8 +291,9 @@ async fn run_inner(out: Output, args: RunArgs) -> Result<u8, FrontDoorError> {
     let request = invocation.to_request(&client);
     // A change whose connection broke or timed out after sending may have applied: exit 4,
     // read back before trying again (Rik's call, 2026-12-16). A read stays exit 3.
+    // A script write waits for Studio, so its result may take longer than other operations'.
     let raw = client
-        .call_raw(&request)
+        .call_raw_within(&request, read_timeout(&request))
         .await
         .map_err(|err| FrontDoorError::after_sending(&err, &args.name, changing))?;
     let hint = matches!(filled, Filled::FromChoice(_))

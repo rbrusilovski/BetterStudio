@@ -450,6 +450,69 @@ fn mcp_tools_scene_change_from_a_read_only_server_is_permission_denied() {
 }
 
 #[test]
+fn mcp_tools_script_change_from_a_read_only_server_is_permission_denied() {
+    let mut env = Env::new();
+    let project = connected_project();
+    let holder = tempfile::tempdir().unwrap();
+    map_logic_script(&mut env, project.path(), holder.path());
+    let daemon = Foreground::start(&env);
+    runtime().block_on(async {
+        let mcp = env.mcp(project.path(), &["--read-only"]).await;
+        let change = json!({
+            "operation": "sync.write_script",
+            "input": { "path": LOGIC_SCRIPT, "content": "return 1\n" },
+            "expected_revision": file_revision_of(LOGIC_SCRIPT_SOURCE.as_bytes()),
+        });
+        let result = mcp.call("script_change", change).await;
+        assert_eq!(result.is_error, Some(true), "{result:?}");
+        let envelope = structured(&result);
+        assert_eq!(envelope["status"], "failed");
+        assert_eq!(envelope["errors"][0]["code"], "permission_denied");
+        mcp.close().await;
+    });
+    assert_eq!(
+        std::fs::read(project.path().join(LOGIC_SCRIPT)).unwrap(),
+        LOGIC_SCRIPT_SOURCE.as_bytes(),
+        "nothing written"
+    );
+    daemon.stop();
+}
+
+// PR 16 review, must-fix 2: a script write at the longest wait (30 s) whose sync tool never
+// delivers answers partially_applied with timeout through the MCP server's real read timeout,
+// instead of the server giving up first and saying the outcome is unknown.
+#[test]
+fn mcp_tools_script_change_at_the_longest_wait_is_partially_applied() {
+    let mut env = Env::with_scenario("normal,sync_never");
+    let project = connected_project();
+    let holder = tempfile::tempdir().unwrap();
+    map_logic_script(&mut env, project.path(), holder.path());
+    let daemon = Foreground::start(&env);
+    runtime().block_on(async {
+        let mcp = env.mcp(project.path(), &[]).await;
+        let content = format!("-- edited\n{LOGIC_SCRIPT_SOURCE}");
+        let change = json!({
+            "operation": "sync.write_script",
+            "input": { "path": LOGIC_SCRIPT, "content": content, "wait_seconds": 30 },
+            "expected_revision": file_revision_of(LOGIC_SCRIPT_SOURCE.as_bytes()),
+        });
+        let started = Instant::now();
+        let result = mcp
+            .try_call_within(LONG_TIMEOUT, "script_change", change)
+            .await
+            .expect("script_change answered");
+        assert!(started.elapsed() >= Duration::from_secs(30));
+        assert_eq!(result.is_error, Some(false), "{result:?}");
+        let envelope = structured(&result);
+        assert_eq!(envelope["status"], "partially_applied", "{result:?}");
+        assert_eq!(envelope["errors"][0]["code"], "timeout");
+        assert_eq!(envelope["changes"][0]["state"], "written");
+        mcp.close().await;
+    });
+    daemon.stop();
+}
+
+#[test]
 fn mcp_tools_results_carry_the_envelope_and_is_error_follows_failed() {
     let env = Env::new();
     let daemon = Foreground::start(&env);

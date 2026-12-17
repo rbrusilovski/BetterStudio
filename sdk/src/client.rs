@@ -310,15 +310,21 @@ impl Connection {
 
     /// Reads the next frame, without its `\n`, waiting at most the timeout.
     pub async fn read_frame(&mut self) -> Result<Vec<u8>, ClientError> {
+        self.read_frame_within(self.timeout).await
+    }
+
+    /// Reads the next frame, without its `\n`, waiting at most `timeout` instead of the
+    /// connection's own.
+    pub async fn read_frame_within(&mut self, timeout: Duration) -> Result<Vec<u8>, ClientError> {
         if self.broken {
             return Err(ClientError::Closed);
         }
-        let read = self.read_frame_inner().await;
+        let read = self.read_frame_inner(timeout).await;
         self.check(read)
     }
 
-    async fn read_frame_inner(&mut self) -> Result<Vec<u8>, ClientError> {
-        let deadline = tokio::time::Instant::now() + self.timeout;
+    async fn read_frame_inner(&mut self, timeout: Duration) -> Result<Vec<u8>, ClientError> {
+        let deadline = tokio::time::Instant::now() + timeout;
         loop {
             match self.decoder.next_frame() {
                 Ok(Some(frame)) => return Ok(frame),
@@ -401,9 +407,18 @@ impl Connection {
 
     /// As [`Connection::call`], also keeping the result's frame exactly as the daemon sent it.
     async fn call_raw(&mut self, request: &Request) -> Result<RawResult, ClientError> {
+        self.call_raw_within(request, self.timeout).await
+    }
+
+    /// As [`Connection::call_raw`], waiting at most `timeout` for the result.
+    async fn call_raw_within(
+        &mut self,
+        request: &Request,
+        timeout: Duration,
+    ) -> Result<RawResult, ClientError> {
         let bytes = encode_frame(request).map_err(|err| ClientError::Malformed(err.to_string()))?;
         self.send_bytes(&bytes).await?;
-        let frame = self.read_frame().await?;
+        let frame = self.read_frame_within(timeout).await?;
         let text = String::from_utf8(frame)
             .map_err(|_| ClientError::Malformed("a result isn't UTF-8".into()))?;
         let result = OperationResult::from_json(&text).map_err(|err: EnvelopeError| {
@@ -433,7 +448,7 @@ pub struct RawResult {
 }
 
 /// A request for `name` at `version` with `input`, carrying `project` and `session`.
-fn new_request(
+pub(crate) fn new_request(
     project: ProjectId,
     session: SessionId,
     name: &str,
@@ -591,6 +606,18 @@ impl Client {
     /// As [`Self::call`], also keeping the result's frame exactly as the daemon sent it.
     pub async fn call_raw(&mut self, request: &Request) -> Result<RawResult, ClientError> {
         self.connection.call_raw(request).await
+    }
+
+    /// As [`Self::call_raw`], waiting at most `timeout` for this one result instead of the
+    /// connection's own timeout: for an operation that may run longer than usual, such as
+    /// `sync.write_script` waiting for Studio (the front doors pick it with
+    /// `frontdoor::read_timeout`). The connection's own timeout is unchanged for later calls.
+    pub async fn call_raw_within(
+        &mut self,
+        request: &Request,
+        timeout: Duration,
+    ) -> Result<RawResult, ClientError> {
+        self.connection.call_raw_within(request, timeout).await
     }
 
     /// The raw connection, to send frames a [`Request`] can't hold.
