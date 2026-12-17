@@ -110,7 +110,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 5.3 | `sync status`: in doubt and lost | [x] | sync_status in doubt and lost, F7 (9f6c2b8) |
 | 5.4 | The disconnect and conflict test suite, equivalence, docs | [x] | gate suite: `conflict_reconnect` 16 + `reconnect` 8 = 24 cases, equivalence 2 (32da9b1). Windows/macOS: CI on PR 17 |
 | 6.1 | Live checklist written (`core/LIVE.md`) | [x] | `core/LIVE.md` (373a5d7); its Studio-free table re-run on Linux, exit codes match |
-| 6.2 | Live run on macOS (Rik) | [ ] | |
+| 6.2 | Live run on macOS (Rik) | [~] | `evidence/macos-2026-12-17/`: most steps PASS; step 3, 6a, 6c findings out for fixes (stage6.md Notes) |
 | 6.3 | Live run on Windows | [ ] | |
 | 7.1 | Full local check and push | [ ] | |
 | 7.2 | Open the PR (or finish the draft) | [ ] | |

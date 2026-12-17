@@ -63,9 +63,16 @@ Worker-1.7d: undo check (step 7) moved between steps 3 and 4 (closing the copy d
 - [ ] Evidence committed by the boss, scrubbed
 - [ ] Studio and OS versions and the commit recorded
 
-**Status:** [ ]
+**Status:** [~]
 
 **Notes:**
+Rik's run 2026-12-17 (Studio 0.751, macOS 27.2.1, commit 6143156), evidence `evidence/macos-2026-12-17/` (NOTES.md has every step). PASS: A1, 0, 1, 2, 4, 5, 6a, 6b, 8; the never-twice rule held everywhere (6c's line count 1, with a graceful stop and with `kill -9`). Findings sent back for fixes:
+- Step 3 DIFFERS: a read ~1 s after `pkill StudioMCP` got `no_studio_connected` (Studio not yet attached to the new server), which dropped the baselines, so the next read had a new revision. Fix: 0010 rule 11 revised (wait up to 5 s for Studio to attach to a new server) → worker-1.7c.
+- Step 1 note: re-sending s1b's write after the conflict says `no_baseline` "hasn't read … yet"; the baseline was dropped by the conflict (0007 rule 9), so the reason is right but the message misleads → worker-1.7c.
+- 6a/6c: the MCP tool result carries only the message text: no error code, no conflict `properties`, no `details.readback` reach the model → worker-1.7d. 6b: an input schema error names no field (optional) → worker-1.7d.
+- LIVE.md: step 3's expectation (same revision) only holds once the attach fix is in; step 7: probes leave no undo step (3 steps seen: s1d's write, the person's edit and selection); 6c needs a hard kill of the daemon (a graceful `daemon stop` lets the in-flight write finish); `pkill -x StudioMCP` kills every StudioMCP on the Mac, including other apps' → worker-1.7d.
+- Re-run needed after the fixes: steps 3 and 6c (and 6a for the text).
+
 
 ---
 
