@@ -160,12 +160,10 @@ impl Dispatcher {
         let prepared = match operation.prepare(request.input.clone()) {
             Ok(prepared) => prepared,
             Err(err) => {
+                let reason = err.to_string();
                 return fail(OperationError {
-                    details: Some(json!({ "reason": err.to_string() })),
-                    ..error(
-                        ErrorCode::InvalidRequest,
-                        "the input doesn't match the operation's schema",
-                    )
+                    details: Some(json!({ "reason": reason })),
+                    ..error(ErrorCode::InvalidRequest, &schema_mismatch_message(&reason))
                 });
             }
         };
@@ -592,6 +590,24 @@ impl IdempotencyStore {
     }
 }
 
+/// The message for an input `serde` refused: names the field when the refusal is about a
+/// field (`unknown field `text`, expected one of …`, `missing field …`, `duplicate field …`),
+/// which holds only field names. Other refusals (a wrong type or value) can quote the value the
+/// caller sent, which may be script text, so the message only points at `details.reason`.
+fn schema_mismatch_message(reason: &str) -> String {
+    const BASE: &str = "the input doesn't match the operation's schema";
+    let about_a_field = ["unknown field `", "missing field `", "duplicate field `"]
+        .iter()
+        .any(|start| reason.starts_with(start));
+    if about_a_field {
+        // serde_json may add a position (" at line 1 column 9"); it means nothing here.
+        let reason = reason.split(" at line ").next().unwrap_or(reason);
+        format!("{BASE}: {reason}")
+    } else {
+        format!("{BASE} (a value has the wrong type or form; see details.reason)")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -981,6 +997,37 @@ mod tests {
         let err = only_error(&result);
         assert_eq!(err.code, ErrorCode::UnsupportedVersion);
         assert_eq!(err.details, Some(json!({ "supported_versions": [1] })));
+    }
+
+    #[test]
+    fn a_schema_mismatch_names_the_field_but_never_a_value() {
+        let h = harness();
+        let unknown = h.send(h.request(
+            "test.write",
+            json!({ "input": { "text": "-- a secret line" } }),
+        ));
+        let err = only_error(&unknown);
+        assert!(
+            err.message.contains("unknown field `text`"),
+            "{}",
+            err.message
+        );
+        assert!(err.message.contains("`path`"), "{}", err.message);
+        let missing = h.send(h.request("test.write", json!({ "input": {} })));
+        let err = only_error(&missing);
+        assert!(
+            err.message.contains("missing field `path`"),
+            "{}",
+            err.message
+        );
+        let wrong_type = h.send(h.request(
+            "test.write",
+            json!({ "input": { "path": ["-- a secret line"] } }),
+        ));
+        let err = only_error(&wrong_type);
+        assert!(!err.message.contains("secret"), "{}", err.message);
+        assert!(err.message.contains("details.reason"), "{}", err.message);
+        assert_eq!(h.writes(), 0);
     }
 
     #[test]
