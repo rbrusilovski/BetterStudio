@@ -2,11 +2,17 @@
 //! nothing but this crate's dev-dependency on itself turns on (see `Cargo.toml`), so the daemon
 //! and every other build never contain them.
 
+#![cfg(feature = "test-support")]
+
+use std::time::Duration;
+
 use serde_json::{Map, Value};
 
 use crate::StudioAdapter;
 use crate::connection::{CallError, Connection, ToolReply};
 use crate::tools::StudioTool;
+
+pub use crate::connection::test_hooks::CutReport;
 
 /// Makes `adapter`'s writes skip the value comparison they run before sending (the
 /// `inspect_instance` check still confirms the `uniqueId` and class), so the write template's
@@ -26,4 +32,25 @@ pub async fn call(
     arguments: Map<String, Value>,
 ) -> Result<ToolReply, CallError> {
     connection.call(tool, arguments).await
+}
+
+/// Kills `adapter`'s running Studio MCP server by its process handle and waits for it to exit,
+/// as if it had crashed: the next call finds it gone and starts a new one (0007 rule 1). Returns
+/// the killed process's ID, or `None` when none was running. For the 1.7 live diagnostic (D1).
+pub async fn kill_server(adapter: &StudioAdapter) -> Option<u32> {
+    adapter.connection().kill_server().await
+}
+
+/// Cuts off `adapter`'s next call to `tool`: once its request is written to the server's stdin,
+/// waits `after`, then kills the server and fails the call as a broken connection, even if the
+/// server answered meanwhile (the answer is kept in [`last_cut`]'s report, never returned). With
+/// `after` zero it is a write cut off right after sending (the 1.7 live diagnostic's D4); with
+/// two seconds, "Studio answered but BetterStudio never received it" (D5). One call only.
+pub fn cut_next_call(adapter: &StudioAdapter, tool: StudioTool, after: Duration) {
+    adapter.connection().arm_cut(tool, after);
+}
+
+/// What the last cut call did, if one was cut since [`cut_next_call`] was last armed.
+pub fn last_cut(adapter: &StudioAdapter) -> Option<CutReport> {
+    adapter.connection().last_cut()
 }

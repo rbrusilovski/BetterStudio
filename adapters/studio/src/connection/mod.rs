@@ -9,6 +9,8 @@
 //! [`StudioTool`], so only allowlisted tools can be named (0007 rule 4).
 
 pub mod launch;
+#[cfg(feature = "test-support")]
+pub(crate) mod test_hooks;
 
 use std::collections::BTreeMap;
 use std::process::Stdio;
@@ -193,6 +195,9 @@ pub struct Connection {
     /// The allowlisted tools' descriptions at the last check, across restarts, so a changed
     /// description can be listed (0007 rule 5).
     descriptions: std::sync::Mutex<BTreeMap<String, String>>,
+    /// Test-only hooks (see `test_support`); absent from every build without the feature.
+    #[cfg(feature = "test-support")]
+    hooks: test_hooks::Hooks,
 }
 
 impl Connection {
@@ -205,6 +210,8 @@ impl Connection {
             stopping: AtomicBool::new(false),
             stop_requested: tokio::sync::Notify::new(),
             descriptions: std::sync::Mutex::new(BTreeMap::new()),
+            #[cfg(feature = "test-support")]
+            hooks: test_hooks::Hooks::default(),
         }
     }
 
@@ -257,6 +264,21 @@ impl Connection {
         if self.stopping.load(Ordering::SeqCst) {
             return Err(Self::stopping_error(stage));
         }
+        #[cfg(feature = "test-support")]
+        if let Some(after) = self.hooks.take(tool) {
+            let report = test_hooks_cut(&self.hooks, live, tool, params, after).await;
+            let killed_pid = live.pid;
+            Self::stop(guard.take(), Duration::ZERO).await;
+            let report = test_hooks::CutReport {
+                killed_pid,
+                ..report
+            };
+            self.hooks.record(report);
+            return Err(CallError::Disconnected {
+                stage,
+                detail: "cut off by a test hook".into(),
+            });
+        }
         let answer = tokio::select! {
             answer = tokio::time::timeout(
                 self.config.call_timeout,
@@ -295,6 +317,29 @@ impl Connection {
         self.stop_requested.notify_waiters();
         let live = self.live.lock().await.take();
         Self::stop(live, self.config.shutdown_grace).await
+    }
+
+    /// Test-only: arms a cut of the next call to `tool` (see `test_support::cut_next_call`).
+    #[cfg(feature = "test-support")]
+    pub(crate) fn arm_cut(&self, tool: StudioTool, after: Duration) {
+        self.hooks.arm(tool, after);
+    }
+
+    /// Test-only: what the last cut did.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn last_cut(&self) -> Option<test_hooks::CutReport> {
+        self.hooks.last()
+    }
+
+    /// Test-only: kills the running server by its handle and waits for it, leaving it in place,
+    /// so the next call finds it exited and starts a new one (0007 rule 1), as after a crash.
+    /// Returns the killed process's ID, or `None` when no server was running.
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn kill_server(&self) -> Option<u32> {
+        let mut guard = self.live.lock().await;
+        let live = guard.as_mut()?;
+        Self::kill_and_reap(&mut live.child).await;
+        live.pid
     }
 
     /// Whether [`Connection::shutdown`] has been called.
@@ -378,6 +423,8 @@ impl Connection {
                 detail: "the server's stdin or stdout wasn't piped".into(),
             });
         };
+        #[cfg(feature = "test-support")]
+        let stdin = self.hooks.watch(stdin);
         let list_changed = Arc::new(AtomicBool::new(false));
         let handler = Handler {
             list_changed: list_changed.clone(),
@@ -470,6 +517,50 @@ impl Connection {
     async fn kill_and_reap(child: &mut Child) {
         let _ = child.start_kill();
         let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+    }
+}
+
+/// Test-only: sends `params` on `live`, waits until its request is written to the server's
+/// stdin, then `after` more (keeping any answer that comes meanwhile), and reports. The caller
+/// kills the server and fails the call, whatever was answered.
+#[cfg(feature = "test-support")]
+async fn test_hooks_cut(
+    hooks: &test_hooks::Hooks,
+    live: &Live,
+    tool: StudioTool,
+    params: CallToolRequestParams,
+    after: Duration,
+) -> test_hooks::CutReport {
+    let mut written = hooks.subscribe();
+    let before = *written.borrow_and_update();
+    let asked = tokio::time::Instant::now();
+    let call = live.client.peer().call_tool(params);
+    tokio::pin!(call);
+    let mut answer = None;
+    let request_written = tokio::select! {
+        seen = written.wait_for(|n| *n > before) => seen.is_ok(),
+        // Only if the connection broke before the request could be written.
+        result = &mut call => {
+            answer = Some(result);
+            false
+        }
+    };
+    let written_at = tokio::time::Instant::now();
+    // Keep any answer that comes before the cut, then wait out the rest of `after`.
+    if request_written && let Ok(result) = tokio::time::timeout(after, &mut call).await {
+        answer = Some(result);
+        tokio::time::sleep_until(written_at + after).await;
+    }
+    test_hooks::CutReport {
+        tool,
+        request_written,
+        written_after_ms: (written_at - asked).as_millis() as u64,
+        cut_after_ms: written_at.elapsed().as_millis() as u64,
+        answer_before_cut: match answer {
+            Some(Ok(result)) => Some(reply_of(&result)),
+            _ => None,
+        },
+        killed_pid: None,
     }
 }
 
