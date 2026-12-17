@@ -87,8 +87,8 @@ use std::io::{BufRead, Write};
 
 use serde_json::{Map, Value, json};
 
-/// The 0.6 Windows tool list, the 47 tools the adapter was built against.
-const TOOLS: &str = include_str!("../fixtures/tools/0.6-windows.json");
+/// The 0.751 macOS tool list, the 50 tools the adapter is built against.
+const TOOLS: &str = include_str!("../fixtures/tools/0.751-macos.json");
 /// The 0.2 macOS first-launch list (44 tools), for the `fake::` self-test's other mode.
 const TOOLS_FIRST: &str = include_str!("../fixtures/tools/0.2-macos-first-launch.json");
 /// `inspect_instance` of Workspace.Baseplate on a fixture copy.
