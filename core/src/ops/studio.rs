@@ -134,7 +134,9 @@ impl Handler for StudioRead {
             version: 1,
             description: "Reads one instance's properties by dot path in a named Studio, records \
                           them as the baseline later writes are checked against, and returns its \
-                          revision. A path that names more than one instance is refused.",
+                          revision. A path that names more than one instance is refused. On an \
+                          instance whose last write was cut off, also says per property whether \
+                          that write landed (settled).",
             side_effects: SideEffects::ReadOnly,
             duration: DurationClass::Instant,
             cost: "Two calls to Studio's MCP server (inspect_instance, search_game_tree); no undo \
@@ -149,8 +151,11 @@ impl Handler for StudioRead {
         input: ReadRequest,
     ) -> Result<Outcome<ReadOutput>, OperationError> {
         let host = ctx.daemon().studio();
-        let output = host.run(host.adapter().read(&input))??;
-        Ok(Outcome::output(output))
+        let (output, warnings) = host.run(host.adapter().read_reporting(&input))??;
+        Ok(Outcome {
+            warnings,
+            ..Outcome::output(output)
+        })
     }
 }
 

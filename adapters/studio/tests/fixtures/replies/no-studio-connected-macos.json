@@ -1,0 +1,15 @@
+{
+  "case": "D2",
+  "what": "Studio's MCP server turned off in Studio's settings: the server process still answers, and inspect_instance gets this text with isError true",
+  "source": {
+    "file": "roadmap/plans/phase-1-conflict-reconnect/evidence/diagnostic-macos-2026-12-16/run1/D2-mcp-server-toggled.json"
+  },
+  "copied": "Copied for roadmap 1.7 (decision 0010 rule 11) from while_off.read.error.details. 1.3's error module classed it unrecognised, which needs isError true.",
+  "replies": [
+    {
+      "tool": "inspect_instance",
+      "is_error": true,
+      "text": "No Roblox Studio instances are connected. Ask the user to confirm that Studio is running with a place open and the MCP server enabled in Assistant settings."
+    }
+  ]
+}

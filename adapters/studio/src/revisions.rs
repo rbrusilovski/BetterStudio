@@ -5,11 +5,86 @@
 //! (32 lowercase hex digits), and `<n>` a counter shared by every instance, so no string repeats
 //! within a run or across runs, and nothing is persisted. Everything here lives in memory until
 //! 1.8 decides what to keep.
+//!
+//! **In doubt** (decision 0010 rules 9–11, amending 0007 rules 3 and 9): a write whose outcome
+//! became unknown after it was sent, and that no readback settled, doesn't drop the instance's
+//! baseline and revision. It keeps them, marked with an [`InDoubt`] record of what the write
+//! sent, until a read settles it. When the Studio goes away (0007 rule 6) its baselines are still
+//! dropped, but each in-doubt record moves to the **lost** list ([`Lost`]), at most
+//! [`LOST_CAP`] entries, so nobody believes those writes landed.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::time::{Instant, SystemTime};
 
-use betterstudio_protocol::Revision;
+use betterstudio_protocol::{OperationError, Revision};
 use serde_json::{Map, Value};
+
+use crate::luau::PropertyValue;
+
+/// The most entries the lost list keeps; the oldest goes first (decision 0010 rule 11).
+pub const LOST_CAP: usize = 100;
+
+/// One property an in-doubt write sent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SentProperty {
+    /// The property.
+    pub property: String,
+    /// The value the write sent.
+    pub sent: PropertyValue,
+    /// The baseline value it was checked against, in the sent value's JSON form, when there was
+    /// one the adapter could compare.
+    pub baseline: Option<Value>,
+}
+
+/// What a write whose outcome is unknown sent, and when (decision 0010 rule 9).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InDoubt {
+    /// The operation that sent it (`studio.set_properties`).
+    pub operation: String,
+    /// The properties still unsettled, with the values sent and their baselines.
+    pub properties: Vec<SentProperty>,
+    /// The error that made the outcome unknown.
+    pub error: OperationError,
+    /// When the write was cut off, for people.
+    pub since: SystemTime,
+    /// When the write was cut off, for the 5-second rule (decision 0010 rule 10).
+    pub cut_off: Instant,
+}
+
+/// Why an in-doubt record moved to the lost list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LostReason {
+    /// `studio_gone`: its Studio answered "not connected", the probe no longer listed it, or
+    /// Studio's MCP server said no Studio is connected.
+    StudioGone,
+    /// `instance_replaced`: a read found another instance at the path.
+    InstanceReplaced,
+}
+
+impl LostReason {
+    /// The reason's name.
+    pub fn name(self) -> &'static str {
+        match self {
+            LostReason::StudioGone => "studio_gone",
+            LostReason::InstanceReplaced => "instance_replaced",
+        }
+    }
+}
+
+/// An in-doubt write whose Studio or instance went away (decision 0010 rule 11).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lost {
+    /// The Studio it was sent to.
+    pub studio_id: String,
+    /// The path it was sent to.
+    pub path: String,
+    /// The instance's `uniqueId`.
+    pub unique_id: String,
+    /// What was sent.
+    pub record: InDoubt,
+    /// Why it is lost.
+    pub reason: LostReason,
+}
 
 /// How the adapter names one instance within one Studio (0007 rule 8).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -36,6 +111,8 @@ pub struct Tracked {
     pub path: String,
     /// Its class.
     pub class: String,
+    /// Set while a write to it has an unknown outcome that no read has settled.
+    pub in_doubt: Option<InDoubt>,
 }
 
 /// One tracked instance as [`Revisions::tracked`] summarises it, for reporting (`sync.status`,
@@ -54,6 +131,8 @@ pub struct TrackedSummary {
     pub revision: Revision,
     /// The names of the properties its baseline holds, sorted.
     pub baseline_properties: Vec<String>,
+    /// Its in-doubt record, when a write to it has an unknown outcome.
+    pub in_doubt: Option<InDoubt>,
 }
 
 /// What a read did to an instance's revision.
@@ -71,6 +150,9 @@ pub struct Revisions {
     run: String,
     next: u64,
     tracked: HashMap<(String, InstanceKey), Tracked>,
+    lost: VecDeque<Lost>,
+    /// How many lost entries were dropped because the list was full.
+    lost_dropped: usize,
 }
 
 impl Default for Revisions {
@@ -86,6 +168,8 @@ impl Revisions {
             run: uuid::Uuid::new_v4().simple().to_string(),
             next: 1,
             tracked: HashMap::new(),
+            lost: VecDeque::new(),
+            lost_dropped: 0,
         }
     }
 
@@ -102,7 +186,8 @@ impl Revisions {
 
     /// Records a read of `key` in `studio_id` that found `properties`. A first read (or the
     /// first after the baseline was dropped) and a read that finds other values issue a new
-    /// revision; a read that finds the same values keeps the current one.
+    /// revision; a read that finds the same values keeps the current one. Clears an in-doubt
+    /// mark: call it only for a read that settled it (or found none).
     pub fn observe(
         &mut self,
         studio_id: &str,
@@ -112,9 +197,10 @@ impl Revisions {
         properties: Map<String, Value>,
     ) -> Observation {
         let slot = (studio_id.to_string(), key);
-        if let Some(t) = self.tracked.get(&slot)
+        if let Some(t) = self.tracked.get_mut(&slot)
             && t.baseline == properties
         {
+            t.in_doubt = None;
             return Observation {
                 revision: t.revision.clone(),
                 changed_since_last_read: false,
@@ -129,6 +215,7 @@ impl Revisions {
                 baseline: properties,
                 path: path.to_string(),
                 class: class.to_string(),
+                in_doubt: None,
             },
         );
         Observation {
@@ -198,22 +285,29 @@ impl Revisions {
         self.tracked.get(&(studio_id.to_string(), key.clone()))
     }
 
-    /// Drops one instance's baseline (a timed-out or `unknown` write, or a `stale_revision`).
+    /// Drops one instance's baseline (a `stale_revision` that found the instance replaced or
+    /// its values changed). An in-doubt record it held moves to the lost list as
+    /// `instance_replaced`; no write reaches these drops while its instance is in doubt, since
+    /// it is refused first.
     pub fn drop_instance(&mut self, studio_id: &str, key: &InstanceKey) -> bool {
-        self.tracked
-            .remove(&(studio_id.to_string(), key.clone()))
-            .is_some()
+        match self.tracked.remove(&(studio_id.to_string(), key.clone())) {
+            Some(t) => {
+                self.lose(studio_id, key, t, LostReason::InstanceReplaced);
+                true
+            }
+            None => false,
+        }
     }
 
-    /// Drops every baseline of a `studio_id` the server says isn't connected. Returns how many.
+    /// Drops every baseline of a `studio_id` the server says isn't connected (0007 rule 6);
+    /// its in-doubt records move to the lost list as `studio_gone` (decision 0010 rule 11).
+    /// Returns how many baselines were dropped.
     pub fn drop_studio(&mut self, studio_id: &str) -> usize {
-        let before = self.tracked.len();
-        self.tracked.retain(|(sid, _), _| sid != studio_id);
-        before - self.tracked.len()
+        self.drop_where(|sid| sid == studio_id)
     }
 
-    /// Drops every baseline whose `studio_id` isn't in `listed` (a probe's list). Returns the
-    /// dropped `studio_id`s.
+    /// Drops every baseline whose `studio_id` isn't in `listed` (a probe's list), moving their
+    /// in-doubt records to the lost list. Returns the dropped `studio_id`s.
     pub fn retain_studios(&mut self, listed: &BTreeSet<String>) -> BTreeSet<String> {
         let gone: BTreeSet<String> = self
             .tracked
@@ -221,8 +315,87 @@ impl Revisions {
             .map(|(sid, _)| sid.clone())
             .filter(|sid| !listed.contains(sid))
             .collect();
-        self.tracked.retain(|(sid, _), _| listed.contains(sid));
+        self.drop_where(|sid| !listed.contains(sid));
         gone
+    }
+
+    fn drop_where(&mut self, gone: impl Fn(&str) -> bool) -> usize {
+        let keys: Vec<(String, InstanceKey)> = self
+            .tracked
+            .keys()
+            .filter(|(sid, _)| gone(sid))
+            .cloned()
+            .collect();
+        for (sid, key) in &keys {
+            if let Some(t) = self.tracked.remove(&(sid.clone(), key.clone())) {
+                self.lose(sid, key, t, LostReason::StudioGone);
+            }
+        }
+        keys.len()
+    }
+
+    /// Moves `tracked`'s in-doubt record, if any, to the lost list.
+    fn lose(&mut self, studio_id: &str, key: &InstanceKey, tracked: Tracked, reason: LostReason) {
+        let (Some(record), InstanceKey::UniqueId(uid)) = (tracked.in_doubt, key) else {
+            return;
+        };
+        if self.lost.len() >= LOST_CAP {
+            self.lost.pop_front();
+            self.lost_dropped += 1;
+        }
+        self.lost.push_back(Lost {
+            studio_id: studio_id.to_string(),
+            path: tracked.path,
+            unique_id: uid.clone(),
+            record,
+            reason,
+        });
+    }
+
+    /// Marks a tracked instance in doubt (decision 0010 rule 9): its baseline and revision are
+    /// kept, and no write may build on them until a read settles the record. `false` if it has
+    /// no baseline.
+    pub fn mark_in_doubt(&mut self, studio_id: &str, key: &InstanceKey, record: InDoubt) -> bool {
+        match self.tracked.get_mut(&(studio_id.to_string(), key.clone())) {
+            Some(t) => {
+                t.in_doubt = Some(record);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A read found another instance at the path of `key`: the old one is forgotten, and its
+    /// in-doubt record, if any, moves to the lost list as `instance_replaced` (decision 0010
+    /// rule 10). `true` if a record moved.
+    pub fn replaced(&mut self, studio_id: &str, key: &InstanceKey) -> bool {
+        let Some(t) = self.tracked.remove(&(studio_id.to_string(), key.clone())) else {
+            return false;
+        };
+        let had = t.in_doubt.is_some();
+        self.lose(studio_id, key, t, LostReason::InstanceReplaced);
+        had
+    }
+
+    /// Takes the newest lost entry of `unique_id` in `studio_id`, if there is one: a read of the
+    /// same instance in the same Studio settles it (decision 0010 rule 11). A new `studio_id`
+    /// never matches.
+    pub fn take_lost(&mut self, studio_id: &str, unique_id: &str) -> Option<Lost> {
+        let at = self
+            .lost
+            .iter()
+            .rposition(|l| l.studio_id == studio_id && l.unique_id == unique_id)?;
+        self.lost.remove(at)
+    }
+
+    /// The lost list, oldest first.
+    pub fn lost(&self) -> impl Iterator<Item = &Lost> {
+        self.lost.iter()
+    }
+
+    /// How many lost entries were dropped because the list was full.
+    pub fn lost_dropped(&self) -> usize {
+        self.lost_dropped
     }
 
     /// Every tracked instance of `studio_id`, or of every Studio when `None`, sorted by Studio,
@@ -242,6 +415,7 @@ impl Revisions {
                     class: t.class.clone(),
                     revision: t.revision.clone(),
                     baseline_properties,
+                    in_doubt: t.in_doubt.clone(),
                 }
             })
             .collect();

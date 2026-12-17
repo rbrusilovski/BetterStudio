@@ -239,11 +239,17 @@ impl Drop for Evidence {
 
 /// An adapter on 1.3's fake Studio MCP server, started with `args` (for example
 /// `["--scenario", "not_fixture"]`), with a 5-second call cap. For the tests CI runs.
+#[allow(dead_code)] // live_reconnect builds its own from fake_config
 pub fn fake_adapter(args: &[&str]) -> StudioAdapter {
+    StudioAdapter::new(fake_config(args))
+}
+
+/// [`fake_adapter`]'s connection configuration.
+pub fn fake_config(args: &[&str]) -> ConnectionConfig {
     let fake = PathBuf::from(env!("CARGO_BIN_EXE_betterstudio-fake-studio-mcp"));
     let mut config = ConnectionConfig::new(LaunchPlan::Command(
         LaunchCommand::program(fake).with_args(args.iter().copied()),
     ));
     config.call_timeout = Duration::from_secs(5);
-    StudioAdapter::new(config)
+    config
 }

@@ -30,7 +30,7 @@ use crate::contract::Feature;
 use crate::errors::{self, ReplyContext, ReplyKind};
 use crate::luau::{self, Params, PropertyValue, Step, StepStatus, TemplateReply};
 use crate::read::{check_text, instance_resource};
-use crate::revisions::InstanceKey;
+use crate::revisions::{InDoubt, InstanceKey, SentProperty};
 use crate::tools::StudioTool;
 
 /// The most properties one write may set.
@@ -258,11 +258,13 @@ impl Draft {
     }
 
     /// Stops with `error` after the call was sent: the write may or may not have landed, so
-    /// every change is `unknown` (0007 rule 3).
-    fn unknown(mut self, error: OperationError) -> WriteOutcome {
+    /// every change is `unknown` (0007 rule 3). The error is never retriable: the same request
+    /// is never simply sent again (decision 0010 rules 13 and 22).
+    fn unknown(mut self, mut error: OperationError) -> WriteOutcome {
         for i in 0..self.outcome.changes.len() {
             self.set_state(i, ChangeState::Unknown);
         }
+        error.retriable = false;
         self.fail(error)
     }
 }
@@ -301,6 +303,31 @@ fn maybe_sent(e: &CallError) -> bool {
 }
 
 impl StudioAdapter {
+    /// Marks `key` in doubt after a write whose template was sent and whose outcome is unknown
+    /// (decision 0010 rule 9, amending 0007 rules 3 and 9): its baseline and revision are kept
+    /// with what was sent.
+    fn mark_in_doubt(&self, sid: &str, key: &InstanceKey, params: &Params, error: &OperationError) {
+        let record = InDoubt {
+            operation: "studio.set_properties".into(),
+            properties: params
+                .steps
+                .iter()
+                .map(|s| SentProperty {
+                    property: s.property.clone(),
+                    sent: s.value.clone(),
+                    baseline: s.baseline.clone(),
+                })
+                .collect(),
+            error: OperationError {
+                retriable: false,
+                ..error.clone()
+            },
+            since: std::time::SystemTime::now(),
+            cut_off: std::time::Instant::now(),
+        };
+        self.revisions().mark_in_doubt(sid, key, record);
+    }
+
     /// Writes properties of one instance (`studio.set_properties`). `expected_revision` is the
     /// request envelope's; a dry run checks what it can without calling Studio and plans every
     /// change.
@@ -336,6 +363,37 @@ impl StudioAdapter {
                 draft = Draft::new(request);
             }
             return draft.fail(errors::script_source_refused(sid, &request.path, name));
+        }
+
+        // An instance in doubt is refused first, dry runs included, before anything is sent
+        // (decision 0010 rules 4 (a) and 9): no write builds on a revision whose last write's
+        // outcome is unknown until a read settles it.
+        if let Some((key, tracked)) = self.revisions().find_path(sid, &request.path)
+            && let Some(record) = &tracked.in_doubt
+            && let InstanceKey::UniqueId(uid) = &key
+        {
+            if draft
+                .instance(request, &key, uid, tracked.revision.clone())
+                .is_err()
+            {
+                draft = Draft::new(request);
+            }
+            let subject =
+                match draft.subject(request, expected_revision, Some(tracked.revision.clone())) {
+                    Ok(subject) => subject,
+                    Err(e) => return draft.fail(e),
+                };
+            let sent = record
+                .properties
+                .iter()
+                .map(|p| PropertyConflict {
+                    property: p.property.clone(),
+                    baseline: p.baseline.clone(),
+                    live: None,
+                    sent: Some(p.sent.to_json()),
+                })
+                .collect();
+            return draft.fail(errors::in_doubt(&subject, sent));
         }
 
         // A revision from another daemon run is refused first, before looking for a baseline
@@ -488,7 +546,7 @@ impl StudioAdapter {
             Err(e) => {
                 let error = errors::from_call_error(&e);
                 if maybe_sent(&e) {
-                    self.revisions().drop_instance(sid, &key);
+                    self.mark_in_doubt(sid, &key, &params, &error);
                     return draft.unknown(error);
                 }
                 return draft.fail(error);
@@ -499,22 +557,19 @@ impl StudioAdapter {
             path: Some(&tracked.path),
         };
         if let Some(error) = errors::from_reply(tool, &reply, cx) {
-            if matches!(
-                errors::reply_kind(&reply),
-                ReplyKind::StudioIdNotConnected | ReplyKind::PlaceNotOpen
-            ) {
+            if errors::studio_gone(errors::reply_kind(&reply)) {
                 // Studio didn't run the chunk at all.
                 self.revisions().drop_studio(sid);
                 return draft.fail(error);
             }
             // The chunk raised an error outside its own pcalls: what it did is unknown.
-            self.revisions().drop_instance(sid, &key);
+            self.mark_in_doubt(sid, &key, &params, &error);
             return draft.unknown(error);
         }
         let answer = match luau::parse_reply(&reply.text, &params) {
             Ok(answer) => answer,
             Err(error) => {
-                self.revisions().drop_instance(sid, &key);
+                self.mark_in_doubt(sid, &key, &params, &error);
                 return draft.unknown(error);
             }
         };

@@ -1,0 +1,421 @@
+//! In doubt and the lost list (roadmap 1.7 plan, Phase 4.2; decision 0010 rules 9–11): a write
+//! whose outcome became unknown keeps the instance's baseline and revision, refuses every write
+//! (dry runs too) until a read settles it, and that read says what happened. A Studio that goes
+//! away moves its in-doubt records to the lost list. Every result is checked with
+//! `OperationResult::validate()`, and every test checks the write was sent once and that every
+//! fake it started has exited.
+//!
+//! Run them with `cargo test --workspace --locked in_doubt`.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use betterstudio_adapter_studio::luau::PropertyValue;
+use betterstudio_adapter_studio::revisions::{InstanceKey, LostReason};
+use betterstudio_adapter_studio::test_support::kill_server;
+use betterstudio_adapter_studio::{
+    ReadOutput, ReadRequest, SetPropertiesRequest, StudioAdapter, WriteOutcome,
+};
+use betterstudio_protocol::{ChangeState, ErrorCode, OperationResult, Revision, Status, Warning};
+use serde_json::{Value, json};
+
+use crate::support::{LogDir, STUDIO, world_config};
+
+const ROUND_TRIP: &str = "Workspace.FixtureLab.RoundTrip";
+const ROUND_TRIP_ID: &str = "54312ab6-a00e-6fc0-0b30-90f9000008e3";
+const LUAU_WRITE: &str = "luau set_properties";
+
+/// An adapter on the fake in `scenario` with a world file, 1.5 s per call, and short 1.7 waits:
+/// `settle_after` before a read may report `not_landed`, 100 ms to a second readback.
+fn adapter(scenario: &str, log: &LogDir, settle_after: Duration) -> StudioAdapter {
+    let mut config = world_config(scenario, log, Duration::from_millis(1500));
+    config.settle_after = settle_after;
+    config.second_readback_after = Duration::from_millis(100);
+    config.recovery_budget = Duration::from_secs(10);
+    StudioAdapter::new(config)
+}
+
+fn transparency(t: f64) -> SetPropertiesRequest {
+    SetPropertiesRequest {
+        studio_id: STUDIO.into(),
+        path: ROUND_TRIP.into(),
+        properties: BTreeMap::from([("Transparency".to_string(), PropertyValue::Number(t))]),
+    }
+}
+
+fn read_request(studio_id: &str) -> ReadRequest {
+    ReadRequest {
+        studio_id: studio_id.into(),
+        path: ROUND_TRIP.into(),
+        properties: None,
+    }
+}
+
+async fn read(a: &StudioAdapter) -> (ReadOutput, Vec<Warning>) {
+    a.read_reporting(&read_request(STUDIO))
+        .await
+        .expect("the read works")
+}
+
+/// A read once Studio is back: the first try may find it still gone.
+async fn read_when_back(a: &StudioAdapter) -> (ReadOutput, Vec<Warning>) {
+    let mut last = None;
+    for _ in 0..3 {
+        match a.read_reporting(&read_request(STUDIO)).await {
+            Ok(done) => return done,
+            Err(e) => last = Some(e),
+        }
+    }
+    panic!("Studio never came back: {last:?}");
+}
+
+/// The outcome as a result envelope, checked by `validate()`.
+fn checked(outcome: WriteOutcome, dry_run: bool) -> OperationResult {
+    let result = outcome.into_result(dry_run);
+    if let Err(violations) = result.validate() {
+        panic!("invalid result {violations:?}: {result:#?}");
+    }
+    result
+}
+
+fn states(result: &OperationResult) -> Vec<ChangeState> {
+    result.changes.iter().map(|c| c.state).collect()
+}
+
+fn key() -> InstanceKey {
+    InstanceKey::UniqueId(ROUND_TRIP_ID.into())
+}
+
+fn in_doubt(a: &StudioAdapter) -> bool {
+    a.revisions()
+        .current(STUDIO, &key())
+        .is_some_and(|t| t.in_doubt.is_some())
+}
+
+/// Sends the cut-off write of Transparency 0.5 and checks what every unknown outcome shares:
+/// `failed`, the change `unknown`, the error not retriable, no `revision_after`, the instance in
+/// doubt with its revision kept.
+async fn cut_off_write(a: &StudioAdapter, before: &Revision) -> OperationResult {
+    let r = checked(
+        a.set_properties(&transparency(0.5), None, false).await,
+        false,
+    );
+    assert_eq!(r.status, Status::Failed, "{r:#?}");
+    assert_eq!(states(&r), [ChangeState::Unknown]);
+    assert!(
+        !r.errors[0].retriable,
+        "never simply sent again (0010 rule 13)"
+    );
+    assert_eq!(r.revision_before.as_ref(), Some(before));
+    assert_eq!(r.revision_after, None, "R12");
+    assert!(in_doubt(a), "the instance is in doubt (0010 rule 9)");
+    assert_eq!(
+        a.revisions().current(STUDIO, &key()).unwrap().revision,
+        *before,
+        "the last known revision is kept"
+    );
+    r
+}
+
+/// The refusal of a write to an instance in doubt (0010 rules 4 (a) and 9).
+fn assert_refused_in_doubt(r: &OperationResult, kept: &Revision) {
+    assert_eq!(r.status, Status::Failed);
+    assert_eq!(states(r), [ChangeState::Planned]);
+    assert_eq!(r.errors.len(), 1, "{:#?}", r.errors);
+    let e = &r.errors[0];
+    assert_eq!(e.code, ErrorCode::StaleRevision);
+    let report = e.details.as_ref().unwrap();
+    assert_eq!(report["reason"], "in_doubt");
+    assert_eq!(report["current_revision"], json!(kept));
+    assert_eq!(report["properties"][0]["property"], "Transparency");
+    assert_eq!(report["properties"][0]["sent"], json!(0.5));
+    assert!(report["properties"][0]["baseline"].is_number(), "{report}");
+    assert_eq!(report["next"]["operation"], "studio.read");
+    assert_eq!(report["next"]["input"]["path"], ROUND_TRIP);
+}
+
+async fn assert_mark_and_refusal(scenario: &str, code: ErrorCode) {
+    let log = LogDir::new();
+    let a = adapter(scenario, &log, Duration::from_secs(30));
+    let (first, _) = read(&a).await;
+    let r = cut_off_write(&a, &first.revision).await;
+    assert_eq!(r.errors[0].code, code);
+    let sent_before = log.count(LUAU_WRITE);
+    let again = checked(
+        a.set_properties(&transparency(0.25), Some(&first.revision), false)
+            .await,
+        false,
+    );
+    assert_refused_in_doubt(&again, &first.revision);
+    let dry = checked(
+        a.set_properties(&transparency(0.25), None, true).await,
+        true,
+    );
+    assert_refused_in_doubt(&dry, &first.revision);
+    assert_eq!(
+        log.count(LUAU_WRITE),
+        sent_before,
+        "the refusals sent nothing"
+    );
+    assert_eq!(log.count(LUAU_WRITE), 1, "never sent twice");
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn in_doubt_after_a_write_that_hangs() {
+    assert_mark_and_refusal("write_hang", ErrorCode::Timeout).await;
+}
+
+#[tokio::test]
+async fn in_doubt_after_a_write_whose_server_dies() {
+    assert_mark_and_refusal("write_dies", ErrorCode::NotConnected).await;
+}
+
+#[tokio::test]
+async fn in_doubt_after_a_write_whose_answer_is_garbage() {
+    assert_mark_and_refusal("write_garbage", ErrorCode::Internal).await;
+}
+
+/// One settled property, checked against what the write sent and the baseline.
+fn settled_one(output: &ReadOutput, outcome: &str, live: Value) {
+    let settled = serde_json::to_value(output.settled.as_ref().expect("settled")).unwrap();
+    assert_eq!(settled["operation"], "studio.set_properties");
+    assert!(settled["since"].as_str().unwrap().ends_with('Z'));
+    assert!(settled["error"]["code"].is_string());
+    let p = &settled["properties"][0];
+    assert_eq!(p["property"], "Transparency");
+    assert_eq!(p["sent"], json!(0.5));
+    assert!(p["baseline"].is_number());
+    assert_eq!(p["live"], live);
+    assert_eq!(p["outcome"], outcome, "{settled}");
+}
+
+#[tokio::test]
+async fn in_doubt_read_settles_landed() {
+    // R4's shape: the write applied, but Studio was gone when the write (or its recovery) looked
+    // again. A read once it is back finds the sent value.
+    let log = LogDir::new();
+    let a = adapter(
+        "write_applies_then_hangs,down_in=2",
+        &log,
+        Duration::from_secs(30),
+    );
+    let (first, _) = read(&a).await;
+    cut_off_write(&a, &first.revision).await;
+    let (back, warnings) = read_when_back(&a).await;
+    settled_one(&back, "landed", json!(0.5));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(!in_doubt(&a), "the read cleared the mark");
+    assert!(back.changed_since_last_read);
+    assert_ne!(
+        back.revision, first.revision,
+        "a new revision for the new values"
+    );
+    // The read's revision is a baseline a write can build on.
+    let next = checked(
+        a.set_properties(&transparency(0.25), Some(&back.revision), false)
+            .await,
+        false,
+    );
+    assert_eq!(next.status, Status::Succeeded, "{next:#?}");
+    assert_eq!(
+        log.count(LUAU_WRITE),
+        2,
+        "the cut-off write once, the next once"
+    );
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn in_doubt_read_settles_not_landed() {
+    // R3's shape: the write died before Studio applied it; a read at least `settle_after` after
+    // the cut-off finds the baseline and says so.
+    let log = LogDir::new();
+    let a = adapter("write_dies_before_apply", &log, Duration::from_millis(300));
+    let (first, _) = read(&a).await;
+    cut_off_write(&a, &first.revision).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let (back, warnings) = read(&a).await;
+    let baseline = first.properties["Transparency"].clone();
+    settled_one(&back, "not_landed", baseline);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(!in_doubt(&a));
+    assert!(!back.changed_since_last_read);
+    assert_eq!(
+        back.revision, first.revision,
+        "the same values keep the revision"
+    );
+    let next = checked(
+        a.set_properties(&transparency(0.5), Some(&back.revision), false)
+            .await,
+        false,
+    );
+    assert_eq!(next.status, Status::Succeeded, "{next:#?}");
+    assert_eq!(log.count(LUAU_WRITE), 2);
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn in_doubt_read_too_early_settles_nothing() {
+    // Decision 0010 rule 10 (D4): a sent value still at its baseline sooner than 5 s after the
+    // cut-off may yet land, so the read settles nothing and warns.
+    let log = LogDir::new();
+    let a = adapter("write_dies_before_apply", &log, Duration::from_secs(30));
+    let (first, _) = read(&a).await;
+    cut_off_write(&a, &first.revision).await;
+    let (back, warnings) = read(&a).await;
+    assert!(back.settled.is_none());
+    assert_eq!(back.revision, first.revision, "the kept revision stands");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].message.contains("stays in doubt"));
+    assert!(in_doubt(&a), "still in doubt");
+    let again = checked(
+        a.set_properties(&transparency(0.5), Some(&back.revision), false)
+            .await,
+        false,
+    );
+    assert_refused_in_doubt(&again, &first.revision);
+    assert_eq!(log.count(LUAU_WRITE), 1);
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn in_doubt_read_settles_changed_by_someone_else() {
+    // R5's shape: a person's value lands between the cut-off and the next process's first read.
+    let log = LogDir::new();
+    let a = adapter(
+        "write_dies_before_apply,edit_during_recovery",
+        &log,
+        Duration::from_secs(30),
+    );
+    let (first, _) = read(&a).await;
+    cut_off_write(&a, &first.revision).await;
+    let (back, _) = read(&a).await;
+    settled_one(&back, "changed_by_someone_else", json!(0.875));
+    assert!(!in_doubt(&a));
+    assert!(back.changed_since_last_read);
+    assert_eq!(log.count(LUAU_WRITE), 1);
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn in_doubt_records_move_to_the_lost_list_after_restart_new_id() {
+    // R6's shape: the place was reopened, so the Studio is new (D3); the old studio_id answers
+    // "not connected", and its in-doubt write is lost, never settled by the new Studio.
+    let log = LogDir::new();
+    let a = adapter(
+        "write_dies_before_apply,restart_new_id",
+        &log,
+        Duration::from_millis(1),
+    );
+    let (first, _) = read(&a).await;
+    cut_off_write(&a, &first.revision).await;
+    let gone = a.read_reporting(&read_request(STUDIO)).await;
+    assert_eq!(gone.unwrap_err().code, ErrorCode::NotConnected);
+    {
+        let revisions = a.revisions();
+        let lost: Vec<_> = revisions.lost().collect();
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert_eq!(lost[0].studio_id, STUDIO);
+        assert_eq!(lost[0].path, ROUND_TRIP);
+        assert_eq!(lost[0].unique_id, ROUND_TRIP_ID);
+        assert_eq!(lost[0].reason, LostReason::StudioGone);
+        assert_eq!(lost[0].record.properties[0].property, "Transparency");
+        assert!(
+            revisions.current(STUDIO, &key()).is_none(),
+            "baselines dropped"
+        );
+    }
+    // The reopened place has the same uniqueId, but it is another Studio: a first read, nothing
+    // settled, the lost entry stays.
+    let (fresh, _) = a
+        .read_reporting(&read_request("<studio-id-2>"))
+        .await
+        .expect("the new Studio reads");
+    assert!(fresh.settled.is_none());
+    assert_eq!(a.revisions().lost().count(), 1);
+    assert_eq!(log.count(LUAU_WRITE), 1);
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn in_doubt_no_studio_connected_loses_the_record_and_the_same_studio_settles_it() {
+    // Decision 0010 rule 11 (D2): with Studio's MCP server turned off, every call answers "No
+    // Roblox Studio instances are connected": not_connected, retriable, the record lost. Turned
+    // on again, the same studio_id and uniqueId come back, and a read settles the lost entry.
+    let log = LogDir::new();
+    let a = adapter(
+        "write_dies_before_apply,no_studio_connected_in=2",
+        &log,
+        Duration::from_millis(1),
+    );
+    let (first, _) = read(&a).await;
+    cut_off_write(&a, &first.revision).await;
+    // The write's recovery may already have seen the server off (Phase 4.3); a read surely does.
+    let off = a.read_reporting(&read_request(STUDIO)).await.unwrap_err();
+    assert_eq!(off.code, ErrorCode::NotConnected);
+    assert!(off.retriable);
+    assert_eq!(
+        off.details.as_ref().unwrap()["reply"],
+        "no_studio_connected"
+    );
+    {
+        let revisions = a.revisions();
+        let lost: Vec<_> = revisions.lost().collect();
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert_eq!(lost[0].reason, LostReason::StudioGone);
+    }
+    // The server is turned on again: a new process, the same Studio.
+    assert!(kill_server(&a).await.is_some());
+    let (back, _) = read_when_back(&a).await;
+    let baseline = first.properties["Transparency"].clone();
+    settled_one(&back, "not_landed", baseline);
+    assert_eq!(
+        a.revisions().lost().count(),
+        0,
+        "the read settled the lost entry"
+    );
+    assert!(!in_doubt(&a));
+    assert_eq!(log.count(LUAU_WRITE), 1);
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn in_doubt_instance_replaced_moves_to_the_lost_list() {
+    // R7's shape, and 0010 rule 10's last sentence: a read that finds another uniqueId at the
+    // path can't settle the write; the record is lost as instance_replaced, and the new instance
+    // is a first read.
+    let log = LogDir::new();
+    let a = adapter(
+        "write_dies_before_apply,restart_new_unique_id",
+        &log,
+        Duration::from_millis(1),
+    );
+    let (first, _) = read(&a).await;
+    cut_off_write(&a, &first.revision).await;
+    let (back, warnings) = read(&a).await;
+    assert_ne!(back.unique_id.as_deref(), Some(ROUND_TRIP_ID));
+    assert!(back.settled.is_none());
+    assert!(
+        warnings.iter().any(|w| w.message.contains("lost list")),
+        "{warnings:?}"
+    );
+    {
+        let revisions = a.revisions();
+        let lost: Vec<_> = revisions.lost().collect();
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert_eq!(lost[0].reason, LostReason::InstanceReplaced);
+        assert_eq!(lost[0].unique_id, ROUND_TRIP_ID);
+        assert!(revisions.current(STUDIO, &key()).is_none());
+    }
+    assert_eq!(log.count(LUAU_WRITE), 1);
+    a.shutdown().await;
+    log.assert_all_gone();
+}

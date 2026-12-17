@@ -366,7 +366,7 @@ async fn write_first_step_failure_is_failed_with_everything_planned() {
 }
 
 #[tokio::test]
-async fn write_timeout_after_sending_is_unknown_and_drops_the_baseline() {
+async fn write_timeout_after_sending_is_unknown_and_keeps_the_instance_in_doubt() {
     let log = LogDir::new();
     let a = adapter_with_timeout("write_hang", &log, Duration::from_millis(1500));
     let before = read(&a, ROUND_TRIP).await;
@@ -375,8 +375,11 @@ async fn write_timeout_after_sending_is_unknown_and_drops_the_baseline() {
         false,
     );
     assert_eq!(r.status, Status::Failed);
-    assert_eq!(only_error(&r), ErrorCode::Timeout);
-    assert!(r.errors[0].retriable);
+    assert_eq!(r.errors[0].code, ErrorCode::Timeout);
+    assert!(
+        !r.errors[0].retriable,
+        "a write that may have landed is never simply sent again (0010 rule 13)"
+    );
     assert_eq!(states(&r), [ChangeState::Unknown]);
     assert_eq!(r.revision_before, Some(before));
     assert_eq!(r.revision_after, None, "R12");
@@ -386,9 +389,10 @@ async fn write_timeout_after_sending_is_unknown_and_drops_the_baseline() {
     );
     assert_eq!(
         again.errors[0].details.as_ref().unwrap()["reason"],
-        "no_baseline",
-        "the next write needs a fresh read"
+        "in_doubt",
+        "the next write waits for a read that settles the first (0010 rule 9)"
     );
+    assert_eq!(log.count(LUAU_WRITE), 1, "never sent twice");
     a.shutdown().await;
 }
 

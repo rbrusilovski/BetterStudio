@@ -8,6 +8,7 @@ mod contract;
 mod fake;
 mod fake_restart;
 mod fake_sync;
+mod in_doubt;
 mod probe;
 mod read;
 mod revisions;

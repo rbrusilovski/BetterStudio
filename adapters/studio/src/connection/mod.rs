@@ -42,16 +42,35 @@ pub struct ConnectionConfig {
     pub call_timeout: Duration,
     /// How long shutdown waits for the server to exit after its stdin closes, before killing it.
     pub shutdown_grace: Duration,
+    /// The least time a call needs left before its deadline to be sent at all (decision 0010
+    /// rule 16: 1 s).
+    pub min_call_time: Duration,
+    /// The time a cut-off write keeps back for its recovery: a new server, the contract check
+    /// and the readbacks (decision 0010 rule 12: 20 s).
+    pub recovery_budget: Duration,
+    /// How long after a recovery readback that found a sent value still at its baseline the
+    /// second readback runs (decision 0010 rule 12: 3 s; the 1.7 diagnostic, D4).
+    pub second_readback_after: Duration,
+    /// How long after a write was cut off a read must start before it may report a sent value
+    /// found at its baseline as `not_landed` (decision 0010 rule 10: 5 s).
+    pub settle_after: Duration,
 }
 
 impl ConnectionConfig {
-    /// 0007's defaults: 10 s for `initialize` and `tools/list`, 30 s per call, 5 s to exit.
+    /// 0007's and 0010's defaults: 10 s for `initialize` and `tools/list`, 30 s per call, 5 s to
+    /// exit, 1 s left to send a call, a 20 s recovery budget, a second readback 3 s after the
+    /// first, and `not_landed` only from 5 s after a cut-off. Tests shorten them; nothing in a
+    /// shipped build reads them from the environment.
     pub fn new(launch: LaunchPlan) -> Self {
         Self {
             launch,
             init_timeout: Duration::from_secs(10),
             call_timeout: Duration::from_secs(30),
             shutdown_grace: Duration::from_secs(5),
+            min_call_time: Duration::from_secs(1),
+            recovery_budget: Duration::from_secs(20),
+            second_readback_after: Duration::from_secs(3),
+            settle_after: Duration::from_secs(5),
         }
     }
 }

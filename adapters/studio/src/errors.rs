@@ -106,6 +106,10 @@ pub enum ReplyKind {
     StudioIdNotConnected,
     /// "Place is not open" (0.2 B, a Studio still starting).
     PlaceNotOpen,
+    /// "No Roblox Studio instances are connected …": the server process answers, but Studio's
+    /// MCP server is turned off (1.7 diagnostic, D2; decision 0010 rule 11). Every `studio_id`
+    /// is gone until it is turned on again.
+    NoStudioConnected,
     /// "Error: Could not find …" from `inspect_instance` or `search_game_tree`, with
     /// `isError: false` (0.2 D).
     InstanceNotFound,
@@ -132,6 +136,7 @@ impl ReplyKind {
             ReplyKind::Ok => "ok",
             ReplyKind::StudioIdNotConnected => "studio_id_not_connected",
             ReplyKind::PlaceNotOpen => "place_not_open",
+            ReplyKind::NoStudioConnected => "no_studio_connected",
             ReplyKind::InstanceNotFound => "instance_not_found",
             ReplyKind::NotAValidMember => "not_a_valid_member",
             ReplyKind::LuauCapability => "luau_capability",
@@ -151,6 +156,8 @@ pub fn reply_kind(reply: &ToolReply) -> ReplyKind {
         ReplyKind::StudioIdNotConnected
     } else if text == "Place is not open" {
         ReplyKind::PlaceNotOpen
+    } else if text.starts_with("No Roblox Studio instances are connected") {
+        ReplyKind::NoStudioConnected
     } else if text.starts_with("Error: Could not find") {
         ReplyKind::InstanceNotFound
     } else if reply.is_error && text.contains(" is not a valid member of ") {
@@ -197,6 +204,11 @@ pub fn from_reply(
         ReplyKind::PlaceNotOpen => (
             ErrorCode::NotConnected,
             "That Studio has no place open yet; it may still be starting.".to_string(),
+            true,
+        ),
+        ReplyKind::NoStudioConnected => (
+            ErrorCode::NotConnected,
+            "Studio's MCP server answers, but no Studio is connected to it: Studio was closed, or its MCP server was turned off in Studio's settings. Run studio.probe once it is back.".to_string(),
             true,
         ),
         ReplyKind::InstanceNotFound => (
@@ -473,6 +485,49 @@ pub fn instance_changed(subject: &Conflicted, cause: &str) -> OperationError {
         ))
 }
 
+/// Whether a reply says the Studio it named is gone, so its baselines are dropped and its
+/// in-doubt records move to the lost list (0007 rule 6, decision 0010 rule 11): its `studio_id`
+/// isn't connected, its place isn't open, or no Studio is connected at all.
+pub fn studio_gone(kind: ReplyKind) -> bool {
+    matches!(
+        kind,
+        ReplyKind::StudioIdNotConnected | ReplyKind::PlaceNotOpen | ReplyKind::NoStudioConnected
+    )
+}
+
+/// A write to an instance in doubt (decision 0010 rules 4 (a) and 9): an earlier write's outcome
+/// is unknown and no read has settled it, so nothing was sent. `properties` lists each property
+/// that write sent with its `baseline` and `sent` value; `current_revision` is the kept one.
+pub fn in_doubt(subject: &Conflicted, properties: Vec<PropertyConflict>) -> OperationError {
+    subject
+        .report(ConflictReason::InDoubt)
+        .with_properties(properties)
+        .into_error(format!(
+            "An earlier write to {} was cut off and its outcome is unknown, so nothing was written. Read it with studio.read: that read says whether the earlier write landed, and gives the revision to write against.",
+            subject.path
+        ))
+}
+
+/// The recovery readback after a cut-off write found values that are neither the baseline nor
+/// what was sent (decision 0010 rule 13): someone else changed them. `properties` lists each
+/// with its `baseline`, `sent` and `live` value.
+pub fn changed_during_recovery(
+    subject: &Conflicted,
+    properties: Vec<PropertyConflict>,
+) -> OperationError {
+    let names: Vec<&str> = properties.iter().map(|p| p.property.as_str()).collect();
+    let message = format!(
+        "After the write to {} was cut off, BetterStudio read it back and found {} at values that are neither what it had nor what it sent: someone else changed them. Read it again with studio.read.",
+        subject.path,
+        names.join(", ")
+    );
+    subject
+        .report(ConflictReason::ValuesChanged)
+        .with_cause("recovery")
+        .with_properties(properties)
+        .into_error(message)
+}
+
 /// An instance read without a `uniqueId`: readable, never written (0007 rule 8).
 pub fn not_writable(studio_id: &str, path: &str) -> OperationError {
     error(
@@ -660,6 +715,23 @@ mod tests {
         let e = studio_not_listed("<studio-id-1>");
         assert_eq!(e.code, ErrorCode::NotConnected);
         assert!(e.retriable);
+    }
+
+    #[test]
+    fn fixture_reply_no_studio_connected() {
+        // Decision 0010 rule 11 (D2): a recognised reply, not_connected and retriable.
+        let [(tool, reply)] = recorded("no-studio-connected-macos.json")
+            .try_into()
+            .unwrap();
+        assert_eq!(reply_kind(&reply), ReplyKind::NoStudioConnected);
+        assert!(studio_gone(ReplyKind::NoStudioConnected));
+        all_map_to(
+            "no-studio-connected-macos.json",
+            ErrorCode::NotConnected,
+            true,
+        );
+        let e = from_reply(tool, &reply, CX).unwrap();
+        assert_eq!(e.details.unwrap()["reply"], "no_studio_connected");
     }
 
     #[test]

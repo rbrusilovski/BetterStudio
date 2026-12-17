@@ -36,18 +36,29 @@ mod live_common;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use betterstudio_adapter_studio::connection::{ConnectionConfig, launch};
 use betterstudio_adapter_studio::luau::{self, PropertyValue};
 use betterstudio_adapter_studio::test_support;
 use betterstudio_adapter_studio::tools::StudioTool;
 use betterstudio_adapter_studio::{ReadOutput, ReadRequest, SetPropertiesRequest, StudioAdapter};
 use betterstudio_protocol::{ChangeState, ErrorCode, OperationError};
 use live_common::{
-    COPY_PREFIX, Evidence, ROUND_TRIP, choose_fixture, fake_adapter, ms, number, outcome_json, say,
+    COPY_PREFIX, Evidence, ROUND_TRIP, choose_fixture, fake_config, ms, number, outcome_json, say,
 };
 use serde_json::{Map, Value, json};
 
 /// The steps, in the order they run.
 const STEPS: [&str; 6] = ["D1", "D2", "D3", "D4", "D5", "D6"];
+
+/// The diagnostic measures what Studio itself does to a cut-off write, as Phase 2.1 recorded it,
+/// so its adapter turns off roadmap 1.7's handling in between: no recovery readback inside the
+/// write (no budget for one), and a read right after the cut-off settles the in-doubt mark at
+/// once, so the next try can write.
+fn raw(mut config: ConnectionConfig) -> ConnectionConfig {
+    config.recovery_budget = Duration::ZERO;
+    config.settle_after = Duration::ZERO;
+    config
+}
 /// How long D2 and D3 poll for Studio to answer again after the person presses Enter.
 const RECOVER_SECONDS: u64 = 60;
 const REOPEN_SECONDS: u64 = 120;
@@ -610,7 +621,7 @@ async fn live_reconnect_diagnostic() {
     let steps = steps_from(std::env::var("BETTERSTUDIO_DIAG_STEPS").ok().as_deref())
         .unwrap_or_else(|why| panic!("{why}"));
     let chosen = std::env::var("BETTERSTUDIO_LIVE_STUDIO_ID").ok();
-    let adapter = StudioAdapter::from_env();
+    let adapter = StudioAdapter::new(raw(ConnectionConfig::new(launch::plan_from_env())));
     let mut diag = match Diag::start(adapter, &out, Person::Terminal, chosen).await {
         Ok(diag) => diag,
         Err(why) => panic!("live_reconnect_diagnostic: {why}"),
@@ -642,7 +653,12 @@ fn count(lines: &[String], line: &str) -> usize {
 }
 
 fn fake(scenario: &str, log: &Path) -> StudioAdapter {
-    fake_adapter(&["--scenario", scenario, "--log", log.to_str().unwrap()])
+    StudioAdapter::new(raw(fake_config(&[
+        "--scenario",
+        scenario,
+        "--log",
+        log.to_str().unwrap(),
+    ])))
 }
 
 #[test]
