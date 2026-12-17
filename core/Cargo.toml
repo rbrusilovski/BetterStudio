@@ -34,8 +34,10 @@ windows-sys = { workspace = true, features = [
 # crate turns it on for this crate's own tests, so `cargo build`, `cargo install` and every
 # shipped (release) build leave out the fake. Shipped builds don't include the adapter's
 # test hooks either; only test builds of the whole workspace (`cargo test --workspace`)
-# unify the adapter's test-support feature into the daemon.
-test-support = []
+# unify the Studio adapter's test-support feature into the daemon. The filesystem adapter's
+# write failpoints are turned on here, so the daemon this crate's tests start has them even
+# under `cargo test -p betterstudio-core`.
+test-support = ["betterstudio-adapter-filesystem/test-support"]
 
 [dev-dependencies]
 # This crate itself, with its test-only feature on, for its own tests (see [features]).

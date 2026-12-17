@@ -15,6 +15,7 @@ mod support;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use betterstudio_protocol::{
     AccessLevel, Acknowledgement, ChangeKind, ChangeState, ErrorCode, IdempotencyKey,
@@ -111,17 +112,26 @@ impl Fixture {
 
 /// A daemon whose Studio server is the fake in `scenario`, syncing `fx`.
 async fn daemon(address: &TestAddress, scenario: &str, log: &FakeLog, fx: &Fixture) -> Daemon {
+    daemon_with(address, scenario, log, fx, &[]).await
+}
+
+/// [`daemon`], with more environment for the daemon (the filesystem adapter's test failpoints).
+async fn daemon_with(
+    address: &TestAddress,
+    scenario: &str,
+    log: &FakeLog,
+    fx: &Fixture,
+    extra: &[(&str, &str)],
+) -> Daemon {
     let fake = env!("CARGO_BIN_EXE_betterstudio-core-fake-studio-mcp");
-    Daemon::start_with_env(
-        address,
-        &[
-            ("BETTERSTUDIO_STUDIO_MCP", OsString::from(fake)),
-            ("BETTERSTUDIO_FAKE_SCENARIO", OsString::from(scenario)),
-            ("BETTERSTUDIO_FAKE_LOG", log.path().into_os_string()),
-            ("FAKE_STUDIO_SYNC", fx.sync_file.clone().into_os_string()),
-        ],
-    )
-    .await
+    let mut env = vec![
+        ("BETTERSTUDIO_STUDIO_MCP", OsString::from(fake)),
+        ("BETTERSTUDIO_FAKE_SCENARIO", OsString::from(scenario)),
+        ("BETTERSTUDIO_FAKE_LOG", log.path().into_os_string()),
+        ("FAKE_STUDIO_SYNC", fx.sync_file.clone().into_os_string()),
+    ];
+    env.extend(extra.iter().map(|(k, v)| (*k, OsString::from(v))));
+    Daemon::start_with_env(address, &env).await
 }
 
 async fn client(address: &TestAddress, fx: &Fixture, access: AccessLevel) -> Client {
@@ -1140,13 +1150,21 @@ async fn sync_write_a_new_file_where_studio_has_another_script_is_stale_and_writ
 }
 
 // PR 16 review, should-fix 5: two writes from the same revision at once; the project's write
-// lock lets exactly one through.
+// lock lets exactly one through. The daemon holds each write for HOLD between its file re-check
+// and its rename (the filesystem adapter's test failpoint), so without the lock both writes
+// would pass both checks and both rename: this fails then, instead of passing by luck (PR 16
+// re-review nit). With the lock the second write waits out the first's hold and then finds the
+// file at the winner's revision.
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_write_two_writes_at_once_from_one_revision_one_wins_one_is_stale() {
+    use betterstudio_adapter_filesystem::write::test_support::WRITE_HOLD_MS_ENV;
+    const HOLD: Duration = Duration::from_millis(1500);
     let address = TestAddress::new();
     let log = FakeLog::new();
     let fx = script_sync_fixture(false);
-    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let hold = HOLD.as_millis().to_string();
+    let mut daemon =
+        daemon_with(&address, "normal", &log, &fx, &[(WRITE_HOLD_MS_ENV, &hold)]).await;
     let mut a = client(&address, &fx, AccessLevel::ReadWrite).await;
     let mut b = client(&address, &fx, AccessLevel::ReadWrite).await;
     let before = current(&mut a, LOGIC).await;
@@ -1154,13 +1172,15 @@ async fn sync_write_two_writes_at_once_from_one_revision_one_wins_one_is_stale()
     let text_b = format!("-- from B\n{LOGIC_SOURCE}");
     let input_a = json!({ "studio_id": STUDIO, "path": LOGIC, "content": text_a });
     let input_b = json!({ "studio_id": STUDIO, "path": LOGIC, "content": text_b });
-    let (ra, rb) = tokio::join!(
-        write(&mut a, input_a, Some(&before), false, None),
-        write(&mut b, input_b, Some(&before), false, None),
+    let start = Instant::now();
+    let timed = |result: OperationResult| (result, start.elapsed());
+    let ((ra, ta), (rb, tb)) = tokio::join!(
+        async { timed(write(&mut a, input_a, Some(&before), false, None).await) },
+        async { timed(write(&mut b, input_b, Some(&before), false, None).await) },
     );
-    let (winner, loser, text) = match (ra.status, rb.status) {
-        (Status::Succeeded, Status::Failed) => (ra, rb, text_a),
-        (Status::Failed, Status::Succeeded) => (rb, ra, text_b),
+    let (winner, (loser, loser_took), text) = match (ra.status, rb.status) {
+        (Status::Succeeded, Status::Failed) => (ra, (rb, tb), text_a),
+        (Status::Failed, Status::Succeeded) => (rb, (ra, ta), text_b),
         _ => panic!("exactly one write wins: {ra:#?} {rb:#?}"),
     };
     assert_eq!(winner.changes[0].state, ChangeState::Integrated);
@@ -1172,7 +1192,74 @@ async fn sync_write_two_writes_at_once_from_one_revision_one_wins_one_is_stale()
         text.as_bytes(),
         "the file holds the winner's bytes"
     );
-    assert_eq!(winner.revision_after.as_ref().unwrap().as_str(), rev(&text));
+    let won = winner.revision_after.as_ref().unwrap();
+    assert_eq!(won.as_str(), rev(&text));
+    // The loser was checked only after the winner's rename: it waited for the lock through the
+    // hold (which also shows the failpoint is compiled in), and saw the winner's revision.
+    assert!(
+        loser_took >= HOLD - Duration::from_millis(250),
+        "the second write waited for the first's hold: {loser_took:?}"
+    );
+    assert_eq!(
+        loser.errors[0].details.as_ref().unwrap()["current_revision"],
+        json!(won.as_str()),
+        "{loser:#?}"
+    );
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+// PR 16 review nit: the rename happened, but reading the file back doesn't confirm it (the
+// filesystem adapter's test failpoint), so the change is `unknown`, never `written`: the file may
+// hold either text, and the agent is told to read it before writing again.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_an_unconfirmed_read_back_is_unknown() {
+    use betterstudio_adapter_filesystem::write::test_support::WRITE_READ_BACK_ENV;
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let mut daemon = daemon_with(
+        &address,
+        "normal",
+        &log,
+        &fx,
+        &[(WRITE_READ_BACK_ENV, "differs")],
+    )
+    .await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+    let text = edit(LOGIC_SOURCE);
+    let input = json!({ "studio_id": STUDIO, "path": LOGIC, "content": text });
+    let result = write(&mut c, input, Some(&before), false, None).await;
+    // An `unknown` change isn't applied, so 0005's status rule makes it `failed`, and the
+    // change's state says the file may have changed.
+    assert_eq!(result.status, Status::Failed, "{result:#?}");
+    assert_eq!(result.changes.len(), 1, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Unknown, "{result:#?}");
+    assert_eq!(result.changes[0].kind, ChangeKind::Modified);
+    assert_eq!(
+        result.revision_before.as_ref().map(Revision::as_str),
+        Some(before.as_str())
+    );
+    assert!(result.revision_after.is_none(), "{result:#?}");
+    assert_eq!(first_error(&result), ErrorCode::Internal);
+    assert_eq!(
+        result.errors[0].details.as_ref().unwrap()["reason"],
+        "write_unconfirmed"
+    );
+    assert!(
+        result.errors[0].message.contains("sync.check"),
+        "{result:#?}"
+    );
+    let output = result.output.as_ref().unwrap();
+    assert_eq!(output["state"], "unknown");
+    assert_eq!(
+        output["revision"],
+        json!(before),
+        "the last confirmed revision"
+    );
+    // The failpoint only touches the read-back: the rename did happen.
+    assert_eq!(fx.read(LOGIC), text.as_bytes());
     assert_no_luau(&log);
     stop(&address, &mut daemon, &log).await;
 }

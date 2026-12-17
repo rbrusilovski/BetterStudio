@@ -80,6 +80,8 @@ impl PreparedWrite {
                 current: now,
             });
         }
+        #[cfg(feature = "test-support")]
+        test_support::hold_before_rename();
         let target = &self.resolved.path;
         let parent = target
             .parent()
@@ -102,7 +104,7 @@ impl PreparedWrite {
             return Err(io_error(&path, err));
         }
         let created = self.before.is_none();
-        match fs::read(target) {
+        match read_back(target) {
             Ok(bytes) if bytes == content.as_bytes() => Ok(WriteOutcome::Written {
                 path,
                 created,
@@ -394,6 +396,20 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
+/// Reads the file back after the rename. Test builds can make this fail or see other bytes, to
+/// reach [`WriteOutcome::Unknown`].
+fn read_back(target: &Path) -> io::Result<Vec<u8>> {
+    #[cfg(test)]
+    if let Some(failure) = tests::READ_BACK.with(|fail| fail.get()) {
+        return test_support::fail_read_back(failure);
+    }
+    #[cfg(feature = "test-support")]
+    if let Some(failure) = test_support::read_back_from_env() {
+        return test_support::fail_read_back(failure);
+    }
+    fs::read(target)
+}
+
 /// Renames `from` over `to`, replacing it (on Windows too: `std::fs::rename` asks for that).
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(test)]
@@ -406,6 +422,57 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
 /// The suffix every temporary file this module makes ends with, so tests can look for leftovers.
 pub const TEMP_SUFFIX: &str = ".betterstudio-tmp";
 
+/// Test-only failpoints in [`PreparedWrite::commit`], for tests that drive a daemon in another
+/// process: they are read from that process's environment. Compiled only with the
+/// `test-support` feature, which only test builds turn on, so a shipped daemon has none.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support {
+    use std::io;
+    use std::time::Duration;
+
+    /// Milliseconds a commit sleeps after its revision re-check and before its rename, so a test
+    /// can prove a caller's lock keeps a second write's check out of that window.
+    pub const WRITE_HOLD_MS_ENV: &str = "BETTERSTUDIO_TEST_WRITE_HOLD_MS";
+
+    /// What the read-back after the rename sees: `fails` (an I/O error) or `differs` (other
+    /// bytes), so the write ends [`super::WriteOutcome::Unknown`]. The rename itself happens.
+    pub const WRITE_READ_BACK_ENV: &str = "BETTERSTUDIO_TEST_WRITE_READ_BACK";
+
+    /// How a test makes the read-back go wrong.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ReadBackFailure {
+        /// The read fails.
+        Fails,
+        /// The read sees other bytes than were written.
+        Differs,
+    }
+
+    pub(super) fn hold_before_rename() {
+        if let Some(ms) = std::env::var(WRITE_HOLD_MS_ENV)
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+    }
+
+    pub(super) fn read_back_from_env() -> Option<ReadBackFailure> {
+        match std::env::var(WRITE_READ_BACK_ENV).ok()?.as_str() {
+            "fails" => Some(ReadBackFailure::Fails),
+            "differs" => Some(ReadBackFailure::Differs),
+            _ => None,
+        }
+    }
+
+    pub(super) fn fail_read_back(failure: ReadBackFailure) -> io::Result<Vec<u8>> {
+        match failure {
+            ReadBackFailure::Fails => Err(io::Error::other("test: read back fails")),
+            ReadBackFailure::Differs => Ok(b"-- test: not the bytes written\n".to_vec()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -413,6 +480,9 @@ mod tests {
     thread_local! {
         /// Makes this thread's next renames fail, to test the clean-up.
         pub(super) static FAIL_RENAME: Cell<bool> = const { Cell::new(false) };
+        /// Makes this thread's next read-backs after a rename go wrong, to reach `Unknown`.
+        pub(super) static READ_BACK: Cell<Option<test_support::ReadBackFailure>> =
+            const { Cell::new(None) };
     }
 
     use super::*;
@@ -466,5 +536,66 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(TEMP_SUFFIX))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    // PR 16 re-review nit: the rename happened but the read-back can't confirm it, so the write
+    // is `Unknown`, not `Written`, and names why without the file's contents.
+    #[test]
+    fn write_an_unconfirmed_read_back_is_unknown() {
+        use test_support::ReadBackFailure;
+        for (failure, why) in [
+            (ReadBackFailure::Fails, "couldn't be read back"),
+            (ReadBackFailure::Differs, "held other bytes"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().to_path_buf();
+            fs::create_dir_all(root.join(".betterstudio")).unwrap();
+            fs::write(
+                root.join(".betterstudio/sync.json"),
+                r#"{ "format_version": 1, "tool": "script_sync",
+                     "folders": [ { "dir": "src", "studio_path": "ServerScriptService" } ] }"#,
+            )
+            .unwrap();
+            fs::create_dir_all(root.join("src")).unwrap();
+            fs::write(root.join("src/A.server.luau"), "old").unwrap();
+            let roots = Plain(root.clone());
+            let mapping = Mapping::load(&roots).unwrap();
+            let expected = file_revision(b"old");
+            READ_BACK.with(|fail| fail.set(Some(failure)));
+            let outcome = write_script(
+                &roots,
+                &mapping,
+                "src/A.server.luau",
+                "new",
+                Some(&expected),
+            );
+            READ_BACK.with(|fail| fail.set(None));
+            match outcome {
+                Ok(WriteOutcome::Unknown {
+                    path,
+                    created,
+                    revision_before,
+                    reason,
+                }) => {
+                    assert_eq!(path, "src/A.server.luau");
+                    assert!(!created);
+                    assert_eq!(revision_before, Some(expected));
+                    assert!(reason.contains(why), "{failure:?}: {reason}");
+                    assert!(
+                        !reason.contains("new"),
+                        "no contents in the reason: {reason}"
+                    );
+                }
+                other => panic!("{failure:?}: expected Unknown, got {other:?}"),
+            }
+            // The rename itself happened, and left no temporary file.
+            assert_eq!(fs::read(root.join("src/A.server.luau")).unwrap(), b"new");
+            let leftovers: Vec<_> = fs::read_dir(root.join("src"))
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(TEMP_SUFFIX))
+                .collect();
+            assert!(leftovers.is_empty(), "{leftovers:?}");
+        }
     }
 }
