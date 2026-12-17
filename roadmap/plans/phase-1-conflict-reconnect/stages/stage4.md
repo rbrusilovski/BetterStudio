@@ -22,11 +22,11 @@
 - *Pass signal:* `0 failed`, and the names listed in the report cover every scenario above.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] The fake still writes nothing but protocol frames to stdout
-- [ ] Every test that starts a fake stops it and checks it's gone (its `pid` log line)
+- [x] Test passes
+- [x] The fake still writes nothing but protocol frames to stdout
+- [x] Every test that starts a fake stops it and checks it's gone (its `pid` log line)
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
 
@@ -49,11 +49,11 @@
 - *Pass signal:* `0 failed`, with a test per `settled` outcome named in the report.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] 0005's checks hold on every result (`validate()` passes; no `revision_after` with an `unknown` change)
-- [ ] Nothing persisted to disk
+- [x] Test passes
+- [x] 0005's checks hold on every result (`validate()` passes; no `revision_after` with an `unknown` change)
+- [x] Nothing persisted to disk
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
 
@@ -76,11 +76,11 @@
 - *Pass signal:* `0 failed`, and the no-resend test passes.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] The recovery uses only `list_roblox_studios`, `inspect_instance` and `search_game_tree` (a test reads the fake's log)
-- [ ] Every result passes `validate()`
+- [x] Test passes
+- [x] The recovery uses only `list_roblox_studios`, `inspect_instance` and `search_game_tree` (a test reads the fake's log)
+- [x] Every result passes `validate()`
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
 
@@ -103,10 +103,12 @@
 - *Pass signal:* `0 failed`, and each test asserts the elapsed time against the descriptor's `deadline_seconds`.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] No operation without a deadline (a registry test)
-- [ ] Tests that wait set short timeouts and deadlines through the adapter's `ConnectionConfig` and however core's tests build a daemon, so CI stays fast; no environment variable in shipped code changes a timeout or deadline unless 0010 names it
+- [x] Test passes
+- [x] No operation without a deadline (a registry test)
+- [x] Tests that wait set short timeouts and deadlines through the adapter's `ConnectionConfig` and however core's tests build a daemon, so CI stays fast; no environment variable in shipped code changes a timeout or deadline unless 0010 names it
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+Boss (4.x): built to 0010 where this file differs: lost list at most 100; `studio.read` stays v1 with optional `settled`; a cut-off write is never `planned` after a readback (D4); no readback at all is `not_attempted`; recovery reads with `inspect_instance` only (no `list_roblox_studios`); an overrunning handler is logged, not cut. Every operation has `deadline_seconds` (reads 30 or 10), so the front doors (rule 18) will wait 40 s for a read. Boss re-ran: fmt, clippy clean; workspace 747 passed, 0 failed, 13 ignored; preserve_order 49 passed.

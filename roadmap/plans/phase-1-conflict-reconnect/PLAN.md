@@ -101,10 +101,10 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 3.1 | The conflict report type (protocol) | [x] | `cargo test -p betterstudio-protocol --locked conflict` 8 passed; schema up to date (5579a52, 461c126) |
 | 3.2 | Every `stale_revision` fills the report | [x] | `cargo test --workspace --locked conflict_report` 12 passed, every reason but `in_doubt` (stage 4) (6f68def) |
 | 3.3 | Resolving a script conflict: `sync.read_script`, `expected_studio_revision` | [x] | `--test sync resolve` 5 passed; equivalence 2 passed (0bfe2a9). Windows/macOS: CI on PR 17 |
-| 4.1 | Fake server: cut-off writes and restarts | [ ] | |
-| 4.2 | In doubt: keep the last known revision, refuse writes until a read | [ ] | |
-| 4.3 | Reconnect and read back inside the write | [ ] | |
-| 4.4 | Daemon-side deadlines | [ ] | |
+| 4.1 | Fake server: cut-off writes and restarts | [x] | `cargo test -p betterstudio-adapter-studio --locked fake_` 24 passed (8849768, 9b68e8a) |
+| 4.2 | In doubt: keep the last known revision, refuse writes until a read | [x] | `cargo test --workspace --locked in_doubt` 13 passed (02fa7ea) |
+| 4.3 | Reconnect and read back inside the write | [x] | `--locked recovery` adapter 12 + core 1 passed; one `luau set_properties` per test from the fake log (7cfec79) |
+| 4.4 | Daemon-side deadlines | [x] | `--locked deadline` 6 + 5 passed (625f61f, 4ac3acf mechanical). Windows/macOS: CI on PR 17 |
 | 5.1 | The daemon's run in `welcome`; front doors wait the operation's deadline | [ ] | |
 | 5.2 | Safe resend and readback after a broken change (MCP and CLI) | [ ] | |
 | 5.3 | `sync status`: in doubt and lost | [ ] | |
