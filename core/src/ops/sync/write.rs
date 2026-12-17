@@ -14,13 +14,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use betterstudio_adapter_filesystem::revision::{normalise_for_compare, normalised_digest};
 use betterstudio_adapter_filesystem::{
-    Comparison, MappedScript, Mapping, RootCheck, WriteError, WriteOutcome, compare, prepare_write,
+    Comparison, FileMapping, MappedScript, Mapping, RootCheck, WriteError, WriteOutcome, compare,
+    prepare_write, studio_text_revision,
 };
 use betterstudio_adapter_studio::ScriptSource;
 use betterstudio_adapter_studio::scripts::Integration;
 use betterstudio_protocol::{
-    Acknowledgement, Change, ChangeKind, ChangeState, DurationClass, ErrorCode, OperationError,
-    ResourceId, ResourceKind, ResourceRef, Revision, SideEffects, Warning,
+    Acknowledgement, Change, ChangeKind, ChangeState, ConflictReason, ConflictReport,
+    DurationClass, ErrorCode, OperationError, ResourceId, ResourceKind, ResourceRef, Revision,
+    SideEffects, Warning,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -153,6 +155,16 @@ impl Handler for SyncWriteScript {
             ChangeKind::Created
         };
         let mapping = Mapping::load(roots).map_err(|err| err.to_operation_error())?;
+        // The mapped Studio script, for a `file_changed` report (decision 0010 rule 2).
+        let mapped_path = match mapping.lookup_resolved(&resolved).mapping {
+            FileMapping::Mapped(script) => Some(script.studio_path),
+            FileMapping::Unmapped(_) => None,
+        };
+        let refusal = Refusal {
+            resource: &resource,
+            studio_path: mapped_path.as_deref(),
+            studio_id: input.studio_id.as_deref(),
+        };
 
         let host = ctx.daemon().studio();
         let memory = ctx.daemon().scripts();
@@ -163,7 +175,7 @@ impl Handler for SyncWriteScript {
         let expected = ctx.request().expected_revision.as_ref();
         let prepared = match prepare_write(roots, &mapping, &input.path, expected) {
             Ok(prepared) => prepared,
-            Err(err) => return Ok(refused(&resource, planned_kind, &err)),
+            Err(err) => return Ok(refusal.refused(planned_kind, &err)),
         };
         let path = prepared.path().to_string();
         let script = prepared.script().clone();
@@ -179,6 +191,8 @@ impl Handler for SyncWriteScript {
             path: path.clone(),
             script: script.clone(),
             before: before.clone(),
+            expected: expected.cloned(),
+            studio_id: input.studio_id.clone(),
         };
         let replaced = match prepared.current_bytes() {
             None => Prior::Created,
@@ -210,7 +224,7 @@ impl Handler for SyncWriteScript {
                         .then_some("studio_has_script"),
                     };
                     if let Some(reason) = conflict {
-                        return Ok(report.studio_conflict(reason));
+                        return Ok(report.studio_conflict(reason, &source.source));
                     }
                     (true, lagging)
                 }
@@ -245,7 +259,7 @@ impl Handler for SyncWriteScript {
 
         // Step 5: the write, still under the lock.
         let after = match prepared.commit(roots, &input.content) {
-            Err(err) => return Ok(refused(&resource, kind, &err)),
+            Err(err) => return Ok(refusal.refused(kind, &err)),
             Ok(WriteOutcome::Unknown { reason, .. }) => {
                 let mut outcome = report.outcome(ChangeState::Unknown, None, None, studio_checked);
                 outcome.errors.push(OperationError {
@@ -305,21 +319,20 @@ impl Handler for SyncWriteScript {
                         break Waited::Synced(source);
                     }
                     if !behind(Some(&written), Some(&after), Some(&source.source)) {
-                        break Waited::Failed(OperationError {
-                            code: ErrorCode::StaleRevision,
-                            message: "the file is written, but while waiting, Studio's copy \
-                                      changed to text that is neither the new file nor the text \
-                                      it replaced: someone edited the script in Studio. Nothing \
-                                      more was done; resolve it before writing again"
-                                .to_string(),
-                            resource: Some(resource.clone()),
-                            details: Some(json!({
-                                "reason": "studio_differs",
-                                "path": path,
-                                "studio_path": script.studio_path,
-                            })),
-                            retriable: false,
-                        });
+                        break Waited::Failed(
+                            report
+                                .script_report(ConflictReason::StudioDiffers, &source.source)
+                                .with_cause("while_waiting")
+                                .with_expected(None)
+                                .with_current(Some(after.clone()))
+                                .into_error(
+                                    "the file is written, but while waiting, Studio's copy \
+                                     changed to text that is neither the new file nor the text \
+                                     it replaced: someone edited the script in Studio. Nothing \
+                                     more was done; read both sides (sync.read_script) before \
+                                     writing again",
+                                ),
+                        );
                     }
                 }
                 Readback::Missing => {}
@@ -423,30 +436,47 @@ fn file_resource(relative: &str) -> Result<ResourceRef, OperationError> {
     })
 }
 
-/// A write refused before anything was written: `failed`, the change `planned`.
-fn refused(
-    resource: &ResourceRef,
-    kind: ChangeKind,
-    err: &WriteError,
-) -> Outcome<WriteScriptOutput> {
-    let mut outcome = Outcome::empty();
-    outcome.changes.push(Change {
-        resource: resource.clone(),
-        kind,
-        state: ChangeState::Planned,
-    });
-    if let WriteError::Stale {
-        current: Some(current),
-        ..
-    } = err
-    {
-        outcome.revision_before = Some(current.clone());
+/// What a write refused before anything was written names.
+struct Refusal<'a> {
+    resource: &'a ResourceRef,
+    /// The mapped Studio script, when the mapping names one.
+    studio_path: Option<&'a str>,
+    /// The Studio the write named, if any.
+    studio_id: Option<&'a str>,
+}
+
+impl Refusal<'_> {
+    /// A write refused before anything was written: `failed`, the change `planned`. A
+    /// `file_changed` conflict report gains the mapped Studio script and the Studio, so its
+    /// `next` reads the same Studio (decision 0010 rule 5).
+    fn refused(&self, kind: ChangeKind, err: &WriteError) -> Outcome<WriteScriptOutput> {
+        let mut outcome = Outcome::empty();
+        outcome.changes.push(Change {
+            resource: self.resource.clone(),
+            kind,
+            state: ChangeState::Planned,
+        });
+        if let WriteError::Stale {
+            current: Some(current),
+            ..
+        } = err
+        {
+            outcome.revision_before = Some(current.clone());
+        }
+        let mut error = OperationError {
+            resource: Some(self.resource.clone()),
+            ..err.to_operation_error()
+        };
+        if let Some(mut report) = ConflictReport::of_error(&error) {
+            if let Some(studio_path) = self.studio_path {
+                report = report.with_script_path(studio_path);
+            }
+            report = report.with_next_studio_id(self.studio_id);
+            error.details = Some(report.to_details());
+        }
+        outcome.errors.push(error);
+        outcome
     }
-    outcome.errors.push(OperationError {
-        resource: Some(resource.clone()),
-        ..err.to_operation_error()
-    });
-    outcome
 }
 
 /// What every outcome of one write names.
@@ -456,6 +486,10 @@ struct Report {
     path: String,
     script: MappedScript,
     before: Option<Revision>,
+    /// The request's `expected_revision`: the file revision the agent expected.
+    expected: Option<Revision>,
+    /// The Studio the write named, if any.
+    studio_id: Option<String>,
 }
 
 impl Report {
@@ -504,33 +538,49 @@ impl Report {
         outcome
     }
 
-    /// Studio's copy conflicts with the file: `failed`, `stale_revision`, nothing written.
-    fn studio_conflict(&self, reason: &str) -> Outcome<WriteScriptOutput> {
+    /// A script conflict report about this write's file (decision 0010 rules 2 and 4): the
+    /// expected and current file revisions, the mapped script and Studio's text revision of
+    /// `studio_text` (never the text itself), `next` `sync.read_script` with this write's Studio.
+    fn script_report(&self, reason: ConflictReason, studio_text: &str) -> ConflictReport {
+        ConflictReport::script(
+            reason,
+            self.resource.clone(),
+            &self.path,
+            Some(&self.script.studio_path),
+            self.studio_id.as_deref(),
+        )
+        .with_expected(self.expected.clone())
+        .with_current(self.before.clone())
+        .with_studio_revision(Some(studio_text_revision(studio_text)))
+    }
+
+    /// Studio's copy (`studio_text`) conflicts with the file: `failed`, `stale_revision`,
+    /// nothing written.
+    fn studio_conflict(&self, reason: &str, studio_text: &str) -> Outcome<WriteScriptOutput> {
         let mut outcome = self.outcome(ChangeState::Planned, None, None, true);
-        let message = match reason {
-            "studio_has_script" => format!(
-                "Studio already has a script at {} whose text isn't this content, and the file \
-                 doesn't exist: nothing was written. Read it (sync.check) and resolve it first",
-                self.script.studio_path
+        let (reason, message) = match reason {
+            "studio_has_script" => (
+                ConflictReason::StudioHasScript,
+                format!(
+                    "Studio already has a script at {} whose text isn't this content, and the \
+                     file doesn't exist: nothing was written. Read both sides \
+                     (sync.read_script) and resolve it first",
+                    self.script.studio_path
+                ),
             ),
-            _ => format!(
-                "Studio's copy of {} differs from the file, so someone may have edited it in \
-                 Studio: nothing was written. Read it (sync.check) and resolve it first",
-                self.script.studio_path
+            _ => (
+                ConflictReason::StudioDiffers,
+                format!(
+                    "Studio's copy of {} differs from the file, so someone may have edited it in \
+                     Studio: nothing was written. Read both sides (sync.read_script) and resolve \
+                     it first",
+                    self.script.studio_path
+                ),
             ),
         };
-        outcome.errors.push(OperationError {
-            code: ErrorCode::StaleRevision,
-            message,
-            resource: Some(self.resource.clone()),
-            details: Some(json!({
-                "reason": reason,
-                "path": self.path,
-                "studio_path": self.script.studio_path,
-                "current_revision": self.before,
-            })),
-            retriable: false,
-        });
+        outcome
+            .errors
+            .push(self.script_report(reason, studio_text).into_error(message));
         outcome
     }
 }

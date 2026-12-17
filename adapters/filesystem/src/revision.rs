@@ -25,6 +25,21 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// Every Studio text revision starts with this (decision 0010 rule 6).
+pub const STUDIO_TEXT_REVISION_PREFIX: &str = "studio:sha256:";
+
+/// Studio's text revision of a script: `studio:sha256:<64 lowercase hex>` of its source as
+/// `script_read` returned it, normalised by [`normalise_for_compare`], as UTF-8 (decision 0010
+/// rule 6). Content-addressed like a file revision, so it means the same after a restart. It
+/// can't be confused with an instance revision (`studio:<run>:<n>`): `sha256` isn't a run.
+pub fn studio_text_revision(studio_text: &str) -> Revision {
+    let text = format!(
+        "{STUDIO_TEXT_REVISION_PREFIX}{}",
+        normalised_digest(studio_text)
+    );
+    Revision::parse(text).expect("a Studio text revision is always a valid Revision")
+}
+
 /// The comparison rule (decision 0009 rule 6): every CRLF becomes LF and one trailing LF is
 /// removed; nothing else changes. Core calls this on both the file's text and Studio's, since the
 /// Studio adapter can't depend on this crate.
@@ -67,6 +82,21 @@ pub fn compare(file_bytes: &[u8], studio_text: &str) -> Comparison {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_text_revisions_are_of_the_normalised_text() {
+        let rev = studio_text_revision("a\r\nb\n");
+        assert_eq!(rev, studio_text_revision("a\nb"));
+        assert_eq!(
+            rev.as_str(),
+            format!("studio:sha256:{}", sha256_hex(b"a\nb"))
+        );
+        assert_ne!(rev, studio_text_revision("a\nb\n\n"));
+        assert_eq!(
+            studio_text_revision("").as_str(),
+            "studio:sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
 
     #[test]
     fn revision_of_known_bytes() {

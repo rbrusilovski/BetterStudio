@@ -32,6 +32,8 @@ pub use mapping::{
     ScriptClass, SyncMappingProblem, SyncMappingRule, SyncTool, UnmappedReason, WarningReason,
     same_sync_dir, validate_sync_file,
 };
-pub use revision::{Comparison, compare, file_revision, normalise_for_compare};
+pub use revision::{
+    Comparison, compare, file_revision, normalise_for_compare, studio_text_revision,
+};
 pub use roots::{PathRefusal, Resolved, RootCheck};
 pub use write::{PreparedWrite, WriteError, WriteOutcome, prepare_write, write_script};

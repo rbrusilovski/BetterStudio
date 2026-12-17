@@ -13,7 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use betterstudio_protocol::{ErrorCode, OperationError, Revision};
+use betterstudio_protocol::{
+    ConflictReason, ConflictReport, ErrorCode, OperationError, ResourceId, ResourceKind,
+    ResourceRef, Revision,
+};
 use serde_json::json;
 
 use crate::mapping::{FileMapping, MappedScript, Mapping, UnmappedReason};
@@ -228,12 +231,29 @@ impl WriteError {
                 path,
                 expected,
                 current,
-            } => json!({
-                "path": path,
-                "reason": "file_changed",
-                "expected_revision": expected,
-                "current_revision": current,
-            }),
+            } => {
+                // The conflict report (decision 0010 rules 1–4): `file_changed`, settled by
+                // `sync.read_script`. The caller adds the mapped Studio script and the Studio.
+                return match file_resource(path) {
+                    Some(resource) => ConflictReport::script(
+                        ConflictReason::FileChanged,
+                        resource,
+                        path,
+                        None,
+                        None,
+                    )
+                    .with_expected(expected.clone())
+                    .with_current(current.clone())
+                    .into_error(self.to_string()),
+                    None => OperationError {
+                        code: ErrorCode::InvalidRequest,
+                        message: format!("`{path}` can't name a resource"),
+                        resource: None,
+                        details: Some(json!({ "path": path, "reason": "bad_path" })),
+                        retriable: false,
+                    },
+                };
+            }
             WriteError::PermissionDenied { path } => {
                 json!({ "path": path, "reason": "permission_denied" })
             }
@@ -282,6 +302,14 @@ impl fmt::Display for WriteError {
 }
 
 impl std::error::Error for WriteError {}
+
+/// A file as a resource: kind `file`, its path relative to the project folder.
+fn file_resource(relative: &str) -> Option<ResourceRef> {
+    Some(ResourceRef {
+        kind: ResourceKind::parse("file").expect("a valid kind"),
+        id: ResourceId::parse(relative).ok()?,
+    })
+}
 
 /// Checks a write and writes nothing (decision 0009 rule 9, steps 1 and 2): the path is inside the
 /// roots and maps to a script, and the file is at `expected` (absent file with no `expected`:

@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use betterstudio_protocol::{
-    AccessLevel, Acknowledgement, ChangeKind, ChangeState, ErrorCode, IdempotencyKey,
-    OperationResult, Revision, Status,
+    AccessLevel, Acknowledgement, ChangeKind, ChangeState, ConflictReason, ConflictReport,
+    ErrorCode, IdempotencyKey, NextOperation, OperationResult, Revision, Status,
 };
 use betterstudio_sdk::client::Client;
 use serde_json::{Value, json};
@@ -1332,6 +1332,220 @@ async fn sync_status_lists_mapped_scripts_and_remembers_the_last_check_without_c
     assert_eq!(logic["changed_since_last_check"], true);
     assert_eq!(status_file(&output, DOOR)["last_state"], "integrated");
     assert_eq!(log.lines(), calls, "still no call to Studio");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The conflict report (decision 0010 rules 1–5): one test per `stale_revision` path of
+// `sync.write_script`, through the daemon.
+// ---------------------------------------------------------------------------------------------
+
+/// The conflict report of `result`'s first error, checked: `stale_revision`, the file as the
+/// resource, `reason`, the mapped script, `next` a `sync.read_script` of `path` in [`STUDIO`],
+/// and no script text anywhere in it (`texts` are the texts either side could hold).
+fn script_report(
+    result: &OperationResult,
+    path: &str,
+    studio_path: &str,
+    reason: ConflictReason,
+    texts: &[&str],
+) -> ConflictReport {
+    let error = &result.errors[0];
+    assert_eq!(error.code, ErrorCode::StaleRevision, "{result:#?}");
+    assert!(!error.retriable);
+    let details = error.details.as_ref().unwrap();
+    let report = ConflictReport::from_details(details)
+        .unwrap_or_else(|e| panic!("not a conflict report ({e}): {result:#?}"));
+    assert_eq!(report.reason, reason, "{report:#?}");
+    assert_eq!(report.resource.kind.as_str(), "file");
+    assert_eq!(report.resource.id.as_str(), path);
+    assert_eq!(error.resource.as_ref(), Some(&report.resource));
+    let script = report.script.as_ref().expect("the mapped script");
+    assert_eq!(script.path, path);
+    assert_eq!(script.studio_path, studio_path);
+    assert_eq!(report.next.operation, NextOperation::SyncReadScript);
+    assert_eq!(report.next.input.path, path);
+    assert_eq!(report.next.input.studio_id.as_deref(), Some(STUDIO));
+    assert!(report.properties.is_empty());
+    // Never any script text (decision 0010 rule 2): not a line of either side.
+    let serialised = details.to_string();
+    for text in texts {
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            assert!(
+                !serialised.contains(line),
+                "the report holds the line {line:?}: {serialised}"
+            );
+        }
+    }
+    report
+}
+
+const LOGIC_STUDIO: &str = "ServerScriptService.FixtureDoorLogic";
+/// What the fake's person types at the top of a script (`studio_edit`).
+const PERSON_LINE: &str = "-- edited in Studio by a person";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflict_report_file_changed() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+    let original = fx.read(LOGIC);
+    let input = json!({ "studio_id": STUDIO, "path": LOGIC, "content": edit(LOGIC_SOURCE) });
+
+    // A wrong expected revision.
+    let wrong = betterstudio_adapter_filesystem::file_revision(b"something else");
+    let result = write(&mut c, input.clone(), Some(wrong.as_str()), false, None).await;
+    assert_eq!(first_error(&result), ErrorCode::StaleRevision);
+    let report = script_report(
+        &result,
+        LOGIC,
+        LOGIC_STUDIO,
+        ConflictReason::FileChanged,
+        &[LOGIC_SOURCE],
+    );
+    assert_eq!(report.expected_revision.as_ref(), Some(&wrong));
+    assert_eq!(report.current_revision.as_ref().unwrap().as_str(), before);
+    assert_eq!(
+        report.script.unwrap().studio_revision,
+        None,
+        "Studio isn't read"
+    );
+
+    // No expected revision for a file that exists.
+    let result = write(&mut c, input.clone(), None, false, None).await;
+    let report = script_report(
+        &result,
+        LOGIC,
+        LOGIC_STUDIO,
+        ConflictReason::FileChanged,
+        &[LOGIC_SOURCE],
+    );
+    assert_eq!(report.expected_revision, None);
+    assert_eq!(report.current_revision.as_ref().unwrap().as_str(), before);
+    assert_eq!(fx.read(LOGIC), original, "nothing written");
+
+    // Writing with the current revision the report gave goes through.
+    let current = report.current_revision.unwrap();
+    let result = write(&mut c, input, Some(current.as_str()), false, None).await;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflict_report_studio_differs() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let scenario = format!("normal,studio_edit={LOGIC_STUDIO}");
+    let mut daemon = daemon(&address, &scenario, &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+    let original = fx.read(LOGIC);
+    let mine = edit(LOGIC_SOURCE);
+    let input = json!({ "studio_id": STUDIO, "path": LOGIC, "content": mine });
+    let result = write(&mut c, input, Some(&before), false, None).await;
+    assert_eq!(first_error(&result), ErrorCode::StaleRevision);
+    let report = script_report(
+        &result,
+        LOGIC,
+        LOGIC_STUDIO,
+        ConflictReason::StudioDiffers,
+        &[LOGIC_SOURCE, PERSON_LINE, &mine],
+    );
+    assert_eq!(report.cause, None);
+    assert_eq!(report.expected_revision.as_ref().unwrap().as_str(), before);
+    assert_eq!(report.current_revision.as_ref().unwrap().as_str(), before);
+    let studio = report
+        .script
+        .unwrap()
+        .studio_revision
+        .expect("Studio was read");
+    assert!(studio.as_str().starts_with("studio:sha256:"), "{studio:?}");
+    assert_ne!(
+        studio,
+        betterstudio_adapter_filesystem::studio_text_revision(LOGIC_SOURCE),
+        "Studio holds the person's text, not the file's"
+    );
+    assert_eq!(fx.read(LOGIC), original, "nothing written");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflict_report_studio_differs_while_waiting() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    // script_read 1: sync.check; 2: the write's Studio check; 3: the wait's first readback
+    // (Studio behind); 4: the second, just before which the person types in Studio.
+    let scenario = format!("normal,sync_never,studio_edit_at=4:{LOGIC_STUDIO}");
+    let mut daemon = daemon(&address, &scenario, &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+    let mine = edit(LOGIC_SOURCE);
+    let input = json!({ "studio_id": STUDIO, "path": LOGIC, "content": mine, "wait_seconds": 5 });
+    let result = write(&mut c, input, Some(&before), false, None).await;
+    assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Written);
+    let report = script_report(
+        &result,
+        LOGIC,
+        LOGIC_STUDIO,
+        ConflictReason::StudioDiffers,
+        &[LOGIC_SOURCE, PERSON_LINE, &mine],
+    );
+    assert_eq!(report.cause.as_deref(), Some("while_waiting"));
+    assert_eq!(report.expected_revision, None);
+    assert_eq!(
+        report.current_revision,
+        Some(Revision::parse(rev(&mine)).unwrap())
+    );
+    assert!(report.script.unwrap().studio_revision.is_some());
+    assert_eq!(fx.read(LOGIC), mine.as_bytes(), "the file is written once");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflict_report_studio_has_script() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    const NEW: &str = "scripts/ServerScriptService/NewModule.luau";
+    const MADE: &str = "return 'made in Studio'\n";
+    fx.sync_mapping(json!([
+        { "studio_path": LOGIC_STUDIO, "file": LOGIC, "class_name": "ModuleScript" },
+        { "studio_path": "ServerScriptService.NewModule", "file": NEW, "class_name": "ModuleScript" },
+    ]));
+    fx.write(NEW, MADE);
+    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let (_, output) = check(&mut c, json!({ "studio_id": STUDIO, "paths": [NEW] })).await;
+    assert_eq!(file(&output, NEW)["state"], "integrated");
+    std::fs::remove_file(fx.path(NEW)).unwrap();
+    let mine = "return 'mine'\n";
+    let input = json!({ "studio_id": STUDIO, "path": NEW, "content": mine });
+    let result = write(&mut c, input, None, false, None).await;
+    assert_eq!(first_error(&result), ErrorCode::StaleRevision);
+    let report = script_report(
+        &result,
+        NEW,
+        "ServerScriptService.NewModule",
+        ConflictReason::StudioHasScript,
+        &[MADE, mine],
+    );
+    assert_eq!(report.expected_revision, None);
+    assert_eq!(report.current_revision, None, "the file doesn't exist");
+    assert_eq!(
+        report.script.unwrap().studio_revision,
+        Some(betterstudio_adapter_filesystem::studio_text_revision(MADE))
+    );
+    assert!(!fx.path(NEW).exists(), "nothing written");
     assert_no_luau(&log);
     stop(&address, &mut daemon, &log).await;
 }

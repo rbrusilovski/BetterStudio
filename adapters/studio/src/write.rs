@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 
 use betterstudio_protocol::{
     Acknowledgement, Change, ChangeKind, ChangeState, ENVELOPE_VERSION, Operation, OperationError,
-    OperationName, OperationResult, OperationVersion, ResourceId, ResourceKind, ResourceRef,
-    Revision, Status, Warning,
+    OperationName, OperationResult, OperationVersion, PropertyConflict, ResourceId, ResourceKind,
+    ResourceRef, Revision, Status, Warning,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -208,6 +208,33 @@ impl Draft {
         Ok(())
     }
 
+    /// What a conflict found before the baseline is used names: the instance as this run knows
+    /// it (`studio_instance` by `uniqueId`), or by its path when this run hasn't read it.
+    fn subject(
+        &self,
+        request: &SetPropertiesRequest,
+        expected: Option<&Revision>,
+        current: Option<Revision>,
+    ) -> Result<errors::Conflicted, OperationError> {
+        let resource = match &self.outcome.output.resource {
+            Some(resource) => resource.clone(),
+            None => instance_resource(
+                &request.studio_id,
+                &InstanceKey::PathClass {
+                    path: request.path.clone(),
+                    class: String::new(),
+                },
+            )?,
+        };
+        Ok(errors::Conflicted {
+            studio_id: request.studio_id.clone(),
+            path: request.path.clone(),
+            resource,
+            expected: expected.cloned(),
+            current,
+        })
+    }
+
     fn set_state(&mut self, i: usize, state: ChangeState) {
         if let Some(c) = self.outcome.changes.get_mut(i) {
             c.state = state;
@@ -311,9 +338,34 @@ impl StudioAdapter {
             return draft.fail(errors::script_source_refused(sid, &request.path, name));
         }
 
+        // A revision from another daemon run is refused first, before looking for a baseline
+        // (decision 0010 rule 4 (b)): nothing from before the restart is known.
+        let found = self.revisions().find_path(sid, &request.path);
+        if let Some(expected) = expected_revision
+            && errors::from_other_run(expected, &self.run_id())
+        {
+            let current = found.as_ref().map(|(_, t)| t.revision.clone());
+            if let Some((key, tracked)) = &found
+                && let InstanceKey::UniqueId(uid) = key
+                && draft
+                    .instance(request, key, uid, tracked.revision.clone())
+                    .is_err()
+            {
+                draft = Draft::new(request);
+            }
+            let subject = match draft.subject(request, Some(expected), current) {
+                Ok(subject) => subject,
+                Err(e) => return draft.fail(e),
+            };
+            return draft.fail(errors::daemon_restarted(&subject));
+        }
+
         // The baseline from this run's read (0007 rule 9). Nothing is sent without one.
-        let Some((key, tracked)) = self.revisions().find_path(sid, &request.path) else {
-            return draft.fail(errors::no_baseline(sid, &request.path));
+        let Some((key, tracked)) = found else {
+            return match draft.subject(request, expected_revision, None) {
+                Ok(subject) => draft.fail(errors::no_baseline(&subject)),
+                Err(e) => draft.fail(e),
+            };
         };
         let InstanceKey::UniqueId(uid) = &key else {
             return draft.fail(errors::not_writable(sid, &request.path));
@@ -321,14 +373,23 @@ impl StudioAdapter {
         if let Err(e) = draft.instance(request, &key, uid, tracked.revision.clone()) {
             return draft.fail(e);
         }
+        // What every conflict from here on names (decision 0010 rule 2).
+        let subject = errors::Conflicted {
+            studio_id: sid.to_string(),
+            path: tracked.path.clone(),
+            resource: draft
+                .outcome
+                .output
+                .resource
+                .clone()
+                .expect("the instance is known"),
+            expected: expected_revision.cloned(),
+            current: Some(tracked.revision.clone()),
+        };
         if let Some(expected) = expected_revision
             && *expected != tracked.revision
         {
-            return draft.fail(errors::revision_mismatch(
-                &tracked.path,
-                expected.as_str(),
-                tracked.revision.as_str(),
-            ));
+            return draft.fail(errors::revision_mismatch(&subject));
         }
 
         // Each property's baseline, in the value's own JSON form, so the template can compare.
@@ -374,11 +435,7 @@ impl StudioAdapter {
                     .is_some_and(|d| d["reply"] == ReplyKind::InstanceNotFound.name());
                 if gone {
                     self.revisions().drop_instance(sid, &key);
-                    return draft.fail(errors::instance_changed(
-                        sid,
-                        &tracked.path,
-                        "instance_gone",
-                    ));
+                    return draft.fail(errors::instance_changed(&subject, "instance_gone"));
                 }
                 return draft.fail(e);
             }
@@ -390,19 +447,24 @@ impl StudioAdapter {
             } else {
                 "unique_id_changed"
             };
-            return draft.fail(errors::instance_changed(sid, &tracked.path, reason));
+            return draft.fail(errors::instance_changed(&subject, reason));
         }
-        let moved: Vec<Value> = steps
+        let moved: Vec<PropertyConflict> = steps
             .iter()
             .filter_map(|s| {
                 let base = s.baseline.as_ref()?;
                 let live = s.value.current_in(&s.property, &now.properties)?;
-                (!luau::same(base, &live)).then(|| json!({ "property": s.property, "live": live }))
+                (!luau::same(base, &live)).then(|| PropertyConflict {
+                    property: s.property.clone(),
+                    baseline: Some(base.clone()),
+                    live: Some(live),
+                    sent: None,
+                })
             })
             .collect();
         if !moved.is_empty() && !self.skips_value_precheck() {
             self.revisions().drop_instance(sid, &key);
-            return draft.fail(errors::conflict(sid, &tracked.path, moved, "inspect"));
+            return draft.fail(errors::conflict(&subject, moved, "inspect"));
         }
 
         // One execute_luau call: check, apply, read back (0007 rule 10).
@@ -462,25 +524,27 @@ impl StudioAdapter {
                 self.revisions().drop_instance(sid, &key);
                 let list = conflicts
                     .into_iter()
-                    .map(|c| json!({ "property": c.property, "live": c.live }))
+                    .map(|c| PropertyConflict {
+                        baseline: params
+                            .steps
+                            .iter()
+                            .find(|s| s.property == c.property)
+                            .and_then(|s| s.baseline.clone()),
+                        property: c.property,
+                        live: Some(c.live),
+                        sent: None,
+                    })
                     .collect();
-                return draft.fail(errors::conflict(sid, &tracked.path, list, "template"));
+                return draft.fail(errors::conflict(&subject, list, "template"));
             }
             TemplateReply::Refused { reason, detail } => {
                 let error = match reason.as_str() {
                     "recording_unavailable" => errors::recording_unavailable(&tracked.path),
-                    "ambiguous" => {
+                    // The path no longer names exactly the instance that was read: gone,
+                    // another class, or several (decision 0010 rule 4: `instance_replaced`).
+                    "ambiguous" | "not_found" | "class_mismatch" => {
                         self.revisions().drop_instance(sid, &key);
-                        errors::ambiguous_path(
-                            sid,
-                            &tracked.path,
-                            Vec::new(),
-                            vec![uid.to_string()],
-                        )
-                    }
-                    "not_found" | "class_mismatch" => {
-                        self.revisions().drop_instance(sid, &key);
-                        errors::instance_changed(sid, &tracked.path, &reason)
+                        errors::instance_changed(&subject, &reason)
                     }
                     _ => errors::template_refused(&reason, detail.as_deref()),
                 };

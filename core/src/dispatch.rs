@@ -12,9 +12,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use betterstudio_protocol::{
-    Acknowledgement, ChangeState, ENVELOPE_VERSION, EnvelopeError, ErrorCode, IdempotencyKey,
-    Operation, OperationError, OperationName, OperationResult, OperationVersion, ProjectId,
-    Request, RuleViolation, Status,
+    Acknowledgement, ChangeState, ConflictReport, ENVELOPE_VERSION, EnvelopeError, ErrorCode,
+    IdempotencyKey, Operation, OperationError, OperationName, OperationResult, OperationVersion,
+    ProjectId, Request, RuleViolation, Status,
 };
 use serde_json::{Value, json};
 
@@ -237,11 +237,21 @@ fn build(request: &Request, outcome: Outcome<Value>) -> OperationResult {
 /// `failed` result whose `internal` error names the broken rules: changes it reported as applied
 /// become `unknown` (in a dry run its changes are dropped), and its output, new revision and
 /// acknowledgement are dropped.
+///
+/// In debug builds and tests it also checks that every `stale_revision` error carries a conflict
+/// report as its `details` (decision 0010 rule 1), naming `conflict_report_missing` when one
+/// doesn't, so a new conflict path can't forget its report.
 pub fn finalize(result: OperationResult) -> OperationResult {
-    let Err(violations) = result.validate() else {
-        return result;
+    let mut names: Vec<&str> = match result.validate() {
+        Ok(()) => Vec::new(),
+        Err(violations) => violations.iter().map(RuleViolation::name).collect(),
     };
-    let names: Vec<&str> = violations.iter().map(RuleViolation::name).collect();
+    if cfg!(debug_assertions) && result.errors.iter().any(missing_report) {
+        names.push(CONFLICT_REPORT_MISSING);
+    }
+    if names.is_empty() {
+        return result;
+    }
     let internal = OperationError {
         details: Some(json!({ "violations": names })),
         ..error(
@@ -289,6 +299,14 @@ pub fn finalize(result: OperationResult) -> OperationResult {
         // Can't happen with today's rules; the bare failure always passes.
         failure(result.operation, result.dry_run, internal)
     }
+}
+
+/// The name [`finalize`] gives a `stale_revision` error without a conflict report (debug builds).
+pub const CONFLICT_REPORT_MISSING: &str = "conflict_report_missing";
+
+/// Whether `error` is a `stale_revision` whose `details` isn't a conflict report.
+fn missing_report(error: &OperationError) -> bool {
+    error.code == ErrorCode::StaleRevision && ConflictReport::of_error(error).is_none()
 }
 
 /// A `failed` result naming the placeholder operation `daemon.unreadable_request` (decision 0006
@@ -1526,5 +1544,42 @@ mod tests {
             error(ErrorCode::InvalidRequest, "x"),
         );
         assert_eq!(finalize(result.clone()), result);
+    }
+
+    // Decision 0010 rule 1: a stale_revision error without a conflict report can't leave the
+    // daemon unnoticed in a debug build or a test.
+    #[test]
+    fn conflict_report_a_stale_revision_without_one_is_caught_by_finalize() {
+        let bare = failure(
+            unreadable_operation(),
+            false,
+            error(ErrorCode::StaleRevision, "x"),
+        );
+        let caught = finalize(bare);
+        assert_eq!(caught.status, Status::Failed);
+        let internal = caught.errors.last().unwrap();
+        assert_eq!(internal.code, ErrorCode::Internal);
+        assert_eq!(
+            internal.details.as_ref().unwrap()["violations"],
+            json!([CONFLICT_REPORT_MISSING])
+        );
+
+        let resource = ResourceRef {
+            kind: ResourceKind::parse("file").unwrap(),
+            id: ResourceId::parse("a.luau").unwrap(),
+        };
+        let reported = failure(
+            unreadable_operation(),
+            false,
+            betterstudio_protocol::ConflictReport::script(
+                betterstudio_protocol::ConflictReason::FileChanged,
+                resource,
+                "a.luau",
+                None,
+                None,
+            )
+            .into_error("x"),
+        );
+        assert_eq!(finalize(reported.clone()), reported);
     }
 }

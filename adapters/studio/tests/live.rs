@@ -579,14 +579,15 @@ async fn live_template_conflict() {
     assert_eq!(w.errors.len(), 1, "{:#?}", w.errors);
     assert_eq!(w.errors[0].code, ErrorCode::StaleRevision);
     let details = w.errors[0].details.clone().unwrap_or_default();
-    assert_eq!(details["reason"], "conflict", "{details}");
+    // The conflict report (decision 0010 rules 2 and 4).
+    assert_eq!(details["reason"], "values_changed", "{details}");
     assert_eq!(
-        details["found_by"], "template",
+        details["cause"], "template",
         "the conflict must come from the chunk, not the adapter's check: {details}"
     );
-    assert_eq!(details["conflicts"][0]["property"], "Transparency");
+    assert_eq!(details["properties"][0]["property"], "Transparency");
     assert!(
-        details["conflicts"][0]["live"]
+        details["properties"][0]["live"]
             .as_f64()
             .is_some_and(|live| luau::near(live, other)),
         "{details}"

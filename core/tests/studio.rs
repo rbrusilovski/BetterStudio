@@ -18,7 +18,8 @@ use std::ffi::OsString;
 use std::time::Instant;
 
 use betterstudio_protocol::{
-    AccessLevel, ChangeState, ErrorCode, OperationResult, Revision, Status,
+    AccessLevel, ChangeState, ConflictReason, ConflictReport, ErrorCode, NextOperation,
+    OperationResult, Revision, Status,
 };
 use betterstudio_sdk::client::{Client, ControlClient};
 use serde_json::{Value, json};
@@ -542,4 +543,237 @@ async fn e2e_sync_status_is_refused_on_a_control_connection() {
     let result = control.call(&request).await.unwrap();
     assert_eq!(kind(&result), (Status::Failed, ErrorCode::PermissionDenied));
     assert!(!log.path().exists());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The conflict report (decision 0010 rules 1–5): one test per `stale_revision` path of
+// `studio.set_properties`, through the daemon, whose dispatcher also refuses (in test builds) a
+// `stale_revision` without a report.
+// ---------------------------------------------------------------------------------------------
+
+/// Writes Transparency 0.5 to `path` with `expected`, and checks it stopped with one
+/// `stale_revision` whose `details` reads as a conflict report of `reason`, nothing applied or
+/// sent, and `next` a `studio.read` of the same Studio and path. Returns the report.
+async fn conflict_report_of(
+    c: &mut Client,
+    log: &FakeLog,
+    path: &str,
+    expected: Option<Revision>,
+    reason: ConflictReason,
+) -> ConflictReport {
+    let calls = log.count("luau set_properties");
+    let mut input = transparency(0.5);
+    input["path"] = json!(path);
+    let mut request = c.request("studio.set_properties", 1, input);
+    request.expected_revision = expected;
+    let result = c.call(&request).await.unwrap();
+    assert_eq!(kind(&result), (Status::Failed, ErrorCode::StaleRevision));
+    assert!(
+        result
+            .changes
+            .iter()
+            .all(|c| c.state == ChangeState::Planned),
+        "{result:#?}"
+    );
+    assert_eq!(result.revision_after, None);
+    let error = &result.errors[0];
+    assert!(!error.retriable);
+    let report = ConflictReport::from_details(error.details.as_ref().unwrap())
+        .unwrap_or_else(|e| panic!("not a conflict report ({e}): {result:#?}"));
+    assert_eq!(report.reason, reason, "{report:#?}");
+    assert_eq!(error.resource.as_ref(), Some(&report.resource));
+    assert_eq!(report.studio_id.as_deref(), Some(STUDIO));
+    assert_eq!(report.path.as_deref(), Some(path));
+    assert_eq!(report.next.operation, NextOperation::StudioRead);
+    assert_eq!(report.next.input.studio_id.as_deref(), Some(STUDIO));
+    assert_eq!(report.next.input.path, path);
+    assert!(report.script.is_none());
+    // `next` is a read that works: the agent can run it as it stands.
+    let next = call(
+        c,
+        report.next.operation.as_str(),
+        serde_json::to_value(&report.next.input).unwrap(),
+    )
+    .await;
+    assert_eq!(next.status, Status::Succeeded, "{next:#?}");
+    assert_eq!(log.count("luau set_properties"), calls, "nothing was sent");
+    report
+}
+
+/// The run part of a `studio:<run>:<n>` revision.
+fn run_of(revision: &Revision) -> String {
+    revision.as_str().split(':').nth(1).unwrap().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflict_report_no_baseline() {
+    let (_a, log, _d, _p, mut c) = session("normal", AccessLevel::ReadWrite).await;
+    let report =
+        conflict_report_of(&mut c, &log, ROUND_TRIP, None, ConflictReason::NoBaseline).await;
+    assert_eq!(report.resource.kind.as_str(), "studio_instance");
+    assert_eq!(
+        report.resource.id.as_str(),
+        format!("{STUDIO}:path={ROUND_TRIP}")
+    );
+    assert_eq!(report.cause, None);
+    assert_eq!(report.current_revision, None);
+    // After the read `next` named, the same write goes through.
+    let result = call(&mut c, "studio.set_properties", transparency(0.5)).await;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflict_report_daemon_restarted() {
+    let (_a, log, _d, _p, mut c) = session("normal", AccessLevel::ReadWrite).await;
+    // A revision another daemon run issued, before this run read anything: daemon_restarted,
+    // not no_baseline (decision 0010 rule 4 (b)).
+    let earlier = Revision::parse(format!("studio:{}:3", "f".repeat(32))).unwrap();
+    let report = conflict_report_of(
+        &mut c,
+        &log,
+        ROUND_TRIP,
+        Some(earlier.clone()),
+        ConflictReason::DaemonRestarted,
+    )
+    .await;
+    assert_eq!(report.expected_revision.as_ref(), Some(&earlier));
+    assert_eq!(report.current_revision, None);
+    // And after a read in this run: the report names the current revision.
+    let current = revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
+    assert_ne!(run_of(&current), "f".repeat(32));
+    let report = conflict_report_of(
+        &mut c,
+        &log,
+        ROUND_TRIP,
+        Some(earlier.clone()),
+        ConflictReason::DaemonRestarted,
+    )
+    .await;
+    assert_eq!(report.current_revision.as_ref(), Some(&current));
+    assert_eq!(
+        report.resource.id.as_str().split(':').next(),
+        Some(STUDIO),
+        "the instance by its uniqueId"
+    );
+    // Writing with the revision the read gave goes through.
+    let mut request = c.request("studio.set_properties", 1, transparency(0.5));
+    request.expected_revision = Some(current);
+    let result = c.call(&request).await.unwrap();
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflict_report_revision_moved() {
+    let (_a, log, _d, _p, mut c) = session("normal", AccessLevel::ReadWrite).await;
+    let current = revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
+    let moved = Revision::parse(format!("studio:{}:999", run_of(&current))).unwrap();
+    let report = conflict_report_of(
+        &mut c,
+        &log,
+        ROUND_TRIP,
+        Some(moved.clone()),
+        ConflictReason::RevisionMoved,
+    )
+    .await;
+    assert_eq!(report.cause.as_deref(), Some("revision_mismatch"));
+    assert_eq!(report.expected_revision, Some(moved));
+    assert_eq!(report.current_revision.as_ref(), Some(&current));
+    let mut request = c.request("studio.set_properties", 1, transparency(0.5));
+    request.expected_revision = report.current_revision.clone();
+    let result = c.call(&request).await.unwrap();
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflict_report_values_changed_found_before_sending() {
+    // The fake's Baseplate reads Transparency 0.5 from its second inspect on.
+    const BASEPLATE: &str = "Workspace.Baseplate";
+    let (_a, log, _d, _p, mut c) = session("changing_values", AccessLevel::ReadWrite).await;
+    let first = read(&mut c, STUDIO, BASEPLATE).await;
+    let baseline = first.output.as_ref().unwrap()["properties"]["Transparency"].clone();
+    let report =
+        conflict_report_of(&mut c, &log, BASEPLATE, None, ConflictReason::ValuesChanged).await;
+    assert_eq!(report.cause.as_deref(), Some("inspect"));
+    assert_eq!(
+        report.properties.len(),
+        1,
+        "only the property the write named"
+    );
+    let p = &report.properties[0];
+    assert_eq!(p.property, "Transparency");
+    assert_eq!(p.baseline.as_ref(), Some(&baseline));
+    assert_eq!(p.live, Some(json!(0.5)));
+    assert_eq!(p.sent, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflict_report_values_changed_found_by_the_template() {
+    let (_a, log, _d, _p, mut c) = session("write_conflict", AccessLevel::ReadWrite).await;
+    let first = read(&mut c, STUDIO, ROUND_TRIP).await;
+    let current = revision_of(&first);
+    let baseline = first.output.as_ref().unwrap()["properties"]["Transparency"].clone();
+    let calls = log.count("luau set_properties");
+    let mut request = c.request("studio.set_properties", 1, transparency(0.5));
+    request.expected_revision = Some(current.clone());
+    let result = c.call(&request).await.unwrap();
+    assert_eq!(
+        log.count("luau set_properties"),
+        calls + 1,
+        "the template ran once"
+    );
+    assert_eq!(kind(&result), (Status::Failed, ErrorCode::StaleRevision));
+    let report = ConflictReport::of_error(&result.errors[0]).expect("a conflict report");
+    assert_eq!(report.reason, ConflictReason::ValuesChanged);
+    assert_eq!(report.cause.as_deref(), Some("template"));
+    assert_eq!(report.expected_revision.as_ref(), Some(&current));
+    assert_eq!(report.current_revision.as_ref(), Some(&current));
+    assert_eq!(report.properties[0].property, "Transparency");
+    assert_eq!(report.properties[0].baseline.as_ref(), Some(&baseline));
+    assert!(report.properties[0].live.is_some());
+    assert_eq!(report.next.operation, NextOperation::StudioRead);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflict_report_instance_replaced() {
+    // Before sending: recreated, another class, deleted. In the template: not found, another
+    // class, the path now naming several.
+    for (scenario, cause, luau) in [
+        ("write_recreated", "unique_id_changed", 0),
+        ("write_class_changed", "class_changed", 0),
+        ("write_instance_gone", "instance_gone", 0),
+        ("write_refuses_not_found", "not_found", 1),
+        ("write_refuses_class_mismatch", "class_mismatch", 1),
+        ("write_refuses_ambiguous", "ambiguous", 1),
+    ] {
+        let (_a, log, _d, _p, mut c) = session(scenario, AccessLevel::ReadWrite).await;
+        let current = revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
+        let mut request = c.request("studio.set_properties", 1, transparency(0.5));
+        request.expected_revision = Some(current.clone());
+        let result = c.call(&request).await.unwrap();
+        assert_eq!(
+            kind(&result),
+            (Status::Failed, ErrorCode::StaleRevision),
+            "{scenario}"
+        );
+        assert_eq!(states(&result), [ChangeState::Planned], "{scenario}");
+        assert_eq!(log.count("luau set_properties"), luau, "{scenario}");
+        let report = ConflictReport::of_error(&result.errors[0]).expect(scenario);
+        assert_eq!(
+            report.reason,
+            ConflictReason::InstanceReplaced,
+            "{scenario}"
+        );
+        assert_eq!(report.cause.as_deref(), Some(cause), "{scenario}");
+        assert_eq!(
+            report.current_revision.as_ref(),
+            Some(&current),
+            "{scenario}"
+        );
+        assert_eq!(
+            report.next.operation,
+            NextOperation::StudioRead,
+            "{scenario}"
+        );
+        assert_eq!(report.next.input.path, ROUND_TRIP, "{scenario}");
+    }
 }
