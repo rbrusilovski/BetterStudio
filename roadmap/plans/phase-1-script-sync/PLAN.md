@@ -111,11 +111,11 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 6.1 | Live checklist written (`adapters/filesystem/LIVE.md`) | [x] | 02037a8; adapters/filesystem/LIVE.md, Studio-free CLI steps run on Linux, exit codes match |
 | 6.2 | Live run on macOS (Rik) | [x] | 2026-12-16 at 7e89b39, evidence/macos-2026-12-16/: A and B PASS; Q2 FAIL fixed 03c56db, live re-run PASS (q2-rerun/: exit 0 integrated, q2c integrated); r0 INCONCLUSIVE (page order, fixed 36068f5) |
 | 6.3 | Live run on Windows | [~] | NOT RUN: Rik's call 2026-12-16 to go ahead without it; Tay's results to follow (Rik) |
-| 7.1 | Full local check and push | [x] | CHAIN-OK at 22824b5: 641 passed; preserve_order 48 passed; schemas up to date |
+| 7.1 | Full local check and push | [x] | CHAIN-OK after review fixes (be34809): 661 passed; preserve_order 49 passed; schemas up to date |
 | 7.2 | Open the PR (or finish the draft) | [x] | PR #16, body final, completes 1.6 (Windows run 6.3 not run: Rik's call 2026-12-16 "go ahead, i will get you tays results later") |
-| 7.3 | Boss review and deep PR review (standard) | [~] | deep review at 06318b7: changes required (pr-review_BetterStudio_16_06318b7.md); all 8 fixes done (fe906b5..be34809); re-review requested |
+| 7.3 | Boss review and deep PR review (standard) | [x] | 06318b7: changes required, all 8 fixed; re-review at cbc0e47: Ready to merge (pr-review_BetterStudio_16_cbc0e47.md); CI green |
 | 7.4 | Update the progress sheet | [x] | row 1.6 read back: Agent committed (waiting for review), Rik, PR #16, Dec 16, 2026 |
-| 7.5 | Hand off to Tay and close out | [ ] | |
+| 7.5 | Hand off to Tay and close out | [x] | handoff sent to Rik 2026-12-17; merge is Rik's or Tay's; Windows run 6.3 (Tay) to follow |
 
 ## Human checkpoints
 
