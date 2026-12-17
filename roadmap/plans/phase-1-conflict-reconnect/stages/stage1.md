@@ -27,12 +27,12 @@
 - *Pass signal:* the `diff` prints nothing, and the Status line reads `proposed`.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] Every PLAN.md Assumption appears as a rule, or the report says why it was changed
-- [ ] Each Rik's call lists its options and the chosen default
-- [ ] No other decision file is edited
+- [x] Test passes
+- [x] Every PLAN.md Assumption appears as a rule, or the report says why it was changed
+- [x] Each Rik's call lists its options and the chosen default
+- [x] No other decision file is edited
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
 
@@ -53,10 +53,11 @@
 - *Pass signal:* 33/33 terms found (the worker lists each with a line number), and the diff stat names one file.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] No accepted record is edited (the amendments are written inside 0010 as text to apply on acceptance)
-- [ ] Any place 0010 reads an accepted record differently is listed in the report for Rik
+- [x] Test passes
+- [x] No accepted record is edited (the amendments are written inside 0010 as text to apply on acceptance)
+- [x] Any place 0010 reads an accepted record differently is listed in the report for Rik
 
-**Status:** [ ]
+**Status:** [x]
+1.2 (boss): 33/33 terms found. 0010 reads 0007 rule 7 as fixing the error code, not the `details.reason` names, so 1.3's `details.reason` values change (old value kept in `cause`): flagged to Rik.
 
 **Notes:**

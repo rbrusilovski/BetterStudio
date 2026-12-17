@@ -29,12 +29,12 @@
 - *Pass signal:* test output shows `0 failed` and every live test as `ignored`; the hook is behind `cfg(test)` or a test-only feature, shown by `git grep -n 'cfg' adapters/studio/src/test_support.rs`.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] The guard refuses a place whose name doesn't start with `fixture-run-` (an offline test proves it with the fake's `not_fixture` scenario)
-- [ ] DIAGNOSTIC.md never asks for a save, a publish or a real game
-- [ ] The hook can't be reached from the daemon binary
+- [x] Test passes
+- [x] The guard refuses a place whose name doesn't start with `fixture-run-` (an offline test proves it with the fake's `not_fixture` scenario)
+- [x] DIAGNOSTIC.md never asks for a save, a publish or a real game
+- [x] The hook can't be reached from the daemon binary
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
 

@@ -93,9 +93,9 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 
 | Phase | Title | Status | Evidence |
 |---|---|---|---|
-| 1.1 | Draft decision 0010 | [ ] | |
-| 1.2 | Check the draft against the spec and 0003–0009 | [ ] | |
-| 2.1 | Live diagnostic test and steps | [ ] | |
+| 1.1 | Draft decision 0010 | [x] | `docs/decisions/0010-conflict-and-reconnect.md` (c91de9d); headings diff empty; Status `proposed` |
+| 1.2 | Check the draft against the spec and 0003–0009 | [x] | 33/33 terms found in 0010 (boss grep); `git diff --stat origin/main -- docs/decisions/` names only 0010 |
+| 2.1 | Live diagnostic test and steps | [x] | `live_reconnect`: 8 passed, 1 ignored (needs live Studio); hooks behind `test-support` feature; `evidence/DIAGNOSTIC.md` (2764fd5) |
 | 2.2 | Rik runs the diagnostic on his Mac | [ ] | |
 | 2.3 | Record findings and revise 0010 | [ ] | |
 | 3.1 | The conflict report type (protocol) | [ ] | |
