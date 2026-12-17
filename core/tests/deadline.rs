@@ -10,169 +10,18 @@
 
 mod support;
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use betterstudio_adapter_studio::StudioAdapter;
-use betterstudio_adapter_studio::connection::{ConnectionConfig, LaunchCommand, LaunchPlan};
-use betterstudio_core::dispatch::{DEFAULT_IDEMPOTENCY_CAP, Dispatcher};
-use betterstudio_core::ops::studio::StudioHost;
-use betterstudio_core::project::Project;
 use betterstudio_core::registry::Registry;
-use betterstudio_core::session::{ClientInfo, Session, SessionTable};
-use betterstudio_core::state::DaemonState;
-use betterstudio_protocol::{AccessLevel, ChangeState, ErrorCode, OperationResult, Status};
+use betterstudio_protocol::{ChangeState, ErrorCode, Status};
 use serde_json::{Value, json};
-use support::{FakeLog, all_fakes_gone, project_dir};
-use tempfile::TempDir;
+use support::harness::{Harness, ROUND_TRIP, SCRIPT, STUDIO};
 
-const STUDIO: &str = "<studio-id-1>";
-const ROUND_TRIP: &str = "Workspace.FixtureLab.RoundTrip";
-const SCRIPT: &str = "scripts/ServerScriptService/FixtureDoorLogic.luau";
-
-/// The time an answer may take past its deadline: building it once the last call ended.
-const SLACK: Duration = Duration::from_secs(1);
-
-struct Harness {
-    runtime: tokio::runtime::Runtime,
-    _project: TempDir,
-    dispatcher: Dispatcher,
-    session: Arc<Session>,
-    log: FakeLog,
-}
-
-/// A dispatcher over the built-in operations whose Studio is the fake in `scenario`, with the
-/// adapter's default caps (30 s per call) except a 1 s recovery budget and a 100 ms pause before
-/// a second readback, and `deadlines` replacing the descriptors'.
+/// A dispatcher whose Studio is the fake in `scenario`, with the adapter's default caps (30 s
+/// per call) except a 1 s recovery budget and a 100 ms pause before a second readback, and
+/// `deadlines` replacing the descriptors' ([`Harness::new`]).
 fn harness(scenario: &str, deadlines: &[(&str, Duration)]) -> Harness {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let log = FakeLog::new();
-    let fake = env!("CARGO_BIN_EXE_betterstudio-core-fake-studio-mcp");
-    let mut config = ConnectionConfig::new(LaunchPlan::Command(
-        LaunchCommand::program(fake).with_args([
-            "--scenario".to_string(),
-            scenario.to_string(),
-            "--log".to_string(),
-            log.path().to_string_lossy().into_owned(),
-        ]),
-    ));
-    config.recovery_budget = Duration::from_secs(1);
-    config.second_readback_after = Duration::from_millis(100);
-    let host = {
-        let _inside = runtime.enter();
-        StudioHost::new(StudioAdapter::new(config))
-    };
-    let project = project_dir(AccessLevel::ReadWrite);
-    std::fs::write(
-        project.path().join(".betterstudio/sync.json"),
-        json!({
-            "format_version": 1,
-            "tool": "script_sync",
-            "folders": [{ "dir": "scripts/ServerScriptService", "studio_path": "ServerScriptService" }]
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let file = project.path().join(SCRIPT);
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, "return {}\n").unwrap();
-    let sessions = Arc::new(SessionTable::new());
-    let opened = Arc::new(Project::open(project.path()).unwrap());
-    let session = sessions
-        .open(
-            opened,
-            AccessLevel::ReadWrite,
-            vec![],
-            ClientInfo {
-                name: "deadline-test".into(),
-                version: "0.0.0".into(),
-            },
-        )
-        .unwrap();
-    let state = DaemonState::with_studio(sessions, host);
-    let mut dispatcher =
-        Dispatcher::with_state(Registry::builtin(), state, DEFAULT_IDEMPOTENCY_CAP);
-    for (name, deadline) in deadlines {
-        dispatcher = dispatcher.with_deadline(name, *deadline);
-    }
-    Harness {
-        runtime,
-        _project: project,
-        dispatcher,
-        session,
-        log,
-    }
-}
-
-impl Harness {
-    /// Runs `name` with `input` and returns its result (checked by `validate()`) and how long it
-    /// took.
-    fn run(&self, name: &str, input: Value) -> (OperationResult, Duration) {
-        self.run_with(name, json!({ "input": input }))
-    }
-
-    /// [`Harness::run`], with `extra` envelope fields (`input` among them).
-    fn run_with(&self, name: &str, extra: Value) -> (OperationResult, Duration) {
-        let mut request = json!({
-            "envelope_version": 1,
-            "project": self.session.project_id(),
-            "session": self.session.id(),
-            "operation": { "name": name, "version": self.version(name) },
-        });
-        if let (Value::Object(fields), Value::Object(extra)) = (&mut request, extra) {
-            fields.extend(extra);
-        }
-        let started = Instant::now();
-        let result = self
-            .dispatcher
-            .handle(&self.session, request.to_string().as_bytes());
-        let took = started.elapsed();
-        if let Err(violations) = result.validate() {
-            panic!("invalid result {violations:?}: {result:#?}");
-        }
-        (result, took)
-    }
-
-    fn version(&self, name: &str) -> u32 {
-        self.dispatcher
-            .registry()
-            .list()
-            .iter()
-            .filter(|d| d.name.as_str() == name)
-            .map(|d| d.version.get())
-            .max()
-            .unwrap()
-    }
-
-    /// The descriptor's `deadline_seconds`.
-    fn declared(&self, name: &str) -> Duration {
-        let d = self
-            .dispatcher
-            .registry()
-            .list()
-            .into_iter()
-            .find(|d| d.name.as_str() == name)
-            .unwrap();
-        Duration::from_secs(u64::from(d.deadline_seconds.expect("a deadline")))
-    }
-
-    /// Checks that `took` is inside `deadline` and the descriptor's.
-    fn in_time(&self, name: &str, took: Duration, deadline: Duration) {
-        assert!(
-            took <= deadline + SLACK,
-            "{name} took {took:?}, past its {deadline:?} deadline"
-        );
-        assert!(took <= self.declared(name) + SLACK, "{name} took {took:?}");
-    }
-
-    fn finish(self) {
-        let adapter = self.dispatcher.state().studio().adapter();
-        self.runtime.block_on(adapter.shutdown());
-        self.runtime.block_on(all_fakes_gone(&self.log));
-    }
+    Harness::new(scenario, deadlines)
 }
 
 fn read_input() -> Value {

@@ -1,8 +1,11 @@
 //! Helpers shared by the daemon's integration tests (`daemon.rs`, `studio.rs`): a throwaway
 //! address, the real `betterstudio-daemon` binary behind a drop guard, project folders and
-//! clients. Moved here from `daemon.rs` unchanged, except for `pub`.
+//! clients. Moved here from `daemon.rs` unchanged, except for `pub`. [`harness`] runs a
+//! dispatcher in the test's own process instead, for short deadlines and adapter timings.
 
 #![allow(dead_code)]
+
+pub mod harness;
 
 use std::io::Read;
 #[cfg(unix)]

@@ -59,8 +59,9 @@ fn cli_daemon_run(env: &Env) -> String {
 // ----- F1: same daemon, the same key gets the first result -----
 
 /// F1 (decision 0010 rule 19, same `daemon_run`): the MCP server's connection breaks after a
-/// changing call was sent and ran; it opens a new session, finds the same run, sends the same
-/// request with the same key, and returns the first result. One write in the log.
+/// changing call was sent and ran, or while it runs; it opens a new session, finds the same run,
+/// sends the same request with the same key (waiting while the daemon says it is still running),
+/// and returns the first result. One write in the log each time.
 #[test]
 fn f1_never_applies_twice_mcp_resends_to_the_same_daemon_run_with_the_same_key() {
     let mut env = Env::new();
@@ -86,13 +87,10 @@ fn f1_never_applies_twice_mcp_resends_to_the_same_daemon_run_with_the_same_key()
     });
     assert_eq!(env.fake.count("luau set_properties"), 1, "applied once");
     daemon.stop();
-}
 
-/// F1, while the first send is still running: the daemon answers the same key with a retriable
-/// `invalid_request`, and the MCP server waits and asks again until the first result is there.
-/// The agent's own key is the one used.
-#[test]
-fn f1_never_applies_twice_mcp_waits_for_a_change_still_running_in_the_same_daemon() {
+    // While the first send is still running: the daemon answers the same key with a retriable
+    // `invalid_request`, and the MCP server waits and asks again until the first result is
+    // there. The agent's own key is the one used.
     let mut env = Env::with_scenario("normal,slow_reply_ms=700");
     env.set("BETTERSTUDIO_TEST_CUT", "studio.set_properties:during");
     let daemon = Foreground::start(&env);
@@ -134,7 +132,7 @@ fn f1_never_applies_twice_mcp_waits_for_a_change_still_running_in_the_same_daemo
 /// hangs in Studio (after Studio applied it). The MCP server opens a new session (starting a
 /// daemon, as it does when none answers), finds a new run, never sends the write again, and
 /// answers `not_connected`, outcome unknown, with a `studio.read` of the written property in
-/// `details.readback`. One write in the log.
+/// `details.readback`. One write in the log. The same for a script write, with a `sync.check`.
 #[test]
 fn f2_never_applies_twice_mcp_daemon_killed_mid_write_gets_a_readback_not_a_resend() {
     let holder = tempfile::tempdir().unwrap();
@@ -190,13 +188,11 @@ fn f2_never_applies_twice_mcp_daemon_killed_mid_write_gets_a_readback_not_a_rese
     assert_ne!(after, before, "the MCP server started a new daemon run");
     assert_eq!(env.fake.count("luau set_properties"), 1, "never sent again");
     env.stop_and_check();
-}
+    drop(_started);
 
-/// F2 for a script write: the daemon is killed while `sync.write_script` waits for a sync tool
-/// that never delivers. No resend (the file's bytes and modification time show one write), and
-/// a `sync.check` of the file in `details.readback`.
-#[test]
-fn f2_never_applies_twice_mcp_script_write_whose_daemon_dies_gets_a_sync_check() {
+    // A script write: the daemon is killed while `sync.write_script` waits for a sync tool that
+    // never delivers. No resend (the file's bytes and modification time show one write), and a
+    // `sync.check` of the file in `details.readback`.
     let mut env = Env::with_scenario("normal,sync_never");
     let project = connected_project();
     let folder = project.path();
