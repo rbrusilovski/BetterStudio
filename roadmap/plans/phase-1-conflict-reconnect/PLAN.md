@@ -163,3 +163,4 @@ Stated defaults, not yet settled by a person. Decision 0010 records each one, an
 | Date | Change | Why |
 |---|---|---|
 | 2026-12-17 | Plan created | Rik asked for a plan for 1.7 and a boss loop to build it |
+| 2026-12-17 | 0010 rule 8: `op run` without `--version` runs the newest version the daemon lists; `sync.write_script` v1 stays removed. Built by worker-1.7d (front doors) | Rik's call on the boss's decision card: removing v1 broke a plain `op run` |
