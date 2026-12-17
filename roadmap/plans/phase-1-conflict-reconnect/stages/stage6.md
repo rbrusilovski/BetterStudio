@@ -31,13 +31,16 @@
 - *Pass signal:* the boss's review lists steps 1–8 each as matching, and the Studio-free runs' exit codes equal LIVE.md's.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] LIVE.md never asks for a real game, a save or a publish
-- [ ] Steps 1, 3, 5 and 6c (conflict, reconnect, resolution, restart) are in it
+- [x] Test passes
+- [x] LIVE.md never asks for a real game, a save or a publish
+- [x] Steps 1, 3, 5 and 6c (conflict, reconnect, resolution, restart) are in it
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+---
+Worker-1.7d: undo check (step 7) moved between steps 3 and 4 (closing the copy drops undo history); step 5 uses its own Rojo project mapping only FixtureDoorLogic in fixture-run-b.
 
 ---
 

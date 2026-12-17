@@ -23,11 +23,11 @@
 - *Pass signal:* `0 failed` in both.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] An older client that doesn't know `daemon_run` still reads the `welcome` (a test with the old type, if 0010 keeps the field optional to readers)
-- [ ] The schema commit is `mechanical:`
+- [x] Test passes
+- [x] An older client that doesn't know `daemon_run` still reads the `welcome` (a test with the old type, if 0010 keeps the field optional to readers)
+- [x] The schema commit is `mechanical:`
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
 
@@ -50,11 +50,11 @@
 - *Pass signal:* `0 failed`, and the double-change assertions are in the passing tests' names (`never_applies_twice_*`).
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] The MCP server still never opens a control connection (the 1.5 test still passes)
-- [ ] Nothing resends a changing request to a new `daemon_run` (code search in the report: every send of a changing request goes through one function that checks it)
+- [x] Test passes
+- [x] The MCP server still never opens a control connection (the 1.5 test still passes)
+- [x] Nothing resends a changing request to a new `daemon_run` (code search in the report: every send of a changing request goes through one function that checks it)
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
 
@@ -76,11 +76,11 @@
 - *Pass signal:* `0 failed`.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] `sync.status` makes no Studio call (the fake's log)
-- [ ] Nothing shown as synced or verified that no operation acknowledged
+- [x] Test passes
+- [x] `sync.status` makes no Studio call (the fake's log)
+- [x] Nothing shown as synced or verified that no operation acknowledged
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
 
@@ -102,10 +102,12 @@
 - *Pass signal:* `0 failed` for the three test files, and the count of tests in `conflict_reconnect.rs` plus `reconnect.rs` equals the rows in 0010's gate-suite table.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] Every row of the gate-suite table names a passing test
-- [ ] No test skipped, ignored or weakened (`git grep -n "#\[ignore" core sdk adapters` shows only `needs live Studio` tests)
+- [x] Test passes
+- [x] Every row of the gate-suite table names a passing test
+- [x] No test skipped, ignored or weakened (`git grep -n "#\[ignore" core sdk adapters` shows only `needs live Studio` tests)
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+Boss (5.x): `sync.status` stays v2 with optional `daemon_run`, `daemon_started`, `in_doubt`, `lost` (0010 rule 17). The MCP server's reconnect may auto-start a daemon, which is always a new `daemon_run`, so never resent. MCP idempotency keys come from std's RandomState (no new crate). `BETTERSTUDIO_TEST_CUT` is absent from release `betterstudio` and `betterstudio-daemon` (`strings | grep -c` = 0). Boss re-ran: fmt, clippy clean; workspace 775 passed, 0 failed, 13 ignored (one unidentified failure in a first run, not seen in 4 reruns: watch CI); preserve_order 51 passed. Stage 4 CI (918fd3f) green on Windows and macOS.

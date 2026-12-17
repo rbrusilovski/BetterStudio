@@ -105,11 +105,11 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 4.2 | In doubt: keep the last known revision, refuse writes until a read | [x] | `cargo test --workspace --locked in_doubt` 13 passed (02fa7ea) |
 | 4.3 | Reconnect and read back inside the write | [x] | `--locked recovery` adapter 12 + core 1 passed; one `luau set_properties` per test from the fake log (7cfec79) |
 | 4.4 | Daemon-side deadlines | [x] | `--locked deadline` 6 + 5 passed (625f61f, 4ac3acf mechanical). Windows/macOS: CI on PR 17 |
-| 5.1 | The daemon's run in `welcome`; front doors wait the operation's deadline | [ ] | |
-| 5.2 | Safe resend and readback after a broken change (MCP and CLI) | [ ] | |
-| 5.3 | `sync status`: in doubt and lost | [ ] | |
-| 5.4 | The disconnect and conflict test suite, equivalence, docs | [ ] | |
-| 6.1 | Live checklist written (`core/LIVE.md`) | [ ] | |
+| 5.1 | The daemon's run in `welcome`; front doors wait the operation's deadline | [x] | `daemon_run` tests, `read_timeout` agrees with every deadline, op run newest version (c7b1b2f, c5d7f35) |
+| 5.2 | Safe resend and readback after a broken change (MCP and CLI) | [x] | `sdk/cli/tests/reconnect.rs` F1–F4, F6 (197e5a2, 7aba627) |
+| 5.3 | `sync status`: in doubt and lost | [x] | sync_status in doubt and lost, F7 (9f6c2b8) |
+| 5.4 | The disconnect and conflict test suite, equivalence, docs | [x] | gate suite: `conflict_reconnect` 16 + `reconnect` 8 = 24 cases, equivalence 2 (32da9b1). Windows/macOS: CI on PR 17 |
+| 6.1 | Live checklist written (`core/LIVE.md`) | [x] | `core/LIVE.md` (373a5d7); its Studio-free table re-run on Linux, exit codes match |
 | 6.2 | Live run on macOS (Rik) | [ ] | |
 | 6.3 | Live run on Windows | [ ] | |
 | 7.1 | Full local check and push | [ ] | |
