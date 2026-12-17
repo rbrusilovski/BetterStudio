@@ -1,0 +1,6 @@
+A1 exit 0
+s0 exit 0
+s3a exit 0
+s3b exit 1
+s3c exit 0
+s3d exit 0

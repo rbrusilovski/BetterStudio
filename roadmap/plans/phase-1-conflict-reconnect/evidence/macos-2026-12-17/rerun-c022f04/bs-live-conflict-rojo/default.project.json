@@ -1,0 +1,9 @@
+{
+  "name": "bs-live-conflict",
+  "tree": {
+    "$className": "DataModel",
+    "ServerScriptService": {
+      "FixtureDoorLogic": { "$path": "src/FixtureDoorLogic.luau" }
+    }
+  }
+}

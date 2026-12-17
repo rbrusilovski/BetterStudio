@@ -1,0 +1,4 @@
+s5 connect exit 0
+s5-0 exit 0
+s6-precheck exit 0
+s8 exit 0

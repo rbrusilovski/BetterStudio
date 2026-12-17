@@ -59,11 +59,11 @@ Worker-1.7d: undo check (step 7) moved between steps 3 and 4 (closing the copy d
 - *Pass signal:* RESULTS.md shows PASS for steps 1–8, each with its JSON.
 
 **Completion criteria:**
-- [ ] Every step PASS, or FAIL fixed and re-run
-- [ ] Evidence committed by the boss, scrubbed
-- [ ] Studio and OS versions and the commit recorded
+- [x] Every step PASS, or FAIL fixed and re-run
+- [x] Evidence committed by the boss, scrubbed
+- [x] Studio and OS versions and the commit recorded
 
-**Status:** [~]
+**Status:** [x]
 
 **Notes:**
 Rik's run 2026-12-17 (Studio 0.751, macOS 27.2.1, commit 6143156), evidence `evidence/macos-2026-12-17/` (NOTES.md has every step). PASS: A1, 0, 1, 2, 4, 5, 6a, 6b, 8; the never-twice rule held everywhere (6c's line count 1, with a graceful stop and with `kill -9`). Findings sent back for fixes:
@@ -72,6 +72,8 @@ Rik's run 2026-12-17 (Studio 0.751, macOS 27.2.1, commit 6143156), evidence `evi
 - 6a/6c: the MCP tool result carries only the message text: no error code, no conflict `properties`, no `details.readback` reach the model → worker-1.7d. 6b: an input schema error names no field (optional) → worker-1.7d.
 - LIVE.md: step 3's expectation (same revision) only holds once the attach fix is in; step 7: probes leave no undo step (3 steps seen: s1d's write, the person's edit and selection); 6c needs a hard kill of the daemon (a graceful `daemon stop` lets the in-flight write finish); `pkill -x StudioMCP` kills every StudioMCP on the Mac, including other apps' → worker-1.7d.
 - Re-run needed after the fixes: steps 3 and 6c (and 6a for the text).
+Re-run 2026-12-17 at c022f04 (after ed5df64, b18ee1d, b68e167, d4f58ad, c022f04), evidence `evidence/macos-2026-12-17/rerun-c022f04/`: step 3 PASS (only BetterStudio's StudioMCP killed; s3a and s3c same revision; in_doubt and lost empty); 6a PASS (the error text shows baseline 0, live 0.6; Claude Code still re-read once, as the hint tells it to); 6c PASS (hard kill: `error (not_connected)` with `details.readback`, never resent, line count 1; the schema error names `text`). Open, not a 1.7 bug: a read after a conflict says `changed_since_last_read: false` because the conflict dropped the baseline (0007 rule 9), so it is a first read.
+
 
 
 ---
