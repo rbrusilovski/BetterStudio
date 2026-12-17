@@ -75,29 +75,90 @@ pub fn unknown_outcome_hint(operation: &str, input: &Value) -> String {
 
 /// For each `stale_revision` error of `result` whose `details` is a conflict report, a line
 /// naming its reason and the read that settles it (the report's `next`, decision 0010 rules 5
-/// and 20).
+/// and 20), then one line per property the report lists, with its `baseline`, `live` and `sent`
+/// values (Studio's data, never script text: a conflict report carries none).
 pub fn conflict_hints(result: &OperationResult) -> Vec<String> {
-    result
+    let mut lines = Vec::new();
+    for error in result
         .errors
         .iter()
         .filter(|e| e.code == ErrorCode::StaleRevision)
-        .filter_map(|e| {
-            let details = e.details.as_ref()?;
-            let reason = details.get("reason")?.as_str()?;
-            let next = details.get("next")?;
-            let operation = next.get("operation")?.as_str()?;
-            let input = next.get("input")?;
-            Some(format!(
+    {
+        let Some(details) = error.details.as_ref() else {
+            continue;
+        };
+        let Some(reason) = details.get("reason").and_then(Value::as_str) else {
+            continue;
+        };
+        let next = details
+            .get("next")
+            .and_then(|next| Some((next.get("operation")?.as_str()?, next.get("input")?)));
+        lines.push(match next {
+            Some((operation, input)) => format!(
                 "conflict ({reason}): to see what is there now, run `{}`",
                 op_run_command(operation, input)
-            ))
-        })
-        .collect()
+            ),
+            None => format!("conflict ({reason})"),
+        });
+        let properties = details.get("properties").and_then(Value::as_array);
+        for property in properties.into_iter().flatten() {
+            let Some(name) = property.get("property").and_then(Value::as_str) else {
+                continue;
+            };
+            let values: Vec<String> = ["baseline", "live", "sent"]
+                .iter()
+                .filter_map(|key| Some(format!("{key} {}", short(property.get(*key)?))))
+                .collect();
+            lines.push(format!("  {name}: {}", values.join(", ")));
+        }
+    }
+    lines
+}
+
+/// A value as compact JSON, cut at 200 characters.
+fn short(value: &Value) -> String {
+    let text = value.to_string();
+    if text.chars().count() <= 200 {
+        return text;
+    }
+    let cut: String = text.chars().take(200).collect();
+    format!("{cut}…")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_conflict_hint_lists_each_property_with_its_values() {
+        let result = OperationResult::from_json(
+            &json!({
+                "envelope_version": 1,
+                "operation": { "name": "studio.set_properties", "version": 1 },
+                "status": "failed",
+                "acknowledgement": "none",
+                "errors": [{
+                    "code": "stale_revision",
+                    "message": "someone else changed it",
+                    "details": {
+                        "reason": "values_changed",
+                        "next": { "operation": "studio.read", "input": { "path": "Workspace.P" } },
+                        "properties": [
+                            { "property": "Transparency", "baseline": 0, "live": 0.75, "sent": 0.3 },
+                            { "property": "Anchored", "baseline": true }
+                        ]
+                    }
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let lines = conflict_hints(&result);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[0].starts_with("conflict (values_changed): to see what is there now, run `betterstudio op run studio.read"));
+        assert_eq!(lines[1], "  Transparency: baseline 0, live 0.75, sent 0.3");
+        assert_eq!(lines[2], "  Anchored: baseline true");
+    }
 
     #[test]
     fn the_settling_read_comes_from_the_request_alone() {

@@ -12,7 +12,9 @@
 //!   built from `daemon.operations`.
 //! - **Results** are those of `betterstudio op run --json`: `structuredContent` is the daemon's
 //!   result envelope, unchanged; the text is the CLI's summary; `isError` is true exactly when
-//!   the status is `failed` (rule 14).
+//!   the status is `failed` (rule 14). Some clients (Claude Code) show only the text of an
+//!   error, so the text carries what the model needs: each error's code, a conflict report's
+//!   reason, property values and `next`, and a front door error's `details.readback`.
 //!
 //! When the client closes stdin, the server stops, closes its daemon connection and exits 0.
 
@@ -64,7 +66,9 @@ pub fn instructions(read_only: bool) -> String {
          must be open. Read an instance with scene_read before changing it, and pass the \
          revision it returned as `expected_revision`; check a script file with project's \
          sync.check before writing it with script_change. structuredContent is BetterStudio's result \
-         envelope; isError is true when its status is `failed`. A result whose status is \
+         envelope; isError is true when its status is `failed`, and the text then names each \
+         error's code, a conflict's properties (baseline, live, sent) and the read that settles \
+         it, and any details.readback. A result whose status is \
          `partially_applied`, or with a change whose state is `unknown`, needs a read before \
          you build on it. A `stale_revision` error's details is a conflict report whose `next` \
          names the read that shows what is there now. If the daemon connection breaks, this \
@@ -244,11 +248,55 @@ pub fn is_error(result: &OperationResult) -> bool {
 }
 
 /// A front door's own failure as a tool result: the CLI's JSON error object as
-/// `structuredContent`, its message as text, `isError` true.
+/// `structuredContent`, `isError` true, and as text its code, its message and, after a change
+/// whose outcome is unknown, the readback ([`error_text`]).
 fn front_door_error(err: &FrontDoorError) -> CallToolResult {
-    let mut result = CallToolResult::error(vec![ContentBlock::text(err.message.clone())]);
+    let mut result = CallToolResult::error(vec![ContentBlock::text(error_text(err))]);
     result.structured_content = serde_json::to_value(err.report()).ok();
     result
+}
+
+/// The most of a readback's JSON the text shows whole; a longer one is summarised.
+const READBACK_TEXT_LIMIT: usize = 4096;
+
+/// What a client that shows only an error's text (Claude Code does) needs from a front door's
+/// error: `error (<code>): <message>`, then `details.readback` (decision 0010 rule 19): its JSON
+/// when short, else the CLI's summary of it, cut to the same length. A readback is a
+/// `studio.read` or a `sync.check`, so it holds no script text.
+pub fn error_text(err: &FrontDoorError) -> String {
+    let code = serde_json::to_value(err.code)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| "unknown".into());
+    let mut text = format!("error ({code}): {}", err.message);
+    let Some(readback) = err.details.as_ref().and_then(|d| d.get("readback")) else {
+        return text;
+    };
+    let whole = readback.to_string();
+    if whole.len() <= READBACK_TEXT_LIMIT {
+        text.push_str("\ndetails.readback: ");
+        text.push_str(&whole);
+        return text;
+    }
+    let summary = match OperationResult::from_json(&whole) {
+        Ok(envelope) => summarize(&envelope),
+        Err(_) => whole,
+    };
+    text.push_str(
+        "\ndetails.readback (summarised; the whole readback is in structuredContent's \
+         error.details.readback):\n",
+    );
+    let mut used = 0;
+    for line in summary.lines() {
+        used += line.len() + 1;
+        if used > READBACK_TEXT_LIMIT {
+            text.push_str("  …\n");
+            break;
+        }
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
 }
 
 impl ServerHandler for Server {

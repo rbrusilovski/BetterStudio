@@ -181,6 +181,13 @@ fn f2_never_applies_twice_mcp_daemon_killed_mid_write_gets_a_readback_not_a_rese
             0.5,
             "the readback shows what is there now"
         );
+        // A client that shows only an error's text (Claude Code) still gets the code and the
+        // readback (Rik's macOS run, step 6c).
+        let shown = text(&result);
+        assert!(shown.starts_with("error (not_connected): "), "{shown}");
+        assert!(shown.contains("details.readback: {"), "{shown}");
+        assert!(shown.contains("\"Transparency\":0.5"), "{shown}");
+        assert!(shown.contains("\"name\":\"studio.read\""), "{shown}");
         assert_eq!(env.fake.count("luau set_properties"), 1, "never sent again");
         mcp.close().await;
     });
@@ -240,6 +247,15 @@ fn f2_never_applies_twice_mcp_daemon_killed_mid_write_gets_a_readback_not_a_rese
         assert!(
             !readback.to_string().contains("written once"),
             "the readback carries no script text"
+        );
+        let shown = text(&result);
+        assert!(shown.starts_with("error (not_connected): "), "{shown}");
+        assert!(shown.contains("details.readback: {"), "{shown}");
+        assert!(shown.contains("\"name\":\"sync.check\""), "{shown}");
+        assert!(shown.contains(LOGIC_SCRIPT), "{shown}");
+        assert!(
+            !shown.contains("written once"),
+            "no script text in the text"
         );
         assert_eq!(std::fs::read(&file).unwrap(), content.as_bytes());
         assert_eq!(
@@ -621,7 +637,10 @@ fn f7_sync_status_shows_in_doubt_and_after_a_restart_neither_and_says_so() {
 /// F8 (0008 rule 14): the CLI and the MCP server give equal envelopes, ignoring only rule 14's
 /// fields, for `sync.read_script` showing a person's Studio edit, the `stale_revision` conflict
 /// a script write gets from it, and a property write's conflict. Each conflict's details is a
-/// conflict report, and the CLI's summary names the report's `next`.
+/// conflict report, and the CLI's summary names the report's `next`. A person's edit between a
+/// read and a write reaches an MCP client whole: the envelope as `structuredContent`, and the
+/// code, the property's baseline and live values and the `next` read in the text a client that
+/// shows only an error's text (Claude Code) reads.
 #[test]
 fn f8_the_cli_and_the_mcp_server_give_equal_envelopes_for_read_script_and_conflicts() {
     let mut env = Env::with_scenario("normal,studio_edit=ServerScriptService.FixtureDoorLogic");
@@ -753,5 +772,50 @@ fn f8_the_cli_and_the_mcp_server_give_equal_envelopes_for_read_script_and_confli
         human.stdout.contains("conflict (daemon_restarted): to see what is there now, run `betterstudio op run studio.read --input"),
         "{human:?}"
     );
+    daemon.stop();
+
+    // values_changed through the MCP server: the fake's Baseplate reads Transparency 0.5 from
+    // its second inspect on, as if a person had set it after the agent's read.
+    let env = Env::with_scenario("changing_values");
+    let project = connected_project();
+    let daemon = Foreground::start(&env);
+    runtime().block_on(async {
+        let mcp = env.mcp(project.path(), &[]).await;
+        let baseplate = "Workspace.Baseplate";
+        let read = mcp
+            .call(
+                "scene_read",
+                json!({ "operation": "studio.read", "input": { "path": baseplate } }),
+            )
+            .await;
+        assert_eq!(read.is_error, Some(false), "{read:?}");
+        let revision = structured(&read)["output"]["revision"].clone();
+        let result = mcp
+            .call(
+                "scene_change",
+                json!({ "operation": "studio.set_properties",
+                        "input": { "path": baseplate, "properties": { "Transparency": 0.25 } },
+                        "expected_revision": revision }),
+            )
+            .await;
+        assert_eq!(result.is_error, Some(true), "{result:?}");
+        let envelope = structured(&result);
+        let details = &envelope["errors"][0]["details"];
+        assert_eq!(details["reason"], "values_changed", "{envelope}");
+        assert_eq!(details["properties"][0]["live"], 0.5, "{envelope}");
+        let shown = text(&result);
+        assert!(shown.contains("error (stale_revision): "), "{shown}");
+        assert!(
+            shown.contains("conflict (values_changed): to see what is there now, run `betterstudio op run studio.read"),
+            "{shown}"
+        );
+        let baseline = &details["properties"][0]["baseline"];
+        assert!(
+            shown.contains(&format!("  Transparency: baseline {baseline}, live 0.5")),
+            "{shown}"
+        );
+        assert_eq!(env.fake.count("luau set_properties"), 0, "nothing sent");
+        mcp.close().await;
+    });
     daemon.stop();
 }
