@@ -7,6 +7,7 @@
 
 use std::future::Future;
 
+use betterstudio_adapter_studio::connection::deadline;
 use betterstudio_adapter_studio::{
     ProbeReport, ReadOutput, ReadRequest, SetPropertiesOutput, SetPropertiesRequest, StudioAdapter,
 };
@@ -57,7 +58,8 @@ impl StudioHost {
         &self.adapter
     }
 
-    /// Runs `future` to completion on the daemon's runtime, from a handler on the blocking pool.
+    /// Runs `future` to completion on the daemon's runtime, from a handler on the blocking pool,
+    /// within the current phase's deadline ([`crate::deadline`]).
     /// `internal` if there is no runtime (a handler called outside the daemon).
     pub fn run<F: Future>(&self, future: F) -> Result<F::Output, OperationError> {
         let handle = match &self.runtime {
@@ -71,7 +73,12 @@ impl StudioHost {
                 retriable: false,
             })?,
         };
-        Ok(handle.block_on(future))
+        // The operation's deadline, if the dispatcher (or the handler) set one, caps every Studio
+        // call inside (decision 0010 rule 16).
+        Ok(match crate::deadline::current() {
+            Some(end) => handle.block_on(deadline::within(end, future)),
+            None => handle.block_on(future),
+        })
     }
 }
 
@@ -106,6 +113,7 @@ impl Handler for StudioProbe {
             cost: "Starts Studio's MCP server if it isn't running. With a studio_id, one \
                    execute_luau call, which adds one undo waypoint in that Studio; without, none.",
             needs_editor: false,
+            deadline_seconds: Some(30),
         }
     }
 
@@ -142,6 +150,7 @@ impl Handler for StudioRead {
             cost: "Two calls to Studio's MCP server (inspect_instance, search_game_tree); no undo \
                    waypoint.",
             needs_editor: true,
+            deadline_seconds: Some(30),
         }
     }
 
@@ -184,6 +193,7 @@ impl Handler for StudioSetProperties {
                    inspect_instance calls (before, and the readback after). A dry run, or a \
                    write naming Source or LinkedSource, calls nothing.",
             needs_editor: true,
+            deadline_seconds: Some(60),
         }
     }
 

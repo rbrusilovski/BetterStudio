@@ -37,6 +37,10 @@ pub struct OperationInfo {
     pub cost: &'static str,
     /// Whether it needs an interactive editor (Studio) open.
     pub needs_editor: bool,
+    /// The longest it may take for any input, in seconds, from when its handler starts
+    /// (decision 0010 rule 16). Required for an operation that isn't `read_only`; every
+    /// built-in operation has one, so a front door never has to guess.
+    pub deadline_seconds: Option<u32>,
 }
 
 /// One operation: typed input and output, and the code that runs it.
@@ -313,6 +317,15 @@ impl Registry {
             refuses_unknown,
             "operation {name}: its input type must be a struct with #[serde(deny_unknown_fields)]"
         );
+        assert!(
+            info.side_effects == SideEffects::ReadOnly || info.deadline_seconds.is_some(),
+            "operation {name}: an operation that changes something needs deadline_seconds \
+             (decision 0010 rule 16)"
+        );
+        assert!(
+            info.deadline_seconds != Some(0),
+            "operation {name}: deadline_seconds must be at least 1"
+        );
         let descriptor = OperationDescriptor {
             name: name.clone(),
             version,
@@ -323,6 +336,7 @@ impl Registry {
             duration: info.duration,
             cost: info.cost.to_string(),
             needs_editor: info.needs_editor,
+            deadline_seconds: info.deadline_seconds,
             input_schema,
             output_schema: output_schema::<H::Output>().to_value(),
         };
@@ -470,6 +484,38 @@ mod tests {
         registry.add(DaemonStatus);
     }
 
+    /// A changing operation with no deadline.
+    struct Unbounded;
+
+    impl Handler for Unbounded {
+        type Input = NoInput;
+        type Output = ();
+
+        fn info(&self) -> OperationInfo {
+            OperationInfo {
+                name: "test.unbounded",
+                version: 1,
+                description: "Changes files with no deadline.",
+                side_effects: SideEffects::ChangesProject,
+                duration: DurationClass::Instant,
+                cost: "none",
+                needs_editor: false,
+                deadline_seconds: None,
+            }
+        }
+
+        fn run(&self, _: &Context<'_>, _: NoInput) -> Result<Outcome<()>, OperationError> {
+            Ok(Outcome::empty())
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "needs deadline_seconds")]
+    fn a_changing_operation_without_a_deadline_panics_at_registration() {
+        // Decision 0010 rule 16.
+        Registry::new().add(Unbounded);
+    }
+
     #[derive(Deserialize, JsonSchema)]
     struct Lenient {
         #[allow(dead_code)]
@@ -491,6 +537,7 @@ mod tests {
                 duration: DurationClass::Instant,
                 cost: "none",
                 needs_editor: false,
+                deadline_seconds: Some(10),
             }
         }
 

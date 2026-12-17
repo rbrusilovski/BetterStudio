@@ -202,6 +202,7 @@ mod tests {
             duration: DurationClass::Instant,
             cost: "none".to_string(),
             needs_editor: false,
+            deadline_seconds: None,
             input_schema: json!(true),
             output_schema: json!(true),
         }

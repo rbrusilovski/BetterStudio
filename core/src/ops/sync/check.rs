@@ -117,6 +117,7 @@ impl Handler for SyncCheck {
                    search_game_tree call to Studio's MCP server, no execute_luau, so no undo \
                    waypoint; one git status. Starts Studio's MCP server if it isn't running.",
             needs_editor: true,
+            deadline_seconds: Some(30),
         }
     }
 

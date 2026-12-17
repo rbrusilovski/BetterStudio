@@ -222,6 +222,7 @@ mod tests {
             duration: DurationClass::Instant,
             cost: String::new(),
             needs_editor: true,
+            deadline_seconds: None,
             input_schema: json!({ "type": "object", "required": required }),
             output_schema: json!({}),
         }

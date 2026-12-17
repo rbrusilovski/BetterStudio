@@ -438,6 +438,7 @@ mod tests {
             duration: betterstudio_protocol::DurationClass::Instant,
             cost: String::new(),
             needs_editor: false,
+            deadline_seconds: None,
             input_schema: json!({}),
             output_schema: json!({}),
         }

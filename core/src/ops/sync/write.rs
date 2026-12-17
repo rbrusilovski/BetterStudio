@@ -31,8 +31,16 @@ use serde_json::json;
 
 use super::memory::{Prior, Seen, Written};
 use super::scripts::{Readback, behind, code_name};
+use crate::ops::studio::StudioHost;
 use crate::permissions::FILE_KIND;
 use crate::registry::{Context, Handler, OperationInfo, Outcome};
+
+/// `sync.write_script`'s deadline before its wait (decision 0010 rule 16): its deadline is this
+/// plus `wait_seconds`.
+const BASE_DEADLINE: Duration = Duration::from_secs(25);
+
+/// The most the Studio check before the write may take (decision 0010 rule 16).
+const STUDIO_CHECK_TIME: Duration = Duration::from_secs(10);
 
 /// How often Studio is read back while waiting (0009 rule 9).
 pub const POLL: Duration = Duration::from_millis(250);
@@ -131,6 +139,7 @@ impl Handler for SyncWriteScript {
                    BetterStudio (the sync tool's own edit in Studio may add one). A dry run \
                    writes nothing.",
             needs_editor: true,
+            deadline_seconds: Some(55),
         }
     }
 
@@ -152,6 +161,20 @@ impl Handler for SyncWriteScript {
                 retriable: false,
             });
         }
+        // Its own deadline is 25 s plus its wait (decision 0010 rule 16; the descriptor's 55 s is
+        // the most, at the 30-second maximum wait), within the dispatcher's.
+        let end = Instant::now() + BASE_DEADLINE + Duration::from_secs(u64::from(wait));
+        crate::deadline::within(end, || self.write(ctx, input, wait))
+    }
+}
+
+impl SyncWriteScript {
+    fn write(
+        &self,
+        ctx: &Context<'_>,
+        input: WriteScriptInput,
+        wait: u32,
+    ) -> Result<Outcome<WriteScriptOutput>, OperationError> {
         let session = ctx.project_session()?;
         let project_id = session.project_id();
         let roots = session.project().roots();
@@ -242,7 +265,7 @@ impl Handler for SyncWriteScript {
                     }));
                 }
                 (Some(studio_id), Some(wanted)) => {
-                    match Readback::read(host, studio_id, &script.studio_path) {
+                    match studio_check(host, studio_id, &script.studio_path) {
                         Readback::Script(source) => {
                             if studio_text_revision(&source.source) != *wanted {
                                 return Ok(
@@ -267,7 +290,7 @@ impl Handler for SyncWriteScript {
                 }
                 (None, None) => (false, true),
                 (Some(studio_id), None) => {
-                    match Readback::read(host, studio_id, &script.studio_path) {
+                    match studio_check(host, studio_id, &script.studio_path) {
                         Readback::Script(source) => {
                             let lagging =
                                 behind(pending.as_ref(), before.as_ref(), Some(&source.source));
@@ -453,6 +476,13 @@ impl Handler for SyncWriteScript {
         outcome.warnings = warnings;
         Ok(outcome)
     }
+}
+
+/// Step 3's read of Studio's copy, given at most [`STUDIO_CHECK_TIME`] (decision 0010 rule 16).
+fn studio_check(host: &StudioHost, studio_id: &str, studio_path: &str) -> Readback {
+    crate::deadline::within(Instant::now() + STUDIO_CHECK_TIME, || {
+        Readback::read(host, studio_id, studio_path)
+    })
 }
 
 /// How the wait ended.

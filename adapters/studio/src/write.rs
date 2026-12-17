@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::StudioAdapter;
-use crate::connection::{CallError, Stage};
+use crate::connection::{CallError, Stage, deadline};
 use crate::contract::Feature;
 use crate::errors::{self, ReplyContext, ReplyKind};
 use crate::luau::{self, Params, PropertyValue, Step, StepStatus, TemplateReply};
@@ -281,6 +281,14 @@ fn check_request(request: &SetPropertiesRequest) -> Result<(), OperationError> {
             .map_err(|why| errors::invalid_input(format!("Property {name}: {why}.")))?;
     }
     Ok(())
+}
+
+/// Runs `f` in the phase ending at `end`, if there is one.
+async fn in_phase<F: std::future::Future>(end: Option<std::time::Instant>, f: F) -> F::Output {
+    match end {
+        Some(end) => deadline::within(end, f).await,
+        None => f.await,
+    }
 }
 
 /// Whether a failed call may have reached Studio: a timeout or a lost connection during the
@@ -548,7 +556,14 @@ impl StudioAdapter {
             return draft.outcome;
         }
 
-        let contract = match self.connection().contract().await {
+        // Decision 0010 rule 16: the calls up to and including the template get the time until
+        // the operation's deadline less the recovery budget, which is kept back for a recovery
+        // (and for the readback after a landed write). Without a deadline only the caps apply.
+        let send_end = deadline::phase_end().map(|end| {
+            end.checked_sub(self.connection().config().recovery_budget)
+                .unwrap_or(end)
+        });
+        let contract = match in_phase(send_end, self.connection().contract()).await {
             Ok(c) => c,
             Err(e) => return draft.fail(errors::from_call_error(&e)),
         };
@@ -557,7 +572,7 @@ impl StudioAdapter {
         }
 
         // Is the instance at the path still the one that was read, with the read's values?
-        let now = match self.inspect(sid, &tracked.path).await {
+        let now = match in_phase(send_end, self.inspect(sid, &tracked.path)).await {
             Ok(now) => now,
             Err(e) => {
                 let gone = e
@@ -621,7 +636,7 @@ impl StudioAdapter {
             class: &tracked.class,
             steps: &params.steps,
         };
-        let reply = match self.connection().call(tool, args).await {
+        let reply = match in_phase(send_end, self.connection().call(tool, args)).await {
             Ok(reply) => reply,
             Err(e) => {
                 let error = errors::from_call_error(&e);

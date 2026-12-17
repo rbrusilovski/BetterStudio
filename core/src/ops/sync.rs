@@ -186,6 +186,7 @@ impl Handler for SyncStatus {
             cost: "Reads the daemon's memory, the mapping and the mapped files from disk, and \
                    runs one git status; never starts or calls Studio.",
             needs_editor: false,
+            deadline_seconds: Some(10),
         }
     }
 

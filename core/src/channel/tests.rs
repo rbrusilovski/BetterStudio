@@ -597,6 +597,7 @@ impl Handler for Block {
             duration: betterstudio_protocol::DurationClass::Seconds,
             cost: "none",
             needs_editor: false,
+            deadline_seconds: Some(10),
         }
     }
 

@@ -10,6 +10,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use betterstudio_protocol::{
     Acknowledgement, ChangeState, ConflictReport, ENVELOPE_VERSION, EnvelopeError, ErrorCode,
@@ -37,7 +38,18 @@ pub struct Dispatcher {
     registry: Registry,
     state: DaemonState,
     idempotency: IdempotencyStore,
+    /// Deadlines that replace descriptors' `deadline_seconds`, by operation name: set only by
+    /// tests ([`Dispatcher::with_deadline`]), so they run fast. Empty in the daemon.
+    deadlines: HashMap<String, Duration>,
 }
+
+/// The deadline of an operation with no `deadline_seconds` (a read-only one may leave it out,
+/// decision 0010 rule 16): the front doors' usual wait.
+const NO_DEADLINE_GIVEN: Duration = Duration::from_secs(30);
+
+/// How far past its deadline a handler may answer before the overrun is logged: the time to
+/// build its answer once its last call ended.
+const OVERRUN_SLACK: Duration = Duration::from_millis(500);
 
 impl Dispatcher {
     /// A dispatcher over `registry`, for the sessions in `sessions`, keeping at most
@@ -53,6 +65,25 @@ impl Dispatcher {
             registry,
             state,
             idempotency: IdempotencyStore::new(idempotency_cap),
+            deadlines: HashMap::new(),
+        }
+    }
+
+    /// This dispatcher, running `operation` under `deadline` instead of its descriptor's
+    /// `deadline_seconds`. For tests, which shorten deadlines so a hung Studio doesn't make them
+    /// wait a minute; the daemon never calls it.
+    pub fn with_deadline(mut self, operation: &str, deadline: Duration) -> Self {
+        self.deadlines.insert(operation.to_string(), deadline);
+        self
+    }
+
+    /// How long `descriptor`'s operation may run (decision 0010 rule 16).
+    fn deadline_of(&self, descriptor: &betterstudio_protocol::OperationDescriptor) -> Duration {
+        match self.deadlines.get(descriptor.name.as_str()) {
+            Some(deadline) => *deadline,
+            None => descriptor
+                .deadline_seconds
+                .map_or(NO_DEADLINE_GIVEN, |s| Duration::from_secs(u64::from(s))),
         }
     }
 
@@ -189,7 +220,24 @@ impl Dispatcher {
             daemon: &self.state,
             registry: &self.registry,
         };
-        let ran = catch_unwind(AssertUnwindSafe(|| prepared(&ctx)));
+        // The operation's deadline runs from here, when its handler starts (decision 0010 rule
+        // 16): every Studio call inside is capped by the time left. A handler is never cut off
+        // (that would leave a write's outcome unknown with nobody to settle it); one that
+        // overruns anyway is logged, as a bug.
+        let started = Instant::now();
+        let allowed = self.deadline_of(operation.descriptor());
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            crate::deadline::within(started + allowed, || prepared(&ctx))
+        }));
+        let took = started.elapsed();
+        if took > allowed + OVERRUN_SLACK {
+            eprintln!(
+                "betterstudio-daemon: {} overran its {} ms deadline: it took {} ms (a bug)",
+                request.operation.name,
+                allowed.as_millis(),
+                took.as_millis()
+            );
+        }
         let result = match ran {
             Ok(Ok(outcome)) => finalize(build(&request, outcome)),
             Ok(Err(err)) => fail(err),
@@ -585,6 +633,7 @@ mod tests {
             duration: DurationClass::Instant,
             cost: "none",
             needs_editor: false,
+            deadline_seconds: Some(10),
         }
     }
 

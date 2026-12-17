@@ -90,17 +90,18 @@ pub fn exposed<'a>(
 }
 
 /// One operation's entry in a tool description: its one-line description, side effects,
-/// duration class, the access it needs, whether an editor is needed and its cost note, all from
+/// duration class and deadline, the access it needs, whether an editor is needed and its cost note, all from
 /// its descriptor.
 pub fn operation_entry(d: &OperationDescriptor) -> String {
     format!(
-        "- {} (version {}): {}\n  side effects: {}; duration: {}; access needed: {}; \
+        "- {} (version {}): {}\n  side effects: {}; duration: {}{}; access needed: {}; \
          needs Roblox Studio open: {}\n  cost: {}\n",
         d.name.as_str(),
         d.version.get(),
         d.description,
         effects_name(d.side_effects),
         name_of(&d.duration),
+        crate::op::deadline_text(d),
         name_of(&d.required_access),
         if d.needs_editor { "yes" } else { "no" },
         d.cost,
@@ -297,6 +298,7 @@ mod tests {
             duration: DurationClass::Seconds,
             cost: format!("{name} costs little."),
             needs_editor: true,
+            deadline_seconds: None,
             input_schema: json!({}),
             output_schema: json!({}),
         }

@@ -62,6 +62,7 @@ impl Handler for DaemonStatus {
             duration: DurationClass::Instant,
             cost: "None: reads in-memory state.",
             needs_editor: false,
+            deadline_seconds: Some(10),
         }
     }
 
@@ -107,6 +108,7 @@ impl Handler for ProjectInfo {
             duration: DurationClass::Instant,
             cost: "None: reads in-memory state.",
             needs_editor: false,
+            deadline_seconds: Some(10),
         }
     }
 
@@ -161,6 +163,7 @@ impl Handler for DaemonShutdown {
             duration: DurationClass::Instant,
             cost: "Ends every session of every project, for all of this user's agents.",
             needs_editor: false,
+            deadline_seconds: Some(15),
         }
     }
 
@@ -203,6 +206,7 @@ impl Handler for DaemonOperations {
             duration: DurationClass::Instant,
             cost: "None: reads the operation registry.",
             needs_editor: false,
+            deadline_seconds: Some(10),
         }
     }
 

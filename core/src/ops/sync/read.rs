@@ -150,6 +150,7 @@ impl Handler for SyncReadScript {
                    execute_luau, so no undo waypoint. Starts Studio's MCP server if it isn't \
                    running.",
             needs_editor: true,
+            deadline_seconds: Some(30),
         }
     }
 

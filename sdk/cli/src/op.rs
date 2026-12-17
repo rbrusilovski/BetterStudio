@@ -179,7 +179,7 @@ pub fn describe_text(d: &OperationDescriptor) -> String {
     let pretty = |v: &Value| serde_json::to_string_pretty(v).unwrap_or_default();
     format!(
         "{} v{}\n{}\n\nside effects: {}{}\naccess needed: {}\nneeds a person's approval: {}\n\
-         duration: {}\ncost: {}\nneeds Studio open: {}\n\ninput schema:\n{}\n\noutput schema:\n{}",
+         duration: {}{}\ncost: {}\nneeds Studio open: {}\n\ninput schema:\n{}\n\noutput schema:\n{}",
         d.name.as_str(),
         d.version.get(),
         d.description,
@@ -198,11 +198,20 @@ pub fn describe_text(d: &OperationDescriptor) -> String {
             .ok()
             .and_then(|v| v.as_str().map(str::to_string))
             .unwrap_or_default(),
+        deadline_text(d),
         d.cost,
         if d.needs_editor { "yes" } else { "no" },
         pretty(&d.input_schema),
         pretty(&d.output_schema),
     )
+}
+
+/// The descriptor's deadline as `op describe` and the MCP tool descriptions show it (decision
+/// 0010 rule 16): `; answers within N s`, or nothing when it has none.
+pub fn deadline_text(d: &OperationDescriptor) -> String {
+    d.deadline_seconds
+        .map(|s| format!("; answers within {s} s"))
+        .unwrap_or_default()
 }
 
 /// Reads `--input`: a JSON object, `@file`, or `@-` for stdin; `{}` when absent.
