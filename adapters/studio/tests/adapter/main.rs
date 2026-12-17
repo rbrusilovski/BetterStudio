@@ -6,6 +6,7 @@
 mod connection;
 mod contract;
 mod fake;
+mod fake_restart;
 mod fake_sync;
 mod probe;
 mod read;
