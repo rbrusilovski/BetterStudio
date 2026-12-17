@@ -183,3 +183,4 @@ Stated defaults, not yet settled by a person. Decision 0009 records each one, an
 | 2026-12-16 | macOS live run: empty-script `script_read` reply read as empty source (03c56db); 0009 rule 7 gains Q1–Q3 and trailing-newline facts and Script Sync's undo waypoint (70f6a23); LIVE.md fixes (36068f5) | Rik's live run |
 | 2026-12-16 | Rik's call: go ahead without the Windows run (6.3); Tay's results follow later | Rik |
 | 2026-12-16 | Deep review fixes: lagging second write no longer stale (58e6a84), front doors wait 30 s + wait_seconds for a script write (32ca19a), `sync map` uses the loader's mapping check (b971ca5, b08ffe3), `git status --untracked-files=all` (fe906b5), new tests; 0009 rules 8, 9, 10, 11, 13 follow | PR 16 review |
+| 2026-12-17 | Optional test polish from the re-review (394c651..9cef4c7), at Rik's ask; no re-review (Rik) | Rik |
