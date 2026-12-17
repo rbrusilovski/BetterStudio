@@ -5,6 +5,8 @@
 //!   mapped file's revision and Git state from disk, and the state a `sync.check` or
 //!   `sync.write_script` of this daemon last saw it in. It never starts Studio's MCP server,
 //!   never calls Studio, and shows no state no check or write in this daemon run saw (spec §23).
+//!   It also lists the instances in doubt and the lost writes, with the daemon's run and start
+//!   time, since nothing from before the start is known (decision 0010 rule 21).
 //!   The adapter tracks instances per daemon, not per project (decision 0007 rules 8 and 9), so
 //!   the list holds every instance any session of this daemon read or wrote in that Studio.
 //! - `sync.check` ([`check`]), `sync.read_script` ([`read`]) and `sync.write_script` ([`write`]),
@@ -13,7 +15,8 @@
 
 use betterstudio_adapter_filesystem::file_revision;
 use betterstudio_adapter_studio::read::instance_resource;
-use betterstudio_adapter_studio::revisions::{InstanceKey, TrackedSummary};
+use betterstudio_adapter_studio::revisions::{InstanceKey, LOST_CAP, Lost, TrackedSummary};
+use betterstudio_protocol::time::rfc3339;
 use betterstudio_protocol::{
     DurationClass, OperationError, ProjectId, ResourceRef, Revision, SideEffects, Warning,
 };
@@ -67,6 +70,65 @@ pub struct SyncStatusOutput {
     /// Script sync: the mapping, each mapped file's revision and Git state, and the last state
     /// this daemon saw it in.
     pub scripts: ScriptSync,
+    /// The daemon's run (decision 0010 rule 17). `in_doubt` and `lost` cover this run only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daemon_run: Option<String>,
+    /// When this daemon run started (RFC 3339, UTC): nothing from before it is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daemon_started: Option<String>,
+    /// Tracked instances (for that Studio, if named) whose last write has an unknown outcome
+    /// that no read has settled (decision 0010 rules 9 and 21): no write to one goes ahead until
+    /// a `studio.read` of it settles what happened. Empty after a restart: this run only.
+    #[serde(default)]
+    pub in_doubt: Vec<InDoubtInstance>,
+    /// Writes whose outcome stayed unknown in a Studio that went away (or an instance that was
+    /// replaced) before a read settled them (decision 0010 rules 11 and 21), oldest first, at
+    /// most 100. Nobody can tell whether they landed; a person checks the place. Empty after a
+    /// restart: this run only.
+    #[serde(default)]
+    pub lost: Vec<LostWrite>,
+}
+
+/// An instance in doubt (decision 0010 rule 21).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct InDoubtInstance {
+    /// Its Studio.
+    pub studio_id: String,
+    /// Its path.
+    pub path: String,
+    /// Its `uniqueId`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unique_id: Option<String>,
+    /// How BetterStudio names it.
+    pub resource: ResourceRef,
+    /// The revision kept for it: the latest known one (spec §13.6).
+    pub revision: Revision,
+    /// The properties the cut-off write sent that no read has settled yet.
+    pub properties: Vec<String>,
+    /// When the write was cut off (RFC 3339, UTC).
+    pub since: String,
+    /// The error that made its outcome unknown (`timeout`, `not_connected`, …), without details.
+    pub error: OperationError,
+}
+
+/// A lost write (decision 0010 rules 11 and 21).
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct LostWrite {
+    /// The Studio it was sent to.
+    pub studio_id: String,
+    /// The path it was sent to.
+    pub path: String,
+    /// The instance's `uniqueId`.
+    pub unique_id: String,
+    /// How BetterStudio named the instance.
+    pub resource: ResourceRef,
+    /// The properties whose outcome nobody knows.
+    pub properties: Vec<String>,
+    /// When the write was cut off (RFC 3339, UTC).
+    pub since: String,
+    /// `studio_gone` (the Studio that had it went away: a closed or reopened place, or its MCP
+    /// server turned off) or `instance_replaced` (a read found another instance at the path).
+    pub reason: String,
 }
 
 /// One tracked Studio instance (decision 0007 rules 8 and 9).
@@ -179,8 +241,11 @@ impl Handler for SyncStatus {
                           properties its baseline holds; and script sync: the sync tool, each \
                           mapped script file's revision and Git state, and the state a sync.check \
                           or sync.write_script in this daemon run last saw it in, while the file \
-                          is unchanged since. Never reports a state nothing in this run saw, and \
-                          never anything as verified; run sync.check for Studio's current state.",
+                          is unchanged since. Also lists the instances in doubt (a write whose \
+                          outcome is unknown, until a studio.read settles it) and the lost writes \
+                          (in doubt in a Studio that went away), for this daemon run only. Never \
+                          reports a state nothing in this run saw, and never anything as \
+                          verified; run sync.check for Studio's current state.",
             side_effects: SideEffects::ReadOnly,
             duration: DurationClass::Instant,
             cost: "Reads the daemon's memory, the mapping and the mapped files from disk, and \
@@ -196,22 +261,48 @@ impl Handler for SyncStatus {
         input: SyncStatusInput,
     ) -> Result<Outcome<SyncStatusOutput>, OperationError> {
         let session = ctx.project_session()?;
-        let tracked = ctx
-            .daemon()
-            .studio()
-            .adapter()
-            .revisions()
-            .tracked(input.studio_id.as_deref());
+        // One look at the adapter's memory: never a call to Studio (0008 rule 10).
+        let (tracked, lost, lost_dropped) = {
+            let revisions = ctx.daemon().studio().adapter().revisions();
+            let wanted = input.studio_id.as_deref();
+            let lost: Vec<Lost> = revisions
+                .lost()
+                .filter(|l| wanted.is_none_or(|id| l.studio_id == id))
+                .cloned()
+                .collect();
+            (revisions.tracked(wanted), lost, revisions.lost_dropped())
+        };
+        let in_doubt = tracked
+            .iter()
+            .filter_map(in_doubt_instance)
+            .collect::<Result<Vec<_>, _>>()?;
+        let lost = lost
+            .into_iter()
+            .map(lost_write)
+            .collect::<Result<Vec<_>, _>>()?;
         let instances = tracked
             .into_iter()
             .map(instance)
             .collect::<Result<Vec<_>, _>>()?;
-        let (scripts, warnings) = script_sync(ctx)?;
+        let (scripts, mut warnings) = script_sync(ctx)?;
+        if lost_dropped > 0 {
+            warnings.push(Warning {
+                message: format!(
+                    "{lost_dropped} older lost write(s) were dropped from the lost list, which \
+                     keeps the newest {LOST_CAP}: their outcome is unknown too"
+                ),
+                resource: None,
+            });
+        }
         let mut outcome = Outcome::output(SyncStatusOutput {
             project: session.project_id().clone(),
             studio_id: input.studio_id,
             instances,
             scripts,
+            daemon_run: Some(ctx.daemon().daemon_run().to_string()),
+            daemon_started: Some(rfc3339(ctx.daemon().started_at())),
+            in_doubt,
+            lost,
         });
         outcome.warnings = warnings;
         Ok(outcome)
@@ -300,6 +391,52 @@ fn script_sync(ctx: &Context<'_>) -> Result<(ScriptSync, Vec<Warning>), Operatio
         },
         warnings,
     ))
+}
+
+/// `t`'s in-doubt entry, if a write to it is in doubt.
+fn in_doubt_instance(t: &TrackedSummary) -> Option<Result<InDoubtInstance, OperationError>> {
+    let record = t.in_doubt.as_ref()?;
+    Some(instance_resource(&t.studio_id, &t.key).map(|resource| {
+        InDoubtInstance {
+            studio_id: t.studio_id.clone(),
+            path: t.path.clone(),
+            unique_id: match &t.key {
+                InstanceKey::UniqueId(id) => Some(id.clone()),
+                InstanceKey::PathClass { .. } => None,
+            },
+            resource,
+            revision: t.revision.clone(),
+            properties: record
+                .properties
+                .iter()
+                .map(|p| p.property.clone())
+                .collect(),
+            since: rfc3339(record.since),
+            error: OperationError {
+                details: None,
+                ..record.error.clone()
+            },
+        }
+    }))
+}
+
+/// A lost entry as `sync.status` lists it.
+fn lost_write(l: Lost) -> Result<LostWrite, OperationError> {
+    let resource = instance_resource(&l.studio_id, &InstanceKey::UniqueId(l.unique_id.clone()))?;
+    Ok(LostWrite {
+        resource,
+        properties: l
+            .record
+            .properties
+            .iter()
+            .map(|p| p.property.clone())
+            .collect(),
+        since: rfc3339(l.record.since),
+        reason: l.reason.name().to_string(),
+        studio_id: l.studio_id,
+        path: l.path,
+        unique_id: l.unique_id,
+    })
 }
 
 fn instance(t: TrackedSummary) -> Result<TrackedInstance, OperationError> {

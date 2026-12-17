@@ -538,6 +538,88 @@ fn f6_a_script_write_at_the_longest_wait_is_the_daemons_partially_applied_timeou
     daemon.stop();
 }
 
+// ----- F7: sync status in doubt and lost, and after a restart neither -----
+
+/// F7 (decision 0010 rule 21): after a write whose outcome stays unknown, `sync status` shows the
+/// instance in doubt; a later write to it is refused `in_doubt`; after a daemon restart nothing
+/// is in doubt or lost, and the text says those lists cover this daemon run only. No Studio
+/// call from `sync status`, and the write was sent once.
+#[test]
+fn f7_sync_status_shows_in_doubt_and_after_a_restart_neither_and_says_so() {
+    let holder = tempfile::tempdir().unwrap();
+    let mut env = Env::with_scenario("write_dies_before_apply");
+    world(&mut env, holder.path());
+    let first = Foreground::start(&env);
+    let project = connected_project();
+    let p = arg(project.path());
+    let status = |env: &Env| {
+        let run = env.cli(&["sync", "status", "--json", "--project", &p]);
+        assert_eq!(run.code, 0, "{run:?}");
+        run.envelope().output.unwrap()
+    };
+    let read_input = json!({ "path": ROUND_TRIP }).to_string();
+    let read = env.cli(&[
+        "op",
+        "run",
+        "studio.read",
+        "--json",
+        "--input",
+        &read_input,
+        "--project",
+        &p,
+    ]);
+    assert_eq!(read.code, 0, "{read:?}");
+    let input = json!({ "path": ROUND_TRIP, "properties": { "Transparency": 0.5 } }).to_string();
+    let write = || {
+        env.cli(&[
+            "op",
+            "run",
+            "studio.set_properties",
+            "--write",
+            "--json",
+            "--input",
+            &input,
+            "--project",
+            &p,
+        ])
+    };
+    let cut = write();
+    assert_eq!(cut.code, 4, "{cut:?}");
+    let calls = env.fake.lines();
+    let before = status(&env);
+    assert_eq!(
+        before["in_doubt"].as_array().unwrap().len(),
+        1,
+        "{before:#}"
+    );
+    assert_eq!(env.fake.lines(), calls, "sync status called Studio");
+    // A write to an instance in doubt is refused before anything is sent.
+    let refused = write();
+    assert_eq!(refused.code, 6, "{refused:?}");
+    let error = &refused.envelope().errors[0];
+    assert_eq!(error.code, ErrorCode::StaleRevision);
+    assert_eq!(error.details.as_ref().unwrap()["reason"], "in_doubt");
+    assert_eq!(env.fake.count("luau set_properties"), 1, "sent once");
+
+    first.kill();
+    let second = Foreground::start(&env);
+    let after = status(&env);
+    assert_ne!(after["daemon_run"], before["daemon_run"]);
+    assert_eq!(after["in_doubt"], json!([]), "{after:#}");
+    assert_eq!(after["lost"], json!([]), "{after:#}");
+    assert_eq!(after["instances"], json!([]), "{after:#}");
+    let text = env.cli(&["sync", "status", "--project", &p]);
+    assert!(
+        text.stdout
+            .contains("In doubt and lost: this daemon run only")
+            && text.stdout.contains("nothing from before it is known"),
+        "{text:?}"
+    );
+    assert!(text.stdout.contains("nothing in doubt or lost"), "{text:?}");
+    assert_eq!(env.fake.count("luau set_properties"), 1, "never sent again");
+    second.stop();
+}
+
 // ----- F8: equal envelopes for sync.read_script and a conflict -----
 
 /// F8 (0008 rule 14): the CLI and the MCP server give equal envelopes, ignoring only rule 14's

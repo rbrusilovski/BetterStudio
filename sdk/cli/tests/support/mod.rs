@@ -740,13 +740,15 @@ pub fn normalize_envelope(operation: &str, mut envelope: Value) -> Value {
                 output.remove("access");
             }
             "sync.status" => {
-                for instance in output
-                    .get_mut("instances")
-                    .and_then(Value::as_array_mut)
-                    .into_iter()
-                    .flatten()
-                {
-                    instance.as_object_mut().unwrap().remove("revision");
+                for list in ["instances", "in_doubt"] {
+                    for instance in output
+                        .get_mut(list)
+                        .and_then(Value::as_array_mut)
+                        .into_iter()
+                        .flatten()
+                    {
+                        instance.as_object_mut().unwrap().remove("revision");
+                    }
                 }
             }
             _ => {}
