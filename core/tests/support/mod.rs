@@ -259,11 +259,118 @@ pub async fn connect_control(address: &TestAddress) -> Result<ControlClient, Cli
 }
 
 pub async fn call(client: &mut Client, name: &str, input: Value) -> OperationResult {
-    let request = client.request(name, 1, input);
+    call_version(client, name, 1, input).await
+}
+
+pub async fn call_version(
+    client: &mut Client,
+    name: &str,
+    version: u32,
+    input: Value,
+) -> OperationResult {
+    let request = client.request(name, version, input);
     client.call(&request).await.unwrap()
 }
 
 pub fn first_error(result: &OperationResult) -> ErrorCode {
     assert_eq!(result.status, Status::Failed, "{result:?}");
     result.errors[0].code
+}
+
+/// The fake server's request log, in a temporary folder. Kills every fake it lists that is still
+/// running when dropped.
+pub struct FakeLog {
+    dir: TempDir,
+}
+
+impl FakeLog {
+    pub fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    pub fn path(&self) -> std::path::PathBuf {
+        self.dir.path().join("requests.log")
+    }
+
+    pub fn lines(&self) -> Vec<String> {
+        std::fs::read_to_string(self.path())
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    pub fn count(&self, line: &str) -> usize {
+        self.lines().iter().filter(|l| *l == line).count()
+    }
+
+    /// The process IDs of every fake started so far.
+    pub fn pids(&self) -> Vec<u32> {
+        self.lines()
+            .iter()
+            .filter_map(|l| l.strip_prefix("pid ")?.parse().ok())
+            .collect()
+    }
+}
+
+impl Drop for FakeLog {
+    fn drop(&mut self) {
+        for pid in self.pids() {
+            if process_exists(pid) {
+                kill(pid);
+            }
+        }
+    }
+}
+
+/// Whether a process with this ID exists, asked of the OS.
+pub fn process_exists(pid: u32) -> bool {
+    if cfg!(windows) {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .expect("run tasklist");
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    } else {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("run kill -0")
+            .success()
+    }
+}
+
+pub fn kill(pid: u32) {
+    let _ = if cfg!(windows) {
+        std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .output()
+    } else {
+        std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .output()
+    };
+}
+
+/// Waits, at most [`TIMEOUT`], until no fake this log lists is running.
+pub async fn all_fakes_gone(log: &FakeLog) {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let running: Vec<u32> = log
+            .pids()
+            .into_iter()
+            .filter(|p| process_exists(*p))
+            .collect();
+        if running.is_empty() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "fake servers still running: {running:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

@@ -23,16 +23,51 @@
 //!   `uniqueId`); `no_unique_id` (RoundTrip's reply has no `uniqueId`); and
 //!   `ignore_stdin_close`, which keeps running for a minute after its stdin closes;
 //!   `not_fixture`, whose one Studio has another place open (no fixture marker), for the live
-//!   tests' guard.
+//!   tests' guard; and `script_read_unnumbered` (`script_read` answers without line numbers, a
+//!   format change). A scenario may add sync options after commas (roadmap 1.6, see below):
+//!   `sync_delay_ms=<n>`, `sync_never`, `studio_edit=<path>` (repeatable),
+//!   `studio_edit_at=<n>:<path>` (repeatable), `script_read_fail_from=<n>`,
+//!   `script_read_missing` (the tool is absent from the tool list) and
+//!   `script_read_no_content` (an empty script's reply has no content item), as in
+//!   `twins_matches,sync_never`; alone, they run with `normal`.
 //! - `--log <file>`: appends one line per received request (`initialize`, `tools/list`,
 //!   `tools/call <tool>`, and `luau set_properties` for the write template), plus `started` and
 //!   `pid <n>` when the process starts, so tests can count them across restarts and check that
 //!   no server is left running.
 //! - `--replay <file>`: with `replay`, a recorded reply file whose replies answer every call
 //!   (first reply with the same tool name, else the first reply).
+//! - `--sync <file>` (or `FAKE_STUDIO_SYNC`): turns on the fake sync tool with this mapping.
 //!
-//! The daemon starts its server with no arguments (`BETTERSTUDIO_STUDIO_MCP`), so the scenario
-//! and the log can also come from `BETTERSTUDIO_FAKE_SCENARIO` and `BETTERSTUDIO_FAKE_LOG`.
+//! The daemon starts its server with no arguments (`BETTERSTUDIO_STUDIO_MCP`), so the scenario,
+//! the log and the sync mapping can also come from `BETTERSTUDIO_FAKE_SCENARIO`,
+//! `BETTERSTUDIO_FAKE_LOG` and `FAKE_STUDIO_SYNC`.
+//!
+//! **Scripts** (roadmap 1.6): the fake holds the fixture's scripts with their recorded sources
+//! (see `Fake::build_scripts`), and `inspect_instance` and `script_read` answer for them in the
+//! shapes the 1.6 diagnostic recorded (D1, D2, D5). A script whose source is empty gets no
+//! output at all, as Rik's live run saw (macOS, 2026-12-16, Q2): one empty text item, or no
+//! content item under `script_read_no_content`. After its `tools/call` line, each
+//! `script_read` logs `script_read args <argument names> entire=<flag>`.
+//!
+//! **The fake sync tool** stands in for Script Sync or Rojo. Its mapping is a JSON file the test
+//! writes: `{"project": "<folder>", "scripts": [{"studio_path": "ServerScriptService.X",
+//! "file": "src/X.server.luau", "class_name": "Script", "run_context": "Server",
+//! "enabled": true}]}` (`run_context` and `enabled` optional; a new `Script` without one is
+//! `Legacy`). It syncs once at start, then before every `inspect_instance`, `search_game_tree`
+//! and `script_read`: each mapped file's current bytes become its script's source, creating the
+//! script (and Folders above it) for a new file; a missing file leaves Studio as it was; an
+//! instance already at the path keeps its class. It reads only files inside `project`
+//! (relative names, no `..`, links followed and checked), and logs `sync refused <file>` for any
+//! other. Options: `sync_delay_ms=<n>` (after the start, a change reaches Studio only `n` ms
+//! after the file's modification time), `sync_never` (after the start, nothing reaches Studio),
+//! `studio_edit=<path>` (a person typed `-- edited in Studio by a person` at the top of that
+//! script once it first synced; it no longer follows its file), `studio_edit_at=<n>:<path>` (the
+//! same person types the same line at the top of whatever that script holds in Studio just
+//! before the server answers its `n`th `script_read`, counted from 1 over the process's life, so
+//! an edit can land while a write waits; from then on it no longer follows its file) and
+//! `script_read_fail_from=<n>` (from its `n`th `script_read` on, the reply has no line numbers,
+//! a format change the adapter refuses). It logs `sync started`, `sync delivered <studio path>`
+//! and `studio edited <studio path>`, never a source.
 //!
 //! Without a write scenario, the write template is emulated: a step whose baseline differs from
 //! the fake's world is a conflict (as the template's step 2; a `Vector3`, `Color3` or `CFrame`
@@ -64,6 +99,18 @@ const LIST_STUDIOS: &str = include_str!("../fixtures/replies/list-studios-macos.
 const PROBE: &str = include_str!("../fixtures/replies/probe-luau-windows.json");
 /// The "not connected" reply for an unknown `studio_id` (0.2 case C).
 const UNKNOWN_ID: &str = include_str!("../fixtures/replies/C-unknown-studio-id.json");
+/// `inspect_instance` of the fixture's three scripts (1.6 diagnostic, D5).
+const INSPECT_SCRIPTS: &str = include_str!("../fixtures/replies/inspect-scripts-macos.json");
+/// `script_read` of the fixture's scripts (1.6 diagnostic, D1).
+const SCRIPT_READ_ENTIRE: &str = include_str!("../fixtures/replies/script-read-entire-macos.json");
+/// `script_read`'s refusal of a line range with the whole-file flag (1.6 diagnostic, D1).
+const SCRIPT_READ_RANGE: &str =
+    include_str!("../fixtures/replies/script-read-line-range-macos.json");
+/// What every recorded `script_read` error starts with (1.6 diagnostic, D2).
+const READ_FILE_TOOL: &str =
+    "sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Tools.ReadFileTool";
+/// The classes `script_read` reads.
+const SCRIPT_CLASSES: [&str; 3] = ["Script", "LocalScript", "ModuleScript"];
 
 /// The `studio_id` the fake's one Studio has (as recorded, with the id replaced).
 const STUDIO_ID: &str = "<studio-id-1>";
@@ -83,6 +130,7 @@ fn main() {
         .or_else(|| env("BETTERSTUDIO_FAKE_SCENARIO"))
         .unwrap_or_else(|| "normal".into());
     let log = arg("--log").or_else(|| env("BETTERSTUDIO_FAKE_LOG"));
+    let sync = arg("--sync").or_else(|| env("FAKE_STUDIO_SYNC"));
     let replay = arg("--replay").map(|p| {
         let text = std::fs::read_to_string(&p).expect("read the --replay file");
         serde_json::from_str::<Value>(&text).expect("parse the --replay file")
@@ -90,6 +138,9 @@ fn main() {
     let mut fake = Fake::new(scenario, log, replay);
     fake.log("started");
     fake.log(&format!("pid {}", std::process::id()));
+    if let Some(file) = sync {
+        fake.start_sync(&file);
+    }
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -116,7 +167,19 @@ struct Instance {
 }
 
 struct Fake {
+    /// The scenario, without the sync options a comma-separated scenario may carry.
     scenario: String,
+    /// The sync options from the scenario.
+    options: SyncOptions,
+    /// The fake sync tool, when a test named a mapping.
+    sync: Option<SyncTool>,
+    /// Scripts a "person" edited in Studio (`studio_edit`): their source no longer follows
+    /// the file.
+    edited: std::collections::BTreeSet<String>,
+    /// Instances the sync tool created, for their made-up ids.
+    created: usize,
+    /// `script_read` calls so far, for `studio_edit_at` and `script_read_fail_from`.
+    script_reads: usize,
     log: Option<String>,
     replay: Option<Value>,
     /// Paths to instances, in the fake's one place.
@@ -130,8 +193,14 @@ struct Fake {
 
 impl Fake {
     fn new(scenario: String, log: Option<String>, replay: Option<Value>) -> Self {
+        let (scenario, options) = SyncOptions::parse(&scenario);
         let mut fake = Fake {
             scenario,
+            options,
+            sync: None,
+            edited: Default::default(),
+            created: 0,
+            script_reads: 0,
             log,
             replay,
             world: BTreeMap::new(),
@@ -145,9 +214,10 @@ impl Fake {
     }
 
     /// The fixture place's instances the tests use: the recorded Baseplate, the marker, the
-    /// round-trip part and the two `Twin`s (`Workspace.FixtureLab.Twins`). Ids other than the
-    /// recorded ones are made up.
+    /// round-trip part and the two `Twin`s (`Workspace.FixtureLab.Twins`), and the scripts (see
+    /// [`Fake::build_scripts`]). Ids other than the recorded ones are made up.
     fn build_world(&mut self) {
+        self.build_scripts();
         let recorded: Value = serde_json::from_str(READ_BASEPLATE).unwrap();
         let text = recorded["replies"][0]["text"].as_str().unwrap();
         let baseplate: Value = serde_json::from_str(text).unwrap();
@@ -203,6 +273,126 @@ impl Fake {
             vec![
                 part("54312ab6-a00e-6fc0-0b30-90f9000008e6"),
                 part("54312ab6-a00e-6fc0-0b30-90f9000008e7"),
+            ],
+        );
+    }
+
+    /// The fixture's scripts as the 1.6 diagnostic recorded them (D1, D5):
+    /// `ServerScriptService.FixtureDoorLogic` (a `ModuleScript`), `.FixtureDoor` (an enabled
+    /// `Script`, `RunContext` Legacy) and `.UnitTestRunner` (a disabled one), with their recorded
+    /// sources (FixtureDoor's from `script_read`, since `inspect_instance` cut it). Made up, for
+    /// the cases the place doesn't have: `StarterPlayer.StarterPlayerScripts.FixtureClient`, an
+    /// enabled `LocalScript`; two `ModuleScript`s both at `ServerScriptService.TwinModule`; and
+    /// `ServerScriptService.CrlfModule` (CRLF line ends) and `.NoNewlineModule` (no final LF).
+    fn build_scripts(&mut self) {
+        let recorded: Value = serde_json::from_str(INSPECT_SCRIPTS).unwrap();
+        for reply in recorded["replies"].as_array().unwrap() {
+            let v: Value = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+            let path = v["path"].as_str().unwrap().to_string();
+            let mut properties = v["properties"].as_object().unwrap().clone();
+            if path == "ServerScriptService.FixtureDoor" {
+                let read: Value = serde_json::from_str(SCRIPT_READ_ENTIRE).unwrap();
+                let text = read["replies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r["arguments"]["target_file"] == path.as_str())
+                    .unwrap()["text"]
+                    .as_str()
+                    .unwrap();
+                properties.insert("Source".into(), json!(strip_line_numbers(text)));
+            }
+            self.world.insert(
+                path,
+                vec![Instance {
+                    class: v["className"].as_str().unwrap().into(),
+                    unique_id: v["uniqueId"].as_str().unwrap().into(),
+                    properties,
+                }],
+            );
+        }
+        let container = |class: &str, id: &str| Instance {
+            class: class.into(),
+            unique_id: id.into(),
+            properties: Map::new(),
+        };
+        let script = |class: &str, id: &str, source: &str, enabled: bool| {
+            let mut properties = Map::from_iter([
+                ("Source".to_string(), json!(source)),
+                ("UniqueId".to_string(), json!(id)),
+            ]);
+            if class != "ModuleScript" {
+                properties.insert("Enabled".into(), json!(enabled));
+                properties.insert("Disabled".into(), json!(!enabled));
+            }
+            Instance {
+                class: class.into(),
+                unique_id: id.into(),
+                properties,
+            }
+        };
+        for (path, class, id) in [
+            (
+                "ServerScriptService",
+                "ServerScriptService",
+                "54312ab6-a00e-6fc0-0b30-90f9000003f0",
+            ),
+            (
+                "StarterPlayer",
+                "StarterPlayer",
+                "54312ab6-a00e-6fc0-0b30-90f9000003f1",
+            ),
+            (
+                "StarterPlayer.StarterPlayerScripts",
+                "StarterPlayerScripts",
+                "54312ab6-a00e-6fc0-0b30-90f9000003f2",
+            ),
+        ] {
+            self.world.insert(path.into(), vec![container(class, id)]);
+        }
+        self.world.insert(
+            "StarterPlayer.StarterPlayerScripts.FixtureClient".into(),
+            vec![script(
+                "LocalScript",
+                "54312ab6-a00e-6fc0-0b30-90f900000a01",
+                "-- A made-up LocalScript for the integration check's tests.\n",
+                true,
+            )],
+        );
+        // Line-ending cases for the readback's byte-for-byte tests.
+        self.world.insert(
+            "ServerScriptService.CrlfModule".into(),
+            vec![script(
+                "ModuleScript",
+                "54312ab6-a00e-6fc0-0b30-90f900000a04",
+                "local a = 1\r\nreturn a\r\n",
+                true,
+            )],
+        );
+        self.world.insert(
+            "ServerScriptService.NoNewlineModule".into(),
+            vec![script(
+                "ModuleScript",
+                "54312ab6-a00e-6fc0-0b30-90f900000a05",
+                "return 'no newline at the end'",
+                true,
+            )],
+        );
+        self.world.insert(
+            "ServerScriptService.TwinModule".into(),
+            vec![
+                script(
+                    "ModuleScript",
+                    "54312ab6-a00e-6fc0-0b30-90f900000a02",
+                    "return 1\n",
+                    true,
+                ),
+                script(
+                    "ModuleScript",
+                    "54312ab6-a00e-6fc0-0b30-90f900000a03",
+                    "return 2\n",
+                    true,
+                ),
             ],
         );
     }
@@ -271,6 +461,19 @@ impl Fake {
                 let tool = msg["params"]["name"].as_str().unwrap_or("").to_string();
                 let args = msg["params"]["arguments"].clone();
                 self.log(&format!("tools/call {tool}"));
+                if tool == "script_read" {
+                    // Which arguments came, so tests can check no line range was ever sent.
+                    let keys: Vec<&String> = args
+                        .as_object()
+                        .map(|o| o.keys().collect())
+                        .unwrap_or_default();
+                    let keys: Vec<&str> = keys.iter().map(|k| k.as_str()).collect();
+                    let entire = &args["should_read_entire_file"];
+                    self.log(&format!(
+                        "script_read args {} entire={entire}",
+                        keys.join(",")
+                    ));
+                }
                 self.calls += 1;
                 self.call(id, &tool, &args)
             }
@@ -300,6 +503,7 @@ impl Fake {
             .unwrap()
             .iter()
             .filter(|t| !(self.scenario == "tool_missing" && t["name"] == "execute_luau"))
+            .filter(|t| !(self.options.script_read_missing && t["name"] == "script_read"))
             .map(|t| {
                 let mut t = t.as_object().unwrap().clone();
                 // The fixtures keep a hash of each description, not its text.
@@ -374,7 +578,16 @@ impl Fake {
             }
         }
         let (is_error, text) = self.answer(tool, args);
-        self.text_result(id, is_error, &text);
+        if tool == "script_read"
+            && !is_error
+            && text.is_empty()
+            && self.options.script_read_no_content
+        {
+            // An empty script's other possible "no output at all": no content item.
+            self.reply(id, json!({ "content": [], "isError": false }));
+        } else {
+            self.text_result(id, is_error, &text);
+        }
         if self.scenario == "list_changed" && !self.sent_list_changed {
             self.sent_list_changed = true;
             self.send(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
@@ -413,10 +626,22 @@ impl Fake {
         if sid != STUDIO_ID || self.scenario == "no_studios" {
             return (true, Self::unknown_id_text());
         }
+        if matches!(
+            tool,
+            "inspect_instance" | "search_game_tree" | "script_read"
+        ) {
+            // The sync tool moves files into Studio before Studio answers.
+            self.sync_now(false);
+        }
+        if tool == "script_read" {
+            self.script_reads += 1;
+            self.person_edits_now();
+        }
         match tool {
             "inspect_instance" => self.inspect(args["path"].as_str().unwrap_or("")),
             "search_game_tree" => self.search(args),
             "execute_luau" => self.luau(args["code"].as_str().unwrap_or("")),
+            "script_read" => self.script_read(args),
             "get_studio_state" => (
                 false,
                 "- Current Studio Mode: Edit\n- Available DataModels: Edit".into(),
@@ -524,6 +749,53 @@ impl Fake {
             });
             (false, answer.to_string())
         }
+    }
+
+    /// `script_read` as the 1.6 diagnostic recorded it (D1, D2): a line range with the
+    /// whole-file flag (true by default) is refused with the recorded text; a missing path and a
+    /// non-script get the recorded errors; a path naming several instances silently reads the
+    /// first, as Studio did; a script's source comes back line-numbered.
+    fn script_read(&self, args: &Value) -> (bool, String) {
+        let path = args["target_file"].as_str().unwrap_or("");
+        let entire = args["should_read_entire_file"].as_bool().unwrap_or(true);
+        let ranged = args.get("start_line_one_indexed").is_some()
+            || args.get("end_line_one_indexed_inclusive").is_some();
+        if entire && ranged {
+            let recorded: Value = serde_json::from_str(SCRIPT_READ_RANGE).unwrap();
+            return (
+                true,
+                recorded["replies"][0]["text"].as_str().unwrap().into(),
+            );
+        }
+        if !entire {
+            return (true, "The fake server reads only whole scripts".into());
+        }
+        let Some((_, found)) = self.find(path) else {
+            return (
+                true,
+                format!("{READ_FILE_TOOL}:55: Script not found at path: {path}"),
+            );
+        };
+        let first = &found[0];
+        if !SCRIPT_CLASSES.contains(&first.class.as_str()) {
+            return (
+                true,
+                format!(
+                    "{READ_FILE_TOOL}:59: Object at path is not a script type. Found: {}",
+                    first.class
+                ),
+            );
+        }
+        let source = first.properties["Source"].as_str().unwrap_or("");
+        let failing = self
+            .options
+            .script_read_fail_from
+            .is_some_and(|n| self.script_reads >= n);
+        if self.scenario == "script_read_unnumbered" || failing {
+            // A format change: the source with no line numbers.
+            return (false, source.into());
+        }
+        (false, number_lines(source))
     }
 
     fn search(&self, args: &Value) -> (bool, String) {
@@ -715,6 +987,278 @@ impl Fake {
     }
 }
 
+/// The options a scenario may add, comma-separated, to any other scenario (roadmap 1.6 plan,
+/// Phase 4.3): `sync_delay_ms=<n>`, `sync_never`, `studio_edit=<path>` (repeatable),
+/// `studio_edit_at=<n>:<path>` (repeatable), `script_read_fail_from=<n>`,
+/// `script_read_missing` and `script_read_no_content`.
+#[derive(Default)]
+struct SyncOptions {
+    delay: Option<std::time::Duration>,
+    never: bool,
+    studio_edits: Vec<String>,
+    /// `studio_edit_at=<n>:<path>`: (n, path).
+    studio_edits_at: Vec<(usize, String)>,
+    script_read_fail_from: Option<usize>,
+    script_read_missing: bool,
+    script_read_no_content: bool,
+}
+
+impl SyncOptions {
+    /// Splits `scenario` into its first other part (`normal` if none) and the sync options.
+    fn parse(scenario: &str) -> (String, SyncOptions) {
+        let mut options = SyncOptions::default();
+        let mut rest = Vec::new();
+        for part in scenario.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            if let Some(ms) = part.strip_prefix("sync_delay_ms=") {
+                let ms = ms.parse().expect("sync_delay_ms=<milliseconds>");
+                options.delay = Some(std::time::Duration::from_millis(ms));
+            } else if part == "sync_never" {
+                options.never = true;
+            } else if let Some(path) = part.strip_prefix("studio_edit=") {
+                options.studio_edits.push(path.to_string());
+            } else if let Some(at) = part.strip_prefix("studio_edit_at=") {
+                let (n, path) = at.split_once(':').expect("studio_edit_at=<n>:<path>");
+                let n = n.parse().expect("studio_edit_at=<n>:<path>");
+                options.studio_edits_at.push((n, path.to_string()));
+            } else if let Some(n) = part.strip_prefix("script_read_fail_from=") {
+                let n = n.parse().expect("script_read_fail_from=<n>");
+                options.script_read_fail_from = Some(n);
+            } else if part == "script_read_missing" {
+                options.script_read_missing = true;
+            } else if part == "script_read_no_content" {
+                options.script_read_no_content = true;
+            } else {
+                rest.push(part);
+            }
+        }
+        let scenario = rest.first().copied().unwrap_or("normal").to_string();
+        (scenario, options)
+    }
+}
+
+/// The fake sync tool: a project folder and which file each script's source comes from.
+struct SyncTool {
+    /// The project folder, canonicalised. The fake reads no file outside it.
+    project: std::path::PathBuf,
+    scripts: Vec<SyncedScript>,
+}
+
+struct SyncedScript {
+    studio_path: String,
+    /// Relative to the project folder, with `/`.
+    file: String,
+    class: String,
+    run_context: Option<String>,
+    enabled: bool,
+}
+
+/// What a person typing in Studio puts at the top of a script (`studio_edit`).
+const STUDIO_EDIT_LINE: &str = "-- edited in Studio by a person\n";
+
+impl Fake {
+    /// Reads the sync mapping `file`: `{"project": "<folder>", "scripts": [{"studio_path",
+    /// "file", "class_name", "run_context"?, "enabled"?}]}`. `file` is relative to the project
+    /// folder. A mapping it can't read is logged (`sync mapping unreadable: …`) and the fake runs
+    /// without a sync tool. Then syncs once, as a sync tool already running when Studio opened.
+    fn start_sync(&mut self, file: &str) {
+        match read_mapping(file) {
+            Ok(tool) => {
+                self.sync = Some(tool);
+                self.log("sync started");
+                self.sync_now(true);
+            }
+            Err(why) => self.log(&format!("sync mapping unreadable: {why}")),
+        }
+    }
+
+    /// Moves each mapped file's current bytes into its script, as Script Sync or Rojo would:
+    /// creating the script (and missing folders above it) if the file is new, leaving Studio as
+    /// it was if the file is absent. `initial` is the sync at start, which ignores `sync_never`
+    /// and `sync_delay_ms`; after it, `sync_never` moves nothing and `sync_delay_ms=<n>` moves a
+    /// file only `n` ms after its modification time. A `studio_edit` script gets
+    /// [`STUDIO_EDIT_LINE`] above its file's text once, then no longer follows the file.
+    fn sync_now(&mut self, initial: bool) {
+        let Some(tool) = self.sync.take() else {
+            return;
+        };
+        if initial || !self.options.never {
+            for script in &tool.scripts {
+                self.sync_one(&tool.project, script, initial);
+            }
+        }
+        self.sync = Some(tool);
+    }
+
+    /// A person's `studio_edit_at` edits due at this `script_read`: [`STUDIO_EDIT_LINE`] goes
+    /// at the top of what the script holds now, and the script stops following its file.
+    fn person_edits_now(&mut self) {
+        let due: Vec<String> = self
+            .options
+            .studio_edits_at
+            .iter()
+            .filter(|(n, _)| *n == self.script_reads)
+            .map(|(_, path)| path.clone())
+            .collect();
+        for path in due {
+            let Some(found) = self.world.get_mut(&path) else {
+                continue;
+            };
+            let source = found[0]
+                .properties
+                .get("Source")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            found[0].properties.insert(
+                "Source".into(),
+                json!(format!("{STUDIO_EDIT_LINE}{source}")),
+            );
+            self.edited.insert(path.clone());
+            self.log(&format!("studio edited {path}"));
+        }
+    }
+
+    fn sync_one(&mut self, project: &std::path::Path, script: &SyncedScript, initial: bool) {
+        if self.edited.contains(&script.studio_path) {
+            return;
+        }
+        let path = match inside(project, &script.file) {
+            Err(()) => {
+                self.log(&format!("sync refused {}", script.file));
+                return;
+            }
+            // No file: Studio stays as it was.
+            Ok(None) => return,
+            Ok(Some(path)) => path,
+        };
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return;
+        };
+        if let (Some(delay), false) = (self.options.delay, initial) {
+            let age = meta
+                .modified()
+                .ok()
+                .and_then(|m| std::time::SystemTime::now().duration_since(m).ok())
+                .unwrap_or_default();
+            if age < delay {
+                return;
+            }
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let mut source = String::from_utf8_lossy(&bytes).into_owned();
+        if self.options.studio_edits.contains(&script.studio_path) {
+            source = format!("{STUDIO_EDIT_LINE}{source}");
+            self.edited.insert(script.studio_path.clone());
+        }
+        self.deliver(script, source);
+    }
+
+    /// Puts `source` into the script at the mapped path, creating it (and Folders above it)
+    /// if it isn't there. An instance already there keeps its class: a mapping can point at a
+    /// script of another class, as a person's place can.
+    fn deliver(&mut self, script: &SyncedScript, source: String) {
+        let path = script.studio_path.clone();
+        if let Some(existing) = self.world.get_mut(&path) {
+            existing[0]
+                .properties
+                .insert("Source".into(), json!(source));
+            self.log(&format!("sync delivered {path}"));
+            return;
+        }
+        let mut ancestor = path.as_str();
+        while let Some(parent) = parent_of(ancestor) {
+            if !self.world.contains_key(parent) {
+                let id = self.next_id();
+                let class = if parent.contains('.') {
+                    "Folder"
+                } else {
+                    parent
+                };
+                self.world.insert(
+                    parent.to_string(),
+                    vec![Instance {
+                        class: class.into(),
+                        unique_id: id,
+                        properties: Map::new(),
+                    }],
+                );
+            }
+            ancestor = parent;
+        }
+        let id = self.next_id();
+        let mut properties = Map::from_iter([
+            ("Source".to_string(), json!(source)),
+            ("UniqueId".to_string(), json!(id)),
+        ]);
+        if script.class != "ModuleScript" {
+            properties.insert("Enabled".into(), json!(script.enabled));
+            properties.insert("Disabled".into(), json!(!script.enabled));
+        }
+        if script.class == "Script" {
+            let rc = script.run_context.as_deref().unwrap_or("Legacy");
+            properties.insert("RunContext".into(), json!(format!("Enum.RunContext.{rc}")));
+        }
+        self.world.insert(
+            path.clone(),
+            vec![Instance {
+                class: script.class.clone(),
+                unique_id: id,
+                properties,
+            }],
+        );
+        self.log(&format!("sync delivered {path}"));
+    }
+
+    fn next_id(&mut self) -> String {
+        self.created += 1;
+        format!(
+            "54312ab6-a00e-6fc0-0b30-90f900000{:03x}",
+            0xb00 + self.created
+        )
+    }
+}
+
+fn read_mapping(file: &str) -> Result<SyncTool, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("can't read it: {e}"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("not JSON: {e}"))?;
+    let project = v["project"].as_str().ok_or("no project folder")?;
+    let project = std::fs::canonicalize(project).map_err(|e| format!("project folder: {e}"))?;
+    let mut scripts = Vec::new();
+    for entry in v["scripts"].as_array().ok_or("no scripts list")? {
+        let field = |k: &str| entry[k].as_str().map(str::to_string);
+        scripts.push(SyncedScript {
+            studio_path: field("studio_path").ok_or("a script without studio_path")?,
+            file: field("file").ok_or("a script without file")?,
+            class: field("class_name").ok_or("a script without class_name")?,
+            run_context: field("run_context"),
+            enabled: entry["enabled"].as_bool().unwrap_or(true),
+        });
+    }
+    Ok(SyncTool { project, scripts })
+}
+
+/// `file` under `project`, with links followed, if it exists (`Ok(None)` if it doesn't). `Err`
+/// for a name that isn't relative, holds `..`, or leads outside `project` once links are
+/// followed, so the fake never reads outside the folder the test named.
+fn inside(project: &std::path::Path, file: &str) -> Result<Option<std::path::PathBuf>, ()> {
+    use std::path::Component;
+    let relative = std::path::Path::new(file);
+    if file.is_empty()
+        || !relative
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(());
+    }
+    match std::fs::canonicalize(project.join(relative)) {
+        Ok(real) if real.starts_with(project) => Ok(Some(real)),
+        Ok(_) => Err(()),
+        Err(_) => Ok(None),
+    }
+}
+
 /// The world's value of `name` in the JSON form of `baseline` (as the template reads it): a
 /// `Vector3` or `Color3` from `"x, y, z"`, a `CFrame` from `<name>.Position` and
 /// `<name>.Rotation`, anything else as stored.
@@ -803,6 +1347,33 @@ fn inspect_form(name: &str, value: &Value) -> Vec<(String, Value)> {
         ],
         _ => vec![(name.into(), value.clone())],
     }
+}
+
+/// A script's source as `script_read` shows it (1.6 diagnostic, D1): each line's number
+/// right-aligned in six columns, `→`, the line's text; lines joined with LF. An empty source is
+/// no output at all (Rik's live run, macOS, 2026-12-16, Q2).
+fn number_lines(source: &str) -> String {
+    if source.is_empty() {
+        return String::new();
+    }
+    source
+        .split('\n')
+        .enumerate()
+        .map(|(i, line)| format!("{:>6}\u{2192}{line}", i + 1))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The inverse of [`number_lines`], for the recorded replies the fake is seeded from.
+fn strip_line_numbers(text: &str) -> String {
+    text.split('\n')
+        .enumerate()
+        .map(|(i, line)| {
+            line.strip_prefix(&format!("{:>6}\u{2192}", i + 1))
+                .expect("a recorded line-numbered reply")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn parent_of(path: &str) -> Option<&str> {

@@ -2,7 +2,8 @@
 //! template, and report exactly which landed (decision 0007 rules 9–11).
 //!
 //! A write naming `Source` or `LinkedSource` is refused with `permission_denied` before anything
-//! else, dry runs included: script source changes go through script sync (roadmap 1.6).
+//! else, dry runs included: a script's source changes through its file, with `sync.write_script`
+//! and the project's sync tool (decision 0009 rules 1 and 15).
 //!
 //! Before anything is sent: the instance needs a baseline from a `studio.read` in this run, the
 //! request's `expected_revision` (if any) must be its current revision, the contract must allow
@@ -35,8 +36,8 @@ use crate::tools::StudioTool;
 /// The most properties one write may set.
 pub const MAX_PROPERTIES: usize = 64;
 
-/// The properties `studio.set_properties` refuses until script sync (roadmap 1.6) owns script
-/// writes, matched without regard to case.
+/// The properties `studio.set_properties` refuses for good (decision 0009 rule 15), matched
+/// without regard to case.
 pub const SCRIPT_SOURCE_PROPERTIES: [&str; 2] = ["Source", "LinkedSource"];
 
 /// What `studio.set_properties` takes. The request envelope's `expected_revision` and `dry_run`
@@ -50,8 +51,8 @@ pub struct SetPropertiesRequest {
     pub path: String,
     /// Property name to new value: numbers, booleans, strings, and `Vector3`, `Color3` and
     /// `CFrame` tagged with `type`. Applied in name order (by bytes); a failure stops the rest.
-    /// `Source` and `LinkedSource` are refused with `permission_denied` until script sync
-    /// (roadmap 1.6) owns script writes.
+    /// `Source` and `LinkedSource` are refused with `permission_denied`: a script's source
+    /// changes through `sync.write_script`.
     pub properties: BTreeMap<String, PropertyValue>,
 }
 
@@ -288,9 +289,9 @@ impl StudioAdapter {
         }
         let sid = request.studio_id.as_str();
 
-        // A script's Source and LinkedSource are script sync's to write (roadmap 1.6), so they
-        // are refused before anything is sent, dry runs included (0007 rules 7, 12, 13). The
-        // names are matched without regard to case, so no spelling of them reaches Studio.
+        // A script's Source and LinkedSource are the sync tool's to write (0009 rules 1 and 15),
+        // so they are refused before anything is sent, dry runs included (0007 rules 7, 12, 13).
+        // The names are matched without regard to case, so no spelling of them reaches Studio.
         if let Some(name) = request.properties.keys().find(|n| {
             SCRIPT_SOURCE_PROPERTIES
                 .iter()

@@ -1,0 +1,31 @@
+[package]
+name = "betterstudio-adapter-filesystem"
+version = "0.0.0"
+description = "BetterStudio filesystem adapter: script mappings, file revisions, safe writes and Git status (spec §26, decision 0009)."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+betterstudio-protocol = { path = "../../sdk/protocol" }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Content revisions of script files, `file:sha256:<hex>` (decision 0009 rule 6). Already in
+# Cargo.lock through rmcp, so nothing new is downloaded. MIT OR Apache-2.0.
+sha2 = { version = "0.11", default-features = false }
+# The read-only `git` child process, with a timeout and an output cap (decision 0009 rule 10).
+tokio = { workspace = true, features = ["process", "time", "io-util"] }
+
+[features]
+# Test-only: hooks that let tests run a stand-in for `git` with a short timeout, and the
+# write failpoints in `write::test_support` (read from the daemon's environment). Only this
+# crate's dev-dependency below and core's own test-support feature turn it on, both test-only,
+# so shipped builds leave the hooks out.
+test-support = []
+
+[dev-dependencies]
+# This crate itself, with its test-only feature on, for its own tests (see [features]).
+betterstudio-adapter-filesystem = { path = ".", features = ["test-support"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }

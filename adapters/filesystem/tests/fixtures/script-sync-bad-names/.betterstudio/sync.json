@@ -1,0 +1,7 @@
+{
+  "format_version": 1,
+  "tool": "script_sync",
+  "folders": [
+    { "dir": "src", "studio_path": "ServerScriptService.Game" }
+  ]
+}

@@ -7,6 +7,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The filesystem adapter: script mappings, file revisions and writes (decision 0009 rule 2). Core
+# implements its `RootCheck` over `paths.rs`, so the path checks live once.
+betterstudio-adapter-filesystem = { path = "../adapters/filesystem" }
 # The Studio adapter, which the daemon hosts (decision 0007 rules 1 and 12).
 betterstudio-adapter-studio = { path = "../adapters/studio" }
 betterstudio-protocol = { path = "../sdk/protocol" }
@@ -31,8 +34,10 @@ windows-sys = { workspace = true, features = [
 # crate turns it on for this crate's own tests, so `cargo build`, `cargo install` and every
 # shipped (release) build leave out the fake. Shipped builds don't include the adapter's
 # test hooks either; only test builds of the whole workspace (`cargo test --workspace`)
-# unify the adapter's test-support feature into the daemon.
-test-support = []
+# unify the Studio adapter's test-support feature into the daemon. The filesystem adapter's
+# write failpoints are turned on here, so the daemon this crate's tests start has them even
+# under `cargo test -p betterstudio-core`.
+test-support = ["betterstudio-adapter-filesystem/test-support"]
 
 [dev-dependencies]
 # This crate itself, with its test-only feature on, for its own tests (see [features]).

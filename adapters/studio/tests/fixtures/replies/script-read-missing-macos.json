@@ -1,0 +1,21 @@
+{
+  "case": "script_read missing",
+  "what": "script_read of a path with nothing at it (D2)",
+  "source": {
+    "file": "roadmap/plans/phase-1-script-sync/evidence/diagnostic-macos-2026-12-15/1-plain/06-script_read-missing.json"
+  },
+  "copied": "Copied for roadmap 1.6 (decision 0009 rule 7) from Rik's live diagnostic on macOS, Studio 0.750.0.7502041, 2026-12-15. The evidence's <studio_id> placeholder is written <studio-id-1>, as in this folder's other files; nothing else changed unless 'note' says so.",
+  "replies": [
+    {
+      "tool": "script_read",
+      "is_error": true,
+      "text": "sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Tools.ReadFileTool:55: Script not found at path: ServerScriptService.NoSuchScript",
+      "field": "missing",
+      "arguments": {
+        "should_read_entire_file": true,
+        "studio_id": "<studio-id-1>",
+        "target_file": "ServerScriptService.NoSuchScript"
+      }
+    }
+  ]
+}

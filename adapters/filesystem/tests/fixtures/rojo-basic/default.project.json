@@ -1,0 +1,30 @@
+{
+  "name": "rojo-basic",
+  "tree": {
+    "$className": "DataModel",
+    "ServerScriptService": {
+      "$path": "src/server"
+    },
+    "ReplicatedStorage": {
+      "Shared": {
+        "$path": "src/shared"
+      }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "$path": "src/client"
+      }
+    },
+    "ServerStorage": {
+      "Boot": {
+        "$path": "src/Boot.server.luau"
+      }
+    },
+    "Workspace": {
+      "$properties": {
+        "Gravity": 196.2
+      },
+      "$ignoreUnknownInstances": true
+    }
+  }
+}

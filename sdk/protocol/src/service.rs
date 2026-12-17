@@ -7,6 +7,8 @@
 //! - [`OperationList`]: every descriptor, as `daemon.operations` returns them (0008 rule 11).
 //! - [`StudioChoice`]: the Studio a person chose with `betterstudio connect`,
 //!   `.betterstudio/studio.json` (0008 rule 8).
+//! - [`SyncFile`]: the sync tool and Script Sync folders a person declared with `betterstudio
+//!   sync map`, `.betterstudio/sync.json` (0009 rule 3).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -160,4 +162,57 @@ pub struct StudioChoice {
     /// The open place's name as the probe read it, when it read one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place_name: Option<String>,
+}
+
+/// The only `format_version` of [`SyncFile`] this crate reads and writes.
+pub const SYNC_MAPPING_FORMAT_VERSION: u32 = 1;
+
+/// The file inside the project's `.betterstudio/` folder that holds the [`SyncFile`].
+pub const SYNC_MAPPING_FILE: &str = "sync.json";
+
+/// `.betterstudio/sync.json`: which sync tool a project uses and, for Script Sync, which folders
+/// map to which Studio instances (decision 0009 rule 3). Written by `betterstudio sync map`
+/// with the person's permission; unknown fields are refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "tool", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SyncFile {
+    /// Roblox Studio's built-in Script Sync, which keeps its own mapping inside the place, where
+    /// BetterStudio can't read it, so the person declares it here.
+    ScriptSync {
+        /// Always `1`.
+        format_version: u32,
+        /// The synced folders. `dir`s may not overlap, and two entries may not name the same
+        /// `studio_path`.
+        folders: Vec<SyncFolder>,
+    },
+    /// Rojo, with its project file.
+    Rojo {
+        /// Always `1`.
+        format_version: u32,
+        /// The Rojo project file, relative to the project folder. Default `default.project.json`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_file: Option<String>,
+    },
+}
+
+impl SyncFile {
+    /// The file's `format_version`.
+    pub fn format_version(&self) -> u32 {
+        match self {
+            SyncFile::ScriptSync { format_version, .. } | SyncFile::Rojo { format_version, .. } => {
+                *format_version
+            }
+        }
+    }
+}
+
+/// One folder Script Sync keeps in step with a Studio instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SyncFolder {
+    /// The folder, relative to the project folder, with `/` separators.
+    pub dir: String,
+    /// The Studio instance whose children are the folder's contents, as a dot path such as
+    /// `ServerScriptService.Server`.
+    pub studio_path: String,
 }

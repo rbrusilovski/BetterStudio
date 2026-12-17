@@ -170,8 +170,9 @@ impl Handler for StudioSetProperties {
                           stopping with stale_revision if anyone changed them since; reports per \
                           property whether it was applied and confirmed by an independent read. \
                           Refuses a script's Source or LinkedSource with permission_denied: \
-                          script source changes go through script sync (roadmap 1.6). Changes the \
-                          open place; never saves it.",
+                          a script's source is changed by writing its file with \
+                          sync.write_script, which the project's sync tool carries into Studio. \
+                          Changes the open place; never saves it.",
             side_effects: SideEffects::ChangesProject,
             duration: DurationClass::Instant,
             cost: "One execute_luau call, which adds one undo waypoint in that Studio, plus two \

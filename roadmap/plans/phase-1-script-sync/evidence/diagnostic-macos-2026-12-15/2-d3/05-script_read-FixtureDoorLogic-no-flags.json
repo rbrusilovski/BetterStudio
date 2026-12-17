@@ -1,0 +1,12 @@
+{
+  "arguments": {
+    "studio_id": "<studio_id>",
+    "target_file": "ServerScriptService.FixtureDoorLogic"
+  },
+  "elapsed_ms": 47,
+  "reply": {
+    "is_error": false,
+    "text": "     1→--!strict\n     2→-- The fixture door's rules as pure functions, so ServerStorage.UnitTest can test them without a playtest\n     3→-- (BetterStudio fixture-place/1).\n     4→local FixtureDoorLogic = {}\n     5→\n     6→-- The door's open position: closed, raised by liftStuds along world Y, with the same rotation.\n     7→function FixtureDoorLogic.openCFrame(closed: CFrame, liftStuds: number): CFrame\n     8→\tif liftStuds <= 0 then\n     9→\t\terror(`liftStuds must be positive, got {liftStuds}`)\n    10→\tend\n    11→\treturn closed + Vector3.new(0, liftStuds, 0)\n    12→end\n    13→\n    14→-- Whether a player standing at playerPosition may use the door. No position (no character) never may.\n    15→function FixtureDoorLogic.canUse(doorPosition: Vector3, playerPosition: Vector3?, maxDistance: number): boolean\n    16→\tif playerPosition == nil then\n    17→\t\treturn false\n    18→\tend\n    19→\treturn (playerPosition - doorPosition).Magnitude <= maxDistance\n    20→end\n    21→\n    22→return FixtureDoorLogic\n    23→"
+  },
+  "tool": "script_read"
+}

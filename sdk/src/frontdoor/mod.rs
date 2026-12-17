@@ -285,9 +285,38 @@ pub async fn open_control(
     Client::connect_control(address, client, crate::client::DEFAULT_TIMEOUT).await
 }
 
+/// The most seconds `sync.write_script` waits for Studio (decision 0009 rule 9): the daemon
+/// refuses a larger `wait_seconds`. Core's `MAX_WAIT_SECONDS` is the same number (the sdk can't
+/// depend on core); a test in `betterstudio-cli` checks they agree.
+pub const MAX_SCRIPT_WAIT_SECONDS: u64 = 30;
+
+/// How long a front door waits for `request`'s result (PR 16 review, must-fix 2). Every
+/// operation gets the client's [`DEFAULT_TIMEOUT`](crate::client::DEFAULT_TIMEOUT). A
+/// `sync.write_script` that isn't a dry run also waits up to `wait_seconds` for Studio after its
+/// readback and write, then reads Studio back once more, so it gets that usual budget **plus**
+/// its wait: at the 30-second maximum it answers `partially_applied` with `timeout` well before
+/// the client gives up, instead of the client reporting an unknown outcome. A `wait_seconds`
+/// left out or not a whole number counts as the maximum (the front doors don't copy the daemon's
+/// default; a longer allowance only matters if the daemon hangs), and one over the maximum
+/// counts as the maximum too (the daemon refuses it at once).
+pub fn read_timeout(request: &Request) -> std::time::Duration {
+    let usual = crate::client::DEFAULT_TIMEOUT;
+    if request.operation.name.as_str() != "sync.write_script" || request.dry_run {
+        return usual;
+    }
+    let wait = request
+        .input
+        .get("wait_seconds")
+        .and_then(Value::as_u64)
+        .map_or(MAX_SCRIPT_WAIT_SECONDS, |w| w.min(MAX_SCRIPT_WAIT_SECONDS));
+    usual + std::time::Duration::from_secs(wait)
+}
+
 /// The MCP tool family an operation belongs to (decision 0008 rule 13), or `None` when the MCP
 /// server doesn't expose it: `daemon.shutdown`, any `external` or `irreversible` operation, and
-/// any operation whose name falls in no family.
+/// any operation whose name falls in no family. `sync.write_script` is `script_change` (decision
+/// 0009 rule 14); any other changing `sync.*` operation stays out until a decision names its
+/// family.
 pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     let name = descriptor.name.as_str();
     if descriptor.side_effects.needs_approval() {
@@ -295,6 +324,9 @@ pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     }
     if name == "daemon.operations" {
         return Some("describe_operation");
+    }
+    if name == "sync.write_script" && descriptor.side_effects == SideEffects::ChangesProject {
+        return Some("script_change");
     }
     if name.starts_with("project.") || name.starts_with("sync.") || name == "daemon.status" {
         return (descriptor.side_effects == SideEffects::ReadOnly).then_some("project");
@@ -313,6 +345,46 @@ pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_script_write_waits_its_wait_on_top_of_the_usual_timeout() {
+        use std::time::Duration;
+        let usual = crate::client::DEFAULT_TIMEOUT;
+        let request = |name: &str, input: Value, dry_run: bool| {
+            let mut request = crate::client::new_request(
+                betterstudio_protocol::ProjectId::parse("p").unwrap(),
+                betterstudio_protocol::SessionId::parse("s").unwrap(),
+                name,
+                1,
+                input,
+            );
+            request.dry_run = dry_run;
+            request
+        };
+        let write = |input| read_timeout(&request("sync.write_script", input, false));
+        assert_eq!(
+            write(json!({ "wait_seconds": 30 })),
+            usual + Duration::from_secs(30)
+        );
+        assert_eq!(write(json!({ "wait_seconds": 0 })), usual);
+        assert_eq!(
+            write(json!({ "wait_seconds": 5 })),
+            usual + Duration::from_secs(5)
+        );
+        assert_eq!(write(json!({})), usual + Duration::from_secs(30));
+        assert_eq!(
+            write(json!({ "wait_seconds": 99 })),
+            usual + Duration::from_secs(30)
+        );
+        assert_eq!(
+            write(json!({ "wait_seconds": "x" })),
+            usual + Duration::from_secs(30)
+        );
+        let dry = request("sync.write_script", json!({ "wait_seconds": 30 }), true);
+        assert_eq!(read_timeout(&dry), usual);
+        let check = request("sync.check", json!({ "wait_seconds": 30 }), false);
+        assert_eq!(read_timeout(&check), usual);
+    }
 
     #[test]
     fn a_broken_change_says_its_outcome_is_unknown_and_to_read_back() {
@@ -378,6 +450,9 @@ mod tests {
             ("project.info", ReadOnly, Some("project")),
             ("daemon.status", ReadOnly, Some("project")),
             ("sync.status", ReadOnly, Some("project")),
+            ("sync.check", ReadOnly, Some("project")),
+            ("sync.write_script", ChangesProject, Some("script_change")),
+            ("sync.delete_script", ChangesProject, None),
             ("studio.probe", ReadOnly, Some("scene_read")),
             ("studio.read", ReadOnly, Some("scene_read")),
             (

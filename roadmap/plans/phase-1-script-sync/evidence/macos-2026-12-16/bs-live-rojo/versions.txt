@@ -1,0 +1,7 @@
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+betterstudio 0.0.0
+2.1.350 (Claude Code)
+Rojo 7.8.0
+7e89b39e6375f2cc51891ed7aab594878f0df013

@@ -24,6 +24,11 @@ use tempfile::TempDir;
 /// The longest any single wait in these tests may take.
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 
+/// How long a test waits for a `sync.write_script` at its longest `wait_seconds` (30): longer
+/// than the front doors' own allowance for it (the usual 30 s plus the wait), so a front door
+/// timing out shows as its own result, not as the test giving up.
+pub const LONG_TIMEOUT: Duration = Duration::from_secs(90);
+
 /// The fake's one Studio, and the fixture part tests read and write.
 pub const STUDIO: &str = "<studio-id-1>";
 pub const ROUND_TRIP: &str = "Workspace.FixtureLab.RoundTrip";
@@ -136,8 +141,17 @@ impl Env {
         self.cli_in(None, args)
     }
 
+    /// Runs `betterstudio <args>` in the current folder, waiting at most `timeout` for it.
+    pub fn cli_within(&self, timeout: Duration, args: &[&str]) -> Run {
+        self.cli_in_within(None, timeout, args)
+    }
+
     /// Runs `betterstudio <args>` in `cwd`.
     pub fn cli_in(&self, cwd: Option<&Path>, args: &[&str]) -> Run {
+        self.cli_in_within(cwd, TIMEOUT, args)
+    }
+
+    fn cli_in_within(&self, cwd: Option<&Path>, timeout: Duration, args: &[&str]) -> Run {
         let mut command = Command::new(env!("CARGO_BIN_EXE_betterstudio"));
         command
             .args(args)
@@ -151,6 +165,7 @@ impl Env {
         Run::wait(
             command.spawn().expect("the betterstudio binary starts"),
             args,
+            timeout,
         )
     }
 
@@ -186,11 +201,11 @@ pub struct Run {
 }
 
 impl Run {
-    /// Waits for the CLI to exit (at most [`TIMEOUT`]) and for its stdout and stderr to close.
+    /// Waits for the CLI to exit (at most `timeout`) and for its stdout and stderr to close.
     /// A pipe that stays open after the CLI has exited means a process it started (an
     /// auto-started daemon) inherited it, which would leave an MCP client waiting forever: that
     /// fails the test.
-    fn wait(mut child: Child, args: &[&str]) -> Self {
+    fn wait(mut child: Child, args: &[&str], timeout: Duration) -> Self {
         let (out_tx, out_rx) = mpsc::channel();
         let (err_tx, err_rx) = mpsc::channel();
         let mut stdout = child.stdout.take().unwrap();
@@ -205,7 +220,7 @@ impl Run {
             let _ = stderr.read_to_string(&mut text);
             let _ = err_tx.send(text);
         });
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = Instant::now() + timeout;
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
@@ -213,7 +228,7 @@ impl Run {
             if Instant::now() >= deadline {
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("betterstudio {args:?} didn't exit within {TIMEOUT:?}");
+                panic!("betterstudio {args:?} didn't exit within {timeout:?}");
             }
             std::thread::sleep(Duration::from_millis(20));
         };
@@ -401,12 +416,22 @@ impl McpClient {
         tool: &str,
         arguments: Value,
     ) -> Result<rmcp::model::CallToolResult, rmcp::ServiceError> {
+        self.try_call_within(TIMEOUT, tool, arguments).await
+    }
+
+    /// As [`Self::try_call`], waiting at most `timeout` for the answer.
+    pub async fn try_call_within(
+        &self,
+        timeout: Duration,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<rmcp::model::CallToolResult, rmcp::ServiceError> {
         let Value::Object(arguments) = arguments else {
             panic!("tool arguments are a JSON object")
         };
         let params =
             rmcp::model::CallToolRequestParams::new(tool.to_string()).with_arguments(arguments);
-        tokio::time::timeout(TIMEOUT, self.service().peer().call_tool(params))
+        tokio::time::timeout(timeout, self.service().peer().call_tool(params))
             .await
             .expect("tools/call answered in time")
     }
@@ -626,4 +651,48 @@ pub fn listing(dir: &Path) -> Vec<String> {
 /// A string path for a command-line argument.
 pub fn arg(path: &Path) -> String {
     path.to_str().unwrap().to_string()
+}
+
+/// The fixture's ModuleScript, as Script Sync wrote it under `scripts/ServerScriptService`.
+pub const LOGIC_SCRIPT: &str = "scripts/ServerScriptService/FixtureDoorLogic.luau";
+
+/// [`LOGIC_SCRIPT`]'s text, the same as the fake Studio's `FixtureDoorLogic`.
+pub const LOGIC_SCRIPT_SOURCE: &str =
+    "--!strict\nlocal Logic = {}\nLogic.Speed = 1\nreturn Logic\n";
+
+/// Writes [`LOGIC_SCRIPT`] into `folder`, maps its folder for Script Sync in
+/// `.betterstudio/sync.json`, and points the fake's sync tool at it (`FAKE_STUDIO_SYNC`, its
+/// file in `holder`). Call before starting the daemon.
+pub fn map_logic_script(env: &mut Env, folder: &Path, holder: &Path) {
+    std::fs::create_dir_all(folder.join("scripts/ServerScriptService")).unwrap();
+    std::fs::write(folder.join(LOGIC_SCRIPT), LOGIC_SCRIPT_SOURCE).unwrap();
+    std::fs::write(
+        folder.join(".betterstudio/sync.json"),
+        serde_json::json!({
+            "format_version": 1,
+            "tool": "script_sync",
+            "folders": [{ "dir": "scripts/ServerScriptService", "studio_path": "ServerScriptService" }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let file = holder.join("fake-sync.json");
+    std::fs::write(
+        &file,
+        serde_json::json!({
+            "project": folder,
+            "scripts": [{ "studio_path": "ServerScriptService.FixtureDoorLogic",
+                          "file": LOGIC_SCRIPT, "class_name": "ModuleScript" }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    env.set("FAKE_STUDIO_SYNC", file);
+}
+
+/// The revision of `bytes` as a file (decision 0009 rule 6).
+pub fn file_revision_of(bytes: &[u8]) -> String {
+    betterstudio_adapter_filesystem::file_revision(bytes)
+        .as_str()
+        .to_string()
 }

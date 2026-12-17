@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use betterstudio_protocol::{AccessLevel, OperationDescriptor, OperationList};
 use betterstudio_sdk::client::{Client, ClientError, RawResult};
-use betterstudio_sdk::frontdoor::{FrontDoorError, Invocation, exit};
+use betterstudio_sdk::frontdoor::{FrontDoorError, Invocation, exit, read_timeout};
 
 use super::note;
 use crate::daemon::{address, ensure_session};
@@ -104,7 +104,11 @@ impl Daemon {
             // have applied it.
             let changing = !read_only && client.welcome().access == AccessLevel::ReadWrite;
             let request = invocation.to_request(client);
-            match client.call_raw(&request).await {
+            // A script write waits for Studio, so its result may take longer than others'.
+            match client
+                .call_raw_within(&request, read_timeout(&request))
+                .await
+            {
                 Ok(raw) => return Ok(raw),
                 Err(err) => {
                     let broke = self.drop_if_broken();

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::op::effects_name;
 
 /// The family tools, in the order the tool list gives them, with each one's opening line.
-pub const FAMILIES: [(&str, &str); 3] = [
+pub const FAMILIES: [(&str, &str); 4] = [
     (
         "project",
         "What BetterStudio knows about this project, its daemon and its sync. Changes nothing.",
@@ -32,13 +32,32 @@ pub const FAMILIES: [(&str, &str); 3] = [
          as expected_revision, so a change made by anyone else since stops the write \
          (stale_revision). dry_run reports what would change and applies nothing.",
     ),
+    (
+        "script_change",
+        "Writes a script file in this project's folder, then waits for the project's sync tool \
+         (Roblox Studio's Script Sync or Rojo, which the person runs) to carry it into the open \
+         Studio place. It never writes Studio itself. Read the file's state with project's \
+         sync.check first and pass its revision as expected_revision; a script a person changed \
+         in Studio since stops the write (stale_revision). The result says how far the change \
+         got: written (on disk), synced (Studio holds the text) or integrated (and the script \
+         can run as mapped); never verified. A timeout is partially_applied: the file stays \
+         written, so check again before writing more. Git, or Studio's own undo for what the \
+         sync tool applied, are how a person takes a change back; BetterStudio can't. dry_run \
+         reports what would change and writes nothing.",
+    ),
 ];
 
 /// The tool that describes one operation.
 pub const DESCRIBE: &str = "describe_operation";
 
 /// Every tool name, families first.
-pub const TOOL_NAMES: [&str; 4] = ["project", "scene_read", "scene_change", DESCRIBE];
+pub const TOOL_NAMES: [&str; 5] = [
+    "project",
+    "scene_read",
+    "scene_change",
+    "script_change",
+    DESCRIBE,
+];
 
 /// The `snake_case` name a value serializes as.
 fn name_of<T: serde::Serialize>(value: &T) -> String {
@@ -91,8 +110,9 @@ fn family_description(intro: &str, ops: &[&OperationDescriptor]) -> String {
     let mut text = format!(
         "{intro}\n\nName the operation in `operation` and give its input in `input` (a JSON \
          object, checked by BetterStudio against the operation's input schema; \
-         describe_operation gives the exact schema). A studio_id an operation requires may be \
-         left out when the project has a chosen Studio (`betterstudio connect`). The result is \
+         describe_operation gives the exact schema). A studio_id an operation requires, and \
+         sync.check's and sync.write_script's, may be left out when the project has a chosen \
+         Studio (`betterstudio connect`). The result is \
          BetterStudio's result envelope.\n\nOperations:\n"
     );
     for d in ops {
@@ -217,6 +237,7 @@ fn title(name: &str) -> &'static str {
         "project" => "BetterStudio project",
         "scene_read" => "Read Roblox Studio",
         "scene_change" => "Change Roblox Studio",
+        "script_change" => "Change script files",
         _ => "Describe a BetterStudio operation",
     }
 }
@@ -285,6 +306,8 @@ mod tests {
             descriptor("studio.read", 1, ReadOnly),
             descriptor("studio.read", 2, ReadOnly),
             descriptor("studio.set_properties", 1, ChangesProject),
+            descriptor("sync.check", 1, ReadOnly),
+            descriptor("sync.write_script", 1, ChangesProject),
             descriptor("daemon.shutdown", 1, ChangesDaemon),
             descriptor("daemon.operations", 1, ReadOnly),
             descriptor("skills.list", 1, ReadOnly),
@@ -298,10 +321,44 @@ mod tests {
             .collect();
         assert_eq!(
             all,
-            ["daemon.operations", "studio.read", "studio.set_properties"]
+            [
+                "daemon.operations",
+                "studio.read",
+                "studio.set_properties",
+                "sync.check",
+                "sync.write_script"
+            ]
         );
-        let names: Vec<String> = tools(&list).iter().map(|t| t.name.to_string()).collect();
-        assert_eq!(names, ["scene_read", "scene_change", "describe_operation"]);
+        let tools = tools(&list);
+        let names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();
+        assert_eq!(
+            names,
+            [
+                "project",
+                "scene_read",
+                "scene_change",
+                "script_change",
+                "describe_operation"
+            ]
+        );
+        // script_change: only sync.write_script, with hints for a change nobody can undo here.
+        let script = &tools[3];
+        let hints = script.annotations.clone().unwrap();
+        assert_eq!(hints.read_only_hint, Some(false));
+        assert_eq!(hints.destructive_hint, Some(true));
+        assert_eq!(hints.idempotent_hint, Some(false));
+        assert_eq!(hints.open_world_hint, Some(false));
+        let description = script.description.clone().unwrap();
+        assert!(
+            description.contains("Writes a script file"),
+            "{description}"
+        );
+        assert!(description.contains("waits for"), "{description}");
+        assert!(description.contains("sync.write_script (version 1)"));
+        assert!(
+            !description.contains("sync.check (version"),
+            "{description}"
+        );
     }
 
     #[test]

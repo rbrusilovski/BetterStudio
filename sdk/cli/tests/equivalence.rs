@@ -1,7 +1,9 @@
 //! The two front doors give the same results (roadmap 1.5, stage 5.4; decision 0008 rule 14):
 //! against one test daemon on the fake Studio MCP server, every operation the MCP server exposes
 //! is run through `betterstudio op run --json` and through its MCP tool, and the two result
-//! envelopes are compared as JSON after removing only the fields rule 14 names. The list of
+//! envelopes are compared as JSON after removing only the fields rule 14 names. The project maps
+//! one script folder for the fake's sync tool (`FAKE_STUDIO_SYNC`), so `sync.check` and
+//! `sync.write_script` (decision 0009) run against real script states. The list of
 //! operations to compare is checked against `daemon.operations`, so an operation added to a
 //! family without a comparison here fails the test.
 
@@ -207,12 +209,75 @@ fn current_revision(env: &Env, folder: &Path) -> String {
         .to_string()
 }
 
+const LOGIC: &str = "scripts/ServerScriptService/FixtureDoorLogic.luau";
+const LOGIC_SOURCE: &str = "--!strict\nlocal Logic = {}\nLogic.Speed = 1\nreturn Logic\n";
+
+/// Maps `scripts/ServerScriptService` in `folder` for Script Sync, writes the fixture's
+/// ModuleScript there, and points the fake's sync tool at it (file in `holder`).
+fn map_scripts(env: &mut Env, folder: &Path, holder: &Path) {
+    std::fs::create_dir_all(folder.join("scripts/ServerScriptService")).unwrap();
+    std::fs::write(folder.join(LOGIC), LOGIC_SOURCE).unwrap();
+    std::fs::write(
+        folder.join(".betterstudio/sync.json"),
+        json!({
+            "format_version": 1,
+            "tool": "script_sync",
+            "folders": [{ "dir": "scripts/ServerScriptService", "studio_path": "ServerScriptService" }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let file = holder.join("fake-sync.json");
+    std::fs::write(
+        &file,
+        json!({
+            "project": folder,
+            "scripts": [{ "studio_path": "ServerScriptService.FixtureDoorLogic", "file": LOGIC,
+                          "class_name": "ModuleScript" }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    env.set("FAKE_STUDIO_SYNC", file);
+}
+
+/// The script file's revision, from `sync.check` through the CLI.
+fn file_revision(env: &Env, folder: &Path) -> String {
+    let input = json!({ "paths": [LOGIC] }).to_string();
+    let run = env.cli(&[
+        "op",
+        "run",
+        "sync.check",
+        "--json",
+        "--input",
+        &input,
+        "--project",
+        &arg(folder),
+    ]);
+    assert_eq!(run.code, 0, "{run:?}");
+    run.json()["output"]["files"][0]["revision"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+fn script_write(content: &str, revision: &str) -> Case {
+    let mut case = Case::new(
+        "sync.write_script",
+        json!({ "path": LOGIC, "content": content }),
+    );
+    case.expected_revision = Some(revision.to_string());
+    case
+}
+
 #[test]
 fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
-    let env = Env::new();
-    let daemon = Foreground::start(&env);
+    let mut env = Env::new();
     let project = connected_project();
     let folder = project.path();
+    let holder = tempfile::tempdir().unwrap();
+    map_scripts(&mut env, folder, holder.path());
+    let daemon = Foreground::start(&env);
     let ops = operations(&env);
     runtime().block_on(async {
         let mcp = env.mcp(folder, &[]).await;
@@ -232,6 +297,7 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             Case::new("studio.probe", json!({})),
             Case::new("studio.read", json!({ "path": ROUND_TRIP })),
             Case::new("sync.status", json!({})),
+            Case::new("sync.check", json!({})),
         ] {
             let got = sides.compare(&case, false, "read", c).await;
             assert_eq!(got["status"], "succeeded", "{got}");
@@ -270,6 +336,49 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         let got = sides.compare(&stale, true, "stale_revision", c).await;
         assert_eq!(got["errors"][0]["code"], "stale_revision", "{got}");
         assert_eq!(env.fake.count("luau set_properties"), 4, "nothing sent");
+
+        // sync.write_script (decision 0009 rule 9). A dry run and a stale revision write
+        // nothing on either side.
+        let luau = env.fake.count("tools/call execute_luau");
+        let original = file_revision(&env, folder);
+        let edited = format!("{LOGIC_SOURCE}-- edited\n");
+        let mut dry = script_write(&edited, &original);
+        dry.dry_run = true;
+        let got = sides.compare(&dry, true, "dry run", c).await;
+        assert_eq!(got["changes"][0]["state"], "planned", "{got}");
+        let stale = script_write(&edited, &format!("{original}0"));
+        let got = sides.compare(&stale, true, "stale_revision", c).await;
+        assert_eq!(got["errors"][0]["code"], "stale_revision", "{got}");
+        assert_eq!(
+            std::fs::read_to_string(folder.join(LOGIC)).unwrap(),
+            LOGIC_SOURCE
+        );
+        // A real write, from the same starting file and Studio on each side: the CLI writes the
+        // edit and puts the original back (waiting for the sync each time), then MCP writes the
+        // same edit. Revisions are content hashes, so they match too.
+        let write = script_write(&edited, &original);
+        let cli = cli_run(&env, folder, &ops, &write, true);
+        assert_eq!(cli["changes"][0]["state"], "integrated", "{cli}");
+        let back = script_write(LOGIC_SOURCE, &file_revision(&env, folder));
+        let reset = cli_run(&env, folder, &ops, &back, true);
+        assert_eq!(reset["changes"][0]["state"], "integrated", "{reset}");
+        let over_mcp = mcp_run(&mcp, &ops, &write).await;
+        assert_eq!(
+            normalize(write.operation, cli.clone()),
+            normalize(write.operation, over_mcp.clone()),
+            "sync.write_script (change): the CLI's envelope and the MCP tool's differ\nCLI: \
+             {cli}\nMCP: {over_mcp}"
+        );
+        assert_eq!(std::fs::read_to_string(folder.join(LOGIC)).unwrap(), edited);
+        println!(
+            "compared sync.write_script (change): status {}",
+            over_mcp["status"]
+        );
+        assert_eq!(
+            env.fake.count("tools/call execute_luau"),
+            luau,
+            "script writes send no execute_luau"
+        );
 
         // describe_operation against `op describe --json` and `op run daemon.operations`.
         let listing = env.cli(&["op", "run", "daemon.operations", "--json"]);

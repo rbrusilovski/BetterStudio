@@ -1,9 +1,12 @@
 //! The remembered Studio (decision 0008 rule 8): `.betterstudio/studio.json`, written by
 //! `betterstudio connect` when a person chooses a Studio, and read by both front doors to fill
-//! `studio_id` into a request whose operation's input requires one and leaves it out.
+//! `studio_id` into a request whose operation's input requires one and leaves it out, and, by
+//! name, into `sync.check` and `sync.write_script`, whose `studio_id` is optional (decision 0009
+//! rule 12, amending 0008 rule 8).
 //!
 //! `studio.probe`'s `studio_id` is optional, so it is never filled: no command adds a hidden undo
-//! waypoint in Studio (decision 0007 rule 12). Nothing here ever picks a Studio.
+//! waypoint in Studio (decision 0007 rule 12). The two sync operations call no `execute_luau`,
+//! so filling theirs adds none either. Nothing here ever picks a Studio.
 
 use std::fs;
 use std::io::{self, Write};
@@ -78,13 +81,21 @@ pub fn parse_choice(text: &str) -> Result<StudioChoice, FrontDoorError> {
 /// choice or the new one. Replaces an earlier choice. `.betterstudio/` must already exist as a
 /// real folder (the project is initialised); nothing is written through a link.
 pub fn write_choice(folder: &Path, choice: &StudioChoice) -> Result<(), FrontDoorError> {
+    let json = serde_json::to_string_pretty(choice).expect("a Studio choice always serializes");
+    write_config_file(folder, STUDIO_CHOICE_FILE, json.as_bytes())
+}
+
+/// Writes `name` in the project's `.betterstudio/` folder through a temporary file there and a
+/// rename, replacing any earlier file. `.betterstudio/` must already exist as a real folder (the
+/// project is initialised); nothing is written through a link, and nothing outside it.
+pub fn write_config_file(folder: &Path, name: &str, bytes: &[u8]) -> Result<(), FrontDoorError> {
+    let shown = format!("{CONFIG_DIR}/{name}");
     let config = folder.join(CONFIG_DIR);
     match fs::symlink_metadata(&config) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => {
             return Err(FrontDoorError::local(format!(
-                "{CONFIG_DIR} isn't a folder, so {} wasn't written",
-                shown()
+                "{CONFIG_DIR} isn't a folder, so {shown} wasn't written"
             )));
         }
         Err(err) => {
@@ -93,19 +104,12 @@ pub fn write_choice(folder: &Path, choice: &StudioChoice) -> Result<(), FrontDoo
             )));
         }
     }
-    let json = serde_json::to_string_pretty(choice).expect("a Studio choice always serializes");
-    let temp = config.join(format!(
-        "{STUDIO_CHOICE_FILE}.{}-{}.tmp",
-        std::process::id(),
-        nanos()
-    ));
-    let written =
-        write_new(&temp, json.as_bytes()).and_then(|()| fs::rename(&temp, choice_path(folder)));
+    let temp = config.join(format!("{name}.{}-{}.tmp", std::process::id(), nanos()));
+    let written = write_new(&temp, bytes).and_then(|()| fs::rename(&temp, config.join(name)));
     if let Err(err) = written {
         let _ = fs::remove_file(&temp);
         return Err(FrontDoorError::local(format!(
-            "couldn't write {}: {err}",
-            shown()
+            "couldn't write {shown}: {err}"
         )));
     }
     Ok(())
@@ -137,13 +141,25 @@ pub fn requires_studio_id(descriptor: &OperationDescriptor) -> bool {
         .is_some_and(|required| required.iter().any(|field| field == "studio_id"))
 }
 
+/// The operations whose `studio_id` is optional but filled all the same (decision 0009 rule 12):
+/// neither calls `execute_luau`, so filling adds no hidden undo waypoint, and without it a script
+/// write is never checked against Studio.
+pub const FILLED_BY_NAME: [&str; 2] = ["sync.check", "sync.write_script"];
+
+/// Whether a front door fills the remembered `studio_id` into this operation's input when it is
+/// left out: its input requires one (0008 rule 8), or it is named in [`FILLED_BY_NAME`] (0009
+/// rule 12).
+pub fn fills_studio_id(descriptor: &OperationDescriptor) -> bool {
+    requires_studio_id(descriptor) || FILLED_BY_NAME.contains(&descriptor.name.as_str())
+}
+
 /// What [`fill_studio_id`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Filled {
     /// The caller's input already names a `studio_id`; it is kept.
     Given,
-    /// The operation's input doesn't require one (or the operation isn't known), so nothing was
-    /// added.
+    /// The operation's input doesn't take a filled one (or the operation isn't known), or it is
+    /// optional and no Studio has been chosen, so nothing was added.
     NotRequired,
     /// It is required, but no Studio has been chosen: the daemon will refuse the request.
     NoChoice,
@@ -151,10 +167,10 @@ pub enum Filled {
     FromChoice(String),
 }
 
-/// Fills the remembered `studio_id` into `invocation`'s input when its operation's input
-/// requires one and the input leaves it out (decision 0008 rule 8). Never overrides a
-/// `studio_id` the caller gave, and never fills one into an operation whose `studio_id` is
-/// optional.
+/// Fills the remembered `studio_id` into `invocation`'s input when [`fills_studio_id`] says so
+/// and the input leaves it out (decision 0008 rule 8, 0009 rule 12). Never overrides a
+/// `studio_id` the caller gave, and never fills one into any other operation whose `studio_id`
+/// is optional.
 pub fn fill_studio_id(
     invocation: &mut Invocation,
     descriptor: Option<&OperationDescriptor>,
@@ -163,11 +179,15 @@ pub fn fill_studio_id(
     if invocation.names_studio() {
         return Filled::Given;
     }
-    if !descriptor.is_some_and(requires_studio_id) {
+    let Some(descriptor) = descriptor.filter(|d| fills_studio_id(d)) else {
         return Filled::NotRequired;
-    }
+    };
     let Some(choice) = choice else {
-        return Filled::NoChoice;
+        return if requires_studio_id(descriptor) {
+            Filled::NoChoice
+        } else {
+            Filled::NotRequired
+        };
     };
     let Some(input) = invocation.input.as_object_mut() else {
         return Filled::NotRequired;
@@ -264,6 +284,29 @@ mod tests {
             Filled::NoChoice
         );
         assert!(inv.input.get("studio_id").is_none());
+
+        // The sync operations, by name, though their studio_id is optional (0009 rule 12).
+        for name in FILLED_BY_NAME {
+            let sync = descriptor(name, &[]);
+            let mut inv = Invocation::new(name, 1, json!({})).unwrap();
+            assert_eq!(
+                fill_studio_id(&mut inv, Some(&sync), Some(&remembered)),
+                Filled::FromChoice("<studio-id-1>".into()),
+                "{name}"
+            );
+            let mut inv = Invocation::new(name, 1, json!({})).unwrap();
+            assert_eq!(
+                fill_studio_id(&mut inv, Some(&sync), None),
+                Filled::NotRequired,
+                "{name}: no choice is no error, the operation reports it"
+            );
+        }
+        let status = descriptor("sync.status", &[]);
+        let mut inv = Invocation::new("sync.status", 2, json!({})).unwrap();
+        assert_eq!(
+            fill_studio_id(&mut inv, Some(&status), Some(&remembered)),
+            Filled::NotRequired
+        );
 
         // An operation the daemon didn't list: nothing added.
         let mut inv = Invocation::new("studio.read", 1, json!({})).unwrap();

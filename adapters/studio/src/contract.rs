@@ -68,15 +68,20 @@ pub enum Feature {
     /// `studio.set_properties`.
     #[serde(rename = "studio.set_properties")]
     SetProperties,
+    /// Script readback and the integration check, for `sync.check` and `sync.write_script`
+    /// (decision 0009 rule 7's row in 0007 rule 5's table).
+    #[serde(rename = "sync/script_readback")]
+    ScriptReadback,
 }
 
 impl Feature {
     /// Every feature.
-    pub const ALL: [Feature; 4] = [
+    pub const ALL: [Feature; 5] = [
         Feature::ProbeInstances,
         Feature::ProbeBuild,
         Feature::Read,
         Feature::SetProperties,
+        Feature::ScriptReadback,
     ];
 
     /// The tools this feature calls.
@@ -90,6 +95,11 @@ impl Feature {
                 StudioTool::InspectInstance,
                 StudioTool::SearchGameTree,
             ],
+            Feature::ScriptReadback => &[
+                StudioTool::ScriptRead,
+                StudioTool::InspectInstance,
+                StudioTool::SearchGameTree,
+            ],
         }
     }
 
@@ -100,6 +110,7 @@ impl Feature {
             Feature::ProbeBuild => "studio.probe/build",
             Feature::Read => "studio.read",
             Feature::SetProperties => "studio.set_properties",
+            Feature::ScriptReadback => "sync/script_readback",
         }
     }
 }
@@ -336,6 +347,35 @@ mod tests {
         assert_eq!(
             report.blockers(Feature::SetProperties)[0].tool,
             "execute_luau"
+        );
+    }
+
+    #[test]
+    fn a_missing_script_read_turns_off_only_script_readback() {
+        let live: Vec<ToolEntry> = recorded("0.6-windows.json")
+            .into_iter()
+            .filter(|t| t.name != "script_read")
+            .collect();
+        let report = ContractReport::check(&live, &BTreeMap::new());
+        assert_eq!(report.disabled, [Feature::ScriptReadback]);
+        assert!(report.allows(Feature::Read));
+        assert!(report.allows(Feature::SetProperties));
+        assert_eq!(
+            report.blockers(Feature::ScriptReadback)[0].tool,
+            "script_read"
+        );
+    }
+
+    #[test]
+    fn a_changed_script_read_turns_off_only_script_readback() {
+        let mut live = recorded("0.6-windows.json");
+        let t = live.iter_mut().find(|t| t.name == "script_read").unwrap();
+        t.input_schema["required"] = json!(["studio_id", "target_file", "should_read_entire_file"]);
+        let report = ContractReport::check(&live, &BTreeMap::new());
+        assert_eq!(report.disabled, [Feature::ScriptReadback]);
+        assert_eq!(
+            report.blockers(Feature::ScriptReadback)[0].status,
+            ToolStatus::SchemaChanged
         );
     }
 

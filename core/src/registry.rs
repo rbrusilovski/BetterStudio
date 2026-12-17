@@ -381,7 +381,10 @@ impl Registry {
 mod tests {
     use super::*;
     use crate::ops::studio::ProbeInput;
-    use crate::ops::sync::{SyncStatusInput, SyncStatusOutput};
+    use crate::ops::sync::{
+        SyncCheckInput, SyncCheckOutput, SyncStatusInput, SyncStatusOutput, WriteScriptInput,
+        WriteScriptOutput,
+    };
     use crate::ops::{
         DaemonShutdown, DaemonStatus, NoInput, ProjectInfo, ProjectInfoOutput, ShutdownOutput,
         StatusOutput,
@@ -413,7 +416,13 @@ mod tests {
                     1,
                     SideEffects::ChangesProject
                 ),
-                ("sync.status".to_string(), 1, SideEffects::ReadOnly),
+                ("sync.check".to_string(), 1, SideEffects::ReadOnly),
+                ("sync.status".to_string(), 2, SideEffects::ReadOnly),
+                (
+                    "sync.write_script".to_string(),
+                    1,
+                    SideEffects::ChangesProject
+                ),
             ]
         );
     }
@@ -433,6 +442,8 @@ mod tests {
             let (duration, editor) = match name {
                 "studio.probe" => (DurationClass::Seconds, false),
                 "studio.read" | "studio.set_properties" => (DurationClass::Instant, true),
+                // 0009 rule 11: one readback per script, and a write waits for Studio.
+                "sync.check" | "sync.write_script" => (DurationClass::Seconds, true),
                 _ => (DurationClass::Instant, false),
             };
             assert_eq!(descriptor.duration, duration, "{name}");
@@ -531,9 +542,19 @@ mod tests {
                 schemas::output_schema::<SetPropertiesOutput>(),
             ),
             (
+                "sync.check",
+                schemas::input_schema::<SyncCheckInput>(),
+                schemas::output_schema::<SyncCheckOutput>(),
+            ),
+            (
                 "sync.status",
                 schemas::input_schema::<SyncStatusInput>(),
                 schemas::output_schema::<SyncStatusOutput>(),
+            ),
+            (
+                "sync.write_script",
+                schemas::input_schema::<WriteScriptInput>(),
+                schemas::output_schema::<WriteScriptOutput>(),
             ),
         ];
         let listed = Registry::builtin().list();

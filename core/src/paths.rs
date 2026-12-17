@@ -646,6 +646,30 @@ fn contains(root: &Path, path: &Path) -> Option<usize> {
     None
 }
 
+/// The filesystem adapter's way of asking for a path check (decision 0009 rule 2): the same
+/// [`ProjectRoots::resolve`], so the checks live only here.
+impl betterstudio_adapter_filesystem::RootCheck for ProjectRoots {
+    fn resolve(
+        &self,
+        input: &str,
+    ) -> Result<
+        betterstudio_adapter_filesystem::Resolved,
+        betterstudio_adapter_filesystem::PathRefusal,
+    > {
+        ProjectRoots::resolve(self, input)
+            .map(|scoped| betterstudio_adapter_filesystem::Resolved {
+                path: scoped.path().to_path_buf(),
+                root_index: scoped.root_index(),
+                relative: scoped.relative_string(),
+            })
+            .map_err(|err| betterstudio_adapter_filesystem::PathRefusal {
+                code: err.code(),
+                reason: err.kind().name().to_string(),
+                message: err.to_string(),
+            })
+    }
+}
+
 /// Windows' path rules, as plain string checks so they can be tested on every OS. Only Windows
 /// builds apply them in [`ProjectRoots::resolve`].
 ///
@@ -792,6 +816,49 @@ pub(crate) mod tests {
 
     fn text(path: &Path) -> String {
         path.to_str().expect("test paths are UTF-8").to_string()
+    }
+
+    /// The filesystem adapter checks every mapping path through this module (decision 0009
+    /// rule 2): a sync mapping whose folder reaches outside, or links outside, is refused for
+    /// that entry, and the rest maps.
+    #[test]
+    fn filesystem_adapter_checks_paths_through_project_roots() {
+        use betterstudio_adapter_filesystem::{Mapping, RootCheck, WarningReason};
+        let fx = fixture();
+        let checked = RootCheck::resolve(&fx.roots, "src/main.luau").unwrap();
+        assert_eq!(checked.relative, "src/main.luau");
+        assert_eq!(checked.root_index, 0);
+        let refused = RootCheck::resolve(&fx.roots, "../outside/secret.txt").unwrap_err();
+        assert_eq!(refused.code, ErrorCode::PathOutsideProject);
+        assert_eq!(refused.reason, "traversal");
+        let outside = text(&fx.outside.join("secret.txt"));
+        let refused = RootCheck::resolve(&fx.roots, &outside).unwrap_err();
+        assert_eq!(refused.reason, "outside_roots");
+
+        link_dir(&fx.outside, &fx.project.join("linked"));
+        fs::create_dir_all(fx.project.join(".betterstudio")).unwrap();
+        fs::write(
+            fx.project.join(".betterstudio").join("sync.json"),
+            r#"{ "format_version": 1, "tool": "script_sync", "folders": [
+                { "dir": "src", "studio_path": "ServerScriptService" },
+                { "dir": "linked", "studio_path": "ServerStorage" },
+                { "dir": "../outside", "studio_path": "Workspace" } ] }"#,
+        )
+        .unwrap();
+        let mapping = Mapping::load(&fx.roots).unwrap();
+        let mapped: Vec<(&str, &str)> = mapping
+            .mapped_files()
+            .map(|(path, script)| (path, script.studio_path.as_str()))
+            .collect();
+        assert_eq!(mapped, vec![("src/main.luau", "ServerScriptService.main")]);
+        let warnings: Vec<_> = mapping.warnings().iter().map(|w| w.reason).collect();
+        assert_eq!(
+            warnings,
+            vec![
+                WarningReason::PathOutsideProject,
+                WarningReason::PathOutsideProject
+            ]
+        );
     }
 
     pub(crate) fn accepted(roots: &ProjectRoots, input: &str) -> ScopedPath {

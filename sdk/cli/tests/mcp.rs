@@ -14,10 +14,11 @@ use betterstudio_sdk::frontdoor::mcp_family;
 use serde_json::{Value, json};
 use support::*;
 
-const FAMILY_TOOLS: [&str; 4] = [
+const FAMILY_TOOLS: [&str; 5] = [
     "project",
     "scene_read",
     "scene_change",
+    "script_change",
     "describe_operation",
 ];
 
@@ -293,7 +294,7 @@ fn mcp_session_stdout_carries_only_mcp_messages_and_stdin_close_exits_0() {
 // ----- Stage 5.3: the tool families and their descriptions -----
 
 #[test]
-fn mcp_tools_lists_exactly_the_four_tools_with_honest_hints() {
+fn mcp_tools_lists_exactly_the_five_tools_with_honest_hints() {
     let env = Env::new();
     let daemon = Foreground::start(&env);
     let project = connected_project();
@@ -306,8 +307,8 @@ fn mcp_tools_lists_exactly_the_four_tools_with_honest_hints() {
         for tool in &tools {
             let hints = tool.annotations.clone().unwrap();
             assert_eq!(hints.open_world_hint, Some(false), "{}", tool.name);
-            if tool.name == "scene_change" {
-                assert_eq!(hints.read_only_hint, Some(false));
+            if tool.name == "scene_change" || tool.name == "script_change" {
+                assert_eq!(hints.read_only_hint, Some(false), "{}", tool.name);
                 assert_eq!(hints.destructive_hint, Some(true));
                 assert_eq!(hints.idempotent_hint, Some(false));
             } else {
@@ -334,6 +335,13 @@ fn mcp_tools_lists_exactly_the_four_tools_with_honest_hints() {
                 let mut expected: Vec<&str> = family.iter().map(|d| d.name.as_str()).collect();
                 expected.dedup();
                 assert_eq!(listed, expected, "{}", tool.name);
+                // Decision 0009 rule 14: script_change holds sync.write_script alone, and
+                // sync.check joins project with no code of its own.
+                match tool.name.as_ref() {
+                    "script_change" => assert_eq!(listed, ["sync.write_script"]),
+                    "project" => assert!(listed.iter().any(|n| n == "sync.check"), "{listed:?}"),
+                    _ => {}
+                }
                 let required = schema["required"].as_array().unwrap();
                 assert_eq!(required, &[json!("operation")]);
                 for key in ["input", "expected_revision", "dry_run", "idempotency_key"] {
@@ -438,6 +446,131 @@ fn mcp_tools_scene_change_from_a_read_only_server_is_permission_denied() {
         assert_eq!(env.fake.count("luau set_properties"), 0);
         mcp.close().await;
     });
+    daemon.stop();
+}
+
+#[test]
+fn mcp_tools_script_change_from_a_read_only_server_is_permission_denied() {
+    let mut env = Env::new();
+    let project = connected_project();
+    let holder = tempfile::tempdir().unwrap();
+    map_logic_script(&mut env, project.path(), holder.path());
+    let daemon = Foreground::start(&env);
+    runtime().block_on(async {
+        let mcp = env.mcp(project.path(), &["--read-only"]).await;
+        let change = json!({
+            "operation": "sync.write_script",
+            "input": { "path": LOGIC_SCRIPT, "content": "return 1\n" },
+            "expected_revision": file_revision_of(LOGIC_SCRIPT_SOURCE.as_bytes()),
+        });
+        let result = mcp.call("script_change", change).await;
+        assert_eq!(result.is_error, Some(true), "{result:?}");
+        let envelope = structured(&result);
+        assert_eq!(envelope["status"], "failed");
+        assert_eq!(envelope["errors"][0]["code"], "permission_denied");
+        mcp.close().await;
+    });
+    assert_eq!(
+        std::fs::read(project.path().join(LOGIC_SCRIPT)).unwrap(),
+        LOGIC_SCRIPT_SOURCE.as_bytes(),
+        "nothing written"
+    );
+    daemon.stop();
+}
+
+// PR 16 review, must-fix 2: a script write at the longest wait (30 s) whose sync tool never
+// delivers answers partially_applied with timeout through each front door's real read timeout
+// (the usual 30 s plus the wait), instead of the front door giving up first and saying the
+// outcome is unknown. Only a wait of 30 s proves that, since a shorter one ends inside the usual
+// 30 s, so the CLI's write and the MCP server's run at once, on two files of one project, against
+// one daemon: both still take their full 30 s, and the test takes about 30 s instead of a minute
+// (PR 16 re-review nit).
+#[test]
+fn mcp_tools_script_change_and_the_cli_at_the_longest_wait_are_partially_applied() {
+    const NEW_SCRIPT: &str = "scripts/ServerScriptService/LongWait.luau";
+    let mut env = Env::with_scenario("normal,sync_never");
+    let project = connected_project();
+    let folder = project.path();
+    let holder = tempfile::tempdir().unwrap();
+    map_logic_script(&mut env, folder, holder.path());
+    let daemon = Foreground::start(&env);
+    let p = arg(folder);
+    let cli_content = format!("-- edited\n{LOGIC_SCRIPT_SOURCE}");
+    let cli_input =
+        json!({ "path": LOGIC_SCRIPT, "content": cli_content, "wait_seconds": 30 }).to_string();
+    let expected = file_revision_of(LOGIC_SCRIPT_SOURCE.as_bytes());
+    let mcp_content = "return 'long wait'\n";
+    let (cli, mcp_took) = std::thread::scope(|scope| {
+        let cli = scope.spawn(|| {
+            let started = Instant::now();
+            let run = env.cli_within(
+                LONG_TIMEOUT,
+                &[
+                    "op",
+                    "run",
+                    "sync.write_script",
+                    "--write",
+                    "--json",
+                    "--input",
+                    &cli_input,
+                    "--expected-revision",
+                    &expected,
+                    "--project",
+                    &p,
+                ],
+            );
+            (run, started.elapsed())
+        });
+        let mcp_took = runtime().block_on(async {
+            let mcp = env.mcp(folder, &[]).await;
+            let change = json!({
+                "operation": "sync.write_script",
+                "input": { "path": NEW_SCRIPT, "content": mcp_content, "wait_seconds": 30 },
+            });
+            let started = Instant::now();
+            let result = mcp
+                .try_call_within(LONG_TIMEOUT, "script_change", change)
+                .await
+                .expect("script_change answered");
+            let took = started.elapsed();
+            assert_eq!(result.is_error, Some(false), "{result:?}");
+            let envelope = structured(&result);
+            assert_eq!(envelope["status"], "partially_applied", "{result:?}");
+            assert_eq!(envelope["errors"][0]["code"], "timeout");
+            assert_eq!(envelope["changes"][0]["state"], "written");
+            assert_eq!(envelope["changes"][0]["kind"], "created");
+            mcp.close().await;
+            took
+        });
+        (cli.join().unwrap(), mcp_took)
+    });
+    assert!(mcp_took >= Duration::from_secs(30), "{mcp_took:?}");
+    assert_eq!(
+        std::fs::read(folder.join(NEW_SCRIPT)).unwrap(),
+        mcp_content.as_bytes()
+    );
+
+    let (run, cli_took) = cli;
+    assert_eq!(run.code, 4, "{run:?}");
+    let envelope = run.envelope();
+    assert_eq!(
+        envelope.status,
+        betterstudio_protocol::Status::PartiallyApplied,
+        "{run:?}"
+    );
+    assert_eq!(
+        envelope.errors[0].code,
+        betterstudio_protocol::ErrorCode::Timeout
+    );
+    assert_eq!(
+        envelope.changes[0].state,
+        betterstudio_protocol::ChangeState::Written
+    );
+    assert!(cli_took >= Duration::from_secs(30), "{cli_took:?}");
+    assert_eq!(
+        std::fs::read(folder.join(LOGIC_SCRIPT)).unwrap(),
+        cli_content.as_bytes()
+    );
     daemon.stop();
 }
 
@@ -599,12 +732,15 @@ fn mcp_tools_describe_operation_gives_the_same_schemas_as_daemon_operations() {
 
 #[test]
 fn mcp_tools_side_effects_of_each_exposed_operation_match_its_tool() {
-    // A read-only tool holds only read-only operations; scene_change only changing ones.
+    // A read-only tool holds only read-only operations; scene_change and script_change only
+    // changing ones.
     let env = Env::new();
     let daemon = Foreground::start(&env);
     for d in operations(&env) {
         match mcp_family(&d) {
-            Some("scene_change") => assert_ne!(d.side_effects, SideEffects::ReadOnly),
+            Some("scene_change" | "script_change") => {
+                assert_ne!(d.side_effects, SideEffects::ReadOnly)
+            }
             Some(_) => assert_eq!(d.side_effects, SideEffects::ReadOnly, "{}", d.name.as_str()),
             None => {}
         }

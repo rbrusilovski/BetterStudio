@@ -1,0 +1,13 @@
+{
+  "arguments": {
+    "should_read_entire_file": true,
+    "studio_id": "<studio_id>",
+    "target_file": "Workspace.FixtureLab.Twins.Twin"
+  },
+  "elapsed_ms": 50,
+  "reply": {
+    "is_error": true,
+    "text": "sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Tools.ReadFileTool:59: Object at path is not a script type. Found: Part"
+  },
+  "tool": "script_read"
+}

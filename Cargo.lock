@@ -44,6 +44,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
+name = "betterstudio-adapter-filesystem"
+version = "0.0.0"
+dependencies = [
+ "betterstudio-adapter-filesystem",
+ "betterstudio-protocol",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "betterstudio-adapter-studio"
 version = "0.0.0"
 dependencies = [
@@ -62,6 +76,7 @@ dependencies = [
 name = "betterstudio-cli"
 version = "0.0.0"
 dependencies = [
+ "betterstudio-adapter-filesystem",
  "betterstudio-cli",
  "betterstudio-core",
  "betterstudio-protocol",
@@ -78,6 +93,7 @@ dependencies = [
 name = "betterstudio-core"
 version = "0.0.0"
 dependencies = [
+ "betterstudio-adapter-filesystem",
  "betterstudio-adapter-studio",
  "betterstudio-core",
  "betterstudio-protocol",

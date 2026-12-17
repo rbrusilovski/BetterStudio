@@ -54,3 +54,34 @@ claude mcp add --transport stdio betterstudio -- betterstudio mcp --project <abs
 - Add `--read-only` after `mcp` for a server that can only read.
 
 Check it with `claude mcp get betterstudio` (or `claude mcp list`), and inside Claude Code with `/mcp`. Remove it with `claude mcp remove betterstudio`. The server starts the BetterStudio daemon if none is running; the daemon keeps running after Claude Code exits, until `betterstudio daemon stop` (not yet verified on Windows when `betterstudio mcp` itself started the daemon: [`sdk/cli/LIVE.md`](../sdk/cli/LIVE.md) step 8 checks it).
+
+## Set up script sync
+
+BetterStudio changes a script by writing its file in your project folder; a sync tool that **you** install and run carries the file into Studio. BetterStudio never installs, starts or stops Rojo or Script Sync, never writes a script's text into Studio itself, and never saves or publishes the place ([decision 0009](decisions/0009-script-sync.md)). It reads the mapping in this order: `.betterstudio/sync.json`, then a Rojo `default.project.json` in the project folder, otherwise no tool.
+
+**Roblox Studio's Script Sync.** Script Sync keeps its mapping inside the place, where BetterStudio can't read it, so declare it once per clone:
+
+1. In Studio's Explorer, right-click the instance to sync (a service such as `ServerScriptService` works), choose **Script Sync > Sync to…**, and pick a folder inside the game folder with **Save to Folder**, for example `scripts/`.
+2. Script Sync creates a folder named after the instance **inside** the folder you picked (`scripts/ServerScriptService/`). That inner folder is the one to map:
+
+   ```sh
+   betterstudio sync map scripts/ServerScriptService ServerScriptService
+   ```
+
+   It shows what it will write and asks first; `--yes` skips the question (and is needed with `--json` or without a terminal). It writes only `.betterstudio/sync.json`, which Git ignores, and warns when the folder's last part isn't the instance's name, which usually means you mapped the folder you picked instead of the one Script Sync created. Run it again with the same folder to change its Studio path.
+
+**Rojo.** A Rojo project needs no `sync map`: BetterStudio reads `default.project.json` in the game folder as it is. Run `rojo serve` and connect Rojo's Studio plugin yourself.
+
+Then `betterstudio sync status` lists each mapped script file, and `betterstudio op run sync.check` compares them with the open place. The states BetterStudio reports, from least to most (it never says `verified` for a script):
+
+| State | Meaning |
+|---|---|
+| `written` | The file on disk changed; Studio doesn't hold the text yet (`not_synced_yet`). Is the sync tool running? |
+| `synced` | Studio's script holds the file's text, but it won't run as mapped: `disabled`, `wrong_class` or `wrong_run_context` says why |
+| `integrated` | Studio's script holds the file's text and is the class, run context and enabled state the mapping says |
+| `studio_differs` | Studio holds other text, such as an edit a person made in Studio; BetterStudio's writes to that file stop with `stale_revision` until the two agree |
+| `missing_in_studio` | The mapping names a script Studio doesn't have |
+| `unmapped` | A Luau file the mapping doesn't place |
+| `not_checked` | Studio wasn't read (no Studio chosen, or it couldn't be reached); revisions and Git state are still reported |
+
+Through `betterstudio mcp`, `sync.check` is in the `project` tool and `sync.write_script` is the `script_change` tool. A write waits for the sync tool (10 seconds by default, at most 30); if the tool doesn't deliver in time, the result is `partially_applied` (the file stays written) and the CLI exits 4. Take a change back with Git, or with Studio's own undo for what the sync tool applied.

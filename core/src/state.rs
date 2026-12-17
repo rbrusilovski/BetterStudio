@@ -8,6 +8,7 @@ use std::time::Instant;
 use betterstudio_protocol::{OperationError, SessionId};
 
 use crate::ops::studio::StudioHost;
+use crate::ops::sync::memory::ScriptMemory;
 use crate::session::SessionTable;
 
 /// The daemon's version, as `daemon.status` and the handshake report it.
@@ -71,6 +72,7 @@ pub struct DaemonState {
     sessions: Arc<SessionTable>,
     shutdown: ShutdownFlag,
     studio: StudioHost,
+    scripts: ScriptMemory,
 }
 
 impl DaemonState {
@@ -92,12 +94,19 @@ impl DaemonState {
             sessions,
             shutdown,
             studio,
+            scripts: ScriptMemory::default(),
         }
     }
 
     /// The daemon's Studio adapter. Nothing in it runs until a `studio.*` operation needs it.
     pub fn studio(&self) -> &StudioHost {
         &self.studio
+    }
+
+    /// What the daemon remembers about script files: last states, its own pending writes and
+    /// each project's write lock (decision 0009 rules 8, 9 and 11). In memory only.
+    pub fn scripts(&self) -> &ScriptMemory {
+        &self.scripts
     }
 
     /// Stops the daemon for the project session `id`, only if it is the only session open

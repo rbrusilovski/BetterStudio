@@ -1,0 +1,44 @@
+{
+  "case": "inspect_instance scripts",
+  "what": "inspect_instance of the fixture's ModuleScript, enabled Script and disabled Script (D5). FixtureDoor's Source was cut by Studio itself ('... (truncated)'), as recorded.",
+  "source": {
+    "file": "roadmap/plans/phase-1-script-sync/evidence/diagnostic-macos-2026-12-15/1-plain/09-inspect_instance-FixtureDoorLogic.json",
+    "also": [
+      "roadmap/plans/phase-1-script-sync/evidence/diagnostic-macos-2026-12-15/1-plain/10-inspect_instance-FixtureDoor.json",
+      "roadmap/plans/phase-1-script-sync/evidence/diagnostic-macos-2026-12-15/1-plain/11-inspect_instance-UnitTestRunner.json"
+    ]
+  },
+  "copied": "Copied for roadmap 1.6 (decision 0009 rule 7) from Rik's live diagnostic on macOS, Studio 0.750.0.7502041, 2026-12-15. The evidence's <studio_id> placeholder is written <studio-id-1>, as in this folder's other files; nothing else changed unless 'note' says so.",
+  "replies": [
+    {
+      "tool": "inspect_instance",
+      "is_error": false,
+      "text": "{\"path\":\"ServerScriptService.FixtureDoorLogic\",\"name\":\"FixtureDoorLogic\",\"className\":\"ModuleScript\",\"uniqueId\":\"54312ab6-a00e-6fc0-0b30-90f9000008f4\",\"children\":{\"immediateChildren\":[],\"totalDescendants\":0,\"childrenCount\":0},\"properties\":{\"Capabilities\":\"\",\"Source\":\"--!strict\\n-- The fixture door's rules as pure functions, so ServerStorage.UnitTest can test them without a playtest\\n-- (BetterStudio fixture-place/1).\\nlocal FixtureDoorLogic = {}\\n\\n-- The door's open position: closed, raised by liftStuds along world Y, with the same rotation.\\nfunction FixtureDoorLogic.openCFrame(closed: CFrame, liftStuds: number): CFrame\\n\\tif liftStuds <= 0 then\\n\\t\\terror(`liftStuds must be positive, got {liftStuds}`)\\n\\tend\\n\\treturn closed + Vector3.new(0, liftStuds, 0)\\nend\\n\\n-- Whether a player standing at playerPosition may use the door. No position (no character) never may.\\nfunction FixtureDoorLogic.canUse(doorPosition: Vector3, playerPosition: Vector3?, maxDistance: number): boolean\\n\\tif playerPosition == nil then\\n\\t\\treturn false\\n\\tend\\n\\treturn (playerPosition - doorPosition).Magnitude <= maxDistance\\nend\\n\\nreturn FixtureDoorLogic\\n\",\"Sandboxed\":false,\"UniqueId\":\"54312ab6-a00e-6fc0-0b30-90f9000008f4\",\"Archivable\":true}}",
+      "field": "door_logic",
+      "arguments": {
+        "path": "ServerScriptService.FixtureDoorLogic",
+        "studio_id": "<studio-id-1>"
+      }
+    },
+    {
+      "tool": "inspect_instance",
+      "is_error": false,
+      "text": "{\"path\":\"ServerScriptService.FixtureDoor\",\"name\":\"FixtureDoor\",\"className\":\"Script\",\"uniqueId\":\"54312ab6-a00e-6fc0-0b30-90f9000008f6\",\"children\":{\"immediateChildren\":[],\"totalDescendants\":0,\"childrenCount\":0},\"properties\":{\"Enabled\":true,\"Capabilities\":\"\",\"Disabled\":false,\"RunContext\":\"Enum.RunContext.Legacy\",\"Sandboxed\":false,\"UniqueId\":\"54312ab6-a00e-6fc0-0b30-90f9000008f6\",\"Archivable\":true,\"Source\":\"--!strict\\n-- The fixture door, on the server (BetterStudio fixture-place/1). A player within reach presses E: the door rises\\n-- for a few seconds and OpenCount goes up by one. The server checks the distance itself instead of trusting the\\n-- prompt, and ignores presses while the door is open.\\nlocal ReplicatedStorage = game:GetService(\\\"ReplicatedStorage\\\")\\nlocal ServerScriptService = game:GetService(\\\"ServerScriptService\\\")\\nlocal Workspace = game:GetService(\\\"Workspace\\\")\\n\\nlocal DoorConfig = require(ReplicatedStorage:WaitForChild(\\\"FixtureShared\\\"):WaitForChild(\\\"DoorConfig\\\"))\\nlocal FixtureDoorLogic = require(ServerScriptService:WaitForChild(\\\"FixtureDoorLogic\\\"))\\n\\nlocal door = Workspace:WaitForChild(\\\"FixtureLab\\\"):WaitForChild(\\\"Door\\\") :: BasePart\\nlocal prompt = door:WaitForChild(\\\"Prompt\\\") :: ProximityPrompt\\nlocal openCount = door:WaitForChild(\\\"OpenCount\\\") :: IntValue\\nlocal closed = door.CFrame\\nlocal isOpen = false\\n\\nlocal function rootPosition(player: Player): Vector3?\\n\\tlocal character = player.Cha... (truncated)\"}}",
+      "field": "door",
+      "arguments": {
+        "path": "ServerScriptService.FixtureDoor",
+        "studio_id": "<studio-id-1>"
+      }
+    },
+    {
+      "tool": "inspect_instance",
+      "is_error": false,
+      "text": "{\"path\":\"ServerScriptService.UnitTestRunner\",\"name\":\"UnitTestRunner\",\"className\":\"Script\",\"uniqueId\":\"54312ab6-a00e-6fc0-0b30-90f9000008f9\",\"children\":{\"immediateChildren\":[],\"totalDescendants\":0,\"childrenCount\":0},\"properties\":{\"Enabled\":false,\"Capabilities\":\"\",\"Disabled\":true,\"RunContext\":\"Enum.RunContext.Legacy\",\"Sandboxed\":false,\"UniqueId\":\"54312ab6-a00e-6fc0-0b30-90f9000008f9\",\"Archivable\":true,\"Source\":\"--!strict\\n-- Disabled on purpose, so tests run only when asked (BetterStudio fixture-place/1). During a playtest, run this on\\n-- the server, for example through Studio's MCP execute_luau with datamodel \\\"Server\\\":\\n--   return require(game:GetService(\\\"ServerStorage\\\").UnitTest.RunUnitTest)(nil, 5)\\n-- or enable this script before pressing Play.\\nlocal ServerStorage = game:GetService(\\\"ServerStorage\\\")\\nlocal RunUnitTest = require(ServerStorage:WaitForChild(\\\"UnitTest\\\"):WaitForChild(\\\"RunUnitTest\\\"))\\nRunUnitTest()\\n\"}}",
+      "field": "unit_test_runner",
+      "arguments": {
+        "path": "ServerScriptService.UnitTestRunner",
+        "studio_id": "<studio-id-1>"
+      }
+    }
+  ]
+}

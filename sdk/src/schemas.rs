@@ -13,9 +13,12 @@ use std::path::Path;
 use betterstudio_protocol::channel::{ControlHello, Hello, HelloReply};
 use betterstudio_protocol::{
     OperationDescriptor, OperationList, OperationResult, ProjectFile, Request, StudioChoice,
+    SyncFile,
 };
 
-use crate::frontdoor::reports::{ConnectReport, DaemonReport, DoctorReport, ErrorReport};
+use crate::frontdoor::reports::{
+    ConnectReport, DaemonReport, DoctorReport, ErrorReport, SyncMapReport,
+};
 
 /// File name suffix of every generated schema file.
 pub const SCHEMA_SUFFIX: &str = ".schema.json";
@@ -33,7 +36,8 @@ pub struct SchemaEntry {
 /// Every type whose JSON Schema is published in `sdk/schemas/`: the request and result envelope
 /// (spec §13.3, decision 0005), the project identity file (decision 0006 rule 6), the operation
 /// descriptor (decision 0006 rule 9), the channel's handshake frames (decision 0006 rule 4), the
-/// remembered Studio and the front doors' `--json` objects (decision 0008 rules 5, 8 and 9).
+/// remembered Studio and the front doors' `--json` objects (decision 0008 rules 5, 8 and 9), and
+/// the declared sync mapping and `sync map`'s report (decision 0009 rules 3 and 13).
 pub fn registry() -> Vec<SchemaEntry> {
     vec![
         SchemaEntry {
@@ -76,6 +80,12 @@ pub fn registry() -> Vec<SchemaEntry> {
             name: "studio-choice",
             schema: input_schema::<StudioChoice>(),
         },
+        // `.betterstudio/sync.json`: written by `betterstudio sync map`, read by the daemon's
+        // filesystem adapter, so the schema says what it accepts (decision 0009 rule 3).
+        SchemaEntry {
+            name: "sync-mapping",
+            schema: input_schema::<SyncFile>(),
+        },
         // `daemon.operations`' output, and what `betterstudio op list --json` prints.
         SchemaEntry {
             name: "operation-list",
@@ -95,6 +105,11 @@ pub fn registry() -> Vec<SchemaEntry> {
         SchemaEntry {
             name: "daemon-report",
             schema: output_schema::<DaemonReport>(),
+        },
+        // What `betterstudio sync map --json` prints.
+        SchemaEntry {
+            name: "sync-map-report",
+            schema: output_schema::<SyncMapReport>(),
         },
         // What a `betterstudio` command prints with `--json` when it fails before it has
         // anything else to print.

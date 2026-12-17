@@ -1,0 +1,536 @@
+//! `sync.write_script` (decision 0009 rules 8, 9 and 11): writes one script file after a conflict
+//! check, waits for the project's sync tool to bring it into Studio, and reports the change in the
+//! state it reached.
+//!
+//! In order: resolve and check the path and its mapping; check the file is at
+//! `expected_revision`; check Studio's copy doesn't differ from the file (unless it is merely
+//! behind a write this daemon made); a dry run stops here; write through a temporary file and a
+//! rename; then read Studio back every 250 ms until it has the new text or `wait_seconds` pass,
+//! and check the script is integrated. The file check, the Studio check and the rename run under
+//! the project's write lock; the wait runs outside it. BetterStudio never writes the script's
+//! source into Studio itself, never calls `execute_luau`, and never marks a change `verified`.
+
+use std::time::{Duration, Instant, SystemTime};
+
+use betterstudio_adapter_filesystem::revision::{normalise_for_compare, normalised_digest};
+use betterstudio_adapter_filesystem::{
+    Comparison, MappedScript, Mapping, RootCheck, WriteError, WriteOutcome, compare, prepare_write,
+};
+use betterstudio_adapter_studio::ScriptSource;
+use betterstudio_adapter_studio::scripts::Integration;
+use betterstudio_protocol::{
+    Acknowledgement, Change, ChangeKind, ChangeState, DurationClass, ErrorCode, OperationError,
+    ResourceId, ResourceKind, ResourceRef, Revision, SideEffects, Warning,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::memory::{Prior, Seen, Written};
+use super::scripts::{Readback, behind, code_name};
+use crate::permissions::FILE_KIND;
+use crate::registry::{Context, Handler, OperationInfo, Outcome};
+
+/// How often Studio is read back while waiting (0009 rule 9).
+pub const POLL: Duration = Duration::from_millis(250);
+
+/// `wait_seconds` when it is left out.
+pub const DEFAULT_WAIT_SECONDS: u32 = 10;
+
+/// The most `wait_seconds` may be. The front doors' `MAX_SCRIPT_WAIT_SECONDS` is the same number;
+/// a test in `betterstudio-cli` checks they agree.
+pub const MAX_WAIT_SECONDS: u32 = 30;
+
+/// What `sync.write_script` takes, with the envelope's `expected_revision` (the file's revision
+/// from `sync.check`; leave it out only to create a new file), `dry_run` and `idempotency_key`.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WriteScriptInput {
+    /// The Studio to check and read back from, from `studio.probe`. The front doors fill it from
+    /// `.betterstudio/studio.json` when it is left out. Without one the file is still written,
+    /// and the result is `partially_applied` with `not_connected` (`no_studio_chosen`).
+    #[serde(default)]
+    pub studio_id: Option<String>,
+    /// The script file, relative to the project folder. It must be a file the project's sync
+    /// tool maps to a Studio script.
+    pub path: String,
+    /// The file's whole new text.
+    pub content: String,
+    /// How long to wait for Studio to get the change, in seconds: default 10, at most 30; 0
+    /// reads Studio back once, straight after the write.
+    #[serde(default)]
+    pub wait_seconds: Option<u32>,
+}
+
+/// What `sync.write_script` returns.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct WriteScriptOutput {
+    /// The file, relative to the project folder, with `/`.
+    pub path: String,
+    /// The Studio script it maps to, as a dot path.
+    pub studio_path: String,
+    /// The class its name implies.
+    pub class_name: String,
+    /// The `RunContext` its name implies, where the tool's naming gives one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_context: Option<String>,
+    /// The file's revision now: the new one once written, the old one (if any) otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<Revision>,
+    /// How far the change got: `planned`, `written`, `synced`, `integrated` or `unknown`.
+    pub state: ChangeState,
+    /// Why it stopped there: `disabled`, `wrong_class` or `wrong_run_context` (synced, not
+    /// integrated); `not_synced_yet`, `no_studio_chosen` or an error code (written).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Whether Studio's copy was checked before the write.
+    pub studio_checked: bool,
+}
+
+/// `sync.write_script`.
+#[derive(Debug, Clone, Copy)]
+pub struct SyncWriteScript;
+
+impl Handler for SyncWriteScript {
+    type Input = WriteScriptInput;
+    type Output = WriteScriptOutput;
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "sync.write_script",
+            version: 1,
+            description: "Writes one script file of the project after checking it is still at \
+                          expected_revision and that Studio's copy hasn't changed, then waits \
+                          (wait_seconds, default 10, at most 30) for the project's sync tool \
+                          (Rojo or Script Sync, which the person runs) to bring it into Studio. \
+                          The change reports how far it got: written (on disk; Studio hasn't got \
+                          it: partially_applied with timeout, run sync.check later), synced \
+                          (Studio's source matches, read back) or integrated (synced, in place, \
+                          right class, enabled). A conflict is stale_revision and writes \
+                          nothing. Get the revision from sync.check first; leave it out only to \
+                          create a new file. Never writes into Studio itself, never saves the \
+                          place, never reports a change as verified.",
+            side_effects: SideEffects::ChangesProject,
+            duration: DurationClass::Seconds,
+            cost: "One file write in the project. Studio calls as sync.check for one script \
+                   (script_read, inspect_instance, search_game_tree), then the same three calls \
+                   for each 250 ms poll while waiting; no execute_luau, so no undo waypoint from \
+                   BetterStudio (the sync tool's own edit in Studio may add one). A dry run \
+                   writes nothing.",
+            needs_editor: true,
+        }
+    }
+
+    fn run(
+        &self,
+        ctx: &Context<'_>,
+        input: WriteScriptInput,
+    ) -> Result<Outcome<WriteScriptOutput>, OperationError> {
+        let wait = input.wait_seconds.unwrap_or(DEFAULT_WAIT_SECONDS);
+        if wait > MAX_WAIT_SECONDS {
+            return Err(OperationError {
+                code: ErrorCode::InvalidRequest,
+                message: format!(
+                    "wait_seconds is at most {MAX_WAIT_SECONDS}; run sync.check later to see \
+                     whether a change reached Studio"
+                ),
+                resource: None,
+                details: Some(json!({ "reason": "wait_too_long", "wait_seconds": wait })),
+                retriable: false,
+            });
+        }
+        let session = ctx.project_session()?;
+        let project_id = session.project_id();
+        let roots = session.project().roots();
+        // Step 1: the path, inside the roots and the session's scope, and its mapping.
+        ctx.resolve_path(&input.path)?;
+        let resolved = RootCheck::resolve(roots, &input.path)
+            .map_err(|refusal| refusal.to_operation_error(&input.path))?;
+        let resource = file_resource(&resolved.relative)?;
+        let planned_kind = if resolved.path.exists() {
+            ChangeKind::Modified
+        } else {
+            ChangeKind::Created
+        };
+        let mapping = Mapping::load(roots).map_err(|err| err.to_operation_error())?;
+
+        let host = ctx.daemon().studio();
+        let memory = ctx.daemon().scripts();
+        let lock = memory.write_lock(project_id);
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+
+        // Step 2: the file check.
+        let expected = ctx.request().expected_revision.as_ref();
+        let prepared = match prepare_write(roots, &mapping, &input.path, expected) {
+            Ok(prepared) => prepared,
+            Err(err) => return Ok(refused(&resource, planned_kind, &err)),
+        };
+        let path = prepared.path().to_string();
+        let script = prepared.script().clone();
+        let before = prepared.revision_before().cloned();
+        let kind = if before.is_some() {
+            ChangeKind::Modified
+        } else {
+            ChangeKind::Created
+        };
+        let report = Report {
+            resource: resource.clone(),
+            kind,
+            path: path.clone(),
+            script: script.clone(),
+            before: before.clone(),
+        };
+        let replaced = match prepared.current_bytes() {
+            None => Prior::Created,
+            Some(bytes) => match std::str::from_utf8(bytes) {
+                Ok(text) => Prior::Text(normalised_digest(text)),
+                Err(_) => Prior::NotUtf8,
+            },
+        };
+
+        // Step 3: Studio's copy, when a Studio is named and answers. `still_behind` says
+        // whether Studio may still be behind an earlier write of this daemon to this file (rule
+        // 8): then this write keeps that write's replaced texts, so Studio catching up one
+        // write at a time isn't taken for a person's edit (PR 16 review, must-fix 1). It is
+        // also assumed when Studio wasn't read, since nothing showed Studio got the earlier
+        // write; `behind` still needs the file to be at that write's revision.
+        let mut warnings = Vec::new();
+        let pending = memory.pending_write(project_id, &path);
+        let (studio_checked, still_behind) = match &input.studio_id {
+            None => (false, true),
+            Some(studio_id) => match Readback::read(host, studio_id, &script.studio_path) {
+                Readback::Script(source) => {
+                    let lagging = behind(pending.as_ref(), before.as_ref(), Some(&source.source));
+                    let conflict = match prepared.current_bytes() {
+                        Some(bytes) => (compare(bytes, &source.source) != Comparison::Matches
+                            && !lagging)
+                            .then_some("studio_differs"),
+                        None => (normalise_for_compare(&source.source)
+                            != normalise_for_compare(&input.content))
+                        .then_some("studio_has_script"),
+                    };
+                    if let Some(reason) = conflict {
+                        return Ok(report.studio_conflict(reason));
+                    }
+                    (true, lagging)
+                }
+                Readback::Missing => (true, behind(pending.as_ref(), before.as_ref(), None)),
+                Readback::Failed(err) => {
+                    warnings.push(Warning {
+                        message: format!(
+                            "Studio wasn't checked before the write ({}: {}); only the file's \
+                             revision was",
+                            code_name(err.code),
+                            err.message
+                        ),
+                        resource: Some(resource.clone()),
+                    });
+                    (false, true)
+                }
+            },
+        };
+        let carried = match &pending {
+            Some(pending) if still_behind && before.as_ref() == Some(&pending.revision) => {
+                pending.priors.clone()
+            }
+            _ => Vec::new(),
+        };
+
+        // Step 4: a dry run stops here.
+        if ctx.dry_run() {
+            let mut outcome = report.outcome(ChangeState::Planned, None, None, studio_checked);
+            outcome.warnings = warnings;
+            return Ok(outcome);
+        }
+
+        // Step 5: the write, still under the lock.
+        let after = match prepared.commit(roots, &input.content) {
+            Err(err) => return Ok(refused(&resource, kind, &err)),
+            Ok(WriteOutcome::Unknown { reason, .. }) => {
+                let mut outcome = report.outcome(ChangeState::Unknown, None, None, studio_checked);
+                outcome.errors.push(OperationError {
+                    code: ErrorCode::Internal,
+                    message: format!(
+                        "the file was replaced but its new contents couldn't be confirmed \
+                         ({reason}); read it (sync.check) before writing again"
+                    ),
+                    resource: Some(resource.clone()),
+                    details: Some(json!({ "path": path, "reason": "write_unconfirmed" })),
+                    retriable: false,
+                });
+                outcome.warnings = warnings;
+                return Ok(outcome);
+            }
+            Ok(WriteOutcome::Written { revision_after, .. }) => revision_after,
+        };
+        let written = Written::new(after.clone(), carried, replaced);
+        memory.record_write(project_id, &path, written.clone());
+        drop(guard);
+
+        // Step 6: wait for Studio, outside the lock.
+        let remember = |state: ChangeState, reason: Option<&str>| {
+            memory.observe(
+                project_id,
+                &path,
+                Seen {
+                    state: state_name(state).to_string(),
+                    reason: reason.map(str::to_string),
+                    revision: Some(after.clone()),
+                    at: SystemTime::now(),
+                },
+            );
+        };
+        let Some(studio_id) = &input.studio_id else {
+            remember(ChangeState::Written, Some("no_studio_chosen"));
+            let mut outcome = report.written(&after, "no_studio_chosen", studio_checked);
+            outcome.errors.push(OperationError {
+                code: ErrorCode::NotConnected,
+                message: "the file is written, but no Studio is chosen, so BetterStudio can't \
+                          see whether it reached Studio: run `betterstudio connect`, then \
+                          sync.check"
+                    .to_string(),
+                resource: Some(resource.clone()),
+                details: Some(json!({ "reason": "no_studio_chosen" })),
+                retriable: false,
+            });
+            outcome.warnings = warnings;
+            return Ok(outcome);
+        };
+        let deadline = Instant::now() + Duration::from_secs(u64::from(wait));
+        let stop = loop {
+            let started = Instant::now();
+            match Readback::read(host, studio_id, &script.studio_path) {
+                Readback::Script(source) => {
+                    if compare(input.content.as_bytes(), &source.source) == Comparison::Matches {
+                        break Waited::Synced(source);
+                    }
+                    if !behind(Some(&written), Some(&after), Some(&source.source)) {
+                        break Waited::Failed(OperationError {
+                            code: ErrorCode::StaleRevision,
+                            message: "the file is written, but while waiting, Studio's copy \
+                                      changed to text that is neither the new file nor the text \
+                                      it replaced: someone edited the script in Studio. Nothing \
+                                      more was done; resolve it before writing again"
+                                .to_string(),
+                            resource: Some(resource.clone()),
+                            details: Some(json!({
+                                "reason": "studio_differs",
+                                "path": path,
+                                "studio_path": script.studio_path,
+                            })),
+                            retriable: false,
+                        });
+                    }
+                }
+                Readback::Missing => {}
+                Readback::Failed(err) => break Waited::Failed(err),
+            }
+            if started >= deadline {
+                break Waited::Failed(OperationError {
+                    code: ErrorCode::Timeout,
+                    message: format!(
+                        "the file is written; Studio hasn't got it yet (waited {wait} s); run \
+                         sync.check later"
+                    ),
+                    resource: Some(resource.clone()),
+                    details: Some(json!({ "reason": "not_synced", "wait_seconds": wait })),
+                    retriable: true,
+                });
+            }
+            std::thread::sleep(POLL);
+        };
+
+        let mut outcome = match stop {
+            Waited::Synced(source) => {
+                memory.clear_write(project_id, &path, &after);
+                let (state, reason) = integration(&source, &script);
+                remember(state, reason.as_deref());
+                let mut outcome =
+                    report.outcome(state, Some(after.clone()), reason.clone(), studio_checked);
+                outcome.acknowledgement = Acknowledgement::Readback;
+                if let Some(reason) = reason {
+                    warnings.push(Warning {
+                        message: format!(
+                            "Studio has the new text, but the script isn't integrated: {reason} \
+                             (the write and the sync both happened; this is the script's own \
+                             state in Studio)"
+                        ),
+                        resource: Some(resource.clone()),
+                    });
+                }
+                outcome
+            }
+            Waited::Failed(err) => {
+                let reason = if err.code == ErrorCode::Timeout {
+                    "not_synced_yet".to_string()
+                } else {
+                    code_name(err.code)
+                };
+                remember(ChangeState::Written, Some(&reason));
+                let mut outcome = report.written(&after, &reason, studio_checked);
+                outcome.errors.push(err);
+                outcome
+            }
+        };
+        outcome.warnings = warnings;
+        Ok(outcome)
+    }
+}
+
+/// How the wait ended.
+enum Waited {
+    Synced(Box<ScriptSource>),
+    Failed(OperationError),
+}
+
+/// Whether a synced script is integrated: its state and, when not, why (0009 rule 8).
+fn integration(source: &ScriptSource, script: &MappedScript) -> (ChangeState, Option<String>) {
+    match source.integration(
+        script.class.as_str(),
+        script.run_context.map(|rc| rc.as_str()),
+    ) {
+        Ok(Integration::Integrated) => (ChangeState::Integrated, None),
+        Ok(Integration::NotIntegrated { reason }) => {
+            (ChangeState::Synced, Some(reason.code().to_string()))
+        }
+        Err(err) => (ChangeState::Synced, Some(code_name(err.code))),
+    }
+}
+
+/// A change state's name.
+fn state_name(state: ChangeState) -> &'static str {
+    match state {
+        ChangeState::Planned => "planned",
+        ChangeState::Written => "written",
+        ChangeState::Synced => "synced",
+        ChangeState::Integrated => "integrated",
+        ChangeState::Verified => "verified",
+        ChangeState::Unknown => "unknown",
+    }
+}
+
+/// A file as a resource: kind `file`, its path relative to the project folder.
+fn file_resource(relative: &str) -> Result<ResourceRef, OperationError> {
+    Ok(ResourceRef {
+        kind: ResourceKind::parse(FILE_KIND).expect("a valid kind"),
+        id: ResourceId::parse(relative).map_err(|err| OperationError {
+            code: ErrorCode::InvalidRequest,
+            message: format!("the path can't name a resource: {err}"),
+            resource: None,
+            details: None,
+            retriable: false,
+        })?,
+    })
+}
+
+/// A write refused before anything was written: `failed`, the change `planned`.
+fn refused(
+    resource: &ResourceRef,
+    kind: ChangeKind,
+    err: &WriteError,
+) -> Outcome<WriteScriptOutput> {
+    let mut outcome = Outcome::empty();
+    outcome.changes.push(Change {
+        resource: resource.clone(),
+        kind,
+        state: ChangeState::Planned,
+    });
+    if let WriteError::Stale {
+        current: Some(current),
+        ..
+    } = err
+    {
+        outcome.revision_before = Some(current.clone());
+    }
+    outcome.errors.push(OperationError {
+        resource: Some(resource.clone()),
+        ..err.to_operation_error()
+    });
+    outcome
+}
+
+/// What every outcome of one write names.
+struct Report {
+    resource: ResourceRef,
+    kind: ChangeKind,
+    path: String,
+    script: MappedScript,
+    before: Option<Revision>,
+}
+
+impl Report {
+    fn outcome(
+        &self,
+        state: ChangeState,
+        after: Option<Revision>,
+        reason: Option<String>,
+        studio_checked: bool,
+    ) -> Outcome<WriteScriptOutput> {
+        let mut outcome = Outcome::output(WriteScriptOutput {
+            path: self.path.clone(),
+            studio_path: self.script.studio_path.clone(),
+            class_name: self.script.class.as_str().to_string(),
+            run_context: self.script.run_context.map(|rc| rc.as_str().to_string()),
+            revision: after.clone().or_else(|| self.before.clone()),
+            state,
+            reason,
+            studio_checked,
+        });
+        outcome.changes.push(Change {
+            resource: self.resource.clone(),
+            kind: self.kind,
+            state,
+        });
+        outcome.revision_before = self.before.clone();
+        outcome.revision_after = after;
+        outcome
+    }
+
+    /// The file is written and confirmed on disk; Studio's side is open: acknowledgement
+    /// `destination` (0009 rule 9).
+    fn written(
+        &self,
+        after: &Revision,
+        reason: &str,
+        studio_checked: bool,
+    ) -> Outcome<WriteScriptOutput> {
+        let mut outcome = self.outcome(
+            ChangeState::Written,
+            Some(after.clone()),
+            Some(reason.to_string()),
+            studio_checked,
+        );
+        outcome.acknowledgement = Acknowledgement::Destination;
+        outcome
+    }
+
+    /// Studio's copy conflicts with the file: `failed`, `stale_revision`, nothing written.
+    fn studio_conflict(&self, reason: &str) -> Outcome<WriteScriptOutput> {
+        let mut outcome = self.outcome(ChangeState::Planned, None, None, true);
+        let message = match reason {
+            "studio_has_script" => format!(
+                "Studio already has a script at {} whose text isn't this content, and the file \
+                 doesn't exist: nothing was written. Read it (sync.check) and resolve it first",
+                self.script.studio_path
+            ),
+            _ => format!(
+                "Studio's copy of {} differs from the file, so someone may have edited it in \
+                 Studio: nothing was written. Read it (sync.check) and resolve it first",
+                self.script.studio_path
+            ),
+        };
+        outcome.errors.push(OperationError {
+            code: ErrorCode::StaleRevision,
+            message,
+            resource: Some(self.resource.clone()),
+            details: Some(json!({
+                "reason": reason,
+                "path": self.path,
+                "studio_path": self.script.studio_path,
+                "current_revision": self.before,
+            })),
+            retriable: false,
+        });
+        outcome
+    }
+}

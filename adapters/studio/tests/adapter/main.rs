@@ -6,8 +6,10 @@
 mod connection;
 mod contract;
 mod fake;
+mod fake_sync;
 mod probe;
 mod read;
 mod revisions;
+mod scripts;
 mod support;
 mod write;

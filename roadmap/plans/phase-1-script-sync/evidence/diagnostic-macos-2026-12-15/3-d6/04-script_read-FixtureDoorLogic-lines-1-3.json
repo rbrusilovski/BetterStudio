@@ -1,0 +1,14 @@
+{
+  "arguments": {
+    "end_line_one_indexed_inclusive": 3,
+    "start_line_one_indexed": 1,
+    "studio_id": "<studio_id>",
+    "target_file": "ServerScriptService.FixtureDoorLogic"
+  },
+  "elapsed_ms": 46,
+  "reply": {
+    "is_error": true,
+    "text": "sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Tools.ReadFileTool:43: `start_line_one_indexed`/`end_line_one_indexed_inclusive` cannot be used when `should_read_entire_file` is true (it defaults to true when omitted), because the line range would be ignored. To read only that range, call again with `should_read_entire_file` set to false. To read the entire script, omit the line range."
+  },
+  "tool": "script_read"
+}

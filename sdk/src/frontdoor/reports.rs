@@ -6,7 +6,9 @@
 //! prints [`betterstudio_protocol::OperationList`] and `op describe` one
 //! [`betterstudio_protocol::OperationDescriptor`].
 
-use betterstudio_protocol::{AccessLevel, ErrorCode, OperationError, SideEffects, StudioChoice};
+use betterstudio_protocol::{
+    AccessLevel, ErrorCode, OperationError, SideEffects, StudioChoice, SyncFile, SyncFolder,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -142,6 +144,22 @@ pub struct ConnectReport {
     /// Why `connect` stopped, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorBody>,
+}
+
+/// What `betterstudio sync map --json` prints (decision 0009 rule 13).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SyncMapReport {
+    /// The file written, relative to the project folder: `.betterstudio/sync.json`.
+    pub file: String,
+    /// The folder this run added or replaced.
+    pub folder: SyncFolder,
+    /// Whether it replaced an entry with the same `dir`.
+    pub replaced: bool,
+    /// The whole mapping as written.
+    pub mapping: SyncFile,
+    /// Things the person should check, such as a `dir` whose last part isn't the Studio
+    /// instance's name, or a folder that doesn't exist yet.
+    pub warnings: Vec<String>,
 }
 
 /// Which `betterstudio daemon` command printed a [`DaemonReport`].

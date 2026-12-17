@@ -1,0 +1,8 @@
+{
+  "format_version": 1,
+  "tool": "script_sync",
+  "folders": [
+    { "dir": "src/server", "studio_path": "ServerScriptService.Server" },
+    { "dir": "src/client", "studio_path": "StarterPlayer.StarterPlayerScripts" }
+  ]
+}

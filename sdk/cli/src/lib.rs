@@ -59,6 +59,7 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Doctor(args) => doctor::run(out, args).await,
         Command::Connect(args) => connect::run(out, args).await,
         Command::Sync(SyncCommand::Status(args)) => sync::run(out, args).await,
+        Command::Sync(SyncCommand::Map(args)) => sync::map(out, args),
         Command::Daemon(DaemonCommand::Run) => unreachable!("handled before the runtime starts"),
         Command::Daemon(DaemonCommand::Start) => daemon::start(out).await,
         Command::Daemon(DaemonCommand::Stop) => daemon::stop(out).await,
@@ -99,6 +100,17 @@ mod tests {
         assert_eq!(
             betterstudio_sdk::frontdoor::studio::CONFIG_DIR,
             betterstudio_core::project::CONFIG_DIR
+        );
+    }
+
+    /// The front doors' read timeout allows for the daemon's longest `sync.write_script` wait
+    /// (decision 0009 rule 9). The sdk can't depend on core, so the 30 s cap is written in both;
+    /// this ties them together.
+    #[test]
+    fn the_front_doors_and_the_daemon_cap_a_script_wait_alike() {
+        assert_eq!(
+            betterstudio_sdk::frontdoor::MAX_SCRIPT_WAIT_SECONDS,
+            u64::from(betterstudio_core::ops::sync::write::MAX_WAIT_SECONDS)
         );
     }
 }

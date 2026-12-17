@@ -1,0 +1,12 @@
+{
+  "name": "rojo-outside-root",
+  "tree": {
+    "$className": "DataModel",
+    "ServerScriptService": {
+      "$path": "src/server"
+    },
+    "ReplicatedStorage": {
+      "$path": "../outside-shared"
+    }
+  }
+}

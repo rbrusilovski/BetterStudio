@@ -56,24 +56,27 @@ pub fn instructions(read_only: bool) -> String {
         "BetterStudio runs typed operations on this game project and its open Roblox Studio \
          place, through the BetterStudio daemon. Tools: `project` (the project, the daemon and \
          what is tracked for sync; read-only), `scene_read` (probe and read the open Studio \
-         place; read-only), `scene_change` (change the open Studio place) and \
-         `describe_operation` (one operation's exact input and output schemas). Each family \
+         place; read-only), `scene_change` (change the open Studio place), `script_change` \
+         (write a script file and wait for the project's sync tool to carry it into Studio) \
+         and `describe_operation` (one operation's exact input and output schemas). Each family \
          tool takes `operation` and that operation's `input`; each description lists, per \
          operation, its side effects, duration, cost, the access it needs and whether Studio \
          must be open. Read an instance with scene_read before changing it, and pass the \
-         revision it returned as `expected_revision`. structuredContent is BetterStudio's result \
+         revision it returned as `expected_revision`; check a script file with project's \
+         sync.check before writing it with script_change. structuredContent is BetterStudio's result \
          envelope; isError is true when its status is `failed`. A result whose status is \
          `partially_applied`, or with a change whose state is `unknown`, needs a read before \
          you build on it. When a call reports `not_connected` because the daemon connection \
          broke, the next call opens a new session, but whether the broken request ran is \
          unknown: only read-only tools (`project`, `scene_read`, `describe_operation`) may \
          simply be called again. After a broken scene_change, call scene_read to see what \
-         happened before trying the change again.",
+         happened before trying the change again, and after a broken script_change, call \
+         sync.check.",
     );
     if read_only {
         text.push_str(
-            " This server was started with --read-only: scene_change is refused \
-             (permission_denied).",
+            " This server was started with --read-only: scene_change and script_change are \
+             refused (permission_denied).",
         );
     }
     text
@@ -167,7 +170,7 @@ impl Server {
         if invocation.names_studio() {
             return Ok((invocation, Filled::Given));
         }
-        let choice = if studio::requires_studio_id(descriptor) {
+        let choice = if studio::fills_studio_id(descriptor) {
             studio::read_choice(&self.folder)?
         } else {
             None
