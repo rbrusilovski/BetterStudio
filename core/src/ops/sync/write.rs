@@ -37,7 +37,8 @@ pub const POLL: Duration = Duration::from_millis(250);
 /// `wait_seconds` when it is left out.
 pub const DEFAULT_WAIT_SECONDS: u32 = 10;
 
-/// The most `wait_seconds` may be.
+/// The most `wait_seconds` may be. The front doors' `MAX_SCRIPT_WAIT_SECONDS` is the same number;
+/// a test in `betterstudio-cli` checks they agree.
 pub const MAX_WAIT_SECONDS: u32 = 30;
 
 /// What `sync.write_script` takes, with the envelope's `expected_revision` (the file's revision

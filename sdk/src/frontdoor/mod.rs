@@ -286,7 +286,8 @@ pub async fn open_control(
 }
 
 /// The most seconds `sync.write_script` waits for Studio (decision 0009 rule 9): the daemon
-/// refuses a larger `wait_seconds`.
+/// refuses a larger `wait_seconds`. Core's `MAX_WAIT_SECONDS` is the same number (the sdk can't
+/// depend on core); a test in `betterstudio-cli` checks they agree.
 pub const MAX_SCRIPT_WAIT_SECONDS: u64 = 30;
 
 /// How long a front door waits for `request`'s result (PR 16 review, must-fix 2). Every

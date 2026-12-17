@@ -102,4 +102,15 @@ mod tests {
             betterstudio_core::project::CONFIG_DIR
         );
     }
+
+    /// The front doors' read timeout allows for the daemon's longest `sync.write_script` wait
+    /// (decision 0009 rule 9). The sdk can't depend on core, so the 30 s cap is written in both;
+    /// this ties them together.
+    #[test]
+    fn the_front_doors_and_the_daemon_cap_a_script_wait_alike() {
+        assert_eq!(
+            betterstudio_sdk::frontdoor::MAX_SCRIPT_WAIT_SECONDS,
+            u64::from(betterstudio_core::ops::sync::write::MAX_WAIT_SECONDS)
+        );
+    }
 }
