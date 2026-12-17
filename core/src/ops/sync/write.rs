@@ -342,7 +342,7 @@ impl Handler for SyncWriteScript {
 
         let mut outcome = match stop {
             Waited::Synced(source) => {
-                memory.clear_write(project_id, &path);
+                memory.clear_write(project_id, &path, &after);
                 let (state, reason) = integration(&source, &script);
                 remember(state, reason.as_deref());
                 let mut outcome =

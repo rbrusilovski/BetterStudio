@@ -148,11 +148,20 @@ impl ScriptMemory {
             .cloned()
     }
 
-    /// Forgets the pending write to `path`: Studio has been seen to have it (or something else
-    /// replaced it).
-    pub fn clear_write(&self, project: &ProjectId, path: &str) {
+    /// Forgets the pending write to `path` that left the file at `revision`: Studio has been
+    /// seen to have it (or something else replaced it). Compare-and-clear: when the record is
+    /// for another revision, a newer write recorded it after the caller looked, and it is kept,
+    /// so a `sync.check` or a write finishing its wait can't erase a later write's prior texts.
+    pub fn clear_write(&self, project: &ProjectId, path: &str, revision: &Revision) {
         if let Some(project) = self.projects().get_mut(project) {
-            project.written.remove(&key(path));
+            let key = key(path);
+            if project
+                .written
+                .get(&key)
+                .is_some_and(|w| &w.revision == revision)
+            {
+                project.written.remove(&key);
+            }
         }
     }
 }
@@ -225,11 +234,51 @@ mod tests {
             Prior::Created,
         );
         memory.record_write(&a, "src/A.luau", written.clone());
-        assert_eq!(memory.pending_write(&a, "src/A.luau"), Some(written));
-        memory.clear_write(&a, "src/A.luau");
+        assert_eq!(
+            memory.pending_write(&a, "src/A.luau"),
+            Some(written.clone())
+        );
+        memory.clear_write(&a, "src/A.luau", &written.revision);
         assert_eq!(memory.pending_write(&a, "src/A.luau"), None);
         assert!(Arc::ptr_eq(&memory.write_lock(&a), &memory.write_lock(&a)));
         assert!(!Arc::ptr_eq(&memory.write_lock(&a), &memory.write_lock(&b)));
+    }
+
+    // PR 16 re-review nit: clearing is compare-and-clear. A check (or a write's wait) that
+    // saw the first write delivered clears it only while the record is still that write's, so
+    // a second write recorded in between keeps its prior texts.
+    #[test]
+    fn sync_memory_clearing_a_write_keeps_a_newer_one_recorded_in_between() {
+        let memory = ScriptMemory::default();
+        let a = ProjectId::parse("project-a").unwrap();
+        let path = "src/A.luau";
+        let first = Written::new(
+            betterstudio_adapter_filesystem::file_revision(b"v1"),
+            Vec::new(),
+            Prior::Text("digest-v0".into()),
+        );
+        memory.record_write(&a, path, first.clone());
+        // A sync.check reads the pending write, then Studio, and finds it delivered...
+        let seen = memory.pending_write(&a, path).unwrap();
+        assert_eq!(seen, first);
+        // ...while a second write, made before Studio caught up, records its own.
+        let second = Written::new(
+            betterstudio_adapter_filesystem::file_revision(b"v2"),
+            first.priors.clone(),
+            Prior::Text("digest-v1".into()),
+        );
+        memory.record_write(&a, path, second.clone());
+        // The check clears what it saw: the second write survives with its priors.
+        memory.clear_write(&a, path, &seen.revision);
+        assert_eq!(memory.pending_write(&a, path), Some(second.clone()));
+        // Clearing for the second write's own revision forgets it; clearing an unknown path
+        // or project is a no-op.
+        memory.clear_write(&a, path, &second.revision);
+        assert_eq!(memory.pending_write(&a, path), None);
+        memory.clear_write(&a, path, &second.revision);
+        let b = ProjectId::parse("project-b").unwrap();
+        memory.clear_write(&b, path, &second.revision);
+        assert_eq!(memory.pending_write(&b, path), None);
     }
 
     #[test]

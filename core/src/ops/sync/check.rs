@@ -261,8 +261,11 @@ impl Handler for SyncCheck {
                             &readback,
                             pending.as_ref(),
                         );
-                        if assessed.matches {
-                            memory.clear_write(project_id, &entry.path);
+                        // Clear only the write this check saw: one recorded since is kept.
+                        if assessed.matches
+                            && let Some(pending) = &pending
+                        {
+                            memory.clear_write(project_id, &entry.path, &pending.revision);
                         }
                         assessed
                     }
