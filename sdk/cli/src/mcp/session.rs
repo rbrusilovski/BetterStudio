@@ -30,6 +30,11 @@ use crate::output::client_name;
 /// The most new sessions one changing call opens to find out what happened to it (decision
 /// 0010 rule 19).
 const MAX_RECONNECTS: usize = 3;
+/// How many times a reconnect after a broken change tries to open a new session, and how long
+/// it waits between tries. Connecting never sends the change; it only finds which daemon run
+/// answers.
+const CONNECT_TRIES: usize = 10;
+const CONNECT_RETRY_WAIT: Duration = Duration::from_millis(500);
 
 /// How long to wait before asking again while the daemon says the key is still running.
 const STILL_RUNNING_WAIT: Duration = Duration::from_secs(1);
@@ -231,12 +236,25 @@ impl Daemon {
             }
             reconnects += 1;
             note("the daemon connection broke during a change; opening a new session");
-            if let Err(open) = self.connect().await {
-                return Err(self.unknown(
-                    &invocation,
-                    &format!("no daemon answers ({})", open.message),
-                    None,
-                ));
+            // On Windows a killed daemon's pipe can still accept a connection for a moment and
+            // then close it, before a new daemon is listening (CI, F2): try again briefly.
+            let mut tries = 0;
+            loop {
+                match self.connect().await {
+                    Ok(_) => break,
+                    Err(open) => {
+                        self.client = None;
+                        tries += 1;
+                        if tries >= CONNECT_TRIES || Instant::now() >= until {
+                            return Err(self.unknown(
+                                &invocation,
+                                &format!("no daemon answers ({})", open.message),
+                                None,
+                            ));
+                        }
+                        tokio::time::sleep(CONNECT_RETRY_WAIT).await;
+                    }
+                }
             }
             let run = self.daemon_run();
             if first_run.is_some() && run == first_run {
