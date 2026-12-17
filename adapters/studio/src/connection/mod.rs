@@ -13,7 +13,7 @@ pub mod launch;
 #[cfg(feature = "test-support")]
 pub(crate) mod test_hooks;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -29,6 +29,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
 use crate::contract::{self, ContractReport, ToolEntry};
+use crate::errors::ReplyKind;
 use crate::tools::StudioTool;
 pub use launch::{LaunchCommand, LaunchPlan, TargetOs};
 
@@ -55,12 +56,21 @@ pub struct ConnectionConfig {
     /// How long after a write was cut off a read must start before it may report a sent value
     /// found at its baseline as `not_landed` (decision 0010 rule 10: 5 s).
     pub settle_after: Duration,
+    /// How long, at most, the adapter waits for a Studio to attach to a server process it has
+    /// just started, when a call for that Studio answers "No Roblox Studio instances are
+    /// connected" (decision 0010 rule 11: 5 s). Also the window after a start in which that
+    /// reply counts as "not attached yet".
+    pub attach_wait: Duration,
+    /// How often `list_roblox_studios` is asked while waiting for that attach (decision 0010
+    /// rule 11: 250 ms).
+    pub attach_poll: Duration,
 }
 
 impl ConnectionConfig {
     /// 0007's and 0010's defaults: 10 s for `initialize` and `tools/list`, 30 s per call, 5 s to
     /// exit, 1 s left to send a call, a 20 s recovery budget, a second readback 3 s after the
-    /// first, and `not_landed` only from 5 s after a cut-off. Tests shorten them; nothing in a
+    /// first, `not_landed` only from 5 s after a cut-off, and up to 5 s, asking every 250 ms,
+    /// for a Studio to attach to a new server. Tests shorten them; nothing in a
     /// shipped build reads them from the environment.
     pub fn new(launch: LaunchPlan) -> Self {
         Self {
@@ -72,6 +82,8 @@ impl ConnectionConfig {
             recovery_budget: Duration::from_secs(20),
             second_readback_after: Duration::from_secs(3),
             settle_after: Duration::from_secs(5),
+            attach_wait: Duration::from_secs(5),
+            attach_poll: Duration::from_millis(250),
         }
     }
 }
@@ -208,6 +220,20 @@ struct Live {
     server: ServerInfo,
     contract: ContractReport,
     list_changed: Arc<AtomicBool>,
+    /// When the process finished starting, for decision 0010 rule 11's attach wait.
+    started: std::time::Instant,
+    /// The `studio_id`s this process has listed or answered for as attached: a "No Roblox
+    /// Studio instances are connected" reply for one of them means Studio is really gone.
+    attached: HashSet<String>,
+}
+
+impl Live {
+    /// Whether a "No Roblox Studio instances are connected" reply for `studio_id` may only mean
+    /// that Studio hasn't attached to this process yet (decision 0010 rule 11): the process
+    /// started less than `window` ago and hasn't been seen attached to that Studio.
+    fn may_not_be_attached(&self, studio_id: &str, window: Duration) -> bool {
+        self.started.elapsed() < window && !self.attached.contains(studio_id)
+    }
 }
 
 /// The connection to Studio's MCP server. One per adapter; cheap to share behind an `Arc`.
@@ -274,6 +300,14 @@ impl Connection {
     /// Calls an allowlisted tool. The only `tools/call` site in the adapter. Crate-private, so
     /// only the adapter's own operations (and the Luau they send, 0007 rule 10) reach Studio;
     /// the adapter's tests use the hidden `test_support::call`.
+    ///
+    /// For a server process it has just started, a "No Roblox Studio instances are connected"
+    /// reply means "not attached yet" (decision 0010 rule 11): it asks `list_roblox_studios`
+    /// every `attach_poll`, up to `attach_wait` and never past the time left in the phase,
+    /// until the call's `studio_id` is listed, then makes the call. A read is made again after
+    /// that reply; `execute_luau` is never sent twice, so before it goes to a process not yet
+    /// seen attached to its Studio the wait runs first. If the Studio isn't listed by then, the
+    /// reply is returned as it came, and the caller handles it as rule 11 says.
     pub(crate) async fn call(
         &self,
         tool: StudioTool,
@@ -282,7 +316,86 @@ impl Connection {
         let stage = Stage::Call(tool);
         self.time_for(self.config.call_timeout, stage)?;
         let mut guard = self.live.lock().await;
-        let live = self.ensure(&mut guard).await?;
+        let studio_id = arguments
+            .get("studio_id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let window = self.config.attach_wait;
+        if tool == StudioTool::ExecuteLuau
+            && let Some(sid) = studio_id.as_deref()
+        {
+            let live = self.ensure(&mut guard).await?;
+            if live.may_not_be_attached(sid, window) {
+                self.wait_for_attach(&mut guard, sid).await;
+            }
+            return self
+                .send(&mut guard, tool, arguments, studio_id.as_deref())
+                .await;
+        }
+        let reply = self
+            .send(&mut guard, tool, arguments.clone(), studio_id.as_deref())
+            .await?;
+        let Some(sid) = studio_id.as_deref() else {
+            return Ok(reply);
+        };
+        let not_attached = crate::errors::reply_kind(&reply) == ReplyKind::NoStudioConnected
+            && guard
+                .as_ref()
+                .is_some_and(|live| live.may_not_be_attached(sid, window));
+        if not_attached && self.wait_for_attach(&mut guard, sid).await {
+            return self.send(&mut guard, tool, arguments, Some(sid)).await;
+        }
+        Ok(reply)
+    }
+
+    /// Asks `list_roblox_studios` every `attach_poll` until `studio_id` is listed, for at most
+    /// `attach_wait` and never past the time left in the phase (keeping `min_call_time` for the
+    /// call that follows). Returns whether it was listed. Any failure ends the wait.
+    async fn wait_for_attach(&self, guard: &mut Option<Live>, studio_id: &str) -> bool {
+        let mut end = std::time::Instant::now() + self.config.attach_wait;
+        if let Some(phase_end) = deadline::phase_end() {
+            end = end.min(
+                phase_end
+                    .checked_sub(self.config.min_call_time)
+                    .unwrap_or(phase_end),
+            );
+        }
+        loop {
+            let tool = StudioTool::ListRobloxStudios;
+            let Ok(reply) = self.send(guard, tool, Map::new(), None).await else {
+                return false;
+            };
+            let listed = crate::probe::parse_studios(&reply.text)
+                .is_some_and(|list| list.iter().any(|s| s.studio_id == studio_id));
+            if listed {
+                if let Some(live) = guard.as_mut() {
+                    live.attached.insert(studio_id.to_string());
+                }
+                return true;
+            }
+            let poll = self.config.attach_poll;
+            if std::time::Instant::now() + poll >= end || self.is_stopping() {
+                return false;
+            }
+            let stop = self.stop_requested.notified();
+            tokio::select! {
+                _ = tokio::time::sleep(poll) => {}
+                _ = stop => return false,
+            }
+        }
+    }
+
+    /// Sends one `tools/call` on the live server, starting one if needed, and notes the
+    /// `studio_id` as attached when the reply isn't "No Roblox Studio instances are connected".
+    async fn send(
+        &self,
+        guard: &mut Option<Live>,
+        tool: StudioTool,
+        arguments: Map<String, Value>,
+        studio_id: Option<&str>,
+    ) -> Result<ToolReply, CallError> {
+        let stage = Stage::Call(tool);
+        let live = self.ensure(guard).await?;
         let cap = self.time_for(self.config.call_timeout, stage)?;
         let params = CallToolRequestParams::new(tool.name()).with_arguments(arguments);
         // Registered before the flag is read, so a shutdown can't slip between the two.
@@ -330,7 +443,15 @@ impl Connection {
                 }
                 Err(err)
             }
-            Ok(Ok(result)) => Ok(reply_of(&result)),
+            Ok(Ok(result)) => {
+                let reply = reply_of(&result);
+                if let Some(sid) = studio_id
+                    && crate::errors::reply_kind(&reply) != ReplyKind::NoStudioConnected
+                {
+                    live.attached.insert(sid.to_string());
+                }
+                Ok(reply)
+            }
         }
     }
 
@@ -509,6 +630,8 @@ impl Connection {
             server,
             contract: self.check(&tools),
             list_changed,
+            started: std::time::Instant::now(),
+            attached: HashSet::new(),
         })
     }
 

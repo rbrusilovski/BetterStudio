@@ -41,8 +41,10 @@
 //!   (every tool call, or every one in the `n`th process, answers as Studio's MCP server does
 //!   while it is turned off: `list_roblox_studios` `{"studios":[]}`, everything else "No Roblox
 //!   Studio instances are connected…", D2), `die_on_call=<n>` (exits on the `n`th `tools/call`
-//!   in the log, counted across processes, once) and `slow_reply_ms=<n>` (every `tools/call`
-//!   waits `n` ms before answering). A scenario may add sync options after commas (roadmap
+//!   in the log, counted across processes, once), `slow_reply_ms=<n>` (every `tools/call`
+//!   waits `n` ms before answering) and `attach_after_ms=<n>` (every process answers as with
+//!   `no_studio_connected` for its first `n` ms: Studio attaching late to a new server, as the
+//!   macOS live run's step 3 saw, decision 0010 rule 11). A scenario may add sync options after commas (roadmap
 //!   1.6, see below):
 //!   `sync_delay_ms=<n>`, `sync_never`, `studio_edit=<path>` (repeatable),
 //!   `studio_edit_at=<n>:<path>` (repeatable), `script_read_fail_from=<n>`,
@@ -236,6 +238,8 @@ struct Fake {
     generation: u64,
     /// `write_lands_late`: the write template the first process got and didn't apply.
     late: Option<String>,
+    /// When this process started, for `attach_after_ms`.
+    started: std::time::Instant,
 }
 
 impl Fake {
@@ -258,6 +262,7 @@ impl Fake {
             state: None,
             generation: 1,
             late: None,
+            started: std::time::Instant::now(),
         };
         fake.build_world();
         fake
@@ -554,6 +559,10 @@ impl Fake {
     fn no_studio_connected(&self) -> bool {
         self.options.no_studio_connected
             || self.options.no_studio_connected_in == Some(self.generation)
+            || self
+                .options
+                .attach_after
+                .is_some_and(|after| self.started.elapsed() < after)
     }
 
     fn log(&self, line: &str) {
@@ -800,6 +809,9 @@ impl Fake {
 
     fn answer(&mut self, tool: &str, args: &Value) -> (bool, String) {
         if self.no_studio_connected() {
+            if self.options.attach_after.is_some() {
+                self.log(&format!("not attached {tool}"));
+            }
             return if tool == "list_roblox_studios" {
                 (false, r#"{"studios":[]}"#.into())
             } else {
@@ -1216,6 +1228,7 @@ struct Options {
     no_studio_connected_in: Option<u64>,
     die_on_call: Option<usize>,
     slow_reply: Option<std::time::Duration>,
+    attach_after: Option<std::time::Duration>,
 }
 
 impl Options {
@@ -1262,6 +1275,9 @@ impl Options {
             } else if let Some(ms) = part.strip_prefix("slow_reply_ms=") {
                 let ms = ms.parse().expect("slow_reply_ms=<milliseconds>");
                 options.slow_reply = Some(std::time::Duration::from_millis(ms));
+            } else if let Some(ms) = part.strip_prefix("attach_after_ms=") {
+                let ms = ms.parse().expect("attach_after_ms=<milliseconds>");
+                options.attach_after = Some(std::time::Duration::from_millis(ms));
             } else {
                 rest.push(part);
             }

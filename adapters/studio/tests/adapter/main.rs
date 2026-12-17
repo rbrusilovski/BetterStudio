@@ -3,6 +3,7 @@
 //!
 //! Each module's tests run with `cargo test -p betterstudio-adapter-studio --locked <module>::`.
 
+mod attach;
 mod connection;
 mod contract;
 mod fake;
