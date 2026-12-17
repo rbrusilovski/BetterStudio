@@ -163,7 +163,7 @@ impl Env {
             command.current_dir(cwd);
         }
         Run::wait(
-            command.spawn().expect("the betterstudio binary starts"),
+            spawn_one_at_a_time(&mut command).expect("the betterstudio binary starts"),
             args,
             timeout,
         )
@@ -190,6 +190,22 @@ impl Env {
             "the daemon still answers after daemon stop"
         );
     }
+}
+
+/// Starts `command` while no other test thread is starting a process.
+///
+/// On macOS the standard library makes a child's pipes with `pipe()` and only then marks them
+/// close-on-exec, so a process another thread starts in between inherits this child's stdout.
+/// An auto-started daemon then holds it open, and [`Run::wait`]'s inherited-pipe check fails for
+/// a reason that isn't the CLI's (seen in `daemon_two_concurrent_starts_end_with_exactly_one_daemon`
+/// on macOS CI). Starting one process at a time closes that window; the processes still run at
+/// the same time.
+pub fn spawn_one_at_a_time(command: &mut Command) -> std::io::Result<Child> {
+    static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = SPAWN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    command.spawn()
 }
 
 /// One finished `betterstudio` run.
@@ -270,14 +286,14 @@ pub struct Foreground<'a> {
 
 impl<'a> Foreground<'a> {
     pub fn start(env: &'a Env) -> Self {
-        let child = Command::new(env!("CARGO_BIN_EXE_betterstudio"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_betterstudio"));
+        command
             .args(["daemon", "run"])
             .envs(env.vars())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("the betterstudio binary starts");
+            .stderr(Stdio::null());
+        let child = spawn_one_at_a_time(&mut command).expect("the betterstudio binary starts");
         let mut daemon = Self { env, child };
         let deadline = Instant::now() + TIMEOUT;
         while !env.answers() {
