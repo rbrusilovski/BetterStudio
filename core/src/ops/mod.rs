@@ -228,7 +228,7 @@ mod tests {
     use super::*;
 
     /// Every built-in operation, as `daemon.operations` must list them.
-    const BUILTIN: [&str; 10] = [
+    const BUILTIN: [&str; 11] = [
         "daemon.operations",
         "daemon.shutdown",
         "daemon.status",
@@ -237,6 +237,7 @@ mod tests {
         "studio.read",
         "studio.set_properties",
         "sync.check",
+        "sync.read_script",
         "sync.status",
         "sync.write_script",
     ];

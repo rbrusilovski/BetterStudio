@@ -509,6 +509,8 @@ fn mcp_tools_script_change_and_the_cli_at_the_longest_wait_are_partially_applied
                     "op",
                     "run",
                     "sync.write_script",
+                    "--version",
+                    "2",
                     "--write",
                     "--json",
                     "--input",

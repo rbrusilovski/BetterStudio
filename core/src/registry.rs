@@ -382,8 +382,8 @@ mod tests {
     use super::*;
     use crate::ops::studio::ProbeInput;
     use crate::ops::sync::{
-        SyncCheckInput, SyncCheckOutput, SyncStatusInput, SyncStatusOutput, WriteScriptInput,
-        WriteScriptOutput,
+        ReadScriptInput, ReadScriptOutput, SyncCheckInput, SyncCheckOutput, SyncStatusInput,
+        SyncStatusOutput, WriteScriptInput, WriteScriptOutput,
     };
     use crate::ops::{
         DaemonShutdown, DaemonStatus, NoInput, ProjectInfo, ProjectInfoOutput, ShutdownOutput,
@@ -417,10 +417,11 @@ mod tests {
                     SideEffects::ChangesProject
                 ),
                 ("sync.check".to_string(), 1, SideEffects::ReadOnly),
+                ("sync.read_script".to_string(), 1, SideEffects::ReadOnly),
                 ("sync.status".to_string(), 2, SideEffects::ReadOnly),
                 (
                     "sync.write_script".to_string(),
-                    1,
+                    2,
                     SideEffects::ChangesProject
                 ),
             ]
@@ -443,7 +444,9 @@ mod tests {
                 "studio.probe" => (DurationClass::Seconds, false),
                 "studio.read" | "studio.set_properties" => (DurationClass::Instant, true),
                 // 0009 rule 11: one readback per script, and a write waits for Studio.
-                "sync.check" | "sync.write_script" => (DurationClass::Seconds, true),
+                "sync.check" | "sync.read_script" | "sync.write_script" => {
+                    (DurationClass::Seconds, true)
+                }
                 _ => (DurationClass::Instant, false),
             };
             assert_eq!(descriptor.duration, duration, "{name}");
@@ -545,6 +548,11 @@ mod tests {
                 "sync.check",
                 schemas::input_schema::<SyncCheckInput>(),
                 schemas::output_schema::<SyncCheckOutput>(),
+            ),
+            (
+                "sync.read_script",
+                schemas::input_schema::<ReadScriptInput>(),
+                schemas::output_schema::<ReadScriptOutput>(),
             ),
             (
                 "sync.status",

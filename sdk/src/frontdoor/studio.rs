@@ -1,11 +1,11 @@
 //! The remembered Studio (decision 0008 rule 8): `.betterstudio/studio.json`, written by
 //! `betterstudio connect` when a person chooses a Studio, and read by both front doors to fill
 //! `studio_id` into a request whose operation's input requires one and leaves it out, and, by
-//! name, into `sync.check` and `sync.write_script`, whose `studio_id` is optional (decision 0009
-//! rule 12, amending 0008 rule 8).
+//! name, into `sync.check`, `sync.read_script` and `sync.write_script`, whose `studio_id` is
+//! optional (decision 0009 rule 12, amending 0008 rule 8; decision 0010 rule 7).
 //!
 //! `studio.probe`'s `studio_id` is optional, so it is never filled: no command adds a hidden undo
-//! waypoint in Studio (decision 0007 rule 12). The two sync operations call no `execute_luau`,
+//! waypoint in Studio (decision 0007 rule 12). The three sync operations call no `execute_luau`,
 //! so filling theirs adds none either. Nothing here ever picks a Studio.
 
 use std::fs;
@@ -141,10 +141,10 @@ pub fn requires_studio_id(descriptor: &OperationDescriptor) -> bool {
         .is_some_and(|required| required.iter().any(|field| field == "studio_id"))
 }
 
-/// The operations whose `studio_id` is optional but filled all the same (decision 0009 rule 12):
-/// neither calls `execute_luau`, so filling adds no hidden undo waypoint, and without it a script
-/// write is never checked against Studio.
-pub const FILLED_BY_NAME: [&str; 2] = ["sync.check", "sync.write_script"];
+/// The operations whose `studio_id` is optional but filled all the same (decision 0009 rule 12,
+/// and decision 0010 rule 7 for `sync.read_script`): none calls `execute_luau`, so filling adds
+/// no hidden undo waypoint, and without it a script write is never checked against Studio.
+pub const FILLED_BY_NAME: [&str; 3] = ["sync.check", "sync.read_script", "sync.write_script"];
 
 /// Whether a front door fills the remembered `studio_id` into this operation's input when it is
 /// left out: its input requires one (0008 rule 8), or it is named in [`FILLED_BY_NAME`] (0009

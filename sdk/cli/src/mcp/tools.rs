@@ -38,7 +38,9 @@ pub const FAMILIES: [(&str, &str); 4] = [
          (Roblox Studio's Script Sync or Rojo, which the person runs) to carry it into the open \
          Studio place. It never writes Studio itself. Read the file's state with project's \
          sync.check first and pass its revision as expected_revision; a script a person changed \
-         in Studio since stops the write (stale_revision). The result says how far the change \
+         in Studio since stops the write (stale_revision); to write past it on purpose, read \
+         both sides with project's sync.read_script and pass its studio revision as \
+         expected_studio_revision. The result says how far the change \
          got: written (on disk), synced (Studio holds the text) or integrated (and the script \
          can run as mapped); never verified. A timeout is partially_applied: the file stays \
          written, so check again before writing more. Git, or Studio's own undo for what the \
@@ -111,7 +113,8 @@ fn family_description(intro: &str, ops: &[&OperationDescriptor]) -> String {
         "{intro}\n\nName the operation in `operation` and give its input in `input` (a JSON \
          object, checked by BetterStudio against the operation's input schema; \
          describe_operation gives the exact schema). A studio_id an operation requires, and \
-         sync.check's and sync.write_script's, may be left out when the project has a chosen \
+         sync.check's, sync.read_script's and sync.write_script's, may be left out when the \
+         project has a chosen \
          Studio (`betterstudio connect`). The result is \
          BetterStudio's result envelope.\n\nOperations:\n"
     );

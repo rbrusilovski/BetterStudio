@@ -5,7 +5,9 @@
 use std::collections::BTreeSet;
 use std::time::SystemTime;
 
-use betterstudio_adapter_filesystem::{FileEntry, FileMapping, RootCheck, file_revision};
+use betterstudio_adapter_filesystem::{
+    FileEntry, FileMapping, RootCheck, file_revision, studio_text_revision,
+};
 use betterstudio_protocol::{DurationClass, OperationError, Revision, SideEffects, Warning};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -70,6 +72,12 @@ pub struct FileCheck {
     /// as `expected_revision` to `sync.write_script`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<Revision>,
+    /// Studio's text revision of the script, `studio:sha256:<hex>` of its normalised source,
+    /// when Studio was read and holds it (decision 0010 rules 6 and 8). Pass it as
+    /// `expected_studio_revision` to `sync.write_script` only after reading Studio's text with
+    /// `sync.read_script`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub studio_revision: Option<Revision>,
     /// What Git says about the file.
     pub git_state: GitStateName,
     /// How far the file has got.
@@ -214,6 +222,7 @@ impl Handler for SyncCheck {
                 GitStateName::NotAvailable
             };
             let script = entry.mapping.script().cloned();
+            let mut studio_revision = None;
             let assessed = match (&entry.mapping, &script) {
                 (FileMapping::Unmapped(reason), _) => Assessed {
                     state: FileState::Unmapped,
@@ -253,6 +262,9 @@ impl Handler for SyncCheck {
                             });
                             stopped = Some(err.clone());
                         }
+                        if let Readback::Script(source) = &readback {
+                            studio_revision = Some(studio_text_revision(&source.source));
+                        }
                         let pending = memory.pending_write(project_id, &entry.path);
                         let assessed = assess(
                             script,
@@ -291,6 +303,7 @@ impl Handler for SyncCheck {
                     .and_then(|s| s.run_context)
                     .map(|rc| rc.as_str().to_string()),
                 revision,
+                studio_revision,
                 git_state,
                 state: assessed.state,
                 reason: assessed.reason,

@@ -62,6 +62,12 @@ pub struct WriteScriptInput {
     /// reads Studio back once, straight after the write.
     #[serde(default)]
     pub wait_seconds: Option<u32>,
+    /// Studio's text revision (`studio:sha256:<hex>`) from `sync.read_script` or a conflict
+    /// report, to write past a script a person changed in Studio on purpose: the write goes
+    /// ahead only while Studio still holds exactly that text, whatever the file holds. Needs a
+    /// Studio; if Studio can't be read, nothing is written.
+    #[serde(default)]
+    pub expected_studio_revision: Option<Revision>,
 }
 
 /// What `sync.write_script` returns.
@@ -100,7 +106,7 @@ impl Handler for SyncWriteScript {
     fn info(&self) -> OperationInfo {
         OperationInfo {
             name: "sync.write_script",
-            version: 1,
+            version: 2,
             description: "Writes one script file of the project after checking it is still at \
                           expected_revision and that Studio's copy hasn't changed, then waits \
                           (wait_seconds, default 10, at most 30) for the project's sync tool \
@@ -109,9 +115,13 @@ impl Handler for SyncWriteScript {
                           it: partially_applied with timeout, run sync.check later), synced \
                           (Studio's source matches, read back) or integrated (synced, in place, \
                           right class, enabled). A conflict is stale_revision and writes \
-                          nothing. Get the revision from sync.check first; leave it out only to \
-                          create a new file. Never writes into Studio itself, never saves the \
-                          place, never reports a change as verified.",
+                          nothing; its details say why and name the read that settles it. Get \
+                          the revision from sync.check first; leave it out only to create a new \
+                          file. When Studio's copy differs (someone edited it in Studio), read \
+                          both sides with sync.read_script and write the text you choose with \
+                          its studio revision as expected_studio_revision. Never writes into \
+                          Studio itself, never saves the place, never reports a change as \
+                          verified.",
             side_effects: SideEffects::ChangesProject,
             duration: DurationClass::Seconds,
             cost: "One file write in the project. Studio calls as sync.check for one script \
@@ -208,29 +218,77 @@ impl Handler for SyncWriteScript {
         // write at a time isn't taken for a person's edit (PR 16 review, must-fix 1). It is
         // also assumed when Studio wasn't read, since nothing showed Studio got the earlier
         // write; `behind` still needs the file to be at that write's revision.
+        //
+        // With `expected_studio_revision` (decision 0010 rule 8) Studio must be read, and the
+        // check passes when Studio's text revision is exactly the one the agent saw, whether or
+        // not it matches the file: the agent has seen Studio's side and chosen. That text then
+        // counts as "behind" while the sync tool delivers this write (`seen`).
         let mut warnings = Vec::new();
         let pending = memory.pending_write(project_id, &path);
-        let (studio_checked, still_behind) = match &input.studio_id {
-            None => (false, true),
-            Some(studio_id) => match Readback::read(host, studio_id, &script.studio_path) {
-                Readback::Script(source) => {
-                    let lagging = behind(pending.as_ref(), before.as_ref(), Some(&source.source));
-                    let conflict = match prepared.current_bytes() {
-                        Some(bytes) => (compare(bytes, &source.source) != Comparison::Matches
-                            && !lagging)
-                            .then_some("studio_differs"),
-                        None => (normalise_for_compare(&source.source)
-                            != normalise_for_compare(&input.content))
-                        .then_some("studio_has_script"),
-                    };
-                    if let Some(reason) = conflict {
-                        return Ok(report.studio_conflict(reason, &source.source));
-                    }
-                    (true, lagging)
+        let mut seen: Option<Prior> = None;
+        let (studio_checked, still_behind) =
+            match (&input.studio_id, &input.expected_studio_revision) {
+                (None, Some(_)) => {
+                    return Ok(report.studio_unread(OperationError {
+                        code: ErrorCode::NotConnected,
+                        message: "expected_studio_revision needs Studio to be read, but no Studio \
+                              is chosen: nothing was written. Run `betterstudio connect`, or \
+                              pass studio_id"
+                            .to_string(),
+                        resource: Some(resource.clone()),
+                        details: Some(json!({ "reason": "no_studio_chosen" })),
+                        retriable: false,
+                    }));
                 }
-                Readback::Missing => (true, behind(pending.as_ref(), before.as_ref(), None)),
-                Readback::Failed(err) => {
-                    warnings.push(Warning {
+                (Some(studio_id), Some(wanted)) => {
+                    match Readback::read(host, studio_id, &script.studio_path) {
+                        Readback::Script(source) => {
+                            if studio_text_revision(&source.source) != *wanted {
+                                return Ok(
+                                    report.studio_conflict("studio_differs", Some(&source.source))
+                                );
+                            }
+                            seen = Some(Prior::Text(normalised_digest(&source.source)));
+                            let lagging =
+                                behind(pending.as_ref(), before.as_ref(), Some(&source.source));
+                            (true, lagging)
+                        }
+                        Readback::Missing => {
+                            return Ok(report.studio_conflict("studio_differs", None));
+                        }
+                        Readback::Failed(err) => {
+                            return Ok(report.studio_unread(OperationError {
+                                resource: Some(resource.clone()),
+                                ..err
+                            }));
+                        }
+                    }
+                }
+                (None, None) => (false, true),
+                (Some(studio_id), None) => {
+                    match Readback::read(host, studio_id, &script.studio_path) {
+                        Readback::Script(source) => {
+                            let lagging =
+                                behind(pending.as_ref(), before.as_ref(), Some(&source.source));
+                            let conflict = match prepared.current_bytes() {
+                                Some(bytes) => (compare(bytes, &source.source)
+                                    != Comparison::Matches
+                                    && !lagging)
+                                    .then_some("studio_differs"),
+                                None => (normalise_for_compare(&source.source)
+                                    != normalise_for_compare(&input.content))
+                                .then_some("studio_has_script"),
+                            };
+                            if let Some(reason) = conflict {
+                                return Ok(report.studio_conflict(reason, Some(&source.source)));
+                            }
+                            (true, lagging)
+                        }
+                        Readback::Missing => {
+                            (true, behind(pending.as_ref(), before.as_ref(), None))
+                        }
+                        Readback::Failed(err) => {
+                            warnings.push(Warning {
                         message: format!(
                             "Studio wasn't checked before the write ({}: {}); only the file's \
                              revision was",
@@ -239,16 +297,18 @@ impl Handler for SyncWriteScript {
                         ),
                         resource: Some(resource.clone()),
                     });
-                    (false, true)
+                            (false, true)
+                        }
+                    }
                 }
-            },
-        };
-        let carried = match &pending {
+            };
+        let mut carried = match &pending {
             Some(pending) if still_behind && before.as_ref() == Some(&pending.revision) => {
                 pending.priors.clone()
             }
             _ => Vec::new(),
         };
+        carried.extend(seen);
 
         // Step 4: a dry run stops here.
         if ctx.dry_run() {
@@ -321,7 +381,7 @@ impl Handler for SyncWriteScript {
                     if !behind(Some(&written), Some(&after), Some(&source.source)) {
                         break Waited::Failed(
                             report
-                                .script_report(ConflictReason::StudioDiffers, &source.source)
+                                .script_report(ConflictReason::StudioDiffers, Some(&source.source))
                                 .with_cause("while_waiting")
                                 .with_expected(None)
                                 .with_current(Some(after.clone()))
@@ -538,10 +598,19 @@ impl Report {
         outcome
     }
 
+    /// Studio couldn't be read, but `expected_studio_revision` needs it: `failed` with `error`,
+    /// nothing written (decision 0010 rule 8: a write that depends on what Studio holds never
+    /// goes ahead blind).
+    fn studio_unread(&self, error: OperationError) -> Outcome<WriteScriptOutput> {
+        let mut outcome = self.outcome(ChangeState::Planned, None, None, false);
+        outcome.errors.push(error);
+        outcome
+    }
+
     /// A script conflict report about this write's file (decision 0010 rules 2 and 4): the
     /// expected and current file revisions, the mapped script and Studio's text revision of
     /// `studio_text` (never the text itself), `next` `sync.read_script` with this write's Studio.
-    fn script_report(&self, reason: ConflictReason, studio_text: &str) -> ConflictReport {
+    fn script_report(&self, reason: ConflictReason, studio_text: Option<&str>) -> ConflictReport {
         ConflictReport::script(
             reason,
             self.resource.clone(),
@@ -551,12 +620,17 @@ impl Report {
         )
         .with_expected(self.expected.clone())
         .with_current(self.before.clone())
-        .with_studio_revision(Some(studio_text_revision(studio_text)))
+        .with_studio_revision(studio_text.map(studio_text_revision))
     }
 
-    /// Studio's copy (`studio_text`) conflicts with the file: `failed`, `stale_revision`,
-    /// nothing written.
-    fn studio_conflict(&self, reason: &str, studio_text: &str) -> Outcome<WriteScriptOutput> {
+    /// Studio's copy (`studio_text`, `None` when Studio has no script there) conflicts with the
+    /// file, or with the `expected_studio_revision` given: `failed`, `stale_revision`, nothing
+    /// written.
+    fn studio_conflict(
+        &self,
+        reason: &str,
+        studio_text: Option<&str>,
+    ) -> Outcome<WriteScriptOutput> {
         let mut outcome = self.outcome(ChangeState::Planned, None, None, true);
         let (reason, message) = match reason {
             "studio_has_script" => (
@@ -568,12 +642,21 @@ impl Report {
                     self.script.studio_path
                 ),
             ),
+            _ if studio_text.is_none() => (
+                ConflictReason::StudioDiffers,
+                format!(
+                    "Studio has no script at {} any more, so it isn't at the \
+                     expected_studio_revision: nothing was written. Read both sides \
+                     (sync.read_script) and resolve it first",
+                    self.script.studio_path
+                ),
+            ),
             _ => (
                 ConflictReason::StudioDiffers,
                 format!(
-                    "Studio's copy of {} differs from the file, so someone may have edited it in \
-                     Studio: nothing was written. Read both sides (sync.read_script) and resolve \
-                     it first",
+                    "Studio's copy of {} differs from the file (or from the \
+                     expected_studio_revision given), so someone may have edited it in Studio: \
+                     nothing was written. Read both sides (sync.read_script) and resolve it first",
                     self.script.studio_path
                 ),
             ),

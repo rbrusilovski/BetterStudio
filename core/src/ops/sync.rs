@@ -7,8 +7,9 @@
 //!   never calls Studio, and shows no state no check or write in this daemon run saw (spec §23).
 //!   The adapter tracks instances per daemon, not per project (decision 0007 rules 8 and 9), so
 //!   the list holds every instance any session of this daemon read or wrote in that Studio.
-//! - `sync.check` ([`check`]) and `sync.write_script` ([`write`]), joining the filesystem and
-//!   Studio adapters ([`scripts`]), with the daemon's memory of script states ([`memory`]).
+//! - `sync.check` ([`check`]), `sync.read_script` ([`read`]) and `sync.write_script` ([`write`]),
+//!   joining the filesystem and Studio adapters ([`scripts`]), with the daemon's memory of script
+//!   states ([`memory`]).
 
 use betterstudio_adapter_filesystem::file_revision;
 use betterstudio_adapter_studio::read::instance_resource;
@@ -23,10 +24,12 @@ use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
 
 pub mod check;
 pub mod memory;
+pub mod read;
 pub mod scripts;
 pub mod write;
 
 pub use check::{SyncCheck, SyncCheckInput, SyncCheckOutput};
+pub use read::{ReadScriptInput, ReadScriptOutput, SyncReadScript};
 pub use write::{SyncWriteScript, WriteScriptInput, WriteScriptOutput};
 
 use scripts::{GitAnswer, GitStateName, Loaded, MAX_FILES, MappingNote, ToolName};
@@ -35,6 +38,7 @@ use scripts::{GitAnswer, GitStateName, Loaded, MAX_FILES, MappingNote, ToolName}
 pub(crate) fn register(registry: &mut Registry) {
     registry.add(SyncStatus);
     registry.add(SyncCheck);
+    registry.add(SyncReadScript);
     registry.add(SyncWriteScript);
 }
 
