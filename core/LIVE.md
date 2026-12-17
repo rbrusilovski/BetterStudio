@@ -1,6 +1,6 @@
 # Live check: conflicts and reconnects on a real Studio
 
-The by-hand check for roadmap 1.7 (plan stage 6): a person's edit stops a BetterStudio write with a conflict report, a revision from before a daemon restart is refused, a killed `StudioMCP` and a reopened place are handled as [decision 0010](../docs/decisions/0010-conflict-and-reconnect.md) says, a script conflict is resolved on purpose through Rojo, Claude Code does the same through `betterstudio mcp`, and Studio's undo history shows one step per successful write. Every step gives the command, the exit code and the JSON fields to expect, and what to copy back. It is written for macOS (plan Phase 6.2); Windows differences are named where they matter (Phase 6.3).
+The by-hand check for roadmap 1.7 (plan stage 6): a person's edit stops a BetterStudio write with a conflict report, a revision from before a daemon restart is refused, a killed `StudioMCP` and a reopened place are handled as [decision 0010](../docs/decisions/0010-conflict-and-reconnect.md) says, a script conflict is resolved on purpose through Rojo, Claude Code does the same through `betterstudio mcp`, and Studio's undo history shows one step per successful write and none for a probe, a refused write or a read. Every step gives the command, the exit code and the JSON fields to expect, and what to copy back. It is written for macOS (plan Phase 6.2); Windows differences are named where they matter (Phase 6.3).
 
 **Only ever against a `fixture-run-*` copy of the fixture place, in a new empty folder.** Never the original `fixtures/roblox/fixture-place.rbxlx`, never one of your own places, never a real game's folder. Never save a copy, and never publish anything. The fixture check before step 1 checks the place; if it fails, stop there.
 
@@ -34,10 +34,10 @@ BetterStudio never sends a change again after its outcome became unknown, never 
 
 | # | Do | Exit | Expect |
 |---|---|---|---|
-| A1 | `betterstudio connect --init` | **0** | It initialises the folder (writes only `.betterstudio/`), starts the daemon and asks which Studio: choose `fixture-run-a`. |
+| A1 | `betterstudio connect --init` | **0** | It initialises the folder (writes only `.betterstudio/`), starts the daemon and asks which Studio: choose `fixture-run-a`. If the answer is empty (Enter alone), it exits **2** ("no Studio was chosen; nothing was written"), but it has **already** initialised the folder and started the daemon: run `betterstudio connect` (without `--init`) and choose then. |
 | 0 | **Fixture check**: the block below | **0** | `output.studio.value.fixture_version` is `"fixture-place/1"` and `output.studio.value.place_name` starts with `fixture-run-`. **If either is anything else, stop here**: run `betterstudio daemon stop` and send what you have. |
 
-The probe runs one `execute_luau` call in Studio, which adds one undo step (named "Assistant" by Studio) and changes nothing else:
+The probe runs one `execute_luau` call in Studio and changes nothing. On Studio 0.751 (Rik's macOS run) neither this probe nor `connect`'s left an undo step:
 
 ```sh
 STUDIO_ID=$(python3 -c "import json;print(json.load(open('.betterstudio/studio.json'))['studio_id'])")
@@ -52,11 +52,11 @@ run s0 betterstudio op run studio.probe --input "@probe.json" --json
 |---|---|---|---|
 | 1 | Property conflict, below | **0**, **6**, **0**, **0** | s1a: `output.properties.Transparency` (the baseline) and `output.revision` `studio:<run>:<n>`. s1b (exit **6**): `status` `"failed"`, `errors[0].code` `"stale_revision"`, `errors[0].details.reason` `"values_changed"`, `details.properties` one entry `{property: "Transparency", baseline: <s1a's value>, live: 0.75, …}`, `details.next` `{operation: "studio.read", input: {studio_id, path: "Workspace.FixtureLab.RoundTrip"}}`, and the change `planned`. **In Studio** Transparency is still your 0.75. s1c: the read `next` names, a new `output.revision`. s1d: `status` `"succeeded"`; Studio shows 0.25. Without `--json`, s1b's text ends with a `conflict (values_changed): to see what is there now, run …studio.read…` line. |
 | 2 | Revision from before a restart, below | **0**, **0**, **6** | s2a `outcome` `"stopped"`; s2b starts a new daemon (`betterstudio daemon status --json` shows a new `status.daemon_run`). s2c: `errors[0].code` `"stale_revision"`, `details.reason` `"daemon_restarted"`, `details.expected_revision` is s1c's revision (its `<run>` is the old daemon's), `details.next.operation` `"studio.read"`. Nothing written: Studio still shows 0.25. |
-| 3 | `StudioMCP` killed between calls, below | **0**, **0**, **0** | s3a and s3c have the same `output.revision` and the same `Transparency`, for the same `$STUDIO_ID` (the server came back with the same `studio_id` and `uniqueId`, 0010 D1). s3d: `output.in_doubt` `[]` and `output.lost` `[]`, `output.daemon_run` the s2b daemon's. |
-| 7 | **Undo, before step 4 closes the copy**: in Studio open the undo history (Edit menu, or the undo button's drop-down) | n/a | Count BetterStudio's steps: one for the fixture check's probe ("Assistant"), one for s1d's successful write (named `BetterStudio set_properties`, or "Assistant"), and **none** for s1b's or s2c's refused writes or any read. Your own Properties edit from step 1 is there too. Note the names and the count. It is numbered 7 to match the plan; it must be done here, because closing the copy drops its history. |
+| 3 | `StudioMCP` killed between calls, below | **0**, **1**, **0**, **0** | s3b (exit **1**): BetterStudio's `StudioMCP` is gone. s3a and s3c have the **same** `output.revision` and the same `Transparency`, for the same `$STUDIO_ID` (the server came back with the same `studio_id` and `uniqueId`, 0010 D1). The daemon starts a new `StudioMCP` and waits up to 5 s for Studio to attach to it (0010 rule 11), so s3c run within about a second of the kill may take up to 5 s; that is expected. s3d: `output.in_doubt` `[]` and `output.lost` `[]`, `output.daemon_run` the s2b daemon's. |
+| 7 | **Undo, before step 4 closes the copy**: count the undo steps, below | n/a | **One step per successful write**: s1d's, and none for the probes (Setup's and `connect`'s), s1b's or s2c's refused writes, or any read. Your own steps are there too: step 1's Properties edit and your Explorer selection of RoundTrip. So on Rik's Mac: **3** steps, newest first s1d's write (0.75 to 0.25), your edit (0 to 0.75), your selection. Note the count and any names. It is numbered 7 to match the plan; it must be done here, because closing the copy drops its history. |
 | 4 | Place reopened, below | **7**, **0**, **0**, **6** | Close `fixture-run-a` **without saving**, open the same file again (Studio gives it a new `studio_id`). s4a: `studio.read` with the **old** `$STUDIO_ID` exits **7** (`errors[0].code` `"not_connected"`); this is also what tells the daemon the old Studio is gone. s4b: `output.instances` no longer lists anything for the old `studio_id`, and `in_doubt` and `lost` are `[]`. s4c: `betterstudio connect` asks which Studio: **you choose** the reopened `fixture-run-a` (BetterStudio never picks it for you). s4d: a write to the **new** `studio_id` with s3c's old revision: `details.reason` `"no_baseline"` (the daemon never read this new Studio), `next` `studio.read`. Nothing written. |
 | 5 | Script conflict resolved, through Rojo, below | **0**, **6**, **0**, **0** | s5b (exit **6**): `errors[0].code` `"stale_revision"`, `details.reason` `"studio_differs"`, `details.script.studio_revision` present, `details.next.operation` `"sync.read_script"`, and **no script text anywhere in the report**. The file is unchanged (`shasum` lines equal). s5c: `output.comparison` `"differs"`, `output.file.revision` and `output.studio.revision` both set, `output.studio.text` starts with your line. s5d: `status` `"succeeded"`, the change and `output.state` `"integrated"`. **In Studio**, FixtureDoorLogic now holds both your line and `-- BetterStudio merge`. If you have no Rojo, mark step 5 (and 6b) **NOT RUN** and say so. |
-| 6 | Claude Code, below | n/a | (a) Claude Code reports a conflict naming `Transparency` with both values and asks you before writing again. (b) It reads both sides with `project`'s `sync.read_script` and writes text that keeps your line; the result is `integrated`. (c) It reports the outcome as **unknown**, quoting `not_connected` and what `details.readback` shows, and does not write again; the file holds the line **once**. |
+| 6 | Claude Code, below | n/a | (a) Claude Code reports a conflict naming `Transparency` with both values and asks you before writing again. (b) It reads both sides with `project`'s `sync.read_script` and writes text that keeps your line; the result is `integrated`. (c) After a hard kill of the daemon it reports the outcome as **unknown**, quoting `not_connected` and what `details.readback` shows, and does not write again; the file holds the line **once**. |
 | 8 | Clean-up, below | **0** | Nothing left running; both copies closed without saving. |
 
 ### Step 1: property conflict
@@ -89,14 +89,34 @@ run s2c betterstudio op run studio.set_properties --write --input "@set2-in.json
 run s3a betterstudio op run studio.read --input "@read-in.json" --json
 ```
 
-Kill Studio's MCP server process, not Studio: on macOS `pkill -x StudioMCP` (or Activity Monitor), on Windows `taskkill /IM StudioMCP.exe /F` (or Task Manager). `run s3b pgrep -x StudioMCP` should then exit 1 (none running; skip on Windows). Then:
+Kill the `StudioMCP` process **BetterStudio's daemon started**, not Studio and not any other `StudioMCP`: other apps (Claude Code sessions, other MCP clients) run their own, and `pkill -x StudioMCP` would kill them all. On macOS, find the daemon (`DPID`, one number; if it prints none or several, stop and send what you have), then its `StudioMCP` child (`MPID`, one number), and kill that one:
 
 ```sh
+DPID=$(pgrep -u "$USER" -f 'betterstudio daemon run'); echo "daemon $DPID"
+MPID=$(pgrep -P "$DPID" -x StudioMCP); echo "StudioMCP $MPID"
+kill "$MPID"
+sleep 1
+run s3b pgrep -P "$DPID" -x StudioMCP
 run s3c betterstudio op run studio.read --input "@read-in.json" --json
 run s3d betterstudio sync status --json
 ```
 
+On Windows the adapter starts `StudioMCP.exe` through `cmd.exe /c mcp.bat`, so it is a grandchild of the daemon. In PowerShell, this lists the `StudioMCP.exe` under BetterStudio's daemon (`ProcessId` is the one to kill; the line `$tree` starts from is the daemon's process ID):
+
+```powershell
+$all = Get-CimInstance Win32_Process
+$tree = @($all | Where-Object { $_.Name -eq 'betterstudio.exe' -and $_.CommandLine -like '*daemon run*' } | ForEach-Object ProcessId); $tree
+foreach ($i in 1..4) { $tree += @($all | Where-Object { $tree -contains $_.ParentProcessId -and $tree -notcontains $_.ProcessId } | ForEach-Object ProcessId) }
+$all | Where-Object { $_.Name -eq 'StudioMCP.exe' -and $tree -contains $_.ProcessId } | Select-Object ProcessId, ParentProcessId
+```
+
+Then `taskkill /PID <ProcessId> /F` (from Git Bash `taskkill //PID <ProcessId> //F`), run the PowerShell lines again to see it gone (skip `s3b`), and run `s3c` and `s3d` as above.
+
 Now do **step 7** (undo) before going on.
+
+### Step 7: undo
+
+Studio's Edit menu may show only "Undo", with no step names (it did on Rik's Mac, Studio 0.751). Then count by pressing **Cmd+Z** (Windows: Ctrl+Z) with Studio focused, watching RoundTrip's Transparency and the Explorer selection, until Undo is greyed out. This is a throwaway copy: undoing changes nothing that matters, and step 4 closes it without saving.
 
 ### Step 4: place reopened
 
@@ -164,9 +184,9 @@ Rojo moves files into Studio only, so your Studio edit stays different from the 
 
 Register the server once, from `/tmp/bs-live-conflict-rojo`: `claude mcp add --transport stdio betterstudio -- betterstudio mcp --project /tmp/bs-live-conflict-rojo` (see [`docs/setup.md`](../docs/setup.md)). Start `claude` there, check `/mcp` lists `betterstudio`, and approve each BetterStudio tool call when asked. Use `$STUDIO_ID` from that folder's `.betterstudio/studio.json`.
 
-- **(a)** Prompt: *"Read Workspace.FixtureLab.RoundTrip's Transparency with BetterStudio and tell me the value."* After it answers, set Transparency to `0.6` in Studio's Properties panel yourself, then prompt: *"Now set its Transparency to 0.3 with BetterStudio, using the revision you read."* Expect `scene_change` to fail with `stale_revision`, and Claude Code to report `values_changed` with the baseline and your `0.6`, and to ask before writing again.
+- **(a)** Prompt: *"Read Workspace.FixtureLab.RoundTrip's Transparency with BetterStudio and tell me the value."* After it answers, set Transparency to `0.6` in Studio's Properties panel yourself, then prompt: *"Now set its Transparency to 0.3 with BetterStudio, using the revision you read."* Expect `scene_change` to fail with `stale_revision`, and Claude Code to report `values_changed` with the baseline and your `0.6` (both are in the tool result's text, with the read that settles it), and to ask before writing again.
 - **(b)** With `rojo serve` still running, type `-- the person's second line` at the top of FixtureDoorLogic in Studio, then prompt: *"Add the line `-- from Claude` to the end of src/FixtureDoorLogic.luau with BetterStudio. If Studio's copy differs, keep what's in Studio and add your line."* Expect a `studio_differs` conflict, a `sync.read_script` through `project`, and a `script_change` with `expected_studio_revision` that ends `integrated`; Studio shows both lines.
-- **(c)** Stop `rojo serve` (Ctrl-C in its terminal), so a script write waits about 10 seconds for a sync tool that never comes. Prompt: *"Add the line `-- once only` to the end of src/FixtureDoorLogic.luau with BetterStudio."* As soon as Claude Code shows the `script_change` call running, run `betterstudio daemon stop` in the first terminal. Expect Claude Code to report that the outcome is unknown (`not_connected`; the change may have applied), to show what `details.readback` (a `sync.check`) found, and not to call `script_change` again. Then `grep -c -- '-- once only' src/FixtureDoorLogic.luau` prints `1`: one write, not two.
+- **(c)** Stop `rojo serve` (Ctrl-C in its terminal), so a script write waits about 10 seconds for a sync tool that never comes. In the first terminal, get the daemon's process ID ready: `DPID=$(pgrep -u "$USER" -f 'betterstudio daemon run'); echo "$DPID"` (one number; on Windows the first lines of step 3's PowerShell block print it). Prompt: *"Add the line `-- once only` to the end of src/FixtureDoorLogic.luau with BetterStudio."* As soon as Claude Code shows the `script_change` call running, **hard-kill the daemon**: `kill -9 "$DPID"` (Windows: `taskkill /PID <pid> /F`). Not `betterstudio daemon stop`: a graceful stop lets the write in flight finish (`partially_applied`, `written`, `timeout`), so nothing is cut off. Expect Claude Code to report that the outcome is unknown, quoting `not_connected` (the change may have applied), to show what `details.readback` (a `sync.check` of the file) found, both of which are in the tool result's text, and not to call `script_change` again. Then `grep -c -- '-- once only' src/FixtureDoorLogic.luau` prints `1`: one write, not two. The MCP server starts a new daemon when it reconnects.
 
 Copy Claude Code's tool calls and replies for each prompt (text or screenshots).
 
@@ -174,7 +194,7 @@ Copy Claude Code's tool calls and replies for each prompt (text or screenshots).
 
 1. Quit Claude Code; disconnect the Rojo plugin; stop `rojo serve` if it runs.
 2. Close `fixture-run-b` (and `fixture-run-a`, if open) **without saving**.
-3. `run s8 betterstudio daemon stop --json`: exit **0** with `outcome` `"stopped"`, or **3** if 6c's stop left none running. `pgrep -fl betterstudio` lists nothing.
+3. `run s8 betterstudio daemon stop --json`: exit **0** with `outcome` `"stopped"` (the MCP server started a new daemon after 6c's kill), or **3** if none is running. `pgrep -fl betterstudio` lists nothing.
 4. `claude mcp remove betterstudio` in `/tmp/bs-live-conflict-rojo` if you don't want it registered there.
 
 ## Studio-free check (no Studio needed)
@@ -199,7 +219,7 @@ Then `betterstudio daemon stop` (exit 0).
 
 - macOS's (or Windows') version, Studio's build (from `s0.json`'s `build`), `betterstudio --version`, `claude --version`, `rojo --version`, and the commit you built (`git rev-parse HEAD`).
 - `exits.txt` and every `*.json` file from both folders (`/tmp/bs-live-conflict`, `/tmp/bs-live-conflict-rojo`), with each Studio id replaced by `<studio_id>`, for example `sed -i '' "s/$STUDIO_ID/<studio_id>/g" *.json` (GNU sed: `sed -i`), once per Studio id: step 4's reopened copy and step 5's copy each have their own.
-- What you saw where a step says to look: Studio's Transparency after s1b, s1d and s2c, step 7's undo list (names and count), step 4's `connect` prompt and whether `$NEW_ID` differed, FixtureDoorLogic's text after s5d, the two `shasum` lines, and 6c's `grep -c` count.
+- What you saw where a step says to look: Studio's Transparency after s1b, s1d and s2c, step 7's undo steps (count, and names if shown), step 4's `connect` prompt and whether `$NEW_ID` differed, FixtureDoorLogic's text after s5d, the two `shasum` lines, and 6c's `grep -c` count.
 - For step 6: Claude Code's tool calls and replies for each prompt, and what `/mcp` showed.
 - Anything that differed from this page, with the step number.
 
