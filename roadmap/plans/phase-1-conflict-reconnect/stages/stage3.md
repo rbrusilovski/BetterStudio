@@ -23,11 +23,11 @@
 - *Pass signal:* `0 failed`, and `git status --porcelain sdk/schemas/` prints nothing after the second `gen-schemas` run.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] The schema commit is `mechanical:` and holds only generated files
-- [ ] No new error code, status or change state (0005)
+- [x] Test passes
+- [x] The schema commit is `mechanical:` and holds only generated files
+- [x] No new error code, status or change state (0005)
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
 
@@ -50,11 +50,11 @@
 - *Pass signal:* `0 failed`, and the test names listed in the report cover every reason in `ConflictReason` except `in_doubt` (stage 4).
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] `git grep -n "StaleRevision" adapters core` shows every construction site goes through the report's constructors
-- [ ] No script text, Studio reply text or home path in any report (a test greps a serialised report from a `studio_differs` case for the script's first line)
+- [x] Test passes
+- [x] `git grep -n "StaleRevision" adapters core` shows every construction site goes through the report's constructors
+- [x] No script text, Studio reply text or home path in any report (a test greps a serialised report from a `studio_differs` case for the script's first line)
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
 
@@ -79,10 +79,12 @@
 - *Pass signal:* `0 failed` in both runs, and the file's bytes after (b) and (c) equal its bytes before the write (asserted by digest).
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] Nothing writes a script's `Source`; the resolution writes the file only
-- [ ] The daemon log never prints script text (a test greps a captured log for the script's first line)
+- [x] Test passes
+- [x] Nothing writes a script's `Source`; the resolution writes the file only
+- [x] The daemon log never prints script text (a test greps a captured log for the script's first line)
 
-**Status:** [ ]
+**Status:** [x]
 
 **Notes:**
+
+Boss (3.x): built to 0010 where the stage text differs (sync.check stays v1 with `studio_revision`; recreated/class-changed/gone instance is `instance_replaced`; read_script output per rule 7; >4 MiB returns no text, `too_large`). Template `ambiguous` is now `stale_revision`/`instance_replaced`. Open for Rik: `op run` defaults to `--version 1`, so removing `sync.write_script` v1 breaks a bare `op run`.
