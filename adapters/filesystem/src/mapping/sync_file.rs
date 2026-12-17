@@ -146,6 +146,19 @@ pub fn validate_sync_file(file: &SyncFile) -> Vec<SyncMappingProblem> {
     problems
 }
 
+/// Whether two `sync.json` `dir`s name the same folder, compared as [`validate_sync_file`]
+/// compares them (`/`-separated parts, a `\` counting as `/`, empty and `.` parts dropped,
+/// case-insensitively where this OS's file system is). `sync map` uses it to replace an entry
+/// for the folder it is given instead of adding a second one.
+pub fn same_sync_dir(a: &str, b: &str) -> bool {
+    let (a, b) = (normalise_dir(a), normalise_dir(b));
+    if a == "." || b == "." {
+        return a == b;
+    }
+    roots::strip_dir(&a, &b).is_some_and(|rest| rest.is_empty())
+        && roots::strip_dir(&b, &a).is_some_and(|rest| rest.is_empty())
+}
+
 /// A `dir` as `/`-separated parts with empty and `.` parts dropped; `.` for none.
 fn normalise_dir(dir: &str) -> String {
     let parts: Vec<&str> = dir
@@ -318,6 +331,24 @@ mod tests {
             vec![]
         };
         assert_eq!(rules(&validate_sync_file(&file)), expected);
+    }
+
+    #[test]
+    fn same_sync_dir_compares_whole_folders_as_validation_does() {
+        assert!(same_sync_dir("scripts/server", "./scripts/server/"));
+        assert!(same_sync_dir("scripts\\server", "scripts/server"));
+        assert!(!same_sync_dir("scripts", "scripts/server"));
+        assert!(!same_sync_dir("scripts/server", "scripts"));
+        assert!(!same_sync_dir(
+            "scripts/Server",
+            "scripts/ServerScriptService"
+        ));
+        assert!(same_sync_dir(".", "./"));
+        assert!(!same_sync_dir(".", "scripts"));
+        assert_eq!(
+            same_sync_dir("Scripts/Server", "scripts/server"),
+            roots::CASE_INSENSITIVE
+        );
     }
 
     #[test]

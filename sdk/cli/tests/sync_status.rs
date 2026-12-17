@@ -339,11 +339,14 @@ fn sync_map_merges_replaces_and_refuses_overlaps() {
         ])
     );
     let before = sync_json(folder);
-    // An overlapping folder, and a Studio path already mapped, are refused.
+    // An overlapping folder, and a Studio path already mapped, are refused: compared without
+    // case, as Studio and the loader compare them (PR 16 review, should-fix 2), so sync map
+    // never writes a mapping the loader would refuse.
     for extra in [
         &["scripts", "Workspace"][..],
         &["scripts/ServerScriptService/Inner", "Workspace.Inner"][..],
         &["scripts/Other", "ReplicatedStorage"][..],
+        &["scripts/Other", "replicatedstorage"][..],
     ] {
         let mut args = extra.to_vec();
         args.extend_from_slice(&["--yes", "--json"]);
@@ -357,6 +360,68 @@ fn sync_map_merges_replaces_and_refuses_overlaps() {
             "{message}"
         );
     }
+}
+
+// PR 16 review, should-fix 2: sync map checks the merged mapping with the loader's own rules.
+#[test]
+fn sync_map_refuses_a_studio_path_differing_only_in_case() {
+    let env = Env::new();
+    let project = project(AccessLevel::ReadWrite);
+    let folder = project.path();
+    for dir in [MAPPED_DIR, "scripts/Other"] {
+        std::fs::create_dir_all(folder.join(dir)).unwrap();
+    }
+    let run = map(
+        &env,
+        folder,
+        &[MAPPED_DIR, "ServerScriptService", "--yes", "--json"],
+    );
+    assert_eq!(run.code, 0, "{run:?}");
+    let before = sync_json(folder);
+    let run = map(
+        &env,
+        folder,
+        &["scripts/Other", "serverscriptservice", "--yes", "--json"],
+    );
+    assert_eq!(run.code, 2, "{run:?}");
+    assert_eq!(run.json()["error"]["code"], "invalid_request");
+    let message = run.json()["error"]["message"].as_str().unwrap().to_string();
+    assert!(message.contains(MAPPED_DIR), "{message}");
+    assert!(message.contains("without case"), "{message}");
+    assert!(message.contains("nothing was written"), "{message}");
+    assert_eq!(sync_json(folder), before, "nothing was written");
+
+    // A file that already breaks a rule is refused as a whole, with how to fix it.
+    std::fs::write(
+        folder.join(".betterstudio/sync.json"),
+        json!({
+            "format_version": 1,
+            "tool": "script_sync",
+            "folders": [
+                { "dir": MAPPED_DIR, "studio_path": "ServerScriptService" },
+                { "dir": "scripts/Other", "studio_path": "SERVERSCRIPTSERVICE" },
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let before = sync_json(folder);
+    std::fs::create_dir_all(folder.join("scripts/ReplicatedStorage")).unwrap();
+    let run = map(
+        &env,
+        folder,
+        &[
+            "scripts/ReplicatedStorage",
+            "ReplicatedStorage",
+            "--yes",
+            "--json",
+        ],
+    );
+    assert_eq!(run.code, 2, "{run:?}");
+    let message = run.json()["error"]["message"].as_str().unwrap().to_string();
+    assert!(message.contains("already breaks"), "{message}");
+    assert!(message.contains("fix or remove it"), "{message}");
+    assert_eq!(sync_json(folder), before, "nothing was written");
 }
 
 #[test]

@@ -17,6 +17,9 @@ use std::io::Read;
 use std::path::Path;
 
 use betterstudio_adapter_filesystem::mapping::is_dot_path;
+use betterstudio_adapter_filesystem::{
+    SyncMappingProblem, SyncMappingRule, same_sync_dir, validate_sync_file,
+};
 use betterstudio_core::project::{Project, ProjectError};
 use betterstudio_protocol::{
     AccessLevel, ErrorCode, SYNC_MAPPING_FILE, SYNC_MAPPING_FORMAT_VERSION, SyncFile, SyncFolder,
@@ -311,43 +314,27 @@ fn map_folder(out: Output, args: &MapArgs) -> Result<SyncMapReport, FrontDoorErr
         studio_path: args.studio_path.clone(),
     };
 
-    // 3. Merge with the existing file, which is untrusted input like any mapping.
+    // 3. Merge with the existing file, which is untrusted input like any mapping, then check
+    // the result with the same rules the loader applies (decision 0009 rule 3), so `sync map`
+    // never writes a mapping the loader would refuse.
     let mut folders = read_existing(&folder, &shown)?;
-    let same = folders.iter().position(|f| same_dir(&f.dir, &dir));
-    for (index, other) in folders.iter().enumerate() {
-        if Some(index) == same {
-            continue;
-        }
-        if overlaps(&other.dir, &dir) {
-            return Err(FrontDoorError::invalid(format!(
-                "{dir} overlaps {} already in {shown}; folders may not overlap, so nothing was \
-                 written. To map {dir} instead, delete {shown} (or that entry in it) and run \
-                 sync map again",
-                other.dir
-            )));
-        }
-        if other.studio_path == entry.studio_path {
-            return Err(FrontDoorError::invalid(format!(
-                "{} is already mapped to {} in {shown}; nothing was written. To map it to {dir} \
-                 instead, delete {shown} (or that entry in it) and run sync map again",
-                entry.studio_path, other.dir
-            )));
-        }
-    }
-    let replaced = match same {
+    let (index, replaced) = match folders.iter().position(|f| same_sync_dir(&f.dir, &dir)) {
         Some(index) => {
             folders[index] = entry.clone();
-            true
+            (index, true)
         }
         None => {
             folders.push(entry.clone());
-            false
+            (folders.len() - 1, false)
         }
     };
     let mapping = SyncFile::ScriptSync {
         format_version: SYNC_MAPPING_FORMAT_VERSION,
         folders,
     };
+    if let Some(problem) = validate_sync_file(&mapping).first() {
+        return Err(mapping_refused(problem, &mapping, index, &shown));
+    }
 
     // 4. Ask before writing (spec §13.2: configuration only with permission).
     if !args.yes {
@@ -437,41 +424,52 @@ fn read_existing(folder: &Path, shown: &str) -> Result<Vec<SyncFolder>, FrontDoo
     }
 }
 
-/// A folder path as compared on this OS: lowercased where the file system ignores case.
-fn dir_key(dir: &str) -> String {
-    if cfg!(any(windows, target_os = "macos")) {
-        dir.to_lowercase()
-    } else {
-        dir.to_string()
-    }
-}
-
-fn same_dir(a: &str, b: &str) -> bool {
-    dir_key(a) == dir_key(b)
-}
-
-/// Whether one folder is the other or inside it, comparing whole `/`-separated parts.
-fn overlaps(a: &str, b: &str) -> bool {
-    let (a, b) = (dir_key(a), dir_key(b));
-    let inside = |outer: &str, inner: &str| {
-        inner == outer
-            || inner
-                .strip_prefix(outer)
-                .is_some_and(|rest| rest.starts_with('/'))
+/// Why the merged mapping can't be written, with a fix-it message (Rik's call: refuse and say
+/// how to fix it). `index` is the new entry's place in the mapping's folders. A problem between
+/// the new entry and an existing one names that entry; one between existing entries means the
+/// file was already broken.
+fn mapping_refused(
+    problem: &SyncMappingProblem,
+    mapping: &SyncFile,
+    index: usize,
+    shown: &str,
+) -> FrontDoorError {
+    let SyncFile::ScriptSync { folders, .. } = mapping else {
+        return FrontDoorError::invalid(format!(
+            "{shown} wouldn't be a valid sync mapping ({}); nothing was written",
+            problem.message
+        ));
     };
-    inside(&a, &b) || inside(&b, &a)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sync_map_overlap_compares_whole_parts() {
-        assert!(overlaps("scripts", "scripts/ServerScriptService"));
-        assert!(overlaps("scripts/ServerScriptService", "scripts"));
-        assert!(overlaps("a/b", "a/b"));
-        assert!(!overlaps("scripts/Server", "scripts/ServerScriptService"));
-        assert!(!overlaps("a", "b"));
+    if !problem.folders.contains(&index) {
+        return FrontDoorError::invalid(format!(
+            "{shown} already breaks a mapping rule ({}); fix or remove it, then run sync map \
+             again; nothing was written",
+            problem.message
+        ));
     }
+    let entry = &folders[index];
+    let other = problem
+        .folders
+        .iter()
+        .find(|&&i| i != index)
+        .map(|&i| &folders[i]);
+    let message = match (problem.rule, other) {
+        (SyncMappingRule::OverlappingFolders, Some(other)) => format!(
+            "{} overlaps {} already in {shown}; folders may not overlap, so nothing was \
+             written. To map {} instead, delete {shown} (or that entry in it) and run sync map \
+             again",
+            entry.dir, other.dir, entry.dir
+        ),
+        (SyncMappingRule::DuplicateStudioPath, Some(other)) => format!(
+            "{} is already mapped to {} in {shown} as {} (Studio paths are compared without \
+             case); nothing was written. To map it to {} instead, delete {shown} (or that entry \
+             in it) and run sync map again",
+            entry.studio_path, other.dir, other.studio_path, entry.dir
+        ),
+        _ => format!(
+            "{shown} wouldn't be a valid sync mapping ({}); nothing was written",
+            problem.message
+        ),
+    };
+    FrontDoorError::invalid(message)
 }

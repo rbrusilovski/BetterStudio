@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 pub use naming::{Naming, RunContext, ScriptClass, ScriptKind};
 pub use sync_file::{
     SYNC_FILE, SYNC_FORMAT_VERSION, SyncFile, SyncFolder, SyncMappingProblem, SyncMappingRule,
-    is_dot_path, validate_sync_file,
+    is_dot_path, same_sync_dir, validate_sync_file,
 };
 
 use crate::roots::{self, PathRefusal, Resolved, RootCheck, path_key};
