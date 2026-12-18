@@ -1,10 +1,10 @@
 # 0010. Conflicts and reconnects: the conflict report, in doubt, readback and safe resends
 
-- **Status:** proposed
+- **Status:** accepted (by Rik, 2026-12-17)
 - **Date:** 2026-12-17
 - **Proposed by:** Rik
 - **Roadmap IDs:** 1.7 (shapes 1.8, 1.10 and 1.11)
-- **Supersedes:** none. Amends [0006](0006-core-daemon-and-channel.md) rule 4 (`welcome`) and rule 9 (the descriptor), [0007](0007-studio-adapter.md) rules 3 and 9 (keep the last known revision instead of dropping it), rule 6 (filling `studio_id` for `sync.read_script`), rule 8 (the write template's ambiguous refusal) and rule 12 (`studio.read` gains `settled`), [0008](0008-cli-and-mcp-server.md) rule 3 (`op run` runs the newest version), rule 8 (filling `studio_id` for `sync.read_script`) and rule 12 (the MCP server's resend rule) and [0009](0009-script-sync.md) rules 9, 11 and 12 (`expected_studio_revision`, the wait across a broken connection, the front doors' wait, `sync.status` gaining `daemon_run`, `in_doubt` and `lost`, filling `studio_id` for `sync.read_script`). The text of each amendment is written out under "Amendments to apply on acceptance" below. None takes effect, and no older record is edited, until Rik or Tay accept this record.
+- **Supersedes:** none. Amends [0006](0006-core-daemon-and-channel.md) rule 4 (`welcome`) and rule 9 (the descriptor), [0007](0007-studio-adapter.md) rules 3 and 9 (keep the last known revision instead of dropping it), rule 6 (filling `studio_id` for `sync.read_script`), rule 8 (the write template's ambiguous refusal) and rule 12 (`studio.read` gains `settled`), [0008](0008-cli-and-mcp-server.md) rule 3 (`op run` runs the newest version), rule 8 (filling `studio_id` for `sync.read_script`) and rule 12 (the MCP server's resend rule) and [0009](0009-script-sync.md) rules 9, 11 and 12 (`expected_studio_revision`, the wait across a broken connection, the front doors' wait, `sync.status` gaining `daemon_run`, `in_doubt` and `lost`, filling `studio_id` for `sync.read_script`). The text of each amendment is written out under "Amendments to apply on acceptance" below. All of them took effect when Rik accepted this record on 2026-12-17, and each older record was updated in place the same day, with an "Amended" header line and each edited sentence marked, keeping the original text.
 
 ## Context
 
@@ -206,6 +206,8 @@ An agent building 1.7 follows these rules. Each is a default Rik or Tay can acce
 24. **What 1.7 leaves to later IDs.** Persisting revisions, baselines, in-doubt and lost marks, idempotency keys and evidence across a daemon restart (1.8: after a restart everything is simply unknown, and BetterStudio says so); a stable ID mapping across places, renames and moves (1.8); the resend rule for a second client (1.9 follows rule 19); a write queue or fair ordering for several agents (1.10: 1.7 keeps 1.6's per-project write lock); whole-instance property diffing (1.11: the report compares only the properties a write named); Git merges or any Git write (§23: BetterStudio reports, the person or agent runs Git); three-way merging of script text (an agent merges; BetterStudio shows both sides and checks revisions); retrying a changing request automatically after a daemon restart, ever; choosing a Studio for the person after a reopen (`connect` asks again, §13.1; a remembered `studio_id` Studio no longer knows keeps failing with exit 7, as 1.4 built); recovering any operation other than `studio.set_properties` within itself.
 
 ### Amendments to apply on acceptance
+
+*Applied 2026-12-17, when Rik accepted this record. The headers as written in 0007, 0008 and 0009 also name the rules added after the PR 17 review (0007 rules 6, 8 and 12; 0008 rules 3 and 8; 0009 rule 11).*
 
 Each is written in Rik's format (0007 rules 5, 6 and 13): a header line added to the older record, and each changed sentence replaced in place with an inline note keeping the original text. `<date>` is the day this record is accepted.
 
