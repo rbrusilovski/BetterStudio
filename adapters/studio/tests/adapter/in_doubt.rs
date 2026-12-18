@@ -630,8 +630,8 @@ async fn in_doubt_a_second_write_that_inspects_during_the_first_ones_recovery_is
     let report = e.details.as_ref().unwrap();
     assert_eq!(report["reason"], "in_doubt", "not values_changed: {report}");
     assert!(
-        report.get("cause").is_none() || report["cause"] == "write_in_flight",
-        "{report}"
+        report.get("cause").is_none(),
+        "B looked after A was in doubt, so no write_in_flight cause: {report}"
     );
     assert_eq!(
         report["current_revision"],
