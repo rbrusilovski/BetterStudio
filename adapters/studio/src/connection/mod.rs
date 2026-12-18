@@ -26,7 +26,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 
 use crate::contract::{self, ContractReport, ToolEntry};
 use crate::errors::ReplyKind;
@@ -284,7 +284,7 @@ impl Connection {
 
     /// The server's name and version, starting it if needed.
     pub async fn server_info(&self) -> Result<ServerInfo, CallError> {
-        let mut guard = self.live.lock().await;
+        let mut guard = self.lock_live(Stage::Initialize).await?;
         let live = self.ensure(&mut guard).await?;
         Ok(live.server.clone())
     }
@@ -292,7 +292,7 @@ impl Connection {
     /// The contract report for the tool list the server gives now, starting the server if
     /// needed and re-listing the tools if it said they changed (0007 rule 5).
     pub async fn contract(&self) -> Result<ContractReport, CallError> {
-        let mut guard = self.live.lock().await;
+        let mut guard = self.lock_live(Stage::ListTools).await?;
         let live = self.ensure(&mut guard).await?;
         Ok(live.contract.clone())
     }
@@ -314,8 +314,7 @@ impl Connection {
         arguments: Map<String, Value>,
     ) -> Result<ToolReply, CallError> {
         let stage = Stage::Call(tool);
-        self.time_for(self.config.call_timeout, stage)?;
-        let mut guard = self.live.lock().await;
+        let mut guard = self.lock_live(stage).await?;
         let studio_id = arguments
             .get("studio_id")
             .and_then(Value::as_str)
@@ -491,6 +490,23 @@ impl Connection {
     /// Whether [`Connection::shutdown`] has been called.
     pub fn is_stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// The live slot, waited for only while the operation's phase leaves time for a request
+    /// after it (decision 0010 rules 16 and 18): another operation's call can hold the slot for
+    /// its whole timeout, and a request queued behind it must not answer after the front door
+    /// gave up. `NoTimeLeft` (nothing sent) when less than `min_call_time` would be left once
+    /// the slot is free. Outside any phase it waits as long as it takes.
+    async fn lock_live(&self, stage: Stage) -> Result<MutexGuard<'_, Option<Live>>, CallError> {
+        let Some(left) = deadline::time_left() else {
+            return Ok(self.live.lock().await);
+        };
+        let wait = left
+            .checked_sub(self.config.min_call_time)
+            .ok_or(CallError::NoTimeLeft { stage })?;
+        tokio::time::timeout(wait, self.live.lock())
+            .await
+            .map_err(|_| CallError::NoTimeLeft { stage })
     }
 
     /// The timeout a request at `stage` capped at `cap` gets now (decision 0010 rule 16:
