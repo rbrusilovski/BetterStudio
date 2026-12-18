@@ -25,7 +25,7 @@ const ROUND_TRIP: &str = "Workspace.FixtureLab.RoundTrip";
 const ROUND_TRIP_ID: &str = "54312ab6-a00e-6fc0-0b30-90f9000008e3";
 const LUAU_WRITE: &str = "luau set_properties";
 
-/// An adapter on the fake in `scenario` with a world file, 1.5 s per call, and short 1.7 waits:
+/// An adapter on the fake in `scenario` with a world file, 5 s per call, and short 1.7 waits:
 /// `settle_after` before a read may report `not_landed`, 100 ms to a second readback.
 fn adapter(scenario: &str, log: &LogDir, settle_after: Duration) -> StudioAdapter {
     let mut config = world_config(scenario, log, Duration::from_secs(5));
