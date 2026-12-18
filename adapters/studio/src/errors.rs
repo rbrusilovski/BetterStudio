@@ -530,6 +530,21 @@ pub fn in_doubt(subject: &Conflicted, properties: Vec<PropertyConflict>) -> Oper
         ))
 }
 
+/// Another write to the instance is still running, so its outcome isn't known yet (decision
+/// 0010 rule 9): refused before anything is sent, as a write to an instance in doubt is, with
+/// reason `in_doubt` and cause `write_in_flight`. `properties` lists what that write is sending,
+/// each with its `baseline` and `sent` value.
+pub fn write_in_flight(subject: &Conflicted, properties: Vec<PropertyConflict>) -> OperationError {
+    subject
+        .report(ConflictReason::InDoubt)
+        .with_cause("write_in_flight")
+        .with_properties(properties)
+        .into_error(format!(
+            "Another write to {} is still running and its outcome isn't known yet, so nothing was written. Once it has answered, read the instance with studio.read: that read gives the revision to write against.",
+            subject.path
+        ))
+}
+
 /// The recovery readback after a cut-off write found values that are neither the baseline nor
 /// what was sent (decision 0010 rule 13): someone else changed them. `properties` lists each
 /// with its `baseline`, `sent` and `live` value.

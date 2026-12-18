@@ -144,12 +144,41 @@ pub struct Observation {
     pub changed_since_last_read: bool,
 }
 
+/// Why a write to a tracked instance can't start sending (see [`Revisions::begin_write`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum WriteBlocked {
+    /// The instance has no baseline any more: it was dropped since the write looked.
+    Forgotten,
+    /// An earlier write to it has an unknown outcome (decision 0010 rule 9).
+    InDoubt {
+        /// The kept revision.
+        revision: Revision,
+        /// What the earlier write sent (boxed: it carries the error, and the refusals are rare).
+        record: Box<InDoubt>,
+    },
+    /// Another write to it is still running, so its outcome isn't known yet.
+    InFlight {
+        /// The instance's current revision.
+        revision: Revision,
+        /// What that write is sending.
+        properties: Vec<SentProperty>,
+    },
+    /// Its revision moved since the write looked.
+    Moved {
+        /// The instance's current revision.
+        revision: Revision,
+    },
+}
+
 /// Every revision and baseline one adapter tracks.
 #[derive(Debug)]
 pub struct Revisions {
     run: String,
     next: u64,
     tracked: HashMap<(String, InstanceKey), Tracked>,
+    /// The instances a write is sending to now, with what it sends: at most one write per
+    /// instance runs at a time (decision 0010 rule 9).
+    in_flight: HashMap<(String, InstanceKey), Vec<SentProperty>>,
     lost: VecDeque<Lost>,
     /// How many lost entries were dropped because the list was full.
     lost_dropped: usize,
@@ -168,6 +197,7 @@ impl Revisions {
             run: uuid::Uuid::new_v4().simple().to_string(),
             next: 1,
             tracked: HashMap::new(),
+            in_flight: HashMap::new(),
             lost: VecDeque::new(),
             lost_dropped: 0,
         }
@@ -225,7 +255,9 @@ impl Revisions {
     }
 
     /// Records an acknowledged write: `written` replaces those properties in the baseline and a
-    /// new revision is issued. `None` if the instance has no baseline (it was dropped).
+    /// new revision is issued. `None` if the instance has no baseline (it was dropped), or if it
+    /// is in doubt: no write builds on a revision whose last write's outcome is unknown until a
+    /// read settles it (decision 0010 rule 9), so the mark and the kept revision stay as they are.
     pub fn record_write(
         &mut self,
         studio_id: &str,
@@ -233,7 +265,7 @@ impl Revisions {
         written: Map<String, Value>,
     ) -> Option<Revision> {
         let slot = (studio_id.to_string(), key.clone());
-        if !self.tracked.contains_key(&slot) {
+        if self.tracked.get(&slot).is_none_or(|t| t.in_doubt.is_some()) {
             return None;
         }
         let revision = self.issue();
@@ -241,6 +273,54 @@ impl Revisions {
         t.baseline.extend(written);
         t.revision = revision.clone();
         Some(revision)
+    }
+
+    /// Claims `key` for a write about to send `sending`, built on `revision`. Checked and
+    /// claimed under one lock, so two writes to the same instance can't both pass: refused if
+    /// the instance was forgotten, is in doubt, has another write in flight, or is no longer at
+    /// `revision`. Call [`Revisions::end_write`] when the write has answered (after marking the
+    /// instance in doubt, if it was cut off).
+    pub fn begin_write(
+        &mut self,
+        studio_id: &str,
+        key: &InstanceKey,
+        revision: &Revision,
+        sending: Vec<SentProperty>,
+    ) -> Result<(), WriteBlocked> {
+        let slot = (studio_id.to_string(), key.clone());
+        let Some(t) = self.tracked.get(&slot) else {
+            return Err(WriteBlocked::Forgotten);
+        };
+        if let Some(record) = &t.in_doubt {
+            return Err(WriteBlocked::InDoubt {
+                revision: t.revision.clone(),
+                record: Box::new(record.clone()),
+            });
+        }
+        if let Some(properties) = self.in_flight.get(&slot) {
+            return Err(WriteBlocked::InFlight {
+                revision: t.revision.clone(),
+                properties: properties.clone(),
+            });
+        }
+        if t.revision != *revision {
+            return Err(WriteBlocked::Moved {
+                revision: t.revision.clone(),
+            });
+        }
+        self.in_flight.insert(slot, sending);
+        Ok(())
+    }
+
+    /// Releases the claim [`Revisions::begin_write`] made.
+    pub fn end_write(&mut self, studio_id: &str, key: &InstanceKey) {
+        self.in_flight.remove(&(studio_id.to_string(), key.clone()));
+    }
+
+    /// Whether a write to `key` is in flight.
+    pub fn write_in_flight(&self, studio_id: &str, key: &InstanceKey) -> bool {
+        self.in_flight
+            .contains_key(&(studio_id.to_string(), key.clone()))
     }
 
     /// The tracked instance of `studio_id` read at `path`: the one read at exactly that path,
@@ -600,5 +680,84 @@ mod tests {
         assert_eq!(t.baseline["Transparency"], json!(0.25));
         assert!(r.drop_instance("s1", &uid("a")));
         assert_eq!(r.record_write("s1", &uid("a"), props(0.5)), None);
+    }
+
+    fn record() -> InDoubt {
+        InDoubt {
+            operation: "studio.set_properties".into(),
+            properties: vec![sent(0.5)],
+            error: OperationError {
+                code: betterstudio_protocol::ErrorCode::Timeout,
+                message: "cut off".into(),
+                retriable: false,
+                resource: None,
+                details: None,
+            },
+            since: SystemTime::now(),
+            cut_off: Instant::now(),
+        }
+    }
+
+    fn sent(t: f64) -> SentProperty {
+        SentProperty {
+            property: "Transparency".into(),
+            sent: PropertyValue::Number(t),
+            baseline: Some(json!(0.0)),
+        }
+    }
+
+    #[test]
+    fn a_write_to_an_instance_in_doubt_is_never_recorded() {
+        let mut r = Revisions::new();
+        let first = r.observe("s1", uid("a"), "p", "Part", props(0.0)).revision;
+        assert!(r.mark_in_doubt("s1", &uid("a"), record()));
+        assert_eq!(r.record_write("s1", &uid("a"), props(0.25)), None);
+        let t = r.current("s1", &uid("a")).unwrap();
+        assert_eq!(t.revision, first, "the kept revision stays");
+        assert_eq!(t.baseline["Transparency"], json!(0.0));
+        assert!(t.in_doubt.is_some(), "the mark stays");
+    }
+
+    #[test]
+    fn only_one_write_per_instance_is_in_flight() {
+        let mut r = Revisions::new();
+        let rev = r.observe("s1", uid("a"), "p", "Part", props(0.0)).revision;
+        r.observe("s1", uid("b"), "q", "Part", props(0.0));
+        assert_eq!(
+            r.begin_write("s1", &uid("a"), &rev, vec![sent(0.5)]),
+            Ok(())
+        );
+        assert!(r.write_in_flight("s1", &uid("a")));
+        assert_eq!(
+            r.begin_write("s1", &uid("a"), &rev, vec![sent(0.25)]),
+            Err(WriteBlocked::InFlight {
+                revision: rev.clone(),
+                properties: vec![sent(0.5)],
+            })
+        );
+        // Another instance isn't held up.
+        let b = r.current("s1", &uid("b")).unwrap().revision.clone();
+        assert_eq!(r.begin_write("s1", &uid("b"), &b, vec![]), Ok(()));
+        // Cut off: marked in doubt before the claim ends, so the next write finds the mark.
+        assert!(r.mark_in_doubt("s1", &uid("a"), record()));
+        r.end_write("s1", &uid("a"));
+        assert!(!r.write_in_flight("s1", &uid("a")));
+        assert!(matches!(
+            r.begin_write("s1", &uid("a"), &rev, vec![]),
+            Err(WriteBlocked::InDoubt { .. })
+        ));
+        // A read settles it; a write built on the old revision then finds it moved.
+        let now = r.observe("s1", uid("a"), "p", "Part", props(0.5)).revision;
+        assert_eq!(
+            r.begin_write("s1", &uid("a"), &rev, vec![]),
+            Err(WriteBlocked::Moved {
+                revision: now.clone()
+            })
+        );
+        assert_eq!(r.begin_write("s1", &uid("a"), &now, vec![]), Ok(()));
+        assert_eq!(
+            r.begin_write("s9", &uid("a"), &now, vec![]),
+            Err(WriteBlocked::Forgotten)
+        );
     }
 }

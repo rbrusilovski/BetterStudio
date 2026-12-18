@@ -426,3 +426,124 @@ async fn in_doubt_instance_replaced_moves_to_the_lost_list() {
     a.shutdown().await;
     log.assert_all_gone();
 }
+
+/// Waits up to 5 s until the fake has logged `line` at least once.
+async fn logged(log: &LogDir, line: &str) {
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while log.count(line) == 0 {
+        assert!(
+            std::time::Instant::now() < until,
+            "the fake never logged {line:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn in_doubt_a_concurrent_write_during_a_cut_off_write_is_refused() {
+    // Review fix 3 (decision 0010 rule 9): a second write to the same instance starts while the
+    // first one's template is in flight, so its early in-doubt check passes. It must still be
+    // refused before anything is sent once the first is cut off: the check is made again, under
+    // the revisions lock, right before the template would go.
+    let log = LogDir::new();
+    let a = adapter("write_hang", &log, Duration::from_secs(30));
+    let (first, _) = read(&a).await;
+    let half = transparency(0.5);
+    let first_write = a.set_properties(&half, Some(&first.revision), false);
+    let second_write = async {
+        logged(&log, LUAU_WRITE).await;
+        assert!(
+            a.revisions().write_in_flight(STUDIO, &key()),
+            "the first write holds its claim while its template is out"
+        );
+        assert!(!in_doubt(&a), "not yet in doubt: the early check passes");
+        a.set_properties(&transparency(0.25), Some(&first.revision), false)
+            .await
+    };
+    let (one, two) = tokio::join!(first_write, second_write);
+    let one = checked(one, false);
+    assert_eq!(one.status, Status::Failed, "{one:#?}");
+    assert_eq!(states(&one), [ChangeState::Unknown], "cut off");
+    let two = checked(two, false);
+    assert_refused_in_doubt(&two, &first.revision);
+    assert_eq!(log.count(LUAU_WRITE), 1, "the template was sent once");
+    assert!(in_doubt(&a), "the first write's mark stays");
+    assert!(
+        !a.revisions().write_in_flight(STUDIO, &key()),
+        "no claim is left behind"
+    );
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn in_doubt_a_write_while_another_is_in_flight_is_refused() {
+    // Review fix 3: a write that reaches the template while another write to the same instance
+    // holds its claim is refused, reason in_doubt, cause write_in_flight, listing what that write
+    // is sending; once the claim ends, the same write goes through.
+    let log = LogDir::new();
+    let a = adapter("write_ok", &log, Duration::from_secs(30));
+    let (first, _) = read(&a).await;
+    let held = betterstudio_adapter_studio::revisions::SentProperty {
+        property: "Transparency".into(),
+        sent: PropertyValue::Number(0.75),
+        baseline: Some(first.properties["Transparency"].clone()),
+    };
+    a.revisions()
+        .begin_write(STUDIO, &key(), &first.revision, vec![held])
+        .expect("the claim is free");
+    let r = checked(
+        a.set_properties(&transparency(0.25), Some(&first.revision), false)
+            .await,
+        false,
+    );
+    assert_eq!(r.status, Status::Failed);
+    assert_eq!(states(&r), [ChangeState::Planned]);
+    assert_eq!(r.errors.len(), 1, "{:#?}", r.errors);
+    let e = &r.errors[0];
+    assert_eq!(e.code, ErrorCode::StaleRevision);
+    let report = e.details.as_ref().unwrap();
+    assert_eq!(report["reason"], "in_doubt", "{report}");
+    assert_eq!(report["cause"], "write_in_flight", "{report}");
+    assert_eq!(report["current_revision"], json!(first.revision));
+    assert_eq!(report["properties"][0]["property"], "Transparency");
+    assert_eq!(report["properties"][0]["sent"], json!(0.75));
+    assert_eq!(report["next"]["operation"], "studio.read");
+    assert_eq!(log.count(LUAU_WRITE), 0, "nothing was sent");
+    a.revisions().end_write(STUDIO, &key());
+    let next = checked(
+        a.set_properties(&transparency(0.25), Some(&first.revision), false)
+            .await,
+        false,
+    );
+    assert_eq!(next.status, Status::Succeeded, "{next:#?}");
+    assert_eq!(log.count(LUAU_WRITE), 1);
+    assert!(!a.revisions().write_in_flight(STUDIO, &key()), "released");
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn in_doubt_a_dropped_write_leaves_no_claim() {
+    // Review fix 3: the claim is a guard, so a write whose future is dropped while its template
+    // is out (a cancelled request) can't leave the instance blocked.
+    let log = LogDir::new();
+    let a = adapter("write_hang", &log, Duration::from_secs(30));
+    let (first, _) = read(&a).await;
+    {
+        let half = transparency(0.5);
+        let write = a.set_properties(&half, Some(&first.revision), false);
+        tokio::select! {
+            _ = write => panic!("the hanging write answered"),
+            _ = logged(&log, LUAU_WRITE) => {}
+        }
+        // `logged` finished first, but the template may still be on its way: either way the
+        // write future is dropped here, holding its claim until now.
+    }
+    assert!(
+        !a.revisions().write_in_flight(STUDIO, &key()),
+        "the dropped write released its claim"
+    );
+    a.shutdown().await;
+    log.assert_all_gone();
+}

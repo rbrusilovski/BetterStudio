@@ -18,6 +18,12 @@
 //! (`recover.rs`), never sending the write again: what the readback finds at the value sent is
 //! `verified`; everything else stays `unknown`, and the instance stays in doubt until a read
 //! settles it. A write to an instance in doubt is refused before anything is sent.
+//!
+//! At most one write per instance is in flight: right before the template is sent, the write
+//! checks again, under the revisions lock, that the instance is still tracked, not in doubt, at
+//! the revision it was read at, and not being written by another write, and claims it until it
+//! has answered (a guard, so a dropped request releases it too). A second write is refused
+//! with reason `in_doubt` and cause `write_in_flight` (decision 0010 rule 9).
 
 use std::collections::BTreeMap;
 
@@ -37,7 +43,7 @@ use crate::errors::{self, ReplyContext, ReplyKind};
 use crate::luau::{self, Params, PropertyValue, Step, StepStatus, TemplateReply};
 use crate::read::{check_text, instance_resource};
 use crate::recover::{Found, RecoveryState, Target};
-use crate::revisions::{InDoubt, InstanceKey, SentProperty};
+use crate::revisions::{InDoubt, InstanceKey, SentProperty, WriteBlocked};
 use crate::tools::StudioTool;
 
 /// The most properties one write may set.
@@ -306,6 +312,46 @@ fn maybe_sent(e: &CallError) -> bool {
     )
 }
 
+/// What a write sends, as an in-doubt record and an in-flight claim keep it.
+fn sent_properties(steps: &[Step]) -> Vec<SentProperty> {
+    steps
+        .iter()
+        .map(|s| SentProperty {
+            property: s.property.clone(),
+            sent: s.value.clone(),
+            baseline: s.baseline.clone(),
+        })
+        .collect()
+}
+
+/// Each sent property with its `baseline` and `sent` value, as an `in_doubt` or
+/// `write_in_flight` report lists it (decision 0010 rules 2 and 9).
+fn sent_conflicts(sent: &[SentProperty]) -> Vec<PropertyConflict> {
+    sent.iter()
+        .map(|p| PropertyConflict {
+            property: p.property.clone(),
+            baseline: p.baseline.clone(),
+            live: None,
+            sent: Some(p.sent.to_json()),
+        })
+        .collect()
+}
+
+/// A write's claim on its instance ([`crate::revisions::Revisions::begin_write`]), released
+/// when dropped: whether the write succeeds, fails, is cut off (marked in doubt before the
+/// claim ends) or its future is dropped, the next write never finds a stale claim.
+struct WriteClaim<'a> {
+    adapter: &'a StudioAdapter,
+    studio_id: &'a str,
+    key: &'a InstanceKey,
+}
+
+impl Drop for WriteClaim<'_> {
+    fn drop(&mut self) {
+        self.adapter.revisions().end_write(self.studio_id, self.key);
+    }
+}
+
 impl StudioAdapter {
     /// Marks `key` in doubt after a write whose template was sent and whose outcome is unknown
     /// (decision 0010 rule 9, amending 0007 rules 3 and 9): its baseline and revision are kept
@@ -313,14 +359,7 @@ impl StudioAdapter {
     fn mark_in_doubt(&self, sid: &str, key: &InstanceKey, steps: &[Step], error: &OperationError) {
         let record = InDoubt {
             operation: "studio.set_properties".into(),
-            properties: steps
-                .iter()
-                .map(|s| SentProperty {
-                    property: s.property.clone(),
-                    sent: s.value.clone(),
-                    baseline: s.baseline.clone(),
-                })
-                .collect(),
+            properties: sent_properties(steps),
             error: OperationError {
                 retriable: false,
                 ..error.clone()
@@ -464,17 +503,10 @@ impl StudioAdapter {
                     Ok(subject) => subject,
                     Err(e) => return draft.fail(e),
                 };
-            let sent = record
-                .properties
-                .iter()
-                .map(|p| PropertyConflict {
-                    property: p.property.clone(),
-                    baseline: p.baseline.clone(),
-                    live: None,
-                    sent: Some(p.sent.to_json()),
-                })
-                .collect();
-            return draft.fail(errors::in_doubt(&subject, sent));
+            return draft.fail(errors::in_doubt(
+                &subject,
+                sent_conflicts(&record.properties),
+            ));
         }
 
         // A revision from another daemon run is refused first, before looking for a baseline
@@ -635,6 +667,52 @@ impl StudioAdapter {
             unique_id: uid,
             class: &tracked.class,
             steps: &params.steps,
+        };
+        // Decision 0010 rule 9: the checks above read a snapshot and then waited on Studio, so
+        // another write to this instance may have started, been cut off or landed since. Checked
+        // again and claimed under one lock right before sending: at most one write per instance
+        // is in flight, and none builds on a revision in doubt or one that moved.
+        let claim = self.revisions().begin_write(
+            sid,
+            &key,
+            &tracked.revision,
+            sent_properties(&params.steps),
+        );
+        if let Err(blocked) = claim {
+            return draft.fail(match blocked {
+                WriteBlocked::Forgotten => errors::no_baseline(&errors::Conflicted {
+                    current: None,
+                    ..subject
+                }),
+                WriteBlocked::InDoubt { revision, record } => errors::in_doubt(
+                    &errors::Conflicted {
+                        current: Some(revision),
+                        ..subject
+                    },
+                    sent_conflicts(&record.properties),
+                ),
+                WriteBlocked::InFlight {
+                    revision,
+                    properties,
+                } => errors::write_in_flight(
+                    &errors::Conflicted {
+                        current: Some(revision),
+                        ..subject
+                    },
+                    sent_conflicts(&properties),
+                ),
+                WriteBlocked::Moved { revision } => {
+                    errors::revision_mismatch(&errors::Conflicted {
+                        current: Some(revision),
+                        ..subject
+                    })
+                }
+            });
+        }
+        let _claim = WriteClaim {
+            adapter: self,
+            studio_id: sid,
+            key: &key,
         };
         let reply = match in_phase(send_end, self.connection().call(tool, args)).await {
             Ok(reply) => reply,
