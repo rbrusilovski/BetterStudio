@@ -6,9 +6,11 @@
 //! dispatcher in this process ([`support::harness`]) against the fake Studio MCP server with its
 //! 1.7 scenarios: a world file that survives the fake's own restarts, writes cut off before or
 //! after Studio applied them, a Studio that comes back with the same or a new `studio_id`, a
-//! person's edit. The adapter's timings are shortened through its `ConnectionConfig` (a 1.5 s
-//! call cap, a 100 ms pause before a second readback, `not_landed` from 300 ms after a cut-off
-//! instead of 5 s), never through the environment.
+//! person's edit. The adapter's timings are shortened through its `ConnectionConfig`, never
+//! through the environment: the tests on a world file ([`world`]) use a 5 s call cap, a 10 s
+//! recovery budget, a 100 ms pause before a second readback and `not_landed` from 300 ms after
+//! a cut-off (instead of 30 s, 20 s, 3 s and 5 s); the others keep the harness's 1 s recovery
+//! budget and 100 ms pause, with the adapter's 30 s call cap.
 //!
 //! Every test that cuts a write off checks, from the fake's log, that the write template was
 //! sent once and that nothing after it called a tool other than the read-only ones a recovery
@@ -547,7 +549,7 @@ fn r8_a_hung_studio_still_gets_the_daemons_answer_within_the_deadline() {
     assert_eq!(result.errors[0].code, ErrorCode::Timeout, "{result:#?}");
     assert_eq!(states(&result), [ChangeState::Unknown]);
     assert!(recovery(&result)["state"].is_string());
-    assert_eq!(h.log.count(LUAU_WRITE), 1, "never sent twice");
+    sent_once_and_read_only_after(&h);
     h.finish();
 }
 
@@ -559,14 +561,36 @@ fn r9_a_script_wait_survives_a_dead_server_and_writes_the_file_once() {
     let h = scripts("normal,sync_delay_ms=1200,die_on_call=5");
     let before = digest(&h);
     let content = format!("{LOGIC_SOURCE}-- after a dead server\n");
-    let result = write_script(
-        &h,
-        json!({ "content": content, "wait_seconds": 10 }),
-        &before,
-    );
+    let file = h.folder().join(SCRIPT);
+    // Watch the file while the write runs: its modification time once the new text is there,
+    // so a second write of the same text (which no digest can see) shows at the end.
+    let (result, written) = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while std::fs::read(&file).unwrap() != content.as_bytes() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the file was never written"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::fs::metadata(&file).unwrap().modified().unwrap()
+        });
+        let result = write_script(
+            &h,
+            json!({ "content": content, "wait_seconds": 10 }),
+            &before,
+        );
+        (result, watcher.join().unwrap())
+    });
     assert_eq!(result.status, Status::Succeeded, "{result:#?}");
     assert_eq!(states(&result), [ChangeState::Integrated]);
     assert_eq!(digest(&h), file_revision(content.as_bytes()));
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().modified().unwrap(),
+        written,
+        "the file was written once"
+    );
     let lines = h.log.lines();
     let died = lines
         .iter()
