@@ -545,7 +545,10 @@ async fn in_doubt_a_write_while_another_is_in_flight_is_refused() {
 #[tokio::test]
 async fn in_doubt_a_dropped_write_leaves_no_claim() {
     // Review fix 3: the claim is a guard, so a write whose future is dropped while its template
-    // is out (a cancelled request) can't leave the instance blocked.
+    // is out can't leave the instance blocked. This checks the claim only: the dropped write
+    // doesn't mark the instance in doubt. In the daemon a write future is dropped only when the
+    // runtime shuts down (core runs each handler to completion with `block_on`), and every
+    // in-memory mark goes then anyway (decision 0010 rule 21); see `WriteClaim`'s doc.
     let log = LogDir::new();
     let a = adapter("write_hang", &log, Duration::from_secs(30));
     let (first, _) = read(&a).await;

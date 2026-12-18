@@ -376,7 +376,16 @@ fn refusal(blocked: WriteBlocked, subject: errors::Conflicted) -> OperationError
 
 /// A write's claim on its instance ([`crate::revisions::Revisions::begin_write`]), released
 /// when dropped: whether the write succeeds, fails, is cut off (marked in doubt before the
-/// claim ends) or its future is dropped, the next write never finds a stale claim.
+/// claim ends) or its future is dropped, the next write never finds a stale claim. Dropping it
+/// only takes the revisions lock (a std mutex, never held across an `.await`): it never awaits
+/// or blocks on the runtime.
+///
+/// A future dropped while its template may be out releases the claim **without** marking the
+/// instance in doubt. That is acceptable only because of how core runs a write: each handler
+/// drives its future to completion with `block_on` (`core/src/ops/studio.rs`), so a write future
+/// is dropped only when the daemon's runtime shuts down, and then every in-memory baseline,
+/// in-doubt mark and lost entry goes with it (decision 0010 rule 21). A caller that can cancel a
+/// write any other way must mark the instance in doubt itself.
 struct WriteClaim<'a> {
     adapter: &'a StudioAdapter,
     studio_id: &'a str,
