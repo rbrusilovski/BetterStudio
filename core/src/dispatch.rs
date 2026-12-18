@@ -39,13 +39,17 @@ pub struct Dispatcher {
     state: DaemonState,
     idempotency: IdempotencyStore,
     /// Deadlines that replace descriptors' `deadline_seconds`, by operation name: set only by
-    /// tests ([`Dispatcher::with_deadline`]), so they run fast. Empty in the daemon.
+    /// tests (`Dispatcher::with_deadline`, built only for them), so they run fast. Empty in the
+    /// daemon.
     deadlines: HashMap<String, Duration>,
 }
 
 /// The deadline of an operation with no `deadline_seconds` (a read-only one may leave it out,
-/// decision 0010 rule 16): the front doors' usual wait.
-const NO_DEADLINE_GIVEN: Duration = Duration::from_secs(30);
+/// decision 0010 rule 16): the front doors' usual 30 s wait for such an operation
+/// (`client::DEFAULT_TIMEOUT`) less the 10 s margin they keep past a declared deadline
+/// (`frontdoor::DEADLINE_MARGIN`, rule 18), so the daemon's answer still comes before the front
+/// door gives up.
+const NO_DEADLINE_GIVEN: Duration = Duration::from_secs(20);
 
 /// How far past its deadline a handler may answer before the overrun is logged: the time to
 /// build its answer once its last call ended.
@@ -71,7 +75,9 @@ impl Dispatcher {
 
     /// This dispatcher, running `operation` under `deadline` instead of its descriptor's
     /// `deadline_seconds`. For tests, which shorten deadlines so a hung Studio doesn't make them
-    /// wait a minute; the daemon never calls it.
+    /// wait a minute; the daemon never calls it, and it is built only for tests (this crate's
+    /// own, or with the `test-support` feature).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_deadline(mut self, operation: &str, deadline: Duration) -> Self {
         self.deadlines.insert(operation.to_string(), deadline);
         self
@@ -203,6 +209,9 @@ impl Dispatcher {
                 Begin::Running => {
                     return fail(OperationError {
                         retriable: true,
+                        details: Some(json!({
+                            "reason": betterstudio_protocol::channel::KEY_STILL_RUNNING
+                        })),
                         ..error(
                             ErrorCode::InvalidRequest,
                             "a request with this idempotency key is still running",
@@ -1324,6 +1333,11 @@ mod tests {
             let second = h.send(request.clone());
             let err = only_error(&second);
             assert_eq!((err.code, err.retriable), (ErrorCode::InvalidRequest, true));
+            assert_eq!(
+                err.details,
+                Some(json!({ "reason": betterstudio_protocol::channel::KEY_STILL_RUNNING })),
+                "a client recognises it by its reason"
+            );
             h.gate.release();
             let first = running.join().unwrap();
             assert_eq!(first.status, Status::Succeeded);

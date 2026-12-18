@@ -15,6 +15,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use betterstudio_protocol::channel::{Address, KEY_STILL_RUNNING};
 use betterstudio_protocol::{
     AccessLevel, ErrorCode, IdempotencyKey, OperationDescriptor, OperationList, SideEffects, Status,
 };
@@ -45,8 +46,12 @@ pub struct Daemon {
     access: AccessLevel,
     client: Option<Client>,
     operations: Vec<OperationDescriptor>,
-    /// Keys this server made, so each is new (with the session it was made in).
-    keys_made: u64,
+    /// Tests only: a scripted daemon's address, used instead of the user's.
+    #[cfg(test)]
+    address: Option<Address>,
+    /// Tests only: how long a change waits for its answer, instead of its deadline plus 10 s.
+    #[cfg(test)]
+    wait: Option<Duration>,
 }
 
 impl Daemon {
@@ -57,7 +62,10 @@ impl Daemon {
             access,
             client: None,
             operations: Vec::new(),
-            keys_made: 0,
+            #[cfg(test)]
+            address: None,
+            #[cfg(test)]
+            wait: None,
         }
     }
 
@@ -79,7 +87,7 @@ impl Daemon {
             self.client = None;
         }
         if self.client.is_none() {
-            let address = address().await?;
+            let address = self.address().await?;
             let (mut client, started) =
                 ensure_session(&address, &self.folder, self.access, client_name()).await?;
             if started.is_some() {
@@ -96,6 +104,30 @@ impl Daemon {
             self.client = Some(client);
         }
         Ok(self.client.as_mut().expect("just opened"))
+    }
+
+    /// The daemon's address: the user's (decision 0006 rule 2), or in tests a scripted one.
+    fn address(&self) -> impl Future<Output = Result<Address, FrontDoorError>> + use<> {
+        #[cfg(test)]
+        let scripted = self.address.clone();
+        #[cfg(not(test))]
+        let scripted: Option<Address> = None;
+        async move {
+            match scripted {
+                Some(address) => Ok(address),
+                None => address().await,
+            }
+        }
+    }
+
+    /// How long a changing call waits for its answer before it opens a new session: the
+    /// operation's deadline plus 10 s (decision 0010 rule 18), or in tests a shorter time.
+    fn change_wait(&self, descriptor: &OperationDescriptor) -> Duration {
+        #[cfg(test)]
+        if let Some(wait) = self.wait {
+            return wait;
+        }
+        read_timeout(Some(descriptor))
     }
 
     /// The `daemon_run` of the open session's daemon, if a session is open and its `welcome`
@@ -185,10 +217,10 @@ impl Daemon {
     ) -> Result<RawResult, FrontDoorError> {
         let mut invocation = invocation.clone();
         if invocation.idempotency_key.is_none() {
-            invocation.idempotency_key = Some(self.new_key());
+            invocation.idempotency_key = Some(Self::new_key());
         }
         let operation = invocation.operation.as_str().to_string();
-        let wait = read_timeout(Some(descriptor));
+        let wait = self.change_wait(descriptor);
         let first_run = self.daemon_run();
         // Set at the first broken connection: the time the same run has to give the answer.
         let mut resend_until: Option<Instant> = None;
@@ -274,21 +306,11 @@ impl Daemon {
         }
     }
 
-    /// A key for a changing call the agent sent without one: `mcp-` and 32 hex digits, new for
-    /// each call (decision 0010 rule 19).
-    fn new_key(&mut self) -> IdempotencyKey {
-        use std::hash::{BuildHasher, Hash, Hasher};
-        self.keys_made += 1;
-        // Two randomly keyed hashes of this call's count, the process and the time: 128 bits,
-        // without a new dependency. The key only has to be new; it is never a secret.
-        let mut digits = String::from("mcp-");
-        for half in 0..2u8 {
-            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-            (half, self.keys_made, std::process::id()).hash(&mut hasher);
-            std::time::SystemTime::now().hash(&mut hasher);
-            digits.push_str(&format!("{:016x}", hasher.finish()));
-        }
-        IdempotencyKey::parse(digits).expect("mcp- and hex digits make a valid key")
+    /// A key for a changing call the agent sent without one: `mcp-` and a v4 UUID's 32 hex
+    /// digits, new for each call (decision 0010 rule 19).
+    fn new_key() -> IdempotencyKey {
+        IdempotencyKey::parse(format!("mcp-{}", uuid::Uuid::new_v4().simple()))
+            .expect("mcp- and hex digits make a valid key")
     }
 
     /// The read that shows what `invocation`'s change left behind, run read-only on the open
@@ -382,7 +404,8 @@ impl Daemon {
 }
 
 /// Whether the daemon answered that a request with this key is still running (decision 0006
-/// rule 10): `failed`, one retriable `invalid_request`, nothing changed.
+/// rule 10): `failed`, nothing changed, one retriable `invalid_request` whose `details.reason` is
+/// [`KEY_STILL_RUNNING`]. Any other answer is the result.
 fn still_running(raw: &RawResult) -> bool {
     let result = &raw.result;
     result.status == Status::Failed
@@ -390,11 +413,484 @@ fn still_running(raw: &RawResult) -> bool {
         && result.errors.len() == 1
         && result.errors[0].code == ErrorCode::InvalidRequest
         && result.errors[0].retriable
+        && result.errors[0]
+            .details
+            .as_ref()
+            .and_then(|details| details.get("reason"))
+            .and_then(Value::as_str)
+            == Some(KEY_STILL_RUNNING)
 }
 
 fn access_name(access: AccessLevel) -> &'static str {
     match access {
         AccessLevel::ReadOnly => "read_only",
         AccessLevel::ReadWrite => "read_write",
+    }
+}
+
+/// [`Daemon::change`]'s branches that decide whether a change is sent again (decision 0010 rule
+/// 19), against a scripted fake daemon on a socket (a named pipe on Windows) in this process:
+/// it speaks the channel protocol, answers `daemon.operations` with the built-in list, and
+/// answers each other request as the test's script says (an answer, a closed connection, or no
+/// answer at all). Every request it reads is logged with its session and key.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    use betterstudio_core::registry::Registry;
+    use betterstudio_protocol::channel::{
+        HelloReply, MAX_FRAME_BYTES, PROTOCOL_VERSION, Welcome, encode_frame,
+    };
+    use betterstudio_protocol::{ENVELOPE_VERSION, ProjectId, SessionId};
+    use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+
+    const SET: &str = "studio.set_properties";
+    const READ: &str = "studio.read";
+    const RUN_A: &str = "0123456789abcdef0123456789abcdef";
+    const RUN_B: &str = "fedcba9876543210fedcba9876543210";
+
+    /// A request the fake daemon read (other than `daemon.operations`).
+    #[derive(Debug, Clone)]
+    struct Seen {
+        /// The session it came on, counted from 0 in the order the fake opened them.
+        session: usize,
+        operation: String,
+        key: Option<String>,
+        input: Value,
+    }
+
+    /// What the fake does with a request.
+    enum Reply {
+        /// Sends a result: these fields, with `envelope_version` and the request's `operation`.
+        Answer(Value),
+        /// Closes the connection without a word.
+        Close,
+        /// Never answers; reads on until the client goes.
+        Hang,
+    }
+
+    /// A test's script: the request, and every request before it.
+    type Script = dyn Fn(&Seen, &[Seen]) -> Reply + Send + Sync;
+
+    struct Shared {
+        /// The `daemon_run` of each session's `welcome`, by session; the last one for the rest.
+        runs: Vec<Option<&'static str>>,
+        sessions: Mutex<usize>,
+        seen: Mutex<Vec<Seen>>,
+        script: Box<Script>,
+    }
+
+    struct Fake {
+        address: Address,
+        shared: Arc<Shared>,
+        task: tokio::task::JoinHandle<()>,
+        #[cfg(unix)]
+        folder: std::path::PathBuf,
+    }
+
+    impl Fake {
+        async fn start(
+            runs: &[Option<&'static str>],
+            script: impl Fn(&Seen, &[Seen]) -> Reply + Send + Sync + 'static,
+        ) -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // A short path under /tmp (macOS's socket paths are short), its folder made 0700 by
+            // the listener.
+            #[cfg(unix)]
+            let folder =
+                std::path::PathBuf::from(format!("/tmp/bs-mcp-{}-{n}", std::process::id()));
+            #[cfg(unix)]
+            let address = {
+                let _ = std::fs::remove_dir_all(&folder);
+                Address::Socket(folder.join("d.sock").into_os_string())
+            };
+            #[cfg(windows)]
+            let address = Address::Pipe(format!(
+                r"\\.\pipe\betterstudio-mcp-session-test-{}-{n}",
+                std::process::id()
+            ));
+            let mut listener = betterstudio_core::channel::bind(&address)
+                .await
+                .expect("the fake daemon binds");
+            let shared = Arc::new(Shared {
+                runs: runs.to_vec(),
+                sessions: Mutex::new(0),
+                seen: Mutex::new(Vec::new()),
+                script: Box::new(script),
+            });
+            let serving = Arc::clone(&shared);
+            let task = tokio::spawn(async move {
+                loop {
+                    if let Ok(Some(stream)) = listener.accept().await {
+                        tokio::spawn(serve(stream, Arc::clone(&serving)));
+                    }
+                }
+            });
+            Self {
+                address,
+                shared,
+                task,
+                #[cfg(unix)]
+                folder,
+            }
+        }
+
+        /// A daemon session for a project, reaching this fake, whose changes wait `wait`.
+        fn daemon(&self, wait: Duration) -> Daemon {
+            let mut daemon = Daemon::new(std::env::temp_dir(), AccessLevel::ReadWrite);
+            daemon.address = Some(self.address.clone());
+            daemon.wait = Some(wait);
+            daemon
+        }
+
+        /// The requests for `operation` the fake read.
+        fn seen(&self, operation: &str) -> Vec<Seen> {
+            let seen = self.shared.seen.lock().unwrap();
+            seen.iter()
+                .filter(|s| s.operation == operation)
+                .cloned()
+                .collect()
+        }
+
+        /// How many sessions the fake opened.
+        fn sessions(&self) -> usize {
+            *self.shared.sessions.lock().unwrap()
+        }
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            self.task.abort();
+            #[cfg(unix)]
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    /// One connection: the `hello`, a `welcome`, then requests until the client goes.
+    async fn serve<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: Arc<Shared>) {
+        let (read, mut write) = tokio::io::split(stream);
+        let mut lines = BufReader::new(read).lines();
+        let Ok(Some(hello)) = lines.next_line().await else {
+            return;
+        };
+        let hello: Value = serde_json::from_str(&hello).unwrap();
+        assert_eq!(hello["type"], "hello", "{hello}");
+        let session = {
+            let mut sessions = shared.sessions.lock().unwrap();
+            *sessions += 1;
+            *sessions - 1
+        };
+        let run = shared
+            .runs
+            .get(session)
+            .or(shared.runs.last())
+            .copied()
+            .flatten();
+        let welcome = HelloReply::Welcome(Welcome {
+            protocol_version: PROTOCOL_VERSION,
+            session: SessionId::parse(uuid::Uuid::new_v4().to_string()).unwrap(),
+            project: ProjectId::parse("7d3c1e9a-4b2f-4c8e-9a1d-5e6f7a8b9c0d").unwrap(),
+            access: AccessLevel::ReadWrite,
+            envelope_version: ENVELOPE_VERSION,
+            daemon_version: "0.0.0-fake".into(),
+            max_frame_bytes: MAX_FRAME_BYTES as u64,
+            roots_outside_project: Vec::new(),
+            daemon_run: run.map(String::from),
+        });
+        if write
+            .write_all(&encode_frame(&welcome).unwrap())
+            .await
+            .is_err()
+        {
+            return;
+        }
+        while let Ok(Some(line)) = lines.next_line().await {
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let operation = request["operation"]["name"].as_str().unwrap().to_string();
+            let reply = if operation == "daemon.operations" {
+                Reply::Answer(json!({
+                    "status": "succeeded",
+                    "output": { "operations": Registry::builtin().list() },
+                }))
+            } else {
+                let seen = Seen {
+                    session,
+                    operation,
+                    key: request["idempotency_key"].as_str().map(String::from),
+                    input: request["input"].clone(),
+                };
+                let mut log = shared.seen.lock().unwrap();
+                let reply = (shared.script)(&seen, &log);
+                log.push(seen);
+                reply
+            };
+            match reply {
+                Reply::Answer(fields) => {
+                    let mut result = json!({
+                        "envelope_version": ENVELOPE_VERSION,
+                        "operation": request["operation"],
+                    });
+                    result
+                        .as_object_mut()
+                        .unwrap()
+                        .extend(fields.as_object().unwrap().clone());
+                    if write
+                        .write_all(&encode_frame(&result).unwrap())
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                Reply::Close => return,
+                Reply::Hang => {}
+            }
+        }
+    }
+
+    /// A succeeded result with `output`.
+    fn succeeded(output: Value) -> Reply {
+        Reply::Answer(json!({ "status": "succeeded", "output": output }))
+    }
+
+    /// The daemon's answer to a key whose request is still running (decision 0006 rule 10).
+    fn still_running_answer() -> Reply {
+        Reply::Answer(json!({
+            "status": "failed",
+            "errors": [{
+                "code": "invalid_request",
+                "message": "a request with this idempotency key is still running",
+                "details": { "reason": KEY_STILL_RUNNING },
+                "retriable": true,
+            }],
+        }))
+    }
+
+    /// The first request for `operation` before this one, if any.
+    fn first<'a>(earlier: &'a [Seen], operation: &str) -> Option<&'a Seen> {
+        earlier.iter().find(|s| s.operation == operation)
+    }
+
+    /// A `studio.set_properties` of RoundTrip's Transparency with no key of the agent's, and its
+    /// built-in descriptor.
+    fn set_transparency() -> (Invocation, OperationDescriptor) {
+        let list = OperationList {
+            operations: Registry::builtin().list(),
+        };
+        let descriptor = find(&list, SET, None).expect("a built-in").clone();
+        let invocation = Invocation::new(
+            SET,
+            descriptor.version.get(),
+            json!({ "path": "Workspace.RoundTrip", "properties": { "Transparency": 0.5 } }),
+        )
+        .unwrap();
+        (invocation, descriptor)
+    }
+
+    /// Every request in `seen` carried the same key, one this server made: `mcp-` and a v4
+    /// UUID's 32 lowercase hex digits (decision 0010 rule 19).
+    fn one_key_made_here(seen: &[Seen]) {
+        let key = seen[0].key.as_deref().expect("a key");
+        let digits = key.strip_prefix("mcp-").expect("mcp-");
+        let uuid = uuid::Uuid::try_parse(digits).expect("a UUID");
+        assert_eq!(uuid.get_version_num(), 4, "{key}");
+        assert_eq!(uuid.simple().to_string(), digits, "32 lowercase hex digits");
+        assert!(
+            seen.iter().all(|s| s.key.as_deref() == Some(key)),
+            "{seen:#?}"
+        );
+    }
+
+    /// (a) No answer within the wait: a new session, the same run, the same request with the
+    /// same key, and the first result (which the daemon keeps by its key) is the call's result.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn change_no_answer_in_time_asks_the_same_run_by_its_key_for_the_first_result() {
+        let fake = Fake::start(&[Some(RUN_A)], |seen, earlier| {
+            match first(earlier, SET) {
+                // The first send runs (and its result is kept by its key), but no answer comes.
+                None => Reply::Hang,
+                Some(f) if f.key == seen.key => succeeded(json!({ "ran": "first" })),
+                Some(_) => succeeded(json!({ "ran": "again, under another key" })),
+            }
+        })
+        .await;
+        let mut daemon = fake.daemon(Duration::from_millis(300));
+        let (invocation, descriptor) = set_transparency();
+        let raw = daemon.call(&invocation, &descriptor).await.unwrap();
+        assert_eq!(raw.result.status, Status::Succeeded, "{}", raw.text);
+        assert_eq!(raw.result.output, Some(json!({ "ran": "first" })));
+        let sent = fake.seen(SET);
+        assert_eq!(sent.len(), 2, "sent, then asked once by its key: {sent:#?}");
+        assert_eq!(
+            (sent[0].session, sent[1].session),
+            (0, 1),
+            "on a new session"
+        );
+        one_key_made_here(&sent);
+        assert!(fake.seen(READ).is_empty(), "no readback: the result came");
+    }
+
+    /// (b) The same run keeps saying the key is still running: asked again every second until
+    /// the wait (counted from the first missing answer) runs out, then outcome unknown, with no
+    /// readback (the same run may still finish it) and nothing else sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn change_still_running_when_the_wait_runs_out_is_outcome_unknown() {
+        let fake = Fake::start(&[Some(RUN_A)], |_, earlier| match first(earlier, SET) {
+            None => Reply::Hang,
+            Some(_) => still_running_answer(),
+        })
+        .await;
+        let wait = Duration::from_millis(800);
+        let mut daemon = fake.daemon(wait);
+        let (invocation, descriptor) = set_transparency();
+        let started = Instant::now();
+        let err = daemon.call(&invocation, &descriptor).await.unwrap_err();
+        assert!(started.elapsed() >= wait * 2, "it waited the wait twice");
+        assert_eq!(err.code, ErrorCode::NotConnected, "{err:?}");
+        assert_eq!(err.exit, exit::NEEDS_READBACK);
+        assert!(
+            err.message.contains("still running when the wait ran out"),
+            "{}",
+            err.message
+        );
+        assert!(
+            err.message.contains("scene_read (studio.read)"),
+            "{}",
+            err.message
+        );
+        assert_eq!(
+            err.details, None,
+            "no readback while the same run may finish it"
+        );
+        // Sent once (no answer by 0.8 s), asked at once on the new session, then once more a
+        // second later, past the wait's end at 1.6 s.
+        let sent = fake.seen(SET);
+        assert_eq!(sent.len(), 3, "{sent:#?}");
+        assert_eq!(
+            sent.iter().map(|s| s.session).collect::<Vec<_>>(),
+            [0, 1, 1]
+        );
+        one_key_made_here(&sent);
+        assert!(fake.seen(READ).is_empty());
+    }
+
+    /// A retriable `invalid_request` without the still-running reason is the daemon's answer,
+    /// returned as it is, never waited on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn change_a_retriable_invalid_request_without_the_reason_is_the_result() {
+        let fake = Fake::start(&[Some(RUN_A)], |_, earlier| match first(earlier, SET) {
+            None => Reply::Close,
+            Some(_) => Reply::Answer(json!({
+                "status": "failed",
+                "errors": [{
+                    "code": "invalid_request",
+                    "message": "something else the daemon says may pass if sent again",
+                    "retriable": true,
+                }],
+            })),
+        })
+        .await;
+        let mut daemon = fake.daemon(Duration::from_secs(10));
+        let (invocation, descriptor) = set_transparency();
+        let raw = daemon.call(&invocation, &descriptor).await.unwrap();
+        assert_eq!(raw.result.status, Status::Failed, "{}", raw.text);
+        assert!(raw.text.contains("something else"), "{}", raw.text);
+        assert_eq!(fake.seen(SET).len(), 2, "sent, then asked once by its key");
+    }
+
+    /// (c) The connection breaks every time: the same run is asked by the key at most
+    /// `MAX_RECONNECTS` times, on a new session each time, then outcome unknown, no readback.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn change_gives_up_after_max_reconnects() {
+        let fake = Fake::start(&[Some(RUN_A)], |_, _| Reply::Close).await;
+        let mut daemon = fake.daemon(Duration::from_secs(10));
+        let (invocation, descriptor) = set_transparency();
+        let err = daemon.call(&invocation, &descriptor).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotConnected, "{err:?}");
+        assert_eq!(err.exit, exit::NEEDS_READBACK);
+        assert!(
+            err.message.contains(&format!(
+                "no answer came after {MAX_RECONNECTS} new session(s)"
+            )),
+            "{}",
+            err.message
+        );
+        assert_eq!(err.details, None);
+        let sent = fake.seen(SET);
+        assert_eq!(sent.len(), MAX_RECONNECTS + 1, "{sent:#?}");
+        assert_eq!(
+            sent.iter().map(|s| s.session).collect::<Vec<_>>(),
+            (0..=MAX_RECONNECTS).collect::<Vec<_>>(),
+            "each on its own session"
+        );
+        assert_eq!(fake.sessions(), MAX_RECONNECTS + 1);
+        one_key_made_here(&sent);
+        assert!(fake.seen(READ).is_empty());
+    }
+
+    /// (d) A `welcome` without `daemon_run`, before the break or after it: the run can't be
+    /// shown to be the same, so the change is never sent again; a `studio.read` of the written
+    /// property, on the new session, is attached.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn change_a_welcome_without_daemon_run_is_never_resent_and_gets_a_readback() {
+        for runs in [[None, None], [Some(RUN_A), None], [None, Some(RUN_A)]] {
+            let fake = Fake::start(&runs, |seen, _| match seen.operation.as_str() {
+                SET => Reply::Close,
+                _ => succeeded(json!({ "properties": { "Transparency": 0.5 } })),
+            })
+            .await;
+            let mut daemon = fake.daemon(Duration::from_secs(10));
+            let (invocation, descriptor) = set_transparency();
+            let err = daemon.call(&invocation, &descriptor).await.unwrap_err();
+            assert_eq!(err.code, ErrorCode::NotConnected, "{runs:?}: {err:?}");
+            assert_eq!(err.exit, exit::NEEDS_READBACK);
+            assert!(
+                err.message.contains("the daemon restarted")
+                    && err.message.contains("it was not sent again")
+                    && err.message.contains("attached as details.readback"),
+                "{runs:?}: {}",
+                err.message
+            );
+            assert_eq!(fake.seen(SET).len(), 1, "{runs:?}: never sent again");
+            let reads = fake.seen(READ);
+            assert_eq!(reads.len(), 1, "{runs:?}");
+            assert_eq!(reads[0].session, 1, "on the new session");
+            assert_eq!(
+                reads[0].input,
+                json!({ "path": "Workspace.RoundTrip", "properties": ["Transparency"] })
+            );
+            assert_eq!(reads[0].key, None, "a read sends no key");
+            let readback = &err.details.as_ref().expect("details")["readback"];
+            assert_eq!(readback["operation"]["name"], READ, "{readback}");
+            assert_eq!(readback["status"], "succeeded", "{readback}");
+            assert_eq!(readback["output"]["properties"]["Transparency"], 0.5);
+        }
+    }
+
+    /// (e) Another run answers, and the readback fails too: the change is never sent again, and
+    /// the readback's own error is attached in its place.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn change_a_failed_readback_attaches_its_error() {
+        let fake = Fake::start(&[Some(RUN_A), Some(RUN_B)], |_, _| Reply::Close).await;
+        let mut daemon = fake.daemon(Duration::from_secs(10));
+        let (invocation, descriptor) = set_transparency();
+        let err = daemon.call(&invocation, &descriptor).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotConnected, "{err:?}");
+        assert_eq!(err.exit, exit::NEEDS_READBACK);
+        assert!(
+            err.message.contains("the daemon restarted")
+                && err.message.contains("it was not sent again"),
+            "{}",
+            err.message
+        );
+        assert_eq!(fake.seen(SET).len(), 1, "never sent again");
+        assert_eq!(fake.seen(READ).len(), 1, "the readback was tried once");
+        let readback = &err.details.as_ref().expect("details")["readback"];
+        assert!(readback.get("status").is_none(), "no result: {readback}");
+        let error = &readback["error"];
+        assert!(error["code"].is_string(), "{readback}");
+        assert!(error["message"].is_string(), "{readback}");
     }
 }

@@ -36,6 +36,12 @@ pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// (decision 0006 rule 4).
 pub const UNREADABLE_OPERATION: &str = "daemon.unreadable_request";
 
+/// The `details.reason` of the daemon's answer to a request whose idempotency key belongs to a
+/// request that is still running (decision 0006 rule 10): a retriable `invalid_request` with
+/// `{"reason": "idempotency_key_running"}`. A client waiting for the first result by its key
+/// (decision 0010 rule 19) recognises it by this, not by the message's text.
+pub const KEY_STILL_RUNNING: &str = "idempotency_key_running";
+
 /// The environment variable that replaces the daemon's address, read by the daemon and by
 /// clients: a socket path on Unix, a full pipe name (`\\.\pipe\…`) on Windows (decision 0006
 /// rule 2).
