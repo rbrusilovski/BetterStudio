@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use crate::StudioAdapter;
 use crate::connection::{CallError, ServerInfo};
 use crate::contract::{ContractReport, Feature};
-use crate::errors::{self, ReplyContext, ReplyKind};
+use crate::errors::{self, ReplyContext};
 use crate::tools::StudioTool;
 
 /// The probe's Luau, compiled in (0007 rule 10: templates are versioned with the adapter).
@@ -310,10 +310,7 @@ impl StudioAdapter {
             path: None,
         };
         if let Some(e) = errors::from_reply(tool, &reply, cx) {
-            if matches!(
-                errors::reply_kind(&reply),
-                ReplyKind::StudioIdNotConnected | ReplyKind::PlaceNotOpen
-            ) {
+            if errors::studio_gone(errors::reply_kind(&reply)) {
                 self.revisions().drop_studio(studio_id);
             }
             return ProbePart::err(e);

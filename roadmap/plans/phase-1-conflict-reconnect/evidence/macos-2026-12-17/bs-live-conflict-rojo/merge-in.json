@@ -1,0 +1,1 @@
+{"path": "src/FixtureDoorLogic.luau", "content": "-- the person's line\nreturn { speed = 1 }\n-- BetterStudio merge\n", "expected_studio_revision": "studio:sha256:c54c17a71c46fca63e0701476ebdd0f4b237cb8c3523e6982a968d5c09408e4b"}

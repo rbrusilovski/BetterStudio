@@ -21,6 +21,9 @@
           "description": "What kind of error, for programs. `not_connected` here means either the daemon couldn't\nbe reached and nothing was sent (exit 3), or a change's connection broke or timed out\nafter it was sent, so its outcome is unknown and needs a readback (exit 4).",
           "$ref": "#/$defs/ErrorCode"
         },
+        "details": {
+          "description": "More for programs, when there is any. The MCP server puts a readback here after a change\nwhose daemon restarted while it ran: `{\"readback\": <the read's result envelope, or its\nerror>}` (decision 0010 rule 19). Never script text unless the read was\n`sync.read_script`."
+        },
         "message": {
           "description": "What happened and what to do next, for people.",
           "type": "string"

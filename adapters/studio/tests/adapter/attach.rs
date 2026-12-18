@@ -1,0 +1,327 @@
+//! Waiting for Studio to attach to a server the adapter has just started (decision 0010 rule 11,
+//! "Except right after a new `StudioMCP` starts"; Rik's macOS live run, step 3: a read about 1 s
+//! after `StudioMCP` was killed got "No Roblox Studio instances are connected", which dropped the
+//! baselines). The fake's `attach_after_ms=<n>` answers as Studio's MCP server does with nothing
+//! attached for each process's first `n` ms. Every test checks, from the fake's log, that no
+//! write was sent twice and that only allowlisted tools were called (reads only, apart from the
+//! one write a test sends), and that every fake it started has exited.
+//!
+//! Run them with `cargo test -p betterstudio-adapter-studio --locked attach::`.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use betterstudio_adapter_studio::luau::PropertyValue;
+use betterstudio_adapter_studio::revisions::InstanceKey;
+use betterstudio_adapter_studio::test_support::kill_server;
+use betterstudio_adapter_studio::{ReadRequest, SetPropertiesRequest, StudioAdapter};
+use betterstudio_protocol::{ChangeState, ErrorCode, OperationResult, Status};
+
+use crate::support::{LogDir, STUDIO, world_config};
+
+const ROUND_TRIP: &str = "Workspace.FixtureLab.RoundTrip";
+const ROUND_TRIP_ID: &str = "54312ab6-a00e-6fc0-0b30-90f9000008e3";
+const LUAU_WRITE: &str = "luau set_properties";
+/// How long each new fake process lists no Studio: well inside the 5 s attach wait, even on a
+/// slow CI runner, and longer than one 250 ms poll.
+const LATE: &str = "attach_after_ms=1000";
+
+/// An adapter on the fake in `scenario`, with 0010's attach wait (5 s, every 250 ms), 5 s call
+/// caps (commit b250203: CI's Windows runner is slow) and a 10 s recovery budget.
+fn adapter(scenario: &str, log: &LogDir) -> StudioAdapter {
+    let mut config = world_config(scenario, log, Duration::from_secs(5));
+    config.settle_after = Duration::from_millis(300);
+    config.recovery_budget = Duration::from_secs(10);
+    assert_eq!(config.attach_wait, Duration::from_secs(5), "0010 rule 11");
+    assert_eq!(
+        config.attach_poll,
+        Duration::from_millis(250),
+        "0010 rule 11"
+    );
+    StudioAdapter::new(config)
+}
+
+fn read_request() -> ReadRequest {
+    ReadRequest {
+        studio_id: STUDIO.into(),
+        path: ROUND_TRIP.into(),
+        properties: None,
+    }
+}
+
+async fn read(a: &StudioAdapter) -> betterstudio_adapter_studio::ReadOutput {
+    a.read(&read_request()).await.expect("the read works")
+}
+
+/// Writes Transparency 0.5 and returns the result envelope, checked by `validate()`.
+async fn write(a: &StudioAdapter, expected: &betterstudio_protocol::Revision) -> OperationResult {
+    let request = SetPropertiesRequest {
+        studio_id: STUDIO.into(),
+        path: ROUND_TRIP.into(),
+        properties: BTreeMap::from([("Transparency".to_string(), PropertyValue::Number(0.5))]),
+    };
+    let result = a
+        .set_properties(&request, Some(expected), false)
+        .await
+        .into_result(false);
+    if let Err(violations) = result.validate() {
+        panic!("invalid result {violations:?}: {result:#?}");
+    }
+    result
+}
+
+fn states(result: &OperationResult) -> Vec<ChangeState> {
+    result.changes.iter().map(|c| c.state).collect()
+}
+
+fn baseline_kept(a: &StudioAdapter) -> bool {
+    a.revisions()
+        .current(STUDIO, &InstanceKey::UniqueId(ROUND_TRIP_ID.into()))
+        .is_some()
+}
+
+/// The log's lines from the `n`th process's `started` on (1 for the first).
+fn from_process(log: &LogDir, n: usize) -> Vec<String> {
+    let lines = log.lines();
+    let start = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| *l == "started")
+        .nth(n - 1)
+        .map(|(i, _)| i)
+        .unwrap_or_else(|| panic!("no process {n}: {lines:#?}"));
+    lines[start..].to_vec()
+}
+
+fn count(lines: &[String], line: &str) -> usize {
+    lines.iter().filter(|l| *l == line).count()
+}
+
+/// No write was sent more than `writes` times (0 or 1), every call named an allowlisted tool,
+/// and the only one that changes anything was the test's own write; then shut down and check
+/// every fake exited.
+async fn finish(a: StudioAdapter, log: &LogDir, writes: usize) {
+    let lines = log.lines();
+    assert_eq!(
+        log.count(LUAU_WRITE),
+        writes,
+        "never sent twice: {lines:#?}"
+    );
+    assert_eq!(
+        log.count("tools/call execute_luau"),
+        writes,
+        "no other execute_luau: {lines:#?}"
+    );
+    for line in &lines {
+        if let Some(tool) = line.strip_prefix("tools/call ") {
+            assert!(
+                matches!(
+                    tool,
+                    "list_roblox_studios"
+                        | "inspect_instance"
+                        | "search_game_tree"
+                        | "execute_luau"
+                ),
+                "called {tool}: {lines:#?}"
+            );
+        }
+    }
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn attach_late_read_after_a_killed_server_keeps_the_revision() {
+    // (a) The live run's step 3: read, kill StudioMCP, read again at once. The new server
+    // answers "No Roblox Studio instances are connected" until Studio attaches; the adapter
+    // waits for the studio_id to be listed and reads, so the baseline and revision stay.
+    let log = LogDir::new();
+    let a = adapter(LATE, &log);
+    let first = read(&a).await;
+    assert!(baseline_kept(&a));
+    assert!(kill_server(&a).await.is_some());
+    let asked = Instant::now();
+    let again = read(&a).await;
+    let took = asked.elapsed();
+    assert_eq!(again.revision, first.revision, "the same revision");
+    assert!(!again.changed_since_last_read);
+    assert!(baseline_kept(&a), "the baseline wasn't dropped");
+    assert!(
+        a.revisions().lost().count() == 0,
+        "nothing went to the lost list"
+    );
+    let second = from_process(&log, 2);
+    assert!(
+        count(&second, "not attached inspect_instance") == 1,
+        "the read met a server Studio hadn't attached to: {second:#?}"
+    );
+    assert!(
+        count(&second, "tools/call list_roblox_studios") >= 2,
+        "the adapter asked until the Studio was listed: {second:#?}"
+    );
+    assert_eq!(
+        count(&second, "tools/call inspect_instance"),
+        2,
+        "the refused read, then the read once attached: {second:#?}"
+    );
+    assert!(took < Duration::from_secs(5), "waited {took:?}");
+    finish(a, &log, 0).await;
+}
+
+#[tokio::test]
+async fn attach_late_write_on_a_new_server_waits_and_is_sent_once() {
+    // A write right after the kill: its check before sending meets the new server before Studio
+    // attached, waits, and the write is sent once, when Studio is attached, and lands.
+    let log = LogDir::new();
+    let a = adapter(LATE, &log);
+    let first = read(&a).await;
+    assert!(kill_server(&a).await.is_some());
+    let r = write(&a, &first.revision).await;
+    assert_eq!(r.status, Status::Succeeded, "{r:#?}");
+    assert_eq!(states(&r), [ChangeState::Verified], "{r:#?}");
+    let second = from_process(&log, 2);
+    assert_eq!(
+        count(&second, "not attached execute_luau"),
+        0,
+        "the write went only once Studio was attached: {second:#?}"
+    );
+    assert!(count(&second, "tools/call list_roblox_studios") >= 1);
+    finish(a, &log, 1).await;
+}
+
+#[tokio::test]
+async fn attach_late_recovery_readback_still_settles() {
+    // (b) R1's shape: the write applies and its answer never comes; the recovery starts a new
+    // server that Studio attaches to late. The readback waits for the attach and settles the
+    // write as verified, not studio_gone.
+    let log = LogDir::new();
+    let a = adapter(&format!("write_applies_then_hangs,{LATE}"), &log);
+    let first = read(&a).await;
+    let r = write(&a, &first.revision).await;
+    assert_eq!(states(&r), [ChangeState::Verified], "{r:#?}");
+    assert_eq!(r.status, Status::PartiallyApplied, "{r:#?}");
+    assert_eq!(
+        r.errors[0].code,
+        ErrorCode::Timeout,
+        "the original error is kept"
+    );
+    let rec = &r.errors[0].details.as_ref().expect("details")["recovery"];
+    assert_eq!(rec["state"], "settled", "{rec}");
+    assert_eq!(rec["server_restarted"], true, "{rec}");
+    assert_eq!(a.revisions().lost().count(), 0);
+    let second = from_process(&log, 2);
+    assert!(
+        count(&second, "not attached inspect_instance") >= 1,
+        "the readback met a server Studio hadn't attached to: {second:#?}"
+    );
+    finish(a, &log, 1).await;
+}
+
+#[tokio::test]
+async fn attach_never_read_is_not_connected_and_drops_the_baseline() {
+    // (c) A new server Studio never attaches to (its MCP server turned off): after the wait the
+    // reply is handled as before: not_connected, retriable, the baseline dropped. The read is
+    // made again only if the Studio is listed, so it went once.
+    let log = LogDir::new();
+    let mut config = world_config("no_studio_connected_in=2", &log, Duration::from_secs(5));
+    config.attach_wait = Duration::from_secs(1);
+    let a = StudioAdapter::new(config);
+    read(&a).await;
+    assert!(kill_server(&a).await.is_some());
+    let asked = Instant::now();
+    let off = a.read(&read_request()).await.unwrap_err();
+    let took = asked.elapsed();
+    assert_eq!(off.code, ErrorCode::NotConnected);
+    assert!(off.retriable);
+    assert_eq!(
+        off.details.as_ref().unwrap()["reply"],
+        "no_studio_connected"
+    );
+    assert!(!baseline_kept(&a), "the baseline was dropped (0007 rule 6)");
+    assert!(took >= Duration::from_millis(700), "it waited: {took:?}");
+    let second = from_process(&log, 2);
+    assert_eq!(
+        count(&second, "tools/call inspect_instance"),
+        1,
+        "{second:#?}"
+    );
+    assert!(
+        count(&second, "tools/call list_roblox_studios") >= 2,
+        "{second:#?}"
+    );
+    finish(a, &log, 0).await;
+}
+
+#[tokio::test]
+async fn attach_never_write_is_not_sent_and_fails_not_connected() {
+    // (c) A write right after the kill, on a server Studio never attaches to: its check before
+    // sending waits, then gets not_connected, so the write is never sent: failed, planned,
+    // retriable, the baseline dropped, nothing in doubt or lost.
+    let log = LogDir::new();
+    let mut config = world_config("no_studio_connected_in=2", &log, Duration::from_secs(5));
+    config.attach_wait = Duration::from_secs(1);
+    let a = StudioAdapter::new(config);
+    let first = read(&a).await;
+    assert!(kill_server(&a).await.is_some());
+    let r = write(&a, &first.revision).await;
+    assert_eq!(r.status, Status::Failed, "{r:#?}");
+    assert_eq!(states(&r), [ChangeState::Planned], "{r:#?}");
+    assert_eq!(r.errors[0].code, ErrorCode::NotConnected, "{r:#?}");
+    assert!(r.errors[0].retriable);
+    assert!(!baseline_kept(&a));
+    assert_eq!(a.revisions().lost().count(), 0, "nothing was in doubt");
+    let second = from_process(&log, 2);
+    assert!(
+        count(&second, "tools/call list_roblox_studios") >= 2,
+        "{second:#?}"
+    );
+    finish(a, &log, 0).await;
+}
+
+#[tokio::test]
+async fn attach_late_execute_luau_waits_first_and_goes_once() {
+    // execute_luau is never made twice: on a server not yet seen attached to its Studio, the
+    // wait runs before it is sent, so Studio never refuses it and it goes once.
+    use betterstudio_adapter_studio::test_support::call;
+    use betterstudio_adapter_studio::{Connection, StudioTool};
+    use serde_json::{Map, json};
+    let log = LogDir::new();
+    let c = Connection::new(world_config(LATE, &log, Duration::from_secs(5)));
+    let args = Map::from_iter([
+        ("studio_id".to_string(), json!(STUDIO)),
+        ("datamodel_type".to_string(), json!("Edit")),
+        ("code".to_string(), json!("return 1")),
+    ]);
+    let reply = call(&c, StudioTool::ExecuteLuau, args)
+        .await
+        .expect("an answer");
+    assert!(
+        !reply
+            .text
+            .starts_with("No Roblox Studio instances are connected"),
+        "{reply:?}"
+    );
+    let lines = log.lines();
+    assert_eq!(count(&lines, "not attached execute_luau"), 0, "{lines:#?}");
+    assert!(
+        count(&lines, "tools/call list_roblox_studios") >= 2,
+        "{lines:#?}"
+    );
+    let first_luau = lines.iter().position(|l| l == "tools/call execute_luau");
+    let last_list = lines
+        .iter()
+        .rposition(|l| l == "tools/call list_roblox_studios");
+    assert!(
+        last_list < first_luau,
+        "listed before it was sent: {lines:#?}"
+    );
+    // Not the write template: finish's write count is for set_properties only.
+    assert_eq!(log.count(LUAU_WRITE), 0);
+    assert_eq!(
+        log.count("tools/call execute_luau"),
+        1,
+        "sent once: {lines:#?}"
+    );
+    c.shutdown().await;
+    log.assert_all_gone();
+}

@@ -30,6 +30,12 @@ pub struct ErrorBody {
     pub code: ErrorCode,
     /// What happened and what to do next, for people.
     pub message: String,
+    /// More for programs, when there is any. The MCP server puts a readback here after a change
+    /// whose daemon restarted while it ran: `{"readback": <the read's result envelope, or its
+    /// error>}` (decision 0010 rule 19). Never script text unless the read was
+    /// `sync.read_script`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<serde_json::Value>,
 }
 
 /// How one `doctor` check came out (decision 0008 rule 9).

@@ -120,6 +120,12 @@ pub struct OperationDescriptor {
     pub cost: String,
     /// Whether it needs an interactive editor (Studio) to be open.
     pub needs_editor: bool,
+    /// The longest the operation can take for any input, in seconds, measured by the daemon
+    /// from when its handler starts (decision 0010 rule 16): the daemon answers by then. Every
+    /// operation that isn't `read_only` has one; a front door waits this plus 10 s for its
+    /// result, and the usual 30 s for an operation without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_seconds: Option<u32>,
     /// The JSON Schema of its `input`, generated from its input type.
     pub input_schema: Value,
     /// The JSON Schema of its `output`, generated from its output type.

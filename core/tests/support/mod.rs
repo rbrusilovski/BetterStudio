@@ -1,8 +1,11 @@
 //! Helpers shared by the daemon's integration tests (`daemon.rs`, `studio.rs`): a throwaway
 //! address, the real `betterstudio-daemon` binary behind a drop guard, project folders and
-//! clients. Moved here from `daemon.rs` unchanged, except for `pub`.
+//! clients. Moved here from `daemon.rs` unchanged, except for `pub`. [`harness`] runs a
+//! dispatcher in the test's own process instead, for short deadlines and adapter timings.
 
 #![allow(dead_code)]
+
+pub mod harness;
 
 use std::io::Read;
 #[cfg(unix)]
@@ -176,6 +179,16 @@ impl Daemon {
             );
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+    }
+
+    /// Kills the daemon, as a crash would (no `daemon.shutdown`), and waits for it to exit. Only
+    /// this test's own child, by its handle.
+    pub fn kill(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+        self.join_reader();
     }
 
     pub fn is_running(&mut self) -> bool {

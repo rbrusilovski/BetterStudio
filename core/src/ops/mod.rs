@@ -47,6 +47,9 @@ pub struct StatusOutput {
     pub sessions: usize,
     /// Seconds since the daemon started.
     pub uptime_seconds: u64,
+    /// The daemon's run (decision 0010 rule 17): the same as the `welcome`'s, and the `<run>`
+    /// of every Studio revision this daemon issues. A new one after every restart.
+    pub daemon_run: String,
 }
 
 impl Handler for DaemonStatus {
@@ -57,11 +60,12 @@ impl Handler for DaemonStatus {
         OperationInfo {
             name: "daemon.status",
             version: 1,
-            description: "Reports the daemon's version, open session count and uptime.",
+            description: "Reports the daemon's version, open session count, uptime and run.",
             side_effects: SideEffects::ReadOnly,
             duration: DurationClass::Instant,
             cost: "None: reads in-memory state.",
             needs_editor: false,
+            deadline_seconds: Some(10),
         }
     }
 
@@ -71,6 +75,7 @@ impl Handler for DaemonStatus {
             envelope_version: ENVELOPE_VERSION,
             sessions: ctx.daemon().sessions().len(),
             uptime_seconds: ctx.daemon().started().elapsed().as_secs(),
+            daemon_run: ctx.daemon().daemon_run().to_string(),
         }))
     }
 }
@@ -107,6 +112,7 @@ impl Handler for ProjectInfo {
             duration: DurationClass::Instant,
             cost: "None: reads in-memory state.",
             needs_editor: false,
+            deadline_seconds: Some(10),
         }
     }
 
@@ -161,6 +167,7 @@ impl Handler for DaemonShutdown {
             duration: DurationClass::Instant,
             cost: "Ends every session of every project, for all of this user's agents.",
             needs_editor: false,
+            deadline_seconds: Some(15),
         }
     }
 
@@ -203,6 +210,7 @@ impl Handler for DaemonOperations {
             duration: DurationClass::Instant,
             cost: "None: reads the operation registry.",
             needs_editor: false,
+            deadline_seconds: Some(10),
         }
     }
 
@@ -228,7 +236,7 @@ mod tests {
     use super::*;
 
     /// Every built-in operation, as `daemon.operations` must list them.
-    const BUILTIN: [&str; 10] = [
+    const BUILTIN: [&str; 11] = [
         "daemon.operations",
         "daemon.shutdown",
         "daemon.status",
@@ -237,6 +245,7 @@ mod tests {
         "studio.read",
         "studio.set_properties",
         "sync.check",
+        "sync.read_script",
         "sync.status",
         "sync.write_script",
     ];

@@ -235,12 +235,12 @@ pub struct DescribeArgs {
 pub struct RunArgs {
     /// The operation's name, such as studio.read.
     pub name: String,
-    /// Which version of its input and output to speak.
-    #[arg(long, value_name = "N", default_value_t = 1)]
-    pub version: u32,
+    /// Which version of its input and output to speak (default: the newest the daemon offers).
+    #[arg(long, value_name = "N")]
+    pub version: Option<u32>,
     /// The input: a JSON object, `@file` to read one from a file, or `@-` for stdin
     /// (default: {}). A studio_id left out is filled from .betterstudio/studio.json when the
-    /// operation requires one, and for sync.check and sync.write_script.
+    /// operation requires one, and for sync.check, sync.read_script and sync.write_script.
     #[arg(long, value_name = "JSON|@FILE")]
     pub input: Option<String>,
     /// Plan only: report the changes the operation would make and apply none.

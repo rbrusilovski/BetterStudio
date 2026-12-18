@@ -77,6 +77,7 @@ async fn write_without_a_read_is_stale_revision_and_sends_nothing() {
         r.errors[0].details.as_ref().unwrap()["reason"],
         "no_baseline"
     );
+    no_baseline_message_says_read_again(&r.errors[0].message);
     assert!(r.changes.is_empty());
     assert_eq!(log.count("tools/call execute_luau"), 0);
     a.shutdown().await;
@@ -224,12 +225,13 @@ async fn write_conflict_in_the_template_is_stale_revision_and_drops_the_baseline
     assert_eq!(r.status, Status::Failed);
     assert_eq!(only_error(&r), ErrorCode::StaleRevision);
     let details = r.errors[0].details.clone().unwrap();
-    assert_eq!(details["reason"], "conflict");
-    assert_eq!(details["conflicts"][0]["property"], "Transparency");
-    assert_eq!(details["found_by"], "template");
+    assert_eq!(details["reason"], "values_changed");
+    assert_eq!(details["properties"][0]["property"], "Transparency");
+    assert_eq!(details["cause"], "template");
     assert_eq!(states(&r), [ChangeState::Planned]);
     assert_eq!(r.revision_after, None);
-    // 0007 rule 9: the baseline is gone, so the next write needs a fresh read.
+    // 0007 rule 9: the baseline is gone, so the next write needs a fresh read, and its message
+    // says so rather than that the instance was never read (Rik's macOS live run, step 1).
     let again = checked(
         a.set_properties(&transparency(0.5), None, false).await,
         false,
@@ -238,6 +240,7 @@ async fn write_conflict_in_the_template_is_stale_revision_and_drops_the_baseline
         again.errors[0].details.as_ref().unwrap()["reason"],
         "no_baseline"
     );
+    no_baseline_message_says_read_again(&again.errors[0].message);
     a.shutdown().await;
 }
 
@@ -252,7 +255,7 @@ async fn write_after_someone_else_changed_it_stops_before_sending() {
     request.path = "Workspace.Baseplate".into();
     let r = checked(a.set_properties(&request, None, false).await, false);
     assert_eq!(only_error(&r), ErrorCode::StaleRevision);
-    assert_eq!(r.errors[0].details.as_ref().unwrap()["found_by"], "inspect");
+    assert_eq!(r.errors[0].details.as_ref().unwrap()["cause"], "inspect");
     assert_eq!(states(&r), [ChangeState::Planned]);
     assert_eq!(log.count("tools/call execute_luau"), 0, "nothing sent");
     a.shutdown().await;
@@ -366,7 +369,7 @@ async fn write_first_step_failure_is_failed_with_everything_planned() {
 }
 
 #[tokio::test]
-async fn write_timeout_after_sending_is_unknown_and_drops_the_baseline() {
+async fn write_timeout_after_sending_is_unknown_and_keeps_the_instance_in_doubt() {
     let log = LogDir::new();
     let a = adapter_with_timeout("write_hang", &log, Duration::from_millis(1500));
     let before = read(&a, ROUND_TRIP).await;
@@ -375,8 +378,11 @@ async fn write_timeout_after_sending_is_unknown_and_drops_the_baseline() {
         false,
     );
     assert_eq!(r.status, Status::Failed);
-    assert_eq!(only_error(&r), ErrorCode::Timeout);
-    assert!(r.errors[0].retriable);
+    assert_eq!(r.errors[0].code, ErrorCode::Timeout);
+    assert!(
+        !r.errors[0].retriable,
+        "a write that may have landed is never simply sent again (0010 rule 13)"
+    );
     assert_eq!(states(&r), [ChangeState::Unknown]);
     assert_eq!(r.revision_before, Some(before));
     assert_eq!(r.revision_after, None, "R12");
@@ -386,9 +392,10 @@ async fn write_timeout_after_sending_is_unknown_and_drops_the_baseline() {
     );
     assert_eq!(
         again.errors[0].details.as_ref().unwrap()["reason"],
-        "no_baseline",
-        "the next write needs a fresh read"
+        "in_doubt",
+        "the next write waits for a read that settles the first (0010 rule 9)"
     );
+    assert_eq!(log.count(LUAU_WRITE), 1, "never sent twice");
     a.shutdown().await;
 }
 
@@ -549,7 +556,8 @@ async fn write_to_the_ambiguous_twins_needs_a_read_that_is_refused() {
 // ---------------------------------------------------------------------------------------------
 
 /// Reads RoundTrip, writes Transparency 0.5, and checks the write failed with `code` and
-/// `reason`, every change `planned`, no `revision_after`, and the baseline dropped.
+/// `reason` (for `stale_revision`, the conflict report's `cause`, its reason
+/// `instance_replaced`), every change `planned` and no `revision_after`.
 async fn refused_write(
     scenario: &str,
     code: ErrorCode,
@@ -566,11 +574,13 @@ async fn refused_write(
     );
     assert_eq!(r.status, Status::Failed, "{scenario}: {r:#?}");
     assert_eq!(only_error(&r), code, "{scenario}");
-    assert_eq!(
-        r.errors[0].details.as_ref().unwrap()["reason"],
-        reason,
-        "{scenario}"
-    );
+    let details = r.errors[0].details.as_ref().unwrap();
+    if code == ErrorCode::StaleRevision {
+        assert_eq!(details["reason"], "instance_replaced", "{scenario}");
+        assert_eq!(details["cause"], reason, "{scenario}");
+    } else {
+        assert_eq!(details["reason"], reason, "{scenario}");
+    }
     assert_eq!(states(&r), [ChangeState::Planned], "{scenario}");
     assert_eq!(r.revision_before, Some(before), "{scenario}");
     assert_eq!(r.revision_after, None, "{scenario}");
@@ -593,6 +603,25 @@ async fn baseline_dropped(a: &StudioAdapter) {
     assert_eq!(
         again.errors[0].details.as_ref().unwrap()["reason"],
         "no_baseline"
+    );
+    no_baseline_message_says_read_again(&again.errors[0].message);
+}
+
+/// The `no_baseline` message covers a dropped baseline as well as no read at all, and says to
+/// read again (Rik's macOS live run, step 1 note: "hasn't read … yet" after a conflict misled).
+fn no_baseline_message_says_read_again(message: &str) {
+    assert!(!message.contains("yet"), "{message}");
+    assert!(
+        message.contains("hasn't read it in this daemon run"),
+        "{message}"
+    );
+    assert!(
+        message.contains("dropped that read after a conflict or after losing the Studio"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Read it again with studio.read"),
+        "{message}"
     );
 }
 
@@ -686,8 +715,8 @@ async fn write_the_template_refuses_applies_nothing() {
         ),
         (
             "write_refuses_ambiguous",
-            ErrorCode::InvalidRequest,
-            "ambiguous_path",
+            ErrorCode::StaleRevision,
+            "ambiguous",
         ),
     ] {
         let (_log, a) = refused_write(scenario, code, reason, 1).await;
@@ -759,8 +788,8 @@ async fn write_with_the_value_precheck_skipped_is_caught_by_the_template() {
     assert_eq!(r.status, Status::Failed);
     assert_eq!(only_error(&r), ErrorCode::StaleRevision);
     let details = r.errors[0].details.clone().unwrap();
-    assert_eq!(details["found_by"], "template");
-    assert_eq!(details["conflicts"][0]["live"], json!(0.5));
+    assert_eq!(details["cause"], "template");
+    assert_eq!(details["properties"][0]["live"], json!(0.5));
     assert_eq!(states(&r), [ChangeState::Planned]);
     assert_eq!(log.count(LUAU_WRITE), 1);
     a.shutdown().await;
@@ -799,11 +828,11 @@ async fn a_typed_property_changed_since_the_read_is_a_conflict() {
             assert_eq!(r.status, Status::Failed, "{label}: {r:#?}");
             assert_eq!(only_error(&r), ErrorCode::StaleRevision, "{label}");
             let details = r.errors[0].details.clone().unwrap();
-            assert_eq!(details["reason"], "conflict", "{label}");
-            assert_eq!(details["found_by"], found_by, "{label}");
-            assert_eq!(details["conflicts"][0]["property"], property, "{label}");
+            assert_eq!(details["reason"], "values_changed", "{label}");
+            assert_eq!(details["cause"], found_by, "{label}");
+            assert_eq!(details["properties"][0]["property"], property, "{label}");
             assert!(
-                betterstudio_adapter_studio::luau::same(&details["conflicts"][0]["live"], &live),
+                betterstudio_adapter_studio::luau::same(&details["properties"][0]["live"], &live),
                 "{label}: {details:#}"
             );
             assert_eq!(states(&r), [ChangeState::Planned], "{label}");

@@ -1,0 +1,64 @@
+{
+  "answers": {
+    "answered_again": true,
+    "file": "D3-place-reopened.json",
+    "first_answer_ms": 439,
+    "new_studio_id": true,
+    "old_studio_id_answer": "not_connected",
+    "same_unique_id": true
+  },
+  "attempts": [
+    {
+      "at_ms": 88,
+      "instances": {
+        "value": [
+          {
+            "mode": "Edit",
+            "name": "fixture-run-a.rbxlx",
+            "state": "ready",
+            "studio_id": "<studio-id-2>"
+          }
+        ]
+      },
+      "list_ms": 81,
+      "read": {
+        "changed_since_last_read": false,
+        "class_name": "Part",
+        "ms": 99,
+        "ok": true,
+        "revision": "studio:478f8ddd99734801957092c96f6d71fc:3",
+        "transparency": 0,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      }
+    }
+  ],
+  "before": {
+    "changed_since_last_read": false,
+    "class_name": "Part",
+    "ms": 0,
+    "ok": true,
+    "revision": "studio:478f8ddd99734801957092c96f6d71fc:2",
+    "transparency": 0,
+    "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+  },
+  "completed": true,
+  "launch": "default: StudioMCP",
+  "old_studio_id_read": {
+    "error": {
+      "code": "not_connected",
+      "details": {
+        "path": "Workspace.FixtureLab.RoundTrip",
+        "reply": "studio_id_not_connected",
+        "studio_id": "<studio-id-1>",
+        "studio_text": "The requested `studio_id` is not connected — that Roblox Studio instance may have been closed or its place unloaded. Call `list_roblox_studios` for the current instances, then continue on the one the user confirms (or the one whose `name` matches).",
+        "tool": "inspect_instance"
+      },
+      "message": "That Studio isn't connected: it was closed, its place was unloaded, or the studio_id is wrong. Run studio.probe for the open Studios.",
+      "retriable": true
+    },
+    "ms": 6,
+    "ok": false
+  },
+  "os": "macos",
+  "test": "D3-place-reopened"
+}

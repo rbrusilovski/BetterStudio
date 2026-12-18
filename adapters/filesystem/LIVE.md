@@ -83,7 +83,7 @@ run s0 betterstudio op run studio.probe --input "@probe.json" --json
 ```sh
 REV=$(rev s2.json "$F")
 edit "$F" "-- BetterStudio live check" > write3.json
-run s3 betterstudio op run sync.write_script --write --input "@write3.json" --expected-revision "$REV" --json
+run s3 betterstudio op run sync.write_script --version 2 --write --input "@write3.json" --expected-revision "$REV" --json
 ```
 
 Script Sync took about 0.7 seconds to deliver a saved file in the diagnostic (D6), so this returns within a second or two. Studio's macOS Edit menu doesn't name undo steps (D4), so there's nothing to record about Script Sync's own undo waypoint here; step 7a looks at it.
@@ -96,7 +96,7 @@ Script Sync took about 0.7 seconds to deliver a saved file in the diagnostic (D6
 
    ```sh
    shasum -a 256 "$F"
-   run s4 betterstudio op run sync.write_script --write --input "@write3.json" --expected-revision "$REV" --json
+   run s4 betterstudio op run sync.write_script --version 2 --write --input "@write3.json" --expected-revision "$REV" --json
    shasum -a 256 "$F"
    tail -n 2 "$F"
    ```
@@ -109,7 +109,7 @@ Script Sync took about 0.7 seconds to deliver a saved file in the diagnostic (D6
    ```sh
    run s5a betterstudio op run sync.check --json
    edit "$F" "-- written while sync was off" > write5.json
-   run s5b betterstudio op run sync.write_script --write --input "@write5.json" --expected-revision "$(rev s5a.json "$F")" --json
+   run s5b betterstudio op run sync.write_script --version 2 --write --input "@write5.json" --expected-revision "$(rev s5a.json "$F")" --json
    ```
 
 3. **5c.** `run s5c betterstudio op run sync.check --json`. BetterStudio remembers the text its own write replaced, so while Studio still holds that text the file is `written` / `not_synced_yet`, not a conflict (decision 0009 rule 8). (Restarting the daemon forgets it: the same file would then be `studio_differs`.)
@@ -142,7 +142,7 @@ These settle how Studio's `script_read` behaves where the 1.6 diagnostic didn't 
 
   ```sh
   python3 -c "import json;print(json.dumps({'path':'scripts/ServerScriptService/LiveCrlf.luau','content':'return \"crlf\"\r\n-- second line\r\n'}))" > q1-in.json
-  run q1 betterstudio op run sync.write_script --write --input "@q1-in.json" --json
+  run q1 betterstudio op run sync.write_script --version 2 --write --input "@q1-in.json" --json
   sleep 3; python3 -c "print(open('scripts/ServerScriptService/LiveCrlf.luau','rb').read())"
   run q1c betterstudio op run sync.check --input '{"paths":["scripts/ServerScriptService/LiveCrlf.luau"]}' --json
   ```
@@ -152,7 +152,7 @@ These settle how Studio's `script_read` behaves where the 1.6 diagnostic didn't 
 
   ```sh
   echo '{"path":"scripts/ServerScriptService/LiveEmpty.luau","content":""}' > q2-in.json
-  run q2 betterstudio op run sync.write_script --write --input "@q2-in.json" --json
+  run q2 betterstudio op run sync.write_script --version 2 --write --input "@q2-in.json" --json
   run q2c betterstudio op run sync.check --input '{"paths":["scripts/ServerScriptService/LiveEmpty.luau"]}' --json
   ```
 
@@ -225,7 +225,7 @@ R3, a write that reaches Studio through Rojo. The `took` line is there because z
 ```sh
 edit "$F" "-- BetterStudio Rojo check" > r3-in.json
 T0=$SECONDS
-run r3 betterstudio op run sync.write_script --write --input "@r3-in.json" --expected-revision "$(rev r2.json "$F")" --json
+run r3 betterstudio op run sync.write_script --version 2 --write --input "@r3-in.json" --expected-revision "$(rev r2.json "$F")" --json
 echo "took $((SECONDS - T0)) s"
 ```
 
@@ -234,7 +234,7 @@ R4: stop `rojo serve` (Ctrl+C in its terminal), then:
 ```sh
 run r4a betterstudio op run sync.check --json
 edit "$F" "-- written while Rojo was off" > r4-in.json
-run r4 betterstudio op run sync.write_script --write --input "@r4-in.json" --expected-revision "$(rev r4a.json "$F")" --json
+run r4 betterstudio op run sync.write_script --version 2 --write --input "@r4-in.json" --expected-revision "$(rev r4a.json "$F")" --json
 run r4c betterstudio op run sync.check --json
 ```
 
@@ -250,7 +250,7 @@ These exit codes don't need Studio, and were checked on Linux when this page was
 | after `betterstudio connect --init` (exit 7 without Studio, but the folder is initialised and the daemon started): `betterstudio sync map scripts/ServerScriptService ServerScriptService --json` | **2** | `--json` without `--yes` can't ask; nothing written |
 | the same with `--yes` | **0** | `.betterstudio/sync.json` written |
 | `betterstudio op run sync.check --json` | **0** | every file `not_checked`, `reason` `no_studio_chosen`, with revisions |
-| `betterstudio op run sync.write_script --input …` (no `--write`) | **5** | `permission_denied` |
+| `betterstudio op run sync.write_script --version 2 --input …` (no `--write`) | **5** | `permission_denied` |
 | the same with `--write` and a wrong `--expected-revision` | **6** | `stale_revision`; file unchanged |
 | the same with `--write` and the right revision | **4** | `partially_applied`: `written`, `not_connected` with `reason` `no_studio_chosen` |
 

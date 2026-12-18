@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use betterstudio_protocol::{
-    AccessLevel, Acknowledgement, ChangeKind, ChangeState, ErrorCode, IdempotencyKey,
-    OperationResult, Revision, Status,
+    AccessLevel, Acknowledgement, ChangeKind, ChangeState, ConflictReason, ConflictReport,
+    ErrorCode, IdempotencyKey, NextOperation, OperationResult, Revision, Status,
 };
 use betterstudio_sdk::client::Client;
 use serde_json::{Value, json};
@@ -456,7 +456,7 @@ async fn write(
     dry_run: bool,
     key: Option<&str>,
 ) -> OperationResult {
-    let mut request = client.request("sync.write_script", 1, input);
+    let mut request = client.request("sync.write_script", 2, input);
     request.expected_revision = expected.map(|r| Revision::parse(r).unwrap());
     request.dry_run = dry_run;
     request.idempotency_key = key.map(|k| IdempotencyKey::parse(k).unwrap());
@@ -1115,6 +1115,46 @@ async fn sync_write_a_readback_failing_during_the_wait_is_partially_applied_with
     stop(&address, &mut daemon, &log).await;
 }
 
+// Roadmap 1.7, decision 0010 rule 15: a server that dies during the wait doesn't end it; the
+// next poll starts a new one, and the change still reaches Studio. The file is written once.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_recovery_a_server_dying_mid_wait_reconnects_and_syncs() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    // tools/call 1-3: the write's Studio check; 4 on: the wait's polls. The 5th dies.
+    let mut daemon = daemon(
+        &address,
+        "normal,sync_delay_ms=1200,die_on_call=5",
+        &log,
+        &fx,
+    )
+    .await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let content = edit(LOGIC_SOURCE);
+    let input =
+        json!({ "studio_id": STUDIO, "path": LOGIC, "content": content, "wait_seconds": 10 });
+    let result = write(&mut c, input, Some(&rev(LOGIC_SOURCE)), false, None).await;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Integrated);
+    assert_eq!(
+        result.revision_after.as_ref().unwrap().as_str(),
+        rev(&content)
+    );
+    assert_eq!(fx.read(LOGIC), content.as_bytes());
+    let lines = log.lines();
+    let died = lines
+        .iter()
+        .position(|l| l == "died")
+        .expect("the fake died mid-wait");
+    assert!(
+        lines[died..].iter().any(|l| l == "started"),
+        "a new server started for the next poll: {lines:#?}"
+    );
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
 // PR 16 review, should-fix 4: a new file where Studio already has a script with other text.
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_write_a_new_file_where_studio_has_another_script_is_stale_and_writes_nothing() {
@@ -1332,6 +1372,573 @@ async fn sync_status_lists_mapped_scripts_and_remembers_the_last_check_without_c
     assert_eq!(logic["changed_since_last_check"], true);
     assert_eq!(status_file(&output, DOOR)["last_state"], "integrated");
     assert_eq!(log.lines(), calls, "still no call to Studio");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The conflict report (decision 0010 rules 1–5): one test per `stale_revision` path of
+// `sync.write_script`, through the daemon.
+// ---------------------------------------------------------------------------------------------
+
+/// The conflict report of `result`'s first error, checked: `stale_revision`, the file as the
+/// resource, `reason`, the mapped script, `next` a `sync.read_script` of `path` in [`STUDIO`],
+/// and no script text anywhere in it (`texts` are the texts either side could hold).
+fn script_report(
+    result: &OperationResult,
+    path: &str,
+    studio_path: &str,
+    reason: ConflictReason,
+    texts: &[&str],
+) -> ConflictReport {
+    let error = &result.errors[0];
+    assert_eq!(error.code, ErrorCode::StaleRevision, "{result:#?}");
+    assert!(!error.retriable);
+    let details = error.details.as_ref().unwrap();
+    let report = ConflictReport::from_details(details)
+        .unwrap_or_else(|e| panic!("not a conflict report ({e}): {result:#?}"));
+    assert_eq!(report.reason, reason, "{report:#?}");
+    assert_eq!(report.resource.kind.as_str(), "file");
+    assert_eq!(report.resource.id.as_str(), path);
+    assert_eq!(error.resource.as_ref(), Some(&report.resource));
+    let script = report.script.as_ref().expect("the mapped script");
+    assert_eq!(script.path, path);
+    assert_eq!(script.studio_path, studio_path);
+    assert_eq!(report.next.operation, NextOperation::SyncReadScript);
+    assert_eq!(report.next.input.path, path);
+    assert_eq!(report.next.input.studio_id.as_deref(), Some(STUDIO));
+    assert!(report.properties.is_empty());
+    // Never any script text (decision 0010 rule 2): not a line of either side.
+    let serialised = details.to_string();
+    for text in texts {
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            assert!(
+                !serialised.contains(line),
+                "the report holds the line {line:?}: {serialised}"
+            );
+        }
+    }
+    report
+}
+
+const LOGIC_STUDIO: &str = "ServerScriptService.FixtureDoorLogic";
+/// What the fake's person types at the top of a script (`studio_edit`).
+const PERSON_LINE: &str = "-- edited in Studio by a person";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflict_report_file_changed() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+    let original = fx.read(LOGIC);
+    let input = json!({ "studio_id": STUDIO, "path": LOGIC, "content": edit(LOGIC_SOURCE) });
+
+    // A wrong expected revision.
+    let wrong = betterstudio_adapter_filesystem::file_revision(b"something else");
+    let result = write(&mut c, input.clone(), Some(wrong.as_str()), false, None).await;
+    assert_eq!(first_error(&result), ErrorCode::StaleRevision);
+    let report = script_report(
+        &result,
+        LOGIC,
+        LOGIC_STUDIO,
+        ConflictReason::FileChanged,
+        &[LOGIC_SOURCE],
+    );
+    assert_eq!(report.expected_revision.as_ref(), Some(&wrong));
+    assert_eq!(report.current_revision.as_ref().unwrap().as_str(), before);
+    assert_eq!(
+        report.script.unwrap().studio_revision,
+        None,
+        "Studio isn't read"
+    );
+
+    // No expected revision for a file that exists.
+    let result = write(&mut c, input.clone(), None, false, None).await;
+    let report = script_report(
+        &result,
+        LOGIC,
+        LOGIC_STUDIO,
+        ConflictReason::FileChanged,
+        &[LOGIC_SOURCE],
+    );
+    assert_eq!(report.expected_revision, None);
+    assert_eq!(report.current_revision.as_ref().unwrap().as_str(), before);
+    assert_eq!(fx.read(LOGIC), original, "nothing written");
+
+    // Writing with the current revision the report gave goes through.
+    let current = report.current_revision.unwrap();
+    let result = write(&mut c, input, Some(current.as_str()), false, None).await;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflict_report_studio_differs() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let scenario = format!("normal,studio_edit={LOGIC_STUDIO}");
+    let mut daemon = daemon(&address, &scenario, &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+    let original = fx.read(LOGIC);
+    let mine = edit(LOGIC_SOURCE);
+    let input = json!({ "studio_id": STUDIO, "path": LOGIC, "content": mine });
+    let result = write(&mut c, input, Some(&before), false, None).await;
+    assert_eq!(first_error(&result), ErrorCode::StaleRevision);
+    let report = script_report(
+        &result,
+        LOGIC,
+        LOGIC_STUDIO,
+        ConflictReason::StudioDiffers,
+        &[LOGIC_SOURCE, PERSON_LINE, &mine],
+    );
+    assert_eq!(report.cause, None);
+    assert_eq!(report.expected_revision.as_ref().unwrap().as_str(), before);
+    assert_eq!(report.current_revision.as_ref().unwrap().as_str(), before);
+    let studio = report
+        .script
+        .unwrap()
+        .studio_revision
+        .expect("Studio was read");
+    assert!(studio.as_str().starts_with("studio:sha256:"), "{studio:?}");
+    assert_ne!(
+        studio,
+        betterstudio_adapter_filesystem::studio_text_revision(LOGIC_SOURCE),
+        "Studio holds the person's text, not the file's"
+    );
+    assert_eq!(fx.read(LOGIC), original, "nothing written");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflict_report_studio_differs_while_waiting() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    // script_read 1: sync.check; 2: the write's Studio check; 3: the wait's first readback
+    // (Studio behind); 4: the second, just before which the person types in Studio.
+    let scenario = format!("normal,sync_never,studio_edit_at=4:{LOGIC_STUDIO}");
+    let mut daemon = daemon(&address, &scenario, &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+    let mine = edit(LOGIC_SOURCE);
+    let input = json!({ "studio_id": STUDIO, "path": LOGIC, "content": mine, "wait_seconds": 5 });
+    let result = write(&mut c, input, Some(&before), false, None).await;
+    assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Written);
+    let report = script_report(
+        &result,
+        LOGIC,
+        LOGIC_STUDIO,
+        ConflictReason::StudioDiffers,
+        &[LOGIC_SOURCE, PERSON_LINE, &mine],
+    );
+    assert_eq!(report.cause.as_deref(), Some("while_waiting"));
+    assert_eq!(report.expected_revision, None);
+    assert_eq!(
+        report.current_revision,
+        Some(Revision::parse(rev(&mine)).unwrap())
+    );
+    assert!(report.script.unwrap().studio_revision.is_some());
+    assert_eq!(fx.read(LOGIC), mine.as_bytes(), "the file is written once");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn conflict_report_studio_has_script() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    const NEW: &str = "scripts/ServerScriptService/NewModule.luau";
+    const MADE: &str = "return 'made in Studio'\n";
+    fx.sync_mapping(json!([
+        { "studio_path": LOGIC_STUDIO, "file": LOGIC, "class_name": "ModuleScript" },
+        { "studio_path": "ServerScriptService.NewModule", "file": NEW, "class_name": "ModuleScript" },
+    ]));
+    fx.write(NEW, MADE);
+    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let (_, output) = check(&mut c, json!({ "studio_id": STUDIO, "paths": [NEW] })).await;
+    assert_eq!(file(&output, NEW)["state"], "integrated");
+    std::fs::remove_file(fx.path(NEW)).unwrap();
+    let mine = "return 'mine'\n";
+    let input = json!({ "studio_id": STUDIO, "path": NEW, "content": mine });
+    let result = write(&mut c, input, None, false, None).await;
+    assert_eq!(first_error(&result), ErrorCode::StaleRevision);
+    let report = script_report(
+        &result,
+        NEW,
+        "ServerScriptService.NewModule",
+        ConflictReason::StudioHasScript,
+        &[MADE, mine],
+    );
+    assert_eq!(report.expected_revision, None);
+    assert_eq!(report.current_revision, None, "the file doesn't exist");
+    assert_eq!(
+        report.script.unwrap().studio_revision,
+        Some(betterstudio_adapter_filesystem::studio_text_revision(MADE))
+    );
+    assert!(!fx.path(NEW).exists(), "nothing written");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Resolving a script conflict (Phase 3.3; decision 0010 rules 6–8): sync.read_script shows both
+// sides, and sync.write_script v2 writes past Studio's copy only with the revision it showed.
+// ---------------------------------------------------------------------------------------------
+
+/// The SHA-256 of `bytes`, for comparing a file before and after by digest.
+fn digest(bytes: &[u8]) -> String {
+    betterstudio_adapter_filesystem::revision::sha256_hex(bytes)
+}
+
+/// `sync.read_script` of `path` in [`STUDIO`], checked: `succeeded`, read-only.
+async fn read_script(c: &mut Client, path: &str) -> Value {
+    let result = call(
+        c,
+        "sync.read_script",
+        json!({ "studio_id": STUDIO, "path": path }),
+    )
+    .await;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert!(result.changes.is_empty());
+    assert!(result.revision_after.is_none());
+    result.output.unwrap()
+}
+
+/// A person's Studio edit stops a write (`studio_differs`, `next` `sync.read_script`): read
+/// both sides, write a choice with both revisions.
+async fn studio_edit_conflict(c: &mut Client, mine: &str) -> (String, ConflictReport) {
+    let before = current(c, LOGIC).await;
+    let input = json!({ "studio_id": STUDIO, "path": LOGIC, "content": mine, "wait_seconds": 0 });
+    let result = write(c, input, Some(&before), false, None).await;
+    assert_eq!(first_error(&result), ErrorCode::StaleRevision);
+    let report = script_report(
+        &result,
+        LOGIC,
+        LOGIC_STUDIO,
+        ConflictReason::StudioDiffers,
+        &[LOGIC_SOURCE, PERSON_LINE, mine],
+    );
+    (before, report)
+}
+
+// (a) A person's Studio edit, kept: the agent reads both sides and writes Studio's text to the
+// file with both revisions; it reaches integrated, and Studio is never written by BetterStudio.
+#[tokio::test(flavor = "multi_thread")]
+async fn resolve_a_studio_edit_by_keeping_it_reaches_integrated() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let scenario = format!("normal,studio_edit={LOGIC_STUDIO}");
+    let mut daemon = daemon(&address, &scenario, &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let mine = edit(LOGIC_SOURCE);
+    let (before, report) = studio_edit_conflict(&mut c, &mine).await;
+    assert_eq!(report.next.operation, NextOperation::SyncReadScript);
+
+    // The read the report names, with its input as it stands.
+    let result = call(
+        &mut c,
+        report.next.operation.as_str(),
+        serde_json::to_value(&report.next.input).unwrap(),
+    )
+    .await;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    let both = result.output.unwrap();
+    assert_eq!(both["comparison"], "differs", "{both:#}");
+    assert_eq!(both["path"], LOGIC);
+    assert_eq!(both["studio_path"], LOGIC_STUDIO);
+    assert_eq!(both["class_name"], "ModuleScript");
+    assert_eq!(both["file"]["exists"], true);
+    assert_eq!(both["file"]["revision"], before);
+    assert_eq!(both["file"]["text"], LOGIC_SOURCE);
+    assert_eq!(both["studio"]["state"], "read");
+    let studio_text = both["studio"]["text"].as_str().unwrap().to_string();
+    assert!(studio_text.starts_with(PERSON_LINE), "{studio_text:?}");
+    let studio_revision = both["studio"]["revision"].as_str().unwrap().to_string();
+    assert_eq!(
+        Some(studio_revision.as_str()),
+        report
+            .script
+            .as_ref()
+            .and_then(|s| s.studio_revision.as_ref())
+            .map(|r| r.as_str()),
+        "the report and the read name the same Studio text"
+    );
+    assert_eq!(
+        studio_revision,
+        betterstudio_adapter_filesystem::studio_text_revision(&studio_text).as_str()
+    );
+    // sync.check names the same Studio text revision.
+    let (_, output) = check(&mut c, json!({ "studio_id": STUDIO, "paths": [LOGIC] })).await;
+    assert_eq!(file(&output, LOGIC)["studio_revision"], studio_revision);
+
+    // Keep the person's edit: write Studio's text, with both revisions.
+    let input = json!({
+        "studio_id": STUDIO,
+        "path": LOGIC,
+        "content": studio_text,
+        "expected_studio_revision": studio_revision,
+    });
+    let result = write(&mut c, input, Some(&before), false, None).await;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Integrated);
+    assert_eq!(result.operation.version.get(), 2);
+    assert_eq!(fx.read(LOGIC), studio_text.as_bytes());
+    let again = read_script(&mut c, LOGIC).await;
+    assert_eq!(again["comparison"], "equal", "{again:#}");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+
+    // The daemon's log never shows script text, either side's.
+    let stderr = daemon.stderr();
+    for line in [LOGIC_SOURCE.lines().next().unwrap(), PERSON_LINE] {
+        assert!(!stderr.contains(line), "the log shows {line:?}: {stderr}");
+    }
+}
+
+// (a') Keeping the agent's own text over the person's edit works the same way, and while the
+// sync tool hasn't delivered yet, Studio still showing the person's text is behind, not a new
+// conflict (decision 0010 rule 8, last bullet).
+#[tokio::test(flavor = "multi_thread")]
+async fn resolve_a_studio_edit_by_overwriting_it_on_purpose_is_written_and_behind() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    // The person's edit stops the fake's sync of this script, so Studio keeps their text.
+    let scenario = format!("normal,studio_edit={LOGIC_STUDIO}");
+    let mut daemon = daemon(&address, &scenario, &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let mine = edit(LOGIC_SOURCE);
+    let (before, _) = studio_edit_conflict(&mut c, &mine).await;
+    let both = read_script(&mut c, LOGIC).await;
+    let studio_revision = both["studio"]["revision"].as_str().unwrap();
+    let input = json!({
+        "studio_id": STUDIO,
+        "path": LOGIC,
+        "content": mine,
+        "wait_seconds": 0,
+        "expected_studio_revision": studio_revision,
+    });
+    let result = write(&mut c, input, Some(&before), false, None).await;
+    assert_timed_out(&result, &fx, LOGIC, &mine);
+    let (_, output) = check(&mut c, json!({ "studio_id": STUDIO, "paths": [LOGIC] })).await;
+    assert_eq!(state(&output, LOGIC), st("written", Some("not_synced_yet")));
+    let again = read_script(&mut c, LOGIC).await;
+    assert_eq!(again["comparison"], "behind", "{again:#}");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+// (b) The person edits Studio again between the read and the write: refused, studio_differs with
+// Studio's new text revision, the file unchanged.
+#[tokio::test(flavor = "multi_thread")]
+async fn resolve_refuses_when_studio_moved_again_after_the_read() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    // script_read 1: sync.check; 2: the write's Studio check (the first edit just before it);
+    // 3: sync.read_script; 4: the resolving write's Studio check (the second edit before it).
+    let scenario =
+        format!("normal,studio_edit_at=2:{LOGIC_STUDIO},studio_edit_at=4:{LOGIC_STUDIO}");
+    let mut daemon = daemon(&address, &scenario, &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let mine = edit(LOGIC_SOURCE);
+    let (before, _) = studio_edit_conflict(&mut c, &mine).await;
+    let both = read_script(&mut c, LOGIC).await;
+    assert_eq!(both["comparison"], "differs");
+    let seen = both["studio"]["revision"].as_str().unwrap().to_string();
+    let original = digest(&fx.read(LOGIC));
+
+    let input = json!({
+        "studio_id": STUDIO,
+        "path": LOGIC,
+        "content": both["studio"]["text"],
+        "expected_studio_revision": seen,
+    });
+    let result = write(&mut c, input, Some(&before), false, None).await;
+    assert_eq!(log.count(&format!("studio edited {LOGIC_STUDIO}")), 2);
+    assert_eq!(first_error(&result), ErrorCode::StaleRevision);
+    let report = script_report(
+        &result,
+        LOGIC,
+        LOGIC_STUDIO,
+        ConflictReason::StudioDiffers,
+        &[LOGIC_SOURCE, PERSON_LINE, &mine],
+    );
+    let now = report
+        .script
+        .unwrap()
+        .studio_revision
+        .expect("Studio's new revision");
+    assert_ne!(now.as_str(), seen, "Studio moved again");
+    assert_eq!(result.changes[0].state, ChangeState::Planned);
+    assert_eq!(digest(&fx.read(LOGIC)), original, "the file is unchanged");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+// (c) The file changes between the read and the write: refused, file_changed, the file left as
+// the other writer left it.
+#[tokio::test(flavor = "multi_thread")]
+async fn resolve_refuses_when_the_file_moved_after_the_read() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    let scenario = format!("normal,studio_edit={LOGIC_STUDIO}");
+    let mut daemon = daemon(&address, &scenario, &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let mine = edit(LOGIC_SOURCE);
+    let (before, _) = studio_edit_conflict(&mut c, &mine).await;
+    let both = read_script(&mut c, LOGIC).await;
+    let seen = both["studio"]["revision"].as_str().unwrap().to_string();
+
+    // Someone else changes the file after the read.
+    fx.write(LOGIC, "-- changed by someone else\nreturn {}\n");
+    let moved = digest(&fx.read(LOGIC));
+    let input = json!({
+        "studio_id": STUDIO,
+        "path": LOGIC,
+        "content": both["studio"]["text"],
+        "expected_studio_revision": seen,
+    });
+    let result = write(&mut c, input, Some(&before), false, None).await;
+    assert_eq!(first_error(&result), ErrorCode::StaleRevision);
+    let report = script_report(
+        &result,
+        LOGIC,
+        LOGIC_STUDIO,
+        ConflictReason::FileChanged,
+        &[LOGIC_SOURCE, PERSON_LINE, "return {}"],
+    );
+    assert_eq!(report.expected_revision.as_ref().unwrap().as_str(), before);
+    assert_eq!(
+        report.current_revision.as_ref().unwrap().as_str(),
+        rev("-- changed by someone else\nreturn {}\n")
+    );
+    assert_eq!(result.changes[0].state, ChangeState::Planned);
+    assert_eq!(digest(&fx.read(LOGIC)), moved, "the file is unchanged");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+// expected_studio_revision needs Studio: without a Studio, or with a missing script, nothing is
+// written; and sync.read_script still answers without a Studio.
+#[tokio::test(flavor = "multi_thread")]
+async fn resolve_without_studio_writes_nothing_and_read_script_reports_not_checked() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(true);
+    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let before = current(&mut c, LOGIC).await;
+    let original = digest(&fx.read(LOGIC));
+    let any = betterstudio_adapter_filesystem::studio_text_revision(LOGIC_SOURCE);
+
+    let input = json!({ "path": LOGIC, "content": "x", "expected_studio_revision": any.as_str() });
+    let result = write(&mut c, input, Some(&before), false, None).await;
+    assert_eq!(first_error(&result), ErrorCode::NotConnected);
+    assert_eq!(result.changes[0].state, ChangeState::Planned);
+    assert_eq!(digest(&fx.read(LOGIC)), original);
+
+    // A script Studio doesn't have can't be at any Studio revision.
+    let extra_before = rev("return 'never synced'\n");
+    let input = json!({
+        "studio_id": STUDIO,
+        "path": EXTRA,
+        "content": "x",
+        "expected_studio_revision": any.as_str(),
+    });
+    let result = write(&mut c, input, Some(&extra_before), false, None).await;
+    let report = script_report(
+        &result,
+        EXTRA,
+        "ServerScriptService.NotInStudio",
+        ConflictReason::StudioDiffers,
+        &["never synced"],
+    );
+    assert_eq!(report.script.unwrap().studio_revision, None);
+    assert_eq!(fx.read(EXTRA), b"return 'never synced'\n");
+
+    let result = call(&mut c, "sync.read_script", json!({ "path": LOGIC })).await;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    let out = result.output.unwrap();
+    assert_eq!(out["studio"]["state"], "not_checked");
+    assert_eq!(out["studio"]["reason"], "no_studio_chosen");
+    assert_eq!(out["comparison"], "not_checked");
+    assert_eq!(out["file"]["text"], LOGIC_SOURCE);
+    let missing = read_script(&mut c, EXTRA).await;
+    assert_eq!(missing["studio"]["state"], "missing");
+    assert_eq!(missing["comparison"], "studio_missing");
+
+    // An unmapped file is refused.
+    fx.write("notes/readme.luau", "-- not mapped\n");
+    let result = call(
+        &mut c,
+        "sync.read_script",
+        json!({ "studio_id": STUDIO, "path": "notes/readme.luau" }),
+    )
+    .await;
+    assert_eq!(first_error(&result), ErrorCode::InvalidRequest);
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
+
+// sync.read_script's file side with no text (decision 0010 rule 7): a file that isn't there
+// (`file_missing`), one that isn't UTF-8 (`not_utf8`, still with its revision), and one over
+// the 4 MiB cap (`too_large`, still with its revision, never a cut text).
+#[tokio::test(flavor = "multi_thread")]
+async fn read_script_says_why_the_files_side_has_no_text() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    std::fs::remove_file(fx.path(LOGIC)).unwrap();
+    let not_utf8: &[u8] = b"local door = \xff\xfe script.Parent\n";
+    std::fs::write(fx.path(DOOR), not_utf8).unwrap();
+    // 4 MiB and one byte of ASCII, in lines a script can hold.
+    let cap = betterstudio_core::ops::sync::read::MAX_TEXT_BYTES;
+    let line = format!("-- {}\n", "a".repeat(1020));
+    let mut large = line.repeat(cap / line.len());
+    large.push_str(&"-".repeat(cap + 1 - large.len()));
+    assert_eq!(large.len(), cap + 1);
+    fx.write(RUNNER, &large);
+    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadOnly).await;
+
+    let missing = read_script(&mut c, LOGIC).await;
+    assert_eq!(missing["comparison"], "file_missing", "{missing:#}");
+    assert_eq!(missing["file"]["exists"], false);
+    for field in ["revision", "text", "reason"] {
+        assert!(missing["file"].get(field).is_none(), "{missing:#}");
+    }
+
+    let binary = read_script(&mut c, DOOR).await;
+    assert_eq!(binary["file"]["exists"], true, "{binary:#}");
+    assert_eq!(binary["file"]["reason"], "not_utf8");
+    assert_eq!(
+        binary["file"]["revision"],
+        betterstudio_adapter_filesystem::file_revision(not_utf8).as_str()
+    );
+    assert!(binary["file"].get("text").is_none(), "{binary:#}");
+
+    let big = read_script(&mut c, RUNNER).await;
+    let file = &big["file"];
+    assert_eq!(file["exists"], true);
+    assert_eq!(file["reason"], "too_large", "{}", file["reason"]);
+    assert_eq!(
+        file["revision"],
+        betterstudio_adapter_filesystem::file_revision(large.as_bytes()).as_str()
+    );
+    assert!(file.get("text").is_none(), "no cut text");
     assert_no_luau(&log);
     stop(&address, &mut daemon, &log).await;
 }

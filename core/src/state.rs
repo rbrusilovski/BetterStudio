@@ -69,6 +69,8 @@ impl ShutdownFlag {
 #[derive(Debug)]
 pub struct DaemonState {
     started: Instant,
+    started_at: std::time::SystemTime,
+    daemon_run: String,
     sessions: Arc<SessionTable>,
     shutdown: ShutdownFlag,
     studio: StudioHost,
@@ -89,8 +91,13 @@ impl DaemonState {
         let shutdown = ShutdownFlag::default();
         let table = Arc::clone(&sessions);
         shutdown.on_request(move || table.stop());
+        // The daemon's run is its Studio adapter's run (decision 0010 rule 17): one source of
+        // truth, so a revision's `<run>` and the `welcome`'s `daemon_run` can never disagree.
+        let daemon_run = studio.adapter().run_id();
         Self {
             started: Instant::now(),
+            started_at: std::time::SystemTime::now(),
+            daemon_run,
             sessions,
             shutdown,
             studio,
@@ -122,6 +129,19 @@ impl DaemonState {
     /// When the daemon started.
     pub fn started(&self) -> Instant {
         self.started
+    }
+
+    /// When the daemon started, by the wall clock, for people (`sync status`, decision 0010
+    /// rule 21).
+    pub fn started_at(&self) -> std::time::SystemTime {
+        self.started_at
+    }
+
+    /// The daemon's run (decision 0010 rule 17): a v4 UUID as 32 lowercase hex digits, made
+    /// when it starts, never persisted. It is the Studio adapter's run, so it is also the
+    /// `<run>` of every Studio revision this daemon issues.
+    pub fn daemon_run(&self) -> &str {
+        &self.daemon_run
     }
 
     /// The open sessions.

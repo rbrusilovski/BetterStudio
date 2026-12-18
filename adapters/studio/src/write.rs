@@ -12,25 +12,42 @@
 //! template, which checks the baseline again in the same unyielding chunk, applies the
 //! properties in order and reads them back. Last, an independent `inspect_instance` confirms
 //! what landed: those changes are `verified`.
+//!
+//! A write whose template was sent and whose answer didn't come (roadmap 1.7, decision 0010
+//! rules 9, 12 and 13) marks the instance in doubt and reads it back within the recovery budget
+//! (`recover.rs`), never sending the write again: what the readback finds at the value sent is
+//! `verified`; everything else stays `unknown`, and the instance stays in doubt until a read
+//! settles it. A write to an instance in doubt is refused before anything is sent.
+//!
+//! At most one write per instance is in flight: right before the template is sent, the write
+//! checks again, under the revisions lock, that the instance is still tracked, not in doubt, at
+//! the revision it was read at, and not being written by another write, and claims it until it
+//! has answered (a guard, so a dropped request releases it too). A second write is refused
+//! with reason `in_doubt` and cause `write_in_flight` (decision 0010 rule 9): before any Studio
+//! call when the claim is already held, else at the claim. A write that looked before the
+//! claim was taken and whose own check then finds the instance changed (by the first write)
+//! drops nothing while the instance is claimed or in doubt: it is refused the same way, or with
+//! plain `in_doubt` once the first write is in doubt.
 
 use std::collections::BTreeMap;
 
 use betterstudio_protocol::{
     Acknowledgement, Change, ChangeKind, ChangeState, ENVELOPE_VERSION, Operation, OperationError,
-    OperationName, OperationResult, OperationVersion, ResourceId, ResourceKind, ResourceRef,
-    Revision, Status, Warning,
+    OperationName, OperationResult, OperationVersion, PropertyConflict, ResourceId, ResourceKind,
+    ResourceRef, Revision, Status, Warning,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::StudioAdapter;
-use crate::connection::{CallError, Stage};
+use crate::connection::{CallError, Stage, deadline};
 use crate::contract::Feature;
 use crate::errors::{self, ReplyContext, ReplyKind};
 use crate::luau::{self, Params, PropertyValue, Step, StepStatus, TemplateReply};
 use crate::read::{check_text, instance_resource};
-use crate::revisions::InstanceKey;
+use crate::recover::{Found, RecoveryState, Target};
+use crate::revisions::{InDoubt, InstanceKey, LostReason, SentProperty, WriteBlocked};
 use crate::tools::StudioTool;
 
 /// The most properties one write may set.
@@ -208,6 +225,33 @@ impl Draft {
         Ok(())
     }
 
+    /// What a conflict found before the baseline is used names: the instance as this run knows
+    /// it (`studio_instance` by `uniqueId`), or by its path when this run hasn't read it.
+    fn subject(
+        &self,
+        request: &SetPropertiesRequest,
+        expected: Option<&Revision>,
+        current: Option<Revision>,
+    ) -> Result<errors::Conflicted, OperationError> {
+        let resource = match &self.outcome.output.resource {
+            Some(resource) => resource.clone(),
+            None => instance_resource(
+                &request.studio_id,
+                &InstanceKey::PathClass {
+                    path: request.path.clone(),
+                    class: String::new(),
+                },
+            )?,
+        };
+        Ok(errors::Conflicted {
+            studio_id: request.studio_id.clone(),
+            path: request.path.clone(),
+            resource,
+            expected: expected.cloned(),
+            current,
+        })
+    }
+
     fn set_state(&mut self, i: usize, state: ChangeState) {
         if let Some(c) = self.outcome.changes.get_mut(i) {
             c.state = state;
@@ -229,15 +273,6 @@ impl Draft {
         self.outcome.errors.push(error);
         self.outcome
     }
-
-    /// Stops with `error` after the call was sent: the write may or may not have landed, so
-    /// every change is `unknown` (0007 rule 3).
-    fn unknown(mut self, error: OperationError) -> WriteOutcome {
-        for i in 0..self.outcome.changes.len() {
-            self.set_state(i, ChangeState::Unknown);
-        }
-        self.fail(error)
-    }
 }
 
 /// Refuses input that can't be sent.
@@ -258,6 +293,14 @@ fn check_request(request: &SetPropertiesRequest) -> Result<(), OperationError> {
     Ok(())
 }
 
+/// Runs `f` in the phase ending at `end`, if there is one.
+async fn in_phase<F: std::future::Future>(end: Option<std::time::Instant>, f: F) -> F::Output {
+    match end {
+        Some(end) => deadline::within(end, f).await,
+        None => f.await,
+    }
+}
+
 /// Whether a failed call may have reached Studio: a timeout or a lost connection during the
 /// `tools/call` itself. A failure to start or initialize the server never sent it.
 fn maybe_sent(e: &CallError) -> bool {
@@ -273,7 +316,206 @@ fn maybe_sent(e: &CallError) -> bool {
     )
 }
 
+/// What a write sends, as an in-doubt record and an in-flight claim keep it.
+fn sent_properties(steps: &[Step]) -> Vec<SentProperty> {
+    steps
+        .iter()
+        .map(|s| SentProperty {
+            property: s.property.clone(),
+            sent: s.value.clone(),
+            baseline: s.baseline.clone(),
+        })
+        .collect()
+}
+
+/// Each sent property with its `baseline` and `sent` value, as an `in_doubt` or
+/// `write_in_flight` report lists it (decision 0010 rules 2 and 9).
+fn sent_conflicts(sent: &[SentProperty]) -> Vec<PropertyConflict> {
+    sent.iter()
+        .map(|p| PropertyConflict {
+            property: p.property.clone(),
+            baseline: p.baseline.clone(),
+            live: None,
+            sent: Some(p.sent.to_json()),
+        })
+        .collect()
+}
+
+/// The refusal of a write that [`crate::revisions::Revisions::begin_write`] or
+/// [`crate::revisions::Revisions::drop_unless_busy`] blocked, naming `subject` with the
+/// instance's current revision (decision 0010 rules 4 and 9).
+fn refusal(blocked: WriteBlocked, subject: errors::Conflicted) -> OperationError {
+    match blocked {
+        WriteBlocked::Forgotten => errors::no_baseline(&errors::Conflicted {
+            current: None,
+            ..subject
+        }),
+        WriteBlocked::InDoubt { revision, record } => errors::in_doubt(
+            &errors::Conflicted {
+                current: Some(revision),
+                ..subject
+            },
+            sent_conflicts(&record.properties),
+        ),
+        WriteBlocked::InFlight {
+            revision,
+            properties,
+        } => errors::write_in_flight(
+            &errors::Conflicted {
+                current: Some(revision),
+                ..subject
+            },
+            sent_conflicts(&properties),
+        ),
+        WriteBlocked::Moved { revision } => errors::revision_mismatch(&errors::Conflicted {
+            current: Some(revision),
+            ..subject
+        }),
+    }
+}
+
+/// A write's claim on its instance ([`crate::revisions::Revisions::begin_write`]), released
+/// when dropped: whether the write succeeds, fails, is cut off (marked in doubt before the
+/// claim ends) or its future is dropped, the next write never finds a stale claim. Dropping it
+/// only takes the revisions lock (a std mutex, never held across an `.await`): it never awaits
+/// or blocks on the runtime.
+///
+/// A future dropped while its template may be out releases the claim **without** marking the
+/// instance in doubt. That is acceptable only because of how core runs a write: each handler
+/// drives its future to completion with `block_on` (`core/src/ops/studio.rs`), so a write future
+/// is dropped only when the daemon's runtime shuts down, and then every in-memory baseline,
+/// in-doubt mark and lost entry goes with it (decision 0010 rule 21). A caller that can cancel a
+/// write any other way must mark the instance in doubt itself.
+struct WriteClaim<'a> {
+    adapter: &'a StudioAdapter,
+    studio_id: &'a str,
+    key: &'a InstanceKey,
+}
+
+impl Drop for WriteClaim<'_> {
+    fn drop(&mut self) {
+        self.adapter.revisions().end_write(self.studio_id, self.key);
+    }
+}
+
 impl StudioAdapter {
+    /// Marks `key` in doubt after a write whose template was sent and whose outcome is unknown
+    /// (decision 0010 rule 9, amending 0007 rules 3 and 9): its baseline and revision are kept
+    /// with what was sent. If its baseline went while the write ran, the record goes to the lost
+    /// list instead (rule 11), and the reason is returned.
+    fn mark_in_doubt(
+        &self,
+        target: &Target<'_>,
+        key: &InstanceKey,
+        error: &OperationError,
+    ) -> Option<LostReason> {
+        let record = InDoubt {
+            operation: "studio.set_properties".into(),
+            properties: sent_properties(target.steps),
+            error: OperationError {
+                retriable: false,
+                ..error.clone()
+            },
+            since: std::time::SystemTime::now(),
+            cut_off: std::time::Instant::now(),
+        };
+        self.revisions()
+            .mark_in_doubt_or_lose(target.studio_id, key, target.path, record)
+    }
+
+    /// A write whose template was sent and whose outcome is unknown (decision 0010 rules 9, 12
+    /// and 13): marks the instance in doubt, reads it back (never writing again), and settles
+    /// what the readback proves. The result keeps `error` first, never retriable, with
+    /// `details.recovery`; a change the readback found at the value sent is `verified`
+    /// (acknowledgement `readback`), every other stays `unknown`, and one found at neither the
+    /// baseline nor the value sent adds a `values_changed` conflict. Only when every change is
+    /// verified is the readback the new baseline, with a revision; otherwise the instance stays
+    /// in doubt for the properties still unsettled.
+    async fn cut_off(
+        &self,
+        mut draft: Draft,
+        target: &Target<'_>,
+        key: &InstanceKey,
+        subject: &errors::Conflicted,
+        mut error: OperationError,
+    ) -> WriteOutcome {
+        let sid = target.studio_id;
+        let lost = self.mark_in_doubt(target, key, &error);
+        if let Some(reason) = lost {
+            draft.warn(
+                None,
+                format!(
+                    "{} was forgotten while the write ran ({}), so this write's unknown outcome is on the lost list until a read of the same instance in the same Studio settles it.",
+                    target.path,
+                    reason.name()
+                ),
+            );
+        }
+        for i in 0..draft.outcome.changes.len() {
+            draft.set_state(i, ChangeState::Unknown);
+        }
+        let back = self.recovery_readback(target).await;
+        let mut changed = Vec::new();
+        if let Some((found, properties)) = &back.found {
+            let mut unsettled = Vec::new();
+            for (i, (f, step)) in found.iter().zip(target.steps).enumerate() {
+                match f {
+                    Found::Sent(live) => {
+                        draft.set_state(i, ChangeState::Verified);
+                        draft.outcome.output.properties[i].readback = Some(live.clone());
+                    }
+                    Found::Baseline(_) => unsettled.push(step.property.clone()),
+                    Found::Other(live) => {
+                        unsettled.push(step.property.clone());
+                        changed.push(PropertyConflict {
+                            property: step.property.clone(),
+                            baseline: step.baseline.clone(),
+                            live: live.clone(),
+                            sent: Some(step.value.to_json()),
+                        });
+                    }
+                }
+            }
+            if found.iter().any(|f| matches!(f, Found::Sent(_))) {
+                draft.outcome.acknowledgement = Acknowledgement::Readback;
+            }
+            if back.state == RecoveryState::Settled {
+                // Independent inspection confirmed every change (0005 R7, 0007 rule 9).
+                let observed = self.revisions().observe(
+                    sid,
+                    key.clone(),
+                    target.path,
+                    target.class,
+                    properties.clone(),
+                );
+                draft.outcome.revision_after = Some(observed.revision);
+                if lost.is_some() {
+                    // The same instance in the same Studio was read back: that settles the
+                    // lost entry this write just made (decision 0010 rule 11).
+                    self.revisions().take_lost(sid, target.unique_id);
+                }
+            } else {
+                self.revisions().narrow_in_doubt(sid, key, &unsettled);
+            }
+        }
+        error.retriable = false;
+        let mut details = match error.details.take() {
+            Some(Value::Object(map)) => map,
+            Some(other) => Map::from_iter([("detail".to_string(), other)]),
+            None => Map::new(),
+        };
+        details.insert("recovery".into(), back.details());
+        error.details = Some(Value::Object(details));
+        draft.outcome.errors.push(error);
+        if !changed.is_empty() {
+            draft
+                .outcome
+                .errors
+                .push(errors::changed_during_recovery(subject, changed));
+        }
+        draft.outcome
+    }
+
     /// Writes properties of one instance (`studio.set_properties`). `expected_revision` is the
     /// request envelope's; a dry run checks what it can without calling Studio and plans every
     /// change.
@@ -311,9 +553,72 @@ impl StudioAdapter {
             return draft.fail(errors::script_source_refused(sid, &request.path, name));
         }
 
+        // An instance in doubt, or with another write to it in flight, is refused first, dry
+        // runs included, before any Studio call (decision 0010 rules 4 (a) and 9): no write
+        // builds on a revision whose last write's outcome is unknown, or not known yet.
+        let busy = {
+            let revisions = self.revisions();
+            revisions
+                .find_path(sid, &request.path)
+                .and_then(|(key, tracked)| {
+                    let blocked = match &tracked.in_doubt {
+                        Some(record) => WriteBlocked::InDoubt {
+                            revision: tracked.revision.clone(),
+                            record: Box::new(record.clone()),
+                        },
+                        None => WriteBlocked::InFlight {
+                            revision: tracked.revision.clone(),
+                            properties: revisions.in_flight(sid, &key)?,
+                        },
+                    };
+                    Some((key, tracked, blocked))
+                })
+        };
+        if let Some((key, tracked, blocked)) = busy
+            && let InstanceKey::UniqueId(uid) = &key
+        {
+            if draft
+                .instance(request, &key, uid, tracked.revision.clone())
+                .is_err()
+            {
+                draft = Draft::new(request);
+            }
+            let subject =
+                match draft.subject(request, expected_revision, Some(tracked.revision.clone())) {
+                    Ok(subject) => subject,
+                    Err(e) => return draft.fail(e),
+                };
+            return draft.fail(refusal(blocked, subject));
+        }
+
+        // A revision from another daemon run is refused first, before looking for a baseline
+        // (decision 0010 rule 4 (b)): nothing from before the restart is known.
+        let found = self.revisions().find_path(sid, &request.path);
+        if let Some(expected) = expected_revision
+            && errors::from_other_run(expected, &self.run_id())
+        {
+            let current = found.as_ref().map(|(_, t)| t.revision.clone());
+            if let Some((key, tracked)) = &found
+                && let InstanceKey::UniqueId(uid) = key
+                && draft
+                    .instance(request, key, uid, tracked.revision.clone())
+                    .is_err()
+            {
+                draft = Draft::new(request);
+            }
+            let subject = match draft.subject(request, Some(expected), current) {
+                Ok(subject) => subject,
+                Err(e) => return draft.fail(e),
+            };
+            return draft.fail(errors::daemon_restarted(&subject));
+        }
+
         // The baseline from this run's read (0007 rule 9). Nothing is sent without one.
-        let Some((key, tracked)) = self.revisions().find_path(sid, &request.path) else {
-            return draft.fail(errors::no_baseline(sid, &request.path));
+        let Some((key, tracked)) = found else {
+            return match draft.subject(request, expected_revision, None) {
+                Ok(subject) => draft.fail(errors::no_baseline(&subject)),
+                Err(e) => draft.fail(e),
+            };
         };
         let InstanceKey::UniqueId(uid) = &key else {
             return draft.fail(errors::not_writable(sid, &request.path));
@@ -321,14 +626,23 @@ impl StudioAdapter {
         if let Err(e) = draft.instance(request, &key, uid, tracked.revision.clone()) {
             return draft.fail(e);
         }
+        // What every conflict from here on names (decision 0010 rule 2).
+        let subject = errors::Conflicted {
+            studio_id: sid.to_string(),
+            path: tracked.path.clone(),
+            resource: draft
+                .outcome
+                .output
+                .resource
+                .clone()
+                .expect("the instance is known"),
+            expected: expected_revision.cloned(),
+            current: Some(tracked.revision.clone()),
+        };
         if let Some(expected) = expected_revision
             && *expected != tracked.revision
         {
-            return draft.fail(errors::revision_mismatch(
-                &tracked.path,
-                expected.as_str(),
-                tracked.revision.as_str(),
-            ));
+            return draft.fail(errors::revision_mismatch(&subject));
         }
 
         // Each property's baseline, in the value's own JSON form, so the template can compare.
@@ -356,7 +670,14 @@ impl StudioAdapter {
             return draft.outcome;
         }
 
-        let contract = match self.connection().contract().await {
+        // Decision 0010 rule 16: the calls up to and including the template get the time until
+        // the operation's deadline less the recovery budget, which is kept back for a recovery
+        // (and for the readback after a landed write). Without a deadline only the caps apply.
+        let send_end = deadline::phase_end().map(|end| {
+            end.checked_sub(self.connection().config().recovery_budget)
+                .unwrap_or(end)
+        });
+        let contract = match in_phase(send_end, self.connection().contract()).await {
             Ok(c) => c,
             Err(e) => return draft.fail(errors::from_call_error(&e)),
         };
@@ -365,7 +686,7 @@ impl StudioAdapter {
         }
 
         // Is the instance at the path still the one that was read, with the read's values?
-        let now = match self.inspect(sid, &tracked.path).await {
+        let now = match in_phase(send_end, self.inspect(sid, &tracked.path)).await {
             Ok(now) => now,
             Err(e) => {
                 let gone = e
@@ -373,36 +694,43 @@ impl StudioAdapter {
                     .as_ref()
                     .is_some_and(|d| d["reply"] == ReplyKind::InstanceNotFound.name());
                 if gone {
-                    self.revisions().drop_instance(sid, &key);
-                    return draft.fail(errors::instance_changed(
-                        sid,
-                        &tracked.path,
-                        "instance_gone",
-                    ));
+                    if let Err(blocked) = self.revisions().drop_unless_busy(sid, &key) {
+                        return draft.fail(refusal(blocked, subject));
+                    }
+                    return draft.fail(errors::instance_changed(&subject, "instance_gone"));
                 }
                 return draft.fail(e);
             }
         };
         if now.unique_id.as_deref() != Some(uid.as_str()) || now.class != tracked.class {
-            self.revisions().drop_instance(sid, &key);
+            if let Err(blocked) = self.revisions().drop_unless_busy(sid, &key) {
+                return draft.fail(refusal(blocked, subject));
+            }
             let reason = if now.class != tracked.class {
                 "class_changed"
             } else {
                 "unique_id_changed"
             };
-            return draft.fail(errors::instance_changed(sid, &tracked.path, reason));
+            return draft.fail(errors::instance_changed(&subject, reason));
         }
-        let moved: Vec<Value> = steps
+        let moved: Vec<PropertyConflict> = steps
             .iter()
             .filter_map(|s| {
                 let base = s.baseline.as_ref()?;
                 let live = s.value.current_in(&s.property, &now.properties)?;
-                (!luau::same(base, &live)).then(|| json!({ "property": s.property, "live": live }))
+                (!luau::same(base, &live)).then(|| PropertyConflict {
+                    property: s.property.clone(),
+                    baseline: Some(base.clone()),
+                    live: Some(live),
+                    sent: None,
+                })
             })
             .collect();
         if !moved.is_empty() && !self.skips_value_precheck() {
-            self.revisions().drop_instance(sid, &key);
-            return draft.fail(errors::conflict(sid, &tracked.path, moved, "inspect"));
+            if let Err(blocked) = self.revisions().drop_unless_busy(sid, &key) {
+                return draft.fail(refusal(blocked, subject));
+            }
+            return draft.fail(errors::conflict(&subject, moved, "inspect"));
         }
 
         // One execute_luau call: check, apply, read back (0007 rule 10).
@@ -421,13 +749,37 @@ impl StudioAdapter {
             ("code".to_string(), json!(code)),
         ]);
         let tool = StudioTool::ExecuteLuau;
-        let reply = match self.connection().call(tool, args).await {
+        let target = Target {
+            studio_id: sid,
+            path: &now.path,
+            unique_id: uid,
+            class: &tracked.class,
+            steps: &params.steps,
+        };
+        // Decision 0010 rule 9: the checks above read a snapshot and then waited on Studio, so
+        // another write to this instance may have started, been cut off or landed since. Checked
+        // again and claimed under one lock right before sending: at most one write per instance
+        // is in flight, and none builds on a revision in doubt or one that moved.
+        let claim = self.revisions().begin_write(
+            sid,
+            &key,
+            &tracked.revision,
+            sent_properties(&params.steps),
+        );
+        if let Err(blocked) = claim {
+            return draft.fail(refusal(blocked, subject));
+        }
+        let _claim = WriteClaim {
+            adapter: self,
+            studio_id: sid,
+            key: &key,
+        };
+        let reply = match in_phase(send_end, self.connection().call(tool, args)).await {
             Ok(reply) => reply,
             Err(e) => {
                 let error = errors::from_call_error(&e);
                 if maybe_sent(&e) {
-                    self.revisions().drop_instance(sid, &key);
-                    return draft.unknown(error);
+                    return self.cut_off(draft, &target, &key, &subject, error).await;
                 }
                 return draft.fail(error);
             }
@@ -437,24 +789,17 @@ impl StudioAdapter {
             path: Some(&tracked.path),
         };
         if let Some(error) = errors::from_reply(tool, &reply, cx) {
-            if matches!(
-                errors::reply_kind(&reply),
-                ReplyKind::StudioIdNotConnected | ReplyKind::PlaceNotOpen
-            ) {
+            if errors::studio_gone(errors::reply_kind(&reply)) {
                 // Studio didn't run the chunk at all.
                 self.revisions().drop_studio(sid);
                 return draft.fail(error);
             }
             // The chunk raised an error outside its own pcalls: what it did is unknown.
-            self.revisions().drop_instance(sid, &key);
-            return draft.unknown(error);
+            return self.cut_off(draft, &target, &key, &subject, error).await;
         }
         let answer = match luau::parse_reply(&reply.text, &params) {
             Ok(answer) => answer,
-            Err(error) => {
-                self.revisions().drop_instance(sid, &key);
-                return draft.unknown(error);
-            }
+            Err(error) => return self.cut_off(draft, &target, &key, &subject, error).await,
         };
 
         let steps = match answer {
@@ -462,25 +807,27 @@ impl StudioAdapter {
                 self.revisions().drop_instance(sid, &key);
                 let list = conflicts
                     .into_iter()
-                    .map(|c| json!({ "property": c.property, "live": c.live }))
+                    .map(|c| PropertyConflict {
+                        baseline: params
+                            .steps
+                            .iter()
+                            .find(|s| s.property == c.property)
+                            .and_then(|s| s.baseline.clone()),
+                        property: c.property,
+                        live: Some(c.live),
+                        sent: None,
+                    })
                     .collect();
-                return draft.fail(errors::conflict(sid, &tracked.path, list, "template"));
+                return draft.fail(errors::conflict(&subject, list, "template"));
             }
             TemplateReply::Refused { reason, detail } => {
                 let error = match reason.as_str() {
                     "recording_unavailable" => errors::recording_unavailable(&tracked.path),
-                    "ambiguous" => {
+                    // The path no longer names exactly the instance that was read: gone,
+                    // another class, or several (decision 0010 rule 4: `instance_replaced`).
+                    "ambiguous" | "not_found" | "class_mismatch" => {
                         self.revisions().drop_instance(sid, &key);
-                        errors::ambiguous_path(
-                            sid,
-                            &tracked.path,
-                            Vec::new(),
-                            vec![uid.to_string()],
-                        )
-                    }
-                    "not_found" | "class_mismatch" => {
-                        self.revisions().drop_instance(sid, &key);
-                        errors::instance_changed(sid, &tracked.path, &reason)
+                        errors::instance_changed(&subject, &reason)
                     }
                     _ => errors::template_refused(&reason, detail.as_deref()),
                 };

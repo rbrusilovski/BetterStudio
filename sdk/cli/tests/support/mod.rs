@@ -25,8 +25,8 @@ use tempfile::TempDir;
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// How long a test waits for a `sync.write_script` at its longest `wait_seconds` (30): longer
-/// than the front doors' own allowance for it (the usual 30 s plus the wait), so a front door
-/// timing out shows as its own result, not as the test giving up.
+/// than the front doors' own allowance for it (its 55 s deadline plus 10 s, decision 0010 rule
+/// 18), so a front door timing out shows as its own result, not as the test giving up.
 pub const LONG_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// The fake's one Studio, and the fixture part tests read and write.
@@ -163,7 +163,7 @@ impl Env {
             command.current_dir(cwd);
         }
         Run::wait(
-            command.spawn().expect("the betterstudio binary starts"),
+            spawn_one_at_a_time(&mut command).expect("the betterstudio binary starts"),
             args,
             timeout,
         )
@@ -190,6 +190,22 @@ impl Env {
             "the daemon still answers after daemon stop"
         );
     }
+}
+
+/// Starts `command` while no other test thread is starting a process.
+///
+/// On macOS the standard library makes a child's pipes with `pipe()` and only then marks them
+/// close-on-exec, so a process another thread starts in between inherits this child's stdout.
+/// An auto-started daemon then holds it open, and [`Run::wait`]'s inherited-pipe check fails for
+/// a reason that isn't the CLI's (seen in `daemon_two_concurrent_starts_end_with_exactly_one_daemon`
+/// on macOS CI). Starting one process at a time closes that window; the processes still run at
+/// the same time.
+pub fn spawn_one_at_a_time(command: &mut Command) -> std::io::Result<Child> {
+    static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = SPAWN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    command.spawn()
 }
 
 /// One finished `betterstudio` run.
@@ -270,14 +286,21 @@ pub struct Foreground<'a> {
 
 impl<'a> Foreground<'a> {
     pub fn start(env: &'a Env) -> Self {
-        let child = Command::new(env!("CARGO_BIN_EXE_betterstudio"))
+        Self::start_with(env, &[])
+    }
+
+    /// As [`Foreground::start`], with `extra` environment variables after the test's own (so
+    /// one of them replaces the test's value).
+    pub fn start_with(env: &'a Env, extra: &[(&str, &str)]) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_betterstudio"));
+        command
             .args(["daemon", "run"])
             .envs(env.vars())
+            .envs(extra.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("the betterstudio binary starts");
+            .stderr(Stdio::null());
+        let child = spawn_one_at_a_time(&mut command).expect("the betterstudio binary starts");
         let mut daemon = Self { env, child };
         let deadline = Instant::now() + TIMEOUT;
         while !env.answers() {
@@ -695,4 +718,41 @@ pub fn file_revision_of(bytes: &[u8]) -> String {
     betterstudio_adapter_filesystem::file_revision(bytes)
         .as_str()
         .to_string()
+}
+
+/// Removes the fields decision 0008 rule 14 lets differ between the two front doors' envelopes
+/// for the same request, and nothing else: revisions issued by different reads,
+/// `daemon.status`' uptime and session count, `project.info`'s session and access, and
+/// `sync.status` entries' revisions.
+pub fn normalize_envelope(operation: &str, mut envelope: Value) -> Value {
+    let top = envelope.as_object_mut().expect("an envelope is an object");
+    top.remove("revision_before");
+    top.remove("revision_after");
+    if let Some(output) = top.get_mut("output").and_then(Value::as_object_mut) {
+        output.remove("revision");
+        match operation {
+            "daemon.status" => {
+                output.remove("uptime_seconds");
+                output.remove("sessions");
+            }
+            "project.info" => {
+                output.remove("session");
+                output.remove("access");
+            }
+            "sync.status" => {
+                for list in ["instances", "in_doubt"] {
+                    for instance in output
+                        .get_mut(list)
+                        .and_then(Value::as_array_mut)
+                        .into_iter()
+                        .flatten()
+                    {
+                        instance.as_object_mut().unwrap().remove("revision");
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    envelope
 }

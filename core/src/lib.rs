@@ -19,6 +19,7 @@ compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/s
 
 pub mod channel;
 pub mod daemon;
+pub mod deadline;
 pub mod dispatch;
 pub mod ops;
 pub mod paths;

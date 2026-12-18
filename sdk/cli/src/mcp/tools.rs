@@ -30,7 +30,11 @@ pub const FAMILIES: [(&str, &str); 4] = [
         "Changes the open Roblox Studio place. Studio can undo a change; BetterStudio can't. \
          Read the instance with scene_read's studio.read first and pass the revision it returned \
          as expected_revision, so a change made by anyone else since stops the write \
-         (stale_revision). dry_run reports what would change and applies nothing.",
+         (stale_revision). dry_run reports what would change and applies nothing. If the \
+         daemon connection breaks mid-change, this server asks the same daemon for the result by \
+         the change's idempotency key and never sends it to a restarted daemon: that answer is \
+         not_connected, outcome unknown, with a studio.read of the instance in \
+         details.readback.",
     ),
     (
         "script_change",
@@ -38,12 +42,17 @@ pub const FAMILIES: [(&str, &str); 4] = [
          (Roblox Studio's Script Sync or Rojo, which the person runs) to carry it into the open \
          Studio place. It never writes Studio itself. Read the file's state with project's \
          sync.check first and pass its revision as expected_revision; a script a person changed \
-         in Studio since stops the write (stale_revision). The result says how far the change \
+         in Studio since stops the write (stale_revision); to write past it on purpose, read \
+         both sides with project's sync.read_script and pass its studio revision as \
+         expected_studio_revision. The result says how far the change \
          got: written (on disk), synced (Studio holds the text) or integrated (and the script \
          can run as mapped); never verified. A timeout is partially_applied: the file stays \
          written, so check again before writing more. Git, or Studio's own undo for what the \
          sync tool applied, are how a person takes a change back; BetterStudio can't. dry_run \
-         reports what would change and writes nothing.",
+         reports what would change and writes nothing. If the daemon connection breaks \
+         mid-write, this server asks the same daemon for the result by the write's idempotency \
+         key and never sends it to a restarted daemon: that answer is not_connected, outcome \
+         unknown, with a sync.check of the file in details.readback.",
     ),
 ];
 
@@ -88,17 +97,18 @@ pub fn exposed<'a>(
 }
 
 /// One operation's entry in a tool description: its one-line description, side effects,
-/// duration class, the access it needs, whether an editor is needed and its cost note, all from
+/// duration class and deadline, the access it needs, whether an editor is needed and its cost note, all from
 /// its descriptor.
 pub fn operation_entry(d: &OperationDescriptor) -> String {
     format!(
-        "- {} (version {}): {}\n  side effects: {}; duration: {}; access needed: {}; \
+        "- {} (version {}): {}\n  side effects: {}; duration: {}{}; access needed: {}; \
          needs Roblox Studio open: {}\n  cost: {}\n",
         d.name.as_str(),
         d.version.get(),
         d.description,
         effects_name(d.side_effects),
         name_of(&d.duration),
+        crate::op::deadline_text(d),
         name_of(&d.required_access),
         if d.needs_editor { "yes" } else { "no" },
         d.cost,
@@ -111,7 +121,8 @@ fn family_description(intro: &str, ops: &[&OperationDescriptor]) -> String {
         "{intro}\n\nName the operation in `operation` and give its input in `input` (a JSON \
          object, checked by BetterStudio against the operation's input schema; \
          describe_operation gives the exact schema). A studio_id an operation requires, and \
-         sync.check's and sync.write_script's, may be left out when the project has a chosen \
+         sync.check's, sync.read_script's and sync.write_script's, may be left out when the \
+         project has a chosen \
          Studio (`betterstudio connect`). The result is \
          BetterStudio's result envelope.\n\nOperations:\n"
     );
@@ -294,6 +305,7 @@ mod tests {
             duration: DurationClass::Seconds,
             cost: format!("{name} costs little."),
             needs_editor: true,
+            deadline_seconds: None,
             input_schema: json!({}),
             output_schema: json!({}),
         }

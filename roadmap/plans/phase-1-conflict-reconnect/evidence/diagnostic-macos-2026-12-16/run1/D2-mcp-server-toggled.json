@@ -1,0 +1,72 @@
+{
+  "after_on_attempts": [
+    {
+      "at_ms": 84,
+      "instances": {
+        "value": [
+          {
+            "mode": "Edit",
+            "name": "fixture-run-a.rbxlx",
+            "state": "ready",
+            "studio_id": "<studio-id>"
+          }
+        ]
+      },
+      "list_ms": 83,
+      "read": {
+        "changed_since_last_read": false,
+        "class_name": "Part",
+        "ms": 102,
+        "ok": true,
+        "revision": "studio:478f8ddd99734801957092c96f6d71fc:2",
+        "transparency": 0,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      }
+    }
+  ],
+  "answers": {
+    "answered_again": true,
+    "file": "D2-mcp-server-toggled.json",
+    "first_answer_ms": 436,
+    "same_studio_id": true,
+    "same_unique_id": true,
+    "while_off_list_ms": 1,
+    "while_off_read_ms": 0,
+    "while_off_read_ok": false
+  },
+  "before": {
+    "changed_since_last_read": false,
+    "class_name": "Part",
+    "ms": 0,
+    "ok": true,
+    "revision": "studio:478f8ddd99734801957092c96f6d71fc:1",
+    "transparency": 0,
+    "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+  },
+  "completed": true,
+  "launch": "default: StudioMCP",
+  "os": "macos",
+  "test": "D2-mcp-server-toggled",
+  "while_off": {
+    "list": {
+      "value": []
+    },
+    "list_ms": 1,
+    "read": {
+      "error": {
+        "code": "capability_unavailable",
+        "details": {
+          "path": "Workspace.FixtureLab.RoundTrip",
+          "reply": "unrecognised",
+          "studio_id": "<studio-id>",
+          "studio_text": "No Roblox Studio instances are connected. Ask the user to confirm that Studio is running with a place open and the MCP server enabled in Assistant settings.",
+          "tool": "inspect_instance"
+        },
+        "message": "Studio's MCP server answered inspect_instance with an error BetterStudio doesn't recognise.",
+        "retriable": false
+      },
+      "ms": 0,
+      "ok": false
+    }
+  }
+}

@@ -5,8 +5,10 @@
 //! the remembered `studio_id` (which `sync.status` takes as optional, so this command passes it
 //! itself) and prints the scripts section: the sync tool, each mapped script file with its
 //! revision and Git state, and the state a check or write last saw while the file is unchanged.
-//! Below that it lists the Studio instances the daemon tracks. It never calls anything verified
-//! (spec §23).
+//! Below that it lists the Studio instances the daemon tracks, then what it isn't sure about:
+//! instances in doubt (with the `studio.read` that settles each) and lost writes (check the
+//! place by hand), for this daemon run only (decision 0010 rule 21). It never calls anything
+//! verified (spec §23).
 //!
 //! `sync map` is the one command that writes `.betterstudio/sync.json`: it declares a folder
 //! Script Sync keeps in step with a Studio instance. It asks first (`--yes` skips the question),
@@ -124,10 +126,75 @@ fn render(output: &Value, studio_id: Option<&str>, warnings: &[&str]) -> String 
             text.push_str(&format!("    baseline: {}\n", baseline.join(", ")));
         }
     }
+    render_doubt(&mut text, output);
     for warning in warnings {
         text.push_str(&format!("Warning: {warning}\n"));
     }
     text
+}
+
+/// The in-doubt and lost lists (decision 0010 rule 21): what BetterStudio isn't sure about, and
+/// what to run. Both cover this daemon run only, and the text says so.
+fn render_doubt(text: &mut String, output: &Value) {
+    let list = |name: &str| output[name].as_array().cloned().unwrap_or_default();
+    let (in_doubt, lost) = (list("in_doubt"), list("lost"));
+    let names = |entry: &Value| {
+        entry["properties"]
+            .as_array()
+            .map(|p| {
+                p.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default()
+    };
+    text.push_str(&format!(
+        "In doubt and lost: this daemon run only (run {}, started {}); nothing from before it \
+         is known\n",
+        output["daemon_run"].as_str().unwrap_or("unknown"),
+        output["daemon_started"].as_str().unwrap_or("unknown"),
+    ));
+    if in_doubt.is_empty() && lost.is_empty() {
+        text.push_str("  nothing in doubt or lost\n");
+    }
+    if !in_doubt.is_empty() {
+        text.push_str(
+            "In doubt (a write's outcome is unknown; no write to it goes ahead until a read \
+             settles it):\n",
+        );
+    }
+    for entry in &in_doubt {
+        let studio = entry["studio_id"].as_str().unwrap_or("?");
+        let path = entry["path"].as_str().unwrap_or("?");
+        text.push_str(&format!(
+            "  {path} ({}) in Studio {studio}, since {}, {}\n",
+            names(entry),
+            entry["since"].as_str().unwrap_or("?"),
+            entry["error"]["code"].as_str().unwrap_or("unknown"),
+        ));
+        let read = serde_json::json!({ "studio_id": studio, "path": path });
+        text.push_str(&format!(
+            "    settle it: {}\n",
+            betterstudio_sdk::frontdoor::readback::op_run_command("studio.read", &read)
+        ));
+    }
+    if !lost.is_empty() {
+        text.push_str(
+            "Lost (in doubt when the Studio that had it went away, or the instance was replaced; \
+             nobody can tell whether it landed: check the place by hand):\n",
+        );
+    }
+    for entry in &lost {
+        text.push_str(&format!(
+            "  {} ({}) in Studio {}, since {}: {}\n",
+            entry["path"].as_str().unwrap_or("?"),
+            names(entry),
+            entry["studio_id"].as_str().unwrap_or("?"),
+            entry["since"].as_str().unwrap_or("?"),
+            entry["reason"].as_str().unwrap_or("?"),
+        ));
+    }
 }
 
 /// The scripts section: what the daemon read from the disk and its memory, never from Studio.
@@ -231,6 +298,7 @@ fn refused(code: ErrorCode, message: impl Into<String>) -> FrontDoorError {
         code,
         message: message.into(),
         exit: exit::exit_code_for_error(code),
+        details: None,
     }
 }
 

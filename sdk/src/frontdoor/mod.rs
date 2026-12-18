@@ -11,11 +11,14 @@
 //! - [`summarize`]: the short human text for a result, which the CLI prints and the MCP server
 //!   returns as a tool result's text (0008 rule 14).
 //! - [`mcp_family`]: which MCP tool family an operation belongs to, if any (0008 rule 13).
+//! - [`readback`]: the read that settles a change whose outcome is unknown or that conflicted
+//!   (decision 0010 rules 19 and 20).
 //!
 //! Nothing here depends on `betterstudio-core`: front doors reach the daemon only through the
 //! channel, and logic that needs the daemon's state is a daemon operation.
 
 pub mod exit;
+pub mod readback;
 pub mod reports;
 pub mod studio;
 mod summary;
@@ -44,6 +47,9 @@ pub struct FrontDoorError {
     pub message: String,
     /// The exit code (decision 0008 rule 6).
     pub exit: u8,
+    /// More for programs, shown as the JSON error's `details`: the MCP server's readback after
+    /// a change whose daemon restarted (`{"readback": …}`, decision 0010 rule 19). Usually none.
+    pub details: Option<Value>,
 }
 
 impl FrontDoorError {
@@ -53,6 +59,7 @@ impl FrontDoorError {
             code: ErrorCode::InvalidRequest,
             message: message.into(),
             exit: exit::INVALID,
+            details: None,
         }
     }
 
@@ -62,6 +69,7 @@ impl FrontDoorError {
             code: ErrorCode::Internal,
             message: message.into(),
             exit: exit::FAILED,
+            details: None,
         }
     }
 
@@ -85,21 +93,29 @@ impl FrontDoorError {
             code: exit::error_code_for(err),
             message,
             exit: exit::exit_code_for(err),
+            details: None,
         }
     }
 
-    /// A client failure after `operation`'s request was sent. A changing request (`changing`)
-    /// whose connection broke or timed out may have applied: that is `not_connected` with exit 4
-    /// (needs a readback, Rik's call 2026-12-16) and a message saying the outcome is unknown and
-    /// to read back before trying again. Anything else is [`Self::client`].
-    pub fn after_sending(err: &ClientError, operation: &str, changing: bool) -> Self {
+    /// A client failure after `operation`'s request, with `input`, was sent. A changing request
+    /// (`changing`) whose connection broke or timed out may have applied: that is
+    /// `not_connected` with exit 4 (needs a readback, Rik's call 2026-12-16) and a message
+    /// saying the outcome is unknown, that it wasn't sent again, and which read settles it, built
+    /// from the request's own input (decision 0010 rule 20). Anything else is [`Self::client`].
+    pub fn after_sending(
+        err: &ClientError,
+        operation: &str,
+        input: &Value,
+        changing: bool,
+    ) -> Self {
         let mut front = Self::client(err);
         if changing && exit::outcome_unknown(err) {
             front.exit = exit::exit_code_after_sending(err, changing);
             front.message = format!(
                 "the connection to the BetterStudio daemon broke after {operation} was sent \
-                 ({err}); its outcome is unknown: the change may have applied. Read back what it \
-                 changes (for example with studio.read) before trying it again."
+                 ({err}); its outcome is unknown: the change may have applied, and it was not \
+                 sent again. Before trying it again, {}.",
+                readback::unknown_outcome_hint(operation, input)
             );
         }
         front
@@ -111,6 +127,7 @@ impl FrontDoorError {
             error: reports::ErrorBody {
                 code: self.code,
                 message: self.message.clone(),
+                details: self.details.clone(),
             },
         }
     }
@@ -285,31 +302,21 @@ pub async fn open_control(
     Client::connect_control(address, client, crate::client::DEFAULT_TIMEOUT).await
 }
 
-/// The most seconds `sync.write_script` waits for Studio (decision 0009 rule 9): the daemon
-/// refuses a larger `wait_seconds`. Core's `MAX_WAIT_SECONDS` is the same number (the sdk can't
-/// depend on core); a test in `betterstudio-cli` checks they agree.
-pub const MAX_SCRIPT_WAIT_SECONDS: u64 = 30;
+/// How much longer than an operation's `deadline_seconds` a front door waits for its result
+/// (decision 0010 rule 18): the daemon answers by the deadline, so a front door that gives up
+/// means the daemon itself is gone or stuck, not that Studio was slow.
+pub const DEADLINE_MARGIN: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// How long a front door waits for `request`'s result (PR 16 review, must-fix 2). Every
-/// operation gets the client's [`DEFAULT_TIMEOUT`](crate::client::DEFAULT_TIMEOUT). A
-/// `sync.write_script` that isn't a dry run also waits up to `wait_seconds` for Studio after its
-/// readback and write, then reads Studio back once more, so it gets that usual budget **plus**
-/// its wait: at the 30-second maximum it answers `partially_applied` with `timeout` well before
-/// the client gives up, instead of the client reporting an unknown outcome. A `wait_seconds`
-/// left out or not a whole number counts as the maximum (the front doors don't copy the daemon's
-/// default; a longer allowance only matters if the daemon hangs), and one over the maximum
-/// counts as the maximum too (the daemon refuses it at once).
-pub fn read_timeout(request: &Request) -> std::time::Duration {
-    let usual = crate::client::DEFAULT_TIMEOUT;
-    if request.operation.name.as_str() != "sync.write_script" || request.dry_run {
-        return usual;
+/// How long a front door waits for the result of a request to `descriptor`'s operation
+/// (decision 0010 rule 18): its `deadline_seconds` plus [`DEADLINE_MARGIN`], or the client's
+/// usual [`DEFAULT_TIMEOUT`](crate::client::DEFAULT_TIMEOUT) for an operation with no deadline
+/// or one the daemon didn't list. The same for a dry run: the daemon answers it by the same
+/// deadline.
+pub fn read_timeout(descriptor: Option<&OperationDescriptor>) -> std::time::Duration {
+    match descriptor.and_then(|d| d.deadline_seconds) {
+        Some(seconds) => std::time::Duration::from_secs(u64::from(seconds)) + DEADLINE_MARGIN,
+        None => crate::client::DEFAULT_TIMEOUT,
     }
-    let wait = request
-        .input
-        .get("wait_seconds")
-        .and_then(Value::as_u64)
-        .map_or(MAX_SCRIPT_WAIT_SECONDS, |w| w.min(MAX_SCRIPT_WAIT_SECONDS));
-    usual + std::time::Duration::from_secs(wait)
 }
 
 /// The MCP tool family an operation belongs to (decision 0008 rule 13), or `None` when the MCP
@@ -347,59 +354,57 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_script_write_waits_its_wait_on_top_of_the_usual_timeout() {
+    fn read_timeout_is_the_descriptors_deadline_plus_ten_seconds() {
         use std::time::Duration;
-        let usual = crate::client::DEFAULT_TIMEOUT;
-        let request = |name: &str, input: Value, dry_run: bool| {
-            let mut request = crate::client::new_request(
-                betterstudio_protocol::ProjectId::parse("p").unwrap(),
-                betterstudio_protocol::SessionId::parse("s").unwrap(),
-                name,
-                1,
-                input,
-            );
-            request.dry_run = dry_run;
-            request
-        };
-        let write = |input| read_timeout(&request("sync.write_script", input, false));
-        assert_eq!(
-            write(json!({ "wait_seconds": 30 })),
-            usual + Duration::from_secs(30)
-        );
-        assert_eq!(write(json!({ "wait_seconds": 0 })), usual);
-        assert_eq!(
-            write(json!({ "wait_seconds": 5 })),
-            usual + Duration::from_secs(5)
-        );
-        assert_eq!(write(json!({})), usual + Duration::from_secs(30));
-        assert_eq!(
-            write(json!({ "wait_seconds": 99 })),
-            usual + Duration::from_secs(30)
-        );
-        assert_eq!(
-            write(json!({ "wait_seconds": "x" })),
-            usual + Duration::from_secs(30)
-        );
-        let dry = request("sync.write_script", json!({ "wait_seconds": 30 }), true);
-        assert_eq!(read_timeout(&dry), usual);
-        let check = request("sync.check", json!({ "wait_seconds": 30 }), false);
-        assert_eq!(read_timeout(&check), usual);
+        let mut d = descriptor("sync.write_script", SideEffects::ChangesProject);
+        d.deadline_seconds = Some(55);
+        assert_eq!(read_timeout(Some(&d)), Duration::from_secs(65));
+        d.deadline_seconds = Some(10);
+        assert_eq!(read_timeout(Some(&d)), Duration::from_secs(20));
+        d.deadline_seconds = None;
+        assert_eq!(read_timeout(Some(&d)), crate::client::DEFAULT_TIMEOUT);
+        assert_eq!(read_timeout(None), crate::client::DEFAULT_TIMEOUT);
     }
 
     #[test]
     fn a_broken_change_says_its_outcome_is_unknown_and_to_read_back() {
-        let changed =
-            FrontDoorError::after_sending(&ClientError::Closed, "studio.set_properties", true);
+        let input = json!({ "studio_id": "s1", "path": "W.P", "properties": { "X": 1 } });
+        let changed = FrontDoorError::after_sending(
+            &ClientError::Closed,
+            "studio.set_properties",
+            &input,
+            true,
+        );
         assert_eq!(changed.exit, exit::NEEDS_READBACK);
         assert_eq!(changed.code, ErrorCode::NotConnected);
         assert!(changed.message.contains("outcome is unknown"), "{changed}");
-        assert!(changed.message.contains("studio.read"), "{changed}");
-        let read = FrontDoorError::after_sending(&ClientError::Closed, "studio.read", false);
+        assert!(
+            changed
+                .message
+                .contains("betterstudio op run studio.read --input"),
+            "{changed}"
+        );
+        let script = json!({ "path": "src/a.luau", "content": "x" });
+        let changed = FrontDoorError::after_sending(
+            &ClientError::Timeout,
+            "sync.write_script",
+            &script,
+            true,
+        );
+        assert_eq!(changed.exit, exit::NEEDS_READBACK);
+        assert!(
+            changed
+                .message
+                .contains(r#"betterstudio op run sync.check --input '{"paths":["src/a.luau"]}'"#),
+            "{changed}"
+        );
+        let read =
+            FrontDoorError::after_sending(&ClientError::Closed, "studio.read", &input, false);
         assert_eq!(read, FrontDoorError::client(&ClientError::Closed));
         assert_eq!(read.exit, exit::DAEMON_UNREACHABLE);
         let malformed = ClientError::Malformed("x".into());
         assert_eq!(
-            FrontDoorError::after_sending(&malformed, "studio.set_properties", true),
+            FrontDoorError::after_sending(&malformed, "studio.set_properties", &input, true),
             FrontDoorError::client(&malformed)
         );
     }
@@ -438,6 +443,7 @@ mod tests {
             duration: betterstudio_protocol::DurationClass::Instant,
             cost: String::new(),
             needs_editor: false,
+            deadline_seconds: None,
             input_schema: json!({}),
             output_schema: json!({}),
         }

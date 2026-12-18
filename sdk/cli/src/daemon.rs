@@ -219,6 +219,7 @@ async fn start_lock(log: &Path) -> Result<File, FrontDoorError> {
                     code: ErrorCode::NotConnected,
                     message: "another betterstudio is still starting the daemon".into(),
                     exit: exit::DAEMON_UNREACHABLE,
+                    details: None,
                 });
             }
             Err(fs::TryLockError::Error(err)) => {
@@ -246,6 +247,7 @@ fn start_failed(what: &str, log: &Path) -> FrontDoorError {
         code: ErrorCode::NotConnected,
         message,
         exit: exit::DAEMON_UNREACHABLE,
+        details: None,
     }
 }
 
@@ -486,6 +488,7 @@ pub async fn stop(out: Output) -> u8 {
                     .map_or(ErrorCode::Internal, |e| e.code),
                 message,
                 exit: exit::exit_code(&result),
+                details: None,
             };
             return failed(out, command, &err);
         }
@@ -541,6 +544,7 @@ pub async fn status(out: Output) -> u8 {
                 .map_or(ErrorCode::Internal, |e| e.code),
             message: betterstudio_sdk::frontdoor::summarize(&result),
             exit: code,
+            details: None,
         };
         return failed(out, command, &err);
     }
@@ -552,8 +556,10 @@ pub async fn status(out: Output) -> u8 {
     } else {
         let output = result.output.unwrap_or_default();
         out.line(&format!(
-            "The BetterStudio daemon {version} is running: {} session(s) open, up {} s.",
-            output["sessions"], output["uptime_seconds"]
+            "The BetterStudio daemon {version} is running: {} session(s) open, up {} s, run {}.",
+            output["sessions"],
+            output["uptime_seconds"],
+            output["daemon_run"].as_str().unwrap_or("unknown")
         ));
     }
     exit::SUCCESS

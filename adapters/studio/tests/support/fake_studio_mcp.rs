@@ -24,7 +24,30 @@
 //!   `ignore_stdin_close`, which keeps running for a minute after its stdin closes;
 //!   `not_fixture`, whose one Studio has another place open (no fixture marker), for the live
 //!   tests' guard; and `script_read_unnumbered` (`script_read` answers without line numbers, a
-//!   format change). A scenario may add sync options after commas (roadmap 1.6, see below):
+//!   format change). For roadmap 1.7 (cut-off writes and restarts; these act only in the
+//!   first process of a world file, see `--state`): `write_applies_then_hangs` (applies the
+//!   write template, saves the world, never answers), `write_applies_then_dies` (applies,
+//!   saves, exits), `write_dies_before_apply` (exits without applying) and `write_lands_late`
+//!   (exits without applying; the next process applies the write just before answering its
+//!   second `inspect_instance` of the path, as Studio landed cut-off writes after an early
+//!   readback in the 1.7 diagnostic, D4). A scenario may add restart options after commas:
+//!   `restart_same_id` (every later process lists the same `studio_id`, the default, named for
+//!   clarity), `restart_new_id` (from the second process on, the one Studio is `<studio-id-2>`
+//!   with the same `uniqueId`s: a reopened place, D3), `restart_new_unique_id` (the second
+//!   process finds another `uniqueId` at `Workspace.FixtureLab.RoundTrip`),
+//!   `edit_during_recovery` (a person sets RoundTrip's Transparency to 0.875 before the second
+//!   process answers anything), `down_in=<n>` (the `n`th process exits at once, before
+//!   `initialize`: Studio still gone), `no_studio_connected` and `no_studio_connected_in=<n>`
+//!   (every tool call, or every one in the `n`th process, answers as Studio's MCP server does
+//!   while it is turned off: `list_roblox_studios` `{"studios":[]}`, everything else "No Roblox
+//!   Studio instances are connected…", D2), `no_studio_connected_on_call=<n>` (only the `n`th
+//!   `tools/call` in the log, counted across processes, answers so: Studio dropped off for one
+//!   call), `die_on_call=<n>` (exits on the `n`th `tools/call`
+//!   in the log, counted across processes, once), `slow_reply_ms=<n>` (every `tools/call`
+//!   waits `n` ms before answering) and `attach_after_ms=<n>` (every process answers as with
+//!   `no_studio_connected` for its first `n` ms: Studio attaching late to a new server, as the
+//!   macOS live run's step 3 saw, decision 0010 rule 11). A scenario may add sync options after commas (roadmap
+//!   1.6, see below):
 //!   `sync_delay_ms=<n>`, `sync_never`, `studio_edit=<path>` (repeatable),
 //!   `studio_edit_at=<n>:<path>` (repeatable), `script_read_fail_from=<n>`,
 //!   `script_read_missing` (the tool is absent from the tool list) and
@@ -37,10 +60,17 @@
 //! - `--replay <file>`: with `replay`, a recorded reply file whose replies answer every call
 //!   (first reply with the same tool name, else the first reply).
 //! - `--sync <file>` (or `FAKE_STUDIO_SYNC`): turns on the fake sync tool with this mapping.
+//! - `--state <file>` (or `BETTERSTUDIO_FAKE_STATE`): the world file (roadmap 1.7). The fake
+//!   loads its world (every instance, its class, `uniqueId` and properties) from it at start and
+//!   saves it after every `tools/call` and before it hangs or exits on cue, so a new process
+//!   after a kill or an exit sees the same values and `uniqueId`s. It also counts the processes
+//!   (`generation`, 1 for the first), which the 1.7 scenarios and restart options go by. Without
+//!   it every process is the first.
 //!
 //! The daemon starts its server with no arguments (`BETTERSTUDIO_STUDIO_MCP`), so the scenario,
-//! the log and the sync mapping can also come from `BETTERSTUDIO_FAKE_SCENARIO`,
-//! `BETTERSTUDIO_FAKE_LOG` and `FAKE_STUDIO_SYNC`.
+//! the log, the sync mapping and the world file can also come from
+//! `BETTERSTUDIO_FAKE_SCENARIO`, `BETTERSTUDIO_FAKE_LOG`, `FAKE_STUDIO_SYNC` and
+//! `BETTERSTUDIO_FAKE_STATE`.
 //!
 //! **Scripts** (roadmap 1.6): the fake holds the fixture's scripts with their recorded sources
 //! (see `Fake::build_scripts`), and `inspect_instance` and `script_read` answer for them in the
@@ -87,8 +117,8 @@ use std::io::{BufRead, Write};
 
 use serde_json::{Map, Value, json};
 
-/// The 0.6 Windows tool list, the 47 tools the adapter was built against.
-const TOOLS: &str = include_str!("../fixtures/tools/0.6-windows.json");
+/// The 0.751 macOS tool list, the 50 tools the adapter is built against.
+const TOOLS: &str = include_str!("../fixtures/tools/0.751-macos.json");
 /// The 0.2 macOS first-launch list (44 tools), for the `fake::` self-test's other mode.
 const TOOLS_FIRST: &str = include_str!("../fixtures/tools/0.2-macos-first-launch.json");
 /// `inspect_instance` of Workspace.Baseplate on a fixture copy.
@@ -114,8 +144,16 @@ const SCRIPT_CLASSES: [&str; 3] = ["Script", "LocalScript", "ModuleScript"];
 
 /// The `studio_id` the fake's one Studio has (as recorded, with the id replaced).
 const STUDIO_ID: &str = "<studio-id-1>";
+/// The `studio_id` the one Studio has after a reopen (`restart_new_id`).
+const STUDIO_ID_2: &str = "<studio-id-2>";
 /// The part the write tests change.
 const ROUND_TRIP: &str = "Workspace.FixtureLab.RoundTrip";
+/// RoundTrip's `uniqueId` after `restart_new_unique_id`.
+const OTHER_ROUND_TRIP_ID: &str = "54312ab6-a00e-6fc0-0b30-90f9000008f1";
+/// The Transparency a person sets on RoundTrip under `edit_during_recovery`.
+const PERSON_TRANSPARENCY: f64 = 0.875;
+/// What every tool call answers while Studio's MCP server is turned off (1.7 diagnostic, D2).
+const NO_STUDIO_TEXT: &str = "No Roblox Studio instances are connected. Ask the user to confirm that Studio is running with a place open and the MCP server enabled in Assistant settings.";
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -131,6 +169,7 @@ fn main() {
         .unwrap_or_else(|| "normal".into());
     let log = arg("--log").or_else(|| env("BETTERSTUDIO_FAKE_LOG"));
     let sync = arg("--sync").or_else(|| env("FAKE_STUDIO_SYNC"));
+    let state = arg("--state").or_else(|| env("BETTERSTUDIO_FAKE_STATE"));
     let replay = arg("--replay").map(|p| {
         let text = std::fs::read_to_string(&p).expect("read the --replay file");
         serde_json::from_str::<Value>(&text).expect("parse the --replay file")
@@ -138,6 +177,12 @@ fn main() {
     let mut fake = Fake::new(scenario, log, replay);
     fake.log("started");
     fake.log(&format!("pid {}", std::process::id()));
+    fake.load_state(state);
+    if fake.options.down_in == Some(fake.generation) {
+        // Studio still gone: the process ends before it answers anything.
+        fake.log("down");
+        return;
+    }
     if let Some(file) = sync {
         fake.start_sync(&file);
     }
@@ -167,10 +212,10 @@ struct Instance {
 }
 
 struct Fake {
-    /// The scenario, without the sync options a comma-separated scenario may carry.
+    /// The scenario, without the options a comma-separated scenario may carry.
     scenario: String,
-    /// The sync options from the scenario.
-    options: SyncOptions,
+    /// The sync and restart options from the scenario.
+    options: Options,
     /// The fake sync tool, when a test named a mapping.
     sync: Option<SyncTool>,
     /// Scripts a "person" edited in Studio (`studio_edit`): their source no longer follows
@@ -189,11 +234,21 @@ struct Fake {
     /// `inspect_instance` calls per path found.
     inspects: BTreeMap<String, usize>,
     sent_list_changed: bool,
+    /// The world file (`--state`), if any.
+    state: Option<String>,
+    /// Which process this is for the world file: 1 for the first (and without one).
+    generation: u64,
+    /// `write_lands_late`: the write template the first process got and didn't apply.
+    late: Option<String>,
+    /// When this process started, for `attach_after_ms`.
+    started: std::time::Instant,
+    /// `no_studio_connected_on_call=<n>`: the call being answered is the `n`th.
+    off_for_this_call: bool,
 }
 
 impl Fake {
     fn new(scenario: String, log: Option<String>, replay: Option<Value>) -> Self {
-        let (scenario, options) = SyncOptions::parse(&scenario);
+        let (scenario, options) = Options::parse(&scenario);
         let mut fake = Fake {
             scenario,
             options,
@@ -208,6 +263,11 @@ impl Fake {
             list_calls: 0,
             inspects: BTreeMap::new(),
             sent_list_changed: false,
+            off_for_this_call: false,
+            state: None,
+            generation: 1,
+            late: None,
+            started: std::time::Instant::now(),
         };
         fake.build_world();
         fake
@@ -397,6 +457,120 @@ impl Fake {
         );
     }
 
+    /// Loads the world file, if there is one, as the next process of it, applies what the
+    /// restart options do to a new process, and saves it.
+    fn load_state(&mut self, state: Option<String>) {
+        let Some(path) = state else {
+            return;
+        };
+        self.state = Some(path.clone());
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let saved: Value = serde_json::from_str(&text).expect("parse the --state file");
+            self.generation = saved["generation"].as_u64().unwrap_or(0) + 1;
+            self.created = saved["created"].as_u64().unwrap_or(0) as usize;
+            self.late = saved["late"].as_str().map(str::to_string);
+            self.world = saved["world"]
+                .as_object()
+                .expect("the --state file's world")
+                .iter()
+                .map(|(path, list)| {
+                    let list = list
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|i| Instance {
+                            class: i["class"].as_str().unwrap().into(),
+                            unique_id: i["unique_id"].as_str().unwrap().into(),
+                            properties: i["properties"].as_object().unwrap().clone(),
+                        })
+                        .collect();
+                    (path.clone(), list)
+                })
+                .collect();
+        }
+        if self.generation == 2 {
+            if self.options.restart_new_unique_id
+                && let Some(list) = self.world.get_mut(ROUND_TRIP)
+            {
+                list[0].unique_id = OTHER_ROUND_TRIP_ID.into();
+                list[0]
+                    .properties
+                    .insert("UniqueId".into(), json!(OTHER_ROUND_TRIP_ID));
+            }
+            if self.options.edit_during_recovery
+                && let Some(list) = self.world.get_mut(ROUND_TRIP)
+            {
+                list[0]
+                    .properties
+                    .insert("Transparency".into(), json!(PERSON_TRANSPARENCY));
+            }
+        }
+        self.log(&format!("generation {}", self.generation));
+        self.save();
+    }
+
+    /// Saves the world to the world file, if there is one.
+    fn save(&self) {
+        let Some(path) = &self.state else {
+            return;
+        };
+        let world: Map<String, Value> = self
+            .world
+            .iter()
+            .map(|(path, list)| {
+                let list = list
+                    .iter()
+                    .map(|i| {
+                        json!({
+                            "class": i.class,
+                            "unique_id": i.unique_id,
+                            "properties": i.properties,
+                        })
+                    })
+                    .collect();
+                (path.clone(), Value::Array(list))
+            })
+            .collect();
+        let saved = json!({
+            "generation": self.generation,
+            "created": self.created,
+            "late": self.late,
+            "world": world,
+        });
+        // Written whole, then renamed over the old file, so a process killed mid-save never
+        // leaves the next one half a world.
+        let partial = format!("{path}.{}.partial", std::process::id());
+        std::fs::write(&partial, saved.to_string()).expect("write the --state file");
+        // On Windows a rename over a file another process (a virus scanner, the indexer) has
+        // just opened fails for a moment with "access denied"; try again for up to 2 s.
+        let mut tries = 0;
+        while let Err(err) = std::fs::rename(&partial, path) {
+            tries += 1;
+            assert!(tries < 40, "replace the --state file: {err}");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// The one Studio's `studio_id` in this process.
+    fn studio_id(&self) -> &'static str {
+        if self.options.restart_new_id && self.generation >= 2 {
+            STUDIO_ID_2
+        } else {
+            STUDIO_ID
+        }
+    }
+
+    /// Whether Studio's MCP server is "turned off" in this process (`no_studio_connected`).
+    fn no_studio_connected(&self) -> bool {
+        self.options.no_studio_connected
+            || self.options.no_studio_connected_in == Some(self.generation)
+            || self.off_for_this_call
+            || self
+                .options
+                .attach_after
+                .is_some_and(|after| self.started.elapsed() < after)
+    }
+
     fn log(&self, line: &str) {
         if let Some(path) = &self.log {
             let mut f = OpenOptions::new()
@@ -461,6 +635,20 @@ impl Fake {
                 let tool = msg["params"]["name"].as_str().unwrap_or("").to_string();
                 let args = msg["params"]["arguments"].clone();
                 self.log(&format!("tools/call {tool}"));
+                let calls = self
+                    .log
+                    .as_ref()
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .map(|t| t.lines().filter(|l| l.starts_with("tools/call ")).count())
+                    .unwrap_or(0);
+                self.off_for_this_call = self.options.no_studio_connected_on_call == Some(calls);
+                if self.options.die_on_call == Some(calls) && !self.logged("died") {
+                    self.log("died");
+                    return false;
+                }
+                if let Some(delay) = self.options.slow_reply {
+                    std::thread::sleep(delay);
+                }
                 if tool == "script_read" {
                     // Which arguments came, so tests can check no line range was ever sent.
                     let keys: Vec<&String> = args
@@ -475,7 +663,9 @@ impl Fake {
                     ));
                 }
                 self.calls += 1;
-                self.call(id, &tool, &args)
+                let go_on = self.call(id, &tool, &args);
+                self.save();
+                go_on
             }
             _ if id.is_null() => true,
             _ => {
@@ -571,9 +761,22 @@ impl Fake {
                 .is_some_and(|c| c.starts_with("-- betterstudio:set_properties"));
         if is_write {
             self.log("luau set_properties");
+            let first = self.generation == 1;
             match self.scenario.as_str() {
                 "write_hang" => return true,
                 "write_dies" => return false,
+                "write_dies_before_apply" if first => return false,
+                "write_lands_late" if first => {
+                    self.late = args["code"].as_str().map(str::to_string);
+                    self.save();
+                    return false;
+                }
+                "write_applies_then_hangs" | "write_applies_then_dies" if first => {
+                    // Studio applied it; its answer never arrives.
+                    let _ = self.answer(tool, args);
+                    self.save();
+                    return self.scenario == "write_applies_then_hangs";
+                }
                 _ => {}
             }
         }
@@ -610,6 +813,16 @@ impl Fake {
     }
 
     fn answer(&mut self, tool: &str, args: &Value) -> (bool, String) {
+        if self.no_studio_connected() {
+            if self.options.attach_after.is_some() {
+                self.log(&format!("not attached {tool}"));
+            }
+            return if tool == "list_roblox_studios" {
+                (false, r#"{"studios":[]}"#.into())
+            } else {
+                (true, NO_STUDIO_TEXT.into())
+            };
+        }
         if tool == "list_roblox_studios" {
             self.list_calls += 1;
             if !self.studio_listed() {
@@ -617,13 +830,14 @@ impl Fake {
             }
             let recorded: Value = serde_json::from_str(LIST_STUDIOS).unwrap();
             let text = recorded["replies"][0]["text"].as_str().unwrap();
+            let text = text.replace(STUDIO_ID, self.studio_id());
             if self.scenario == "not_fixture" {
                 return (false, text.replace("\"Place1\"", "\"MyGame\""));
             }
-            return (false, text.into());
+            return (false, text);
         }
         let sid = args["studio_id"].as_str().unwrap_or("");
-        if sid != STUDIO_ID || self.scenario == "no_studios" {
+        if sid != self.studio_id() || self.scenario == "no_studios" {
             return (true, Self::unknown_id_text());
         }
         if matches!(
@@ -722,6 +936,14 @@ impl Fake {
         };
         if gone && found == ROUND_TRIP {
             return not_found();
+        }
+        if n == 2
+            && found == ROUND_TRIP
+            && let Some(code) = self.late.take()
+        {
+            // `write_lands_late`: the cut-off write lands now, after an early readback.
+            let _ = self.set_properties(&code);
+            self.log("late write landed");
         }
         if self.scenario == "changing_values" && found == "Workspace.Baseplate" && n >= 2 {
             // Someone else changed it in Studio.
@@ -990,9 +1212,10 @@ impl Fake {
 /// The options a scenario may add, comma-separated, to any other scenario (roadmap 1.6 plan,
 /// Phase 4.3): `sync_delay_ms=<n>`, `sync_never`, `studio_edit=<path>` (repeatable),
 /// `studio_edit_at=<n>:<path>` (repeatable), `script_read_fail_from=<n>`,
-/// `script_read_missing` and `script_read_no_content`.
+/// `script_read_missing` and `script_read_no_content`; and roadmap 1.7's restart options (see the
+/// header).
 #[derive(Default)]
-struct SyncOptions {
+struct Options {
     delay: Option<std::time::Duration>,
     never: bool,
     studio_edits: Vec<String>,
@@ -1001,12 +1224,23 @@ struct SyncOptions {
     script_read_fail_from: Option<usize>,
     script_read_missing: bool,
     script_read_no_content: bool,
+    /// Roadmap 1.7's restart options (see the header).
+    restart_new_id: bool,
+    restart_new_unique_id: bool,
+    edit_during_recovery: bool,
+    down_in: Option<u64>,
+    no_studio_connected: bool,
+    no_studio_connected_in: Option<u64>,
+    no_studio_connected_on_call: Option<usize>,
+    die_on_call: Option<usize>,
+    slow_reply: Option<std::time::Duration>,
+    attach_after: Option<std::time::Duration>,
 }
 
-impl SyncOptions {
+impl Options {
     /// Splits `scenario` into its first other part (`normal` if none) and the sync options.
-    fn parse(scenario: &str) -> (String, SyncOptions) {
-        let mut options = SyncOptions::default();
+    fn parse(scenario: &str) -> (String, Options) {
+        let mut options = Options::default();
         let mut rest = Vec::new();
         for part in scenario.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             if let Some(ms) = part.strip_prefix("sync_delay_ms=") {
@@ -1027,6 +1261,32 @@ impl SyncOptions {
                 options.script_read_missing = true;
             } else if part == "script_read_no_content" {
                 options.script_read_no_content = true;
+            } else if part == "restart_same_id" {
+                // The default: every process lists the same studio_id.
+            } else if part == "restart_new_id" {
+                options.restart_new_id = true;
+            } else if part == "restart_new_unique_id" {
+                options.restart_new_unique_id = true;
+            } else if part == "edit_during_recovery" {
+                options.edit_during_recovery = true;
+            } else if let Some(n) = part.strip_prefix("down_in=") {
+                options.down_in = Some(n.parse().expect("down_in=<n>"));
+            } else if part == "no_studio_connected" {
+                options.no_studio_connected = true;
+            } else if let Some(n) = part.strip_prefix("no_studio_connected_in=") {
+                options.no_studio_connected_in =
+                    Some(n.parse().expect("no_studio_connected_in=<n>"));
+            } else if let Some(n) = part.strip_prefix("no_studio_connected_on_call=") {
+                options.no_studio_connected_on_call =
+                    Some(n.parse().expect("no_studio_connected_on_call=<n>"));
+            } else if let Some(n) = part.strip_prefix("die_on_call=") {
+                options.die_on_call = Some(n.parse().expect("die_on_call=<n>"));
+            } else if let Some(ms) = part.strip_prefix("slow_reply_ms=") {
+                let ms = ms.parse().expect("slow_reply_ms=<milliseconds>");
+                options.slow_reply = Some(std::time::Duration::from_millis(ms));
+            } else if let Some(ms) = part.strip_prefix("attach_after_ms=") {
+                let ms = ms.parse().expect("attach_after_ms=<milliseconds>");
+                options.attach_after = Some(std::time::Duration::from_millis(ms));
             } else {
                 rest.push(part);
             }

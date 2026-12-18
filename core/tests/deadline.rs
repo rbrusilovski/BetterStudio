@@ -1,0 +1,163 @@
+//! Daemon-side deadlines (roadmap 1.7 plan, Phase 4.4; decision 0010 rule 16): the dispatcher
+//! runs each operation under its deadline, and a hung or slow Studio ends in the daemon's own
+//! answer by then. These run the dispatcher in this process, with the fake Studio server, short
+//! deadlines (`Dispatcher::with_deadline`) and the adapter's default 30 s call cap, so each test
+//! shows that the deadline, not the cap, bounds the answer. Each asserts the elapsed time against
+//! the deadline the operation ran under and against its descriptor's `deadline_seconds`, and
+//! that every fake it started has exited.
+//!
+//! Run them with `cargo test --workspace --locked deadline`.
+
+mod support;
+
+use std::time::Duration;
+
+use betterstudio_core::registry::Registry;
+use betterstudio_protocol::{ChangeState, ErrorCode, Status};
+use serde_json::{Value, json};
+use support::harness::{Harness, ROUND_TRIP, SCRIPT, STUDIO};
+
+/// A dispatcher whose Studio is the fake in `scenario`, with the adapter's default caps (30 s
+/// per call) except a 1 s recovery budget and a 100 ms pause before a second readback, and
+/// `deadlines` replacing the descriptors' ([`Harness::new`]).
+fn harness(scenario: &str, deadlines: &[(&str, Duration)]) -> Harness {
+    Harness::new(scenario, deadlines)
+}
+
+fn read_input() -> Value {
+    json!({ "studio_id": STUDIO, "path": ROUND_TRIP })
+}
+
+#[test]
+fn deadline_studio_read_against_a_hung_studio_is_the_daemons_answer() {
+    let deadline = Duration::from_secs(2);
+    let h = harness("hang", &[("studio.read", deadline)]);
+    let (result, took) = h.run("studio.read", read_input());
+    assert_eq!(result.status, Status::Failed, "{result:#?}");
+    assert_eq!(result.errors[0].code, ErrorCode::Timeout);
+    assert!(result.errors[0].retriable);
+    h.in_time("studio.read", took, deadline);
+    assert!(
+        took >= Duration::from_millis(1500),
+        "the call ran to the deadline: {took:?}"
+    );
+    h.finish();
+}
+
+#[test]
+fn deadline_studio_read_with_slow_replies_is_the_daemons_answer() {
+    // Each call waits 800 ms, so the read's two calls need 1.6 s; under a 1.2 s deadline the
+    // second call isn't sent (less than 1 s left), and the read says so instead of running on.
+    let h = harness(
+        "normal,slow_reply_ms=800",
+        &[("studio.read", Duration::from_millis(1200))],
+    );
+    let (result, took) = h.run("studio.read", read_input());
+    assert_eq!(result.errors[0].code, ErrorCode::Timeout, "{result:#?}");
+    h.in_time("studio.read", took, Duration::from_millis(1200));
+    h.finish();
+}
+
+#[test]
+fn deadline_set_properties_against_a_hung_template_is_the_daemons_answer() {
+    // The template hangs: it gets the time until the deadline less the recovery budget, then
+    // the recovery reads back within the budget, and the answer comes by the deadline.
+    let deadline = Duration::from_secs(3);
+    let h = harness("write_hang", &[("studio.set_properties", deadline)]);
+    let (read, _) = h.run("studio.read", read_input());
+    assert_eq!(read.status, Status::Succeeded, "{read:#?}");
+    let (result, took) = h.run(
+        "studio.set_properties",
+        json!({ "studio_id": STUDIO, "path": ROUND_TRIP, "properties": { "Transparency": 0.5 } }),
+    );
+    assert_eq!(result.status, Status::Failed, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Unknown);
+    let error = &result.errors[0];
+    assert_eq!(error.code, ErrorCode::Timeout);
+    assert!(!error.retriable);
+    let recovery = &error.details.as_ref().unwrap()["recovery"];
+    assert!(recovery["state"].is_string(), "{recovery}");
+    h.in_time("studio.set_properties", took, deadline);
+    assert!(
+        took >= Duration::from_millis(1500),
+        "the template ran to the deadline less the budget: {took:?}"
+    );
+    assert_eq!(h.log.count("luau set_properties"), 1, "never sent twice");
+    h.finish();
+}
+
+#[test]
+fn deadline_set_properties_with_no_time_left_to_send_sends_nothing() {
+    // Each call waits 700 ms. Under a 2 s deadline with a 1 s recovery budget, the calls before
+    // the template have until 1 s: the check before sending takes 700 ms, so the template, with
+    // less than 1 s left, isn't sent: failed, timeout, retriable, the change planned.
+    let deadline = Duration::from_secs(2);
+    let h = harness(
+        "normal,slow_reply_ms=700",
+        &[("studio.set_properties", deadline)],
+    );
+    let (read, _) = h.run("studio.read", read_input());
+    assert_eq!(read.status, Status::Succeeded, "{read:#?}");
+    let (result, took) = h.run(
+        "studio.set_properties",
+        json!({ "studio_id": STUDIO, "path": ROUND_TRIP, "properties": { "Transparency": 0.5 } }),
+    );
+    assert_eq!(result.status, Status::Failed, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Planned);
+    let error = &result.errors[0];
+    assert_eq!(error.code, ErrorCode::Timeout);
+    assert!(error.retriable);
+    assert_eq!(error.details.as_ref().unwrap()["reason"], "deadline");
+    assert_eq!(h.log.count("luau set_properties"), 0, "nothing sent");
+    h.in_time("studio.set_properties", took, deadline);
+    h.finish();
+}
+
+#[test]
+fn deadline_sync_write_script_against_a_hung_studio_is_the_daemons_answer() {
+    // Studio hangs for the check before the write and for every poll: the file is written, and
+    // the answer, partially_applied with timeout, comes by the deadline.
+    let deadline = Duration::from_secs(3);
+    let h = harness("hang", &[("sync.write_script", deadline)]);
+    let expected = betterstudio_adapter_filesystem::file_revision(b"return {}\n");
+    let (result, took) = h.run_with(
+        "sync.write_script",
+        json!({
+            "expected_revision": expected.as_str(),
+            "input": {
+                "studio_id": STUDIO,
+                "path": SCRIPT,
+                "content": "return { changed = true }\n",
+                "wait_seconds": 30
+            }
+        }),
+    );
+    h.in_time("sync.write_script", took, deadline);
+    assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Written);
+    assert_eq!(result.errors[0].code, ErrorCode::Timeout);
+    h.finish();
+}
+
+#[test]
+fn deadline_every_builtin_operation_declares_one() {
+    // Decision 0010 rule 16 asks it of every changing operation; 1.7 gives every operation one,
+    // so a front door never has to guess.
+    for d in Registry::builtin().list() {
+        assert!(
+            d.deadline_seconds.is_some_and(|s| s > 0),
+            "{} has no deadline",
+            d.name.as_str()
+        );
+    }
+    let declared = |name: &str| {
+        Registry::builtin()
+            .list()
+            .into_iter()
+            .find(|d| d.name.as_str() == name)
+            .and_then(|d| d.deadline_seconds)
+    };
+    assert_eq!(declared("studio.set_properties"), Some(60));
+    assert_eq!(declared("sync.write_script"), Some(55));
+    assert_eq!(declared("daemon.shutdown"), Some(15));
+}

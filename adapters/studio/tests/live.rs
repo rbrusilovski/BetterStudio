@@ -19,14 +19,15 @@
 //! The guard's refusal is tested without Studio, against the fake server
 //! (`guard_refuses_a_place_that_isnt_a_fixture_copy`), so CI runs it.
 
+mod live_common;
+
 use std::collections::BTreeMap;
-use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::connection::launch::plan_from_env;
-use betterstudio_adapter_studio::connection::{ConnectionConfig, LaunchCommand, LaunchPlan};
+use betterstudio_adapter_studio::connection::{ConnectionConfig, LaunchPlan};
 use betterstudio_adapter_studio::contract::{ContractReport, ToolEntry, ToolStatus};
 use betterstudio_adapter_studio::luau::{
     self, Params, PropertyValue, Step, StepStatus, TemplateReply, TypedValue,
@@ -35,23 +36,15 @@ use betterstudio_adapter_studio::{
     ReadOutput, ReadRequest, SetPropertiesRequest, StudioAdapter, WriteOutcome,
 };
 use betterstudio_protocol::{ChangeState, ErrorCode, OperationError, Revision, Status};
+use live_common::{
+    COPY_PREFIX, Evidence, ROUND_TRIP, choose_fixture, fake_adapter, ms, number, outcome_json, say,
+};
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
 use serde_json::{Map, Value, json};
 
-const ROUND_TRIP: &str = "Workspace.FixtureLab.RoundTrip";
 const TWIN: &str = "Workspace.FixtureLab.Twins.Twin";
-const MARKER: &str = "fixture-place/1";
-const COPY_PREFIX: &str = "fixture-run-";
-
-/// Prints to the terminal even while the test harness captures output, so a person sees
-/// prompts during a run.
-fn say(text: &str) {
-    let mut err = std::io::stderr();
-    let _ = writeln!(err, "\n[live] {text}");
-    let _ = err.flush();
-}
 
 /// How long a hands-on step waits for the person, in seconds (`BETTERSTUDIO_LIVE_WAIT_SECONDS`,
 /// default 60: on the Windows run, 20 was too short to type an edit or press Undo in time).
@@ -60,88 +53,6 @@ fn wait_seconds() -> u64 {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(60)
-}
-
-fn ms(since: Instant) -> u64 {
-    since.elapsed().as_millis() as u64
-}
-
-// ---------------------------------------------------------------------------------------------
-// The guard
-// ---------------------------------------------------------------------------------------------
-
-/// Picks the Studio to test and checks it holds a fixture copy (0001 R28, fixtures/roblox
-/// README). `chosen` is `BETTERSTUDIO_LIVE_STUDIO_ID`'s value, if set. Returns the `studio_id`
-/// and every `studio_id` the probe listed (for scrubbing), or why it refuses.
-async fn choose_fixture(
-    adapter: &StudioAdapter,
-    chosen: Option<String>,
-) -> Result<(String, Vec<String>), String> {
-    let probe = adapter.probe(None).await;
-    let instances = match (&probe.instances.value, &probe.instances.error) {
-        (Some(list), _) => list.clone(),
-        (None, Some(e)) => {
-            return Err(format!(
-                "can't list Studio's open places ({:?}: {}). Open Studio with its MCP server on and a fixture copy loaded (LIVE.md).",
-                e.code, e.message
-            ));
-        }
-        (None, None) => return Err("the probe listed no Studios".into()),
-    };
-    let ids: Vec<String> = instances.iter().map(|s| s.studio_id.clone()).collect();
-    let studio_id = match chosen.filter(|c| !c.is_empty()) {
-        Some(id) if ids.contains(&id) => id,
-        Some(_) => {
-            return Err(
-                "BETTERSTUDIO_LIVE_STUDIO_ID names no open Studio; run studio.probe or unset it"
-                    .into(),
-            );
-        }
-        None => {
-            let copies: Vec<&String> = instances
-                .iter()
-                .filter(|s| {
-                    s.name
-                        .as_deref()
-                        .is_some_and(|n| n.starts_with(COPY_PREFIX))
-                })
-                .map(|s| &s.studio_id)
-                .collect();
-            match copies.as_slice() {
-                [one] => (*one).clone(),
-                [] => {
-                    return Err(format!(
-                        "no open Studio has a place named {COPY_PREFIX}*; open a fixture copy (LIVE.md) or set BETTERSTUDIO_LIVE_STUDIO_ID"
-                    ));
-                }
-                _ => {
-                    return Err(format!(
-                        "several Studios have a {COPY_PREFIX}* place; set BETTERSTUDIO_LIVE_STUDIO_ID"
-                    ));
-                }
-            }
-        }
-    };
-    let detailed = adapter.probe(Some(&studio_id)).await;
-    let Some(part) = detailed.studio else {
-        return Err("the probe didn't read the chosen Studio".into());
-    };
-    let Some(details) = part.value else {
-        let why = part.error.map(|e| e.message).unwrap_or_default();
-        return Err(format!("can't read the chosen Studio's place: {why}"));
-    };
-    let name = details.place_name.unwrap_or_default();
-    if !name.starts_with(COPY_PREFIX) {
-        return Err(format!(
-            "refusing: the chosen Studio's place isn't a {COPY_PREFIX}* copy of the fixture place"
-        ));
-    }
-    if details.fixture_version.as_deref() != Some(MARKER) {
-        return Err(format!(
-            "refusing: Workspace.BetterStudioFixture doesn't read {MARKER} in the chosen place"
-        ));
-    }
-    Ok((studio_id, ids))
 }
 
 /// One live test's context: the adapter, the checked fixture Studio and the evidence file.
@@ -226,130 +137,6 @@ impl Live {
     async fn finish(mut self) {
         self.adapter.shutdown().await;
         self.evidence.done();
-    }
-}
-
-/// A number property's value in a read.
-fn number(read: &ReadOutput, property: &str) -> f64 {
-    read.properties[property]
-        .as_f64()
-        .unwrap_or_else(|| panic!("{property} isn't a number: {}", read.properties[property]))
-}
-
-/// A write's outcome for the evidence.
-fn outcome_json(w: &WriteOutcome) -> Value {
-    json!({
-        "status": w.status(),
-        "changes": w.changes,
-        "errors": w.errors,
-        "warnings": w.warnings,
-        "acknowledgement": w.acknowledgement,
-        "has_revision_before": w.revision_before.is_some(),
-        "has_revision_after": w.revision_after.is_some(),
-        "output": w.output,
-    })
-}
-
-// ---------------------------------------------------------------------------------------------
-// Evidence
-// ---------------------------------------------------------------------------------------------
-
-/// One test's evidence file. Written when the test finishes, and also if it panics, with
-/// `completed: false`.
-struct Evidence {
-    path: PathBuf,
-    fields: Map<String, Value>,
-    studio_ids: Vec<String>,
-    written: bool,
-}
-
-impl Evidence {
-    fn new(dir: PathBuf, test: &str, studio_ids: Vec<String>) -> Self {
-        let mut fields = Map::new();
-        fields.insert("test".into(), json!(test));
-        fields.insert("os".into(), json!(std::env::consts::OS));
-        fields.insert(
-            "launch".into(),
-            json!(match plan_from_env() {
-                LaunchPlan::Command(c) if std::env::var_os("BETTERSTUDIO_STUDIO_MCP").is_some() =>
-                    format!("override ({} args)", c.args.len()),
-                LaunchPlan::Command(c) => format!(
-                    "default: {}{}",
-                    c.program.file_name().unwrap_or_default().to_string_lossy(),
-                    if c.args.is_empty() {
-                        ""
-                    } else {
-                        " /c <LOCALAPPDATA>\\Roblox\\mcp.bat"
-                    }
-                ),
-                other => format!("{other:?}"),
-            }),
-        );
-        Self {
-            path: dir.join(format!("{test}.json")),
-            fields,
-            studio_ids,
-            written: false,
-        }
-    }
-
-    fn set(&mut self, key: &str, value: Value) {
-        self.fields.insert(key.into(), value);
-    }
-
-    /// The text with Studio ids, the home folder and the user name replaced.
-    fn scrub(&self, text: &str) -> String {
-        let mut out = text.to_string();
-        for (i, id) in self.studio_ids.iter().enumerate() {
-            if !id.is_empty() {
-                let label = if i == 0 && self.studio_ids.len() == 1 {
-                    "<studio-id>".to_string()
-                } else {
-                    format!("<studio-id-{}>", i + 1)
-                };
-                out = out.replace(id.as_str(), &label);
-            }
-        }
-        for var in ["HOME", "USERPROFILE", "LOCALAPPDATA"] {
-            if let Ok(v) = std::env::var(var)
-                && v.len() > 3
-            {
-                out = out.replace(&v, "~");
-                out = out.replace(&v.replace('\\', "\\\\"), "~");
-            }
-        }
-        for var in ["USER", "USERNAME", "LOGNAME"] {
-            if let Ok(v) = std::env::var(var)
-                && v.len() >= 3
-            {
-                out = out.replace(&v, "<user>");
-            }
-        }
-        out
-    }
-
-    fn write(&mut self, completed: bool) {
-        self.fields.insert("completed".into(), json!(completed));
-        let text = serde_json::to_string_pretty(&Value::Object(self.fields.clone()))
-            .expect("evidence is JSON");
-        let text = self.scrub(&text);
-        if let Some(dir) = self.path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        std::fs::write(&self.path, text + "\n").expect("write the evidence file");
-        self.written = true;
-    }
-
-    fn done(&mut self) {
-        self.write(true);
-    }
-}
-
-impl Drop for Evidence {
-    fn drop(&mut self) {
-        if !self.written {
-            self.write(false);
-        }
     }
 }
 
@@ -458,19 +245,10 @@ impl RawClient {
 // The guard, without Studio (runs in CI)
 // ---------------------------------------------------------------------------------------------
 
-fn fake_adapter(scenario: &str) -> StudioAdapter {
-    let fake = PathBuf::from(env!("CARGO_BIN_EXE_betterstudio-fake-studio-mcp"));
-    let mut config = ConnectionConfig::new(LaunchPlan::Command(
-        LaunchCommand::program(fake).with_args(["--scenario", scenario]),
-    ));
-    config.call_timeout = Duration::from_secs(5);
-    StudioAdapter::new(config)
-}
-
 #[tokio::test]
 async fn guard_refuses_a_place_that_isnt_a_fixture_copy() {
     // The fake's one Studio has another place open, with no fixture marker.
-    let a = fake_adapter("not_fixture");
+    let a = fake_adapter(&["--scenario", "not_fixture"]);
     let why = choose_fixture(&a, None).await.unwrap_err();
     assert!(why.contains(COPY_PREFIX), "{why}");
     let why = choose_fixture(&a, Some("<studio-id-1>".into()))
@@ -483,7 +261,7 @@ async fn guard_refuses_a_place_that_isnt_a_fixture_copy() {
     assert!(why.contains("names no open Studio"), "{why}");
     a.shutdown().await;
     // The recorded fixture copy (place fixture-run-a.rbxlx, marker fixture-place/1) passes.
-    let a = fake_adapter("normal");
+    let a = fake_adapter(&["--scenario", "normal"]);
     let (id, ids) = choose_fixture(&a, Some("<studio-id-1>".into()))
         .await
         .unwrap();
@@ -801,14 +579,15 @@ async fn live_template_conflict() {
     assert_eq!(w.errors.len(), 1, "{:#?}", w.errors);
     assert_eq!(w.errors[0].code, ErrorCode::StaleRevision);
     let details = w.errors[0].details.clone().unwrap_or_default();
-    assert_eq!(details["reason"], "conflict", "{details}");
+    // The conflict report (decision 0010 rules 2 and 4).
+    assert_eq!(details["reason"], "values_changed", "{details}");
     assert_eq!(
-        details["found_by"], "template",
+        details["cause"], "template",
         "the conflict must come from the chunk, not the adapter's check: {details}"
     );
-    assert_eq!(details["conflicts"][0]["property"], "Transparency");
+    assert_eq!(details["properties"][0]["property"], "Transparency");
     assert!(
-        details["conflicts"][0]["live"]
+        details["properties"][0]["live"]
             .as_f64()
             .is_some_and(|live| luau::near(live, other)),
         "{details}"

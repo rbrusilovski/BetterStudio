@@ -269,6 +269,13 @@
           "description": "The access granted: the lower of what was asked for and the project's `max_access`.",
           "$ref": "#/$defs/AccessLevel"
         },
+        "daemon_run": {
+          "description": "The daemon's run: a v4 UUID as 32 lowercase hex digits, made when the daemon starts and\nnever persisted. It is also the `<run>` of every Studio revision the daemon issues\n(`studio:<run>:<n>`). A client compares it across reconnects to tell a broken\nconnection (the same run, whose idempotency keys still hold) from a restarted daemon (a\nnew run, which knows nothing from before), decision 0010 rules 17 and 19. Left out by a\ndaemon older than 1.7; a client that reads a `welcome` without it treats every\nreconnect as a new run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "daemon_version": {
           "description": "The daemon's version.",
           "type": "string"

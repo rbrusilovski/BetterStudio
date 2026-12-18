@@ -4,8 +4,20 @@
 //! A read is two calls: `inspect_instance` for the instance, then `search_game_tree` under its
 //! parent to confirm the path names exactly one instance (dot paths repeat when names repeat).
 //! A path that names more than one is refused as ambiguous.
+//!
+//! A read of an instance **in doubt** (decision 0010 rules 10 and 11) also says what happened to
+//! the write whose outcome was unknown: each property it sent `landed`, `not_landed` or was
+//! `changed_by_someone_else` (`settled`), and the mark is cleared. A sent value still at its
+//! baseline settles only when the read starts at least `settle_after` (5 s) after the cut-off,
+//! since a cut-off write can land a moment after an early read (D4); sooner, the read settles
+//! nothing and warns. A read of the same `uniqueId` in the same Studio settles a lost entry the
+//! same way.
 
-use betterstudio_protocol::{OperationError, ResourceId, ResourceKind, ResourceRef, Revision};
+use std::time::Instant;
+
+use betterstudio_protocol::{
+    OperationError, ResourceId, ResourceKind, ResourceRef, Revision, Warning,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -13,7 +25,8 @@ use serde_json::{Map, Value, json};
 use crate::StudioAdapter;
 use crate::contract::Feature;
 use crate::errors::{self, ReplyContext, ReplyKind};
-use crate::revisions::InstanceKey;
+use crate::luau;
+use crate::revisions::{InDoubt, InstanceKey, SentProperty};
 use crate::tools::StudioTool;
 
 /// What `studio.read` takes.
@@ -50,6 +63,125 @@ pub struct ReadOutput {
     pub changed_since_last_read: bool,
     /// The instance as a resource: kind `studio_instance`.
     pub resource: ResourceRef,
+    /// Present only on the read that settled a write whose outcome was unknown (decision 0010
+    /// rule 10): what that write sent and what happened to each property.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<Settled>,
+}
+
+/// What happened to one property of a write whose outcome was unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SettleOutcome {
+    /// Studio holds the value the write sent.
+    Landed,
+    /// Studio still holds the baseline value, read at least 5 s after the write was cut off.
+    NotLanded,
+    /// Studio holds neither: someone else changed it.
+    ChangedBySomeoneElse,
+}
+
+/// One property of a settled write.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct SettledProperty {
+    /// The property.
+    pub property: String,
+    /// The value the write sent.
+    pub sent: Value,
+    /// The baseline value the write was checked against, when there was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<Value>,
+    /// The value this read found, in the sent value's form, when Studio reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<Value>,
+    /// What happened to it.
+    pub outcome: SettleOutcome,
+}
+
+/// A write whose outcome was unknown, as the read that settled it saw it (decision 0010 rule 10).
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct Settled {
+    /// The operation that sent the write (`studio.set_properties`).
+    pub operation: String,
+    /// When the write was cut off (RFC 3339, UTC).
+    pub since: String,
+    /// The error that made its outcome unknown.
+    pub error: OperationError,
+    /// Each property the write sent and was still unsettled.
+    pub properties: Vec<SettledProperty>,
+}
+
+/// Where `property` stands in `properties`, Studio's live values: at the value sent, at its
+/// baseline (`NotLanded`), or neither; and the live value in the sent value's form.
+pub(crate) fn outcome_of(
+    property: &SentProperty,
+    properties: &Map<String, Value>,
+) -> (SettleOutcome, Option<Value>) {
+    let live = property.sent.current_in(&property.property, properties);
+    let outcome = match &live {
+        Some(live) if property.sent.matches(live) => SettleOutcome::Landed,
+        Some(live)
+            if property
+                .baseline
+                .as_ref()
+                .is_some_and(|b| luau::same(b, live)) =>
+        {
+            SettleOutcome::NotLanded
+        }
+        _ => SettleOutcome::ChangedBySomeoneElse,
+    };
+    (outcome, live)
+}
+
+/// Settles `record` against `properties`, read by a read that started at `started`: `None` when a
+/// sent value is still at its baseline and the read started sooner than `settle_after` after the
+/// cut-off (decision 0010 rule 10).
+fn settle(
+    record: &InDoubt,
+    properties: &Map<String, Value>,
+    started: Instant,
+    settle_after: std::time::Duration,
+) -> Option<Settled> {
+    let settled: Vec<SettledProperty> = record
+        .properties
+        .iter()
+        .map(|p| {
+            let (outcome, live) = outcome_of(p, properties);
+            SettledProperty {
+                property: p.property.clone(),
+                sent: p.sent.to_json(),
+                baseline: p.baseline.clone(),
+                live,
+                outcome,
+            }
+        })
+        .collect();
+    let early = started.saturating_duration_since(record.cut_off) < settle_after;
+    if early
+        && settled
+            .iter()
+            .any(|p| p.outcome == SettleOutcome::NotLanded)
+    {
+        return None;
+    }
+    Some(Settled {
+        operation: record.operation.clone(),
+        since: betterstudio_protocol::time::rfc3339(record.since),
+        error: record.error.clone(),
+        properties: settled,
+    })
+}
+
+/// The warning of a read too early to settle `record`.
+fn too_early(path: &str, record: &InDoubt, settle_after: std::time::Duration) -> Warning {
+    let left = settle_after.saturating_sub(record.cut_off.elapsed());
+    Warning {
+        message: format!(
+            "An earlier write to {path} was cut off and its outcome is unknown, and Studio still shows a value it sent at the old value; a cut-off write can still land a moment later, so this read settles nothing and {path} stays in doubt. Read it again in {:.1} s or later.",
+            left.as_secs_f64()
+        ),
+        resource: None,
+    }
 }
 
 /// The instance resource for `key` in `studio_id` (0007 rule 8).
@@ -169,6 +301,16 @@ pub(crate) fn check_text(field: &str, value: &str, max: usize) -> Result<(), Ope
 impl StudioAdapter {
     /// Reads one instance (`studio.read`).
     pub async fn read(&self, request: &ReadRequest) -> Result<ReadOutput, OperationError> {
+        self.read_reporting(request).await.map(|(output, _)| output)
+    }
+
+    /// [`Self::read`], with the warnings the read has for the agent: a read too early to settle
+    /// an in-doubt write, or one that found its instance replaced (decision 0010 rule 10).
+    pub async fn read_reporting(
+        &self,
+        request: &ReadRequest,
+    ) -> Result<(ReadOutput, Vec<Warning>), OperationError> {
+        let started = Instant::now();
         check_text("studio_id", &request.studio_id, 256)?;
         check_text("path", &request.path, 1024)?;
         for p in request.properties.iter().flatten() {
@@ -211,14 +353,74 @@ impl StudioAdapter {
             },
         };
         let resource = instance_resource(studio_id, &key)?;
+        let settle_after = self.connection().config().settle_after;
+        let mut warnings = Vec::new();
+        let mut settled = None;
+        let mut lost = None;
+        {
+            let mut revisions = self.revisions();
+            // An in-doubt instance tracked at this path isn't the one found: it was replaced, so
+            // its write can't be settled and goes to the lost list (decision 0010 rule 10).
+            if let Some((old, tracked)) = revisions.find_path(studio_id, &instance.path)
+                && old != key
+                && tracked.in_doubt.is_some()
+                && revisions.replaced(studio_id, &old)
+            {
+                warnings.push(Warning {
+                    message: format!(
+                        "An earlier write to the instance that was at {} has an unknown outcome, and another instance is there now, so that write can't be settled: it is on the lost list.",
+                        instance.path
+                    ),
+                    resource: None,
+                });
+            }
+            let record = revisions
+                .current(studio_id, &key)
+                .and_then(|t| t.in_doubt.clone());
+            if let Some(record) = record {
+                match settle(&record, &instance.properties, started, settle_after) {
+                    Some(done) => settled = Some(done),
+                    None => {
+                        // Too early: nothing is settled, and the kept revision stands.
+                        warnings.push(too_early(&instance.path, &record, settle_after));
+                        let tracked = revisions.current(studio_id, &key).expect("just found");
+                        let output = ReadOutput {
+                            studio_id: studio_id.to_string(),
+                            changed_since_last_read: tracked.baseline != instance.properties,
+                            revision: tracked.revision.clone(),
+                            path: instance.path,
+                            class_name: instance.class,
+                            unique_id: instance.unique_id,
+                            properties,
+                            resource,
+                            settled: None,
+                        };
+                        return Ok((output, warnings));
+                    }
+                }
+            } else if let InstanceKey::UniqueId(uid) = &key {
+                lost = revisions.take_lost(studio_id, uid);
+            }
+        }
         let observed = self.revisions().observe(
             studio_id,
-            key,
+            key.clone(),
             &instance.path,
             &instance.class,
-            instance.properties,
+            instance.properties.clone(),
         );
-        Ok(ReadOutput {
+        if let Some(lost) = lost {
+            // The same Studio and uniqueId again: the lost write is settled like an in-doubt one
+            // (decision 0010 rule 11), or, if this read is too early, is in doubt again.
+            match settle(&lost.record, &instance.properties, started, settle_after) {
+                Some(done) => settled = Some(done),
+                None => {
+                    warnings.push(too_early(&instance.path, &lost.record, settle_after));
+                    self.revisions().mark_in_doubt(studio_id, &key, lost.record);
+                }
+            }
+        }
+        let output = ReadOutput {
             studio_id: studio_id.to_string(),
             path: instance.path,
             class_name: instance.class,
@@ -227,7 +429,9 @@ impl StudioAdapter {
             revision: observed.revision,
             changed_since_last_read: observed.changed_since_last_read,
             resource,
-        })
+            settled,
+        };
+        Ok((output, warnings))
     }
 
     /// Calls a read tool and maps its errors, dropping the Studio's baselines when the server
@@ -261,10 +465,7 @@ impl StudioAdapter {
             path: Some(path),
         };
         if let Some(e) = errors::from_reply(tool, &reply, cx) {
-            if matches!(
-                errors::reply_kind(&reply),
-                ReplyKind::StudioIdNotConnected | ReplyKind::PlaceNotOpen
-            ) {
+            if errors::studio_gone(errors::reply_kind(&reply)) {
                 self.revisions().drop_studio(studio_id);
             }
             return Err(e);

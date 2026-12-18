@@ -125,6 +125,130 @@ fn sync_status_after_a_read_and_a_write_lists_the_writes_revision() {
     daemon.stop();
 }
 
+/// A write whose server dies after it was sent and before Studio applied it, through the CLI:
+/// the recovery reads RoundTrip back twice, finds it at its baseline both times, and leaves the
+/// change unknown (decision 0010 rules 12 and 13): exit 4. Returns the fake's log lines after it.
+fn cut_off_write(env: &Env, p: &str) -> Vec<String> {
+    let read = env.cli(&[
+        "op",
+        "run",
+        "studio.read",
+        "--json",
+        "--input",
+        &json!({ "path": ROUND_TRIP }).to_string(),
+        "--project",
+        p,
+    ]);
+    assert_eq!(read.code, 0, "{read:?}");
+    let input = json!({ "path": ROUND_TRIP, "properties": { "Transparency": 0.5 } }).to_string();
+    let write = env.cli(&[
+        "op",
+        "run",
+        "studio.set_properties",
+        "--write",
+        "--json",
+        "--input",
+        &input,
+        "--project",
+        p,
+    ]);
+    assert_eq!(write.code, 4, "{write:?}");
+    let result = write.envelope();
+    assert_eq!(result.changes[0].state, ChangeState::Unknown, "{write:?}");
+    assert_eq!(env.fake.count("luau set_properties"), 1, "sent once");
+    env.fake.lines()
+}
+
+/// Decision 0010 rule 21: `sync status` lists the instance in doubt (with the read that settles
+/// it) and the lost write (with what to do), in JSON and in text, without calling Studio, and
+/// shows neither as synced or verified.
+#[test]
+fn sync_status_shows_in_doubt_and_lost_in_json_and_text_without_calling_studio() {
+    // In doubt: Studio comes back with the same studio_id, but the write is at its baseline.
+    let holder = tempfile::tempdir().unwrap();
+    let mut env = Env::with_scenario("write_dies_before_apply");
+    env.set("BETTERSTUDIO_FAKE_STATE", holder.path().join("world.json"));
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let p = arg(project.path());
+    let calls = cut_off_write(&env, &p);
+    let run = env.cli(&["sync", "status", "--json", "--project", &p]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let output = run.envelope().output.unwrap();
+    let in_doubt = output["in_doubt"].as_array().unwrap();
+    assert_eq!(in_doubt.len(), 1, "{output:#}");
+    assert_eq!(in_doubt[0]["studio_id"], STUDIO);
+    assert_eq!(in_doubt[0]["path"], ROUND_TRIP);
+    assert_eq!(in_doubt[0]["properties"], json!(["Transparency"]));
+    assert_eq!(in_doubt[0]["resource"]["kind"], "studio_instance");
+    assert!(in_doubt[0]["unique_id"].is_string(), "{output:#}");
+    assert!(in_doubt[0]["revision"].is_string(), "{output:#}");
+    assert!(in_doubt[0]["since"].is_string(), "{output:#}");
+    assert!(in_doubt[0]["error"]["code"].is_string(), "{output:#}");
+    assert_eq!(output["lost"], json!([]));
+    assert_eq!(output["daemon_run"].as_str().unwrap().len(), 32);
+    assert!(output["daemon_started"].is_string(), "{output:#}");
+    let text = env.cli(&["sync", "status", "--project", &p]);
+    assert_eq!(text.code, 0, "{text:?}");
+    assert!(text.stdout.contains("this daemon run only"), "{text:?}");
+    assert!(text.stdout.contains("In doubt"), "{text:?}");
+    assert!(
+        text.stdout
+            .contains("settle it: betterstudio op run studio.read --input"),
+        "{text:?}"
+    );
+    assert!(
+        !text.stdout.contains("synced") && !text.stdout.contains("verified"),
+        "{text:?}"
+    );
+    assert_eq!(
+        env.fake.lines(),
+        calls,
+        "sync status made no call to Studio"
+    );
+    daemon.stop();
+
+    // Lost: Studio comes back as a new studio_id (the place was reopened), so the write's Studio
+    // is gone with its outcome unknown.
+    let holder = tempfile::tempdir().unwrap();
+    let mut env = Env::with_scenario("write_dies_before_apply,restart_new_id");
+    env.set("BETTERSTUDIO_FAKE_STATE", holder.path().join("world.json"));
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let p = arg(project.path());
+    let calls = cut_off_write(&env, &p);
+    let run = env.cli(&["sync", "status", "--json", "--project", &p]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let output = run.envelope().output.unwrap();
+    assert_eq!(output["in_doubt"], json!([]), "{output:#}");
+    assert_eq!(
+        output["instances"],
+        json!([]),
+        "the gone Studio's baselines are dropped"
+    );
+    let lost = output["lost"].as_array().unwrap();
+    assert_eq!(lost.len(), 1, "{output:#}");
+    assert_eq!(lost[0]["studio_id"], STUDIO);
+    assert_eq!(lost[0]["path"], ROUND_TRIP);
+    assert_eq!(lost[0]["properties"], json!(["Transparency"]));
+    assert_eq!(lost[0]["reason"], "studio_gone");
+    assert!(lost[0]["since"].is_string(), "{output:#}");
+    let text = env.cli(&["sync", "status", "--project", &p]);
+    assert!(text.stdout.contains("Lost ("), "{text:?}");
+    assert!(text.stdout.contains("check the place by hand"), "{text:?}");
+    assert!(text.stdout.contains("studio_gone"), "{text:?}");
+    assert!(
+        !text.stdout.contains("synced") && !text.stdout.contains("verified"),
+        "{text:?}"
+    );
+    assert_eq!(
+        env.fake.lines(),
+        calls,
+        "sync status made no call to Studio"
+    );
+    daemon.stop();
+}
+
 #[test]
 fn sync_status_without_a_chosen_studio_lists_every_studio() {
     let env = Env::new();

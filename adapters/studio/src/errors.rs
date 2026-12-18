@@ -5,7 +5,10 @@
 //! an agent to act on ("Call `list_roblox_studios` …, then continue …"), and BetterStudio passes
 //! them on only as data (R27).
 
-use betterstudio_protocol::{ErrorCode, OperationError};
+use betterstudio_protocol::{
+    ConflictReason, ConflictReport, ErrorCode, OperationError, PropertyConflict, ResourceRef,
+    Revision,
+};
 use serde_json::{Value, json};
 
 use crate::connection::{CallError, Stage, ToolReply};
@@ -73,6 +76,15 @@ pub fn from_call_error(e: &CallError) -> OperationError {
             json!({ "stage": stage_name(*stage), "transport": detail }),
             true,
         ),
+        CallError::NoTimeLeft { stage } => error(
+            ErrorCode::Timeout,
+            format!(
+                "The operation ran out of time before {}, so it wasn't sent.",
+                stage_name(*stage)
+            ),
+            json!({ "stage": stage_name(*stage), "reason": "deadline" }),
+            true,
+        ),
         CallError::Rejected { stage, message } => error(
             ErrorCode::CapabilityUnavailable,
             format!("Studio's MCP server refused {}.", stage_name(*stage)),
@@ -103,6 +115,10 @@ pub enum ReplyKind {
     StudioIdNotConnected,
     /// "Place is not open" (0.2 B, a Studio still starting).
     PlaceNotOpen,
+    /// "No Roblox Studio instances are connected …": the server process answers, but Studio's
+    /// MCP server is turned off (1.7 diagnostic, D2; decision 0010 rule 11). Every `studio_id`
+    /// is gone until it is turned on again.
+    NoStudioConnected,
     /// "Error: Could not find …" from `inspect_instance` or `search_game_tree`, with
     /// `isError: false` (0.2 D).
     InstanceNotFound,
@@ -129,6 +145,7 @@ impl ReplyKind {
             ReplyKind::Ok => "ok",
             ReplyKind::StudioIdNotConnected => "studio_id_not_connected",
             ReplyKind::PlaceNotOpen => "place_not_open",
+            ReplyKind::NoStudioConnected => "no_studio_connected",
             ReplyKind::InstanceNotFound => "instance_not_found",
             ReplyKind::NotAValidMember => "not_a_valid_member",
             ReplyKind::LuauCapability => "luau_capability",
@@ -148,6 +165,8 @@ pub fn reply_kind(reply: &ToolReply) -> ReplyKind {
         ReplyKind::StudioIdNotConnected
     } else if text == "Place is not open" {
         ReplyKind::PlaceNotOpen
+    } else if text.starts_with("No Roblox Studio instances are connected") {
+        ReplyKind::NoStudioConnected
     } else if text.starts_with("Error: Could not find") {
         ReplyKind::InstanceNotFound
     } else if reply.is_error && text.contains(" is not a valid member of ") {
@@ -194,6 +213,11 @@ pub fn from_reply(
         ReplyKind::PlaceNotOpen => (
             ErrorCode::NotConnected,
             "That Studio has no place open yet; it may still be starting.".to_string(),
+            true,
+        ),
+        ReplyKind::NoStudioConnected => (
+            ErrorCode::NotConnected,
+            "Studio's MCP server answers, but no Studio is connected to it: Studio was closed, or its MCP server was turned off in Studio's settings. Run studio.probe once it is back.".to_string(),
             true,
         ),
         ReplyKind::InstanceNotFound => (
@@ -364,72 +388,181 @@ pub fn unconfirmed_path(studio_id: &str, path: &str) -> OperationError {
     )
 }
 
-/// A write to an instance this run has no baseline for (0007 rule 9): nothing was sent.
-pub fn no_baseline(studio_id: &str, path: &str) -> OperationError {
-    error(
-        ErrorCode::StaleRevision,
-        format!(
-            "BetterStudio hasn't read {path} in this Studio yet, so it can't tell whether a write would overwrite someone else's change. Read it first with studio.read."
-        ),
-        json!({ "reason": "no_baseline", "studio_id": studio_id, "path": path }),
-        false,
-    )
+/// The instance a Studio conflict is about, and the revisions the write expected and found:
+/// what every conflict report of `studio.set_properties` names (decision 0010 rules 2 and 4).
+#[derive(Debug, Clone)]
+pub struct Conflicted {
+    /// The Studio written in.
+    pub studio_id: String,
+    /// The dot path the write named.
+    pub path: String,
+    /// The instance as a resource: `studio_instance`.
+    pub resource: ResourceRef,
+    /// The request's `expected_revision`, if any.
+    pub expected: Option<Revision>,
+    /// The instance's current revision, when this run tracks it.
+    pub current: Option<Revision>,
+}
+
+impl Conflicted {
+    fn report(&self, reason: ConflictReason) -> ConflictReport {
+        ConflictReport::studio(reason, self.resource.clone(), &self.studio_id, &self.path)
+            .with_expected(self.expected.clone())
+            .with_current(self.current.clone())
+    }
+}
+
+/// Whether `expected` is a revision this adapter's format names (`studio:<run>:<n>`, 0007 rule
+/// 9) with a `<run>` other than `run`: it comes from another daemon run (decision 0010 rules 3,
+/// 4 (b) and 17). A Studio text revision (`studio:sha256:<hex>`) or anything else is not.
+pub fn from_other_run(expected: &Revision, run: &str) -> bool {
+    let Some(rest) = expected.as_str().strip_prefix("studio:") else {
+        return false;
+    };
+    let Some((other, n)) = rest.split_once(':') else {
+        return false;
+    };
+    let is_run = other.len() == 32
+        && other
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let is_number = !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    is_run && is_number && other != run
+}
+
+/// A write whose `expected_revision` comes from another daemon run (decision 0010 rule 4 (b)):
+/// nothing from then is known, so nothing was sent.
+pub fn daemon_restarted(subject: &Conflicted) -> OperationError {
+    subject.report(ConflictReason::DaemonRestarted).into_error(format!(
+        "The expected revision for {} comes from an earlier run of the BetterStudio daemon, and nothing from before it restarted is known, so nothing was written. Read it again with studio.read.",
+        subject.path
+    ))
+}
+
+/// A write to an instance this run has no baseline for (0007 rule 9): nothing was sent. The
+/// message covers both ways to get here: never read in this daemon run, or read and its
+/// baseline dropped since (a conflict, a lost Studio; Rik's macOS live run, step 1 note).
+pub fn no_baseline(subject: &Conflicted) -> OperationError {
+    subject.report(ConflictReason::NoBaseline).into_error(format!(
+        "BetterStudio has no current read of {} in this Studio to compare with: it hasn't read it in this daemon run, or it dropped that read after a conflict or after losing the Studio. So it can't tell whether a write would overwrite someone else's change, and nothing was written. Read it again with studio.read, then write with the revision that read gives.",
+        subject.path
+    ))
 }
 
 /// A write whose `expected_revision` isn't the instance's current revision: nothing was sent.
-pub fn revision_mismatch(path: &str, expected: &str, current: &str) -> OperationError {
-    error(
-        ErrorCode::StaleRevision,
-        format!(
-            "{path} is at another revision than the request expected. Read it again with studio.read."
-        ),
-        json!({ "reason": "revision_mismatch", "path": path, "expected": expected, "current": current }),
-        false,
-    )
+pub fn revision_mismatch(subject: &Conflicted) -> OperationError {
+    subject
+        .report(ConflictReason::RevisionMoved)
+        .with_cause("revision_mismatch")
+        .into_error(format!(
+            "{} is at another revision than the request expected. Read it again with studio.read.",
+            subject.path
+        ))
 }
 
 /// Properties whose live values differ from the baseline: someone else changed them since the
-/// read, so nothing was applied (0007 rule 10 step 2). `conflicts` lists each property with its
-/// live value, which is Studio's data. `found_by` says which check saw it: `inspect` (the read
-/// before sending) or `template` (inside the write's own chunk).
+/// read, so nothing was applied (0007 rule 10 step 2). `properties` lists each with its baseline
+/// and live value, which are Studio's data. `found_by` says which check saw it: `inspect` (the
+/// read before sending) or `template` (inside the write's own chunk).
 pub fn conflict(
-    studio_id: &str,
-    path: &str,
-    conflicts: Vec<Value>,
+    subject: &Conflicted,
+    properties: Vec<PropertyConflict>,
     found_by: &str,
 ) -> OperationError {
-    let names: Vec<&str> = conflicts
-        .iter()
-        .filter_map(|c| c.get("property").and_then(Value::as_str))
-        .collect();
-    error(
-        ErrorCode::StaleRevision,
-        format!(
-            "Someone else changed {} on {path} since BetterStudio read it, so nothing was written. Read it again with studio.read.",
-            names.join(", ")
-        ),
-        json!({
-            "reason": "conflict",
-            "studio_id": studio_id,
-            "path": path,
-            "conflicts": conflicts,
-            "found_by": found_by,
-        }),
-        false,
+    let names: Vec<&str> = properties.iter().map(|p| p.property.as_str()).collect();
+    let message = format!(
+        "Someone else changed {} on {} since BetterStudio read it, so nothing was written. Read it again with studio.read.",
+        names.join(", "),
+        subject.path
+    );
+    subject
+        .report(ConflictReason::ValuesChanged)
+        .with_cause(found_by)
+        .with_properties(properties)
+        .into_error(message)
+}
+
+/// The instance at the path isn't the one that was read (another `uniqueId` or class, none at
+/// all, or several): nothing was applied. `cause` names what changed: `instance_gone`,
+/// `class_changed`, `unique_id_changed`, or the template's `not_found`, `class_mismatch` or
+/// `ambiguous`.
+pub fn instance_changed(subject: &Conflicted, cause: &str) -> OperationError {
+    subject
+        .report(ConflictReason::InstanceReplaced)
+        .with_cause(cause)
+        .into_error(format!(
+            "The instance at {} isn't the one BetterStudio read, so nothing was written. Read it again with studio.read.",
+            subject.path
+        ))
+}
+
+/// Whether `e` is a failure of the connection to Studio's MCP server itself (a call or its
+/// server's start timed out, or the connection broke), not a Studio reply, a launch failure or
+/// an operation out of time: the next call starts a new server (0007 rule 1), so a wait may go
+/// on (decision 0010 rule 15).
+pub fn connection_broke(e: &OperationError) -> bool {
+    matches!(e.code, ErrorCode::Timeout | ErrorCode::NotConnected)
+        && e.details.as_ref().is_some_and(|d| {
+            d.get("stage").is_some() && d.get("reply").is_none() && d["reason"] != "deadline"
+        })
+}
+
+/// Whether a reply says the Studio it named is gone, so its baselines are dropped and its
+/// in-doubt records move to the lost list (0007 rule 6, decision 0010 rule 11): its `studio_id`
+/// isn't connected, its place isn't open, or no Studio is connected at all.
+pub fn studio_gone(kind: ReplyKind) -> bool {
+    matches!(
+        kind,
+        ReplyKind::StudioIdNotConnected | ReplyKind::PlaceNotOpen | ReplyKind::NoStudioConnected
     )
 }
 
-/// The instance at the path isn't the one that was read (another `uniqueId` or class, or none
-/// at all): nothing was applied.
-pub fn instance_changed(studio_id: &str, path: &str, reason: &str) -> OperationError {
-    error(
-        ErrorCode::StaleRevision,
-        format!(
-            "The instance at {path} isn't the one BetterStudio read, so nothing was written. Read it again with studio.read."
-        ),
-        json!({ "reason": reason, "studio_id": studio_id, "path": path }),
-        false,
-    )
+/// A write to an instance in doubt (decision 0010 rules 4 (a) and 9): an earlier write's outcome
+/// is unknown and no read has settled it, so nothing was sent. `properties` lists each property
+/// that write sent with its `baseline` and `sent` value; `current_revision` is the kept one.
+pub fn in_doubt(subject: &Conflicted, properties: Vec<PropertyConflict>) -> OperationError {
+    subject
+        .report(ConflictReason::InDoubt)
+        .with_properties(properties)
+        .into_error(format!(
+            "An earlier write to {} was cut off and its outcome is unknown, so nothing was written. Read it with studio.read: that read says whether the earlier write landed, and gives the revision to write against.",
+            subject.path
+        ))
+}
+
+/// Another write to the instance is still running, so its outcome isn't known yet (decision
+/// 0010 rule 9): refused before anything is sent, as a write to an instance in doubt is, with
+/// reason `in_doubt` and cause `write_in_flight`. `properties` lists what that write is sending,
+/// each with its `baseline` and `sent` value.
+pub fn write_in_flight(subject: &Conflicted, properties: Vec<PropertyConflict>) -> OperationError {
+    subject
+        .report(ConflictReason::InDoubt)
+        .with_cause("write_in_flight")
+        .with_properties(properties)
+        .into_error(format!(
+            "Another write to {} is still running and its outcome isn't known yet, so nothing was written. Once it has answered, read the instance with studio.read: that read gives the revision to write against.",
+            subject.path
+        ))
+}
+
+/// The recovery readback after a cut-off write found values that are neither the baseline nor
+/// what was sent (decision 0010 rule 13): someone else changed them. `properties` lists each
+/// with its `baseline`, `sent` and `live` value.
+pub fn changed_during_recovery(
+    subject: &Conflicted,
+    properties: Vec<PropertyConflict>,
+) -> OperationError {
+    let names: Vec<&str> = properties.iter().map(|p| p.property.as_str()).collect();
+    let message = format!(
+        "After the write to {} was cut off, BetterStudio read it back and found {} at values that are neither what it had nor what it sent: someone else changed them. Read it again with studio.read.",
+        subject.path,
+        names.join(", ")
+    );
+    subject
+        .report(ConflictReason::ValuesChanged)
+        .with_cause("recovery")
+        .with_properties(properties)
+        .into_error(message)
 }
 
 /// An instance read without a `uniqueId`: readable, never written (0007 rule 8).
@@ -537,6 +670,28 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    #[test]
+    fn conflict_report_only_another_runs_instance_revision_is_from_another_run() {
+        let run = "0123456789abcdef0123456789abcdef";
+        let other = "fedcba9876543210fedcba9876543210";
+        let r = |s: &str| Revision::parse(s).unwrap();
+        assert!(from_other_run(&r(&format!("studio:{other}:7")), run));
+        for same_or_not_ours in [
+            format!("studio:{run}:7"),
+            format!("studio:sha256:{}", "a".repeat(64)),
+            "file:sha256:00".to_string(),
+            format!("studio:{other}:"),
+            format!("studio:{other}:x"),
+            format!("studio:{}:1", other.to_uppercase()),
+            "r1".to_string(),
+        ] {
+            assert!(
+                !from_other_run(&r(&same_or_not_ours), run),
+                "{same_or_not_ours}"
+            );
+        }
+    }
+
     /// The replies recorded in `tests/fixtures/replies/<file>`.
     fn recorded(file: &str) -> Vec<(StudioTool, ToolReply)> {
         let path = format!(
@@ -597,6 +752,23 @@ mod tests {
         let e = studio_not_listed("<studio-id-1>");
         assert_eq!(e.code, ErrorCode::NotConnected);
         assert!(e.retriable);
+    }
+
+    #[test]
+    fn fixture_reply_no_studio_connected() {
+        // Decision 0010 rule 11 (D2): a recognised reply, not_connected and retriable.
+        let [(tool, reply)] = recorded("no-studio-connected-macos.json")
+            .try_into()
+            .unwrap();
+        assert_eq!(reply_kind(&reply), ReplyKind::NoStudioConnected);
+        assert!(studio_gone(ReplyKind::NoStudioConnected));
+        all_map_to(
+            "no-studio-connected-macos.json",
+            ErrorCode::NotConnected,
+            true,
+        );
+        let e = from_reply(tool, &reply, CX).unwrap();
+        assert_eq!(e.details.unwrap()["reply"], "no_studio_connected");
     }
 
     #[test]

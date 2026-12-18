@@ -2,8 +2,9 @@
 //! against one test daemon on the fake Studio MCP server, every operation the MCP server exposes
 //! is run through `betterstudio op run --json` and through its MCP tool, and the two result
 //! envelopes are compared as JSON after removing only the fields rule 14 names. The project maps
-//! one script folder for the fake's sync tool (`FAKE_STUDIO_SYNC`), so `sync.check` and
-//! `sync.write_script` (decision 0009) run against real script states. The list of
+//! one script folder for the fake's sync tool (`FAKE_STUDIO_SYNC`), so `sync.check`,
+//! `sync.read_script` and `sync.write_script` v2 (decisions 0009 and 0010) run against real
+//! script states. The list of
 //! operations to compare is checked against `daemon.operations`, so an operation added to a
 //! family without a comparison here fails the test.
 
@@ -17,38 +18,10 @@ use betterstudio_sdk::frontdoor::{exit, mcp_family};
 use serde_json::{Value, json};
 use support::*;
 
-/// Removes the fields decision 0008 rule 14 lets differ per session or per run, and nothing
-/// else: revisions issued by different reads, `daemon.status`' uptime and session count, and
-/// `project.info`'s session and access.
-fn normalize(operation: &str, mut envelope: Value) -> Value {
-    let top = envelope.as_object_mut().expect("an envelope is an object");
-    top.remove("revision_before");
-    top.remove("revision_after");
-    if let Some(output) = top.get_mut("output").and_then(Value::as_object_mut) {
-        output.remove("revision");
-        match operation {
-            "daemon.status" => {
-                output.remove("uptime_seconds");
-                output.remove("sessions");
-            }
-            "project.info" => {
-                output.remove("session");
-                output.remove("access");
-            }
-            "sync.status" => {
-                for instance in output
-                    .get_mut("instances")
-                    .and_then(Value::as_array_mut)
-                    .into_iter()
-                    .flatten()
-                {
-                    instance.as_object_mut().unwrap().remove("revision");
-                }
-            }
-            _ => {}
-        }
-    }
-    envelope
+/// Removes the fields decision 0008 rule 14 lets differ, and nothing else (shared with the
+/// gate suite's F8 in `reconnect.rs`).
+fn normalize(operation: &str, envelope: Value) -> Value {
+    normalize_envelope(operation, envelope)
 }
 
 /// One request, as both front doors take it.
@@ -298,6 +271,7 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             Case::new("studio.read", json!({ "path": ROUND_TRIP })),
             Case::new("sync.status", json!({})),
             Case::new("sync.check", json!({})),
+            Case::new("sync.read_script", json!({ "path": LOGIC })),
         ] {
             let got = sides.compare(&case, false, "read", c).await;
             assert_eq!(got["status"], "succeeded", "{got}");
@@ -372,6 +346,33 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         assert_eq!(std::fs::read_to_string(folder.join(LOGIC)).unwrap(), edited);
         println!(
             "compared sync.write_script (change): status {}",
+            over_mcp["status"]
+        );
+
+        // sync.read_script after the write, both ways, then a write with both revisions it
+        // gave (sync.write_script v2's expected_studio_revision, decision 0010 rule 8): the
+        // CLI writes it and puts the edit back, then MCP writes the same.
+        let case = Case::new("sync.read_script", json!({ "path": LOGIC }));
+        let both = sides.compare(&case, false, "after a write", c).await;
+        assert_eq!(both["output"]["comparison"], "equal", "{both}");
+        let studio_revision = both["output"]["studio"]["revision"].as_str().unwrap();
+        let mut resolve = script_write(LOGIC_SOURCE, &file_revision(&env, folder));
+        resolve.input["expected_studio_revision"] = json!(studio_revision);
+        let cli = cli_run(&env, folder, &ops, &resolve, true);
+        assert_eq!(cli["changes"][0]["state"], "integrated", "{cli}");
+        let back = script_write(&edited, &file_revision(&env, folder));
+        let reset = cli_run(&env, folder, &ops, &back, true);
+        assert_eq!(reset["changes"][0]["state"], "integrated", "{reset}");
+        let over_mcp = mcp_run(&mcp, &ops, &resolve).await;
+        assert_eq!(
+            normalize(resolve.operation, cli.clone()),
+            normalize(resolve.operation, over_mcp.clone()),
+            "sync.write_script v2 (expected_studio_revision): the CLI's envelope and the MCP \
+             tool's differ\nCLI: {cli}\nMCP: {over_mcp}"
+        );
+        assert_eq!(over_mcp["operation"]["version"], 2, "{over_mcp}");
+        println!(
+            "compared sync.write_script v2 with expected_studio_revision: status {}",
             over_mcp["status"]
         );
         assert_eq!(

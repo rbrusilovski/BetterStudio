@@ -1,0 +1,47 @@
+{
+  "D1": {
+    "skipped": true
+  },
+  "D2": {
+    "skipped": true
+  },
+  "D3": {
+    "skipped": true
+  },
+  "D4": {
+    "answered_before_cut": [
+      false,
+      false,
+      false
+    ],
+    "file": "D4-write-cut-at-send.json",
+    "outcomes": [
+      "not_landed",
+      "not_landed",
+      "landed"
+    ],
+    "readback_ms": [
+      110,
+      112,
+      128
+    ],
+    "undo_presses_that_changed_transparency": 3
+  },
+  "D5": {
+    "skipped": true
+  },
+  "D6": {
+    "skipped": true
+  },
+  "completed": true,
+  "launch": "default: StudioMCP",
+  "original_transparency": 0.0,
+  "os": "macos",
+  "restore": {
+    "needed": false
+  },
+  "steps_run": [
+    "D4"
+  ],
+  "test": "summary"
+}

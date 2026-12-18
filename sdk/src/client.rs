@@ -609,9 +609,9 @@ impl Client {
     }
 
     /// As [`Self::call_raw`], waiting at most `timeout` for this one result instead of the
-    /// connection's own timeout: for an operation that may run longer than usual, such as
-    /// `sync.write_script` waiting for Studio (the front doors pick it with
-    /// `frontdoor::read_timeout`). The connection's own timeout is unchanged for later calls.
+    /// connection's own timeout: the operation's deadline plus 10 s, which the front doors pick
+    /// with `frontdoor::read_timeout` (decision 0010 rule 18). The connection's own timeout is
+    /// unchanged for later calls.
     pub async fn call_raw_within(
         &mut self,
         request: &Request,
@@ -668,6 +668,15 @@ impl ControlClient {
     /// As [`Self::call`], also keeping the result's frame exactly as the daemon sent it.
     pub async fn call_raw(&mut self, request: &Request) -> Result<RawResult, ClientError> {
         self.connection.call_raw(request).await
+    }
+
+    /// As [`Client::call_raw_within`]: waits at most `timeout` for this one result.
+    pub async fn call_raw_within(
+        &mut self,
+        request: &Request,
+        timeout: Duration,
+    ) -> Result<RawResult, ClientError> {
+        self.connection.call_raw_within(request, timeout).await
     }
 
     /// The raw connection, to send frames a [`Request`] can't hold.

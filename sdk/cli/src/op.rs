@@ -60,6 +60,7 @@ fn parse_list(
                 .map_or(ErrorCode::Internal, |e| e.code),
             message: summarize(result),
             exit: exit::exit_code(result),
+            details: None,
         });
     }
     serde_json::from_value(output.clone().unwrap_or_default()).map_err(|err| {
@@ -162,6 +163,7 @@ pub async fn describe(out: Output, args: DescribeArgs) -> u8 {
                     .unwrap_or_default()
             ),
             exit: exit::INVALID,
+            details: None,
         };
         return out.fail(&err);
     };
@@ -179,7 +181,7 @@ pub fn describe_text(d: &OperationDescriptor) -> String {
     let pretty = |v: &Value| serde_json::to_string_pretty(v).unwrap_or_default();
     format!(
         "{} v{}\n{}\n\nside effects: {}{}\naccess needed: {}\nneeds a person's approval: {}\n\
-         duration: {}\ncost: {}\nneeds Studio open: {}\n\ninput schema:\n{}\n\noutput schema:\n{}",
+         duration: {}{}\ncost: {}\nneeds Studio open: {}\n\ninput schema:\n{}\n\noutput schema:\n{}",
         d.name.as_str(),
         d.version.get(),
         d.description,
@@ -198,11 +200,20 @@ pub fn describe_text(d: &OperationDescriptor) -> String {
             .ok()
             .and_then(|v| v.as_str().map(str::to_string))
             .unwrap_or_default(),
+        deadline_text(d),
         d.cost,
         if d.needs_editor { "yes" } else { "no" },
         pretty(&d.input_schema),
         pretty(&d.output_schema),
     )
+}
+
+/// The descriptor's deadline as `op describe` and the MCP tool descriptions show it (decision
+/// 0010 rule 16): `; answers within N s`, or nothing when it has none.
+pub fn deadline_text(d: &OperationDescriptor) -> String {
+    d.deadline_seconds
+        .map(|s| format!("; answers within {s} s"))
+        .unwrap_or_default()
 }
 
 /// Reads `--input`: a JSON object, `@file`, or `@-` for stdin; `{}` when absent.
@@ -241,13 +252,15 @@ pub async fn run(out: Output, args: RunArgs) -> u8 {
 
 async fn run_inner(out: Output, args: RunArgs) -> Result<u8, FrontDoorError> {
     let input = read_input(args.input.as_deref())?;
-    let mut invocation = Invocation::new(&args.name, args.version, input)?
+    // Without --version, the newest version the daemon lists (decision 0010 rule 8, Rik's call
+    // 2026-12-17), as `op describe` does; 1 only until the list says otherwise.
+    let mut invocation = Invocation::new(&args.name, args.version.unwrap_or(1), input)?
         .with_expected_revision(args.expected_revision.as_deref())?
         .with_idempotency_key(args.idempotency_key.as_deref())?;
     invocation.dry_run = args.dry_run;
 
     if is_control_operation(&args.name) {
-        return run_daemon_operation(out, &invocation).await;
+        return run_daemon_operation(out, &mut invocation, args.version).await;
     }
 
     let folder = project_folder(args.project.project.as_deref())?;
@@ -260,14 +273,14 @@ async fn run_inner(out: Output, args: RunArgs) -> Result<u8, FrontDoorError> {
     let mut client = open_session(&address, &folder, access, client_name()).await?;
     let granted = client.welcome().access;
 
-    // The descriptor is needed to fill a remembered studio_id, and in a read_write session to
-    // know whether the request changes something.
-    let descriptor = if !invocation.names_studio() || granted == AccessLevel::ReadWrite {
-        let list = list_in_session(&mut client).await?;
-        find(&list, &args.name, Some(args.version)).cloned()
-    } else {
-        None
-    };
+    // The descriptor gives the newest version when none was asked for, the deadline to wait
+    // for (decision 0010 rule 18), whether a remembered studio_id is filled, and in a
+    // read_write session whether the request changes something.
+    let list = list_in_session(&mut client).await?;
+    let descriptor = find(&list, &args.name, args.version).cloned();
+    if let Some(d) = &descriptor {
+        invocation.version = d.version;
+    }
     // Only a listed operation that isn't read_only, in a session that may change things, can
     // have applied when its connection breaks: the daemon refuses a change in a read_only
     // session and answers an operation it doesn't list with an error.
@@ -289,13 +302,16 @@ async fn run_inner(out: Output, args: RunArgs) -> Result<u8, FrontDoorError> {
     }
 
     let request = invocation.to_request(&client);
-    // A change whose connection broke or timed out after sending may have applied: exit 4,
-    // read back before trying again (Rik's call, 2026-12-16). A read stays exit 3.
-    // A script write waits for Studio, so its result may take longer than other operations'.
+    // A change whose connection broke or timed out after sending may have applied: exit 4, with
+    // the read that settles it (Rik's call, 2026-12-16; decision 0010 rule 20). The CLI never
+    // sends it again. A read stays exit 3.
+    // Wait as long as the daemon may take: the operation's deadline plus 10 s (rule 18).
     let raw = client
-        .call_raw_within(&request, read_timeout(&request))
+        .call_raw_within(&request, read_timeout(descriptor.as_ref()))
         .await
-        .map_err(|err| FrontDoorError::after_sending(&err, &args.name, changing))?;
+        .map_err(|err| {
+            FrontDoorError::after_sending(&err, &args.name, &invocation.input, changing)
+        })?;
     let hint = matches!(filled, Filled::FromChoice(_))
         && raw
             .result
@@ -310,12 +326,20 @@ async fn run_inner(out: Output, args: RunArgs) -> Result<u8, FrontDoorError> {
 /// sent, `--write` or not: a control connection skips the "only session open" check that guards
 /// `daemon.shutdown` from a project session (decision 0006 rule 5), so stopping the daemon is
 /// left to `betterstudio daemon stop`, which a person runs on purpose.
-async fn run_daemon_operation(out: Output, invocation: &Invocation) -> Result<u8, FrontDoorError> {
+async fn run_daemon_operation(
+    out: Output,
+    invocation: &mut Invocation,
+    asked: Option<u32>,
+) -> Result<u8, FrontDoorError> {
     let mut control = control().await?;
     let list = list_operations(&mut control).await?;
+    let found = find(&list, invocation.operation.as_str(), asked);
+    if let Some(d) = found {
+        invocation.version = d.version;
+    }
     let name = invocation.operation.as_str();
     let version = invocation.version.get();
-    let refusal = match find(&list, name, Some(version)) {
+    let refusal = match found {
         Some(d) if !changes_something(d) => None,
         Some(d) => Some(format!(
             "op run doesn't run {name} v{version}: it changes the daemon ({}); \
@@ -332,11 +356,12 @@ async fn run_daemon_operation(out: Output, invocation: &Invocation) -> Result<u8
             code: ErrorCode::PermissionDenied,
             message,
             exit: exit::REFUSED,
+            details: None,
         });
     }
     let request = invocation.to_control_request(&control);
     let raw = control
-        .call_raw(&request)
+        .call_raw_within(&request, read_timeout(found))
         .await
         .map_err(|err| FrontDoorError::client(&err))?;
     print_result(out, &raw, None, false);

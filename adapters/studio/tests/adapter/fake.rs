@@ -50,7 +50,7 @@ fn tool_names(file: &str) -> Vec<String> {
 async fn serves_the_recorded_tool_lists() {
     for (scenario, file, count) in [
         ("first_launch", "0.2-macos-first-launch.json", 44),
-        ("normal", "0.6-windows.json", 47),
+        ("normal", "0.751-macos.json", 50),
     ] {
         let log = LogDir::new();
         let (client, mut child) = rmcp_client(scenario, &log).await;
@@ -96,11 +96,12 @@ fn every_fixture_parses_and_names_its_source() {
                 .unwrap_or_else(|e| panic!("{} doesn't parse: {e}", path.display()));
             let file = v["source"]["file"].as_str().unwrap_or("");
             let commit = v["source"]["commit"].as_str().unwrap_or("");
-            // The spikes' evidence, or a live run's evidence under the 1.3 or 1.6 plan.
+            // The spikes' evidence, or a live run's evidence under the 1.3, 1.6 or 1.7 plan.
             let (spike, live) = (
                 file.starts_with("spikes/studio-bridge/evidence/"),
                 file.starts_with("roadmap/plans/phase-1-studio-adapter/evidence/")
-                    || file.starts_with("roadmap/plans/phase-1-script-sync/evidence/"),
+                    || file.starts_with("roadmap/plans/phase-1-script-sync/evidence/")
+                    || file.starts_with("roadmap/plans/phase-1-conflict-reconnect/evidence/"),
             );
             assert!(spike || live, "{} names no source file", path.display());
             // The spike was deleted, so its files are pinned to a commit. A live run's evidence
@@ -140,7 +141,7 @@ fn every_fixture_parses_and_names_its_source() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 28);
+    assert_eq!(seen, 30);
 }
 
 #[tokio::test]

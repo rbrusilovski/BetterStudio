@@ -1,0 +1,252 @@
+{
+  "answers": {
+    "answered_before_cut": [
+      true,
+      true,
+      true
+    ],
+    "file": "D5-write-cut-after-2s.json",
+    "outcomes": [
+      "landed",
+      "landed",
+      "landed"
+    ],
+    "readback_ms": [
+      126,
+      126,
+      126
+    ]
+  },
+  "completed": true,
+  "cut_after_ms": 2000,
+  "launch": "default: StudioMCP",
+  "os": "macos",
+  "test": "D5-write-cut-after-2s",
+  "tries": [
+    {
+      "before": {
+        "changed_since_last_read": true,
+        "class_name": "Part",
+        "ms": 86,
+        "ok": true,
+        "revision": "studio:478f8ddd99734801957092c96f6d71fc:9",
+        "transparency": 0.3499999940395355,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      },
+      "cut": {
+        "answer_before_cut": {
+          "is_error": false,
+          "text": "{\"recording\":\"studio\",\"template\":\"set_properties/2\",\"steps\":[{\"status\":\"applied\",\"property\":\"Transparency\",\"readback\":0.20000000298023225}]}"
+        },
+        "cut_after_ms": 2001,
+        "request_written": true,
+        "written_after_ms": 1
+      },
+      "outcome": "landed",
+      "readback": {
+        "changed_since_last_read": false,
+        "class_name": "Part",
+        "ms": 126,
+        "ok": true,
+        "revision": "studio:478f8ddd99734801957092c96f6d71fc:10",
+        "transparency": 0.20000000298023224,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      },
+      "server_restarted_for_readback": true,
+      "value": 0.2,
+      "write": {
+        "acknowledgement": "none",
+        "changes": [
+          {
+            "kind": "modified",
+            "resource": {
+              "id": "<studio-id-2>:54312ab6-a00e-6fc0-0b30-90f9000008e3#Transparency",
+              "kind": "studio_property"
+            },
+            "state": "unknown"
+          }
+        ],
+        "errors": [
+          {
+            "code": "not_connected",
+            "details": {
+              "stage": "tools/call execute_luau",
+              "transport": "cut off by a test hook"
+            },
+            "message": "Lost the connection to Studio's MCP server during tools/call execute_luau; the next request starts it again.",
+            "retriable": true
+          }
+        ],
+        "has_revision_after": false,
+        "has_revision_before": true,
+        "output": {
+          "path": "Workspace.FixtureLab.RoundTrip",
+          "properties": [
+            {
+              "property": "Transparency",
+              "state": "unknown"
+            }
+          ],
+          "resource": {
+            "id": "<studio-id-2>:54312ab6-a00e-6fc0-0b30-90f9000008e3",
+            "kind": "studio_instance"
+          },
+          "studio_id": "<studio-id-2>",
+          "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+        },
+        "status": "failed",
+        "warnings": []
+      }
+    },
+    {
+      "before": {
+        "changed_since_last_read": false,
+        "class_name": "Part",
+        "ms": 99,
+        "ok": true,
+        "revision": "studio:478f8ddd99734801957092c96f6d71fc:10",
+        "transparency": 0.20000000298023224,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      },
+      "cut": {
+        "answer_before_cut": {
+          "is_error": false,
+          "text": "{\"recording\":\"studio\",\"template\":\"set_properties/2\",\"steps\":[{\"status\":\"applied\",\"property\":\"Transparency\",\"readback\":0.4000000059604645}]}"
+        },
+        "cut_after_ms": 2002,
+        "request_written": true,
+        "written_after_ms": 1
+      },
+      "outcome": "landed",
+      "readback": {
+        "changed_since_last_read": false,
+        "class_name": "Part",
+        "ms": 126,
+        "ok": true,
+        "revision": "studio:478f8ddd99734801957092c96f6d71fc:11",
+        "transparency": 0.4000000059604645,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      },
+      "server_restarted_for_readback": true,
+      "value": 0.4,
+      "write": {
+        "acknowledgement": "none",
+        "changes": [
+          {
+            "kind": "modified",
+            "resource": {
+              "id": "<studio-id-2>:54312ab6-a00e-6fc0-0b30-90f9000008e3#Transparency",
+              "kind": "studio_property"
+            },
+            "state": "unknown"
+          }
+        ],
+        "errors": [
+          {
+            "code": "not_connected",
+            "details": {
+              "stage": "tools/call execute_luau",
+              "transport": "cut off by a test hook"
+            },
+            "message": "Lost the connection to Studio's MCP server during tools/call execute_luau; the next request starts it again.",
+            "retriable": true
+          }
+        ],
+        "has_revision_after": false,
+        "has_revision_before": true,
+        "output": {
+          "path": "Workspace.FixtureLab.RoundTrip",
+          "properties": [
+            {
+              "property": "Transparency",
+              "state": "unknown"
+            }
+          ],
+          "resource": {
+            "id": "<studio-id-2>:54312ab6-a00e-6fc0-0b30-90f9000008e3",
+            "kind": "studio_instance"
+          },
+          "studio_id": "<studio-id-2>",
+          "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+        },
+        "status": "failed",
+        "warnings": []
+      }
+    },
+    {
+      "before": {
+        "changed_since_last_read": false,
+        "class_name": "Part",
+        "ms": 100,
+        "ok": true,
+        "revision": "studio:478f8ddd99734801957092c96f6d71fc:11",
+        "transparency": 0.4000000059604645,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      },
+      "cut": {
+        "answer_before_cut": {
+          "is_error": false,
+          "text": "{\"recording\":\"studio\",\"template\":\"set_properties/2\",\"steps\":[{\"status\":\"applied\",\"property\":\"Transparency\",\"readback\":0.6000000238418579}]}"
+        },
+        "cut_after_ms": 2001,
+        "request_written": true,
+        "written_after_ms": 1
+      },
+      "outcome": "landed",
+      "readback": {
+        "changed_since_last_read": false,
+        "class_name": "Part",
+        "ms": 126,
+        "ok": true,
+        "revision": "studio:478f8ddd99734801957092c96f6d71fc:12",
+        "transparency": 0.6000000238418579,
+        "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+      },
+      "server_restarted_for_readback": true,
+      "value": 0.6,
+      "write": {
+        "acknowledgement": "none",
+        "changes": [
+          {
+            "kind": "modified",
+            "resource": {
+              "id": "<studio-id-2>:54312ab6-a00e-6fc0-0b30-90f9000008e3#Transparency",
+              "kind": "studio_property"
+            },
+            "state": "unknown"
+          }
+        ],
+        "errors": [
+          {
+            "code": "not_connected",
+            "details": {
+              "stage": "tools/call execute_luau",
+              "transport": "cut off by a test hook"
+            },
+            "message": "Lost the connection to Studio's MCP server during tools/call execute_luau; the next request starts it again.",
+            "retriable": true
+          }
+        ],
+        "has_revision_after": false,
+        "has_revision_before": true,
+        "output": {
+          "path": "Workspace.FixtureLab.RoundTrip",
+          "properties": [
+            {
+              "property": "Transparency",
+              "state": "unknown"
+            }
+          ],
+          "resource": {
+            "id": "<studio-id-2>:54312ab6-a00e-6fc0-0b30-90f9000008e3",
+            "kind": "studio_instance"
+          },
+          "studio_id": "<studio-id-2>",
+          "unique_id": "54312ab6-a00e-6fc0-0b30-90f9000008e3"
+        },
+        "status": "failed",
+        "warnings": []
+      }
+    }
+  ]
+}

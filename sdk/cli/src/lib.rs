@@ -103,14 +103,26 @@ mod tests {
         );
     }
 
-    /// The front doors' read timeout allows for the daemon's longest `sync.write_script` wait
-    /// (decision 0009 rule 9). The sdk can't depend on core, so the 30 s cap is written in both;
-    /// this ties them together.
+    /// Decision 0010 rule 18: for every operation the daemon registers, the front doors wait
+    /// exactly its descriptor's deadline plus 10 s, so the daemon's own answer always arrives
+    /// first. Every operation has a deadline today (stage 4), so none falls back to the usual
+    /// 30 s.
     #[test]
-    fn the_front_doors_and_the_daemon_cap_a_script_wait_alike() {
-        assert_eq!(
-            betterstudio_sdk::frontdoor::MAX_SCRIPT_WAIT_SECONDS,
-            u64::from(betterstudio_core::ops::sync::write::MAX_WAIT_SECONDS)
-        );
+    fn read_timeout_agrees_with_every_registered_deadline() {
+        use std::time::Duration;
+        let operations = betterstudio_core::registry::Registry::builtin().list();
+        assert!(!operations.is_empty());
+        for d in &operations {
+            let deadline = d
+                .deadline_seconds
+                .unwrap_or_else(|| panic!("{} has no deadline", d.name.as_str()));
+            assert_eq!(
+                betterstudio_sdk::frontdoor::read_timeout(Some(d)),
+                Duration::from_secs(u64::from(deadline) + 10),
+                "{} v{}",
+                d.name.as_str(),
+                d.version.get()
+            );
+        }
     }
 }

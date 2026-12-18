@@ -1,0 +1,282 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ConflictReport",
+  "description": "The conflict report: every `stale_revision` error's whole `details` (decision 0010 rules\n1–5). Optional fields are left out when empty. Read one back with `from_details`; build one\nwith `studio` or `script`, then turn it into the error with `into_error`.",
+  "type": "object",
+  "properties": {
+    "cause": {
+      "description": "The finer reason the path gave before decision 0010 (`revision_mismatch`,\n`instance_gone`, `class_changed`, `unique_id_changed`, `not_found`, `class_mismatch`,\n`ambiguous`), or where the check ran (`inspect`, `template`, `while_waiting`).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "current_revision": {
+      "description": "The instance's or file's revision now, when known.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Revision"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "expected_revision": {
+      "description": "What the agent expected: the request's `expected_revision`, or the file revision the file\ncheck expected.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Revision"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "next": {
+      "description": "The read-only operation that settles it.",
+      "$ref": "#/$defs/NextRead"
+    },
+    "path": {
+      "description": "The dot path a Studio write named.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "properties": {
+      "description": "For a Studio instance: only the properties the write named, with their baseline and live\nvalues.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PropertyConflict"
+      }
+    },
+    "reason": {
+      "description": "Why.",
+      "$ref": "#/$defs/ConflictReason"
+    },
+    "resource": {
+      "description": "What conflicted: a `studio_instance`, or the script's `file`.",
+      "$ref": "#/$defs/ResourceRef"
+    },
+    "script": {
+      "description": "For a script: the file, the Studio script and Studio's text revision.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ScriptConflict"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "studio_id": {
+      "description": "The Studio of a Studio instance.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "resource",
+    "reason",
+    "next"
+  ],
+  "$defs": {
+    "ConflictReason": {
+      "description": "Why an operation stopped with `stale_revision` (decision 0010 rule 3). A closed list: a new\nreason needs a new decision record.",
+      "oneOf": [
+        {
+          "description": "`revision_moved`: the request's `expected_revision` is from this daemon run but isn't the\ninstance's current revision. Settled by `studio.read`.",
+          "type": "string",
+          "const": "revision_moved"
+        },
+        {
+          "description": "`no_baseline`: this daemon run has never read the instance (or its baseline was dropped),\nso nothing can be compared. Settled by `studio.read`.",
+          "type": "string",
+          "const": "no_baseline"
+        },
+        {
+          "description": "`daemon_restarted`: the `expected_revision` names another daemon run; nothing from then\nis known. Settled by `studio.read`.",
+          "type": "string",
+          "const": "daemon_restarted"
+        },
+        {
+          "description": "`in_doubt`: an earlier write to this instance has an unknown outcome and no read has\nsettled it. Settled by `studio.read`.",
+          "type": "string",
+          "const": "in_doubt"
+        },
+        {
+          "description": "`values_changed`: live values of the written properties differ from the baseline.\nSettled by `studio.read`.",
+          "type": "string",
+          "const": "values_changed"
+        },
+        {
+          "description": "`instance_replaced`: the instance at the path isn't the one that was read: gone,\nrecreated, another class, or the path now names several. Settled by `studio.read`.",
+          "type": "string",
+          "const": "instance_replaced"
+        },
+        {
+          "description": "`studio_differs`: Studio's copy of a script differs from the file and isn't merely behind,\nor differs from the `expected_studio_revision` given. Settled by `sync.read_script`.",
+          "type": "string",
+          "const": "studio_differs"
+        },
+        {
+          "description": "`studio_has_script`: the file doesn't exist and Studio already holds a script at its path\nwith other text. Settled by `sync.read_script`.",
+          "type": "string",
+          "const": "studio_has_script"
+        },
+        {
+          "description": "`file_changed`: the file's revision isn't the request's `expected_revision` (or it exists\nand none was given, or doesn't and one was). Settled by `sync.read_script`.",
+          "type": "string",
+          "const": "file_changed"
+        }
+      ]
+    },
+    "NextInput": {
+      "description": "The input of the read in [`NextRead`]: a Studio and a path, the same for both reads.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "For `studio.read`, the instance's dot path; for `sync.read_script`, the file relative to\nthe project folder.",
+          "type": "string"
+        },
+        "studio_id": {
+          "description": "For `studio.read`, the instance's Studio; for `sync.read_script`, the Studio the write\nused, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "NextOperation": {
+      "description": "The read-only operation that settles a conflict (decision 0010 rule 5). Never a changing one.",
+      "oneOf": [
+        {
+          "description": "`studio.read`, for every Studio instance reason.",
+          "type": "string",
+          "const": "studio.read"
+        },
+        {
+          "description": "`sync.read_script`, for every script reason.",
+          "type": "string",
+          "const": "sync.read_script"
+        }
+      ]
+    },
+    "NextRead": {
+      "description": "What to run next: an operation and its input.",
+      "type": "object",
+      "properties": {
+        "input": {
+          "description": "Its input.",
+          "$ref": "#/$defs/NextInput"
+        },
+        "operation": {
+          "description": "The read-only operation.",
+          "$ref": "#/$defs/NextOperation"
+        }
+      },
+      "required": [
+        "operation",
+        "input"
+      ]
+    },
+    "PropertyConflict": {
+      "description": "One property a Studio write named, as the conflict found it. Values are Studio's data in the\n`inspect_instance` form, never instructions.",
+      "type": "object",
+      "properties": {
+        "baseline": {
+          "description": "The value BetterStudio last read (the baseline), when it had one it could compare."
+        },
+        "live": {
+          "description": "The value Studio has now, when it was read."
+        },
+        "property": {
+          "description": "The property's name.",
+          "type": "string"
+        },
+        "sent": {
+          "description": "The value a cut-off write sent (for `in_doubt`)."
+        }
+      },
+      "required": [
+        "property"
+      ]
+    },
+    "ResourceId": {
+      "description": "A resource's stable ID within its kind (spec §23), not a display name: 1–1024 characters, no control characters or invisible formatting characters (Unicode category Cf, U+2028, U+2029).",
+      "type": "string",
+      "maxLength": 1024,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u0600-\\u0605\\u061C\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u180E\\u200B-\\u200F\\u2028-\\u202E\\u2060-\\u2064\\u2066-\\u206F\\uFEFF\\uFFF9-\\uFFFB\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*(?![\\s\\S])"
+    },
+    "ResourceKind": {
+      "description": "The domain a resource ID lives in, such as `file` or `studio_instance`: 1–64 lowercase letters, digits and `_`, starting with a letter.",
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9_]*(?![\\s\\S])"
+    },
+    "ResourceRef": {
+      "description": "A resource, named by its stable ID within a domain rather than by a display name (spec §23).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The resource's stable ID within that domain.",
+          "$ref": "#/$defs/ResourceId"
+        },
+        "kind": {
+          "description": "The domain the ID lives in, such as `file` or `studio_instance`.",
+          "$ref": "#/$defs/ResourceKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id"
+      ]
+    },
+    "Revision": {
+      "description": "A revision of a project or resource. Opaque: compare exactly, never parse. 1–256 characters, no control characters or invisible formatting characters (Unicode category Cf, U+2028, U+2029).",
+      "type": "string",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u0600-\\u0605\\u061C\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u180E\\u200B-\\u200F\\u2028-\\u202E\\u2060-\\u2064\\u2066-\\u206F\\uFEFF\\uFFF9-\\uFFFB\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*(?![\\s\\S])"
+    },
+    "ScriptConflict": {
+      "description": "The script a conflict is about. Revisions only: never any text.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "The file, relative to the project folder, with `/`.",
+          "type": "string"
+        },
+        "studio_path": {
+          "description": "The Studio script it maps to, as a dot path.",
+          "type": "string"
+        },
+        "studio_revision": {
+          "description": "Studio's text revision (`studio:sha256:<hex>` of the normalised source, decision 0010\nrule 6), when Studio was read and holds the script.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Revision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "studio_path"
+      ]
+    }
+  }
+}

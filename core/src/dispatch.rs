@@ -10,11 +10,12 @@
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use betterstudio_protocol::{
-    Acknowledgement, ChangeState, ENVELOPE_VERSION, EnvelopeError, ErrorCode, IdempotencyKey,
-    Operation, OperationError, OperationName, OperationResult, OperationVersion, ProjectId,
-    Request, RuleViolation, Status,
+    Acknowledgement, ChangeState, ConflictReport, ENVELOPE_VERSION, EnvelopeError, ErrorCode,
+    IdempotencyKey, Operation, OperationError, OperationName, OperationResult, OperationVersion,
+    ProjectId, Request, RuleViolation, Status,
 };
 use serde_json::{Value, json};
 
@@ -37,7 +38,22 @@ pub struct Dispatcher {
     registry: Registry,
     state: DaemonState,
     idempotency: IdempotencyStore,
+    /// Deadlines that replace descriptors' `deadline_seconds`, by operation name: set only by
+    /// tests (`Dispatcher::with_deadline`, built only for them), so they run fast. Empty in the
+    /// daemon.
+    deadlines: HashMap<String, Duration>,
 }
+
+/// The deadline of an operation with no `deadline_seconds` (a read-only one may leave it out,
+/// decision 0010 rule 16): the front doors' usual 30 s wait for such an operation
+/// (`client::DEFAULT_TIMEOUT`) less the 10 s margin they keep past a declared deadline
+/// (`frontdoor::DEADLINE_MARGIN`, rule 18), so the daemon's answer still comes before the front
+/// door gives up.
+const NO_DEADLINE_GIVEN: Duration = Duration::from_secs(20);
+
+/// How far past its deadline a handler may answer before the overrun is logged: the time to
+/// build its answer once its last call ended.
+const OVERRUN_SLACK: Duration = Duration::from_millis(500);
 
 impl Dispatcher {
     /// A dispatcher over `registry`, for the sessions in `sessions`, keeping at most
@@ -53,6 +69,27 @@ impl Dispatcher {
             registry,
             state,
             idempotency: IdempotencyStore::new(idempotency_cap),
+            deadlines: HashMap::new(),
+        }
+    }
+
+    /// This dispatcher, running `operation` under `deadline` instead of its descriptor's
+    /// `deadline_seconds`. For tests, which shorten deadlines so a hung Studio doesn't make them
+    /// wait a minute; the daemon never calls it, and it is built only for tests (this crate's
+    /// own, or with the `test-support` feature).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_deadline(mut self, operation: &str, deadline: Duration) -> Self {
+        self.deadlines.insert(operation.to_string(), deadline);
+        self
+    }
+
+    /// How long `descriptor`'s operation may run (decision 0010 rule 16).
+    fn deadline_of(&self, descriptor: &betterstudio_protocol::OperationDescriptor) -> Duration {
+        match self.deadlines.get(descriptor.name.as_str()) {
+            Some(deadline) => *deadline,
+            None => descriptor
+                .deadline_seconds
+                .map_or(NO_DEADLINE_GIVEN, |s| Duration::from_secs(u64::from(s))),
         }
     }
 
@@ -129,12 +166,10 @@ impl Dispatcher {
         let prepared = match operation.prepare(request.input.clone()) {
             Ok(prepared) => prepared,
             Err(err) => {
+                let reason = err.to_string();
                 return fail(OperationError {
-                    details: Some(json!({ "reason": err.to_string() })),
-                    ..error(
-                        ErrorCode::InvalidRequest,
-                        "the input doesn't match the operation's schema",
-                    )
+                    details: Some(json!({ "reason": reason })),
+                    ..error(ErrorCode::InvalidRequest, &schema_mismatch_message(&reason))
                 });
             }
         };
@@ -174,6 +209,9 @@ impl Dispatcher {
                 Begin::Running => {
                     return fail(OperationError {
                         retriable: true,
+                        details: Some(json!({
+                            "reason": betterstudio_protocol::channel::KEY_STILL_RUNNING
+                        })),
                         ..error(
                             ErrorCode::InvalidRequest,
                             "a request with this idempotency key is still running",
@@ -189,7 +227,24 @@ impl Dispatcher {
             daemon: &self.state,
             registry: &self.registry,
         };
-        let ran = catch_unwind(AssertUnwindSafe(|| prepared(&ctx)));
+        // The operation's deadline runs from here, when its handler starts (decision 0010 rule
+        // 16): every Studio call inside is capped by the time left. A handler is never cut off
+        // (that would leave a write's outcome unknown with nobody to settle it); one that
+        // overruns anyway is logged, as a bug.
+        let started = Instant::now();
+        let allowed = self.deadline_of(operation.descriptor());
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            crate::deadline::within(started + allowed, || prepared(&ctx))
+        }));
+        let took = started.elapsed();
+        if took > allowed + OVERRUN_SLACK {
+            eprintln!(
+                "betterstudio-daemon: {} overran its {} ms deadline: it took {} ms (a bug)",
+                request.operation.name,
+                allowed.as_millis(),
+                took.as_millis()
+            );
+        }
         let result = match ran {
             Ok(Ok(outcome)) => finalize(build(&request, outcome)),
             Ok(Err(err)) => fail(err),
@@ -237,11 +292,21 @@ fn build(request: &Request, outcome: Outcome<Value>) -> OperationResult {
 /// `failed` result whose `internal` error names the broken rules: changes it reported as applied
 /// become `unknown` (in a dry run its changes are dropped), and its output, new revision and
 /// acknowledgement are dropped.
+///
+/// In debug builds and tests it also checks that every `stale_revision` error carries a conflict
+/// report as its `details` (decision 0010 rule 1), naming `conflict_report_missing` when one
+/// doesn't, so a new conflict path can't forget its report.
 pub fn finalize(result: OperationResult) -> OperationResult {
-    let Err(violations) = result.validate() else {
-        return result;
+    let mut names: Vec<&str> = match result.validate() {
+        Ok(()) => Vec::new(),
+        Err(violations) => violations.iter().map(RuleViolation::name).collect(),
     };
-    let names: Vec<&str> = violations.iter().map(RuleViolation::name).collect();
+    if cfg!(debug_assertions) && result.errors.iter().any(missing_report) {
+        names.push(CONFLICT_REPORT_MISSING);
+    }
+    if names.is_empty() {
+        return result;
+    }
     let internal = OperationError {
         details: Some(json!({ "violations": names })),
         ..error(
@@ -289,6 +354,14 @@ pub fn finalize(result: OperationResult) -> OperationResult {
         // Can't happen with today's rules; the bare failure always passes.
         failure(result.operation, result.dry_run, internal)
     }
+}
+
+/// The name [`finalize`] gives a `stale_revision` error without a conflict report (debug builds).
+pub const CONFLICT_REPORT_MISSING: &str = "conflict_report_missing";
+
+/// Whether `error` is a `stale_revision` whose `details` isn't a conflict report.
+fn missing_report(error: &OperationError) -> bool {
+    error.code == ErrorCode::StaleRevision && ConflictReport::of_error(error).is_none()
 }
 
 /// A `failed` result naming the placeholder operation `daemon.unreadable_request` (decision 0006
@@ -526,6 +599,24 @@ impl IdempotencyStore {
     }
 }
 
+/// The message for an input `serde` refused: names the field when the refusal is about a
+/// field (`unknown field `text`, expected one of …`, `missing field …`, `duplicate field …`),
+/// which holds only field names. Other refusals (a wrong type or value) can quote the value the
+/// caller sent, which may be script text, so the message only points at `details.reason`.
+fn schema_mismatch_message(reason: &str) -> String {
+    const BASE: &str = "the input doesn't match the operation's schema";
+    let about_a_field = ["unknown field `", "missing field `", "duplicate field `"]
+        .iter()
+        .any(|start| reason.starts_with(start));
+    if about_a_field {
+        // serde_json may add a position (" at line 1 column 9"); it means nothing here.
+        let reason = reason.split(" at line ").next().unwrap_or(reason);
+        format!("{BASE}: {reason}")
+    } else {
+        format!("{BASE} (a value has the wrong type or form; see details.reason)")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -567,6 +658,7 @@ mod tests {
             duration: DurationClass::Instant,
             cost: "none",
             needs_editor: false,
+            deadline_seconds: Some(10),
         }
     }
 
@@ -917,6 +1009,37 @@ mod tests {
     }
 
     #[test]
+    fn a_schema_mismatch_names_the_field_but_never_a_value() {
+        let h = harness();
+        let unknown = h.send(h.request(
+            "test.write",
+            json!({ "input": { "text": "-- a secret line" } }),
+        ));
+        let err = only_error(&unknown);
+        assert!(
+            err.message.contains("unknown field `text`"),
+            "{}",
+            err.message
+        );
+        assert!(err.message.contains("`path`"), "{}", err.message);
+        let missing = h.send(h.request("test.write", json!({ "input": {} })));
+        let err = only_error(&missing);
+        assert!(
+            err.message.contains("missing field `path`"),
+            "{}",
+            err.message
+        );
+        let wrong_type = h.send(h.request(
+            "test.write",
+            json!({ "input": { "path": ["-- a secret line"] } }),
+        ));
+        let err = only_error(&wrong_type);
+        assert!(!err.message.contains("secret"), "{}", err.message);
+        assert!(err.message.contains("details.reason"), "{}", err.message);
+        assert_eq!(h.writes(), 0);
+    }
+
+    #[test]
     fn input_with_an_unknown_field_or_a_wrong_type_is_invalid_request() {
         let h = harness();
         let unknown = h.send(h.request(
@@ -1210,6 +1333,11 @@ mod tests {
             let second = h.send(request.clone());
             let err = only_error(&second);
             assert_eq!((err.code, err.retriable), (ErrorCode::InvalidRequest, true));
+            assert_eq!(
+                err.details,
+                Some(json!({ "reason": betterstudio_protocol::channel::KEY_STILL_RUNNING })),
+                "a client recognises it by its reason"
+            );
             h.gate.release();
             let first = running.join().unwrap();
             assert_eq!(first.status, Status::Succeeded);
@@ -1526,5 +1654,42 @@ mod tests {
             error(ErrorCode::InvalidRequest, "x"),
         );
         assert_eq!(finalize(result.clone()), result);
+    }
+
+    // Decision 0010 rule 1: a stale_revision error without a conflict report can't leave the
+    // daemon unnoticed in a debug build or a test.
+    #[test]
+    fn conflict_report_a_stale_revision_without_one_is_caught_by_finalize() {
+        let bare = failure(
+            unreadable_operation(),
+            false,
+            error(ErrorCode::StaleRevision, "x"),
+        );
+        let caught = finalize(bare);
+        assert_eq!(caught.status, Status::Failed);
+        let internal = caught.errors.last().unwrap();
+        assert_eq!(internal.code, ErrorCode::Internal);
+        assert_eq!(
+            internal.details.as_ref().unwrap()["violations"],
+            json!([CONFLICT_REPORT_MISSING])
+        );
+
+        let resource = ResourceRef {
+            kind: ResourceKind::parse("file").unwrap(),
+            id: ResourceId::parse("a.luau").unwrap(),
+        };
+        let reported = failure(
+            unreadable_operation(),
+            false,
+            betterstudio_protocol::ConflictReport::script(
+                betterstudio_protocol::ConflictReason::FileChanged,
+                resource,
+                "a.luau",
+                None,
+                None,
+            )
+            .into_error("x"),
+        );
+        assert_eq!(finalize(reported.clone()), reported);
     }
 }

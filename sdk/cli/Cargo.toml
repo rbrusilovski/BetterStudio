@@ -28,12 +28,17 @@ serde.workspace = true
 serde_json.workspace = true
 # The runtime the client side runs on; `daemon run` builds its own in betterstudio-core.
 tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+# The MCP server's own idempotency keys, `mcp-` and a v4 UUID (decision 0010 rule 19). Already a
+# workspace dependency (core's session and project IDs); nothing new is downloaded.
+uuid.workspace = true
 
 [features]
-# Test-only (spec §24): builds the fake Studio MCP server below. The dev-dependency on this
-# crate turns it on for this crate's own tests, so `cargo build`, `cargo install` and every
-# shipped (release) build leave out the fake.
-test-support = []
+# Test-only (spec §24): builds the fake Studio MCP server below, and turns on the daemon's test
+# hooks (core's test-support: the connection cut that tests the MCP server's resend rule,
+# decision 0010 rule 19) in the `betterstudio` binary these tests run. The dev-dependency on
+# this crate turns it on for this crate's own tests, so `cargo build`, `cargo install` and every
+# shipped (release) build leave out the fake and the hooks.
+test-support = ["betterstudio-core/test-support"]
 
 [dev-dependencies]
 # This crate itself, with its test-only feature on, for its own tests (see [features]).
@@ -41,6 +46,9 @@ betterstudio-cli = { path = ".", features = ["test-support"] }
 # Drives `betterstudio mcp` as a real MCP client would: started as a child, spoken to over stdio.
 rmcp = { workspace = true, features = ["client", "transport-child-process"] }
 tempfile.workspace = true
+# The MCP session's unit tests (src/mcp/session.rs) run a scripted fake daemon on a socket or
+# pipe: the same tokio, with the features they use. Nothing new is downloaded.
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
 
 # Test-only, built only with the test-support feature: the fake Studio MCP server, built from the
 # adapter's test source (no copy), so the CLI's tests can start it through

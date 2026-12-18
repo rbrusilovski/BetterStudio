@@ -80,6 +80,69 @@ fn op_run_project_info_json_prints_one_envelope_and_exits_0() {
     daemon.stop();
 }
 
+/// Decision 0010 rule 8 (Rik's call, 2026-12-17): without `--version`, `op run` speaks the newest
+/// version the daemon lists, as `op describe` does, so a plain `op run sync.write_script` reaches
+/// v2 now that v1 is removed; `--version` still picks one, and one the daemon doesn't list is
+/// the daemon's `unsupported_version`.
+#[test]
+fn op_run_without_version_runs_the_newest_version_the_daemon_lists() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let p = arg(project.path());
+    let newest = env.cli(&["op", "describe", "sync.write_script", "--json"]);
+    assert_eq!(newest.code, 0, "{newest:?}");
+    let newest = newest.json()["version"].as_u64().unwrap();
+    assert!(newest >= 2, "sync.write_script v{newest}");
+    // A dry run with input the daemon refuses: nothing is written either way, and the envelope
+    // names the version the request spoke.
+    let input = json!({ "path": "nowhere.txt", "content": "" }).to_string();
+    let plain = env.cli(&[
+        "op",
+        "run",
+        "sync.write_script",
+        "--write",
+        "--dry-run",
+        "--json",
+        "--input",
+        &input,
+        "--project",
+        &p,
+    ]);
+    let result = plain.envelope();
+    assert_eq!(
+        u64::from(result.operation.version.get()),
+        newest,
+        "{plain:?}"
+    );
+    assert_ne!(
+        first_error(&result),
+        ErrorCode::UnknownOperation,
+        "{plain:?}"
+    );
+    let old = env.cli(&[
+        "op",
+        "run",
+        "sync.write_script",
+        "--version",
+        "1",
+        "--write",
+        "--dry-run",
+        "--json",
+        "--input",
+        &input,
+        "--project",
+        &p,
+    ]);
+    assert_eq!(old.code, 2, "{old:?}");
+    assert_eq!(first_error(&old.envelope()), ErrorCode::UnsupportedVersion);
+    // A daemon operation too: daemon.status has one version.
+    let status = env.cli(&["op", "run", "daemon.status", "--json"]);
+    assert_eq!(status.code, 0, "{status:?}");
+    assert_eq!(status.envelope().operation.version.get(), 1);
+    daemon.stop();
+}
+
 #[test]
 fn op_run_json_equals_the_envelope_the_daemon_sends() {
     let env = Env::new();

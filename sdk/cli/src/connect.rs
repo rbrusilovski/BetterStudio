@@ -178,6 +178,7 @@ async fn connect(
                 "{why}: open a place in Roblox Studio with its MCP server on, then run connect again"
             ),
             exit: exit::STUDIO_UNAVAILABLE,
+            details: None,
         });
     }
 
@@ -193,6 +194,7 @@ async fn connect(
                         list_ids(&report.studios)
                     ),
                     exit: exit::STUDIO_UNAVAILABLE,
+                    details: None,
                 });
             }
         },
@@ -277,6 +279,7 @@ async fn call(
                 first.map_or("no error given", |e| e.message.as_str())
             ),
             exit: exit::exit_code(&result),
+            details: None,
         });
     }
     Ok(result)

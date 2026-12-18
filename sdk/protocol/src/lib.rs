@@ -1,6 +1,8 @@
 //! BetterStudio operation envelope: the request and result types every part shares (spec §13.3,
 //! decision 0005).
 //!
+//! - [`conflict`]: the conflict report every `stale_revision` error carries in its `details`,
+//!   and how to read one (decision 0010 rules 1–5).
 //! - [`channel`]: the daemon's channel: handshake frames, the frame format and cap, and where
 //!   the daemon listens (decision 0006 rules 2 and 4).
 //! - [`envelope`]: [`Request`], [`OperationResult`] and the types inside them.
@@ -18,12 +20,18 @@
 compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
 
 pub mod channel;
+pub mod conflict;
 pub mod envelope;
 pub mod ids;
 pub mod rules;
 pub mod schema;
 pub mod service;
+pub mod time;
 
+pub use conflict::{
+    ConflictReason, ConflictReport, NextInput, NextOperation, NextRead, PropertyConflict,
+    ScriptConflict,
+};
 pub use envelope::{
     Acknowledgement, Change, ChangeKind, ChangeState, ENVELOPE_VERSION, ErrorCode, Operation,
     OperationError, OperationResult, Request, ResourceRef, Status, Warning,

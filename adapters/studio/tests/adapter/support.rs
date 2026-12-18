@@ -45,6 +45,59 @@ impl LogDir {
     pub fn count(&self, line: &str) -> usize {
         self.lines().iter().filter(|l| *l == line).count()
     }
+
+    /// The world file a fake started with [`fake_args_with_state`] keeps (roadmap 1.7).
+    pub fn state(&self) -> PathBuf {
+        self.dir.path().join("world.json")
+    }
+
+    /// Every fake process that logged its `pid` line.
+    pub fn pids(&self) -> Vec<u32> {
+        self.lines()
+            .iter()
+            .filter_map(|l| l.strip_prefix("pid ")?.parse().ok())
+            .collect()
+    }
+
+    /// Checks that every fake process this log names has exited, waiting up to 5 s for each.
+    pub fn assert_all_gone(&self) {
+        let pids = self.pids();
+        assert!(!pids.is_empty(), "no fake logged its pid");
+        for pid in pids {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while process_exists(pid) && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(!process_exists(pid), "fake {pid} is still running");
+        }
+    }
+}
+
+/// [`fake_args`], plus the world file in `log`'s folder, so restarts keep the world.
+pub fn fake_args_with_state(scenario: &str, log: &LogDir) -> Vec<String> {
+    let mut args = fake_args(scenario, log);
+    args.extend([
+        "--state".to_string(),
+        log.state().to_string_lossy().into_owned(),
+    ]);
+    args
+}
+
+/// A connection configuration for the fake in `scenario` with its world file in `log`'s
+/// folder, 5 s caps on `initialize` and `tools/list`, and `call_timeout` on each call.
+pub fn world_config(
+    scenario: &str,
+    log: &LogDir,
+    call_timeout: std::time::Duration,
+) -> betterstudio_adapter_studio::ConnectionConfig {
+    use betterstudio_adapter_studio::connection::{LaunchCommand, LaunchPlan};
+    let mut config = betterstudio_adapter_studio::ConnectionConfig::new(LaunchPlan::Command(
+        LaunchCommand::program(fake_bin()).with_args(fake_args_with_state(scenario, log)),
+    ));
+    config.call_timeout = call_timeout;
+    config.init_timeout = std::time::Duration::from_secs(5);
+    config.second_readback_after = std::time::Duration::from_millis(100);
+    config
 }
 
 /// The fake's arguments for a scenario, logging to `log`.
@@ -92,6 +145,7 @@ pub fn adapter_with_timeout(
     ));
     config.call_timeout = call_timeout;
     config.init_timeout = std::time::Duration::from_secs(5);
+    config.second_readback_after = std::time::Duration::from_millis(100);
     betterstudio_adapter_studio::StudioAdapter::new(config)
 }
 

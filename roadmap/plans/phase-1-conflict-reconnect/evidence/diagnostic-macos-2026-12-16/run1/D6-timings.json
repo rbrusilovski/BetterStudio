@@ -1,0 +1,24 @@
+{
+  "answers": {
+    "d1_killed_to_first_answer_ms": 114,
+    "d2_on_enter_to_first_answer_ms": 436,
+    "d2_while_off_list_ms": 1,
+    "d2_while_off_read_ms": 0,
+    "d3_reopen_enter_to_first_answer_ms": 439,
+    "d4_readback_ms": [
+      211,
+      111,
+      112
+    ],
+    "d5_readback_ms": [
+      126,
+      126,
+      126
+    ],
+    "file": "D6-timings.json"
+  },
+  "completed": true,
+  "launch": "default: StudioMCP",
+  "os": "macos",
+  "test": "D6-timings"
+}

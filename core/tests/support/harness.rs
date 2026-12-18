@@ -1,0 +1,265 @@
+//! A daemon's dispatcher in this process, over the built-in operations, with the fake Studio MCP
+//! server as its Studio: for tests that need the adapter's timings or a deadline shortened
+//! (`deadline.rs`, `conflict_reconnect.rs`). Requests go through [`Dispatcher::handle`] exactly
+//! as the channel sends them; every result is checked with `validate()`. Moved from
+//! `deadline.rs` (Phase 4.4) and given options for the 1.7 gate suite.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use betterstudio_adapter_studio::StudioAdapter;
+use betterstudio_adapter_studio::connection::{ConnectionConfig, LaunchCommand, LaunchPlan};
+use betterstudio_core::dispatch::{DEFAULT_IDEMPOTENCY_CAP, Dispatcher};
+use betterstudio_core::ops::studio::StudioHost;
+use betterstudio_core::project::Project;
+use betterstudio_core::registry::Registry;
+use betterstudio_core::session::{ClientInfo, Session, SessionTable};
+use betterstudio_core::state::DaemonState;
+use betterstudio_protocol::{AccessLevel, OperationResult};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use super::{FakeLog, all_fakes_gone, project_dir};
+
+/// The fake's one Studio and the fixture part tests read and write.
+pub const STUDIO: &str = "<studio-id-1>";
+pub const ROUND_TRIP: &str = "Workspace.FixtureLab.RoundTrip";
+/// The fixture's ModuleScript, as Script Sync writes it, and its Studio path.
+pub const SCRIPT: &str = "scripts/ServerScriptService/FixtureDoorLogic.luau";
+pub const SCRIPT_STUDIO: &str = "ServerScriptService.FixtureDoorLogic";
+
+/// The time an answer may take past its deadline: building it once the last call ended.
+pub const SLACK: Duration = Duration::from_secs(1);
+
+/// How to build a [`Harness`].
+pub struct Options<'a> {
+    /// The fake's scenario (`--scenario`).
+    pub scenario: &'a str,
+    /// Deadlines replacing the descriptors' (`Dispatcher::with_deadline`).
+    pub deadlines: &'a [(&'a str, Duration)],
+    /// The script file's first text. With `sync`, the fixture's own source.
+    pub script: &'a str,
+    /// Turn on the fake's sync tool for [`SCRIPT`] (`--sync`), as Script Sync would.
+    pub sync: bool,
+    /// Give the fake a world file (`--state`), so a new fake process after a kill or an exit
+    /// sees the same values and `uniqueId`s, and the 1.7 restart scenarios count processes.
+    pub world: bool,
+    /// Changes to the adapter's connection settings after the defaults below.
+    pub configure: fn(&mut ConnectionConfig),
+}
+
+impl Default for Options<'_> {
+    fn default() -> Self {
+        Self {
+            scenario: "normal",
+            deadlines: &[],
+            script: "return {}\n",
+            sync: false,
+            world: false,
+            configure: |_| {},
+        }
+    }
+}
+
+/// The fixture `FixtureDoorLogic` source, the same as the fake Studio's.
+pub const LOGIC_SOURCE: &str = "--!strict\nlocal Logic = {}\nLogic.Speed = 1\nreturn Logic\n";
+
+pub struct Harness {
+    pub runtime: tokio::runtime::Runtime,
+    pub project: TempDir,
+    /// Holds the fake's world file and sync mapping.
+    _holder: TempDir,
+    pub dispatcher: Dispatcher,
+    pub session: Arc<Session>,
+    pub log: FakeLog,
+}
+
+impl Harness {
+    /// A dispatcher whose Studio is the fake in `scenario`, with the adapter's default caps
+    /// (30 s per call) except a 1 s recovery budget and a 100 ms pause before a second
+    /// readback, and `deadlines` replacing the descriptors'. The project maps
+    /// `scripts/ServerScriptService` for Script Sync and holds [`SCRIPT`] as `return {}`.
+    pub fn new(scenario: &str, deadlines: &[(&str, Duration)]) -> Self {
+        Self::with(Options {
+            scenario,
+            deadlines,
+            ..Options::default()
+        })
+    }
+
+    /// A harness built as `options` says (see [`Harness::new`] for the defaults).
+    pub fn with(options: Options<'_>) -> Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let log = FakeLog::new();
+        let holder = tempfile::tempdir().unwrap();
+        let project = project_dir(AccessLevel::ReadWrite);
+        std::fs::write(
+            project.path().join(".betterstudio/sync.json"),
+            json!({
+                "format_version": 1,
+                "tool": "script_sync",
+                "folders": [{ "dir": "scripts/ServerScriptService", "studio_path": "ServerScriptService" }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let file = project.path().join(SCRIPT);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let script = if options.sync {
+            LOGIC_SOURCE
+        } else {
+            options.script
+        };
+        std::fs::write(&file, script).unwrap();
+
+        let fake = env!("CARGO_BIN_EXE_betterstudio-core-fake-studio-mcp");
+        let mut args = vec![
+            "--scenario".to_string(),
+            options.scenario.to_string(),
+            "--log".to_string(),
+            log.path().to_string_lossy().into_owned(),
+        ];
+        if options.world {
+            args.push("--state".into());
+            args.push(path_arg(&holder.path().join("world.json")));
+        }
+        if options.sync {
+            let mapping = holder.path().join("fake-sync.json");
+            std::fs::write(
+                &mapping,
+                json!({
+                    "project": project.path(),
+                    "scripts": [{ "studio_path": SCRIPT_STUDIO, "file": SCRIPT,
+                                  "class_name": "ModuleScript" }]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            args.push("--sync".into());
+            args.push(path_arg(&mapping));
+        }
+        let mut config = ConnectionConfig::new(LaunchPlan::Command(
+            LaunchCommand::program(fake).with_args(args),
+        ));
+        config.recovery_budget = Duration::from_secs(1);
+        config.second_readback_after = Duration::from_millis(100);
+        (options.configure)(&mut config);
+        let host = {
+            let _inside = runtime.enter();
+            StudioHost::new(StudioAdapter::new(config))
+        };
+        let sessions = Arc::new(SessionTable::new());
+        let opened = Arc::new(Project::open(project.path()).unwrap());
+        let session = sessions
+            .open(
+                opened,
+                AccessLevel::ReadWrite,
+                vec![],
+                ClientInfo {
+                    name: "harness-test".into(),
+                    version: "0.0.0".into(),
+                },
+            )
+            .unwrap();
+        let state = DaemonState::with_studio(sessions, host);
+        let mut dispatcher =
+            Dispatcher::with_state(Registry::builtin(), state, DEFAULT_IDEMPOTENCY_CAP);
+        for (name, deadline) in options.deadlines {
+            dispatcher = dispatcher.with_deadline(name, *deadline);
+        }
+        Self {
+            runtime,
+            project,
+            _holder: holder,
+            dispatcher,
+            session,
+            log,
+        }
+    }
+
+    /// Runs `name` with `input` and returns its result (checked by `validate()`) and how long it
+    /// took.
+    pub fn run(&self, name: &str, input: Value) -> (OperationResult, Duration) {
+        self.run_with(name, json!({ "input": input }))
+    }
+
+    /// [`Harness::run`], with `extra` envelope fields (`input` among them).
+    pub fn run_with(&self, name: &str, extra: Value) -> (OperationResult, Duration) {
+        let mut request = json!({
+            "envelope_version": 1,
+            "project": self.session.project_id(),
+            "session": self.session.id(),
+            "operation": { "name": name, "version": self.version(name) },
+        });
+        if let (Value::Object(fields), Value::Object(extra)) = (&mut request, extra) {
+            fields.extend(extra);
+        }
+        let started = Instant::now();
+        let result = self
+            .dispatcher
+            .handle(&self.session, request.to_string().as_bytes());
+        let took = started.elapsed();
+        if let Err(violations) = result.validate() {
+            panic!("invalid result {violations:?}: {result:#?}");
+        }
+        (result, took)
+    }
+
+    /// The newest version of `name` the registry lists.
+    pub fn version(&self, name: &str) -> u32 {
+        self.dispatcher
+            .registry()
+            .list()
+            .iter()
+            .filter(|d| d.name.as_str() == name)
+            .map(|d| d.version.get())
+            .max()
+            .unwrap()
+    }
+
+    /// The descriptor's `deadline_seconds`.
+    pub fn declared(&self, name: &str) -> Duration {
+        let d = self
+            .dispatcher
+            .registry()
+            .list()
+            .into_iter()
+            .find(|d| d.name.as_str() == name)
+            .unwrap();
+        Duration::from_secs(u64::from(d.deadline_seconds.expect("a deadline")))
+    }
+
+    /// Checks that `took` is inside `deadline` and the descriptor's.
+    pub fn in_time(&self, name: &str, took: Duration, deadline: Duration) {
+        assert!(
+            took <= deadline + SLACK,
+            "{name} took {took:?}, past its {deadline:?} deadline"
+        );
+        assert!(took <= self.declared(name) + SLACK, "{name} took {took:?}");
+    }
+
+    /// The daemon's run (decision 0010 rule 17).
+    pub fn daemon_run(&self) -> String {
+        self.dispatcher.state().daemon_run().to_string()
+    }
+
+    /// The project folder.
+    pub fn folder(&self) -> &Path {
+        self.project.path()
+    }
+
+    /// Stops the adapter's server and checks no fake this test started still runs.
+    pub fn finish(self) {
+        let adapter = self.dispatcher.state().studio().adapter();
+        self.runtime.block_on(adapter.shutdown());
+        self.runtime.block_on(all_fakes_gone(&self.log));
+    }
+}
+
+fn path_arg(path: &Path) -> String {
+    PathBuf::from(path).to_string_lossy().into_owned()
+}
