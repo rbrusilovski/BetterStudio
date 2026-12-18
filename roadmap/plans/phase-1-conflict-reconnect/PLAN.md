@@ -112,11 +112,11 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 6.1 | Live checklist written (`core/LIVE.md`) | [x] | `core/LIVE.md` (373a5d7); its Studio-free table re-run on Linux, exit codes match |
 | 6.2 | Live run on macOS (Rik) | [x] | `evidence/macos-2026-12-17/` and `rerun-c022f04/`: all steps PASS after the fix round (stage6.md Notes) |
 | 6.3 | Live run on Windows | [ ] | |
-| 7.1 | Full local check and push | [ ] | |
-| 7.2 | Open the PR (or finish the draft) | [ ] | |
-| 7.3 | Boss review and deep PR review (standard) | [ ] | |
-| 7.4 | Update the progress sheet | [ ] | |
-| 7.5 | Hand off to Tay and close out | [ ] | |
+| 7.1 | Full local check and push | [x] | 801 passed, 0 failed, 13 ignored; pushed at 15fa8f2 |
+| 7.2 | Open the PR (or finish the draft) | [x] | PR 17 ready for review; CI green on Windows, macOS, fixtures |
+| 7.3 | Boss review and deep PR review (standard) | [x] | ad90a1a changes required → 4c3eb70 and f1c7d2f merge after small fixes; all fixed by 15fa8f2 (`pr-reviews/pr-review_BetterStudio_17_f1c7d2f.md`) |
+| 7.4 | Update the progress sheet | [x] | Row 1.7: Agent committed (waiting for review), Owner Rik, PR #17 |
+| 7.5 | Hand off to Tay and close out | [~] | Handoff sent to Rik; waiting on Tay's Windows run (6.3) and Tay's review/merge |
 
 ## Human checkpoints
 
