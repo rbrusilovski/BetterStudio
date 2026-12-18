@@ -170,6 +170,15 @@ pub enum WriteBlocked {
     },
 }
 
+/// A write's claim on an instance (see [`Revisions::begin_write`]).
+#[derive(Debug)]
+struct Claim {
+    /// What the write is sending.
+    sending: Vec<SentProperty>,
+    /// Why the instance's baseline was dropped while the write held the claim, if it was.
+    forgotten: Option<LostReason>,
+}
+
 /// Every revision and baseline one adapter tracks.
 #[derive(Debug)]
 pub struct Revisions {
@@ -178,7 +187,7 @@ pub struct Revisions {
     tracked: HashMap<(String, InstanceKey), Tracked>,
     /// The instances a write is sending to now, with what it sends: at most one write per
     /// instance runs at a time (decision 0010 rule 9).
-    in_flight: HashMap<(String, InstanceKey), Vec<SentProperty>>,
+    in_flight: HashMap<(String, InstanceKey), Claim>,
     lost: VecDeque<Lost>,
     /// How many lost entries were dropped because the list was full.
     lost_dropped: usize,
@@ -297,10 +306,10 @@ impl Revisions {
                 record: Box::new(record.clone()),
             });
         }
-        if let Some(properties) = self.in_flight.get(&slot) {
+        if let Some(claim) = self.in_flight.get(&slot) {
             return Err(WriteBlocked::InFlight {
                 revision: t.revision.clone(),
-                properties: properties.clone(),
+                properties: claim.sending.clone(),
             });
         }
         if t.revision != *revision {
@@ -308,7 +317,13 @@ impl Revisions {
                 revision: t.revision.clone(),
             });
         }
-        self.in_flight.insert(slot, sending);
+        self.in_flight.insert(
+            slot,
+            Claim {
+                sending,
+                forgotten: None,
+            },
+        );
         Ok(())
     }
 
@@ -327,7 +342,7 @@ impl Revisions {
     pub fn in_flight(&self, studio_id: &str, key: &InstanceKey) -> Option<Vec<SentProperty>> {
         self.in_flight
             .get(&(studio_id.to_string(), key.clone()))
-            .cloned()
+            .map(|claim| claim.sending.clone())
     }
 
     /// Drops `key`'s baseline for a write that hasn't claimed it (its check before sending found
@@ -350,10 +365,10 @@ impl Revisions {
                 record: Box::new(record.clone()),
             });
         }
-        if let Some(properties) = self.in_flight.get(&slot) {
+        if let Some(claim) = self.in_flight.get(&slot) {
             return Err(WriteBlocked::InFlight {
                 revision: t.revision.clone(),
-                properties: properties.clone(),
+                properties: claim.sending.clone(),
             });
         }
         Ok(self.drop_instance(studio_id, key))
@@ -451,9 +466,31 @@ impl Revisions {
         keys.len()
     }
 
-    /// Moves `tracked`'s in-doubt record, if any, to the lost list.
+    /// Moves `tracked`'s in-doubt record, if any, to the lost list, and notes on a write's
+    /// claim on it why its baseline went.
     fn lose(&mut self, studio_id: &str, key: &InstanceKey, tracked: Tracked, reason: LostReason) {
-        let (Some(record), InstanceKey::UniqueId(uid)) = (tracked.in_doubt, key) else {
+        if let Some(claim) = self
+            .in_flight
+            .get_mut(&(studio_id.to_string(), key.clone()))
+        {
+            claim.forgotten = Some(reason);
+        }
+        if let Some(record) = tracked.in_doubt {
+            self.push_lost(studio_id, key, tracked.path, record, reason);
+        }
+    }
+
+    /// Adds an entry to the lost list (only for an instance with a `uniqueId`, the only kind a
+    /// write reaches), dropping the oldest when it is full.
+    fn push_lost(
+        &mut self,
+        studio_id: &str,
+        key: &InstanceKey,
+        path: String,
+        record: InDoubt,
+        reason: LostReason,
+    ) {
+        let InstanceKey::UniqueId(uid) = key else {
             return;
         };
         if self.lost.len() >= LOST_CAP {
@@ -462,7 +499,7 @@ impl Revisions {
         }
         self.lost.push_back(Lost {
             studio_id: studio_id.to_string(),
-            path: tracked.path,
+            path,
             unique_id: uid.clone(),
             record,
             reason,
@@ -480,6 +517,33 @@ impl Revisions {
             }
             None => false,
         }
+    }
+
+    /// Marks `key` in doubt after a write that holds its claim was cut off (decision 0010 rule
+    /// 9). If its baseline was dropped while the write ran (its Studio went away, or a read
+    /// found another instance at the path), there is nothing to mark, so the record goes to the
+    /// lost list instead (rule 11), with the reason the baseline went (noted on the claim;
+    /// `instance_replaced` if no claim says), and that reason is returned: an unknown write is
+    /// never forgotten. `None` when the instance was marked.
+    pub fn mark_in_doubt_or_lose(
+        &mut self,
+        studio_id: &str,
+        key: &InstanceKey,
+        path: &str,
+        record: InDoubt,
+    ) -> Option<LostReason> {
+        let slot = (studio_id.to_string(), key.clone());
+        if let Some(t) = self.tracked.get_mut(&slot) {
+            t.in_doubt = Some(record);
+            return None;
+        }
+        let reason = self
+            .in_flight
+            .get(&slot)
+            .and_then(|claim| claim.forgotten)
+            .unwrap_or(LostReason::InstanceReplaced);
+        self.push_lost(studio_id, key, path.to_string(), record, reason);
+        Some(reason)
     }
 
     /// Keeps only the properties named in `unsettled` in `key`'s in-doubt record: a recovery
@@ -796,6 +860,59 @@ mod tests {
             r.begin_write("s9", &uid("a"), &now, vec![]),
             Err(WriteBlocked::Forgotten)
         );
+    }
+
+    #[test]
+    fn a_cut_off_write_whose_baseline_went_is_lost_not_forgotten() {
+        // Re-review fix 3 (decision 0010 rules 9 and 11): the write held the claim while its
+        // instance's baseline went, so there is nothing to mark in doubt; the record goes to the
+        // lost list with the reason the baseline went.
+        let mut r = Revisions::new();
+        for (sid, gone) in [
+            ("s1", LostReason::StudioGone),
+            ("s2", LostReason::InstanceReplaced),
+        ] {
+            let rev = r.observe(sid, uid("a"), "p", "Part", props(0.0)).revision;
+            r.begin_write(sid, &uid("a"), &rev, vec![sent(0.5)])
+                .unwrap();
+            let before = r.lost().count();
+            match gone {
+                LostReason::StudioGone => assert_eq!(r.drop_studio(sid), 1),
+                LostReason::InstanceReplaced => assert!(!r.replaced(sid, &uid("a"))),
+            }
+            assert_eq!(r.lost().count(), before, "nothing was in doubt yet");
+            assert_eq!(
+                r.mark_in_doubt_or_lose(sid, &uid("a"), "p", record()),
+                Some(gone)
+            );
+            r.end_write(sid, &uid("a"));
+            let lost = r.lost().last().unwrap().clone();
+            assert_eq!(lost.studio_id, sid);
+            assert_eq!(lost.unique_id, "a");
+            assert_eq!(lost.path, "p");
+            assert_eq!(lost.reason, gone);
+            assert_eq!(lost.record, record_like(&lost.record));
+        }
+        assert_eq!(r.lost().count(), 2);
+        // With its baseline still there, the instance is marked and nothing is lost.
+        let rev = r.observe("s3", uid("a"), "p", "Part", props(0.0)).revision;
+        r.begin_write("s3", &uid("a"), &rev, vec![sent(0.5)])
+            .unwrap();
+        assert_eq!(
+            r.mark_in_doubt_or_lose("s3", &uid("a"), "p", record()),
+            None
+        );
+        assert!(r.current("s3", &uid("a")).unwrap().in_doubt.is_some());
+        assert_eq!(r.lost().count(), 2);
+    }
+
+    /// [`record`] with `since` and `cut_off` taken from `other`, to compare the rest.
+    fn record_like(other: &InDoubt) -> InDoubt {
+        InDoubt {
+            since: other.since,
+            cut_off: other.cut_off,
+            ..record()
+        }
     }
 
     #[test]

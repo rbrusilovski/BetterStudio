@@ -47,7 +47,7 @@ use crate::errors::{self, ReplyContext, ReplyKind};
 use crate::luau::{self, Params, PropertyValue, Step, StepStatus, TemplateReply};
 use crate::read::{check_text, instance_resource};
 use crate::recover::{Found, RecoveryState, Target};
-use crate::revisions::{InDoubt, InstanceKey, SentProperty, WriteBlocked};
+use crate::revisions::{InDoubt, InstanceKey, LostReason, SentProperty, WriteBlocked};
 use crate::tools::StudioTool;
 
 /// The most properties one write may set.
@@ -392,11 +392,17 @@ impl Drop for WriteClaim<'_> {
 impl StudioAdapter {
     /// Marks `key` in doubt after a write whose template was sent and whose outcome is unknown
     /// (decision 0010 rule 9, amending 0007 rules 3 and 9): its baseline and revision are kept
-    /// with what was sent.
-    fn mark_in_doubt(&self, sid: &str, key: &InstanceKey, steps: &[Step], error: &OperationError) {
+    /// with what was sent. If its baseline went while the write ran, the record goes to the lost
+    /// list instead (rule 11), and the reason is returned.
+    fn mark_in_doubt(
+        &self,
+        target: &Target<'_>,
+        key: &InstanceKey,
+        error: &OperationError,
+    ) -> Option<LostReason> {
         let record = InDoubt {
             operation: "studio.set_properties".into(),
-            properties: sent_properties(steps),
+            properties: sent_properties(target.steps),
             error: OperationError {
                 retriable: false,
                 ..error.clone()
@@ -404,7 +410,8 @@ impl StudioAdapter {
             since: std::time::SystemTime::now(),
             cut_off: std::time::Instant::now(),
         };
-        self.revisions().mark_in_doubt(sid, key, record);
+        self.revisions()
+            .mark_in_doubt_or_lose(target.studio_id, key, target.path, record)
     }
 
     /// A write whose template was sent and whose outcome is unknown (decision 0010 rules 9, 12
@@ -424,7 +431,17 @@ impl StudioAdapter {
         mut error: OperationError,
     ) -> WriteOutcome {
         let sid = target.studio_id;
-        self.mark_in_doubt(sid, key, target.steps, &error);
+        let lost = self.mark_in_doubt(target, key, &error);
+        if let Some(reason) = lost {
+            draft.warn(
+                None,
+                format!(
+                    "{} was forgotten while the write ran ({}), so this write's unknown outcome is on the lost list until a read of the same instance in the same Studio settles it.",
+                    target.path,
+                    reason.name()
+                ),
+            );
+        }
         for i in 0..draft.outcome.changes.len() {
             draft.set_state(i, ChangeState::Unknown);
         }
@@ -463,6 +480,11 @@ impl StudioAdapter {
                     properties.clone(),
                 );
                 draft.outcome.revision_after = Some(observed.revision);
+                if lost.is_some() {
+                    // The same instance in the same Studio was read back: that settles the
+                    // lost entry this write just made (decision 0010 rule 11).
+                    self.revisions().take_lost(sid, target.unique_id);
+                }
             } else {
                 self.revisions().narrow_in_doubt(sid, key, &unsettled);
             }
