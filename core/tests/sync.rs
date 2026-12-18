@@ -1892,3 +1892,53 @@ async fn resolve_without_studio_writes_nothing_and_read_script_reports_not_check
     assert_no_luau(&log);
     stop(&address, &mut daemon, &log).await;
 }
+
+// sync.read_script's file side with no text (decision 0010 rule 7): a file that isn't there
+// (`file_missing`), one that isn't UTF-8 (`not_utf8`, still with its revision), and one over
+// the 4 MiB cap (`too_large`, still with its revision, never a cut text).
+#[tokio::test(flavor = "multi_thread")]
+async fn read_script_says_why_the_files_side_has_no_text() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(false);
+    std::fs::remove_file(fx.path(LOGIC)).unwrap();
+    let not_utf8: &[u8] = b"local door = \xff\xfe script.Parent\n";
+    std::fs::write(fx.path(DOOR), not_utf8).unwrap();
+    // 4 MiB and one byte of ASCII, in lines a script can hold.
+    let cap = betterstudio_core::ops::sync::read::MAX_TEXT_BYTES;
+    let line = format!("-- {}\n", "a".repeat(1020));
+    let mut large = line.repeat(cap / line.len());
+    large.push_str(&"-".repeat(cap + 1 - large.len()));
+    assert_eq!(large.len(), cap + 1);
+    fx.write(RUNNER, &large);
+    let mut daemon = daemon(&address, "normal", &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadOnly).await;
+
+    let missing = read_script(&mut c, LOGIC).await;
+    assert_eq!(missing["comparison"], "file_missing", "{missing:#}");
+    assert_eq!(missing["file"]["exists"], false);
+    for field in ["revision", "text", "reason"] {
+        assert!(missing["file"].get(field).is_none(), "{missing:#}");
+    }
+
+    let binary = read_script(&mut c, DOOR).await;
+    assert_eq!(binary["file"]["exists"], true, "{binary:#}");
+    assert_eq!(binary["file"]["reason"], "not_utf8");
+    assert_eq!(
+        binary["file"]["revision"],
+        betterstudio_adapter_filesystem::file_revision(not_utf8).as_str()
+    );
+    assert!(binary["file"].get("text").is_none(), "{binary:#}");
+
+    let big = read_script(&mut c, RUNNER).await;
+    let file = &big["file"];
+    assert_eq!(file["exists"], true);
+    assert_eq!(file["reason"], "too_large", "{}", file["reason"]);
+    assert_eq!(
+        file["revision"],
+        betterstudio_adapter_filesystem::file_revision(large.as_bytes()).as_str()
+    );
+    assert!(file.get("text").is_none(), "no cut text");
+    assert_no_luau(&log);
+    stop(&address, &mut daemon, &log).await;
+}
