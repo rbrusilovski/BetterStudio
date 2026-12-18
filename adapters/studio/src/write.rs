@@ -23,7 +23,11 @@
 //! checks again, under the revisions lock, that the instance is still tracked, not in doubt, at
 //! the revision it was read at, and not being written by another write, and claims it until it
 //! has answered (a guard, so a dropped request releases it too). A second write is refused
-//! with reason `in_doubt` and cause `write_in_flight` (decision 0010 rule 9).
+//! with reason `in_doubt` and cause `write_in_flight` (decision 0010 rule 9): before any Studio
+//! call when the claim is already held, else at the claim. A write that looked before the
+//! claim was taken and whose own check then finds the instance changed (by the first write)
+//! drops nothing while the instance is claimed or in doubt: it is refused the same way, or with
+//! plain `in_doubt` once the first write is in doubt.
 
 use std::collections::BTreeMap;
 
@@ -337,6 +341,39 @@ fn sent_conflicts(sent: &[SentProperty]) -> Vec<PropertyConflict> {
         .collect()
 }
 
+/// The refusal of a write that [`crate::revisions::Revisions::begin_write`] or
+/// [`crate::revisions::Revisions::drop_unless_busy`] blocked, naming `subject` with the
+/// instance's current revision (decision 0010 rules 4 and 9).
+fn refusal(blocked: WriteBlocked, subject: errors::Conflicted) -> OperationError {
+    match blocked {
+        WriteBlocked::Forgotten => errors::no_baseline(&errors::Conflicted {
+            current: None,
+            ..subject
+        }),
+        WriteBlocked::InDoubt { revision, record } => errors::in_doubt(
+            &errors::Conflicted {
+                current: Some(revision),
+                ..subject
+            },
+            sent_conflicts(&record.properties),
+        ),
+        WriteBlocked::InFlight {
+            revision,
+            properties,
+        } => errors::write_in_flight(
+            &errors::Conflicted {
+                current: Some(revision),
+                ..subject
+            },
+            sent_conflicts(&properties),
+        ),
+        WriteBlocked::Moved { revision } => errors::revision_mismatch(&errors::Conflicted {
+            current: Some(revision),
+            ..subject
+        }),
+    }
+}
+
 /// A write's claim on its instance ([`crate::revisions::Revisions::begin_write`]), released
 /// when dropped: whether the write succeeds, fails, is cut off (marked in doubt before the
 /// claim ends) or its future is dropped, the next write never finds a stale claim.
@@ -485,11 +522,28 @@ impl StudioAdapter {
             return draft.fail(errors::script_source_refused(sid, &request.path, name));
         }
 
-        // An instance in doubt is refused first, dry runs included, before anything is sent
-        // (decision 0010 rules 4 (a) and 9): no write builds on a revision whose last write's
-        // outcome is unknown until a read settles it.
-        if let Some((key, tracked)) = self.revisions().find_path(sid, &request.path)
-            && let Some(record) = &tracked.in_doubt
+        // An instance in doubt, or with another write to it in flight, is refused first, dry
+        // runs included, before any Studio call (decision 0010 rules 4 (a) and 9): no write
+        // builds on a revision whose last write's outcome is unknown, or not known yet.
+        let busy = {
+            let revisions = self.revisions();
+            revisions
+                .find_path(sid, &request.path)
+                .and_then(|(key, tracked)| {
+                    let blocked = match &tracked.in_doubt {
+                        Some(record) => WriteBlocked::InDoubt {
+                            revision: tracked.revision.clone(),
+                            record: Box::new(record.clone()),
+                        },
+                        None => WriteBlocked::InFlight {
+                            revision: tracked.revision.clone(),
+                            properties: revisions.in_flight(sid, &key)?,
+                        },
+                    };
+                    Some((key, tracked, blocked))
+                })
+        };
+        if let Some((key, tracked, blocked)) = busy
             && let InstanceKey::UniqueId(uid) = &key
         {
             if draft
@@ -503,10 +557,7 @@ impl StudioAdapter {
                     Ok(subject) => subject,
                     Err(e) => return draft.fail(e),
                 };
-            return draft.fail(errors::in_doubt(
-                &subject,
-                sent_conflicts(&record.properties),
-            ));
+            return draft.fail(refusal(blocked, subject));
         }
 
         // A revision from another daemon run is refused first, before looking for a baseline
@@ -612,14 +663,18 @@ impl StudioAdapter {
                     .as_ref()
                     .is_some_and(|d| d["reply"] == ReplyKind::InstanceNotFound.name());
                 if gone {
-                    self.revisions().drop_instance(sid, &key);
+                    if let Err(blocked) = self.revisions().drop_unless_busy(sid, &key) {
+                        return draft.fail(refusal(blocked, subject));
+                    }
                     return draft.fail(errors::instance_changed(&subject, "instance_gone"));
                 }
                 return draft.fail(e);
             }
         };
         if now.unique_id.as_deref() != Some(uid.as_str()) || now.class != tracked.class {
-            self.revisions().drop_instance(sid, &key);
+            if let Err(blocked) = self.revisions().drop_unless_busy(sid, &key) {
+                return draft.fail(refusal(blocked, subject));
+            }
             let reason = if now.class != tracked.class {
                 "class_changed"
             } else {
@@ -641,7 +696,9 @@ impl StudioAdapter {
             })
             .collect();
         if !moved.is_empty() && !self.skips_value_precheck() {
-            self.revisions().drop_instance(sid, &key);
+            if let Err(blocked) = self.revisions().drop_unless_busy(sid, &key) {
+                return draft.fail(refusal(blocked, subject));
+            }
             return draft.fail(errors::conflict(&subject, moved, "inspect"));
         }
 
@@ -679,35 +736,7 @@ impl StudioAdapter {
             sent_properties(&params.steps),
         );
         if let Err(blocked) = claim {
-            return draft.fail(match blocked {
-                WriteBlocked::Forgotten => errors::no_baseline(&errors::Conflicted {
-                    current: None,
-                    ..subject
-                }),
-                WriteBlocked::InDoubt { revision, record } => errors::in_doubt(
-                    &errors::Conflicted {
-                        current: Some(revision),
-                        ..subject
-                    },
-                    sent_conflicts(&record.properties),
-                ),
-                WriteBlocked::InFlight {
-                    revision,
-                    properties,
-                } => errors::write_in_flight(
-                    &errors::Conflicted {
-                        current: Some(revision),
-                        ..subject
-                    },
-                    sent_conflicts(&properties),
-                ),
-                WriteBlocked::Moved { revision } => {
-                    errors::revision_mismatch(&errors::Conflicted {
-                        current: Some(revision),
-                        ..subject
-                    })
-                }
-            });
+            return draft.fail(refusal(blocked, subject));
         }
         let _claim = WriteClaim {
             adapter: self,

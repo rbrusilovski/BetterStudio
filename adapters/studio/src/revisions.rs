@@ -323,6 +323,42 @@ impl Revisions {
             .contains_key(&(studio_id.to_string(), key.clone()))
     }
 
+    /// What the write in flight to `key` is sending, if one is.
+    pub fn in_flight(&self, studio_id: &str, key: &InstanceKey) -> Option<Vec<SentProperty>> {
+        self.in_flight
+            .get(&(studio_id.to_string(), key.clone()))
+            .cloned()
+    }
+
+    /// Drops `key`'s baseline for a write that hasn't claimed it (its check before sending found
+    /// the instance replaced or its values changed), unless another write still needs it:
+    /// refused, and nothing dropped, while the instance is in doubt (that write's record stays
+    /// until a read settles it, decision 0010 rule 9) or another write holds its claim (its
+    /// outcome isn't known yet). `Ok(false)` if it has no baseline.
+    pub fn drop_unless_busy(
+        &mut self,
+        studio_id: &str,
+        key: &InstanceKey,
+    ) -> Result<bool, WriteBlocked> {
+        let slot = (studio_id.to_string(), key.clone());
+        let Some(t) = self.tracked.get(&slot) else {
+            return Ok(false);
+        };
+        if let Some(record) = &t.in_doubt {
+            return Err(WriteBlocked::InDoubt {
+                revision: t.revision.clone(),
+                record: Box::new(record.clone()),
+            });
+        }
+        if let Some(properties) = self.in_flight.get(&slot) {
+            return Err(WriteBlocked::InFlight {
+                revision: t.revision.clone(),
+                properties: properties.clone(),
+            });
+        }
+        Ok(self.drop_instance(studio_id, key))
+    }
+
     /// The tracked instance of `studio_id` read at `path`: the one read at exactly that path,
     /// else the only one whose path matches ignoring ASCII case (Studio's own path lookups ignore
     /// case). `None` if none is, or several are.
@@ -367,8 +403,9 @@ impl Revisions {
 
     /// Drops one instance's baseline (a `stale_revision` that found the instance replaced or
     /// its values changed). An in-doubt record it held moves to the lost list as
-    /// `instance_replaced`; no write reaches these drops while its instance is in doubt, since
-    /// it is refused first.
+    /// `instance_replaced`. Drops nothing else, so a write calls it only while it holds the
+    /// instance's claim (then the instance isn't in doubt: [`Revisions::begin_write`] refused
+    /// that); before claiming, a write goes through [`Revisions::drop_unless_busy`].
     pub fn drop_instance(&mut self, studio_id: &str, key: &InstanceKey) -> bool {
         match self.tracked.remove(&(studio_id.to_string(), key.clone())) {
             Some(t) => {
@@ -759,5 +796,45 @@ mod tests {
             r.begin_write("s9", &uid("a"), &now, vec![]),
             Err(WriteBlocked::Forgotten)
         );
+    }
+
+    #[test]
+    fn a_write_before_its_claim_never_drops_an_instance_another_write_needs() {
+        // Re-review fix 2 (decision 0010 rule 9): while another write holds the claim, or the
+        // instance is in doubt, a write's check before sending drops nothing and is refused.
+        let mut r = Revisions::new();
+        let rev = r.observe("s1", uid("a"), "p", "Part", props(0.0)).revision;
+        r.begin_write("s1", &uid("a"), &rev, vec![sent(0.5)])
+            .unwrap();
+        assert_eq!(r.in_flight("s1", &uid("a")), Some(vec![sent(0.5)]));
+        assert_eq!(
+            r.drop_unless_busy("s1", &uid("a")),
+            Err(WriteBlocked::InFlight {
+                revision: rev.clone(),
+                properties: vec![sent(0.5)],
+            })
+        );
+        assert!(r.current("s1", &uid("a")).is_some(), "nothing dropped");
+        // Cut off: in doubt and still claimed, then released; the record wins either way.
+        assert!(r.mark_in_doubt("s1", &uid("a"), record()));
+        for _ in 0..2 {
+            assert!(matches!(
+                r.drop_unless_busy("s1", &uid("a")),
+                Err(WriteBlocked::InDoubt { ref revision, .. }) if *revision == rev
+            ));
+            r.end_write("s1", &uid("a"));
+        }
+        assert_eq!(r.in_flight("s1", &uid("a")), None);
+        assert!(r.current("s1", &uid("a")).unwrap().in_doubt.is_some());
+        assert_eq!(
+            r.lost().count(),
+            0,
+            "the record never went to the lost list"
+        );
+        // Settled by a read, and with no write in flight, the drop goes ahead.
+        r.observe("s1", uid("a"), "p", "Part", props(0.5));
+        assert_eq!(r.drop_unless_busy("s1", &uid("a")), Ok(true));
+        assert_eq!(r.drop_unless_busy("s1", &uid("a")), Ok(false));
+        assert_eq!(r.lost().count(), 0);
     }
 }

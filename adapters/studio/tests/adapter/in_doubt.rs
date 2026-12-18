@@ -441,10 +441,10 @@ async fn logged(log: &LogDir, line: &str) {
 
 #[tokio::test]
 async fn in_doubt_a_concurrent_write_during_a_cut_off_write_is_refused() {
-    // Review fix 3 (decision 0010 rule 9): a second write to the same instance starts while the
-    // first one's template is in flight, so its early in-doubt check passes. It must still be
-    // refused before anything is sent once the first is cut off: the check is made again, under
-    // the revisions lock, right before the template would go.
+    // Review fix 3 and re-review fix 2 (decision 0010 rule 9): a second write to the same
+    // instance starts while the first one's template is in flight, so the instance isn't in
+    // doubt yet. It is still refused before any Studio call: its early check finds the first
+    // write's claim, reason in_doubt, cause write_in_flight, listing what the first is sending.
     let log = LogDir::new();
     let a = adapter("write_hang", &log, Duration::from_secs(30));
     let (first, _) = read(&a).await;
@@ -466,6 +466,10 @@ async fn in_doubt_a_concurrent_write_during_a_cut_off_write_is_refused() {
     assert_eq!(states(&one), [ChangeState::Unknown], "cut off");
     let two = checked(two, false);
     assert_refused_in_doubt(&two, &first.revision);
+    assert_eq!(
+        two.errors[0].details.as_ref().unwrap()["cause"],
+        "write_in_flight"
+    );
     assert_eq!(log.count(LUAU_WRITE), 1, "the template was sent once");
     assert!(in_doubt(&a), "the first write's mark stays");
     assert!(
@@ -478,9 +482,9 @@ async fn in_doubt_a_concurrent_write_during_a_cut_off_write_is_refused() {
 
 #[tokio::test]
 async fn in_doubt_a_write_while_another_is_in_flight_is_refused() {
-    // Review fix 3: a write that reaches the template while another write to the same instance
-    // holds its claim is refused, reason in_doubt, cause write_in_flight, listing what that write
-    // is sending; once the claim ends, the same write goes through.
+    // Review fix 3 and re-review fix 2: a write to an instance whose claim another write holds
+    // is refused before any Studio call, reason in_doubt, cause write_in_flight, listing what
+    // that write is sending; once the claim ends, the same write goes through.
     let log = LogDir::new();
     let a = adapter("write_ok", &log, Duration::from_secs(30));
     let (first, _) = read(&a).await;
@@ -509,7 +513,22 @@ async fn in_doubt_a_write_while_another_is_in_flight_is_refused() {
     assert_eq!(report["properties"][0]["property"], "Transparency");
     assert_eq!(report["properties"][0]["sent"], json!(0.75));
     assert_eq!(report["next"]["operation"], "studio.read");
+    let dry = checked(
+        a.set_properties(&transparency(0.25), None, true).await,
+        true,
+    );
+    assert_eq!(dry.status, Status::Failed, "{dry:#?}");
+    let report = dry.errors[0].details.as_ref().unwrap();
+    assert_eq!(
+        report["cause"], "write_in_flight",
+        "a dry run too: {report}"
+    );
     assert_eq!(log.count(LUAU_WRITE), 0, "nothing was sent");
+    assert_eq!(
+        log.count("tools/call inspect_instance"),
+        1,
+        "only the first read called Studio"
+    );
     a.revisions().end_write(STUDIO, &key());
     let next = checked(
         a.set_properties(&transparency(0.25), Some(&first.revision), false)
@@ -544,6 +563,95 @@ async fn in_doubt_a_dropped_write_leaves_no_claim() {
         !a.revisions().write_in_flight(STUDIO, &key()),
         "the dropped write released its claim"
     );
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+/// How many `inspect_instance` calls the fake got after the write template.
+fn inspects_after_the_template(log: &LogDir) -> usize {
+    let lines = log.lines();
+    let sent = lines
+        .iter()
+        .position(|l| l == LUAU_WRITE)
+        .expect("the template was sent");
+    lines[sent + 1..]
+        .iter()
+        .filter(|l| *l == "tools/call inspect_instance")
+        .count()
+}
+
+#[tokio::test]
+async fn in_doubt_a_second_write_that_inspects_during_the_first_ones_recovery_is_refused() {
+    // Re-review fix 2 (decision 0010 rule 9): write B looks before write A claims the instance,
+    // so B's early checks pass. B's inspect then waits behind A's template on the one server
+    // connection. A's template applies and hangs, A is cut off and marked in doubt, and B's
+    // inspect runs during A's recovery and finds A's value at the instance. B must not drop the
+    // instance (that moved A's record to the lost list as `instance_replaced`): it is refused,
+    // reason `in_doubt` (cause `write_in_flight` if it found only the claim), and A's recovery
+    // settles A's own record.
+    let log = LogDir::new();
+    let a = adapter(
+        "write_applies_then_hangs,restart_same_id",
+        &log,
+        Duration::from_secs(30),
+    );
+    let (first, _) = read(&a).await;
+    let half = transparency(0.5);
+    let quarter = transparency(0.25);
+    let (one, two) = tokio::join!(
+        a.set_properties(&half, Some(&first.revision), false),
+        a.set_properties(&quarter, Some(&first.revision), false),
+    );
+    assert!(
+        inspects_after_the_template(&log) >= 2,
+        "B's inspect and A's recovery readback both ran after A's template: {:?}",
+        log.lines()
+    );
+    let one = checked(one, false);
+    assert_eq!(one.status, Status::PartiallyApplied, "{one:#?}");
+    assert_eq!(one.errors[0].code, ErrorCode::Timeout, "{one:#?}");
+    assert_eq!(one.errors.len(), 1, "no values_changed: {:#?}", one.errors);
+    assert_eq!(
+        states(&one),
+        [ChangeState::Verified],
+        "A's recovery settled it"
+    );
+    assert!(one.revision_after.is_some(), "{one:#?}");
+
+    let two = checked(two, false);
+    assert_eq!(two.status, Status::Failed, "{two:#?}");
+    assert_eq!(states(&two), [ChangeState::Planned]);
+    assert_eq!(two.errors.len(), 1, "{:#?}", two.errors);
+    let e = &two.errors[0];
+    assert_eq!(e.code, ErrorCode::StaleRevision);
+    let report = e.details.as_ref().unwrap();
+    assert_eq!(report["reason"], "in_doubt", "not values_changed: {report}");
+    assert!(
+        report.get("cause").is_none() || report["cause"] == "write_in_flight",
+        "{report}"
+    );
+    assert_eq!(
+        report["current_revision"],
+        json!(first.revision),
+        "{report}"
+    );
+    assert_eq!(report["properties"][0]["property"], "Transparency");
+    assert_eq!(report["properties"][0]["sent"], json!(0.5), "A's value");
+
+    {
+        let revisions = a.revisions();
+        assert_eq!(
+            revisions.lost().count(),
+            0,
+            "A's record never went to the lost list: {:?}",
+            revisions.lost().collect::<Vec<_>>()
+        );
+        let tracked = revisions.current(STUDIO, &key()).expect("still tracked");
+        assert!(tracked.in_doubt.is_none(), "settled by A's recovery");
+        assert_eq!(Some(&tracked.revision), one.revision_after.as_ref());
+        assert!(!revisions.write_in_flight(STUDIO, &key()), "no claim left");
+    }
+    assert_eq!(log.count(LUAU_WRITE), 1, "the template was sent once");
     a.shutdown().await;
     log.assert_all_gone();
 }
