@@ -658,3 +658,161 @@ async fn in_doubt_a_second_write_that_inspects_during_the_first_ones_recovery_is
     a.shutdown().await;
     log.assert_all_gone();
 }
+
+/// The `tools/call` the fake answers "No Roblox Studio instances are connected" in
+/// [`cut_off_after_its_baseline_went`]: read R's `inspect_instance`.
+const R_INSPECT_CALL: usize = 6;
+
+/// Write A (Transparency 0.5 under `write_applies_then_hangs`, so its template applies and
+/// never answers) is cut off after its Studio's baselines were dropped while A held its claim
+/// (re-review should-fix 1, decision 0010 rule 11): A claims the instance (`begin_write`) and
+/// only then waits for the one server connection, and in that wait a `studio.read` R of the
+/// same path gets a studio-gone reply and drops the Studio. A's `cut_off` then finds no
+/// baseline and puts its record on the lost list as `studio_gone`.
+///
+/// The timing comes from real calls only. The connection is a FIFO (tokio) mutex, one request
+/// at a time; `slow_reply_ms` keeps each call on it for 200 ms. A read X of another path is
+/// polled first and takes it; A and R then queue for their contract checks in that order, so
+/// the connection serves X's inspect, X's `search_game_tree`, A's inspect, R's inspect (the
+/// 6th `tools/call`, answered as with Studio's MCP server off for one call,
+/// `no_studio_connected_on_call`), then A's template, which A sends while it holds the claim.
+/// The log order and R's error are checked, so a change in the order fails here, not later.
+///
+/// `restart` is the restart option for A's recovery readback, in the fake's next process.
+async fn cut_off_after_its_baseline_went(
+    restart: &str,
+) -> (StudioAdapter, LogDir, OperationResult) {
+    let log = LogDir::new();
+    let a = adapter(
+        &format!(
+            "write_applies_then_hangs,{restart},slow_reply_ms=200,no_studio_connected_on_call={R_INSPECT_CALL}"
+        ),
+        &log,
+        Duration::from_secs(30),
+    );
+    let (first, _) = read(&a).await;
+    let other = ReadRequest {
+        studio_id: STUDIO.into(),
+        path: "Workspace.Baseplate".into(),
+        properties: None,
+    };
+    let half = transparency(0.5);
+    let same = read_request(STUDIO);
+    let (x, write, r) = tokio::join!(
+        a.read_reporting(&other),
+        a.set_properties(&half, Some(&first.revision), false),
+        a.read_reporting(&same),
+    );
+    assert!(x.is_ok(), "{x:?}");
+    let gone = r.expect_err("R found the Studio gone");
+    assert_eq!(gone.code, ErrorCode::NotConnected, "{gone:?}");
+    assert_eq!(
+        gone.details.as_ref().unwrap()["reply"],
+        "no_studio_connected",
+        "{gone:?}"
+    );
+    let lines = log.lines();
+    let sent = lines
+        .iter()
+        .position(|l| l == LUAU_WRITE)
+        .expect("A's template was sent");
+    let calls: Vec<&str> = lines[..sent]
+        .iter()
+        .filter_map(|l| l.strip_prefix("tools/call "))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "inspect_instance", // the first read
+            "search_game_tree", // its uniqueness check
+            "inspect_instance", // X
+            "search_game_tree", // X
+            "inspect_instance", // A's check before its claim
+            "inspect_instance", // R: Studio gone, the Studio's baselines dropped
+            "execute_luau",     // A's template, sent while A held its claim
+        ],
+        "{lines:?}"
+    );
+    let result = checked(write, false);
+    assert_eq!(result.errors[0].code, ErrorCode::Timeout, "{result:#?}");
+    assert!(!result.errors[0].retriable, "{result:#?}");
+    assert_eq!(result.revision_before.as_ref(), Some(&first.revision));
+    let warned = result
+        .warnings
+        .iter()
+        .filter(|w| w.message.contains("was forgotten while the write ran"))
+        .collect::<Vec<_>>();
+    assert_eq!(warned.len(), 1, "{:#?}", result.warnings);
+    assert!(
+        warned[0].message.starts_with(&format!(
+            "{ROUND_TRIP} was forgotten while the write ran (studio_gone)"
+        )),
+        "names the path and the reason: {:?}",
+        warned[0].message
+    );
+    assert_eq!(log.count(LUAU_WRITE), 1, "the template was sent once");
+    (a, log, result)
+}
+
+#[tokio::test]
+async fn in_doubt_a_cut_off_write_whose_studio_was_dropped_is_settled_by_its_recovery() {
+    // The same Studio comes back for A's recovery readback, which finds A's value: the
+    // readback settles A, and with it the lost entry A's cut-off just made (`take_lost`).
+    let (a, log, result) = cut_off_after_its_baseline_went("restart_same_id").await;
+    assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+    assert_eq!(states(&result), [ChangeState::Verified]);
+    assert_eq!(
+        result.errors[0].details.as_ref().unwrap()["recovery"]["state"],
+        "settled",
+        "{result:#?}"
+    );
+    assert!(result.revision_after.is_some(), "{result:#?}");
+    {
+        let revisions = a.revisions();
+        assert_eq!(
+            revisions.lost().count(),
+            0,
+            "the settled recovery took the lost entry: {:?}",
+            revisions.lost().collect::<Vec<_>>()
+        );
+        let tracked = revisions
+            .current(STUDIO, &key())
+            .expect("tracked again from the readback");
+        assert!(tracked.in_doubt.is_none());
+        assert_eq!(Some(&tracked.revision), result.revision_after.as_ref());
+        assert!(!revisions.write_in_flight(STUDIO, &key()), "no claim left");
+    }
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn in_doubt_a_cut_off_write_whose_studio_was_dropped_stays_lost_when_its_recovery_cant_settle_it()
+ {
+    // The place comes back as another Studio (`restart_new_id`), so A's recovery readback of
+    // the old studio_id finds it gone and settles nothing: A's lost entry stays, `studio_gone`.
+    let (a, log, result) = cut_off_after_its_baseline_went("restart_new_id").await;
+    assert_eq!(result.status, Status::Failed, "{result:#?}");
+    assert_eq!(states(&result), [ChangeState::Unknown]);
+    assert_eq!(result.revision_after, None, "R12");
+    assert_ne!(
+        result.errors[0].details.as_ref().unwrap()["recovery"]["state"],
+        "settled",
+        "{result:#?}"
+    );
+    {
+        let revisions = a.revisions();
+        let lost: Vec<_> = revisions.lost().collect();
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert_eq!(lost[0].studio_id, STUDIO);
+        assert_eq!(lost[0].path, ROUND_TRIP);
+        assert_eq!(lost[0].unique_id, ROUND_TRIP_ID);
+        assert_eq!(lost[0].reason, LostReason::StudioGone);
+        assert_eq!(lost[0].record.properties[0].property, "Transparency");
+        assert_eq!(lost[0].record.properties[0].sent.to_json(), json!(0.5));
+        assert!(revisions.current(STUDIO, &key()).is_none(), "not tracked");
+        assert!(!revisions.write_in_flight(STUDIO, &key()), "no claim left");
+    }
+    a.shutdown().await;
+    log.assert_all_gone();
+}

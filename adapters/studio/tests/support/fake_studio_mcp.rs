@@ -40,7 +40,9 @@
 //!   `initialize`: Studio still gone), `no_studio_connected` and `no_studio_connected_in=<n>`
 //!   (every tool call, or every one in the `n`th process, answers as Studio's MCP server does
 //!   while it is turned off: `list_roblox_studios` `{"studios":[]}`, everything else "No Roblox
-//!   Studio instances are connected…", D2), `die_on_call=<n>` (exits on the `n`th `tools/call`
+//!   Studio instances are connected…", D2), `no_studio_connected_on_call=<n>` (only the `n`th
+//!   `tools/call` in the log, counted across processes, answers so: Studio dropped off for one
+//!   call), `die_on_call=<n>` (exits on the `n`th `tools/call`
 //!   in the log, counted across processes, once), `slow_reply_ms=<n>` (every `tools/call`
 //!   waits `n` ms before answering) and `attach_after_ms=<n>` (every process answers as with
 //!   `no_studio_connected` for its first `n` ms: Studio attaching late to a new server, as the
@@ -240,6 +242,8 @@ struct Fake {
     late: Option<String>,
     /// When this process started, for `attach_after_ms`.
     started: std::time::Instant,
+    /// `no_studio_connected_on_call=<n>`: the call being answered is the `n`th.
+    off_for_this_call: bool,
 }
 
 impl Fake {
@@ -259,6 +263,7 @@ impl Fake {
             list_calls: 0,
             inspects: BTreeMap::new(),
             sent_list_changed: false,
+            off_for_this_call: false,
             state: None,
             generation: 1,
             late: None,
@@ -559,6 +564,7 @@ impl Fake {
     fn no_studio_connected(&self) -> bool {
         self.options.no_studio_connected
             || self.options.no_studio_connected_in == Some(self.generation)
+            || self.off_for_this_call
             || self
                 .options
                 .attach_after
@@ -629,17 +635,16 @@ impl Fake {
                 let tool = msg["params"]["name"].as_str().unwrap_or("").to_string();
                 let args = msg["params"]["arguments"].clone();
                 self.log(&format!("tools/call {tool}"));
-                if let Some(n) = self.options.die_on_call {
-                    let calls = self
-                        .log
-                        .as_ref()
-                        .and_then(|p| std::fs::read_to_string(p).ok())
-                        .map(|t| t.lines().filter(|l| l.starts_with("tools/call ")).count())
-                        .unwrap_or(0);
-                    if calls == n && !self.logged("died") {
-                        self.log("died");
-                        return false;
-                    }
+                let calls = self
+                    .log
+                    .as_ref()
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .map(|t| t.lines().filter(|l| l.starts_with("tools/call ")).count())
+                    .unwrap_or(0);
+                self.off_for_this_call = self.options.no_studio_connected_on_call == Some(calls);
+                if self.options.die_on_call == Some(calls) && !self.logged("died") {
+                    self.log("died");
+                    return false;
                 }
                 if let Some(delay) = self.options.slow_reply {
                     std::thread::sleep(delay);
@@ -1226,6 +1231,7 @@ struct Options {
     down_in: Option<u64>,
     no_studio_connected: bool,
     no_studio_connected_in: Option<u64>,
+    no_studio_connected_on_call: Option<usize>,
     die_on_call: Option<usize>,
     slow_reply: Option<std::time::Duration>,
     attach_after: Option<std::time::Duration>,
@@ -1270,6 +1276,9 @@ impl Options {
             } else if let Some(n) = part.strip_prefix("no_studio_connected_in=") {
                 options.no_studio_connected_in =
                     Some(n.parse().expect("no_studio_connected_in=<n>"));
+            } else if let Some(n) = part.strip_prefix("no_studio_connected_on_call=") {
+                options.no_studio_connected_on_call =
+                    Some(n.parse().expect("no_studio_connected_on_call=<n>"));
             } else if let Some(n) = part.strip_prefix("die_on_call=") {
                 options.die_on_call = Some(n.parse().expect("die_on_call=<n>"));
             } else if let Some(ms) = part.strip_prefix("slow_reply_ms=") {
