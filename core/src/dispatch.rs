@@ -203,6 +203,9 @@ impl Dispatcher {
                 Begin::Running => {
                     return fail(OperationError {
                         retriable: true,
+                        details: Some(json!({
+                            "reason": betterstudio_protocol::channel::KEY_STILL_RUNNING
+                        })),
                         ..error(
                             ErrorCode::InvalidRequest,
                             "a request with this idempotency key is still running",
@@ -1324,6 +1327,11 @@ mod tests {
             let second = h.send(request.clone());
             let err = only_error(&second);
             assert_eq!((err.code, err.retriable), (ErrorCode::InvalidRequest, true));
+            assert_eq!(
+                err.details,
+                Some(json!({ "reason": betterstudio_protocol::channel::KEY_STILL_RUNNING })),
+                "a client recognises it by its reason"
+            );
             h.gate.release();
             let first = running.join().unwrap();
             assert_eq!(first.status, Status::Succeeded);
