@@ -79,9 +79,9 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 |---|---|---|---|
 | 1.1 | Draft decision 0011 | [x] | 3fadd94; headings diff vs template exit 0; status `proposed`; only 0011 under docs/decisions |
 | 1.2 | Check the draft against the spec and 0005–0010 | [x] | term loop prints no MISSING (boss re-ran); 29-term table in worker report; two calls for Rik (§13.6 reading, `sha2` edge) |
-| 2.1 | Revision history per instance | [ ] | |
-| 2.2 | `studio.set_properties` v2: the property-level check | [ ] | |
-| 2.3 | Conflict reports name the overlapping properties | [ ] | |
+| 2.1 | Revision history per instance | [~] | 8ce2fdd; `history` 14 passed, `revisions` 20+3 passed (Linux); Windows/macOS CI pending |
+| 2.2 | `studio.set_properties` v2: the property-level check | [~] | 7e819b7; `property_scope` 8 passed; 1.7 gate suites 16 + 8 passed unchanged (Linux); CI pending |
+| 2.3 | Conflict reports name the overlapping properties | [~] | 69202da, 9fa163f (mechanical), 80a5cf4 (SHA-256 digest); `revision_moved` tests pass; full suite 830 passed (Linux); CI pending |
 | 3.1 | `studio.read` v2: `changed_properties` and `since_revision` | [ ] | |
 | 3.2 | Front doors, schemas, docs | [ ] | |
 | 3.3 | The 1.11 test suite and equivalence | [ ] | |
@@ -138,4 +138,6 @@ Stated defaults, not yet settled by a person. Decision 0011 records each one, an
 | Date | Change | Why |
 |---|---|---|
 | 2026-12-19 | Plan created | Rik asked for a 1.11 plan and a boss loop that reviews its own PR with `deep-pr-review` (standard) and merges on ✅ |
+| 2026-12-19 | Rik accepted 0011 as written, including `sha2` in `adapters/studio`; amendments to 0005, 0007, 0010 applied (baa4f62) | Rik's decision card (Pacific day 2026-12-19) |
+| 2026-12-20 | Stage 2 clarifications built (in worker report): observed map keeps written keys at baseline values; `rebased_from` also set when an observed revision moves the write; rebase and observed warnings are separate; a late write whose own check finds a conflict is refused with it and drops nothing | Each refines 0011 rules 8–9 without changing a call of Rik's |
 | 2026-12-20 | Every review round, first and re-reviews, runs `deep-pr-review` in standard mode only; deep mode is never run | Rik's rule: "The first round of review should be standard thoroughness review NOT deep, do not run deep review under any circumstances." |
