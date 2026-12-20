@@ -493,7 +493,7 @@ fn mcp_tools_results_carry_the_envelope_and_is_error_follows_failed() {
         let envelope = structured(&read);
         assert_eq!(envelope["status"], "succeeded");
         assert!(
-            text(&read).starts_with("studio.read v1: succeeded"),
+            text(&read).starts_with("studio.read v2: succeeded"),
             "{read:?}"
         );
         let revision = envelope["output"]["revision"].as_str().unwrap().to_string();

@@ -134,7 +134,7 @@ mod tests {
         let result = OperationResult::from_json(
             &json!({
                 "envelope_version": 1,
-                "operation": { "name": "studio.set_properties", "version": 1 },
+                "operation": { "name": "studio.set_properties", "version": 2 },
                 "status": "failed",
                 "acknowledgement": "none",
                 "errors": [{

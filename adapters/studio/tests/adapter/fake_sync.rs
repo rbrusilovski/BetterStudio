@@ -101,6 +101,7 @@ async fn fake_sync_delivers_a_written_file_on_the_next_read() {
     );
     let folder = a
         .read(&ReadRequest {
+            since_revision: None,
             studio_id: STUDIO.into(),
             path: "ServerScriptService.Server".into(),
             properties: None,
@@ -217,6 +218,7 @@ async fn fake_sync_options_combine_with_other_scenarios() {
     // twins_matches still applies: inspect_instance lists both Twins.
     let e = a
         .read(&ReadRequest {
+            since_revision: None,
             studio_id: STUDIO.into(),
             path: "Workspace.FixtureLab.Twins.Twin".into(),
             properties: None,

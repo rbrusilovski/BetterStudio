@@ -92,6 +92,7 @@ impl Live {
     async fn read(&self, path: &str) -> Result<ReadOutput, OperationError> {
         self.adapter
             .read(&ReadRequest {
+                since_revision: None,
                 studio_id: self.studio_id.clone(),
                 path: path.into(),
                 properties: None,
@@ -395,6 +396,7 @@ async fn live_error_texts() {
     let made_up = live
         .adapter
         .read(&ReadRequest {
+            since_revision: None,
             studio_id: "00000000-0000-0000-0000-000000000000".into(),
             path: ROUND_TRIP.into(),
             properties: None,
@@ -410,6 +412,7 @@ async fn live_error_texts() {
     let missing_property = live
         .adapter
         .read(&ReadRequest {
+            since_revision: None,
             studio_id: live.studio_id.clone(),
             path: ROUND_TRIP.into(),
             properties: Some(vec!["NotARealProperty".into()]),

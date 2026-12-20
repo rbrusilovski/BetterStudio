@@ -12,6 +12,15 @@
 //! since a cut-off write can land a moment after an early read (D4); sooner, the read settles
 //! nothing and warns. A read of the same `uniqueId` in the same Studio settles a lost entry the
 //! same way.
+//!
+//! `studio.read` v2 (decision 0011 rule 11) also says **what** changed: `changed_properties`
+//! lists, through the one diff helper ([`crate::diff`]), each property that changed since the
+//! previous baseline (whenever `changed_since_last_read` is true), or since the `since_revision`
+//! the request names when that revision is still in the instance's history. A `since_revision`
+//! the history doesn't hold (aged out, before a dropped baseline, another instance's or another
+//! daemon run's) is a normal answer, `since_revision_unknown: true`, never an error. Every value
+//! in the list goes through the 1 KiB digest rule ([`crate::diff::digest_long_value`]). The read
+//! compares and records under one hold of the revisions lock.
 
 use std::time::Instant;
 
@@ -24,6 +33,7 @@ use serde_json::{Map, Value, json};
 
 use crate::StudioAdapter;
 use crate::contract::Feature;
+use crate::diff::{self, Changed};
 use crate::errors::{self, ReplyContext, ReplyKind};
 use crate::luau;
 use crate::revisions::{InDoubt, InstanceKey, SentProperty};
@@ -40,6 +50,48 @@ pub struct ReadRequest {
     /// The properties to return; all of them when absent. Every one must exist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub properties: Option<Vec<String>>,
+    /// A revision of this instance from an earlier read or write in this daemon run: the read
+    /// lists every property that changed since it in `changed_properties`. One the daemon no
+    /// longer holds (aged out, from before a dropped baseline, another instance's or another
+    /// daemon run's) gives `since_revision_unknown: true` and no list, never an error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_revision: Option<Revision>,
+}
+
+/// One property that changed, as `studio.read` lists it in `changed_properties` (decision 0011
+/// rule 11). A value whose compact JSON is longer than 1 KiB is `{"sha256", "bytes"}` instead of
+/// the value (rule 12).
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct PropertyChange {
+    /// The property, as `inspect_instance` names it (a `CFrame` is `<name>.Position` and
+    /// `<name>.Rotation`).
+    pub property: String,
+    /// Its value before; absent if it wasn't there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Value>,
+    /// Its value now; absent if it is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Value>,
+}
+
+/// `changed`'s properties as `changed_properties` lists them, through the 1 KiB digest rule;
+/// `None` when nothing changed.
+fn listed(changed: Changed) -> Option<Vec<PropertyChange>> {
+    if changed.is_empty() {
+        return None;
+    }
+    let digest = |v: Option<Value>| v.map(|v| diff::digest_long_value(&v));
+    Some(
+        changed
+            .properties
+            .into_iter()
+            .map(|p| PropertyChange {
+                property: p.property,
+                before: digest(p.before),
+                after: digest(p.after),
+            })
+            .collect(),
+    )
 }
 
 /// What `studio.read` returns.
@@ -61,6 +113,18 @@ pub struct ReadOutput {
     pub revision: Revision,
     /// Whether this run had read it before and found other values this time.
     pub changed_since_last_read: bool,
+    /// The properties that changed, sorted by name, each with its value before and after
+    /// (decision 0011 rule 11). Without `since_revision`: since the previous baseline, present
+    /// exactly when `changed_since_last_read` is true, covering the whole instance even when
+    /// `properties` names only some. With `since_revision`: since that revision, present when
+    /// anything changed since it. Values longer than 1 KiB are a SHA-256 digest (rule 12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_properties: Option<Vec<PropertyChange>>,
+    /// Present, as `true`, only when the request's `since_revision` isn't in this instance's
+    /// history (aged out, from before a dropped baseline, another instance's or another daemon
+    /// run's): nothing can be compared with it, so there is no `changed_properties`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub since_revision_unknown: bool,
     /// The instance as a resource: kind `studio_instance`.
     pub resource: ResourceRef,
     /// Present only on the read that settled a write whose outcome was unknown (decision 0010
@@ -356,57 +420,79 @@ impl StudioAdapter {
         let settle_after = self.connection().config().settle_after;
         let mut warnings = Vec::new();
         let mut settled = None;
-        let mut lost = None;
+        // The read compares and records under one hold of the revisions lock (decision 0011
+        // rule 11), so an in-doubt mark set between its check and its `observe` can't be cleared
+        // unsettled. Nothing below awaits.
+        let mut revisions = self.revisions();
+        // An in-doubt instance tracked at this path isn't the one found: it was replaced, so its
+        // write can't be settled and goes to the lost list (decision 0010 rule 10).
+        if let Some((old, tracked)) = revisions.find_path(studio_id, &instance.path)
+            && old != key
+            && tracked.in_doubt.is_some()
+            && revisions.replaced(studio_id, &old)
         {
-            let mut revisions = self.revisions();
-            // An in-doubt instance tracked at this path isn't the one found: it was replaced, so
-            // its write can't be settled and goes to the lost list (decision 0010 rule 10).
-            if let Some((old, tracked)) = revisions.find_path(studio_id, &instance.path)
-                && old != key
-                && tracked.in_doubt.is_some()
-                && revisions.replaced(studio_id, &old)
-            {
-                warnings.push(Warning {
-                    message: format!(
-                        "An earlier write to the instance that was at {} has an unknown outcome, and another instance is there now, so that write can't be settled: it is on the lost list.",
-                        instance.path
-                    ),
-                    resource: None,
-                });
-            }
-            let record = revisions
-                .current(studio_id, &key)
-                .and_then(|t| t.in_doubt.clone());
-            if let Some(record) = record {
-                match settle(&record, &instance.properties, started, settle_after) {
-                    Some(done) => settled = Some(done),
-                    None => {
-                        // Too early: nothing is settled, and the kept revision stands.
-                        warnings.push(too_early(&instance.path, &record, settle_after));
-                        let tracked = revisions.current(studio_id, &key).expect("just found");
-                        let output = ReadOutput {
-                            studio_id: studio_id.to_string(),
-                            changed_since_last_read: !crate::diff::diff(
-                                &tracked.baseline,
-                                &instance.properties,
-                            )
-                            .is_empty(),
-                            revision: tracked.revision.clone(),
-                            path: instance.path,
-                            class_name: instance.class,
-                            unique_id: instance.unique_id,
-                            properties,
-                            resource,
-                            settled: None,
-                        };
-                        return Ok((output, warnings));
-                    }
-                }
-            } else if let InstanceKey::UniqueId(uid) = &key {
-                lost = revisions.take_lost(studio_id, uid);
-            }
+            warnings.push(Warning {
+                message: format!(
+                    "An earlier write to the instance that was at {} has an unknown outcome, and another instance is there now, so that write can't be settled: it is on the lost list.",
+                    instance.path
+                ),
+                resource: None,
+            });
         }
-        let observed = self.revisions().observe(
+        // What `since_revision` compares against, looked up before this read adds an entry
+        // that could push it out of the history.
+        let since = request.since_revision.as_ref().map(|r| {
+            revisions
+                .map_at(studio_id, &key, r)
+                .map(|m| diff::diff(m, &instance.properties))
+        });
+        let since_revision_unknown = matches!(since, Some(None));
+        // Since the previous baseline, when there is one.
+        let since_baseline = revisions
+            .current(studio_id, &key)
+            .map(|t| diff::diff(&t.baseline, &instance.properties));
+        let changed_properties = |since_baseline: Option<Changed>| match since.clone() {
+            Some(since) => since.and_then(listed),
+            None => since_baseline.and_then(listed),
+        };
+        let record = revisions
+            .current(studio_id, &key)
+            .and_then(|t| t.in_doubt.clone());
+        let mut lost = None;
+        if let Some(record) = record {
+            match settle(&record, &instance.properties, started, settle_after) {
+                Some(done) => settled = Some(done),
+                None => {
+                    // Too early: nothing is settled, and the kept revision stands.
+                    warnings.push(too_early(&instance.path, &record, settle_after));
+                    let revision = revisions
+                        .current(studio_id, &key)
+                        .expect("just found")
+                        .revision
+                        .clone();
+                    drop(revisions);
+                    let output = ReadOutput {
+                        studio_id: studio_id.to_string(),
+                        changed_since_last_read: since_baseline
+                            .as_ref()
+                            .is_some_and(|c| !c.is_empty()),
+                        changed_properties: changed_properties(since_baseline),
+                        since_revision_unknown,
+                        revision,
+                        path: instance.path,
+                        class_name: instance.class,
+                        unique_id: instance.unique_id,
+                        properties,
+                        resource,
+                        settled: None,
+                    };
+                    return Ok((output, warnings));
+                }
+            }
+        } else if let InstanceKey::UniqueId(uid) = &key {
+            lost = revisions.take_lost(studio_id, uid);
+        }
+        let observed = revisions.observe(
             studio_id,
             key.clone(),
             &instance.path,
@@ -420,10 +506,11 @@ impl StudioAdapter {
                 Some(done) => settled = Some(done),
                 None => {
                     warnings.push(too_early(&instance.path, &lost.record, settle_after));
-                    self.revisions().mark_in_doubt(studio_id, &key, lost.record);
+                    revisions.mark_in_doubt(studio_id, &key, lost.record);
                 }
             }
         }
+        drop(revisions);
         let output = ReadOutput {
             studio_id: studio_id.to_string(),
             path: instance.path,
@@ -432,6 +519,11 @@ impl StudioAdapter {
             properties,
             revision: observed.revision,
             changed_since_last_read: observed.changed_since_last_read,
+            // `observe` found a change exactly when the diff since the baseline isn't empty.
+            changed_properties: changed_properties(
+                since_baseline.filter(|_| observed.changed_since_last_read),
+            ),
+            since_revision_unknown,
             resource,
             settled,
         };

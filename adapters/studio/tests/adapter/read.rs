@@ -7,6 +7,7 @@ use crate::support::{LogDir, STUDIO, adapter};
 
 fn request(path: &str) -> ReadRequest {
     ReadRequest {
+        since_revision: None,
         studio_id: STUDIO.into(),
         path: path.into(),
         properties: None,

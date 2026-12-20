@@ -43,6 +43,7 @@ fn adapter(scenario: &str, log: &LogDir) -> StudioAdapter {
 
 fn read_request() -> ReadRequest {
     ReadRequest {
+        since_revision: None,
         studio_id: STUDIO.into(),
         path: ROUND_TRIP.into(),
         properties: None,

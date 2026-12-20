@@ -250,7 +250,7 @@ mod tests {
         let probe = descriptor("studio.probe", &[]);
         let remembered = choice("<studio-id-1>");
 
-        let mut inv = Invocation::new("studio.read", 1, json!({ "path": "Workspace" })).unwrap();
+        let mut inv = Invocation::new("studio.read", 2, json!({ "path": "Workspace" })).unwrap();
         assert_eq!(
             fill_studio_id(&mut inv, Some(&read), Some(&remembered)),
             Filled::FromChoice("<studio-id-1>".into())
@@ -279,7 +279,7 @@ mod tests {
         assert_eq!(inv.input, json!({}));
 
         // No choice: nothing added.
-        let mut inv = Invocation::new("studio.read", 1, json!({ "path": "Workspace" })).unwrap();
+        let mut inv = Invocation::new("studio.read", 2, json!({ "path": "Workspace" })).unwrap();
         assert_eq!(
             fill_studio_id(&mut inv, Some(&read), None),
             Filled::NoChoice
@@ -310,7 +310,7 @@ mod tests {
         );
 
         // An operation the daemon didn't list: nothing added.
-        let mut inv = Invocation::new("studio.read", 1, json!({})).unwrap();
+        let mut inv = Invocation::new("studio.read", 2, json!({})).unwrap();
         assert_eq!(
             fill_studio_id(&mut inv, None, Some(&remembered)),
             Filled::NotRequired

@@ -1,10 +1,12 @@
-//! Property-level conflicts through the daemon (roadmap 1.11, decision 0011): the write side of
-//! stage 2. Each test runs the daemon's dispatcher in this process ([`support::harness`]) against
+//! Property-level conflicts through the daemon (roadmap 1.11, decision 0011): every case of the
+//! write side (stage 2), the read side (`studio.read` v2's `changed_properties` and
+//! `since_revision`, stage 3.1), and an in-doubt instance still refused first. Each test runs the daemon's dispatcher in this process ([`support::harness`]) against
 //! the fake Studio MCP server, whose `person_edit_at` option makes "a person's edit" to one
 //! property just before a given `inspect_instance` of the instance.
 //!
 //! Every refusal proves from the fake's log that no write template was sent; every success that
-//! exactly one was (decision 0011 rule 16). Every fake a test started is gone when it ends
+//! exactly one was (decision 0011 rule 16). Every read proves it made exactly the two calls
+//! `studio.read` v1 made (`inspect_instance`, `search_game_tree`) and no `execute_luau`. Every fake a test started is gone when it ends
 //! ([`Harness::finish`]).
 //!
 //! Run them with `cargo test -p betterstudio-core --locked --test property_diffing`.
@@ -16,7 +18,8 @@ use betterstudio_protocol::{
     ChangeState, ConflictReason, ConflictReport, ErrorCode, OperationResult, Revision, Status,
 };
 use serde_json::{Value, json};
-use support::harness::{Harness, ROUND_TRIP, STUDIO};
+use std::time::Duration;
+use support::harness::{Harness, Options, ROUND_TRIP, SCRIPT_STUDIO, STUDIO};
 
 /// What the write template's line in the fake's log looks like.
 const LUAU_WRITE: &str = "luau set_properties";
@@ -530,5 +533,290 @@ fn revision_moved_a_long_value_in_the_report_is_not_its_text() {
         "no long text anywhere in the result"
     );
     assert_eq!(h.log.count(LUAU_WRITE), 0, "nothing sent");
+    h.finish();
+}
+
+// ----- Stage 3.1: `studio.read` v2, `changed_properties` and `since_revision` -----
+
+/// A `studio.read` of `path` with `extra` input fields (`properties`, `since_revision`), checked
+/// to succeed.
+fn read_with(h: &Harness, path: &str, extra: Value) -> OperationResult {
+    let mut input = json!({ "studio_id": STUDIO, "path": path });
+    if let (Value::Object(fields), Value::Object(extra)) = (&mut input, extra) {
+        fields.extend(extra);
+    }
+    let (result, _) = h.run("studio.read", input);
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    result
+}
+
+fn output(result: &OperationResult) -> &Value {
+    result.output.as_ref().unwrap()
+}
+
+/// The read's `changed_properties` names, or `None` when it has no list.
+fn changed_names(result: &OperationResult) -> Option<Vec<String>> {
+    output(result).get("changed_properties").map(|list| {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["property"].as_str().unwrap().to_string())
+            .collect()
+    })
+}
+
+/// The `changed_properties` entry for `property`.
+fn change_of<'a>(result: &'a OperationResult, property: &str) -> &'a Value {
+    output(result)["changed_properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["property"] == property)
+        .unwrap_or_else(|| panic!("no change of {property}: {result:#?}"))
+}
+
+/// `reads` reads (and nothing else) made exactly the calls a read makes: one `inspect_instance`
+/// and one `search_game_tree` each, and no `execute_luau` (decision 0011 rule 11: as v1).
+fn read_calls_only(h: &Harness, reads: usize) {
+    assert_eq!(h.log.count("tools/call inspect_instance"), reads);
+    assert_eq!(h.log.count("tools/call search_game_tree"), reads);
+    assert_eq!(
+        h.log.count("tools/call execute_luau"),
+        0,
+        "{:#?}",
+        h.log.lines()
+    );
+}
+
+/// A first read has no list and isn't "changed"; a read that finds the same values keeps the
+/// revision and has no list either.
+#[test]
+fn changed_properties_first_and_unchanged_reads_have_no_list() {
+    let h = Harness::new("normal", &[]);
+    let first = read(&h);
+    assert_eq!(output(&first)["changed_since_last_read"], false);
+    assert_eq!(changed_names(&first), None);
+    assert!(output(&first).get("since_revision_unknown").is_none());
+    let again = read(&h);
+    assert_eq!(
+        revision_of(&again),
+        revision_of(&first),
+        "same values, same revision"
+    );
+    assert_eq!(output(&again)["changed_since_last_read"], false);
+    assert_eq!(changed_names(&again), None);
+    read_calls_only(&h, 2);
+    h.finish();
+}
+
+/// A person's edit to two properties: the next read lists both, sorted, with each one's value
+/// before (the previous baseline) and after (what Studio has now), even when the request asks
+/// for another property only: the revision covers the whole instance.
+#[test]
+fn changed_properties_a_persons_edit_to_two_properties_lists_both() {
+    let scenario = format!(
+        "normal,person_edit_at=2:{ROUND_TRIP}:Size=8;1;2,person_edit_at=2:{ROUND_TRIP}:Color={PERSON_COLOR}"
+    );
+    let h = Harness::new(&scenario, &[]);
+    let first = read(&h);
+    let then = output(&first)["properties"].clone();
+    let second = read_with(&h, ROUND_TRIP, json!({ "properties": ["Transparency"] }));
+    assert_eq!(output(&second)["changed_since_last_read"], true);
+    assert_ne!(revision_of(&second), revision_of(&first));
+    assert_eq!(
+        output(&second)["properties"].as_object().unwrap().len(),
+        1,
+        "the requested property only"
+    );
+    assert_eq!(changed_names(&second).unwrap(), ["Color", "Size"]);
+    let color = change_of(&second, "Color");
+    assert_eq!(color["before"], then["Color"]);
+    assert_eq!(color["after"], json!(PERSON_COLOR_READ));
+    let size = change_of(&second, "Size");
+    assert_eq!(size["before"], then["Size"]);
+    assert_eq!(size["after"], json!("8, 1, 2"));
+    // Nothing changed since: the next read has no list.
+    assert_eq!(changed_names(&read(&h)), None);
+    read_calls_only(&h, 3);
+    h.finish();
+}
+
+/// `since_revision` two revisions back lists the union of both edits, each with its value at
+/// that revision; without it the read lists only the latest edit. Naming the current revision
+/// lists nothing and isn't unknown.
+#[test]
+fn changed_properties_since_revision_two_back_lists_the_union() {
+    let scenario = format!(
+        "normal,person_edit_at=2:{ROUND_TRIP}:Color={PERSON_COLOR},person_edit_at=3:{ROUND_TRIP}:Size=8;1;2,person_edit_at=4:{ROUND_TRIP}:Name=Moved"
+    );
+    let h = Harness::new(&scenario, &[]);
+    let first = read(&h);
+    let then = output(&first)["properties"].clone();
+    let r1 = revision_of(&first);
+    let second = read(&h);
+    assert_eq!(changed_names(&second).unwrap(), ["Color"]);
+    let third = read_with(&h, ROUND_TRIP, json!({ "since_revision": r1.as_str() }));
+    assert_eq!(output(&third)["changed_since_last_read"], true);
+    assert_eq!(changed_names(&third).unwrap(), ["Color", "Size"]);
+    assert_eq!(change_of(&third, "Color")["before"], then["Color"]);
+    assert_eq!(change_of(&third, "Size")["before"], then["Size"]);
+    assert_eq!(change_of(&third, "Size")["after"], json!("8, 1, 2"));
+    assert!(output(&third).get("since_revision_unknown").is_none());
+    // Without since_revision: only what changed since the last read.
+    let fourth = read(&h);
+    assert_eq!(changed_names(&fourth).unwrap(), ["Name"]);
+    // The current revision: nothing changed since it.
+    let current = revision_of(&fourth);
+    let fifth = read_with(
+        &h,
+        ROUND_TRIP,
+        json!({ "since_revision": current.as_str() }),
+    );
+    assert_eq!(revision_of(&fifth), current);
+    assert_eq!(changed_names(&fifth), None);
+    assert!(output(&fifth).get("since_revision_unknown").is_none());
+    read_calls_only(&h, 5);
+    h.finish();
+}
+
+/// A `since_revision` the history doesn't hold is a normal answer, `since_revision_unknown:
+/// true` and no list, never an error: aged out (16 newer revisions), another daemon run's,
+/// another instance's, and one named on a first read.
+#[test]
+fn changed_properties_an_unknown_since_revision_is_an_answer_not_an_error() {
+    let h = Harness::new("normal", &[]);
+    let baseplate = revision_of(&read_with(&h, "Workspace.Baseplate", json!({})));
+    let first = read_with(
+        &h,
+        ROUND_TRIP,
+        json!({ "since_revision": baseplate.as_str() }),
+    );
+    assert_eq!(
+        output(&first)["since_revision_unknown"],
+        true,
+        "a first read"
+    );
+    assert_eq!(changed_names(&first), None);
+    let r1 = revision_of(&first);
+    for i in 0..16 {
+        let t = f64::from(i + 1) / 32.0;
+        succeeded(&write(&h, json!({ "Transparency": t }), None, None, false));
+    }
+    let other_run = "studio:0123456789abcdef0123456789abcdef:1";
+    for (since, what) in [
+        (r1.as_str(), "aged out"),
+        (other_run, "another daemon run's"),
+        (baseplate.as_str(), "another instance's"),
+    ] {
+        let result = read_with(&h, ROUND_TRIP, json!({ "since_revision": since }));
+        assert_eq!(output(&result)["since_revision_unknown"], true, "{what}");
+        assert_eq!(changed_names(&result), None, "{what}");
+        assert!(result.errors.is_empty(), "{what}: {result:#?}");
+    }
+    assert_eq!(h.log.count(LUAU_WRITE), 16, "the reads sent no write");
+    h.finish();
+}
+
+/// Decision 0011 rule 12: a value over 1 KiB in `changed_properties` is its SHA-256 digest and
+/// length, never the text; a short value on the other side is itself.
+#[test]
+fn changed_properties_a_long_value_is_a_digest() {
+    let long = "z".repeat(2000);
+    let scenario = format!("normal,person_edit_at=2:{ROUND_TRIP}:MaterialVariant={long}");
+    let h = Harness::new(&scenario, &[]);
+    read(&h);
+    let second = read(&h);
+    let change = change_of(&second, "MaterialVariant");
+    assert_eq!(change["before"], json!(""));
+    let after = &change["after"];
+    assert_eq!(after["bytes"], json!(2002), "{after}");
+    let sha = after["sha256"].as_str().expect("a sha256 digest");
+    assert_eq!(sha.len(), 64, "{sha}");
+    assert_eq!(after.as_object().map(|o| o.len()), Some(2), "{after}");
+    let list = serde_json::to_string(&output(&second)["changed_properties"]).unwrap();
+    assert!(!list.contains(&"z".repeat(100)), "{list}");
+    read_calls_only(&h, 2);
+    h.finish();
+}
+
+/// Phase 3.1's completion check: a read of a script instance whose `Source` a person replaced
+/// lists `Source` in `changed_properties` as a digest only, so no script text beyond the digest
+/// rule reaches the new field.
+#[test]
+fn changed_properties_a_scripts_source_is_never_listed_as_text() {
+    let text = format!("-- a person's script\n{}", "local x = 1\n".repeat(200));
+    let scenario = format!("normal,person_edit_at=2:{SCRIPT_STUDIO}:Source={text}");
+    let h = Harness::new(&scenario, &[]);
+    read_with(&h, SCRIPT_STUDIO, json!({}));
+    let second = read_with(&h, SCRIPT_STUDIO, json!({}));
+    assert_eq!(changed_names(&second).unwrap(), ["Source"]);
+    let change = change_of(&second, "Source");
+    assert!(change["after"]["sha256"].is_string(), "{change}");
+    let list = serde_json::to_string(&output(&second)["changed_properties"]).unwrap();
+    assert!(!list.contains("local x = 1"), "{list}");
+    assert!(!list.contains("a person's script"), "{list}");
+    read_calls_only(&h, 2);
+    h.finish();
+}
+
+// ----- 0010 rule 4's order: in doubt is still checked first -----
+
+/// Decision 0011 rule 16 and 0010 rule 4 (a): an instance in doubt refuses every write as
+/// `in_doubt` before the per-property check, whether that check would rebase the write (an
+/// unrelated property) or refuse it as `properties_changed` (a property changed since). Nothing
+/// is sent after the cut-off write.
+#[test]
+fn in_doubt_is_still_refused_before_the_per_property_check() {
+    let scenario = format!(
+        "write_applies_then_hangs,down_in=2,person_edit_at=2:{ROUND_TRIP}:Color={PERSON_COLOR}"
+    );
+    let h = Harness::with(Options {
+        scenario: &scenario,
+        world: true,
+        configure: |config| {
+            config.call_timeout = Duration::from_secs(5);
+            config.recovery_budget = Duration::from_secs(10);
+            config.second_readback_after = Duration::from_millis(100);
+            config.settle_after = Duration::from_millis(300);
+        },
+        ..Options::default()
+    });
+    let first = revision_of(&read(&h));
+    let second = revision_of(&read(&h));
+    assert_ne!(first, second, "the person's Color edit moved it");
+    let cut_off = write(
+        &h,
+        json!({ "Transparency": 0.5 }),
+        Some(&second),
+        None,
+        false,
+    );
+    assert_eq!(
+        cut_off.changes[0].state,
+        ChangeState::Unknown,
+        "{cut_off:#?}"
+    );
+    assert_eq!(h.log.count(LUAU_WRITE), 1);
+
+    for (properties, would_be) in [(size(), "rebased"), (color(), "properties_changed")] {
+        let result = write(&h, properties, Some(&first), None, false);
+        assert_eq!(result.status, Status::Failed, "{would_be}: {result:#?}");
+        let report = ConflictReport::of_error(&result.errors[0]).expect("a conflict report");
+        assert_eq!(
+            report.reason,
+            ConflictReason::InDoubt,
+            "{would_be}: {report:#?}"
+        );
+        assert_eq!(
+            report.current_revision.as_ref(),
+            Some(&second),
+            "{would_be}"
+        );
+    }
+    assert_eq!(
+        h.log.count(LUAU_WRITE),
+        1,
+        "nothing sent after the cut-off write"
+    );
     h.finish();
 }

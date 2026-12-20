@@ -128,7 +128,9 @@ impl Handler for StudioProbe {
     }
 }
 
-/// `studio.read`: one instance's properties, with a revision (0007 rules 8 and 9).
+/// `studio.read` v2: one instance's properties, with a revision (0007 rules 8 and 9), and which
+/// properties changed since the last read or a named revision (decision 0011 rule 11). v1 is
+/// removed.
 #[derive(Debug, Clone, Copy)]
 pub struct StudioRead;
 
@@ -139,12 +141,16 @@ impl Handler for StudioRead {
     fn info(&self) -> OperationInfo {
         OperationInfo {
             name: "studio.read",
-            version: 1,
+            version: 2,
             description: "Reads one instance's properties by dot path in a named Studio, records \
                           them as the baseline later writes are checked against, and returns its \
-                          revision. A path that names more than one instance is refused. On an \
-                          instance whose last write was cut off, also says per property whether \
-                          that write landed (settled).",
+                          revision. When anything changed since the last read, lists each changed \
+                          property with its value before and after (changed_properties); with \
+                          since_revision, lists what changed since that revision instead, or says \
+                          since_revision_unknown when this daemon run no longer holds it. A path \
+                          that names more than one instance is refused. On an instance whose last \
+                          write was cut off, also says per property whether that write landed \
+                          (settled).",
             side_effects: SideEffects::ReadOnly,
             duration: DurationClass::Instant,
             cost: "Two calls to Studio's MCP server (inspect_instance, search_game_tree); no undo \

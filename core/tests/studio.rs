@@ -53,9 +53,10 @@ async fn control(address: &TestAddress) -> ControlClient {
 }
 
 async fn read(client: &mut Client, studio_id: &str, path: &str) -> OperationResult {
-    call(
+    call_version(
         client,
         "studio.read",
+        2,
         json!({ "studio_id": studio_id, "path": path }),
     )
     .await
@@ -631,9 +632,10 @@ async fn conflict_report_of(
     assert_eq!(report.next.input.path, path);
     assert!(report.script.is_none());
     // `next` is a read that works: the agent can run it as it stands.
-    let next = call(
+    let next = call_version(
         c,
         report.next.operation.as_str(),
+        2,
         serde_json::to_value(&report.next.input).unwrap(),
     )
     .await;

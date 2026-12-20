@@ -603,6 +603,7 @@ impl Diag {
 
 fn request(studio_id: &str) -> ReadRequest {
     ReadRequest {
+        since_revision: None,
         studio_id: studio_id.to_string(),
         path: ROUND_TRIP.into(),
         properties: None,

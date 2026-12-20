@@ -35,6 +35,7 @@ fn transparency(t: f64) -> SetPropertiesRequest {
 
 async fn read(a: &StudioAdapter, path: &str) -> Revision {
     a.read(&ReadRequest {
+        since_revision: None,
         studio_id: STUDIO.into(),
         path: path.into(),
         properties: None,
@@ -673,6 +674,7 @@ async fn write_to_an_instance_without_a_unique_id_is_not_writable_and_sends_noth
     let a = adapter("no_unique_id", &log);
     let read = a
         .read(&ReadRequest {
+            since_revision: None,
             studio_id: STUDIO.into(),
             path: ROUND_TRIP.into(),
             properties: None,

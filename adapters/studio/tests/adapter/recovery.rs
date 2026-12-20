@@ -45,6 +45,7 @@ fn transparency(t: f64) -> SetPropertiesRequest {
 
 async fn read(a: &StudioAdapter) -> betterstudio_adapter_studio::ReadOutput {
     a.read(&ReadRequest {
+        since_revision: None,
         studio_id: STUDIO.into(),
         path: ROUND_TRIP.into(),
         properties: None,
