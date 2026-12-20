@@ -4,12 +4,21 @@
 //! - **Append-only:** triggers refuse every `UPDATE` and `DELETE` on `project`, `evidence`,
 //!   `tested` and `stale` (`schema.sql`). Only `running` rows are ever deleted.
 //! - **Opening:** each call opens its own connection and closes it, so nothing holds the project
-//!   folder open on Windows. Before SQLite sees the file, `.betterstudio` must be a real folder,
-//!   and `evidence.db` and its rollback journal `evidence.db-journal`, where they exist, regular
-//!   files: a link, a junction or a folder is refused on every OS, because SQLite's no-follow
-//!   flag (also set) does nothing on Windows, and SQLite rolls a hot journal back into the file
-//!   before any check of ours runs. Then `trusted_schema=OFF`, `synchronous=FULL` and
-//!   `journal_mode=DELETE`, and each use waits at most 2 s in all for other connections' locks.
+//!   folder open on Windows. SQLite acts on some files on its first read, before any check of
+//!   ours could run, and its no-follow flag (also set) does nothing on Windows, so before SQLite
+//!   sees anything:
+//!   - `.betterstudio` must be a real folder, and `evidence.db` and its rollback journal
+//!     `evidence.db-journal`, where they exist, regular files. A link, a junction or a folder is
+//!     refused on every OS.
+//!   - Nothing may be at `evidence.db-wal` or `evidence.db-shm`: the store never uses a
+//!     write-ahead log, and SQLite would open both and replay the log.
+//!   - A journal may not name a super-journal, a path SQLite would read and maybe delete.
+//!   - A non-empty file's header must be SQLite's, in rollback-journal mode, with our
+//!     `application_id` and `user_version`.
+//!
+//!   A regular hot journal is still rolled back: that is SQLite's crash recovery. Then
+//!   `trusted_schema=OFF`, `cell_size_check=ON`, `synchronous=FULL` and `journal_mode=DELETE`,
+//!   and each use waits at most 2 s in all for other connections' locks.
 //! - **Checking:** before anything else runs, an existing file's `application_id`,
 //!   `user_version`, whole schema and project ID must be ours; otherwise the call fails and the
 //!   file is left as it is. BetterStudio never repairs, moves or deletes it.
@@ -19,8 +28,8 @@
 //! Errors name `.betterstudio/evidence.db`, never an absolute path.
 
 use std::fmt;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -38,6 +47,13 @@ use serde_json::Value;
 pub const EVIDENCE_FILE: &str = "evidence.db";
 /// SQLite's rollback journal for [`EVIDENCE_FILE`], beside it.
 const JOURNAL_FILE: &str = "evidence.db-journal";
+/// SQLite's write-ahead log and its shared memory, which the store never uses.
+const WAL_FILE: &str = "evidence.db-wal";
+const SHM_FILE: &str = "evidence.db-shm";
+/// The first 16 bytes of every SQLite database.
+const HEADER_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+/// The last 8 bytes of a rollback journal that names a super-journal (and its first 8).
+const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
 /// How errors name the file: relative to the project folder, never an absolute path.
 const SHOWN: &str = ".betterstudio/evidence.db";
 /// `PRAGMA application_id`: "BSEV".
@@ -128,8 +144,9 @@ pub struct Page {
 /// path. In every case the file was left as it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreError {
-    /// `.betterstudio` isn't a real folder, or `evidence.db` or its journal isn't a regular file
-    /// (a link, a junction or a folder), so SQLite was never given the file.
+    /// `.betterstudio` isn't a real folder, or `evidence.db` or a file SQLite keeps beside it
+    /// (its journal, or a write-ahead log) is a link, a junction or the wrong kind of entry, so
+    /// SQLite was never given the file.
     UnsafeFolder,
     /// The file belongs to another project.
     WrongProject,
@@ -148,8 +165,8 @@ impl fmt::Display for StoreError {
         match self {
             StoreError::UnsafeFolder => write!(
                 f,
-                "{SHOWN} wasn't opened: .betterstudio, the file or its journal is a link or the \
-                 wrong kind of entry"
+                "{SHOWN} wasn't opened: .betterstudio, the file or a file beside it is a link or \
+                 the wrong kind of entry"
             ),
             StoreError::WrongProject => write!(f, "{SHOWN} belongs to another project"),
             StoreError::Damaged(why) => write!(
@@ -172,28 +189,26 @@ impl fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
-impl From<rusqlite::Error> for StoreError {
-    fn from(err: rusqlite::Error) -> Self {
-        match err.sqlite_error_code() {
-            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => StoreError::Busy,
-            Some(ErrorCode::DatabaseCorrupt) => {
-                StoreError::Damaged("SQLite found it malformed".to_string())
-            }
-            Some(ErrorCode::NotADatabase) => {
-                StoreError::Damaged("it isn't an SQLite database".to_string())
-            }
-            _ => StoreError::Io(match err {
-                // SQLite's description of the code, never rusqlite's message, which names the
-                // full path when the file can't be opened.
-                rusqlite::Error::SqliteFailure(code, _) => format!(
-                    "{} (SQLite error {})",
-                    rusqlite::ffi::code_to_str(code.extended_code.into()),
-                    code.extended_code
-                ),
-                rusqlite::Error::InvalidPath(_) => "its path can't be given to SQLite".to_string(),
-                other => other.to_string(),
-            }),
+/// A SQLite failure as a [`StoreError`]. Never uses rusqlite's message, which names the full
+/// path when the file can't be opened: only SQLite's description of the code.
+fn sqlite_error(err: rusqlite::Error) -> StoreError {
+    match err.sqlite_error_code() {
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => StoreError::Busy,
+        Some(ErrorCode::DatabaseCorrupt) => {
+            StoreError::Damaged("SQLite found it malformed".to_string())
         }
+        Some(ErrorCode::NotADatabase) => {
+            StoreError::Damaged("it isn't an SQLite database".to_string())
+        }
+        _ => StoreError::Io(match err {
+            rusqlite::Error::SqliteFailure(code, _) => format!(
+                "{} (SQLite error {})",
+                rusqlite::ffi::code_to_str(code.extended_code.into()),
+                code.extended_code
+            ),
+            rusqlite::Error::InvalidPath(_) => "its path can't be given to SQLite".to_string(),
+            _ => "an SQLite call failed".to_string(),
+        }),
     }
 }
 
@@ -221,7 +236,9 @@ impl EvidenceStore {
     /// file when it doesn't exist.
     pub fn record(&self, batch: &Batch) -> Result<(), StoreError> {
         let (mut conn, file) = self.open_or_create()?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sqlite_error)?;
         if self.check(&tx, &file)? == Found::Empty {
             self.create(&tx)?;
         }
@@ -241,10 +258,10 @@ impl EvidenceStore {
             insert(&tx, record)?;
         }
         if let Some(note) = batch.finished {
-            tx.execute("DELETE FROM running WHERE id = ?1", [note])?;
+            tx.execute("DELETE FROM running WHERE id = ?1", [note])
+                .map_err(sqlite_error)?;
         }
-        tx.commit()?;
-        Ok(())
+        tx.commit().map_err(sqlite_error)
     }
 
     /// The record with `id`, or `None` when the store doesn't hold it. Never creates the file.
@@ -252,7 +269,7 @@ impl EvidenceStore {
         let Some((mut conn, file)) = self.open_existing()? else {
             return Ok(None);
         };
-        let tx = conn.transaction()?;
+        let tx = conn.transaction().map_err(sqlite_error)?;
         if self.check(&tx, &file)? == Found::Empty {
             return Ok(None);
         }
@@ -263,7 +280,8 @@ impl EvidenceStore {
                 [id.as_str()],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .optional()?;
+            .optional()
+            .map_err(sqlite_error)?;
         row.map(|(record, mark)| stored(&record, mark.as_deref()))
             .transpose()
     }
@@ -277,27 +295,33 @@ impl EvidenceStore {
         let Some((mut conn, file)) = self.open_existing()? else {
             return Ok(nothing);
         };
-        let tx = conn.transaction()?;
+        let tx = conn.transaction().map_err(sqlite_error)?;
         if self.check(&tx, &file)? == Found::Empty {
             return Ok(nothing);
         }
         let result = filter.result.map(word).transpose()?;
         let file = filter.file.as_deref().map(fold_file);
-        let total: i64 = tx.query_row(
-            &format!("SELECT count(*) FROM evidence e {MATCHES}"),
-            params![result, file],
-            |row| row.get(0),
-        )?;
-        let mut statement = tx.prepare(&format!(
-            "SELECT e.record, s.mark FROM evidence e LEFT JOIN stale s ON s.evidence = e.seq \
-             {MATCHES} ORDER BY e.seq DESC LIMIT ?3"
-        ))?;
-        let rows = statement.query_map(params![result, file, filter.limit], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-        })?;
+        let total: i64 = tx
+            .query_row(
+                &format!("SELECT count(*) FROM evidence e {MATCHES}"),
+                params![result, file],
+                |row| row.get(0),
+            )
+            .map_err(sqlite_error)?;
+        let mut statement = tx
+            .prepare(&format!(
+                "SELECT e.record, s.mark FROM evidence e LEFT JOIN stale s ON s.evidence = e.seq \
+                 {MATCHES} ORDER BY e.seq DESC LIMIT ?3"
+            ))
+            .map_err(sqlite_error)?;
+        let rows = statement
+            .query_map(params![result, file, filter.limit], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .map_err(sqlite_error)?;
         let mut entries = Vec::new();
         for row in rows {
-            let (record, mark) = row?;
+            let (record, mark) = row.map_err(sqlite_error)?;
             entries.push(stored(&record, mark.as_deref())?);
         }
         Ok(Page {
@@ -312,7 +336,9 @@ impl EvidenceStore {
         let Some((mut conn, file)) = self.open_existing()? else {
             return Ok(());
         };
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sqlite_error)?;
         if self.check(&tx, &file)? == Found::Empty {
             return Ok(());
         }
@@ -320,13 +346,14 @@ impl EvidenceStore {
             "INSERT INTO stale (evidence, mark) SELECT e.seq, ?2 FROM evidence e WHERE e.id = ?1 \
              AND NOT EXISTS (SELECT 1 FROM stale s WHERE s.evidence = e.seq)",
             params![id.as_str(), mark_json(mark)?],
-        )?;
-        tx.commit()?;
-        Ok(())
+        )
+        .map_err(sqlite_error)?;
+        tx.commit().map_err(sqlite_error)
     }
 
-    /// Checks the folder, the file and its journal without opening anything (module docs).
-    /// `None` when the folder doesn't exist; otherwise the file's path and whether it exists.
+    /// Checks the folder and every file SQLite would touch, without giving SQLite anything
+    /// (module docs). `None` when the folder doesn't exist; otherwise the file's path and
+    /// whether it exists.
     fn locate(&self) -> Result<Option<(PathBuf, bool)>, StoreError> {
         match fs::symlink_metadata(&self.config_dir) {
             Ok(meta) if meta.is_dir() => {}
@@ -351,7 +378,15 @@ impl EvidenceStore {
             .join(name);
         let file = folder.join(EVIDENCE_FILE);
         let exists = regular_or_absent(&file)?;
-        regular_or_absent(&folder.join(JOURNAL_FILE))?;
+        let journal = folder.join(JOURNAL_FILE);
+        if regular_or_absent(&journal)? {
+            refuse_super_journal(&journal)?;
+        }
+        refuse_wal_file(&folder.join(WAL_FILE))?;
+        refuse_wal_file(&folder.join(SHM_FILE))?;
+        if exists {
+            check_header(&file)?;
+        }
         Ok(Some((file, exists)))
     }
 
@@ -378,7 +413,9 @@ impl EvidenceStore {
     fn check(&self, conn: &Connection, file: &Path) -> Result<Found, StoreError> {
         // The transaction's first read takes its lock (rolling back a hot journal first), so no
         // other connection can change the file from here on.
-        let pages: i64 = conn.pragma_query_value(None, "page_count", |row| row.get(0))?;
+        let pages: i64 = conn
+            .pragma_query_value(None, "page_count", |row| row.get(0))
+            .map_err(sqlite_error)?;
         // A write transaction counts the page 1 SQLite makes in memory for an empty file, so an
         // empty file is told by its length too.
         let length = fs::symlink_metadata(file)
@@ -387,14 +424,19 @@ impl EvidenceStore {
         if pages == 0 || length == 0 {
             return Ok(Found::Empty);
         }
-        let application_id: i64 =
-            conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
+        // check_header looked at these before SQLite opened the file; a hot journal SQLite has
+        // rolled back since may have changed them.
+        let application_id: i64 = conn
+            .pragma_query_value(None, "application_id", |row| row.get(0))
+            .map_err(sqlite_error)?;
         if application_id != APPLICATION_ID {
             return Err(StoreError::Damaged(
                 "it isn't a BetterStudio evidence file".to_string(),
             ));
         }
-        let format: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let format: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(sqlite_error)?;
         if format > FORMAT {
             return Err(StoreError::NewerFormat(format));
         }
@@ -406,10 +448,13 @@ impl EvidenceStore {
                 "its tables, indexes or triggers aren't the ones BetterStudio makes".to_string(),
             ));
         }
-        let mut statement = conn.prepare("SELECT id FROM project")?;
+        let mut statement = conn
+            .prepare("SELECT id FROM project")
+            .map_err(sqlite_error)?;
         let ids = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
+            .query_map([], |row| row.get::<_, String>(0))
+            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+            .map_err(sqlite_error)?;
         match ids.as_slice() {
             [id] if id == self.project.as_str() => Ok(Found::Ours),
             [_] => Err(StoreError::WrongProject),
@@ -421,13 +466,16 @@ impl EvidenceStore {
 
     /// Makes an empty file this project's store, inside the caller's transaction.
     fn create(&self, tx: &Transaction<'_>) -> Result<(), StoreError> {
-        tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-        tx.pragma_update(None, "user_version", FORMAT)?;
-        tx.execute_batch(SCHEMA)?;
-        tx.execute(
-            "INSERT INTO project (id) VALUES (?1)",
-            [self.project.as_str()],
-        )?;
+        tx.pragma_update(None, "application_id", APPLICATION_ID)
+            .and_then(|()| tx.pragma_update(None, "user_version", FORMAT))
+            .and_then(|()| tx.execute_batch(SCHEMA))
+            .and_then(|()| {
+                tx.execute(
+                    "INSERT INTO project (id) VALUES (?1)",
+                    [self.project.as_str()],
+                )
+            })
+            .map_err(sqlite_error)?;
         Ok(())
     }
 }
@@ -454,6 +502,92 @@ fn regular_or_absent(path: &Path) -> Result<bool, StoreError> {
     }
 }
 
+/// Refuses anything at `path`, the write-ahead log or its shared memory: the store always uses
+/// `journal_mode=DELETE`, so it never leaves either, and SQLite would open them (following links,
+/// on Windows) and replay the log before any check of ours. A link or junction is
+/// [`StoreError::UnsafeFolder`], anything else [`StoreError::Damaged`].
+fn refuse_wal_file(path: &Path) -> Result<(), StoreError> {
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(io_error("check the files in .betterstudio", &err)),
+        Ok(meta) if meta.file_type().is_symlink() => Err(StoreError::UnsafeFolder),
+        Ok(_) => Err(StoreError::Damaged(
+            "a write-ahead log, which BetterStudio never writes, is beside it".to_string(),
+        )),
+    }
+}
+
+/// Refuses a journal that names a super-journal: rolling it back, SQLite would check that path,
+/// read it and maybe delete it, wherever it is. A journal of one database never names one.
+fn refuse_super_journal(journal: &Path) -> Result<(), StoreError> {
+    let reading = |err: io::Error| io_error("read .betterstudio/evidence.db-journal", &err);
+    let mut opened = File::open(journal).map_err(reading)?;
+    let length = opened.metadata().map_err(reading)?.len();
+    if length < 16 {
+        return Ok(());
+    }
+    // The journal's last 16 bytes: the name's length, its checksum, then the journal magic.
+    let mut tail = [0u8; 16];
+    opened.seek(SeekFrom::End(-16)).map_err(reading)?;
+    opened.read_exact(&mut tail).map_err(reading)?;
+    if tail[8..] == JOURNAL_MAGIC && tail[..4] != [0; 4] {
+        return Err(StoreError::Damaged(
+            "its journal names another journal file".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Checks SQLite's 100-byte header of a non-empty file before SQLite opens it: SQLite acts on
+/// some of it on its first read (a write-ahead-log file opens `-wal` and `-shm`) before any check
+/// of ours could run. An empty file is one SQLite has just made, and passes.
+fn check_header(file: &Path) -> Result<(), StoreError> {
+    let reading = |err: io::Error| io_error("read .betterstudio/evidence.db", &err);
+    let mut opened = File::open(file).map_err(reading)?;
+    if opened.metadata().map_err(reading)?.len() == 0 {
+        return Ok(());
+    }
+    let mut header = [0u8; 100];
+    if let Err(err) = opened.read_exact(&mut header) {
+        return Err(if err.kind() == io::ErrorKind::UnexpectedEof {
+            StoreError::Damaged("it is cut short".to_string())
+        } else {
+            reading(err)
+        });
+    }
+    let number = |at: usize| {
+        i64::from(i32::from_be_bytes([
+            header[at],
+            header[at + 1],
+            header[at + 2],
+            header[at + 3],
+        ]))
+    };
+    if header[..16] != HEADER_MAGIC[..] {
+        return Err(StoreError::Damaged(
+            "it isn't an SQLite database".to_string(),
+        ));
+    }
+    if number(68) != APPLICATION_ID {
+        return Err(StoreError::Damaged(
+            "it isn't a BetterStudio evidence file".to_string(),
+        ));
+    }
+    let format = number(60);
+    if format > FORMAT {
+        return Err(StoreError::NewerFormat(format));
+    }
+    if header[18] != 1 || header[19] != 1 {
+        return Err(StoreError::Damaged(
+            "it is in write-ahead-log mode, which BetterStudio never uses".to_string(),
+        ));
+    }
+    if format != FORMAT {
+        return Err(StoreError::Damaged(format!("it says format {format}")));
+    }
+    Ok(())
+}
+
 /// Opens `file` with the store's flags and settings. Without `create`, a missing file isn't
 /// made.
 fn open(file: &Path, create: bool) -> Result<Connection, StoreError> {
@@ -466,14 +600,19 @@ fn open(file: &Path, create: bool) -> Result<Connection, StoreError> {
     // SQLite's default Windows VFS refuses paths over 1,040 bytes; this one is the same with a
     // 32,767-character limit, so a deep project folder works.
     #[cfg(windows)]
-    let mut conn = Connection::open_with_flags_and_vfs(file, flags, "win32-longpath")?;
+    let mut conn =
+        Connection::open_with_flags_and_vfs(file, flags, "win32-longpath").map_err(sqlite_error)?;
     #[cfg(not(windows))]
-    let mut conn = Connection::open_with_flags(file, flags)?;
-    conn.busy_handler(Some(wait_for_lock()))?;
-    // First, before SQLite reads the file's schema.
-    conn.pragma_update(None, "trusted_schema", false)?;
-    conn.pragma_update(None, "synchronous", "FULL")?;
-    conn.pragma_update(None, "journal_mode", "DELETE")?;
+    let mut conn = Connection::open_with_flags(file, flags).map_err(sqlite_error)?;
+    conn.busy_handler(Some(wait_for_lock()))
+        .map_err(sqlite_error)?;
+    // First, before SQLite reads the file's schema: SQLite's advice for files that may not be
+    // trusted.
+    conn.pragma_update(None, "trusted_schema", false)
+        .and_then(|()| conn.pragma_update(None, "cell_size_check", true))
+        .and_then(|()| conn.pragma_update(None, "synchronous", "FULL"))
+        .and_then(|()| conn.pragma_update(None, "journal_mode", "DELETE"))
+        .map_err(sqlite_error)?;
     Ok(conn)
 }
 
@@ -502,8 +641,9 @@ fn wait_for_lock() -> impl FnMut(i32) -> bool + Send + 'static {
 }
 
 /// The whole of `sqlite_schema`, as [`SCHEMA_TEXT`] writes it; `None` for an empty file.
-fn schema_text(conn: &Connection) -> Result<Option<String>, rusqlite::Error> {
+fn schema_text(conn: &Connection) -> Result<Option<String>, StoreError> {
     conn.query_row(SCHEMA_TEXT, [], |row| row.get(0))
+        .map_err(sqlite_error)
 }
 
 /// [`schema_text`] of a file made from `schema.sql`.
@@ -538,14 +678,16 @@ fn mark_touched(tx: &Transaction<'_>, touched: &Tested, mark: &str) -> Result<()
          WHERE t.kind = ?2 AND t.resource = ?3 \
          AND NOT EXISTS (SELECT 1 FROM stale s WHERE s.evidence = t.evidence)",
         params![mark, kind, resource],
-    )?;
+    )
+    .map_err(sqlite_error)?;
     if let (Some(studio_id), Some(path)) = (&touched.studio_id, &touched.path) {
         tx.execute(
             "INSERT INTO stale (evidence, mark) SELECT DISTINCT t.evidence, ?1 FROM tested t \
              WHERE t.studio_id = ?2 AND t.path = ?3 \
              AND NOT EXISTS (SELECT 1 FROM stale s WHERE s.evidence = t.evidence)",
             params![mark, studio_id, path.to_ascii_lowercase()],
-        )?;
+        )
+        .map_err(sqlite_error)?;
     }
     Ok(())
 }
@@ -557,17 +699,22 @@ fn insert(tx: &Transaction<'_>, record: &EvidenceRecord) -> Result<(), StoreErro
     tx.execute(
         "INSERT INTO evidence (id, result, record) VALUES (?1, ?2, ?3)",
         params![record.id.as_str(), word(record.result)?, json],
-    )?;
+    )
+    .map_err(sqlite_error)?;
     let seq = tx.last_insert_rowid();
-    let mut statement = tx.prepare(
-        "INSERT INTO tested (evidence, kind, resource, studio_id, path) \
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-    )?;
+    let mut statement = tx
+        .prepare(
+            "INSERT INTO tested (evidence, kind, resource, studio_id, path) \
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .map_err(sqlite_error)?;
     for tested in &record.tested {
         let (kind, resource) = resource_key(&tested.resource);
         // A lookup key only: the record keeps the path as it was written.
         let path = tested.path.as_deref().map(str::to_ascii_lowercase);
-        statement.execute(params![seq, kind, resource, tested.studio_id, path])?;
+        statement
+            .execute(params![seq, kind, resource, tested.studio_id, path])
+            .map_err(sqlite_error)?;
     }
     Ok(())
 }
@@ -748,6 +895,19 @@ mod tests {
         }
     }
 
+    /// `len` bytes that look random, the same every run.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        (0..len)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed.to_le_bytes()[0]
+            })
+            .collect()
+    }
+
     fn all() -> Filter {
         Filter {
             file: None,
@@ -808,7 +968,7 @@ mod tests {
         );
         let invalid = rusqlite::Error::InvalidPath(PathBuf::from(r"C:\Users\Someone\game"));
         for err in [cant_open, invalid] {
-            let text = StoreError::from(err).to_string();
+            let text = sqlite_error(err).to_string();
             assert!(
                 text.starts_with(".betterstudio/evidence.db couldn't be used: "),
                 "{text}"
@@ -1160,15 +1320,7 @@ mod tests {
         let ours = fs::read(good.file()).unwrap();
 
         let cut = ours[..100].to_vec();
-        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
-        let random: Vec<u8> = (0..8192)
-            .map(|_| {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                seed as u8
-            })
-            .collect();
+        let random = noise(8192);
         let with_trigger = {
             let f = Fixture::new();
             fs::write(f.file(), &ours).unwrap();
@@ -1377,6 +1529,189 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
+    }
+
+    /// Every entry in `dir`, by name, with its bytes when it is a regular file.
+    fn snapshot(dir: &Path) -> Vec<(std::ffi::OsString, Option<Vec<u8>>)> {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let bytes = fs::symlink_metadata(&path)
+                    .unwrap()
+                    .is_file()
+                    .then(|| fs::read(&path).unwrap());
+                (path.file_name().unwrap().to_os_string(), bytes)
+            })
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    /// Calls every store method that opens the file and checks each is refused as damaged.
+    fn every_call_is_damaged(store: &EvidenceStore, case: &str) {
+        let one = pass(vec![file("src/a.luau")]);
+        for (call, result) in [
+            (
+                "record",
+                store.record(&batch(vec![], vec![one.clone()])).err(),
+            ),
+            ("get", store.get(&one.id).err()),
+            ("list", store.list(&all()).err()),
+            (
+                "mark_stale",
+                store
+                    .mark_stale(&one.id, &mark(StaleReason::Gone, AT))
+                    .err(),
+            ),
+        ] {
+            assert!(
+                matches!(result, Some(StoreError::Damaged(_))),
+                "{case}, {call}: {result:?}"
+            );
+        }
+    }
+
+    /// A store of `id` holding one record, switched to write-ahead-log mode by hand, as no
+    /// BetterStudio store ever is. `keep` holds a connection open with a frame still in the log.
+    fn wal_mode_store(id: &str, keep: bool) -> (Fixture, Option<Connection>) {
+        let f = Fixture::new();
+        EvidenceStore::at(&f.config(), &project(id))
+            .record(&batch(vec![], vec![pass(vec![file("src/a.luau")])]))
+            .unwrap();
+        let raw = Connection::open(f.file()).unwrap();
+        let mode: String = raw
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        if !keep {
+            return (f, None);
+        }
+        raw.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        raw.execute(
+            "INSERT INTO running (daemon_run, note) VALUES ('run-0', '{}')",
+            [],
+        )
+        .unwrap();
+        (f, Some(raw))
+    }
+
+    #[test]
+    fn a_write_ahead_log_file_is_refused_and_left_alone() {
+        // Another project's file in WAL mode: SQLite would open a -wal and -shm, and
+        // journal_mode=DELETE would rewrite its header, before any check of ours.
+        let (f, _) = wal_mode_store("proj-b", false);
+        assert_eq!(fs::read(f.file()).unwrap()[18..20], [2, 2]);
+        let before = snapshot(&f.config());
+        every_call_is_damaged(&f.store(), "another project's WAL-mode file");
+        assert_eq!(snapshot(&f.config()), before);
+
+        // Ours, with a frame still in its -wal, as a crash leaves it: SQLite would replay it.
+        let (source, raw) = wal_mode_store("proj-a", true);
+        let f = Fixture::new();
+        for name in [EVIDENCE_FILE, WAL_FILE] {
+            fs::write(
+                f.config().join(name),
+                fs::read(source.config().join(name)).unwrap(),
+            )
+            .unwrap();
+        }
+        drop(raw);
+        let before = snapshot(&f.config());
+        every_call_is_damaged(&f.store(), "a -wal with frames");
+        assert_eq!(snapshot(&f.config()), before);
+    }
+
+    #[test]
+    fn a_planted_wal_or_shm_file_is_refused_and_left_alone() {
+        for name in [WAL_FILE, SHM_FILE] {
+            let f = Fixture::new();
+            f.store()
+                .record(&batch(vec![], vec![pass(vec![file("src/a.luau")])]))
+                .unwrap();
+            fs::write(f.config().join(name), noise(32_768)).unwrap();
+            let before = snapshot(&f.config());
+            every_call_is_damaged(&f.store(), name);
+            assert_eq!(snapshot(&f.config()), before, "{name}");
+        }
+
+        // An empty evidence.db with a -wal beside it: SQLite would delete the -wal.
+        let f = Fixture::new();
+        fs::write(f.file(), b"").unwrap();
+        fs::write(f.config().join(WAL_FILE), noise(4096)).unwrap();
+        let before = snapshot(&f.config());
+        every_call_is_damaged(&f.store(), "an empty file with a -wal");
+        assert_eq!(snapshot(&f.config()), before);
+    }
+
+    #[test]
+    fn a_wal_or_shm_link_is_refused() {
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("outside.bin");
+        fs::write(&target, b"someone else's file").unwrap();
+
+        // -shm as a link to an outside file, beside a WAL-mode file: SQLite would truncate the
+        // target and write its shared memory there. Where file links can be made.
+        let (f, _) = wal_mode_store("proj-a", false);
+        if link_file(&target, &f.config().join(SHM_FILE)) {
+            let before = fs::read(f.file()).unwrap();
+            every_call_refuses(&f.store(), &StoreError::UnsafeFolder);
+            assert_eq!(fs::read(f.file()).unwrap(), before);
+        }
+
+        // -wal as a junction (a symbolic link elsewhere) to an outside folder.
+        let g = Fixture::new();
+        g.store()
+            .record(&batch(vec![], vec![pass(vec![file("src/a.luau")])]))
+            .unwrap();
+        link_folder(outside.path(), &g.config().join(WAL_FILE));
+        let before = fs::read(g.file()).unwrap();
+        every_call_refuses(&g.store(), &StoreError::UnsafeFolder);
+        assert_eq!(fs::read(g.file()).unwrap(), before);
+
+        assert_eq!(fs::read(&target).unwrap(), b"someone else's file");
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_journal_naming_a_super_journal_is_refused() {
+        // A file outside the folder, named the way SQLite records a super-journal: the
+        // journal's last bytes are the name, its length, a checksum and the journal magic.
+        let outside = tempfile::tempdir().unwrap();
+        let named = fs::canonicalize(outside.path())
+            .unwrap()
+            .join("super-journal");
+        fs::write(&named, b"someone else's file").unwrap();
+        let name = named.to_str().unwrap().as_bytes();
+        let mut journal = JOURNAL_MAGIC.to_vec();
+        journal.resize(512, 0);
+        journal.extend_from_slice(&[0, 0, 0, 1]);
+        journal.extend_from_slice(name);
+        journal.extend_from_slice(&u32::try_from(name.len()).unwrap().to_be_bytes());
+        let checksum = name.iter().map(|&byte| u32::from(byte)).sum::<u32>();
+        journal.extend_from_slice(&checksum.to_be_bytes());
+        journal.extend_from_slice(&JOURNAL_MAGIC);
+
+        let f = Fixture::new();
+        f.store()
+            .record(&batch(vec![], vec![pass(vec![file("src/a.luau")])]))
+            .unwrap();
+        fs::write(f.config().join(JOURNAL_FILE), &journal).unwrap();
+        let before = snapshot(&f.config());
+        every_call_is_damaged(&f.store(), "a super-journal");
+        assert_eq!(snapshot(&f.config()), before);
+        assert_eq!(fs::read(&named).unwrap(), b"someone else's file");
+
+        // A hot journal that names none is SQLite's crash recovery, and is allowed.
+        let g = Fixture::new();
+        g.store()
+            .record(&batch(vec![], vec![pass(vec![file("src/a.luau")])]))
+            .unwrap();
+        let mut plain = vec![0xff; 512];
+        plain.extend_from_slice(&[0; 8]);
+        plain.extend_from_slice(&JOURNAL_MAGIC);
+        fs::write(g.config().join(JOURNAL_FILE), &plain).unwrap();
+        assert_eq!(g.store().list(&all()).unwrap().total, 1);
     }
 
     #[test]
