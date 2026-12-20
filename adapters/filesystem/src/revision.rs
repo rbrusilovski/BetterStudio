@@ -1,7 +1,7 @@
 //! File revisions and the one rule for comparing a file with Studio's text (decision 0009 rule 6).
 
 use betterstudio_protocol::Revision;
-use sha2::{Digest, Sha256};
+use betterstudio_protocol::digest::sha256_hex;
 
 /// Every file revision starts with this.
 pub const FILE_REVISION_PREFIX: &str = "file:sha256:";
@@ -11,18 +11,6 @@ pub const FILE_REVISION_PREFIX: &str = "file:sha256:";
 pub fn file_revision(bytes: &[u8]) -> Revision {
     let text = format!("{FILE_REVISION_PREFIX}{}", sha256_hex(bytes));
     Revision::parse(text).expect("a file revision is always a valid Revision")
-}
-
-/// The SHA-256 of `bytes`, as 64 lowercase hex digits.
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest.iter() {
-        out.push(HEX[usize::from(byte >> 4)] as char);
-        out.push(HEX[usize::from(byte & 0x0f)] as char);
-    }
-    out
 }
 
 /// Every Studio text revision starts with this (decision 0010 rule 6).

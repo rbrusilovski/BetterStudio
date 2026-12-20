@@ -9,8 +9,8 @@
 
 use std::collections::BTreeSet;
 
+use betterstudio_protocol::digest::sha256_hex;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::luau;
 
@@ -122,18 +122,6 @@ pub fn digest_long_value(value: &Value) -> Value {
         return value.clone();
     }
     json!({ "sha256": sha256_hex(&serialised), "bytes": serialised.len() })
-}
-
-/// The SHA-256 of `bytes`, as 64 lowercase hex digits.
-fn sha256_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest.iter() {
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    out
 }
 
 #[cfg(test)]

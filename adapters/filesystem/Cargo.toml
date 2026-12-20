@@ -11,9 +11,6 @@ betterstudio-protocol = { path = "../../sdk/protocol" }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# Content revisions of script files, `file:sha256:<hex>` (decision 0009 rule 6). Already in
-# Cargo.lock through rmcp, so nothing new is downloaded. MIT OR Apache-2.0.
-sha2 = { version = "0.11", default-features = false }
 # The read-only `git` child process, with a timeout and an output cap (decision 0009 rule 10).
 tokio = { workspace = true, features = ["process", "time", "io-util"] }
 
