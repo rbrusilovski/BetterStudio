@@ -1,0 +1,387 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EvidenceRecord",
+  "description": "One evidence record (decision 0012 rule 2). Append-only: a record is never edited, only\nmarked stale (see [`StaleMark`]) in the store.",
+  "type": "object",
+  "properties": {
+    "change": {
+      "description": "The change the record is about, when there is one.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Change"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "checks": {
+      "description": "Each check.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/EvidenceCheck"
+      }
+    },
+    "environment": {
+      "description": "Where it was made.",
+      "$ref": "#/$defs/EvidenceEnvironment"
+    },
+    "format_version": {
+      "description": "[`EVIDENCE_FORMAT_VERSION`].",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "id": {
+      "description": "`ev-` plus a v4 UUID as 32 lowercase hex digits.",
+      "$ref": "#/$defs/EvidenceId"
+    },
+    "kind": {
+      "description": "How the evidence was gathered.",
+      "$ref": "#/$defs/EvidenceKind"
+    },
+    "operation": {
+      "description": "The operation that made the change.",
+      "$ref": "#/$defs/Operation"
+    },
+    "recorded_at": {
+      "description": "When it was recorded: RFC 3339, UTC.",
+      "type": "string"
+    },
+    "result": {
+      "description": "The worst of the checks (decision 0012 rule 3).",
+      "$ref": "#/$defs/EvidenceResult"
+    },
+    "tested": {
+      "description": "What was tested, at least one entry.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Tested"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "format_version",
+    "id",
+    "recorded_at",
+    "kind",
+    "result",
+    "operation",
+    "tested",
+    "checks",
+    "environment"
+  ],
+  "$defs": {
+    "Change": {
+      "description": "One change an operation planned or made.",
+      "type": "object",
+      "properties": {
+        "evidence_ids": {
+          "description": "The evidence records made for this change (decision 0012 rule 6). Each is also listed on\nthe result's `evidence_ids` (R13).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EvidenceId"
+          }
+        },
+        "kind": {
+          "description": "What kind of change.",
+          "$ref": "#/$defs/ChangeKind"
+        },
+        "resource": {
+          "description": "The resource changed.",
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "state": {
+          "description": "How far the change got.",
+          "$ref": "#/$defs/ChangeState"
+        }
+      },
+      "required": [
+        "resource",
+        "kind",
+        "state"
+      ]
+    },
+    "ChangeKind": {
+      "description": "What kind of change was made to a resource.",
+      "oneOf": [
+        {
+          "description": "`created`: the resource was created.",
+          "type": "string",
+          "const": "created"
+        },
+        {
+          "description": "`modified`: the resource's content or properties changed.",
+          "type": "string",
+          "const": "modified"
+        },
+        {
+          "description": "`deleted`: the resource was deleted.",
+          "type": "string",
+          "const": "deleted"
+        },
+        {
+          "description": "`moved`: the resource moved or was renamed, keeping its ID.",
+          "type": "string",
+          "const": "moved"
+        }
+      ]
+    },
+    "ChangeState": {
+      "description": "How far a change got: one of spec §23's stages, in order `planned`, `written`, `synced`,\n`integrated`, `verified`, or `unknown` when the daemon can't tell.\n\nThe type deliberately has no ordering: `unknown` is not a step on that ladder, so code can't\ncompare it as applied by accident; ask `is_applied()` instead.",
+      "oneOf": [
+        {
+          "description": "`planned`: not applied; planned in a dry run, or not reached in a failed or partial run.",
+          "type": "string",
+          "const": "planned"
+        },
+        {
+          "description": "`written`: reached its first destination, such as a file on disk.",
+          "type": "string",
+          "const": "written"
+        },
+        {
+          "description": "`synced`: the destination it must reach, such as Studio, received it.",
+          "type": "string",
+          "const": "synced"
+        },
+        {
+          "description": "`integrated`: connected to the things that use it.",
+          "type": "string",
+          "const": "integrated"
+        },
+        {
+          "description": "`verified`: an independent read or test confirmed it.",
+          "type": "string",
+          "const": "verified"
+        },
+        {
+          "description": "`unknown`: the daemon can't tell whether the change reached the destination, for example\nafter a `timeout` or `not_connected` partway through the operation (spec §13.6). The agent\nmust read back the actual state before retrying or building on it. Never applied, never\nin a dry run or a `succeeded` result, and never with a `revision_after` (0005 R4, R12).",
+          "type": "string",
+          "const": "unknown"
+        }
+      ]
+    },
+    "EvidenceCheck": {
+      "description": "One check a record holds (decision 0012 rule 2). `expected` and `measured` over 4,096 bytes\nof JSON are stored as `{\"omitted\": \"too_large\", \"bytes\": <n>}`.",
+      "type": "object",
+      "properties": {
+        "expected": {
+          "description": "What was expected, when it can be shown."
+        },
+        "measured": {
+          "description": "What was measured, when it can be shown."
+        },
+        "name": {
+          "description": "The check's name, such as `text_matches`.",
+          "type": "string"
+        },
+        "note": {
+          "description": "A note for people.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result": {
+          "description": "How the check came out.",
+          "$ref": "#/$defs/EvidenceResult"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "result"
+      ]
+    },
+    "EvidenceEnvironment": {
+      "description": "Where a record was made (decision 0012 rule 2).",
+      "type": "object",
+      "properties": {
+        "betterstudio_version": {
+          "description": "BetterStudio's version.",
+          "type": "string"
+        },
+        "daemon_run": {
+          "description": "The daemon run that made the record.",
+          "type": "string"
+        },
+        "os": {
+          "description": "The operating system, such as `windows` or `macos`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "daemon_run",
+        "betterstudio_version",
+        "os"
+      ]
+    },
+    "EvidenceId": {
+      "description": "An evidence record an operation produced (spec §24): 1–128 ASCII letters, digits, `_` and `-`, starting with a letter or digit.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*(?![\\s\\S])"
+    },
+    "EvidenceKind": {
+      "description": "How a record's evidence was gathered (decision 0012 rule 2).",
+      "oneOf": [
+        {
+          "description": "`readback`: BetterStudio read the destination back.",
+          "type": "string",
+          "const": "readback"
+        },
+        {
+          "description": "`test`: a test ran.",
+          "type": "string",
+          "const": "test"
+        }
+      ]
+    },
+    "EvidenceResult": {
+      "description": "The spec's five result words (decision 0012 rule 3).",
+      "oneOf": [
+        {
+          "description": "`pass`: checked, and as expected.",
+          "type": "string",
+          "const": "pass"
+        },
+        {
+          "description": "`fail`: checked, and not as expected.",
+          "type": "string",
+          "const": "fail"
+        },
+        {
+          "description": "`not_run`: not checked.",
+          "type": "string",
+          "const": "not_run"
+        },
+        {
+          "description": "`blocked`: couldn't be checked, because something it needs was unavailable.",
+          "type": "string",
+          "const": "blocked"
+        },
+        {
+          "description": "`inconclusive`: checked, or cut off, without a clear answer.",
+          "type": "string",
+          "const": "inconclusive"
+        }
+      ]
+    },
+    "Operation": {
+      "description": "Which operation, at which version.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The operation's name, such as `sync.status`.",
+          "$ref": "#/$defs/OperationName"
+        },
+        "version": {
+          "description": "The version of the operation's input and output.",
+          "$ref": "#/$defs/OperationVersion"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version"
+      ]
+    },
+    "OperationName": {
+      "description": "An operation's name: two or more dot-separated lowercase segments, each starting with a letter, such as `sync.status` or `animation.contact_analysis`; at most 128 characters.",
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+(?![\\s\\S])"
+    },
+    "OperationVersion": {
+      "description": "An operation's version: a positive integer. Each operation numbers its own versions.",
+      "type": "integer",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 1
+    },
+    "ResourceId": {
+      "description": "A resource's stable ID within its kind (spec §23), not a display name: 1–1024 characters, no control characters or invisible formatting characters (Unicode category Cf, U+2028, U+2029).",
+      "type": "string",
+      "maxLength": 1024,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u0600-\\u0605\\u061C\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u180E\\u200B-\\u200F\\u2028-\\u202E\\u2060-\\u2064\\u2066-\\u206F\\uFEFF\\uFFF9-\\uFFFB\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*(?![\\s\\S])"
+    },
+    "ResourceKind": {
+      "description": "The domain a resource ID lives in, such as `file` or `studio_instance`: 1–64 lowercase letters, digits and `_`, starting with a letter.",
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[a-z][a-z0-9_]*(?![\\s\\S])"
+    },
+    "ResourceRef": {
+      "description": "A resource, named by its stable ID within a domain rather than by a display name (spec §23).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The resource's stable ID within that domain.",
+          "$ref": "#/$defs/ResourceId"
+        },
+        "kind": {
+          "description": "The domain the ID lives in, such as `file` or `studio_instance`.",
+          "$ref": "#/$defs/ResourceKind"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id"
+      ]
+    },
+    "Revision": {
+      "description": "A revision of a project or resource. Opaque: compare exactly, never parse. 1–256 characters, no control characters or invisible formatting characters (Unicode category Cf, U+2028, U+2029).",
+      "type": "string",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u0600-\\u0605\\u061C\\u06DD\\u070F\\u0890-\\u0891\\u08E2\\u180E\\u200B-\\u200F\\u2028-\\u202E\\u2060-\\u2064\\u2066-\\u206F\\uFEFF\\uFFF9-\\uFFFB\ud804\udcbd\ud804\udccd\ud80d\udc30-\ud80d\udc3f\ud82f\udca0-\ud82f\udca3\ud834\udd73-\ud834\udd7a\udb40\udc01\udb40\udc20-\udb40\udc7f]*(?![\\s\\S])"
+    },
+    "Tested": {
+      "description": "One thing a record tested, with the revision it was tested at (decision 0012 rule 2).",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "The project-relative path with `/`, when it is a file. Never an absolute path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resource": {
+          "description": "The resource tested.",
+          "$ref": "#/$defs/ResourceRef"
+        },
+        "revision": {
+          "description": "Its revision when it was tested, when it had one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Revision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "studio_id": {
+          "description": "The Studio window it was tested in, when it is a Studio resource.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "resource"
+      ]
+    }
+  }
+}
