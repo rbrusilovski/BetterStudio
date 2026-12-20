@@ -82,12 +82,12 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 2.1 | Revision history per instance | [x] | 8ce2fdd; `history` 14 passed, `revisions` 20+3 passed (Linux); CI run 50586475630 green: rust (windows-latest), rust (macos-latest), fixtures |
 | 2.2 | `studio.set_properties` v2: the property-level check | [x] | 7e819b7; `property_scope` 8 passed; 1.7 gate suites 16 + 8 passed unchanged (Linux); CI run 50586475630 green on Windows, macOS, fixtures |
 | 2.3 | Conflict reports name the overlapping properties | [x] | 69202da, 9fa163f (mechanical), 80a5cf4 (SHA-256 digest); `revision_moved` tests pass; full suite 830 passed (Linux); CI run 50586475630 green on Windows, macOS, fixtures |
-| 3.1 | `studio.read` v2: `changed_properties` and `since_revision` | [~] | b316cad; `changed_properties` 6 passed; read checks and records under one lock (Linux); CI pending |
-| 3.2 | Front doors, schemas, docs | [~] | 2577ec1; cli `mcp` 16 passed, sdk `frontdoor` 18 passed, schemas up to date (Linux); CI pending |
-| 3.3 | The 1.11 test suite and equivalence | [~] | 66e23db; `property_diffing` 19 passed, `equivalence` 2 passed; full suite 839 passed (Linux); CI pending |
+| 3.1 | `studio.read` v2: `changed_properties` and `since_revision` | [x] | b316cad; `changed_properties` 6 passed; read checks and records under one lock (Linux); CI run 50588228384 at 1c647f6 green: windows, macos, fixtures |
+| 3.2 | Front doors, schemas, docs | [x] | 2577ec1; cli `mcp` 16 passed, sdk `frontdoor` 18 passed, schemas up to date (Linux); CI run 50588228384 at 1c647f6 green: windows, macos, fixtures |
+| 3.3 | The 1.11 test suite and equivalence | [x] | 66e23db; `property_diffing` 19 passed, `equivalence` 2 passed; full suite 839 passed (Linux); CI run 50588228384 at 1c647f6 green: windows, macos, fixtures |
 | 4.1 | Live steps written (`core/LIVE.md` section) | [x] | 81f79c5; Studio-free part run on Linux against the fake, every exit code and shape as the table says |
-| 4.2 | Live run on macOS (Rik) | [~] | steps sent to Rik 2026-12-20; waiting |
-| 5.1 | Full local check, sync with `main`, push | [ ] | |
+| 4.2 | Live run on macOS (Rik) | [x] | Rik, 2026-12-19 at 1c647f6: 12 of 12 PASS (`evidence/macos-2026-12-19/`); D1 BrickColor and D4 `revision_before` explained, LIVE.md updated (7b723b7) |
+| 5.1 | Full local check, sync with `main`, push | [x] | origin/main has nothing new since ea4cf0e; last full run 839 passed at 81f79c5, only Markdown changed since; CI at head |
 | 5.2 | PR ready for review | [ ] | |
 | 5.3 | PR review loop (standard mode only, boss as defense) | [ ] | |
 | 5.4 | Merge on ✅, sheet, handoff | [ ] | |
@@ -140,4 +140,5 @@ Stated defaults, not yet settled by a person. Decision 0011 records each one, an
 | 2026-12-19 | Plan created | Rik asked for a 1.11 plan and a boss loop that reviews its own PR with `deep-pr-review` (standard) and merges on ✅ |
 | 2026-12-19 | Rik accepted 0011 as written, including `sha2` in `adapters/studio`; amendments to 0005, 0007, 0010 applied (baa4f62) | Rik's decision card (Pacific day 2026-12-19) |
 | 2026-12-20 | Stage 2 clarifications built (in worker report): observed map keeps written keys at baseline values; `rebased_from` also set when an observed revision moves the write; rebase and observed warnings are separate; a late write whose own check finds a conflict is refused with it and drops nothing | Each refines 0011 rules 8–9 without changing a call of Rik's |
+| 2026-12-20 | Mac live runs ship as one Claude Code prompt (`live-runs/1.11-macos-live-run-prompt.md` in the project folder) | Rik: "from now on this is how you will ship me mac live runs" |
 | 2026-12-20 | Every review round, first and re-reviews, runs `deep-pr-review` in standard mode only; deep mode is never run | Rik's rule: "The first round of review should be standard thoroughness review NOT deep, do not run deep review under any circumstances." |

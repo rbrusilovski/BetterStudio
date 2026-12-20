@@ -30,13 +30,13 @@
 - *Pass signal:* every row matches; the report lists each command, its exit code and the expected one.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] No real Studio id, user name or home path in the section
-- [ ] The section names the fixture Part and properties that exist in `fixtures/roblox/` (checked against the fixture's README)
+- [x] Test passes
+- [x] No real Studio id, user name or home path in the section
+- [x] The section names the fixture Part and properties that exist in `fixtures/roblox/` (checked against the fixture's README)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** 4.1 written by worker-1.11b (81f79c5). 4.2: Rik's run 2026-12-19 at 1c647f6, 12 of 12 PASS, `evidence/macos-2026-12-19/`; LIVE.md updated for BrickColor and step 8's revisions (7b723b7).
 
 ---
 
@@ -55,10 +55,10 @@
 - *Pass signal:* the boss reads all 8 steps' output and each matches; Rik confirms step 7 (Undo reverted only the write) in words.
 
 **Completion criteria:**
-- [ ] Every step PASS, or a failure fixed by the owning worker and the failing step re-run by Rik
-- [ ] Evidence committed and scrubbed
-- [ ] Studio version recorded
+- [x] Every step PASS, or a failure fixed by the owning worker and the failing step re-run by Rik
+- [x] Evidence committed and scrubbed
+- [x] Studio version recorded
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** 4.1 written by worker-1.11b (81f79c5). 4.2: Rik's run 2026-12-19 at 1c647f6, 12 of 12 PASS, `evidence/macos-2026-12-19/`; LIVE.md updated for BrickColor and step 8's revisions (7b723b7).

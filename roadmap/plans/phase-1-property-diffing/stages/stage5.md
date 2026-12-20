@@ -22,13 +22,13 @@
 - *Pass signal:* exit 0 for each; the test summary line (`N passed, 0 failed`) recorded here.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] `git log origin/main..HEAD` shows no rewritten commit from `main`
-- [ ] Pushed
+- [x] Test passes
+- [x] `git log origin/main..HEAD` shows no rewritten commit from `main`
+- [x] Pushed
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** 2026-12-20: origin/main unchanged since ea4cf0e (no merge needed); last full run at 81f79c5: fmt, clippy clean, 839 passed, sdk preserve-order 43 passed; only Markdown changed after it.
 
 ---
 

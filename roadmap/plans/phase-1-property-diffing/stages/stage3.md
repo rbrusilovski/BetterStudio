@@ -23,13 +23,13 @@
 - *Pass signal:* `0 failed`.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] Generated schemas in a `mechanical:` commit
-- [ ] No Studio reply text or script text in any new field (a test checks a read of a script instance lists no `Source` text beyond the digest)
+- [x] Test passes
+- [x] Generated schemas in a `mechanical:` commit
+- [x] No Studio reply text or script text in any new field (a test checks a read of a script instance lists no `Source` text beyond the digest)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** 2026-12-20: built by worker-1.11b (b316cad, 2577ec1, 66e23db); evidence in PLAN.md's status board; CI run 50588228384 green on Windows, macOS, fixtures.
 
 ---
 
@@ -49,13 +49,13 @@
 - *Pass signal:* `0 failed` in both runs.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] `cargo test -p betterstudio-sdk --locked` passes with and without `--features test-preserve-order`
-- [ ] No stale v1 reference left in docs (the grep above, reviewed line by line in the report)
+- [x] Test passes
+- [x] `cargo test -p betterstudio-sdk --locked` passes with and without `--features test-preserve-order`
+- [x] No stale v1 reference left in docs (the grep above, reviewed line by line in the report)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** 2026-12-20: built by worker-1.11b (b316cad, 2577ec1, 66e23db); evidence in PLAN.md's status board; CI run 50588228384 green on Windows, macOS, fixtures.
 
 ---
 
@@ -74,10 +74,10 @@
 - *Pass signal:* `0 failed` in both runs, and the suite lists at least 12 tests.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] Full workspace check passes: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`
-- [ ] CI green on Windows and macOS for the pushed head (read in the logs by the boss)
+- [x] Test passes
+- [x] Full workspace check passes: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`
+- [x] CI green on Windows and macOS for the pushed head (read in the logs by the boss)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** 2026-12-20: built by worker-1.11b (b316cad, 2577ec1, 66e23db); evidence in PLAN.md's status board; CI run 50588228384 green on Windows, macOS, fixtures.

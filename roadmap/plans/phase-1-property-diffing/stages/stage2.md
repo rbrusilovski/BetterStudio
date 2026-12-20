@@ -24,13 +24,13 @@
 - *Pass signal:* `0 failed` in this run and in `cargo test -p betterstudio-adapter-studio --locked revisions`.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] `git grep -n "baseline ==" adapters/studio/src` finds no hand comparison left outside the helper
-- [ ] No new dependency; nothing persisted
+- [x] Test passes
+- [x] `git grep -n "baseline ==" adapters/studio/src` finds no hand comparison left outside the helper
+- [x] No new dependency; nothing persisted
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** 2026-12-20: built by worker-1.11a (8ce2fdd, 7e819b7, 69202da, 9fa163f, 80a5cf4); evidence in PLAN.md's status board; CI run 50586475630 green on Windows, macOS, fixtures.
 
 ---
 
@@ -51,14 +51,14 @@
 - *Pass signal:* `0 failed`, and the test names in the report cover cases (a), (c), (e), two agents and the dry run.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] The existing 1.7 gate suite still passes: `cargo test -p betterstudio-core --locked --test conflict_reconnect` and `cargo test -p betterstudio-cli --locked --test reconnect`
-- [ ] Generated schemas in a `mechanical:` commit
-- [ ] No new Studio tool call (`git diff origin/main -- adapters/studio/src | grep -n "StudioTool::"` adds none)
+- [x] Test passes
+- [x] The existing 1.7 gate suite still passes: `cargo test -p betterstudio-core --locked --test conflict_reconnect` and `cargo test -p betterstudio-cli --locked --test reconnect`
+- [x] Generated schemas in a `mechanical:` commit
+- [x] No new Studio tool call (`git diff origin/main -- adapters/studio/src | grep -n "StudioTool::"` adds none)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** 2026-12-20: built by worker-1.11a (8ce2fdd, 7e819b7, 69202da, 9fa163f, 80a5cf4); evidence in PLAN.md's status board; CI run 50586475630 green on Windows, macOS, fixtures.
 
 ---
 
@@ -78,10 +78,10 @@
 - *Pass signal:* `0 failed` in both runs.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] `cargo run -p betterstudio-sdk --bin gen-schemas && git status --porcelain sdk/schemas/` prints nothing after the schema commit
-- [ ] No new error code, status, change state or `ConflictReason` value (0005 rule 8)
+- [x] Test passes
+- [x] `cargo run -p betterstudio-sdk --bin gen-schemas && git status --porcelain sdk/schemas/` prints nothing after the schema commit
+- [x] No new error code, status, change state or `ConflictReason` value (0005 rule 8)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** 2026-12-20: built by worker-1.11a (8ce2fdd, 7e819b7, 69202da, 9fa163f, 80a5cf4); evidence in PLAN.md's status board; CI run 50586475630 green on Windows, macOS, fixtures.
