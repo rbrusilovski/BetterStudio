@@ -99,6 +99,7 @@ dependencies = [
  "betterstudio-protocol",
  "betterstudio-sdk",
  "betterstudio-verification",
+ "rusqlite",
  "schemars",
  "serde",
  "serde_json",
