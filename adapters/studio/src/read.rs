@@ -386,7 +386,11 @@ impl StudioAdapter {
                         let tracked = revisions.current(studio_id, &key).expect("just found");
                         let output = ReadOutput {
                             studio_id: studio_id.to_string(),
-                            changed_since_last_read: tracked.baseline != instance.properties,
+                            changed_since_last_read: !crate::diff::diff(
+                                &tracked.baseline,
+                                &instance.properties,
+                            )
+                            .is_empty(),
                             revision: tracked.revision.clone(),
                             path: instance.path,
                             class_name: instance.class,
