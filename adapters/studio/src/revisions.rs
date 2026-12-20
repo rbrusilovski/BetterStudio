@@ -14,14 +14,15 @@
 //! [`LOST_CAP`] entries, so nobody believes those writes landed.
 //!
 //! **Revision history** (decision 0011 rules 1–3, amending 0007 rule 9): each tracked instance
-//! keeps its last [`HISTORY_PER_INSTANCE`] `(revision, property map)` entries, the current one
-//! (its baseline) newest, within [`HISTORY_BYTES`] of kept maps across the adapter, each map
-//! counted as its compact JSON length when it is added. Over the cap, the oldest entries across
-//! every instance go first, by the order their revisions were issued; an instance's current entry
-//! never goes. Only entries that can go are in the eviction order, so a cap check with nothing
-//! to evict costs nothing however many instances are tracked, and the current entry shares its
-//! map with the instance's baseline (one [`Arc`], not two copies). A history is dropped exactly when its baseline is, on every drop path, and lives in
-//! memory only. Maps are compared with the one diff helper ([`crate::diff::diff`]).
+//! keeps its last [`HISTORY_PER_INSTANCE`] `(revision, property map)` entries, the current one (its
+//! baseline) newest, within [`HISTORY_BYTES`] of kept maps across the adapter, each map counted as
+//! its compact JSON length when it is added. Over the cap, the oldest entries across every instance
+//! go first, by the order their revisions were issued; an instance's current entry never goes. Only
+//! entries that can go are in the eviction order, so a cap check with nothing to evict costs
+//! nothing however many instances are tracked, and the current entry shares its map with the
+//! instance's baseline (one [`Arc`], not two copies). A history is dropped exactly when its
+//! baseline is, on every drop path, and lives in memory only. Maps are compared with the one diff
+//! helper ([`crate::diff::diff`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;

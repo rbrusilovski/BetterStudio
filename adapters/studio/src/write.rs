@@ -6,18 +6,18 @@
 //! and the project's sync tool (decision 0009 rules 1 and 15).
 //!
 //! Before anything is sent: the instance needs a baseline from a `studio.read` in this run, the
-//! request's `expected_revision` (if any) must pass the per-property check (v2, decision 0011
-//! rule 6: an older revision is refused only if a property the write sets changed since, or the
-//! revision is no longer in the instance's history; otherwise the write goes ahead on the current
-//! revision with `rebased_from` and a warning; `conflict_scope` `instance` refuses any change
-//! since the agent's revision, rule 9), the contract must allow writes, and an `inspect_instance` of the path
+//! request's `expected_revision` (if any) must pass the per-property check (v2, decision 0011 rule
+//! 6: an older revision is refused only if a property the write sets changed since, or the revision
+//! is no longer in the instance's history; otherwise the write goes ahead on the current revision
+//! with `rebased_from` and a warning; `conflict_scope` `instance` refuses any change since the
+//! agent's revision, rule 9), the contract must allow writes, and an `inspect_instance` of the path
 //! must find the same `uniqueId` and class with the written properties still at their baseline
-//! values. Other properties found changed there become an **observed revision** the write builds
-//! on (rule 9); under `conflict_scope` `instance` they refuse the write instead, even with no
-//! `expected_revision`, as `revision_mismatch` with the observed revision as current. Then one `execute_luau` call runs the
-//! template, which checks the baseline again in the same unyielding chunk, applies the
-//! properties in order and reads them back. Last, an independent `inspect_instance` confirms
-//! what landed: those changes are `verified`.
+//! values. Other properties found changed there become an **observed revision** the write builds on
+//! (rule 9); under `conflict_scope` `instance` they refuse the write instead, even with no
+//! `expected_revision`, as `revision_mismatch` with the observed revision as current. Then one
+//! `execute_luau` call runs the template, which checks the baseline again in the same unyielding
+//! chunk, applies the properties in order and reads them back. Last, an independent
+//! `inspect_instance` confirms what landed: those changes are `verified`.
 //!
 //! A write whose template was sent and whose answer didn't come (roadmap 1.7, decision 0010
 //! rules 9, 12 and 13) marks the instance in doubt and reads it back within the recovery budget
@@ -25,17 +25,17 @@
 //! `verified`; everything else stays `unknown`, and the instance stays in doubt until a read
 //! settles it. A write to an instance in doubt is refused before anything is sent.
 //!
-//! At most one write per instance is in flight: right before the template is sent, the write
-//! checks again, under one hold of the revisions lock, that the instance is still tracked, not in
-//! doubt and not being written by another write, records the observed revision (only while the
-//! instance is still at the revision the write looked at), re-runs the per-property check if the
-//! revision moved meanwhile, builds the template's steps on the current baseline (decision 0011
-//! rule 7), and claims it until it has answered (a guard, so a dropped request releases it too). A second write is refused
-//! with reason `in_doubt` and cause `write_in_flight` (decision 0010 rule 9): before any Studio
-//! call when the claim is already held, else at the claim. A write that looked before the
-//! claim was taken and whose own check then finds the instance changed (by the first write)
-//! drops nothing while the instance is claimed or in doubt: it is refused the same way, or with
-//! plain `in_doubt` once the first write is in doubt.
+//! At most one write per instance is in flight: right before the template is sent, the write checks
+//! again, under one hold of the revisions lock, that the instance is still tracked, not in doubt
+//! and not being written by another write, records the observed revision (only while the instance
+//! is still at the revision the write looked at), re-runs the per-property check if the revision
+//! moved meanwhile, builds the template's steps on the current baseline (decision 0011 rule 7), and
+//! claims it until it has answered (a guard, so a dropped request releases it too). A second write
+//! is refused with reason `in_doubt` and cause `write_in_flight` (decision 0010 rule 9): before any
+//! Studio call when the claim is already held, else at the claim. A write that looked before the
+//! claim was taken and whose own check then finds the instance changed (by the first write) drops
+//! nothing while the instance is claimed or in doubt: it is refused the same way, or with plain
+//! `in_doubt` once the first write is in doubt.
 
 use std::collections::BTreeMap;
 
