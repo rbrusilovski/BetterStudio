@@ -1,0 +1,361 @@
+//! The evidence record behind every change (decision 0012 rules 4 to 7, spec §24).
+//!
+//! A handler never names evidence IDs. For each change it applied or left `unknown` it may hand
+//! over an [`EvidenceDraft`]: what it tested and how each check went. The dispatcher calls
+//! [`attach`] with the result built from the handler's outcome, before any check, and works in
+//! this order:
+//!
+//! 1. A dry run, a control connection, or a result with no applied or `unknown` change only goes
+//!    through [`finalize`]: it leaves no record and never touches the store.
+//! 2. Each applied or `unknown` change gets one record, made in memory: from the first unused draft
+//!    for its resource, or, with none, from one check named `readback`, `not_run` (`inconclusive`
+//!    for an `unknown` change), note `no readback was recorded`. The record's ID goes on the change
+//!    and on the result, in change order, so R7 sees the evidence each change really has.
+//! 3. A `verified` change whose own draft doesn't have every check `pass` is a handler's bug:
+//!    [`VERIFIED_WITHOUT_EVIDENCE`]. This is decided before anything is saved.
+//! 4. [`finalize`]. If it left the result as it was, the records are saved, in one transaction
+//!    with the stale marks the changes cause (rule 9). If it replaced the result, the drafts are
+//!    dropped, so no record vouches for a result BetterStudio refused to send: each change, now
+//!    `unknown`, keeps the ID it was given, which names an `inconclusive` record of the second
+//!    kind above.
+//! 5. If the store can't save them (rule 7), the change still stands: no IDs remain, every
+//!    `verified` becomes `synced` in `changes` and where the output repeats it (the draft's
+//!    `state_in_output`), a warning says why, and the result goes through [`finalize`] again.
+//!
+//! The store is used here, outside the handler, so its time isn't part of the operation's
+//! deadline; each use waits at most 2 s for a lock (rule 8). A check value whose JSON is longer
+//! than 1 KiB is stored as 1.11 stores one, `{"sha256", "bytes"}` (rule 2).
+
+use std::time::SystemTime;
+
+use betterstudio_adapter_studio::diff::digest_long_value;
+use betterstudio_protocol::{
+    ChangeState, EVIDENCE_FORMAT_VERSION, EvidenceCheck, EvidenceEnvironment, EvidenceId,
+    EvidenceKind, EvidenceRecord, EvidenceResult, OperationResult, ResourceId, ResourceKind,
+    ResourceRef, Tested, Warning,
+};
+use betterstudio_verification::{Batch, StoreError, Touched};
+use serde_json::Value;
+
+use crate::dispatch::{finalize, finalize_naming};
+use crate::permissions::FILE_KIND;
+use crate::registry::{Caller, Context};
+use crate::state::DAEMON_VERSION;
+
+/// The name the dispatcher gives a `verified` change with no passing record of its own (decision
+/// 0012 rule 6), in the `internal` error's `details.violations`.
+pub const VERIFIED_WITHOUT_EVIDENCE: &str = "verified_without_evidence";
+
+/// The check a change without a draft gets (decision 0012 rule 4).
+const READBACK_CHECK: &str = "readback";
+/// That check's note.
+const NO_READBACK: &str = "no readback was recorded";
+
+/// A `studio_property`'s kind: its instance is the part of its ID before the last `#`.
+const PROPERTY_KIND: &str = "studio_property";
+const INSTANCE_KIND: &str = "studio_instance";
+
+/// What a handler checked for one change it applied or left `unknown` (decision 0012 rule 5).
+/// The dispatcher turns it into an evidence record; a handler never makes one itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceDraft {
+    /// The change's resource: the draft is about the change with this resource.
+    pub change: ResourceRef,
+    /// How the evidence was gathered.
+    pub kind: EvidenceKind,
+    /// What was tested, each with the revision it was tested at. Every item is touched by the
+    /// change too (decision 0012 rule 9).
+    pub tested: Vec<Tested>,
+    /// Each check. The record's result is the worst of them.
+    pub checks: Vec<EvidenceCheck>,
+    /// JSON pointer to where the operation's own output repeats this change's state, such as
+    /// "/properties/0/state", so a `verified` there becomes `synced` too when the record can't
+    /// be saved.
+    pub state_in_output: Option<String>,
+}
+
+/// One change that gets a record: where it is in the result, its record's ID, and its draft.
+struct Made {
+    index: usize,
+    id: EvidenceId,
+    draft: Option<EvidenceDraft>,
+}
+
+/// Gives each applied or `unknown` change in `result` its evidence record, checks that each
+/// `verified` change has a passing one, runs [`finalize`] and saves the records (module docs).
+/// The returned result always passes `validate()`.
+pub(crate) fn attach(
+    ctx: &Context<'_>,
+    mut result: OperationResult,
+    drafts: Vec<EvidenceDraft>,
+) -> OperationResult {
+    let project = match ctx.caller() {
+        Caller::Session(session) if !result.dry_run => session.project(),
+        _ => return finalize(result),
+    };
+    if !result
+        .changes
+        .iter()
+        .any(|change| leaves_record(change.state))
+    {
+        return finalize(result);
+    }
+
+    let mut drafts: Vec<Option<EvidenceDraft>> = drafts.into_iter().map(Some).collect();
+    let mut made = Vec::new();
+    for (index, change) in result.changes.iter_mut().enumerate() {
+        if !leaves_record(change.state) {
+            continue;
+        }
+        let draft = drafts
+            .iter_mut()
+            .find(|draft| {
+                draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.change == change.resource)
+            })
+            .and_then(Option::take);
+        let id = new_id();
+        change.evidence_ids = vec![id.clone()];
+        result.evidence_ids.push(id.clone());
+        made.push(Made { index, id, draft });
+    }
+
+    let unbacked = made.iter().any(|m| {
+        result.changes[m.index].state == ChangeState::Verified
+            && !m.draft.as_ref().is_some_and(passes)
+    });
+    let also: &[&'static str] = if unbacked {
+        &[VERIFIED_WITHOUT_EVIDENCE]
+    } else {
+        &[]
+    };
+    let (checked, replaced) = finalize_naming(result, also);
+    let store = ctx.daemon().evidence(project);
+    let batch = batch(ctx, &checked, &made, !replaced);
+    match store.record(&batch) {
+        Ok(()) => checked,
+        Err(err) => unsaved(checked, &made, &err),
+    }
+}
+
+/// Whether a change in this state leaves a record: applied, or `unknown` (decision 0012 rule 4).
+fn leaves_record(state: ChangeState) -> bool {
+    state.is_applied() || state == ChangeState::Unknown
+}
+
+/// Whether a draft can back a `verified` change: every check `pass`, and at least one check.
+fn passes(draft: &EvidenceDraft) -> bool {
+    EvidenceResult::worst(draft.checks.iter().map(|check| check.result)) == EvidenceResult::Pass
+}
+
+/// A new evidence ID: `ev-` plus a v4 UUID as 32 lowercase hex digits (decision 0012 rule 2).
+fn new_id() -> EvidenceId {
+    EvidenceId::parse(format!("ev-{}", uuid::Uuid::new_v4().simple()))
+        .expect("ev- and 32 hex digits is a valid evidence ID")
+}
+
+/// The records of `result`'s changes that carry an ID from `made`, and what those changes touch.
+/// With `use_drafts`, a change's record comes from its draft; otherwise (the result was replaced)
+/// every record is the `readback` check with no readback recorded. Either way the drafts' tested
+/// items are touched: the change may have happened.
+fn batch(ctx: &Context<'_>, result: &OperationResult, made: &[Made], use_drafts: bool) -> Batch {
+    let at = betterstudio_protocol::time::rfc3339(SystemTime::now());
+    let environment = EvidenceEnvironment {
+        daemon_run: ctx.daemon().daemon_run().to_string(),
+        betterstudio_version: DAEMON_VERSION.to_string(),
+        os: std::env::consts::OS.to_string(),
+    };
+    let mut touched: Vec<Touched> = Vec::new();
+    let mut records = Vec::new();
+    for m in made {
+        // A replaced result keeps its changes in order, each with the ID it was given; the
+        // bare failure it falls back to has none, and then nothing is recorded.
+        let Some(change) = result.changes.get(m.index) else {
+            continue;
+        };
+        if change.evidence_ids != std::slice::from_ref(&m.id) {
+            continue;
+        }
+        let own = bare(&change.resource);
+        let (kind, mut tested, checks) = match (&m.draft, use_drafts) {
+            (Some(draft), true) => (
+                draft.kind,
+                draft.tested.clone(),
+                draft.checks.iter().map(capped).collect(),
+            ),
+            _ => (
+                EvidenceKind::Readback,
+                Vec::new(),
+                vec![EvidenceCheck {
+                    name: READBACK_CHECK.to_string(),
+                    result: if change.state == ChangeState::Unknown {
+                        EvidenceResult::Inconclusive
+                    } else {
+                        EvidenceResult::NotRun
+                    },
+                    expected: None,
+                    measured: None,
+                    note: Some(NO_READBACK.to_string()),
+                }],
+            ),
+        };
+        if tested.is_empty() {
+            tested.push(own.clone());
+        }
+
+        let certain = change.state.is_applied();
+        let mut touch = |item: &Tested| {
+            let item = Touched {
+                tested: item.clone(),
+                certain,
+            };
+            if !touched.contains(&item) {
+                touched.push(item);
+            }
+        };
+        touch(&own);
+        if let Some(instance) = instance_of(&change.resource) {
+            touch(&instance);
+        }
+        for item in &tested {
+            touch(item);
+        }
+        if let Some(draft) = &m.draft {
+            for item in &draft.tested {
+                touch(item);
+            }
+        }
+
+        let record = EvidenceRecord {
+            format_version: EVIDENCE_FORMAT_VERSION,
+            id: m.id.clone(),
+            recorded_at: at.clone(),
+            kind,
+            result: EvidenceResult::worst(checks.iter().map(|check: &EvidenceCheck| check.result)),
+            operation: result.operation.clone(),
+            change: Some(change.clone()),
+            tested,
+            checks,
+            environment: environment.clone(),
+        };
+        debug_assert_eq!(record.validate(), Ok(()), "{record:?}");
+        records.push(record);
+    }
+    Batch {
+        operation: result.operation.clone(),
+        at,
+        touched,
+        records,
+        // Running notes come with roadmap 1.8's crash handling (decision 0012 rule 12).
+        finished: None,
+    }
+}
+
+/// `resource` as a tested item with nothing else known: a file also names its path.
+fn bare(resource: &ResourceRef) -> Tested {
+    Tested {
+        resource: resource.clone(),
+        revision: None,
+        studio_id: None,
+        path: (resource.kind.as_str() == FILE_KIND).then(|| resource.id.as_str().to_string()),
+    }
+}
+
+/// The instance a `studio_property` belongs to: its ID up to the last `#` (decision 0012 rule 9).
+fn instance_of(resource: &ResourceRef) -> Option<Tested> {
+    if resource.kind.as_str() != PROPERTY_KIND {
+        return None;
+    }
+    let (instance, _) = resource.id.as_str().rsplit_once('#')?;
+    Some(bare(&ResourceRef {
+        kind: ResourceKind::parse(INSTANCE_KIND).expect("a valid kind"),
+        id: ResourceId::parse(instance).ok()?,
+    }))
+}
+
+/// `check` with `expected` and `measured` over 1 KiB of JSON stored as their digest (decision
+/// 0012 rule 2, the rule 1.11 uses).
+fn capped(check: &EvidenceCheck) -> EvidenceCheck {
+    let digest = |value: &Option<Value>| value.as_ref().map(digest_long_value);
+    EvidenceCheck {
+        expected: digest(&check.expected),
+        measured: digest(&check.measured),
+        ..check.clone()
+    }
+}
+
+/// `result` when its records couldn't be saved (decision 0012 rule 7): no evidence IDs, every
+/// `verified` is `synced` in `changes` and where the output repeats it, and a warning says why.
+/// The status, revisions and acknowledgement stay; no change is refused for this.
+fn unsaved(mut result: OperationResult, made: &[Made], err: &StoreError) -> OperationResult {
+    result.evidence_ids.clear();
+    for change in &mut result.changes {
+        change.evidence_ids.clear();
+        if change.state == ChangeState::Verified {
+            change.state = ChangeState::Synced;
+        }
+    }
+    if let Some(output) = result.output.as_mut() {
+        let verified = Value::from("verified");
+        for pointer in made
+            .iter()
+            .filter_map(|m| m.draft.as_ref()?.state_in_output.as_deref())
+        {
+            if let Some(state) = output.pointer_mut(pointer)
+                && *state == verified
+            {
+                *state = Value::from("synced");
+            }
+        }
+    }
+    // The store's own text names `.betterstudio/evidence.db`, never an absolute path.
+    result.warnings.push(Warning {
+        message: format!(
+            "The evidence for this change couldn't be saved ({err}), so nothing here is reported \
+             as verified. The change itself was made."
+        ),
+        resource: None,
+    });
+    finalize(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resource(kind: &str, id: &str) -> ResourceRef {
+        ResourceRef {
+            kind: ResourceKind::parse(kind).unwrap(),
+            id: ResourceId::parse(id).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_property_touches_its_instance() {
+        let property = resource("studio_property", "<studio-id-1>:54312ab6#Transparency");
+        let instance = instance_of(&property).unwrap();
+        assert_eq!(
+            instance.resource,
+            resource("studio_instance", "<studio-id-1>:54312ab6")
+        );
+        assert_eq!(instance_of(&resource("file", "src/a#b.luau")), None);
+        assert_eq!(
+            bare(&resource("file", "src/a.luau")).path.as_deref(),
+            Some("src/a.luau")
+        );
+        assert_eq!(bare(&property).path, None);
+    }
+
+    #[test]
+    fn new_ids_are_ev_and_32_hex_digits() {
+        let id = new_id();
+        let hex = id.as_str().strip_prefix("ev-").unwrap();
+        assert_eq!(hex.len(), 32);
+        assert!(
+            hex.chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+        assert_ne!(new_id(), id);
+    }
+}

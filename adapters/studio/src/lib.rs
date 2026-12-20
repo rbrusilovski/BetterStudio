@@ -50,7 +50,7 @@ pub use read::{ReadOutput, ReadRequest};
 pub use revisions::Revisions;
 pub use scripts::ScriptSource;
 pub use tools::StudioTool;
-pub use write::{SetPropertiesOutput, SetPropertiesRequest, WriteOutcome};
+pub use write::{ReadbackCheck, SetPropertiesOutput, SetPropertiesRequest, WriteOutcome};
 
 /// The Studio adapter: one per daemon (0007 rule 1). It owns the connection to Studio's MCP
 /// server and every baseline and revision, in memory.

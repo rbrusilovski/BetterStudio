@@ -9,6 +9,10 @@
 //! and check the script is integrated. The file check, the Studio check and the rename run under
 //! the project's write lock; the wait runs outside it. BetterStudio never writes the script's
 //! source into Studio itself, never calls `execute_luau`, and never marks a change `verified`.
+//!
+//! A written change hands the dispatcher its evidence (decision 0012 rule 5): the file at its new
+//! revision and, when Studio was read, Studio's copy at its text revision, with a `studio_text`
+//! check and, once the text matches, an `integration` check. Revisions only, never the text.
 
 use std::time::{Duration, Instant, SystemTime};
 
@@ -22,15 +26,16 @@ use betterstudio_adapter_studio::errors;
 use betterstudio_adapter_studio::scripts::Integration;
 use betterstudio_protocol::{
     Acknowledgement, Change, ChangeKind, ChangeState, ConflictReason, ConflictReport,
-    DurationClass, ErrorCode, OperationError, ResourceId, ResourceKind, ResourceRef, Revision,
-    SideEffects, Warning,
+    DurationClass, ErrorCode, EvidenceCheck, EvidenceKind, EvidenceResult, OperationError,
+    ResourceId, ResourceKind, ResourceRef, Revision, SideEffects, Tested, Warning,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::memory::{Prior, Seen, Written};
 use super::scripts::{Readback, behind, code_name};
+use crate::evidence::EvidenceDraft;
 use crate::ops::studio::StudioHost;
 use crate::permissions::FILE_KIND;
 use crate::registry::{Context, Handler, OperationInfo, Outcome};
@@ -378,9 +383,30 @@ impl SyncWriteScript {
                 },
             );
         };
+        // What the change's evidence names (decision 0012 rule 5).
+        let evidence = Evidence {
+            file: Tested {
+                resource: resource.clone(),
+                revision: Some(after.clone()),
+                studio_id: None,
+                path: Some(path.clone()),
+            },
+            studio_id: input.studio_id.as_deref(),
+            script: &script,
+        };
         let Some(studio_id) = &input.studio_id else {
             remember(ChangeState::Written, Some("no_studio_chosen"));
             let mut outcome = report.written(&after, "no_studio_chosen", studio_checked);
+            outcome.evidence.push(evidence.draft(
+                None,
+                text_check(
+                    EvidenceResult::NotRun,
+                    &after,
+                    None,
+                    "no Studio was chosen, so Studio's copy wasn't read",
+                ),
+                None,
+            ));
             outcome.errors.push(OperationError {
                 code: ErrorCode::NotConnected,
                 message: "the file is written, but no Studio is chosen, so BetterStudio can't \
@@ -395,15 +421,18 @@ impl SyncWriteScript {
             return Ok(outcome);
         };
         let deadline = Instant::now() + Duration::from_secs(u64::from(wait));
+        // Studio's text revision at its last read, while it had a script there.
+        let mut seen: Option<Revision> = None;
         let stop = loop {
             let started = Instant::now();
             match Readback::read(host, studio_id, &script.studio_path) {
                 Readback::Script(source) => {
+                    seen = Some(studio_text_revision(&source.source));
                     if compare(input.content.as_bytes(), &source.source) == Comparison::Matches {
                         break Waited::Synced(source);
                     }
                     if !behind(Some(&written), Some(&after), Some(&source.source)) {
-                        break Waited::Failed(
+                        break Waited::Differs(
                             report
                                 .script_report(ConflictReason::StudioDiffers, Some(&source.source))
                                 .with_cause("while_waiting")
@@ -419,15 +448,15 @@ impl SyncWriteScript {
                         );
                     }
                 }
-                Readback::Missing => {}
+                Readback::Missing => seen = None,
                 // The server timed out or its connection broke: the next poll starts a new one
                 // and the wait goes on (decision 0010 rule 15). A Studio reply, such as its
                 // `studio_id` answering "not connected" (the place closed), ends it.
                 Readback::Failed(err) if errors::connection_broke(&err) => {}
-                Readback::Failed(err) => break Waited::Failed(err),
+                Readback::Failed(err) => break Waited::Unreadable(err),
             }
             if started >= deadline {
-                break Waited::Failed(OperationError {
+                break Waited::TimedOut(OperationError {
                     code: ErrorCode::Timeout,
                     message: format!(
                         "the file is written; Studio hasn't got it yet (waited {wait} s); run \
@@ -441,14 +470,26 @@ impl SyncWriteScript {
             std::thread::sleep(POLL);
         };
 
+        // The evidence of a wait that didn't end with Studio's copy matching.
+        let unmatched = waited_check(&stop, &after, seen.as_ref(), wait);
         let mut outcome = match stop {
             Waited::Synced(source) => {
                 memory.clear_write(project_id, &path, &after);
-                let (state, reason) = integration(&source, &script);
+                let (state, reason, integrated) = integration(&source, &script);
                 remember(state, reason.as_deref());
                 let mut outcome =
                     report.outcome(state, Some(after.clone()), reason.clone(), studio_checked);
                 outcome.acknowledgement = Acknowledgement::Readback;
+                outcome.evidence.push(evidence.draft(
+                    seen.as_ref(),
+                    text_check(
+                        EvidenceResult::Pass,
+                        &after,
+                        seen.as_ref(),
+                        "Studio's copy matches the file",
+                    ),
+                    Some(integration_check(&script, integrated, reason.as_deref())),
+                ));
                 if let Some(reason) = reason {
                     warnings.push(Warning {
                         message: format!(
@@ -461,7 +502,7 @@ impl SyncWriteScript {
                 }
                 outcome
             }
-            Waited::Failed(err) => {
+            Waited::Differs(err) | Waited::TimedOut(err) | Waited::Unreadable(err) => {
                 let reason = if err.code == ErrorCode::Timeout {
                     "not_synced_yet".to_string()
                 } else {
@@ -473,6 +514,11 @@ impl SyncWriteScript {
                 outcome
             }
         };
+        if let Some(check) = unmatched {
+            outcome
+                .evidence
+                .push(evidence.draft(seen.as_ref(), check, None));
+        }
         outcome.warnings = warnings;
         Ok(outcome)
     }
@@ -487,22 +533,166 @@ fn studio_check(host: &StudioHost, studio_id: &str, studio_path: &str) -> Readba
 
 /// How the wait ended.
 enum Waited {
+    /// Studio's copy matches the new text.
     Synced(Box<ScriptSource>),
-    Failed(OperationError),
+    /// Studio's copy changed to other text while waiting (`studio_differs`).
+    Differs(OperationError),
+    /// Studio hadn't got the new text in time.
+    TimedOut(OperationError),
+    /// Studio couldn't be read.
+    Unreadable(OperationError),
 }
 
-/// Whether a synced script is integrated: its state and, when not, why (0009 rule 8).
-fn integration(source: &ScriptSource, script: &MappedScript) -> (ChangeState, Option<String>) {
+/// Whether a synced script is integrated: its state, why not when it isn't, and the result of
+/// the evidence's `integration` check: `pass`, `fail` when it isn't, `inconclusive` when that
+/// couldn't be read (0009 rule 8, decision 0012 rule 5).
+fn integration(
+    source: &ScriptSource,
+    script: &MappedScript,
+) -> (ChangeState, Option<String>, EvidenceResult) {
     match source.integration(
         script.class.as_str(),
         script.run_context.map(|rc| rc.as_str()),
     ) {
-        Ok(Integration::Integrated) => (ChangeState::Integrated, None),
-        Ok(Integration::NotIntegrated { reason }) => {
-            (ChangeState::Synced, Some(reason.code().to_string()))
-        }
-        Err(err) => (ChangeState::Synced, Some(code_name(err.code))),
+        Ok(Integration::Integrated) => (ChangeState::Integrated, None, EvidenceResult::Pass),
+        Ok(Integration::NotIntegrated { reason }) => (
+            ChangeState::Synced,
+            Some(reason.code().to_string()),
+            EvidenceResult::Fail,
+        ),
+        Err(err) => (
+            ChangeState::Synced,
+            Some(code_name(err.code)),
+            EvidenceResult::Inconclusive,
+        ),
     }
+}
+
+/// The evidence check that says whether Studio's copy has the new text.
+const STUDIO_TEXT_CHECK: &str = "studio_text";
+/// The evidence check that says whether the synced script is integrated.
+const INTEGRATION_CHECK: &str = "integration";
+
+/// What a write's evidence names (decision 0012 rule 5): the file at its new revision, and
+/// Studio's copy when Studio was read. Never the script's text.
+struct Evidence<'a> {
+    file: Tested,
+    studio_id: Option<&'a str>,
+    script: &'a MappedScript,
+}
+
+impl Evidence<'_> {
+    /// The change's draft: the file, plus Studio's copy at `seen` (its text revision at the last
+    /// read that found a script), with `text` and, once the text matches, `integration`. A
+    /// script change never says `verified`, so its state needs no pointer into the output.
+    fn draft(
+        &self,
+        seen: Option<&Revision>,
+        text: EvidenceCheck,
+        integration: Option<EvidenceCheck>,
+    ) -> EvidenceDraft {
+        let mut tested = vec![self.file.clone()];
+        if let (Some(studio_id), Some(revision)) = (self.studio_id, seen)
+            && let Ok(id) =
+                ResourceId::parse(format!("{studio_id}:path={}", self.script.studio_path))
+        {
+            tested.push(Tested {
+                resource: ResourceRef {
+                    kind: ResourceKind::parse("studio_instance").expect("a valid kind"),
+                    id,
+                },
+                revision: Some(revision.clone()),
+                studio_id: Some(studio_id.to_string()),
+                path: Some(self.script.studio_path.clone()),
+            });
+        }
+        EvidenceDraft {
+            change: self.file.resource.clone(),
+            kind: EvidenceKind::Readback,
+            tested,
+            checks: std::iter::once(text).chain(integration).collect(),
+            state_in_output: None,
+        }
+    }
+}
+
+/// The `studio_text` check: the file's new revision expected, Studio's text revision measured
+/// (both revisions, never the text).
+fn text_check(
+    result: EvidenceResult,
+    file: &Revision,
+    seen: Option<&Revision>,
+    note: &str,
+) -> EvidenceCheck {
+    EvidenceCheck {
+        name: STUDIO_TEXT_CHECK.to_string(),
+        result,
+        expected: Some(json!({ "revision": file })),
+        measured: seen.map(|revision| json!({ "revision": revision })),
+        note: Some(note.to_string()),
+    }
+}
+
+/// The `integration` check of a script whose text matches: the class, run context and enabled
+/// state its file name implies, and, when it isn't integrated, why.
+fn integration_check(
+    script: &MappedScript,
+    result: EvidenceResult,
+    reason: Option<&str>,
+) -> EvidenceCheck {
+    let class = script.class.as_str();
+    let mut expected = json!({ "class": class });
+    if let Some(run_context) = script.run_context {
+        expected["run_context"] = json!(run_context.as_str());
+    }
+    // A ModuleScript has no `Enabled` (0009 rule 8).
+    if class != "ModuleScript" {
+        expected["enabled"] = Value::Bool(true);
+    }
+    let note = match result {
+        EvidenceResult::Pass => "integrated",
+        EvidenceResult::Fail => "synced, not integrated",
+        _ => "whether it is integrated couldn't be read",
+    };
+    EvidenceCheck {
+        name: INTEGRATION_CHECK.to_string(),
+        result,
+        expected: Some(expected),
+        measured: reason.map(|reason| json!({ "reason": reason })),
+        note: Some(note.to_string()),
+    }
+}
+
+/// The `studio_text` check of a wait that ended without Studio's copy matching: `fail` when it
+/// changed to other text, `inconclusive` when Studio hadn't got it in time, `blocked` when Studio
+/// couldn't be read. `None` when it matched.
+fn waited_check(
+    stop: &Waited,
+    file: &Revision,
+    seen: Option<&Revision>,
+    wait: u32,
+) -> Option<EvidenceCheck> {
+    Some(match stop {
+        Waited::Synced(_) => return None,
+        Waited::Differs(_) => text_check(
+            EvidenceResult::Fail,
+            file,
+            seen,
+            "Studio's copy changed to other text while BetterStudio waited",
+        ),
+        Waited::TimedOut(_) => text_check(
+            EvidenceResult::Inconclusive,
+            file,
+            seen,
+            &format!("Studio hadn't got the new text after {wait} s"),
+        ),
+        Waited::Unreadable(err) => text_check(
+            EvidenceResult::Blocked,
+            file,
+            seen,
+            &format!("Studio couldn't be read ({})", code_name(err.code)),
+        ),
+    })
 }
 
 /// A change state's name.

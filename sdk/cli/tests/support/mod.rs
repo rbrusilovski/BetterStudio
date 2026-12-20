@@ -722,12 +722,24 @@ pub fn file_revision_of(bytes: &[u8]) -> String {
 
 /// Removes the fields decision 0008 rule 14 lets differ between the two front doors' envelopes
 /// for the same request, and nothing else: revisions issued by different reads,
-/// `daemon.status`' uptime and session count, `project.info`'s session and access, and
-/// `sync.status` entries' revisions.
+/// `daemon.status`' uptime and session count, `project.info`'s session and access,
+/// `sync.status` entries' revisions, and the evidence IDs on the result and its changes, which
+/// name each run's own records (decision 0012 rule 14).
 pub fn normalize_envelope(operation: &str, mut envelope: Value) -> Value {
     let top = envelope.as_object_mut().expect("an envelope is an object");
     top.remove("revision_before");
     top.remove("revision_after");
+    top.remove("evidence_ids");
+    for change in top
+        .get_mut("changes")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(change) = change.as_object_mut() {
+            change.remove("evidence_ids");
+        }
+    }
     if let Some(output) = top.get_mut("output").and_then(Value::as_object_mut) {
         output.remove("revision");
         match operation {

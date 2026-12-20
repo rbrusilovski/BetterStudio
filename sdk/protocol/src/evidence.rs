@@ -66,8 +66,9 @@ impl EvidenceResult {
     }
 }
 
-/// One check a record holds (decision 0012 rule 2). `expected` and `measured` over 4,096 bytes
-/// of JSON are stored as `{"omitted": "too_large", "bytes": <n>}`.
+/// One check a record holds (decision 0012 rule 2). An `expected` or `measured` value whose
+/// compact JSON is longer than 1 KiB is stored as its digest, `{"sha256": <hex>, "bytes": <n>}`,
+/// by the rule 1.11 uses for long values (decision 0011 rule 12).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EvidenceCheck {

@@ -17,7 +17,9 @@
 //! `expected_revision`, as `revision_mismatch` with the observed revision as current. Then one
 //! `execute_luau` call runs the template, which checks the baseline again in the same unyielding
 //! chunk, applies the properties in order and reads them back. Last, an independent
-//! `inspect_instance` confirms what landed: those changes are `verified`.
+//! `inspect_instance` confirms what landed: those changes are `verified`. What that readback (or a
+//! recovery's) found for each property is in [`WriteOutcome::checks`], for the change's evidence
+//! record (decision 0012 rule 5).
 //!
 //! A write whose template was sent and whose answer didn't come (roadmap 1.7, decision 0010
 //! rules 9, 12 and 13) marks the instance in doubt and reads it back within the recovery budget
@@ -61,6 +63,17 @@ use crate::tools::StudioTool;
 
 /// The most properties one write may set.
 pub const MAX_PROPERTIES: usize = 64;
+
+/// Why a property read back without a value it can be compared with isn't confirmed.
+const CANT_SHOW: &str = "an independent read can't show it";
+
+/// An error code's name, as the envelope spells it.
+fn code_name(code: betterstudio_protocol::ErrorCode) -> String {
+    match serde_json::to_value(code) {
+        Ok(Value::String(name)) => name,
+        _ => "internal".to_string(),
+    }
+}
 
 /// The properties `studio.set_properties` refuses for good (decision 0009 rule 15), matched
 /// without regard to case.
@@ -155,6 +168,23 @@ pub struct WriteOutcome {
     pub revision_after: Option<Revision>,
     /// The weakest acknowledgement covering every applied change.
     pub acknowledgement: Acknowledgement,
+    /// What the independent readback found for each property, in the order of `changes`:
+    /// `None` for a property that wasn't applied or sent. Not part of the operation's output;
+    /// core turns it into the change's evidence (decision 0012 rule 5).
+    pub checks: Vec<Option<ReadbackCheck>>,
+}
+
+/// What the independent readback after a write found for one property (decision 0012 rule 5):
+/// the adapter's own comparison (within float32 precision, decision 0007 rule 10), which the
+/// evidence record takes without comparing again.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReadbackCheck {
+    /// Read back at the value sent: this value.
+    Matches(Value),
+    /// Read back at another value: this one.
+    Differs(Value),
+    /// Not read back, and why, in BetterStudio's words (never Studio's reply text).
+    Unreadable(String),
 }
 
 impl WriteOutcome {
@@ -217,6 +247,7 @@ impl Draft {
                 revision_before: None,
                 revision_after: None,
                 acknowledgement: Acknowledgement::None,
+                checks: Vec::new(),
             },
             resources: Vec::new(),
         }
@@ -255,6 +286,7 @@ impl Draft {
                 step: None,
                 readback: None,
             });
+            self.outcome.checks.push(None);
         }
         Ok(())
     }
@@ -292,6 +324,22 @@ impl Draft {
         }
         if let Some(p) = self.outcome.output.properties.get_mut(i) {
             p.state = state;
+        }
+    }
+
+    /// What the independent readback found for property `i`.
+    fn check(&mut self, i: usize, check: ReadbackCheck) {
+        if let Some(slot) = self.outcome.checks.get_mut(i) {
+            *slot = Some(check);
+        }
+    }
+
+    /// Every applied property of `steps` couldn't be read back, because of `why`.
+    fn check_applied(&mut self, steps: &[luau::StepResult], why: &str) {
+        for (i, step) in steps.iter().enumerate() {
+            if step.status == StepStatus::Applied {
+                self.check(i, ReadbackCheck::Unreadable(why.to_string()));
+            }
         }
     }
 
@@ -594,10 +642,21 @@ impl StudioAdapter {
                     Found::Sent(live) => {
                         draft.set_state(i, ChangeState::Verified);
                         draft.outcome.output.properties[i].readback = Some(live.clone());
+                        draft.check(i, ReadbackCheck::Matches(live.clone()));
                     }
-                    Found::Baseline(_) => unsettled.push(step.property.clone()),
+                    Found::Baseline(live) => {
+                        unsettled.push(step.property.clone());
+                        draft.check(i, ReadbackCheck::Differs(live.clone()));
+                    }
                     Found::Other(live) => {
                         unsettled.push(step.property.clone());
+                        draft.check(
+                            i,
+                            match live {
+                                Some(live) => ReadbackCheck::Differs(live.clone()),
+                                None => ReadbackCheck::Unreadable(CANT_SHOW.to_string()),
+                            },
+                        );
                         changed.push(PropertyConflict {
                             property: step.property.clone(),
                             baseline: step.baseline.clone(),
@@ -627,6 +686,14 @@ impl StudioAdapter {
                 }
             } else {
                 self.revisions().narrow_in_doubt(sid, key, &unsettled);
+            }
+        } else {
+            let why = format!(
+                "the readback after the cut-off write found nothing to compare ({})",
+                back.reason.unwrap_or("not_attempted")
+            );
+            for i in 0..target.steps.len() {
+                draft.check(i, ReadbackCheck::Unreadable(why.clone()));
             }
         }
         error.retriable = false;
@@ -1128,40 +1195,59 @@ impl StudioAdapter {
                     match value.current_in(&step.property, &back.properties) {
                         Some(live) if value.matches(&live) => {
                             draft.set_state(i, ChangeState::Verified);
-                            draft.outcome.output.properties[i].readback = Some(live);
+                            draft.outcome.output.properties[i].readback = Some(live.clone());
+                            draft.check(i, ReadbackCheck::Matches(live));
                         }
-                        Some(live) => draft.warn(
-                            Some(i),
-                            format!(
-                                "{} was written, but an independent read found {live}.",
-                                step.property
-                            ),
-                        ),
-                        None => draft.warn(
-                            Some(i),
-                            format!(
-                                "{} was written, but an independent read can't show it.",
-                                step.property
-                            ),
-                        ),
+                        Some(live) => {
+                            draft.warn(
+                                Some(i),
+                                format!(
+                                    "{} was written, but an independent read found {live}.",
+                                    step.property
+                                ),
+                            );
+                            draft.check(i, ReadbackCheck::Differs(live));
+                        }
+                        None => {
+                            draft.warn(
+                                Some(i),
+                                format!(
+                                    "{} was written, but an independent read can't show it.",
+                                    step.property
+                                ),
+                            );
+                            draft.check(i, ReadbackCheck::Unreadable(CANT_SHOW.to_string()));
+                        }
                     }
                 }
                 readback_baseline = Some(back.properties);
             }
-            Ok(_) => draft.warn(
-                None,
-                format!(
-                    "The independent read of {} found another instance, so the write isn't verified.",
-                    now.path
-                ),
-            ),
-            Err(e) => draft.warn(
-                None,
-                format!(
-                    "The independent read of {} failed ({}), so the write isn't verified.",
-                    now.path, e.message
-                ),
-            ),
+            Ok(_) => {
+                draft.warn(
+                    None,
+                    format!(
+                        "The independent read of {} found another instance, so the write isn't verified.",
+                        now.path
+                    ),
+                );
+                draft.check_applied(
+                    &steps,
+                    "the independent read found another instance at the path",
+                );
+            }
+            Err(e) => {
+                draft.warn(
+                    None,
+                    format!(
+                        "The independent read of {} failed ({}), so the write isn't verified.",
+                        now.path, e.message
+                    ),
+                );
+                draft.check_applied(
+                    &steps,
+                    &format!("the independent read failed ({})", code_name(e.code)),
+                );
+            }
         }
 
         let all_verified = draft

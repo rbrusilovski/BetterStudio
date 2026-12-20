@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use betterstudio_protocol::schema::{input_schema, output_schema};
 use betterstudio_protocol::{
-    Acknowledgement, Change, DurationClass, ErrorCode, EvidenceId, Operation, OperationDescriptor,
+    Acknowledgement, Change, DurationClass, ErrorCode, Operation, OperationDescriptor,
     OperationError, OperationName, OperationVersion, Request, Revision, SideEffects, Warning,
 };
 use schemars::JsonSchema;
@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::evidence::EvidenceDraft;
 use crate::paths::{ProjectRoots, ScopedPath};
 use crate::permissions;
 use crate::project::Project;
@@ -84,8 +85,10 @@ pub struct Outcome<T> {
     pub revision_after: Option<Revision>,
     /// How the changes were confirmed.
     pub acknowledgement: Acknowledgement,
-    /// Evidence records the operation produced.
-    pub evidence_ids: Vec<EvidenceId>,
+    /// What the operation checked for each change it applied or left `unknown`: the dispatcher
+    /// turns these into evidence records and gives each change its record's ID (decision 0012
+    /// rules 4 to 6). A handler never names evidence IDs itself.
+    pub evidence: Vec<EvidenceDraft>,
 }
 
 impl<T> Outcome<T> {
@@ -107,7 +110,7 @@ impl<T> Outcome<T> {
             revision_before: None,
             revision_after: None,
             acknowledgement: Acknowledgement::None,
-            evidence_ids: Vec::new(),
+            evidence: Vec::new(),
         }
     }
 
@@ -120,7 +123,7 @@ impl<T> Outcome<T> {
             revision_before: self.revision_before,
             revision_after: self.revision_after,
             acknowledgement: self.acknowledgement,
-            evidence_ids: self.evidence_ids,
+            evidence: self.evidence,
         })
     }
 }

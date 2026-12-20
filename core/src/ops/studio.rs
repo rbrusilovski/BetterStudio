@@ -9,13 +9,18 @@ use std::future::Future;
 
 use betterstudio_adapter_studio::connection::deadline;
 use betterstudio_adapter_studio::{
-    ProbeReport, ReadOutput, ReadRequest, SetPropertiesOutput, SetPropertiesRequest, StudioAdapter,
+    ProbeReport, ReadOutput, ReadRequest, ReadbackCheck, SetPropertiesOutput, SetPropertiesRequest,
+    StudioAdapter, WriteOutcome,
 };
-use betterstudio_protocol::{DurationClass, ErrorCode, OperationError, SideEffects};
+use betterstudio_protocol::{
+    ChangeState, DurationClass, ErrorCode, EvidenceCheck, EvidenceKind, EvidenceResult,
+    OperationError, SideEffects, Tested,
+};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio::runtime::Handle;
 
+use crate::evidence::EvidenceDraft;
 use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
 
 /// Adds the `studio.*` operations to `registry`.
@@ -219,6 +224,7 @@ impl Handler for StudioSetProperties {
             host.adapter()
                 .set_properties(&input, expected, ctx.dry_run()),
         )?;
+        let evidence = property_drafts(&input, &written);
         Ok(Outcome {
             output: Some(written.output),
             changes: written.changes,
@@ -227,7 +233,74 @@ impl Handler for StudioSetProperties {
             revision_before: written.revision_before,
             revision_after: written.revision_after,
             acknowledgement: written.acknowledgement,
-            evidence_ids: Vec::new(),
+            evidence,
         })
     }
+}
+
+/// One draft per property the write applied or left `unknown` (decision 0012 rule 5): it tested
+/// the instance (`studio_id`, `path`) at `revision_after`, with no revision when another change in
+/// the write is `unknown` (0005 R12), and has one check, named after the property, with the value
+/// sent and the value read back. The verdict is the adapter's own readback comparison, taken as
+/// it is: the same is `pass`, different is `fail`; not read back, or an `unknown` outcome, is
+/// `inconclusive`.
+fn property_drafts(request: &SetPropertiesRequest, written: &WriteOutcome) -> Vec<EvidenceDraft> {
+    let Some(instance) = &written.output.resource else {
+        return Vec::new();
+    };
+    let unknown = |state: ChangeState| state == ChangeState::Unknown;
+    let any_unknown = written.changes.iter().any(|change| unknown(change.state));
+    let tested = Tested {
+        resource: instance.clone(),
+        revision: written.revision_after.clone().filter(|_| !any_unknown),
+        studio_id: Some(written.output.studio_id.clone()),
+        path: Some(written.output.path.clone()),
+    };
+    written
+        .changes
+        .iter()
+        .enumerate()
+        .filter(|(_, change)| change.state.is_applied() || unknown(change.state))
+        .filter_map(|(i, change)| {
+            let property = &written.output.properties.get(i)?.property;
+            let found = written.checks.get(i).cloned().flatten();
+            let (result, measured, note) = match found {
+                Some(ReadbackCheck::Matches(value)) => (EvidenceResult::Pass, Some(value), None),
+                Some(ReadbackCheck::Differs(value)) => (EvidenceResult::Fail, Some(value), None),
+                Some(ReadbackCheck::Unreadable(why)) => {
+                    (EvidenceResult::Inconclusive, None, Some(why))
+                }
+                None => (
+                    EvidenceResult::Inconclusive,
+                    None,
+                    Some("no readback was recorded".to_string()),
+                ),
+            };
+            let (result, note) = if unknown(change.state) {
+                let why = match note {
+                    Some(why) => format!("the write's outcome is unknown; {why}"),
+                    None => "the write's outcome is unknown".to_string(),
+                };
+                (EvidenceResult::Inconclusive, Some(why))
+            } else {
+                (result, note)
+            };
+            Some(EvidenceDraft {
+                change: change.resource.clone(),
+                kind: EvidenceKind::Readback,
+                tested: vec![tested.clone()],
+                checks: vec![EvidenceCheck {
+                    name: property.clone(),
+                    result,
+                    expected: request
+                        .properties
+                        .get(property)
+                        .map(|value| value.to_json()),
+                    measured,
+                    note,
+                }],
+                state_in_output: Some(format!("/properties/{i}/state")),
+            })
+        })
+        .collect()
 }

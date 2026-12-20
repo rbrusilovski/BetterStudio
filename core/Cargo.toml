@@ -13,6 +13,8 @@ betterstudio-adapter-filesystem = { path = "../adapters/filesystem" }
 # The Studio adapter, which the daemon hosts (decision 0007 rules 1 and 12).
 betterstudio-adapter-studio = { path = "../adapters/studio" }
 betterstudio-protocol = { path = "../sdk/protocol" }
+# The evidence store the dispatcher saves every change's record in (decision 0012 rules 1 and 4).
+betterstudio-verification = { path = "../verification" }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

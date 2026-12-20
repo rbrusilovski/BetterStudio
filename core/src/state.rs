@@ -6,9 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use betterstudio_protocol::{OperationError, SessionId};
+use betterstudio_verification::EvidenceStore;
 
 use crate::ops::studio::StudioHost;
 use crate::ops::sync::memory::ScriptMemory;
+use crate::project::{CONFIG_DIR, Project};
 use crate::session::SessionTable;
 
 /// The daemon's version, as `daemon.status` and the handshake report it.
@@ -114,6 +116,12 @@ impl DaemonState {
     /// each project's write lock (decision 0009 rules 8, 9 and 11). In memory only.
     pub fn scripts(&self) -> &ScriptMemory {
         &self.scripts
+    }
+
+    /// `project`'s evidence store, `.betterstudio/evidence.db` in its folder, for its ID
+    /// (decision 0012 rule 1). Touches nothing: each use of the store opens the file and closes it.
+    pub fn evidence(&self, project: &Project) -> EvidenceStore {
+        EvidenceStore::at(&project.folder().join(CONFIG_DIR), project.id())
     }
 
     /// Stops the daemon for the project session `id`, only if it is the only session open
