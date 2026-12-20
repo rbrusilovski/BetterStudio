@@ -1,10 +1,10 @@
 # 0011. Property-level conflicts: revision history, per-property write checks and read diffs
 
-- **Status:** proposed
+- **Status:** accepted (by Rik, 2026-12-19)
 - **Date:** 2026-12-20
 - **Proposed by:** Rik
 - **Roadmap IDs:** 1.11
-- **Supersedes:** none. Amends [0005](0005-operation-envelope.md) rule 2 (what `expected_revision` stops, for an operation that checks it per property), [0007](0007-studio-adapter.md) rule 9 (the revision history, the observed revision, what "differ" means) and rule 12 (`studio.set_properties` v2 and `studio.read` v2 in the operations table), and [0010](0010-conflict-and-reconnect.md) rule 2 (the report's `properties` for `revision_moved`, the new `other_changed`, the new causes), rule 3 (what `revision_moved` means) and rule 4 (d) (when `revision_moved` fires). The text of each amendment is written out under "Amendments to apply on acceptance" below. None of them takes effect, and no older record is edited, until Rik accepts this record.
+- **Supersedes:** none. Amends [0005](0005-operation-envelope.md) rule 2 (what `expected_revision` stops, for an operation that checks it per property), [0007](0007-studio-adapter.md) rule 9 (the revision history, the observed revision, what "differ" means) and rule 12 (`studio.set_properties` v2 and `studio.read` v2 in the operations table), and [0010](0010-conflict-and-reconnect.md) rule 2 (the report's `properties` for `revision_moved`, the new `other_changed`, the new causes), rule 3 (what `revision_moved` means) and rule 4 (d) (when `revision_moved` fires). The text of each amendment is written out under "Amendments to apply on acceptance" below. All of them took effect when Rik accepted this record on 2026-12-19, and each older record was updated in place the same day, with an "Amended" header line and each edited sentence marked, keeping the original text.
 
 ## Context
 
@@ -107,6 +107,8 @@ An agent building 1.11 follows these rules. Each is a default Rik can accept or 
 
 ### Amendments to apply on acceptance
 
+*Applied 2026-12-19, when Rik accepted this record with every default below (including `sha2` in `adapters/studio`). `<date>` in the text below is 2026-12-19 in the older records.*
+
 Each is written in Rik's format (0007 rules 5, 6 and 13; 0010's amendments): a header line added to the older record, and each changed sentence replaced in place with an inline note keeping the original text. `<date>` is the day Rik accepts this record. None is applied before then.
 
 - **[0005](0005-operation-envelope.md).** Header: "- **Amended <date> by [0011](0011-property-level-conflicts.md) rule 6 (accepted by Rik, <date>):** an operation whose decision record checks `expected_revision` per property (`studio.set_properties` v2, by default) stops only when a property it changes moved since that revision, or the revision can't be compared. The edited cell in rule 2 is marked."
@@ -146,6 +148,8 @@ The plan's Assumptions describe most of this record; these points are filled in 
 - **The digest needs SHA-256 in `adapters/studio`** (rule 12), which today has none (the workspace's `sha2` is used by `adapters/filesystem` only).
 
 ### Calls that are Rik's
+
+*Rik accepted every default below on 2026-12-19, including adding `sha2` to `adapters/studio` (rule 12); the amendments were applied in place the same day.*
 
 Each is a default; Rik answers yes or a change. The options for each are under "Options weighed".
 
