@@ -460,6 +460,39 @@ pub fn revision_mismatch(subject: &Conflicted) -> OperationError {
         ))
 }
 
+/// A write whose `expected_revision` is no longer in the instance's revision history (decision
+/// 0011 rule 6): evicted, issued before a dropped baseline, or another instance's, so what changed
+/// since can't be told. Nothing was sent.
+pub fn history_gone(subject: &Conflicted) -> OperationError {
+    subject
+        .report(ConflictReason::RevisionMoved)
+        .with_cause("history_gone")
+        .into_error(format!(
+            "{} is at another revision than the request expected, and BetterStudio no longer keeps that revision's values, so it can't tell which properties changed since. Nothing was written. Read it again with studio.read.",
+            subject.path
+        ))
+}
+
+/// A write on an older `expected_revision` that a property it writes changed since (decision
+/// 0011 rules 6 and 10): nothing was sent. `properties` lists each such property with its value
+/// at `expected_revision` (`baseline`) and at the current revision (`live`).
+pub fn properties_changed(
+    subject: &Conflicted,
+    properties: Vec<PropertyConflict>,
+) -> OperationError {
+    let names: Vec<&str> = properties.iter().map(|p| p.property.as_str()).collect();
+    let message = format!(
+        "{} changed on {} since the revision the request expected, so nothing was written. Read it again with studio.read.",
+        names.join(", "),
+        subject.path
+    );
+    subject
+        .report(ConflictReason::RevisionMoved)
+        .with_cause("properties_changed")
+        .with_properties(properties)
+        .into_error(message)
+}
+
 /// Properties whose live values differ from the baseline: someone else changed them since the
 /// read, so nothing was applied (0007 rule 10 step 2). `properties` lists each with its baseline
 /// and live value, which are Studio's data. `found_by` says which check saw it: `inspect` (the

@@ -231,6 +231,7 @@ impl Diag {
             studio_id: self.studio_id.clone(),
             path: ROUND_TRIP.into(),
             properties: [(PROPERTY.to_string(), PropertyValue::Number(value))].into(),
+            conflict_scope: None,
         };
         self.adapter.set_properties(&request, None, false).await
     }
@@ -770,6 +771,7 @@ async fn a_cut_after_sending_leaves_the_write_unknown_and_sent_once() {
                 studio_id: "<studio-id-1>".into(),
                 path: ROUND_TRIP.into(),
                 properties: [(PROPERTY.to_string(), PropertyValue::Number(was + 0.25))].into(),
+                conflict_scope: None,
             },
             None,
             false,
@@ -804,6 +806,7 @@ async fn a_late_cut_drops_the_answer_and_cuts_one_call_only() {
         studio_id: sid.into(),
         path: ROUND_TRIP.into(),
         properties: [(PROPERTY.to_string(), PropertyValue::Number(value))].into(),
+        conflict_scope: None,
     };
     test_support::cut_next_call(
         &adapter,

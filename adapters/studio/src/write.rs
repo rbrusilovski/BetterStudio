@@ -6,9 +6,14 @@
 //! and the project's sync tool (decision 0009 rules 1 and 15).
 //!
 //! Before anything is sent: the instance needs a baseline from a `studio.read` in this run, the
-//! request's `expected_revision` (if any) must be its current revision, the contract must allow
-//! writes, and an `inspect_instance` of the path must find the same `uniqueId` and class with
-//! the written properties still at their baseline values. Then one `execute_luau` call runs the
+//! request's `expected_revision` (if any) must pass the per-property check (v2, decision 0011
+//! rule 6: an older revision is refused only if a property the write sets changed since, or the
+//! revision is no longer in the instance's history; otherwise the write goes ahead on the current
+//! revision with `rebased_from` and a warning; `conflict_scope` `instance` refuses any other
+//! revision, as v1 did), the contract must allow writes, and an `inspect_instance` of the path
+//! must find the same `uniqueId` and class with the written properties still at their baseline
+//! values. Other properties found changed there become an **observed revision** the write builds
+//! on (rule 9; refused under `conflict_scope` `instance`). Then one `execute_luau` call runs the
 //! template, which checks the baseline again in the same unyielding chunk, applies the
 //! properties in order and reads them back. Last, an independent `inspect_instance` confirms
 //! what landed: those changes are `verified`.
@@ -20,9 +25,11 @@
 //! settles it. A write to an instance in doubt is refused before anything is sent.
 //!
 //! At most one write per instance is in flight: right before the template is sent, the write
-//! checks again, under the revisions lock, that the instance is still tracked, not in doubt, at
-//! the revision it was read at, and not being written by another write, and claims it until it
-//! has answered (a guard, so a dropped request releases it too). A second write is refused
+//! checks again, under one hold of the revisions lock, that the instance is still tracked, not in
+//! doubt and not being written by another write, records the observed revision (only while the
+//! instance is still at the revision the write looked at), re-runs the per-property check if the
+//! revision moved meanwhile, builds the template's steps on the current baseline (decision 0011
+//! rule 7), and claims it until it has answered (a guard, so a dropped request releases it too). A second write is refused
 //! with reason `in_doubt` and cause `write_in_flight` (decision 0010 rule 9): before any Studio
 //! call when the claim is already held, else at the claim. A write that looked before the
 //! claim was taken and whose own check then finds the instance changed (by the first write)
@@ -43,11 +50,12 @@ use serde_json::{Map, Value, json};
 use crate::StudioAdapter;
 use crate::connection::{CallError, Stage, deadline};
 use crate::contract::Feature;
+use crate::diff::{self, Changed};
 use crate::errors::{self, ReplyContext, ReplyKind};
 use crate::luau::{self, Params, PropertyValue, Step, StepStatus, TemplateReply};
 use crate::read::{check_text, instance_resource};
 use crate::recover::{Found, RecoveryState, Target};
-use crate::revisions::{InDoubt, InstanceKey, LostReason, SentProperty, WriteBlocked};
+use crate::revisions::{InDoubt, InstanceKey, LostReason, Revisions, SentProperty, WriteBlocked};
 use crate::tools::StudioTool;
 
 /// The most properties one write may set.
@@ -71,6 +79,23 @@ pub struct SetPropertiesRequest {
     /// `Source` and `LinkedSource` are refused with `permission_denied`: a script's source
     /// changes through `sync.write_script`.
     pub properties: BTreeMap<String, PropertyValue>,
+    /// How an older `expected_revision` is checked (decision 0011 rule 6): `properties` (the
+    /// default) refuses the write only if a property it sets changed since that revision, and
+    /// otherwise writes on the current revision and says so in `rebased_from`; `instance` refuses
+    /// it if anything about the instance changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_scope: Option<ConflictScope>,
+}
+
+/// What a write's `expected_revision` stops (decision 0011 rules 5 and 6).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictScope {
+    /// Only a change to a property the write sets (the default).
+    #[default]
+    Properties,
+    /// Any change to the instance, as `studio.set_properties` v1 did.
+    Instance,
 }
 
 /// One property's outcome.
@@ -104,6 +129,10 @@ pub struct SetPropertiesOutput {
     pub resource: Option<ResourceRef>,
     /// One entry per property, in the order they were applied.
     pub properties: Vec<PropertyResult>,
+    /// The request's `expected_revision`, when the write went ahead on a newer revision because
+    /// no property it sets changed since (decision 0011 rule 8). A warning names what did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rebased_from: Option<Revision>,
 }
 
 /// Everything a write reports, ready to become a result envelope.
@@ -137,14 +166,14 @@ impl WriteOutcome {
         }
     }
 
-    /// This outcome as a `studio.set_properties` v1 result envelope.
+    /// This outcome as a `studio.set_properties` v2 result envelope.
     pub fn into_result(self, dry_run: bool) -> OperationResult {
         let status = self.status();
         OperationResult {
             envelope_version: ENVELOPE_VERSION,
             operation: Operation {
                 name: OperationName::parse("studio.set_properties").expect("a valid name"),
-                version: OperationVersion::new(1).expect("a valid version"),
+                version: OperationVersion::new(2).expect("a valid version"),
             },
             status,
             dry_run,
@@ -177,6 +206,7 @@ impl Draft {
                     unique_id: None,
                     resource: None,
                     properties: Vec::new(),
+                    rebased_from: None,
                 },
                 changes: Vec::new(),
                 warnings: Vec::new(),
@@ -372,6 +402,92 @@ fn refusal(blocked: WriteBlocked, subject: errors::Conflicted) -> OperationError
             ..subject
         }),
     }
+}
+
+/// Each property of `request` as a template step, with its baseline from `baseline` in the
+/// value's own JSON form, so the template can compare (0007 rule 10; decision 0011 rule 7: always
+/// the current baseline, never the one at an older `expected_revision`).
+fn steps_on(request: &SetPropertiesRequest, baseline: &Map<String, Value>) -> Vec<Step> {
+    request
+        .properties
+        .iter()
+        .map(|(name, value)| Step {
+            property: name.clone(),
+            value: value.clone(),
+            baseline: value.current_in(name, baseline),
+        })
+        .collect()
+}
+
+/// A written property's value in `map`, in the written value's JSON form when it can be read
+/// so, else as the map holds it, through the 1 KiB rule (decision 0011 rules 10 and 12).
+fn reported_value(name: &str, value: &PropertyValue, map: &Map<String, Value>) -> Option<Value> {
+    value
+        .current_in(name, map)
+        .or_else(|| map.get(name).cloned())
+        .map(|v| diff::digest_long_value(&v))
+}
+
+/// Decision 0011 rule 6 for a write whose base revision (`base`: the request's
+/// `expected_revision`, or the revision the write looked at) isn't the instance's current one,
+/// which `subject.current` names. With `conflict_scope` `instance`, refused as
+/// `revision_mismatch`. With `properties`: refused as `history_gone` if `base` isn't in the
+/// instance's history, or as `properties_changed` if a written property changed since; else what
+/// changed, for the rebased write's warning. Calls no Studio tool.
+fn check_moved(
+    revisions: &Revisions,
+    request: &SetPropertiesRequest,
+    scope: ConflictScope,
+    key: &InstanceKey,
+    base: &Revision,
+    subject: &errors::Conflicted,
+) -> Result<Changed, OperationError> {
+    let sid = request.studio_id.as_str();
+    if scope == ConflictScope::Instance {
+        return Err(errors::revision_mismatch(subject));
+    }
+    let (Some(changed), Some(then), Some(now)) = (
+        revisions.changed_since(sid, key, base),
+        revisions.map_at(sid, key, base),
+        revisions.current(sid, key),
+    ) else {
+        return Err(errors::history_gone(subject));
+    };
+    let overlapping: Vec<PropertyConflict> = request
+        .properties
+        .iter()
+        .filter(|(name, _)| {
+            changed
+                .properties
+                .iter()
+                .any(|c| diff::touches(name, &c.property))
+        })
+        .map(|(name, value)| PropertyConflict {
+            property: name.clone(),
+            baseline: reported_value(name, value, then),
+            live: reported_value(name, value, &now.baseline),
+            sent: None,
+        })
+        .collect();
+    if overlapping.is_empty() {
+        Ok(changed)
+    } else {
+        Err(errors::properties_changed(subject, overlapping))
+    }
+}
+
+/// The warning of a write that went ahead on `current` though it was based on the older `base`
+/// (decision 0011 rule 8): the properties that changed between them, names only.
+fn rebased_warning(path: &str, base: &Revision, current: &Revision, changed: &Changed) -> String {
+    let names = changed.names();
+    let what = if names.is_empty() {
+        "no property's value differs now".to_string()
+    } else {
+        format!("{} changed", diff::list_names(&names))
+    };
+    format!(
+        "{path} moved from revision {base} to {current} ({what}), and no property this write sets changed, so it was written on revision {current}. studio.read with since_revision shows the values."
+    )
 }
 
 /// A write's claim on its instance ([`crate::revisions::Revisions::begin_write`]), released
@@ -639,22 +755,34 @@ impl StudioAdapter {
             expected: expected_revision.cloned(),
             current: Some(tracked.revision.clone()),
         };
+        let scope = request.conflict_scope.unwrap_or_default();
+        // The revision this write looked at: its baseline is what the check before sending
+        // compares with.
+        let looked = tracked.revision.clone();
+        let mut rebased_from = None;
+        // Decision 0011 rule 6, before any Studio call (so a dry run decides the same): an older
+        // `expected_revision` is refused only if a property this write sets changed since it
+        // (or, with `conflict_scope` `instance`, if anything did); otherwise the write goes ahead
+        // on the current revision and says so (rule 8).
         if let Some(expected) = expected_revision
-            && *expected != tracked.revision
+            && *expected != looked
         {
-            return draft.fail(errors::revision_mismatch(&subject));
+            let checked = check_moved(&self.revisions(), request, scope, &key, expected, &subject);
+            match checked {
+                Ok(changed) => {
+                    rebased_from = Some(expected.clone());
+                    draft.warn(
+                        None,
+                        rebased_warning(&tracked.path, expected, &looked, &changed),
+                    );
+                }
+                Err(e) => return draft.fail(e),
+            }
         }
+        draft.outcome.output.rebased_from = rebased_from.clone();
 
         // Each property's baseline, in the value's own JSON form, so the template can compare.
-        let steps: Vec<Step> = request
-            .properties
-            .iter()
-            .map(|(name, value)| Step {
-                property: name.clone(),
-                value: value.clone(),
-                baseline: value.current_in(name, &tracked.baseline),
-            })
-            .collect();
+        let steps = steps_on(request, &tracked.baseline);
         for (i, s) in steps.iter().enumerate() {
             if s.baseline.is_none() {
                 draft.warn(
@@ -685,6 +813,29 @@ impl StudioAdapter {
             return draft.fail(errors::feature_off(Feature::SetProperties, &contract));
         }
 
+        // What the check before sending found: the instance replaced, or a written property
+        // changed. Decision 0011 rule 9: the baseline (and its history) is dropped only if the
+        // instance is still at the revision this write looked at; if another write moved it
+        // meanwhile, nothing is dropped and rule 6's check runs at the current revision.
+        let found = |found: &dyn Fn(&errors::Conflicted) -> OperationError| -> OperationError {
+            let mut revisions = self.revisions();
+            match revisions.drop_if_still_at(sid, &key, &looked) {
+                Ok(_) => found(&subject),
+                Err(WriteBlocked::Moved { revision }) => {
+                    let subject = errors::Conflicted {
+                        current: Some(revision),
+                        ..subject.clone()
+                    };
+                    let base = expected_revision.unwrap_or(&looked);
+                    match check_moved(&revisions, request, scope, &key, base, &subject) {
+                        Ok(_) => found(&subject),
+                        Err(e) => e,
+                    }
+                }
+                Err(blocked) => refusal(blocked, subject.clone()),
+            }
+        };
+
         // Is the instance at the path still the one that was read, with the read's values?
         let now = match in_phase(send_end, self.inspect(sid, &tracked.path)).await {
             Ok(now) => now,
@@ -694,24 +845,18 @@ impl StudioAdapter {
                     .as_ref()
                     .is_some_and(|d| d["reply"] == ReplyKind::InstanceNotFound.name());
                 if gone {
-                    if let Err(blocked) = self.revisions().drop_unless_busy(sid, &key) {
-                        return draft.fail(refusal(blocked, subject));
-                    }
-                    return draft.fail(errors::instance_changed(&subject, "instance_gone"));
+                    return draft.fail(found(&|s| errors::instance_changed(s, "instance_gone")));
                 }
                 return draft.fail(e);
             }
         };
         if now.unique_id.as_deref() != Some(uid.as_str()) || now.class != tracked.class {
-            if let Err(blocked) = self.revisions().drop_unless_busy(sid, &key) {
-                return draft.fail(refusal(blocked, subject));
-            }
             let reason = if now.class != tracked.class {
                 "class_changed"
             } else {
                 "unique_id_changed"
             };
-            return draft.fail(errors::instance_changed(&subject, reason));
+            return draft.fail(found(&|s| errors::instance_changed(s, reason)));
         }
         let moved: Vec<PropertyConflict> = steps
             .iter()
@@ -727,11 +872,104 @@ impl StudioAdapter {
             })
             .collect();
         if !moved.is_empty() && !self.skips_value_precheck() {
-            if let Err(blocked) = self.revisions().drop_unless_busy(sid, &key) {
-                return draft.fail(refusal(blocked, subject));
-            }
-            return draft.fail(errors::conflict(&subject, moved, "inspect"));
+            return draft.fail(found(&|s| errors::conflict(s, moved.clone(), "inspect")));
         }
+        // Properties this write doesn't set that differ from the baseline (decision 0011 rule 9).
+        let written: Vec<&str> = request.properties.keys().map(String::as_str).collect();
+        let live_changed = diff::diff(&tracked.baseline, &now.properties);
+        let others: Vec<String> = live_changed
+            .split_by(written.iter().copied())
+            .1
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+
+        // Decision 0010 rule 9 and 0011 rule 9: the checks above read a snapshot and then waited
+        // on Studio, so another write to this instance may have started, been cut off or landed
+        // since. Under one hold of the revisions lock, with nothing awaited: the refusals 1.7
+        // built (forgotten, in doubt, another write in flight); the observed revision, recorded
+        // only while the instance is still at the revision this write looked at; rule 6's check
+        // again if it moved; the steps on the current baseline (rule 7); and the claim. At most
+        // one write per instance is in flight, and none builds on a revision in doubt.
+        let claimed = {
+            let mut revisions = self.revisions();
+            let at = |current: &Revision| errors::Conflicted {
+                current: Some(current.clone()),
+                ..subject.clone()
+            };
+            let current = match revisions.check_claim(sid, &key) {
+                Ok(current) => current,
+                Err(blocked) => return draft.fail(refusal(blocked, subject)),
+            };
+            let mut built_on = current.clone();
+            if current == looked {
+                if !others.is_empty() {
+                    // The live map is the observed revision's baseline, except that each
+                    // property this write sets keeps its baseline value, so the template still
+                    // checks it against what this run last saw (rule 7).
+                    let mut live = now.properties.clone();
+                    live.retain(|k, _| !written.iter().any(|w| diff::touches(w, k)));
+                    for (k, v) in &tracked.baseline {
+                        if written.iter().any(|w| diff::touches(w, k)) {
+                            live.insert(k.clone(), v.clone());
+                        }
+                    }
+                    built_on = revisions
+                        .observe_for_write(sid, &key, &looked, live)
+                        .expect("at the revision looked at, not in doubt and not claimed");
+                    let names: Vec<&str> = others.iter().map(String::as_str).collect();
+                    match scope {
+                        ConflictScope::Instance => {
+                            return draft.fail(errors::revision_mismatch(&at(&built_on)));
+                        }
+                        ConflictScope::Properties => draft.warn(
+                            None,
+                            format!(
+                                "Someone else changed {} on {} since BetterStudio last read it, none of them a property this write sets, so BetterStudio recorded what Studio has now as revision {built_on} and wrote on it.",
+                                diff::list_names(&names),
+                                tracked.path
+                            ),
+                        ),
+                    }
+                }
+            } else {
+                // Moved since this write looked: the live map may be older than the current
+                // revision, so it isn't recorded; rule 6's check runs against the current one.
+                let base = expected_revision.unwrap_or(&looked);
+                match check_moved(&revisions, request, scope, &key, base, &at(&current)) {
+                    Ok(changed) => draft.warn(
+                        None,
+                        rebased_warning(&tracked.path, base, &current, &changed),
+                    ),
+                    Err(e) => return draft.fail(e),
+                }
+            }
+            if let Some(expected) = expected_revision
+                && *expected != built_on
+            {
+                draft.outcome.output.rebased_from = Some(expected.clone());
+            }
+            let baseline = &revisions
+                .current(sid, &key)
+                .expect("check_claim found it")
+                .baseline;
+            let steps = steps_on(request, baseline);
+            match revisions.begin_write(sid, &key, &built_on, sent_properties(&steps)) {
+                Ok(()) => (steps, built_on),
+                Err(blocked) => return draft.fail(refusal(blocked, at(&built_on))),
+            }
+        };
+        let (steps, built_on) = claimed;
+        let _claim = WriteClaim {
+            adapter: self,
+            studio_id: sid,
+            key: &key,
+        };
+        // What every conflict from here on names: the revision the write is built on.
+        let subject = errors::Conflicted {
+            current: Some(built_on),
+            ..subject
+        };
 
         // One execute_luau call: check, apply, read back (0007 rule 10).
         let params = Params {
@@ -755,24 +993,6 @@ impl StudioAdapter {
             unique_id: uid,
             class: &tracked.class,
             steps: &params.steps,
-        };
-        // Decision 0010 rule 9: the checks above read a snapshot and then waited on Studio, so
-        // another write to this instance may have started, been cut off or landed since. Checked
-        // again and claimed under one lock right before sending: at most one write per instance
-        // is in flight, and none builds on a revision in doubt or one that moved.
-        let claim = self.revisions().begin_write(
-            sid,
-            &key,
-            &tracked.revision,
-            sent_properties(&params.steps),
-        );
-        if let Err(blocked) = claim {
-            return draft.fail(refusal(blocked, subject));
-        }
-        let _claim = WriteClaim {
-            adapter: self,
-            studio_id: sid,
-            key: &key,
         };
         let reply = match in_phase(send_end, self.connection().call(tool, args)).await {
             Ok(reply) => reply,

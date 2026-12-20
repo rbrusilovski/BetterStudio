@@ -552,7 +552,7 @@ fn op_list_and_describe_need_no_project_and_separate_reads_from_changes() {
     assert_eq!(run.code, 0, "{run:?}");
     let (reads, changes) = run.stdout.split_once("Changes something").unwrap();
     assert!(reads.contains("studio.read v1"), "{run:?}");
-    assert!(changes.contains("studio.set_properties v1"), "{run:?}");
+    assert!(changes.contains("studio.set_properties v2"), "{run:?}");
     assert!(changes.contains("daemon.shutdown v1"), "{run:?}");
     assert!(!reads.contains("set_properties"), "{run:?}");
 

@@ -39,6 +39,7 @@ fn transparency(t: f64) -> SetPropertiesRequest {
         studio_id: STUDIO.into(),
         path: ROUND_TRIP.into(),
         properties: BTreeMap::from([("Transparency".to_string(), PropertyValue::Number(t))]),
+        conflict_scope: None,
     }
 }
 

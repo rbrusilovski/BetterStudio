@@ -25,6 +25,7 @@ fn write(props: Vec<(&str, PropertyValue)>) -> SetPropertiesRequest {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
             .collect::<BTreeMap<_, _>>(),
+        conflict_scope: None,
     }
 }
 

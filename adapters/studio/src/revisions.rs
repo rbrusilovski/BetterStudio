@@ -499,6 +499,28 @@ impl Revisions {
         revision: &Revision,
         sending: Vec<SentProperty>,
     ) -> Result<(), WriteBlocked> {
+        let current = self.check_claim(studio_id, key)?;
+        if current != *revision {
+            return Err(WriteBlocked::Moved { revision: current });
+        }
+        let slot = (studio_id.to_string(), key.clone());
+        self.in_flight.insert(
+            slot,
+            Claim {
+                sending,
+                forgotten: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// Whether a write could claim `key` now: its current revision, or why not (forgotten, in
+    /// doubt, or another write in flight; decision 0010 rule 9). Claims nothing.
+    pub fn check_claim(
+        &self,
+        studio_id: &str,
+        key: &InstanceKey,
+    ) -> Result<Revision, WriteBlocked> {
         let slot = (studio_id.to_string(), key.clone());
         let Some(t) = self.tracked.get(&slot) else {
             return Err(WriteBlocked::Forgotten);
@@ -515,19 +537,7 @@ impl Revisions {
                 properties: claim.sending.clone(),
             });
         }
-        if t.revision != *revision {
-            return Err(WriteBlocked::Moved {
-                revision: t.revision.clone(),
-            });
-        }
-        self.in_flight.insert(
-            slot,
-            Claim {
-                sending,
-                forgotten: None,
-            },
-        );
-        Ok(())
+        Ok(t.revision.clone())
     }
 
     /// Releases the claim [`Revisions::begin_write`] made.

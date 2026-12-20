@@ -274,6 +274,7 @@ async fn scripts_without_script_read_turn_off_only_script_readback() {
         studio_id: STUDIO.into(),
         path: part.into(),
         properties: BTreeMap::from([("Transparency".to_string(), PropertyValue::Number(0.5))]),
+        conflict_scope: None,
     };
     let outcome = a.set_properties(&write, Some(&current), false).await;
     assert_eq!(outcome.status(), Status::Succeeded, "{:#?}", outcome.errors);

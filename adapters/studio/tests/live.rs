@@ -117,6 +117,7 @@ impl Live {
                 .into_iter()
                 .map(|(k, v)| (k.to_string(), v))
                 .collect::<BTreeMap<_, _>>(),
+            conflict_scope: None,
         };
         self.adapter.set_properties(&request, expected, false).await
     }

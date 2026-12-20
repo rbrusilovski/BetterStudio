@@ -59,6 +59,7 @@ async fn write(a: &StudioAdapter, expected: &betterstudio_protocol::Revision) ->
         studio_id: STUDIO.into(),
         path: ROUND_TRIP.into(),
         properties: BTreeMap::from([("Transparency".to_string(), PropertyValue::Number(0.5))]),
+        conflict_scope: None,
     };
     let result = a
         .set_properties(&request, Some(expected), false)

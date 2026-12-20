@@ -46,7 +46,12 @@
 //!   in the log, counted across processes, once), `slow_reply_ms=<n>` (every `tools/call`
 //!   waits `n` ms before answering) and `attach_after_ms=<n>` (every process answers as with
 //!   `no_studio_connected` for its first `n` ms: Studio attaching late to a new server, as the
-//!   macOS live run's step 3 saw, decision 0010 rule 11). A scenario may add sync options after commas (roadmap
+//!   macOS live run's step 3 saw, decision 0010 rule 11). For roadmap 1.11, a scenario may add
+//!   `person_edit_at=<n>:<path>:<property>=<value>` (repeatable): a person sets that property of
+//!   the instance at `path` in the world just before the server answers that path's `n`th
+//!   `inspect_instance` in this process, counted from 1, and the fake logs `person edited <path>
+//!   <property>`. A value that parses as a number is one; anything else is a string, with each
+//!   `;` written for `, ` (so `Size=4;1;2` is `"4, 1, 2"`). A scenario may add sync options after commas (roadmap
 //!   1.6, see below):
 //!   `sync_delay_ms=<n>`, `sync_never`, `studio_edit=<path>` (repeatable),
 //!   `studio_edit_at=<n>:<path>` (repeatable), `script_read_fail_from=<n>`,
@@ -945,6 +950,19 @@ impl Fake {
             let _ = self.set_properties(&code);
             self.log("late write landed");
         }
+        let edits: Vec<(String, Value)> = self
+            .options
+            .person_edits_at
+            .iter()
+            .filter(|(at, path, _, _)| *at == n && *path == found)
+            .map(|(_, _, property, value)| (property.clone(), value.clone()))
+            .collect();
+        for (property, value) in edits {
+            // `person_edit_at`: a person set this property in Studio just before this inspect.
+            let props = &mut self.world.get_mut(&found).unwrap()[0].properties;
+            props.insert(property.clone(), value);
+            self.log(&format!("person edited {found} {property}"));
+        }
         if self.scenario == "changing_values" && found == "Workspace.Baseplate" && n >= 2 {
             // Someone else changed it in Studio.
             let props = &mut self.world.get_mut(&found).unwrap()[0].properties;
@@ -1235,6 +1253,8 @@ struct Options {
     die_on_call: Option<usize>,
     slow_reply: Option<std::time::Duration>,
     attach_after: Option<std::time::Duration>,
+    /// `person_edit_at=<n>:<path>:<property>=<value>` (roadmap 1.11): (n, path, property, value).
+    person_edits_at: Vec<(usize, String, String, Value)>,
 }
 
 impl Options {
@@ -1284,6 +1304,21 @@ impl Options {
             } else if let Some(ms) = part.strip_prefix("slow_reply_ms=") {
                 let ms = ms.parse().expect("slow_reply_ms=<milliseconds>");
                 options.slow_reply = Some(std::time::Duration::from_millis(ms));
+            } else if let Some(at) = part.strip_prefix("person_edit_at=") {
+                let usage = "person_edit_at=<n>:<path>:<property>=<value>";
+                let (n, rest) = at.split_once(':').expect(usage);
+                let (path, edit) = rest.split_once(':').expect(usage);
+                let (property, value) = edit.split_once('=').expect(usage);
+                let value = match value.parse::<f64>() {
+                    Ok(x) => json!(x),
+                    Err(_) => json!(value.replace(';', ", ")),
+                };
+                options.person_edits_at.push((
+                    n.parse().expect(usage),
+                    path.to_string(),
+                    property.to_string(),
+                    value,
+                ));
             } else if let Some(ms) = part.strip_prefix("attach_after_ms=") {
                 let ms = ms.parse().expect("attach_after_ms=<milliseconds>");
                 options.attach_after = Some(std::time::Duration::from_millis(ms));

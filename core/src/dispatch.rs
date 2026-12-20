@@ -1060,11 +1060,14 @@ mod tests {
         let h = harness_with(AccessLevel::ReadOnly, DEFAULT_IDEMPOTENCY_CAP);
         let result = h.send(h.request(
             "studio.set_properties",
-            json!({ "input": {
-                "studio_id": "<studio-id-1>",
-                "path": "Workspace.FixtureLab.RoundTrip",
-                "properties": { "Transparency": 0.5 }
-            } }),
+            json!({
+                "operation": { "name": "studio.set_properties", "version": 2 },
+                "input": {
+                    "studio_id": "<studio-id-1>",
+                    "path": "Workspace.FixtureLab.RoundTrip",
+                    "properties": { "Transparency": 0.5 }
+                }
+            }),
         ));
         assert_eq!(only_error(&result).code, ErrorCode::PermissionDenied);
         let adapter = h.dispatcher.state().studio().adapter();

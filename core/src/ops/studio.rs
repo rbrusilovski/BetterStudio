@@ -168,7 +168,8 @@ impl Handler for StudioRead {
     }
 }
 
-/// `studio.set_properties`: writes properties of one instance (0007 rules 9–11).
+/// `studio.set_properties` v2: writes properties of one instance (0007 rules 9–11), checking an
+/// older `expected_revision` per property (decision 0011 rules 5–10). v1 is removed.
 #[derive(Debug, Clone, Copy)]
 pub struct StudioSetProperties;
 
@@ -179,10 +180,14 @@ impl Handler for StudioSetProperties {
     fn info(&self) -> OperationInfo {
         OperationInfo {
             name: "studio.set_properties",
-            version: 1,
+            version: 2,
             description: "Sets properties of one instance read with studio.read in this run, \
-                          stopping with stale_revision if anyone changed them since; reports per \
-                          property whether it was applied and confirmed by an independent read. \
+                          checking conflicts per property: stops with stale_revision if anyone \
+                          changed a property it sets since expected_revision, and otherwise \
+                          writes on the current revision and names it in rebased_from \
+                          (conflict_scope \"instance\" stops on any change to the instance); \
+                          reports per property whether it was applied and confirmed by an \
+                          independent read. \
                           Refuses a script's Source or LinkedSource with permission_denied: \
                           a script's source is changed by writing its file with \
                           sync.write_script, which the project's sync tool carries into Studio. \

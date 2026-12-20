@@ -266,7 +266,7 @@ async fn daemon_run_in_the_welcome_and_status_names_the_revisions_and_changes_on
 async fn capability_unavailable() -> OperationResult {
     let (_a, log, _d, _p, mut c) = session("tool_missing", AccessLevel::ReadWrite).await;
     revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
-    let result = call(&mut c, "studio.set_properties", transparency(0.5)).await;
+    let result = call_version(&mut c, "studio.set_properties", 2, transparency(0.5)).await;
     let details = result.errors[0].details.clone().unwrap();
     assert_eq!(details["reason"], "contract", "{result:#?}");
     assert_eq!(details["tools"][0]["tool"], "execute_luau");
@@ -276,7 +276,7 @@ async fn capability_unavailable() -> OperationResult {
 
 async fn permission_denied() -> OperationResult {
     let (_a, log, _d, _p, mut c) = session("normal", AccessLevel::ReadOnly).await;
-    let result = call(&mut c, "studio.set_properties", transparency(0.5)).await;
+    let result = call_version(&mut c, "studio.set_properties", 2, transparency(0.5)).await;
     assert!(!log.path().exists(), "refused before the adapter ran");
     result
 }
@@ -289,7 +289,7 @@ async fn not_connected() -> OperationResult {
 async fn stale_revision() -> OperationResult {
     let (_a, _log, _d, _p, mut c) = session("write_conflict", AccessLevel::ReadWrite).await;
     revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
-    let result = call(&mut c, "studio.set_properties", transparency(0.5)).await;
+    let result = call_version(&mut c, "studio.set_properties", 2, transparency(0.5)).await;
     assert_eq!(states(&result), [ChangeState::Planned], "{result:#?}");
     result
 }
@@ -302,7 +302,7 @@ async fn partially_applied() -> OperationResult {
         "path": ROUND_TRIP,
         "properties": { "Anchored": false, "Reflectance": 0.25, "Transparency": 0.5 }
     });
-    let result = call(&mut c, "studio.set_properties", input).await;
+    let result = call_version(&mut c, "studio.set_properties", 2, input).await;
     assert_eq!(
         states(&result),
         [
@@ -353,7 +353,7 @@ async fn e2e_stale_revision() {
     // A wrong expected_revision stops before anything is sent.
     let (_a, log, _d, _p, mut c) = session("normal", AccessLevel::ReadWrite).await;
     let current = revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
-    let mut request = c.request("studio.set_properties", 1, transparency(0.5));
+    let mut request = c.request("studio.set_properties", 2, transparency(0.5));
     request.expected_revision = Some(Revision::parse(format!("{}0", current.as_str())).unwrap());
     let result = c.call(&request).await.unwrap();
     assert_eq!(kind(&result), (Status::Failed, ErrorCode::StaleRevision));
@@ -390,7 +390,7 @@ async fn e2e_the_five_kinds_are_five_different_results() {
 async fn e2e_read_then_write_succeeds_verified() {
     let (_a, log, _d, _p, mut c) = session("normal", AccessLevel::ReadWrite).await;
     let before = revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
-    let mut request = c.request("studio.set_properties", 1, transparency(0.5));
+    let mut request = c.request("studio.set_properties", 2, transparency(0.5));
     request.expected_revision = Some(before.clone());
     let result = c.call(&request).await.unwrap();
     assert_eq!(result.status, Status::Succeeded, "{result:#?}");
@@ -412,7 +412,7 @@ async fn e2e_read_then_write_succeeds_verified() {
 async fn e2e_a_write_during_which_the_server_dies_is_unknown() {
     let (_a, _log, _d, _p, mut c) = session("write_dies", AccessLevel::ReadWrite).await;
     revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
-    let result = call(&mut c, "studio.set_properties", transparency(0.5)).await;
+    let result = call_version(&mut c, "studio.set_properties", 2, transparency(0.5)).await;
     assert_eq!(kind(&result), (Status::Failed, ErrorCode::NotConnected));
     assert_eq!(states(&result), [ChangeState::Unknown]);
     assert_eq!(result.revision_after, None);
@@ -422,7 +422,7 @@ async fn e2e_a_write_during_which_the_server_dies_is_unknown() {
 async fn e2e_an_idempotent_retry_returns_the_first_result_without_a_second_call() {
     let (_a, log, _d, _p, mut c) = session("normal", AccessLevel::ReadWrite).await;
     revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
-    let mut request = c.request("studio.set_properties", 1, transparency(0.5));
+    let mut request = c.request("studio.set_properties", 2, transparency(0.5));
     request.idempotency_key =
         Some(betterstudio_protocol::IdempotencyKey::parse("write-1").unwrap());
     let first = c.call(&request).await.unwrap();
@@ -463,7 +463,7 @@ async fn e2e_a_write_naming_source_is_permission_denied_before_studio() {
         "properties": { "Source": "print('hi')", "Transparency": 0.5 }
     });
     for dry_run in [false, true] {
-        let mut request = c.request("studio.set_properties", 1, input.clone());
+        let mut request = c.request("studio.set_properties", 2, input.clone());
         request.dry_run = dry_run;
         let result = c.call(&request).await.unwrap();
         assert_eq!(
@@ -516,7 +516,7 @@ async fn e2e_sync_status_after_a_read_and_a_write_reports_the_writes_revision_wi
  {
     let (_a, log, _d, _p, mut c) = session("normal", AccessLevel::ReadWrite).await;
     let before = revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
-    let mut request = c.request("studio.set_properties", 1, transparency(0.5));
+    let mut request = c.request("studio.set_properties", 2, transparency(0.5));
     request.expected_revision = Some(before.clone());
     let written = c.call(&request).await.unwrap();
     assert_eq!(written.status, Status::Succeeded, "{written:#?}");
@@ -606,7 +606,7 @@ async fn conflict_report_of(
     let calls = log.count("luau set_properties");
     let mut input = transparency(0.5);
     input["path"] = json!(path);
-    let mut request = c.request("studio.set_properties", 1, input);
+    let mut request = c.request("studio.set_properties", 2, input);
     request.expected_revision = expected;
     let result = c.call(&request).await.unwrap();
     assert_eq!(kind(&result), (Status::Failed, ErrorCode::StaleRevision));
@@ -660,7 +660,7 @@ async fn conflict_report_no_baseline() {
     assert_eq!(report.cause, None);
     assert_eq!(report.current_revision, None);
     // After the read `next` named, the same write goes through.
-    let result = call(&mut c, "studio.set_properties", transparency(0.5)).await;
+    let result = call_version(&mut c, "studio.set_properties", 2, transparency(0.5)).await;
     assert_eq!(result.status, Status::Succeeded, "{result:#?}");
 }
 
@@ -698,7 +698,7 @@ async fn conflict_report_daemon_restarted() {
         "the instance by its uniqueId"
     );
     // Writing with the revision the read gave goes through.
-    let mut request = c.request("studio.set_properties", 1, transparency(0.5));
+    let mut request = c.request("studio.set_properties", 2, transparency(0.5));
     request.expected_revision = Some(current);
     let result = c.call(&request).await.unwrap();
     assert_eq!(result.status, Status::Succeeded, "{result:#?}");
@@ -717,10 +717,25 @@ async fn conflict_report_revision_moved() {
         ConflictReason::RevisionMoved,
     )
     .await;
-    assert_eq!(report.cause.as_deref(), Some("revision_mismatch"));
-    assert_eq!(report.expected_revision, Some(moved));
+    // A revision this run never kept for the instance: what changed since can't be told
+    // (decision 0011 rule 6).
+    assert_eq!(report.cause.as_deref(), Some("history_gone"));
+    assert_eq!(report.expected_revision, Some(moved.clone()));
     assert_eq!(report.current_revision.as_ref(), Some(&current));
-    let mut request = c.request("studio.set_properties", 1, transparency(0.5));
+    // With conflict_scope "instance", any other revision is revision_mismatch, as v1 did.
+    let mut input = transparency(0.5);
+    input["conflict_scope"] = json!("instance");
+    let mut request = c.request("studio.set_properties", 2, input);
+    request.expected_revision = Some(moved.clone());
+    let result = c.call(&request).await.unwrap();
+    assert_eq!(kind(&result), (Status::Failed, ErrorCode::StaleRevision));
+    let strict = ConflictReport::of_error(&result.errors[0]).expect("a conflict report");
+    assert_eq!(strict.reason, ConflictReason::RevisionMoved);
+    assert_eq!(strict.cause.as_deref(), Some("revision_mismatch"));
+    assert_eq!(strict.expected_revision, Some(moved));
+    assert_eq!(strict.current_revision.as_ref(), Some(&current));
+    assert_eq!(log.count("luau set_properties"), 0, "nothing sent");
+    let mut request = c.request("studio.set_properties", 2, transparency(0.5));
     request.expected_revision = report.current_revision.clone();
     let result = c.call(&request).await.unwrap();
     assert_eq!(result.status, Status::Succeeded, "{result:#?}");
@@ -755,7 +770,7 @@ async fn conflict_report_values_changed_found_by_the_template() {
     let current = revision_of(&first);
     let baseline = first.output.as_ref().unwrap()["properties"]["Transparency"].clone();
     let calls = log.count("luau set_properties");
-    let mut request = c.request("studio.set_properties", 1, transparency(0.5));
+    let mut request = c.request("studio.set_properties", 2, transparency(0.5));
     request.expected_revision = Some(current.clone());
     let result = c.call(&request).await.unwrap();
     assert_eq!(
@@ -789,7 +804,7 @@ async fn conflict_report_instance_replaced() {
     ] {
         let (_a, log, _d, _p, mut c) = session(scenario, AccessLevel::ReadWrite).await;
         let current = revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
-        let mut request = c.request("studio.set_properties", 1, transparency(0.5));
+        let mut request = c.request("studio.set_properties", 2, transparency(0.5));
         request.expected_revision = Some(current.clone());
         let result = c.call(&request).await.unwrap();
         assert_eq!(
