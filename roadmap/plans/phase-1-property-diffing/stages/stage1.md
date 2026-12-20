@@ -25,13 +25,13 @@
 - *Pass signal:* `diff` exits 0, and the status line reads `proposed`.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] No other decision file is edited (`git diff --stat origin/main -- docs/decisions/` names only 0011)
-- [ ] Every Rik's call from PLAN.md's Assumptions appears under "Options weighed" with a recommendation
+- [x] Test passes
+- [x] No other decision file is edited (`git diff --stat origin/main -- docs/decisions/` names only 0011)
+- [x] Every Rik's call from PLAN.md's Assumptions appears under "Options weighed" with a recommendation
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** 2026-12-20, boss re-ran: `diff` of headings exit 0; `3:- **Status:** proposed`; `git diff --stat origin/main -- docs/decisions/` lists only 0011. Four Rik's calls under Options weighed (worker added SHA-256 for the digest).
 
 ---
 
@@ -50,10 +50,10 @@
 - *Pass signal:* the loop prints no `MISSING` line.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] The term table covers all 29 terms
-- [ ] Each amendment names the exact rule and keeps the original sentence in its inline note
+- [x] Test passes
+- [x] The term table covers all 29 terms
+- [x] Each amendment names the exact rule and keeps the original sentence in its inline note
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** 2026-12-20, boss re-ran the term loop: no MISSING. Worker found 0011 must also amend 0005 rule 2, 0007 rule 12 and 0010 rule 2 (listed in 0011). NEEDS RIK: the §13.6 reading (option C vs D) and adding `sha2` to `adapters/studio`; asked in the thread.

@@ -6,7 +6,7 @@
 - **Spec sections:** §23 ("Check conflicts before mutation." "For filesystem conflicts, use normal Git workflows; for supported object-level changes, compare property-level baselines." "If a human edits an affected object, detect the revision change where supported and stop stale agent mutations."), §13.3 (typed results, expected revision, warnings), §13.6 (stop the mutation and present a conflict) of [the spec](../../../BetterStudio_AI_Capability_Platform.md)
 - **Decisions that bind this work:** [0003](../../../docs/decisions/0003-core-service-stack.md) rules 7 and 8 (the daemon owns revisions; nothing persisted); [0004](../../../docs/decisions/0004-repo-layout-and-conventions.md) rules 2–4 and 6; [0005](../../../docs/decisions/0005-operation-envelope.md) (no new error code, status or change state; rule 8 versioning; `stale_revision` "a conflict, the mutation stopped"); [0007](../../../docs/decisions/0007-studio-adapter.md) rules 8, 9, 10, 11 and 13 (ids; one revision per `(studio_id, uniqueId)` and its baseline; the write template's per-property check; change states; "property-level diffing beyond the written properties' baseline (1.11)"); [0008](../../../docs/decisions/0008-cli-and-mcp-server.md) rules 13 and 14 (a newer operation version removes the older; CLI and MCP give equivalent results); [0010](../../../docs/decisions/0010-conflict-and-reconnect.md) rules 2–5, 9, 13 and 24 (the conflict report and its `properties` field; the order of `stale_revision` reasons; in doubt; "whole-instance property diffing (1.11: the report compares only the properties a write named)")
 - **Created:** 2026-12-19
-- **How it runs:** one boss Claude Code session runs two worker subagents one after the other, reviews each against [`boss/BOSS.md`](boss/BOSS.md), pushes, opens the PR, gets Rik to run a short live check on his Mac (Stage 4), then runs Rik's `deep-pr-review` skill on the PR **itself**, in standard mode, acting as the defense, fixes every upheld item and re-reviews until the verdict is ✅, and merges only then (Stage 5). Stages 1–3 need no Studio and run in a cloud session against 1.3's fake Studio MCP server; Windows and macOS are proven by CI on the PR.
+- **How it runs:** one boss Claude Code session runs two worker subagents one after the other, reviews each against [`boss/BOSS.md`](boss/BOSS.md), pushes, opens the PR, gets Rik to run a short live check on his Mac (Stage 4), then runs Rik's `deep-pr-review` skill on the PR **itself**, in standard mode (never deep mode, for any round), acting as the defense, fixes every upheld item and re-reviews until the verdict is ✅, and merges only then (Stage 5). Stages 1–3 need no Studio and run in a cloud session against 1.3's fake Studio MCP server; Windows and macOS are proven by CI on the PR.
 
 ## How to read this plan
 
@@ -17,7 +17,7 @@
 | [`stages/stage2.md`](stages/stage2.md) | Revision history and the property-level write check in the Studio adapter | Building or reviewing the write side |
 | [`stages/stage3.md`](stages/stage3.md) | Reads that say which properties changed; front doors, schemas, docs, the 1.11 test suite | Building or reviewing the read side |
 | [`stages/stage4.md`](stages/stage4.md) | Live run on Rik's Mac | Preparing or running the live check |
-| [`stages/stage5.md`](stages/stage5.md) | PR, deep PR review loop run by the boss, merge on ✅, sheet, handoff | Closing the plan out |
+| [`stages/stage5.md`](stages/stage5.md) | PR, standard PR review loop run by the boss, merge on ✅, sheet, handoff | Closing the plan out |
 | [`boss/BOSS.md`](boss/BOSS.md) | How the boss runs the loop, the review checklist, the review-and-merge loop, the worker rules | Running the boss or judging the PR |
 | [`boss/briefs/1.11-history-writes.md`](boss/briefs/1.11-history-writes.md) | Brief for `worker-1.11a` (stages 1 and 2) | Starting or debugging that worker |
 | [`boss/briefs/1.11-reads-frontdoors.md`](boss/briefs/1.11-reads-frontdoors.md) | Brief for `worker-1.11b` (stage 3, Phase 4.1) | Starting or debugging that worker |
@@ -25,7 +25,7 @@
 
 ## Goal
 
-When this plan is done, 1.11 is merged into `main` after a ✅ deep PR review. BetterStudio decides conflicts **per property** instead of per instance:
+When this plan is done, 1.11 is merged into `main` after a ✅ standard PR review (`deep-pr-review` skill, standard mode; never deep mode). BetterStudio decides conflicts **per property** instead of per instance:
 
 - **Today (1.3 + 1.7):** each instance has one revision. Any change to any of its properties, once a read sees it, moves that revision, and a write carrying the old revision is refused (`stale_revision`, reason `revision_moved`) even when it touches only properties nobody changed. Whether an unrelated edit blocks a write depends on whether a read happened to see it first. A person who changes a Part's `Color` can stop an agent's write to its `Size`.
 - **After 1.11:** the adapter keeps, for each instance, the property maps of its last few revisions in this daemon run. A write whose `expected_revision` is older than the current one is checked **property by property**: if none of the properties it writes changed between that revision and now, it goes ahead against the current state, and its result warns which other properties changed (names only). If any written property changed, it is refused, and the conflict report names exactly those properties with the value at the agent's revision and the value now. `studio.read` says **which** properties changed since the last read (and, on request, since any revision still in the history), not just `changed_since_last_read: true`. The pre-send check records unrelated live changes as an observed revision, so the new revision a write issues never claims stale values for properties it didn't touch.
@@ -46,7 +46,7 @@ Deliverables:
 | [2](stages/stage2.md) | An agent's write is refused only when a property it writes changed, and when refused it is told exactly which properties and both values | AUTONOMOUS (Windows and macOS through CI) | 3 | 1 |
 | [3](stages/stage3.md) | An agent reading an instance is told which properties changed since its last read, or since any recent revision, through the CLI and MCP alike | AUTONOMOUS (Windows and macOS through CI) | 3 | 1, 2 |
 | [4](stages/stage4.md) | Rik has seen, on his own Studio, an unrelated edit let a write through, a same-property edit stop it with a readable report, and Undo revert only the write | HUMAN-INTERRUPTED (4.2) | 2 | 1–3 |
-| [5](stages/stage5.md) | 1.11 is merged after a ✅ deep PR review, the sheet says so, and Rik has the report | HUMAN-INTERRUPTED (5.3 if ⏸️; 0011 acceptance) | 4 | 1–4 |
+| [5](stages/stage5.md) | 1.11 is merged after a ✅ standard PR review, the sheet says so, and Rik has the report | HUMAN-INTERRUPTED (5.3 if ⏸️; 0011 acceptance) | 4 | 1–4 |
 
 **First phase to run:** Phase 1.1 in [`stages/stage1.md`](stages/stage1.md), drafting decision 0011.
 
@@ -77,8 +77,8 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 
 | Phase | Title | Status | Evidence |
 |---|---|---|---|
-| 1.1 | Draft decision 0011 | [ ] | |
-| 1.2 | Check the draft against the spec and 0005–0010 | [ ] | |
+| 1.1 | Draft decision 0011 | [x] | 3fadd94; headings diff vs template exit 0; status `proposed`; only 0011 under docs/decisions |
+| 1.2 | Check the draft against the spec and 0005–0010 | [x] | term loop prints no MISSING (boss re-ran); 29-term table in worker report; two calls for Rik (§13.6 reading, `sha2` edge) |
 | 2.1 | Revision history per instance | [ ] | |
 | 2.2 | `studio.set_properties` v2: the property-level check | [ ] | |
 | 2.3 | Conflict reports name the overlapping properties | [ ] | |
@@ -89,7 +89,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 4.2 | Live run on macOS (Rik) | [ ] | |
 | 5.1 | Full local check, sync with `main`, push | [ ] | |
 | 5.2 | PR ready for review | [ ] | |
-| 5.3 | Deep PR review loop (standard, boss as defense) | [ ] | |
+| 5.3 | PR review loop (standard mode only, boss as defense) | [ ] | |
 | 5.4 | Merge on ✅, sheet, handoff | [ ] | |
 
 ## Human checkpoints
@@ -138,3 +138,4 @@ Stated defaults, not yet settled by a person. Decision 0011 records each one, an
 | Date | Change | Why |
 |---|---|---|
 | 2026-12-19 | Plan created | Rik asked for a 1.11 plan and a boss loop that reviews its own PR with `deep-pr-review` (standard) and merges on ✅ |
+| 2026-12-20 | Every review round, first and re-reviews, runs `deep-pr-review` in standard mode only; deep mode is never run | Rik's rule: "The first round of review should be standard thoroughness review NOT deep, do not run deep review under any circumstances." |

@@ -1,6 +1,6 @@
-# Stage 5 · PR, deep PR review loop, merge on ✅
+# Stage 5 · PR, standard PR review loop, merge on ✅
 
-- **End-user goal:** 1.11 is merged into `main` after a ✅ deep PR review of its final head, the sheet says it's waiting for Rik's Complete, and Rik has every review report.
+- **End-user goal:** 1.11 is merged into `main` after a ✅ standard PR review of its final head, the sheet says it's waiting for Rik's Complete, and Rik has every review report.
 - **Validation:** the last `deep-pr-review` (standard) report for the PR's merged head says ✅ Ready to merge; CI was green on Windows, macOS and the `fixtures` job for that head; the PR is merged with that head's SHA.
 - **Testing layer:** HUMAN-INTERRUPTED (0011 acceptance before 5.3; 5.3 again only if the verdict is ⏸️).
 - **Depends on:** stages 1–4.
@@ -58,14 +58,16 @@
 
 ---
 
-## Phase 5.3 · Deep PR review loop (standard, boss as defense)
+## Phase 5.3 · PR review loop (standard mode only, boss as defense)
+
+Rik's rule (2026-12-20): "The first round of review should be standard thoroughness review NOT deep, do not run deep review under any circumstances." Every round, the first review and every re-review, runs the `deep-pr-review` skill in **standard** mode only; never pass or accept `deep` mode, even if the skill suggests it for a large PR.
 
 **Goal:** a ✅ verdict on the PR's current head.
 
 **Deliverables:**
 - Before the first review: 0011 accepted by Rik (his message, or his explicit word for the boss to mark it), and its amendments applied in place to 0007 and 0010 in the marked format, in a commit Rik's word covers. If he hasn't answered, ask once with a decision card and wait; an unaccepted record is a review blocker
 - Each round: the boss runs Rik's `deep-pr-review:deep-pr-review` skill on the PR at **standard** mode, as the **defense** (`Defense: author session`), conceding right charges and rebutting wrong ones with evidence, never changing code during the trial. Each report saved to the project's shared `pr-reviews/` folder (`pr-review_BetterStudio_<n>_<sha7>.md`) and listed in this phase's Notes with its verdict
-- 🔴 or 🟡: every **upheld** item fixed (blockers and should-fix; nits fixed when cheap), each fix through the worker that owns that code, re-checked by the boss (full check, 5.1), pushed, CI green; then a **re-review** of the new head (the skill's re-review mode). A fix that changes the write check, the read diff or the report re-runs the affected live step (4.2) with Rik first
+- 🔴 or 🟡: every **upheld** item fixed (blockers and should-fix; nits fixed when cheap), each fix through the worker that owns that code, re-checked by the boss (full check, 5.1), pushed, CI green; then a **re-review** of the new head (the skill's re-review, still in standard mode, never deep). A fix that changes the write check, the read diff or the report re-runs the affected live step (4.2) with Rik first
 - ⏸️: stop, and tell Rik in one message exactly what the review needs (the charge, the question, the options); resume on his answer
 - At most **three** fix-and-re-review rounds; if the fourth verdict still isn't ✅, stop and ask Rik
 
@@ -93,7 +95,7 @@
 **Deliverables:**
 - Final `plan:` commit with the status board; CI green on it; then a **re-check that the ✅ still holds**: if the plan commit is the only change since the reviewed head (`git diff --stat <reviewed>..<head>` lists only this plan's folder), merge; otherwise re-review first
 - Squash merge: `gh api -X PUT repos/rbrusilovski/BetterStudio/pulls/<n>/merge -f merge_method=squash -f sha=<head>` (Rik's standing instruction for this plan; PLAN.md Conventions)
-- Sheet row 1.11 stays **Agent committed**, Notes "Merged <sha> after ✅ deep review; Complete needs Rik's OK" (never set Complete)
+- Sheet row 1.11 stays **Agent committed**, Notes "Merged <sha> after ✅ standard review; Complete needs Rik's OK" (never set Complete)
 - Handoff message to Rik: merged SHA, the review reports and verdicts, what 1.11 leaves to 1.8 and 1.10, and the one-line ask to OK the sheet's Complete
 
 **Test case (Claude-driven):**
