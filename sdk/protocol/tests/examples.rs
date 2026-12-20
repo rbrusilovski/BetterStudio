@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use betterstudio_protocol::channel::{ControlHello, Hello, HelloReply};
-use betterstudio_protocol::{EnvelopeError, OperationResult, Request};
+use betterstudio_protocol::{EnvelopeError, EvidenceRecord, OperationResult, Request};
 
 /// Why an invalid example must fail.
 enum Expect {
@@ -21,9 +21,11 @@ enum Expect {
     /// A channel frame (decision 0006 rule 4) that its `from_json` refuses, with an error
     /// message containing this text.
     Frame(&'static str),
+    /// An evidence record that parses but whose `validate` returns exactly this reason.
+    Record(&'static str),
 }
 
-use Expect::{Frame, Parse, Rule, Rules};
+use Expect::{Frame, Parse, Record, Rule, Rules};
 
 /// Every invalid example and why it must fail. A file in the folder that isn't listed here, or
 /// a listed file that isn't in the folder, fails the test.
@@ -132,6 +134,15 @@ const INVALID: &[(&str, Expect)] = &[
         "result-unknown-status.invalid.json",
         Parse("unknown variant `conflict`"),
     ),
+    (
+        "result-change-evidence-not-listed.invalid.json",
+        Rule("unlisted_change_evidence"),
+    ),
+    // Evidence records (decision 0012 rule 2).
+    (
+        "evidence-record-pass-with-failed-check.invalid.json",
+        Record("result_not_worst_check"),
+    ),
     // Channel handshake frames (decision 0006 rule 4).
     (
         "channel-hello-unknown-field.invalid.json",
@@ -182,6 +193,8 @@ enum Failure {
     Envelope(EnvelopeError),
     /// A channel frame, as its error's message.
     Frame(String),
+    /// An evidence record: a parse error's message, or the reason `validate` gave.
+    Record(String),
 }
 
 /// Parses `json` as a request, a result, a hello or a hello reply, by the file name's prefix,
@@ -207,10 +220,16 @@ fn check(name: &str, json: &str) -> Result<(), Failure> {
         HelloReply::from_json(json)
             .map(drop)
             .map_err(|err| Failure::Frame(err.to_string()))
+    } else if name.starts_with("evidence-record-") {
+        let record: EvidenceRecord =
+            serde_json::from_str(json).map_err(|err| Failure::Record(err.to_string()))?;
+        record
+            .validate()
+            .map_err(|reason| Failure::Record(reason.to_string()))
     } else {
         panic!(
-            "{name}: example names start with request-, result-, channel-hello-, \
-             channel-control-hello- or channel-welcome-"
+            "{name}: example names start with request-, result-, evidence-record-, \
+             channel-hello-, channel-control-hello- or channel-welcome-"
         );
     }
 }
@@ -264,10 +283,13 @@ fn examples_pass_and_fail_as_named() {
                     message.contains(text),
                     "{name} must be refused with {text:?}, got: {message}"
                 ),
+                (Record(reason), Err(Failure::Record(message))) => {
+                    assert_eq!(message, *reason, "{name} must be refused with {reason:?}")
+                }
                 (_, Err(Failure::Envelope(err))) => {
                     panic!("{name} failed for the wrong reason: {err}")
                 }
-                (_, Err(Failure::Frame(message))) => {
+                (_, Err(Failure::Frame(message) | Failure::Record(message))) => {
                     panic!("{name} failed for the wrong reason: {message}")
                 }
             }

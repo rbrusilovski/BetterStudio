@@ -693,6 +693,7 @@ mod tests {
                     },
                     kind: ChangeKind::Modified,
                     state,
+                    evidence_ids: Vec::new(),
                 }],
                 ..Outcome::output(Written {
                     path: path.relative_string(),
@@ -721,6 +722,7 @@ mod tests {
                 },
                 kind: ChangeKind::Modified,
                 state,
+                evidence_ids: Vec::new(),
             };
             Ok(Outcome {
                 changes: vec![
@@ -798,6 +800,7 @@ mod tests {
                     },
                     kind: ChangeKind::Modified,
                     state,
+                    evidence_ids: Vec::new(),
                 }],
                 errors: vec![timeout],
                 ..Outcome::empty()

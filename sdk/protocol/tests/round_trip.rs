@@ -52,11 +52,13 @@ fn full_result() -> OperationResult {
                 resource: resource("src/Server/Main.server.luau"),
                 kind: ChangeKind::Modified,
                 state: ChangeState::Verified,
+                evidence_ids: Vec::new(),
             },
             Change {
                 resource: resource("src/Client/Ui.client.luau"),
                 kind: ChangeKind::Created,
                 state: ChangeState::Planned,
+                evidence_ids: Vec::new(),
             },
         ],
         output: Some(json!({ "bytes_written": 12 })),

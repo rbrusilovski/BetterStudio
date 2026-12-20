@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use betterstudio_protocol::channel::{ControlHello, Hello, HelloReply};
 use betterstudio_protocol::{
-    EvidenceId, IdempotencyKey, OperationName, OperationResult, ProjectId, Request, ResourceId,
-    ResourceKind, Revision, SessionId,
+    EvidenceId, EvidenceRecord, IdempotencyKey, OperationName, OperationResult, ProjectId, Request,
+    ResourceId, ResourceKind, Revision, SessionId,
 };
 use jsonschema::Validator;
 use serde_json::{Value, json};
@@ -97,6 +97,11 @@ const INVALID: &[(&str, Caught)] = &[
         "result-unknown-status.invalid.json",
         Schema("/status", "oneOf"),
     ),
+    ("result-change-evidence-not-listed.invalid.json", RustOnly),
+    (
+        "evidence-record-pass-with-failed-check.invalid.json",
+        RustOnly,
+    ),
     (
         "channel-hello-unknown-field.invalid.json",
         Schema("", "additionalProperties"),
@@ -179,6 +184,8 @@ fn rust_accepts(name: &str, example: &Value) -> bool {
     let json = example.to_string();
     if name.starts_with("request-") {
         Request::from_json(&json).is_ok()
+    } else if name.starts_with("evidence-record-") {
+        serde_json::from_str::<EvidenceRecord>(&json).is_ok_and(|record| record.validate().is_ok())
     } else if name.starts_with("channel-hello-") {
         Hello::from_json(&json).is_ok()
     } else if name.starts_with("channel-control-hello-") {
@@ -194,6 +201,7 @@ fn rust_accepts(name: &str, example: &Value) -> bool {
 fn schema_files_accept_and_reject_the_examples() {
     let request = validator(&schema_file("request-envelope"));
     let result = validator(&schema_file("result-envelope"));
+    let evidence = validator(&schema_file("evidence-record"));
     let hello = validator(&schema_file("channel-hello"));
     let control_hello = validator(&schema_file("channel-control-hello"));
     let welcome = validator(&schema_file("channel-welcome"));
@@ -204,6 +212,8 @@ fn schema_files_accept_and_reject_the_examples() {
             &request
         } else if name.starts_with("result-") {
             &result
+        } else if name.starts_with("evidence-record-") {
+            &evidence
         } else if name.starts_with("channel-hello-") {
             &hello
         } else if name.starts_with("channel-control-hello-") {
@@ -212,8 +222,8 @@ fn schema_files_accept_and_reject_the_examples() {
             &welcome
         } else {
             panic!(
-                "{name}: example names start with request-, result-, channel-hello-, \
-                 channel-control-hello- or channel-welcome-"
+                "{name}: example names start with request-, result-, evidence-record-, \
+                 channel-hello-, channel-control-hello- or channel-welcome-"
             );
         };
         let schema_errors: Vec<(String, String, String)> = schema

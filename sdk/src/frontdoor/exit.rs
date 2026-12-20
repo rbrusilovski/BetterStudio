@@ -212,6 +212,7 @@ mod tests {
                     },
                     kind: ChangeKind::Modified,
                     state,
+                    evidence_ids: Vec::new(),
                 })
                 .collect(),
             output: None,

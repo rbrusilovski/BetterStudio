@@ -154,6 +154,10 @@ pub struct Change {
     pub kind: ChangeKind,
     /// How far the change got.
     pub state: ChangeState,
+    /// The evidence records made for this change (decision 0012 rule 6). Each is also listed on
+    /// the result's `evidence_ids` (R13).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence_ids: Vec<EvidenceId>,
 }
 
 /// What kind of change was made to a resource.

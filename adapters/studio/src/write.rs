@@ -247,6 +247,7 @@ impl Draft {
                 resource,
                 kind: ChangeKind::Modified,
                 state: ChangeState::Planned,
+                evidence_ids: Vec::new(),
             });
             self.outcome.output.properties.push(PropertyResult {
                 property: name.clone(),

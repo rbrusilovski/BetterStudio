@@ -550,6 +550,7 @@ impl Refusal<'_> {
             resource: self.resource.clone(),
             kind,
             state: ChangeState::Planned,
+            evidence_ids: Vec::new(),
         });
         if let WriteError::Stale {
             current: Some(current),
@@ -609,6 +610,7 @@ impl Report {
             resource: self.resource.clone(),
             kind: self.kind,
             state,
+            evidence_ids: Vec::new(),
         });
         outcome.revision_before = self.before.clone();
         outcome.revision_after = after;

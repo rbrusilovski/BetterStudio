@@ -28,6 +28,7 @@ pub mod channel;
 pub mod conflict;
 pub mod digest;
 pub mod envelope;
+pub mod evidence;
 pub mod ids;
 pub mod rules;
 pub mod schema;
@@ -41,6 +42,10 @@ pub use conflict::{
 pub use envelope::{
     Acknowledgement, Change, ChangeKind, ChangeState, ENVELOPE_VERSION, ErrorCode, Operation,
     OperationError, OperationResult, Request, ResourceRef, Status, Warning,
+};
+pub use evidence::{
+    EVIDENCE_FORMAT_VERSION, EvidenceCheck, EvidenceEnvironment, EvidenceKind, EvidenceRecord,
+    EvidenceResult, StaleMark, StaleReason, Tested,
 };
 pub use ids::{
     EvidenceId, IdError, IdempotencyKey, OperationName, OperationVersion, ProjectId, ResourceId,

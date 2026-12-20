@@ -12,8 +12,8 @@ use std::path::Path;
 
 use betterstudio_protocol::channel::{ControlHello, Hello, HelloReply};
 use betterstudio_protocol::{
-    ConflictReport, OperationDescriptor, OperationList, OperationResult, ProjectFile, Request,
-    StudioChoice, SyncFile,
+    ConflictReport, EvidenceRecord, OperationDescriptor, OperationList, OperationResult,
+    ProjectFile, Request, StudioChoice, SyncFile,
 };
 
 use crate::frontdoor::reports::{
@@ -38,7 +38,8 @@ pub struct SchemaEntry {
 /// descriptor (decision 0006 rule 9), the channel's handshake frames (decision 0006 rule 4), the
 /// remembered Studio and the front doors' `--json` objects (decision 0008 rules 5, 8 and 9), and
 /// the declared sync mapping and `sync map`'s report (decision 0009 rules 3 and 13), and the
-/// conflict report in every `stale_revision` error's `details` (decision 0010 rule 1).
+/// conflict report in every `stale_revision` error's `details` (decision 0010 rule 1), and the
+/// evidence record (decision 0012 rule 2).
 pub fn registry() -> Vec<SchemaEntry> {
     vec![
         SchemaEntry {
@@ -117,6 +118,11 @@ pub fn registry() -> Vec<SchemaEntry> {
         SchemaEntry {
             name: "conflict-report",
             schema: output_schema::<ConflictReport>(),
+        },
+        // One evidence record (decision 0012 rule 2), written by the daemon.
+        SchemaEntry {
+            name: "evidence-record",
+            schema: output_schema::<EvidenceRecord>(),
         },
         // What a `betterstudio` command prints with `--json` when it fails before it has
         // anything else to print.
