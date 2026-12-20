@@ -79,14 +79,14 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 |---|---|---|---|
 | 1.1 | Draft decision 0011 | [x] | 3fadd94; headings diff vs template exit 0; status `proposed`; only 0011 under docs/decisions |
 | 1.2 | Check the draft against the spec and 0005–0010 | [x] | term loop prints no MISSING (boss re-ran); 29-term table in worker report; two calls for Rik (§13.6 reading, `sha2` edge) |
-| 2.1 | Revision history per instance | [~] | 8ce2fdd; `history` 14 passed, `revisions` 20+3 passed (Linux); Windows/macOS CI pending |
-| 2.2 | `studio.set_properties` v2: the property-level check | [~] | 7e819b7; `property_scope` 8 passed; 1.7 gate suites 16 + 8 passed unchanged (Linux); CI pending |
-| 2.3 | Conflict reports name the overlapping properties | [~] | 69202da, 9fa163f (mechanical), 80a5cf4 (SHA-256 digest); `revision_moved` tests pass; full suite 830 passed (Linux); CI pending |
-| 3.1 | `studio.read` v2: `changed_properties` and `since_revision` | [ ] | |
-| 3.2 | Front doors, schemas, docs | [ ] | |
-| 3.3 | The 1.11 test suite and equivalence | [ ] | |
-| 4.1 | Live steps written (`core/LIVE.md` section) | [ ] | |
-| 4.2 | Live run on macOS (Rik) | [ ] | |
+| 2.1 | Revision history per instance | [x] | 8ce2fdd; `history` 14 passed, `revisions` 20+3 passed (Linux); CI run 50586475630 green: rust (windows-latest), rust (macos-latest), fixtures |
+| 2.2 | `studio.set_properties` v2: the property-level check | [x] | 7e819b7; `property_scope` 8 passed; 1.7 gate suites 16 + 8 passed unchanged (Linux); CI run 50586475630 green on Windows, macOS, fixtures |
+| 2.3 | Conflict reports name the overlapping properties | [x] | 69202da, 9fa163f (mechanical), 80a5cf4 (SHA-256 digest); `revision_moved` tests pass; full suite 830 passed (Linux); CI run 50586475630 green on Windows, macOS, fixtures |
+| 3.1 | `studio.read` v2: `changed_properties` and `since_revision` | [~] | b316cad; `changed_properties` 6 passed; read checks and records under one lock (Linux); CI pending |
+| 3.2 | Front doors, schemas, docs | [~] | 2577ec1; cli `mcp` 16 passed, sdk `frontdoor` 18 passed, schemas up to date (Linux); CI pending |
+| 3.3 | The 1.11 test suite and equivalence | [~] | 66e23db; `property_diffing` 19 passed, `equivalence` 2 passed; full suite 839 passed (Linux); CI pending |
+| 4.1 | Live steps written (`core/LIVE.md` section) | [x] | 81f79c5; Studio-free part run on Linux against the fake, every exit code and shape as the table says |
+| 4.2 | Live run on macOS (Rik) | [~] | steps sent to Rik 2026-12-20; waiting |
 | 5.1 | Full local check, sync with `main`, push | [ ] | |
 | 5.2 | PR ready for review | [ ] | |
 | 5.3 | PR review loop (standard mode only, boss as defense) | [ ] | |
