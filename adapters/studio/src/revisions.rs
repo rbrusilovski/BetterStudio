@@ -12,17 +12,52 @@
 //! sent, until a read settles it. When the Studio goes away (0007 rule 6) its baselines are still
 //! dropped, but each in-doubt record moves to the **lost** list ([`Lost`]), at most
 //! [`LOST_CAP`] entries, so nobody believes those writes landed.
+//!
+//! **Revision history** (decision 0011 rules 1–3, amending 0007 rule 9): each tracked instance
+//! keeps its last [`HISTORY_PER_INSTANCE`] `(revision, property map)` entries, the current one (its
+//! baseline) newest, within [`HISTORY_BYTES`] of kept maps across the adapter, each map counted as
+//! its compact JSON length when it is added. Over the cap, the oldest entries across every instance
+//! go first, by the order their revisions were issued; an instance's current entry never goes. Only
+//! entries that can go are in the eviction order, so a cap check with nothing to evict costs
+//! nothing however many instances are tracked, and the current entry shares its map with the
+//! instance's baseline (one [`Arc`], not two copies). A history is dropped exactly when its
+//! baseline is, on every drop path, and lives in memory only. Maps are compared with the one diff
+//! helper ([`crate::diff::diff`]).
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use betterstudio_protocol::{OperationError, Revision};
 use serde_json::{Map, Value};
 
+use crate::diff::{self, Changed};
 use crate::luau::PropertyValue;
 
 /// The most entries the lost list keeps; the oldest goes first (decision 0010 rule 11).
 pub const LOST_CAP: usize = 100;
+
+/// The most revision-history entries one instance keeps, its current one included (decision
+/// 0011 rule 2).
+pub const HISTORY_PER_INSTANCE: usize = 16;
+
+/// The most bytes of kept property maps across the adapter, each counted as its compact JSON
+/// length when it was added (decision 0011 rule 2): 32 MiB.
+pub const HISTORY_BYTES: usize = 32 * 1024 * 1024;
+
+/// One kept `(revision, property map)` entry of an instance's history.
+#[derive(Debug, Clone)]
+struct Entry {
+    revision: Revision,
+    /// The revision's number, the order revisions were issued in.
+    seq: u64,
+    map: Arc<Map<String, Value>>,
+    /// The map's compact JSON length when it was added.
+    bytes: usize,
+}
+
+/// A tracked instance's place in [`Revisions`]: its Studio and key.
+type Slot = (String, InstanceKey);
 
 /// One property an in-doubt write sent.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,8 +140,9 @@ pub enum InstanceKey {
 pub struct Tracked {
     /// The instance's current revision.
     pub revision: Revision,
-    /// Every property value from the last read or acknowledged write.
-    pub baseline: Map<String, Value>,
+    /// Every property value from the last read or acknowledged write: the same map as the
+    /// newest entry of the instance's revision history (decision 0011 rule 1), shared.
+    pub baseline: Arc<Map<String, Value>>,
     /// The path it was read at.
     pub path: String,
     /// Its class.
@@ -191,6 +227,17 @@ pub struct Revisions {
     lost: VecDeque<Lost>,
     /// How many lost entries were dropped because the list was full.
     lost_dropped: usize,
+    /// Each tracked instance's revision history, oldest first; the newest entry is its current
+    /// revision and baseline (decision 0011 rule 1).
+    histories: HashMap<Slot, VecDeque<Entry>>,
+    /// Every kept history entry that can be evicted, by its revision's number, for evicting the
+    /// oldest first. An instance's newest (current) entry is never here: it goes in when a newer
+    /// one is pushed, so a cap check with nothing evictable stops at once.
+    order: BTreeMap<u64, Slot>,
+    /// The bytes every kept history entry was counted as.
+    history_bytes: usize,
+    /// The cap on `history_bytes` ([`HISTORY_BYTES`]; smaller in tests).
+    history_cap: usize,
 }
 
 impl Default for Revisions {
@@ -209,6 +256,10 @@ impl Revisions {
             in_flight: HashMap::new(),
             lost: VecDeque::new(),
             lost_dropped: 0,
+            histories: HashMap::new(),
+            order: BTreeMap::new(),
+            history_bytes: 0,
+            history_cap: HISTORY_BYTES,
         }
     }
 
@@ -217,10 +268,136 @@ impl Revisions {
         &self.run
     }
 
-    fn issue(&mut self) -> Revision {
+    fn issue(&mut self) -> (Revision, u64) {
         let n = self.next;
         self.next += 1;
-        Revision::parse(format!("studio:{}:{n}", self.run)).expect("a revision string is valid")
+        let revision = Revision::parse(format!("studio:{}:{n}", self.run))
+            .expect("a revision string is valid");
+        (revision, n)
+    }
+
+    /// Adds `map` as the newest entry of `slot`'s history, for a revision just issued, then
+    /// keeps the per-instance and the byte caps (decision 0011 rules 1 and 2). The entry that
+    /// was newest becomes evictable; the new one, the current, never is.
+    fn push_history(
+        &mut self,
+        slot: &Slot,
+        revision: Revision,
+        seq: u64,
+        map: Arc<Map<String, Value>>,
+    ) {
+        let bytes = map_bytes(&map);
+        let history = self.histories.entry(slot.clone()).or_default();
+        if let Some(was_current) = history.back() {
+            self.order.insert(was_current.seq, slot.clone());
+        }
+        history.push_back(Entry {
+            revision,
+            seq,
+            map,
+            bytes,
+        });
+        self.history_bytes += bytes;
+        if history.len() > HISTORY_PER_INSTANCE
+            && let Some(old) = history.pop_front()
+        {
+            self.order.remove(&old.seq);
+            self.history_bytes -= old.bytes;
+        }
+        self.keep_history_cap();
+    }
+
+    /// Replaces the newest entry's map of `slot`'s history (its baseline replaced without a new
+    /// revision, decision 0011 rule 1), counting it again.
+    fn replace_newest(&mut self, slot: &Slot, map: Arc<Map<String, Value>>) {
+        let Some(newest) = self.histories.get_mut(slot).and_then(VecDeque::back_mut) else {
+            return;
+        };
+        let bytes = map_bytes(&map);
+        self.history_bytes = self.history_bytes - newest.bytes + bytes;
+        newest.bytes = bytes;
+        newest.map = map;
+        self.keep_history_cap();
+    }
+
+    /// Evicts the oldest history entries across every instance, never an instance's current
+    /// one, until the kept bytes fit the cap again (decision 0011 rule 2).
+    ///
+    /// `order` holds only evictable entries, so each step takes its first one, and a check with
+    /// nothing evictable stops at once.
+    fn keep_history_cap(&mut self) {
+        while self.history_bytes > self.history_cap {
+            // An instance's entries are in issue order, so its oldest evictable entry is the
+            // front of its history.
+            let Some((seq, slot)) = self.order.pop_first() else {
+                return;
+            };
+            let old = self
+                .histories
+                .get_mut(&slot)
+                .and_then(VecDeque::pop_front)
+                .expect("an entry the order lists");
+            debug_assert_eq!(old.seq, seq, "the order's oldest is its history's front");
+            self.history_bytes -= old.bytes;
+        }
+    }
+
+    /// Drops `slot`'s whole history, with its baseline (decision 0011 rule 3).
+    fn drop_history(&mut self, slot: &Slot) {
+        if let Some(history) = self.histories.remove(slot) {
+            for entry in history {
+                self.order.remove(&entry.seq);
+                self.history_bytes -= entry.bytes;
+            }
+        }
+    }
+
+    /// Removes `slot`'s baseline and its history together: every drop path goes through here,
+    /// so a history never outlives its baseline.
+    fn untrack(&mut self, slot: &Slot) -> Option<Tracked> {
+        self.drop_history(slot);
+        self.tracked.remove(slot)
+    }
+
+    /// The property map `revision` had, if it is still in the history of `key` in `studio_id`.
+    pub fn map_at(
+        &self,
+        studio_id: &str,
+        key: &InstanceKey,
+        revision: &Revision,
+    ) -> Option<&Map<String, Value>> {
+        self.histories
+            .get(&(studio_id.to_string(), key.clone()))?
+            .iter()
+            .find(|e| e.revision == *revision)
+            .map(|e| e.map.as_ref())
+    }
+
+    /// The properties of `key` in `studio_id` that changed between `revision` and its current
+    /// revision (decision 0011 rules 4 and 6). `None` if `revision` isn't in its history:
+    /// evicted, issued before a dropped baseline, another instance's or another run's.
+    pub fn changed_since(
+        &self,
+        studio_id: &str,
+        key: &InstanceKey,
+        revision: &Revision,
+    ) -> Option<Changed> {
+        let then = self.map_at(studio_id, key, revision)?;
+        let now = &self.current(studio_id, key)?.baseline;
+        Some(diff::diff(then, now))
+    }
+
+    /// The revisions in the history of `key` in `studio_id`, oldest first.
+    pub fn history(&self, studio_id: &str, key: &InstanceKey) -> Vec<Revision> {
+        self.histories
+            .get(&(studio_id.to_string(), key.clone()))
+            .map(|h| h.iter().map(|e| e.revision.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// The bytes every kept history entry was counted as.
+    pub fn history_bytes(&self) -> usize {
+        self.history_bytes
     }
 
     /// Records a read of `key` in `studio_id` that found `properties`. A first read (or the
@@ -237,8 +414,9 @@ impl Revisions {
     ) -> Observation {
         let slot = (studio_id.to_string(), key);
         if let Some(t) = self.tracked.get_mut(&slot)
-            && t.baseline == properties
+            && diff::diff(&t.baseline, &properties).is_empty()
         {
+            // The same values (by the diff helper's comparison): the revision and its map stay.
             t.in_doubt = None;
             return Observation {
                 revision: t.revision.clone(),
@@ -246,12 +424,18 @@ impl Revisions {
             };
         }
         let changed = self.tracked.contains_key(&slot);
-        let revision = self.issue();
+        if !changed {
+            // A first read, or the first after a drop, starts a new history.
+            self.drop_history(&slot);
+        }
+        let (revision, seq) = self.issue();
+        let baseline = Arc::new(properties);
+        self.push_history(&slot, revision.clone(), seq, Arc::clone(&baseline));
         self.tracked.insert(
             slot,
             Tracked {
                 revision: revision.clone(),
-                baseline: properties,
+                baseline,
                 path: path.to_string(),
                 class: class.to_string(),
                 in_doubt: None,
@@ -277,9 +461,40 @@ impl Revisions {
         if self.tracked.get(&slot).is_none_or(|t| t.in_doubt.is_some()) {
             return None;
         }
-        let revision = self.issue();
+        let (revision, seq) = self.issue();
         let t = self.tracked.get_mut(&slot).expect("checked above");
-        t.baseline.extend(written);
+        let mut map = Map::clone(&t.baseline);
+        map.extend(written);
+        let map = Arc::new(map);
+        t.baseline = Arc::clone(&map);
+        t.revision = revision.clone();
+        self.push_history(&slot, revision.clone(), seq, map);
+        Some(revision)
+    }
+
+    /// Records an **observed revision** for a write (decision 0011 rule 9, amending 0007 rule
+    /// 9): the check before sending found `live` at other values than the baseline, so `live`
+    /// becomes the baseline of a new revision and the newest history entry. Only while the
+    /// instance is still at `looked` (the revision the write looked at when it sent the check),
+    /// isn't in doubt and has no write in flight; `None` otherwise, and nothing changes. Call it
+    /// under the same hold of the lock as [`Revisions::begin_write`].
+    pub fn observe_for_write(
+        &mut self,
+        studio_id: &str,
+        key: &InstanceKey,
+        looked: &Revision,
+        live: Map<String, Value>,
+    ) -> Option<Revision> {
+        let slot = (studio_id.to_string(), key.clone());
+        let t = self.tracked.get(&slot)?;
+        if t.revision != *looked || t.in_doubt.is_some() || self.in_flight.contains_key(&slot) {
+            return None;
+        }
+        let (revision, seq) = self.issue();
+        let live = Arc::new(live);
+        self.push_history(&slot, revision.clone(), seq, Arc::clone(&live));
+        let t = self.tracked.get_mut(&slot).expect("checked above");
+        t.baseline = live;
         t.revision = revision.clone();
         Some(revision)
     }
@@ -296,6 +511,28 @@ impl Revisions {
         revision: &Revision,
         sending: Vec<SentProperty>,
     ) -> Result<(), WriteBlocked> {
+        let current = self.check_claim(studio_id, key)?;
+        if current != *revision {
+            return Err(WriteBlocked::Moved { revision: current });
+        }
+        let slot = (studio_id.to_string(), key.clone());
+        self.in_flight.insert(
+            slot,
+            Claim {
+                sending,
+                forgotten: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// Whether a write could claim `key` now: its current revision, or why not (forgotten, in
+    /// doubt, or another write in flight; decision 0010 rule 9). Claims nothing.
+    pub fn check_claim(
+        &self,
+        studio_id: &str,
+        key: &InstanceKey,
+    ) -> Result<Revision, WriteBlocked> {
         let slot = (studio_id.to_string(), key.clone());
         let Some(t) = self.tracked.get(&slot) else {
             return Err(WriteBlocked::Forgotten);
@@ -312,19 +549,7 @@ impl Revisions {
                 properties: claim.sending.clone(),
             });
         }
-        if t.revision != *revision {
-            return Err(WriteBlocked::Moved {
-                revision: t.revision.clone(),
-            });
-        }
-        self.in_flight.insert(
-            slot,
-            Claim {
-                sending,
-                forgotten: None,
-            },
-        );
-        Ok(())
+        Ok(t.revision.clone())
     }
 
     /// Releases the claim [`Revisions::begin_write`] made.
@@ -374,6 +599,29 @@ impl Revisions {
         Ok(self.drop_instance(studio_id, key))
     }
 
+    /// [`Revisions::drop_unless_busy`] for a write whose check before sending found the
+    /// instance replaced or a written property changed, which drops the baseline (and its
+    /// history) only if the instance is still at `looked`, the revision the write looked at
+    /// (decision 0011 rule 9). If another write moved it meanwhile, nothing is dropped:
+    /// [`WriteBlocked::Moved`] with the current revision.
+    pub fn drop_if_still_at(
+        &mut self,
+        studio_id: &str,
+        key: &InstanceKey,
+        looked: &Revision,
+    ) -> Result<bool, WriteBlocked> {
+        if let Some(t) = self.tracked.get(&(studio_id.to_string(), key.clone()))
+            && t.in_doubt.is_none()
+            && !self.write_in_flight(studio_id, key)
+            && t.revision != *looked
+        {
+            return Err(WriteBlocked::Moved {
+                revision: t.revision.clone(),
+            });
+        }
+        self.drop_unless_busy(studio_id, key)
+    }
+
     /// The tracked instance of `studio_id` read at `path`: the one read at exactly that path,
     /// else the only one whose path matches ignoring ASCII case (Studio's own path lookups ignore
     /// case). `None` if none is, or several are.
@@ -402,9 +650,12 @@ impl Revisions {
         key: &InstanceKey,
         properties: Map<String, Value>,
     ) -> bool {
-        match self.tracked.get_mut(&(studio_id.to_string(), key.clone())) {
+        let slot = (studio_id.to_string(), key.clone());
+        match self.tracked.get_mut(&slot) {
             Some(t) => {
-                t.baseline = properties;
+                let map = Arc::new(properties);
+                t.baseline = Arc::clone(&map);
+                self.replace_newest(&slot, map);
                 true
             }
             None => false,
@@ -422,7 +673,7 @@ impl Revisions {
     /// instance's claim (then the instance isn't in doubt: [`Revisions::begin_write`] refused
     /// that); before claiming, a write goes through [`Revisions::drop_unless_busy`].
     pub fn drop_instance(&mut self, studio_id: &str, key: &InstanceKey) -> bool {
-        match self.tracked.remove(&(studio_id.to_string(), key.clone())) {
+        match self.untrack(&(studio_id.to_string(), key.clone())) {
             Some(t) => {
                 self.lose(studio_id, key, t, LostReason::InstanceReplaced);
                 true
@@ -459,7 +710,7 @@ impl Revisions {
             .cloned()
             .collect();
         for (sid, key) in &keys {
-            if let Some(t) = self.tracked.remove(&(sid.clone(), key.clone())) {
+            if let Some(t) = self.untrack(&(sid.clone(), key.clone())) {
                 self.lose(sid, key, t, LostReason::StudioGone);
             }
         }
@@ -564,7 +815,7 @@ impl Revisions {
     /// in-doubt record, if any, moves to the lost list as `instance_replaced` (decision 0010
     /// rule 10). `true` if a record moved.
     pub fn replaced(&mut self, studio_id: &str, key: &InstanceKey) -> bool {
-        let Some(t) = self.tracked.remove(&(studio_id.to_string(), key.clone())) else {
+        let Some(t) = self.untrack(&(studio_id.to_string(), key.clone())) else {
             return false;
         };
         let had = t.in_doubt.is_some();
@@ -633,6 +884,13 @@ impl Revisions {
     pub fn is_empty(&self) -> bool {
         self.tracked.is_empty()
     }
+}
+
+/// A property map's compact JSON length, as the history's byte cap counts it.
+fn map_bytes(map: &Map<String, Value>) -> usize {
+    serde_json::to_vec(map)
+        .expect("a property map serialises")
+        .len()
 }
 
 #[cfg(test)]
@@ -953,5 +1211,284 @@ mod tests {
         assert_eq!(r.drop_unless_busy("s1", &uid("a")), Ok(true));
         assert_eq!(r.drop_unless_busy("s1", &uid("a")), Ok(false));
         assert_eq!(r.lost().count(), 0);
+    }
+
+    /// A map of one property whose value has the same length for every `i` below 1000.
+    fn named(i: usize) -> Map<String, Value> {
+        Map::from_iter([("Name".to_string(), json!(format!("v{i:03}")))])
+    }
+
+    /// Records `n` revisions of `key` in `sid`, each with another [`named`] map.
+    fn revisions_of(r: &mut Revisions, sid: &str, key: &str, n: usize) -> Vec<Revision> {
+        (0..n)
+            .map(|i| r.observe(sid, uid(key), "p", "Part", named(i)).revision)
+            .collect()
+    }
+
+    #[test]
+    fn history_keeps_sixteen_entries_and_the_seventeenth_evicts_the_oldest() {
+        let mut r = Revisions::new();
+        let revs = revisions_of(&mut r, "s1", "a", 16);
+        assert_eq!(r.history("s1", &uid("a")), revs);
+        assert!(r.changed_since("s1", &uid("a"), &revs[0]).is_some());
+        let seventeenth = revisions_of(&mut r, "s1", "a", 17).pop().unwrap();
+        let kept = r.history("s1", &uid("a"));
+        assert_eq!(kept.len(), HISTORY_PER_INSTANCE);
+        assert_eq!(kept.last(), Some(&seventeenth));
+        assert_eq!(r.changed_since("s1", &uid("a"), &revs[0]), None, "aged out");
+        let kept_bytes: usize = kept
+            .iter()
+            .map(|rev| map_bytes(r.map_at("s1", &uid("a"), rev).unwrap()))
+            .sum();
+        assert_eq!(
+            r.history_bytes(),
+            kept_bytes,
+            "the count follows the kept entries"
+        );
+    }
+
+    #[test]
+    fn history_changed_since_names_what_changed_and_none_for_an_unknown_revision() {
+        let mut r = Revisions::new();
+        let first = r.observe("s1", uid("a"), "p", "Part", props(0.0)).revision;
+        let mut two = props(0.0);
+        two.insert("Color".into(), json!("1, 0, 0"));
+        r.observe("s1", uid("a"), "p", "Part", two);
+        let changed = r.changed_since("s1", &uid("a"), &first).unwrap();
+        assert_eq!(changed.names(), ["Color"]);
+        assert_eq!(changed.properties[0].before, None);
+        assert_eq!(changed.properties[0].after, Some(json!("1, 0, 0")));
+        let now = r.current("s1", &uid("a")).unwrap().revision.clone();
+        assert!(r.changed_since("s1", &uid("a"), &now).unwrap().is_empty());
+        // Another instance's revision, or one never issued, isn't in this history.
+        let b = r.observe("s1", uid("b"), "q", "Part", props(0.0)).revision;
+        assert_eq!(r.changed_since("s1", &uid("a"), &b), None);
+        let never = Revision::parse(format!("studio:{}:999", r.run())).unwrap();
+        assert_eq!(r.changed_since("s1", &uid("a"), &never), None);
+    }
+
+    #[test]
+    fn history_byte_cap_evicts_across_instances_oldest_first_never_the_current_entry() {
+        let mut r = Revisions::new();
+        let one = map_bytes(&named(0));
+        r.history_cap = one * 5;
+        let a = revisions_of(&mut r, "s1", "a", 3); // entries 1, 2, 3
+        let b = revisions_of(&mut r, "s2", "b", 2); // entries 4, 5
+        assert_eq!(r.history_bytes(), one * 5);
+        assert_eq!(r.history("s1", &uid("a")), a);
+        // A sixth entry evicts the oldest across instances: a's first.
+        let c = r.observe("s1", uid("c"), "p", "Part", named(0)).revision;
+        assert_eq!(r.history("s1", &uid("a")), a[1..]);
+        assert_eq!(r.history("s2", &uid("b")), b);
+        assert_eq!(r.history("s1", &uid("c")), std::slice::from_ref(&c));
+        assert!(r.history_bytes() <= one * 5);
+        // Four more on b: a's second goes, then b's own oldest; a's and c's only entries are
+        // current and never go.
+        revisions_of(&mut r, "s2", "b", 4);
+        assert_eq!(
+            r.history("s1", &uid("a")),
+            [a[2].clone()],
+            "a keeps its current"
+        );
+        assert_eq!(r.history("s1", &uid("c")), [c]);
+        assert!(r.history_bytes() <= one * 5);
+        // A single map larger than the cap still serves as a baseline, with no older entries.
+        let mut big = Map::new();
+        big.insert("Name".into(), json!("x".repeat(one * 10)));
+        let huge = r.observe("s3", uid("d"), "p", "Part", big).revision;
+        assert_eq!(r.history("s3", &uid("d")), [huge]);
+        for (sid, key) in [("s1", "a"), ("s1", "c"), ("s2", "b")] {
+            assert_eq!(
+                r.history(sid, &uid(key)).len(),
+                1,
+                "{key} keeps only its current"
+            );
+        }
+    }
+
+    /// The eviction order holds exactly the entries that can go: every kept entry but each
+    /// instance's current one.
+    fn assert_order_holds_only_evictable(r: &Revisions) {
+        let mut evictable = BTreeMap::new();
+        for (slot, history) in &r.histories {
+            for entry in history.iter().take(history.len() - 1) {
+                evictable.insert(entry.seq, slot.clone());
+            }
+        }
+        assert_eq!(r.order, evictable);
+    }
+
+    #[test]
+    fn history_cap_check_with_only_current_entries_has_nothing_to_walk() {
+        let mut r = Revisions::new();
+        r.history_cap = map_bytes(&named(0));
+        // Many instances, each with only its current entry: far over the cap, nothing evictable.
+        for i in 0..200 {
+            r.observe("s1", uid(&format!("i{i}")), "p", "Part", named(i));
+        }
+        assert!(r.order.is_empty(), "current entries are never in the order");
+        assert!(r.history_bytes() > r.history_cap);
+        // A write and a replaced baseline keep it that way: the cap check finds no entry to
+        // look at and stops.
+        r.record_write("s1", &uid("i0"), named(999)).unwrap();
+        assert_order_holds_only_evictable(&r);
+        r.keep_history_cap();
+        assert!(r.order.is_empty());
+        assert_eq!(r.history("s1", &uid("i0")).len(), 1);
+        assert!(r.set_baseline("s1", &uid("i1"), named(7)));
+        assert!(r.order.is_empty());
+        // The baseline and the newest history entry are one shared map, not two copies.
+        for i in [0, 1, 2] {
+            let key = uid(&format!("i{i}"));
+            let t = r.current("s1", &key).unwrap();
+            let newest = r.histories[&("s1".to_string(), key.clone())]
+                .back()
+                .unwrap();
+            assert!(Arc::ptr_eq(&t.baseline, &newest.map), "i{i}");
+        }
+    }
+
+    #[test]
+    fn history_eviction_order_never_lists_a_current_entry() {
+        let mut r = Revisions::new();
+        r.history_cap = map_bytes(&named(0)) * 7;
+        revisions_of(&mut r, "s1", "a", 20);
+        assert_order_holds_only_evictable(&r);
+        revisions_of(&mut r, "s2", "b", 3);
+        assert_order_holds_only_evictable(&r);
+        r.record_write("s1", &uid("a"), named(5)).unwrap();
+        assert_order_holds_only_evictable(&r);
+        r.drop_studio("s2");
+        assert_order_holds_only_evictable(&r);
+    }
+
+    #[test]
+    fn history_goes_with_every_baseline_drop() {
+        let mut r = Revisions::new();
+        let only = |r: &Revisions| r.history_bytes();
+        // A conflict drops one instance.
+        let old = revisions_of(&mut r, "s1", "a", 3);
+        assert!(r.drop_instance("s1", &uid("a")));
+        assert!(r.history("s1", &uid("a")).is_empty());
+        assert_eq!(only(&r), 0);
+        let back = r.observe("s1", uid("a"), "p", "Part", props(0.5)).revision;
+        assert_eq!(
+            r.history("s1", &uid("a")),
+            [back],
+            "a new history with one entry"
+        );
+        assert_eq!(r.changed_since("s1", &uid("a"), &old[0]), None);
+        // A Studio gone, or unlisted.
+        revisions_of(&mut r, "s2", "b", 2);
+        assert_eq!(r.drop_studio("s1"), 1);
+        assert!(r.history("s1", &uid("a")).is_empty());
+        r.retain_studios(&BTreeSet::new());
+        assert!(r.history("s2", &uid("b")).is_empty());
+        assert_eq!(only(&r), 0);
+        // A read finding another instance at the path; a write's drop before its claim.
+        revisions_of(&mut r, "s1", "a", 2);
+        assert!(!r.replaced("s1", &uid("a")));
+        assert!(r.history("s1", &uid("a")).is_empty());
+        revisions_of(&mut r, "s1", "a", 2);
+        assert_eq!(r.drop_unless_busy("s1", &uid("a")), Ok(true));
+        assert!(r.history("s1", &uid("a")).is_empty());
+        assert_eq!(only(&r), 0);
+        assert!(r.histories.is_empty() && r.order.is_empty());
+    }
+
+    #[test]
+    fn history_float32_rounding_keeps_the_revision_and_its_map() {
+        let mut r = Revisions::new();
+        let first = r.observe("s1", uid("a"), "p", "Part", props(0.3));
+        let again = r.observe("s1", uid("a"), "p", "Part", props(0.30000001192092896));
+        assert_eq!(again.revision, first.revision);
+        assert!(!again.changed_since_last_read);
+        assert_eq!(
+            r.current("s1", &uid("a")).unwrap().baseline["Transparency"],
+            json!(0.3),
+            "the map stays"
+        );
+        assert_eq!(r.history("s1", &uid("a")).len(), 1);
+    }
+
+    #[test]
+    fn history_follows_writes_and_the_readback_replaces_the_newest_map() {
+        let mut r = Revisions::new();
+        let read = r.observe("s1", uid("a"), "p", "Part", props(0.0)).revision;
+        let wrote = r.record_write("s1", &uid("a"), props(0.5)).unwrap();
+        assert_eq!(r.history("s1", &uid("a")), [read.clone(), wrote.clone()]);
+        assert_eq!(r.map_at("s1", &uid("a"), &wrote), Some(&props(0.5)));
+        let mut back = props(0.5);
+        back.insert("Color".into(), json!("1, 0, 0"));
+        assert!(r.set_baseline("s1", &uid("a"), back.clone()));
+        assert_eq!(r.map_at("s1", &uid("a"), &wrote), Some(&back));
+        assert_eq!(r.map_at("s1", &uid("a"), &read), Some(&props(0.0)));
+        assert_eq!(
+            r.history_bytes(),
+            map_bytes(&props(0.0)) + map_bytes(&back),
+            "the replaced map is counted again"
+        );
+    }
+
+    #[test]
+    fn history_observed_revision_only_while_at_the_revision_looked_at() {
+        let mut r = Revisions::new();
+        let looked = r.observe("s1", uid("a"), "p", "Part", props(0.0)).revision;
+        let mut live = props(0.0);
+        live.insert("Color".into(), json!("1, 0, 0"));
+        // Moved meanwhile: nothing recorded.
+        let moved = r.record_write("s1", &uid("a"), props(0.5)).unwrap();
+        assert_eq!(
+            r.observe_for_write("s1", &uid("a"), &looked, live.clone()),
+            None
+        );
+        assert_eq!(r.current("s1", &uid("a")).unwrap().revision, moved);
+        // At the revision looked at: a new revision, the live map its baseline.
+        let observed = r
+            .observe_for_write("s1", &uid("a"), &moved, live.clone())
+            .unwrap();
+        assert_ne!(observed, moved);
+        let t = r.current("s1", &uid("a")).unwrap();
+        assert_eq!(
+            (t.revision.clone(), Map::clone(&t.baseline)),
+            (observed.clone(), live.clone())
+        );
+        assert_eq!(
+            r.history("s1", &uid("a")),
+            [looked, moved, observed.clone()]
+        );
+        // Not while another write holds the claim, nor in doubt.
+        r.begin_write("s1", &uid("a"), &observed, vec![]).unwrap();
+        assert_eq!(
+            r.observe_for_write("s1", &uid("a"), &observed, props(1.0)),
+            None
+        );
+        r.end_write("s1", &uid("a"));
+        assert!(r.mark_in_doubt("s1", &uid("a"), record()));
+        assert_eq!(
+            r.observe_for_write("s1", &uid("a"), &observed, props(1.0)),
+            None
+        );
+        assert_eq!(
+            r.observe_for_write("s9", &uid("a"), &observed, props(1.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn history_a_late_write_drops_only_the_baseline_it_looked_at() {
+        let mut r = Revisions::new();
+        let looked = r.observe("s1", uid("a"), "p", "Part", props(0.0)).revision;
+        let moved = r.record_write("s1", &uid("a"), props(0.5)).unwrap();
+        assert_eq!(
+            r.drop_if_still_at("s1", &uid("a"), &looked),
+            Err(WriteBlocked::Moved {
+                revision: moved.clone()
+            })
+        );
+        assert_eq!(r.history("s1", &uid("a")).len(), 2, "nothing dropped");
+        assert_eq!(r.drop_if_still_at("s1", &uid("a"), &moved), Ok(true));
+        assert!(r.history("s1", &uid("a")).is_empty());
+        assert_eq!(r.drop_if_still_at("s1", &uid("a"), &moved), Ok(false));
     }
 }

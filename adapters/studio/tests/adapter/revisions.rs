@@ -10,6 +10,7 @@ use crate::support::{LogDir, STUDIO, adapter};
 
 fn baseplate() -> ReadRequest {
     ReadRequest {
+        since_revision: None,
         studio_id: STUDIO.into(),
         path: "Workspace.Baseplate".into(),
         properties: None,

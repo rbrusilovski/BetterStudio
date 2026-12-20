@@ -81,7 +81,7 @@ mod tests {
 
     #[test]
     fn a_summary_names_status_changes_and_errors() {
-        let text = r#"{"envelope_version":1,"operation":{"name":"studio.set_properties","version":1},
+        let text = r#"{"envelope_version":1,"operation":{"name":"studio.set_properties","version":2},
             "status":"partially_applied","revision_before":"r1","revision_after":"r2",
             "acknowledgement":"readback",
             "changes":[{"resource":{"kind":"studio_instance","id":"a"},"kind":"modified","state":"verified"},
@@ -90,7 +90,7 @@ mod tests {
         let result = OperationResult::from_json(text).unwrap();
         let summary = summarize(&result);
         assert!(
-            summary.starts_with("studio.set_properties v1: partially_applied\n"),
+            summary.starts_with("studio.set_properties v2: partially_applied\n"),
             "{summary}"
         );
         assert!(

@@ -76,7 +76,9 @@ pub fn unknown_outcome_hint(operation: &str, input: &Value) -> String {
 /// For each `stale_revision` error of `result` whose `details` is a conflict report, a line
 /// naming its reason and the read that settles it (the report's `next`, decision 0010 rules 5
 /// and 20), then one line per property the report lists, with its `baseline`, `live` and `sent`
-/// values (Studio's data, never script text: a conflict report carries none).
+/// values (Studio's data, never script text: a conflict report carries none). A `revision_moved`
+/// report that names properties (decision 0011 rule 10) first gets a line naming them, and one
+/// naming its `other_changed`.
 pub fn conflict_hints(result: &OperationResult) -> Vec<String> {
     let mut lines = Vec::new();
     for error in result
@@ -101,6 +103,34 @@ pub fn conflict_hints(result: &OperationResult) -> Vec<String> {
             None => format!("conflict ({reason})"),
         });
         let properties = details.get("properties").and_then(Value::as_array);
+        // A property-level conflict (decision 0011 rule 10): name the properties this write
+        // sets that someone changed since its revision, and the others that changed too.
+        if reason == "revision_moved" {
+            let names: Vec<&str> = properties
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.get("property").and_then(Value::as_str))
+                .collect();
+            if !names.is_empty() {
+                lines.push(format!(
+                    "  changed since your revision, and set by this write: {}",
+                    names.join(", ")
+                ));
+            }
+        }
+        let others: Vec<&str> = details
+            .get("other_changed")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        if !others.is_empty() {
+            lines.push(format!(
+                "  also changed since your revision, not set by this write: {}",
+                others.join(", ")
+            ));
+        }
         for property in properties.into_iter().flatten() {
             let Some(name) = property.get("property").and_then(Value::as_str) else {
                 continue;
@@ -134,7 +164,7 @@ mod tests {
         let result = OperationResult::from_json(
             &json!({
                 "envelope_version": 1,
-                "operation": { "name": "studio.set_properties", "version": 1 },
+                "operation": { "name": "studio.set_properties", "version": 2 },
                 "status": "failed",
                 "acknowledgement": "none",
                 "errors": [{
@@ -158,6 +188,50 @@ mod tests {
         assert!(lines[0].starts_with("conflict (values_changed): to see what is there now, run `betterstudio op run studio.read"));
         assert_eq!(lines[1], "  Transparency: baseline 0, live 0.75, sent 0.3");
         assert_eq!(lines[2], "  Anchored: baseline true");
+    }
+
+    #[test]
+    fn a_property_level_conflict_hint_names_the_overlapping_properties() {
+        let result = OperationResult::from_json(
+            &json!({
+                "envelope_version": 1,
+                "operation": { "name": "studio.set_properties", "version": 2 },
+                "status": "failed",
+                "acknowledgement": "none",
+                "errors": [{
+                    "code": "stale_revision",
+                    "message": "Size changed since your revision",
+                    "details": {
+                        "reason": "revision_moved",
+                        "cause": "properties_changed",
+                        "next": { "operation": "studio.read", "input": { "path": "Workspace.P" } },
+                        "properties": [
+                            { "property": "Size", "baseline": "4, 1, 2", "live": "8, 1, 2" }
+                        ],
+                        "other_changed": ["Color"]
+                    }
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::frontdoor::exit::exit_code(&result),
+            6,
+            "still exit 6"
+        );
+        let lines = conflict_hints(&result);
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert!(lines[0].starts_with("conflict (revision_moved): to see what is there now"));
+        assert_eq!(
+            lines[1],
+            "  changed since your revision, and set by this write: Size"
+        );
+        assert_eq!(
+            lines[2],
+            "  also changed since your revision, not set by this write: Color"
+        );
+        assert_eq!(lines[3], r#"  Size: baseline "4, 1, 2", live "8, 1, 2""#);
     }
 
     #[test]

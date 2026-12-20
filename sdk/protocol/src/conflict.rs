@@ -11,7 +11,10 @@
 //!    closed list), and `cause`, when present, the finer reason the path gave before 1.7.
 //! 2. `expected_revision` is what the request expected, `current_revision` what is there now
 //!    (each when known). For a Studio instance, `properties` lists each property the write named
-//!    with its `baseline` (the last read) and `live` (what Studio has now) values. For a script,
+//!    with its `baseline` (the last read) and `live` (what Studio has now) values; for
+//!    `revision_moved` with `cause` `properties_changed`, each written property that changed
+//!    between the two revisions, with its value at each (decision 0011 rule 10), and
+//!    `other_changed` names the properties that changed but weren't written. For a script,
 //!    `script` names the file, the Studio script it maps to and Studio's text revision
 //!    (`studio:sha256:<hex>`), never any text.
 //! 3. [`ConflictReport::next`] is the read-only operation that settles it, with its input: run
@@ -34,7 +37,11 @@ use crate::ids::Revision;
 #[serde(rename_all = "snake_case")]
 pub enum ConflictReason {
     /// `revision_moved`: the request's `expected_revision` is from this daemon run but isn't the
-    /// instance's current revision. Settled by `studio.read`.
+    /// instance's current revision, and the operation can't go ahead on the current one: for
+    /// `studio.set_properties` v2 (decision 0011 rule 6), a property it sets changed since
+    /// (`cause` `properties_changed`), the revision is no longer kept (`history_gone`), or the
+    /// request asked for `conflict_scope` `instance` (`revision_mismatch`). Settled by
+    /// `studio.read`.
     RevisionMoved,
     /// `no_baseline`: this daemon run has never read the instance (or its baseline was dropped),
     /// so nothing can be compared. Settled by `studio.read`.
@@ -186,7 +193,10 @@ pub struct ConflictReport {
     pub reason: ConflictReason,
     /// The finer reason the path gave before decision 0010 (`revision_mismatch`,
     /// `instance_gone`, `class_changed`, `unique_id_changed`, `not_found`, `class_mismatch`,
-    /// `ambiguous`), or where the check ran (`inspect`, `template`, `while_waiting`).
+    /// `ambiguous`), where the check ran (`inspect`, `template`, `while_waiting`), or, for
+    /// `revision_moved` (decision 0011 rule 6), `properties_changed` (a property the write sets
+    /// changed since `expected_revision`) or `history_gone` (`expected_revision` is no longer
+    /// kept, so what changed can't be told).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<String>,
     /// The Studio of a Studio instance.
@@ -206,6 +216,12 @@ pub struct ConflictReport {
     /// values.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<PropertyConflict>,
+    /// For `revision_moved` when both revisions' values are known (decision 0011 rule 10): the
+    /// names of properties that changed between `expected_revision` and `current_revision` but
+    /// weren't written, sorted, at most 20 (the error's `message` says how many more). Names
+    /// only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_changed: Vec<String>,
     /// For a script: the file, the Studio script and Studio's text revision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<ScriptConflict>,
@@ -240,6 +256,7 @@ impl ConflictReport {
             expected_revision: None,
             current_revision: None,
             properties: Vec::new(),
+            other_changed: Vec::new(),
             script: None,
             next: NextRead {
                 operation: NextOperation::StudioRead,
@@ -279,6 +296,7 @@ impl ConflictReport {
             expected_revision: None,
             current_revision: None,
             properties: Vec::new(),
+            other_changed: Vec::new(),
             script: studio_path.map(|studio_path| ScriptConflict {
                 path: path.to_string(),
                 studio_path: studio_path.to_string(),
@@ -315,6 +333,12 @@ impl ConflictReport {
     /// Sets `properties`.
     pub fn with_properties(mut self, properties: Vec<PropertyConflict>) -> Self {
         self.properties = properties;
+        self
+    }
+
+    /// Sets `other_changed`.
+    pub fn with_other_changed(mut self, names: Vec<String>) -> Self {
+        self.other_changed = names;
         self
     }
 
@@ -429,6 +453,7 @@ mod tests {
                 live: Some(json!(0.5)),
                 sent: Some(json!(1)),
             }])
+            .with_other_changed(vec!["Color".into(), "Size".into()])
         }
     }
 
@@ -468,6 +493,7 @@ mod tests {
             "expected_revision",
             "current_revision",
             "properties",
+            "other_changed",
             "script",
             "next",
         ]);
@@ -484,12 +510,21 @@ mod tests {
                     set(&["path", "studio_path", "studio_revision"])
                 );
                 assert!(details.get("properties").is_none());
+                assert!(details.get("other_changed").is_none());
             } else {
                 assert_eq!(details["next"]["operation"], "studio.read");
                 assert!(details.get("script").is_none());
                 for p in details["properties"].as_array().unwrap() {
                     assert!(keys(p).is_subset(&set(&["property", "baseline", "live", "sent"])));
                 }
+                assert!(
+                    details["other_changed"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(Value::is_string),
+                    "names only"
+                );
             }
         }
     }
@@ -588,6 +623,35 @@ mod tests {
             None,
             None,
         );
+    }
+
+    /// A `revision_moved` report of a write on an older revision (decision 0011 rule 10)
+    /// round-trips, and a report from before `other_changed` existed still reads.
+    #[test]
+    fn conflict_a_revision_moved_report_with_other_changed_round_trips() {
+        let report = ConflictReport::studio(
+            ConflictReason::RevisionMoved,
+            resource("studio_instance", "<studio-id-1>:RBX1"),
+            "<studio-id-1>",
+            "Workspace.Part",
+        )
+        .with_cause("properties_changed")
+        .with_expected(Some(rev("studio:0123:1")))
+        .with_current(Some(rev("studio:0123:3")))
+        .with_properties(vec![PropertyConflict {
+            property: "Size".into(),
+            baseline: Some(json!({ "type": "Vector3", "x": 4, "y": 1, "z": 2 })),
+            live: Some(json!({ "type": "Vector3", "x": 8, "y": 1, "z": 2 })),
+            sent: None,
+        }])
+        .with_other_changed(vec!["Color".into()]);
+        let details = report.to_details();
+        assert_eq!(details["other_changed"], json!(["Color"]));
+        assert_eq!(ConflictReport::from_details(&details).unwrap(), report);
+        let mut older = details.clone();
+        older.as_object_mut().unwrap().remove("other_changed");
+        let back = ConflictReport::from_details(&older).unwrap();
+        assert!(back.other_changed.is_empty());
     }
 
     #[test]

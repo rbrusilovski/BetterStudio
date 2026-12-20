@@ -39,11 +39,13 @@ fn transparency(t: f64) -> SetPropertiesRequest {
         studio_id: STUDIO.into(),
         path: ROUND_TRIP.into(),
         properties: BTreeMap::from([("Transparency".to_string(), PropertyValue::Number(t))]),
+        conflict_scope: None,
     }
 }
 
 async fn read(a: &StudioAdapter) -> betterstudio_adapter_studio::ReadOutput {
     a.read(&ReadRequest {
+        since_revision: None,
         studio_id: STUDIO.into(),
         path: ROUND_TRIP.into(),
         properties: None,

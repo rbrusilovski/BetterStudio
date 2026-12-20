@@ -26,7 +26,7 @@ fn first_error(result: &OperationResult) -> ErrorCode {
 
 /// The same request through the sdk's own client, in a session of its own, for comparing with
 /// what the CLI printed.
-fn sdk_call(env: &Env, folder: &std::path::Path, name: &str, input: Value) -> Value {
+fn sdk_call(env: &Env, folder: &std::path::Path, name: &str, version: u32, input: Value) -> Value {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -46,7 +46,7 @@ fn sdk_call(env: &Env, folder: &std::path::Path, name: &str, input: Value) -> Va
         };
         let hello = Hello::new(client, folder.to_str().unwrap(), AccessLevel::ReadOnly);
         let mut c = Client::connect(&address, &hello, TIMEOUT).await.unwrap();
-        let request = c.request(name, 1, input);
+        let request = c.request(name, version, input);
         let raw = c.call_raw(&request).await.unwrap();
         serde_json::from_str(&raw.text).unwrap()
     })
@@ -162,7 +162,7 @@ fn op_run_json_equals_the_envelope_the_daemon_sends() {
     assert_eq!(run.code, 0, "{run:?}");
     // A second read of the unchanged instance gets the same revision, so the two envelopes are
     // equal field for field.
-    let direct = sdk_call(&env, project.path(), "studio.read", input);
+    let direct = sdk_call(&env, project.path(), "studio.read", 2, input);
     assert_eq!(run.json(), direct);
     daemon.stop();
 }
@@ -551,8 +551,8 @@ fn op_list_and_describe_need_no_project_and_separate_reads_from_changes() {
     let run = env.cli_in(Some(elsewhere.path()), &["op", "list"]);
     assert_eq!(run.code, 0, "{run:?}");
     let (reads, changes) = run.stdout.split_once("Changes something").unwrap();
-    assert!(reads.contains("studio.read v1"), "{run:?}");
-    assert!(changes.contains("studio.set_properties v1"), "{run:?}");
+    assert!(reads.contains("studio.read v2"), "{run:?}");
+    assert!(changes.contains("studio.set_properties v2"), "{run:?}");
     assert!(changes.contains("daemon.shutdown v1"), "{run:?}");
     assert!(!reads.contains("set_properties"), "{run:?}");
 

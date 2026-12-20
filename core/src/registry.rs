@@ -424,10 +424,10 @@ mod tests {
                 ("daemon.status".to_string(), 1, SideEffects::ReadOnly),
                 ("project.info".to_string(), 1, SideEffects::ReadOnly),
                 ("studio.probe".to_string(), 1, SideEffects::ReadOnly),
-                ("studio.read".to_string(), 1, SideEffects::ReadOnly),
+                ("studio.read".to_string(), 2, SideEffects::ReadOnly),
                 (
                     "studio.set_properties".to_string(),
-                    1,
+                    2,
                     SideEffects::ChangesProject
                 ),
                 ("sync.check".to_string(), 1, SideEffects::ReadOnly),

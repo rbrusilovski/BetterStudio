@@ -9,7 +9,9 @@
 //! - [`tools`]: the allowlist, the only tool names the adapter can send (0007 rule 4).
 //! - [`contract`]: the checked-in snapshot and the check run on every connect (0007 rule 5).
 //! - [`errors`]: every failure as one 0005 error (0007 rule 7).
-//! - [`revisions`]: baselines and revisions per `(studio_id, uniqueId)` (0007 rule 9).
+//! - [`revisions`]: baselines, revisions and revision histories per `(studio_id, uniqueId)` (0007
+//!   rule 9, decision 0011 rules 1–3).
+//! - [`diff`]: the one diff helper for property maps (decision 0011 rule 4).
 //! - [`probe`]: `studio.probe` (0007 rule 12).
 //! - [`read`]: `studio.read` (0007 rules 8 and 12).
 //! - [`write`]: `studio.set_properties` (0007 rules 9–11).
@@ -26,6 +28,7 @@ compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/s
 
 pub mod connection;
 pub mod contract;
+pub mod diff;
 pub mod errors;
 pub mod luau;
 pub mod probe;

@@ -2,6 +2,8 @@
 
 The by-hand check for roadmap 1.7 (plan stage 6): a person's edit stops a BetterStudio write with a conflict report, a revision from before a daemon restart is refused, a killed `StudioMCP` and a reopened place are handled as [decision 0010](../docs/decisions/0010-conflict-and-reconnect.md) says, a script conflict is resolved on purpose through Rojo, Claude Code does the same through `betterstudio mcp`, and Studio's undo history shows one step per successful write and none for a probe, a refused write or a read. Every step gives the command, the exit code and the JSON fields to expect, and what to copy back. It is written for macOS (plan Phase 6.2); Windows differences are named where they matter (Phase 6.3).
 
+The check for roadmap 1.11 (property-level conflicts) is a separate ten-minute run: see [1.11 property-level conflicts](#111-property-level-conflicts) at the end of this page.
+
 **Only ever against a `fixture-run-*` copy of the fixture place, in a new empty folder.** Never the original `fixtures/roblox/fixture-place.rbxlx`, never one of your own places, never a real game's folder. Never save a copy, and never publish anything. The fixture check before step 1 checks the place; if it fails, stop there.
 
 BetterStudio never sends a change again after its outcome became unknown, never reads back or recovers with `execute_luau`, never writes a script's text into Studio itself and never reports a script change as `verified`. If any result in this run does one of those, that is a bug: note the step.
@@ -224,3 +226,124 @@ Then `betterstudio daemon stop` (exit 0).
 - Anything that differed from this page, with the step number.
 
 Studio ids, user names and home paths are scrubbed before anything is committed under the plan's `evidence/` folder: a Studio id becomes `<studio_id>`, your user name `<user>`, and a home path `~`. You can send the output as it is; the boss scrubs it, and nothing unscrubbed goes in the repo.
+
+## 1.11 property-level conflicts
+
+The by-hand check for roadmap 1.11 (plan stage 4, [decision 0011](../docs/decisions/0011-property-level-conflicts.md)): a person's edit to one property of a Part doesn't stop an agent's write to another property, an edit to the **same** property does, with a report naming it, `studio.read` says which properties changed with their values before and after, `conflict_scope: "instance"` still refuses any change, one Undo reverts exactly one write, and Claude Code sees the same through `betterstudio mcp`. It takes about ten minutes. The same rules as above hold: **only a `fixture-run-*` copy**, never saved, never published; nothing in this run may send a write twice.
+
+Steps marked **You** need your hands in Studio (an edit in the Properties panel, or Undo); every other step is a command. Everything uses `Workspace.FixtureLab.RoundTrip`, a Part in the fixture place ([`fixtures/roblox/README.md`](../fixtures/roblox/README.md)), whose `Size` is `4, 1, 4` and `Color` `1, 1, 1` in a fresh copy.
+
+### Before you start
+
+1. Install the CLI from this branch as in "Before you start" step 1 above, and stop any daemon: `betterstudio daemon stop` (exit 0 or 3).
+2. Open a **fresh** copy, `fixture-run-c.rbxlx` (made as in "Open a copy, never the original" in [`fixtures/roblox/README.md`](../fixtures/roblox/README.md)), the only place open, with Studio's MCP server on. In the Explorer, select `Workspace.FixtureLab.RoundTrip` so its Properties panel is ready.
+3. A new empty folder, where every later block runs:
+
+   ```sh
+   mkdir -p /tmp/bs-live-diffing && cd /tmp/bs-live-diffing && git init -q
+   ```
+
+   Then the helpers (paste them even if you pasted the 1.7 ones: `arev` is new):
+
+   ```sh
+   run() { local name=$1; shift; "$@" > "$name.json"; local code=$?; echo "$name exit $code" | tee -a exits.txt; }
+   orev() { python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['output']['revision'])" "$1"; }
+   arev() { python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['revision_after'])" "$1"; }
+   ```
+
+   `orev` prints a `studio.read`'s `output.revision`; `arev` prints a write's `revision_after`, the revision its write made.
+
+### Setup
+
+`betterstudio connect --init` and choose `fixture-run-c` (exit **0**). Then write the inputs and run the fixture check:
+
+```sh
+STUDIO_ID=$(python3 -c "import json;print(json.load(open('.betterstudio/studio.json'))['studio_id'])")
+P=Workspace.FixtureLab.RoundTrip
+printf '{"studio_id":"%s"}\n' "$STUDIO_ID" > probe.json
+printf '{"studio_id":"%s","path":"%s"}\n' "$STUDIO_ID" "$P" > read-in.json
+printf '{"studio_id":"%s","path":"%s","properties":{"Size":{"type":"Vector3","x":4,"y":2,"z":4}}}\n' "$STUDIO_ID" "$P" > size-in.json
+printf '{"studio_id":"%s","path":"%s","properties":{"Size":{"type":"Vector3","x":4,"y":3,"z":4}}}\n' "$STUDIO_ID" "$P" > size2-in.json
+printf '{"studio_id":"%s","path":"%s","properties":{"Transparency":0.5},"conflict_scope":"instance"}\n' "$STUDIO_ID" "$P" > scope-in.json
+run d0 betterstudio op run studio.probe --input "@probe.json" --json
+```
+
+`d0` exits **0** with `output.studio.value.fixture_version` `"fixture-place/1"` and `place_name` starting with `fixture-run-`. **If not, stop here** and run `betterstudio daemon stop`.
+
+### Steps
+
+| # | Who | Do | Exit | Expect |
+|---|---|---|---|---|
+| 1 | command | `run d1 betterstudio op run studio.read --input "@read-in.json" --json` | **0** | `output.revision` (call it R1), `output.changed_since_last_read` `false`, no `changed_properties`. |
+| 2 | **You** | In the Properties panel, set RoundTrip's **Color** to `255, 0, 0` (red). | n/a | RoundTrip turns red. |
+| 3 | command | `run d3 betterstudio op run studio.read --input "@read-in.json" --json` | **0** | A new `output.revision` (R2), `changed_since_last_read` `true`, and `changed_properties` two entries, sorted: `{property: "BrickColor", before: "Institutional white", after: "Really red"}` and `{property: "Color", before: "1, 1, 1", after: "1, 0, 0"}`. Roblox derives `BrickColor` from `Color`, so setting one changes both, and both are listed: an agent that writes `BrickColor` from R1 must be refused too (macOS run 2026-12-19). |
+| 4 | command | `run d4 betterstudio op run studio.set_properties --write --input "@size-in.json" --expected-revision "$(orev d1.json)" --json` (the **old** R1) | **0** | `status` `"succeeded"`, the change `verified`, `output.rebased_from` R1, `revision_before` R2, and one warning naming `BrickColor` and `Color` ("… moved from revision R1 to R2 (BrickColor, Color changed), and no property this write sets changed …"). Its `revision_after` is R3. In Studio, `Size` is `4, 2, 4` and RoundTrip is still red. |
+| 7 | **You** | **Undo once, now** (Cmd+Z; Windows Ctrl+Z), with Studio focused. | n/a | Only step 4's write reverts: `Size` is back to `4, 1, 4`, and RoundTrip **stays red** (your Color edit is older, so it stays). Numbered 7 to match the plan, it is done here, because step 5's own Size edit would otherwise be the newest undo step. |
+| 5a | **You** | Set RoundTrip's **Size** to `6, 1, 4` in the Properties panel. | n/a | |
+| 5b | command | `run d5a betterstudio op run studio.read --input "@read-in.json" --json` | **0** | A new `output.revision` (R4), `changed_properties` exactly one entry: `{property: "Size", before: "4, 2, 4", after: "6, 1, 4"}` (the undo in step 7 and your edit are one change to this read). |
+| 5c | command | `run d5b betterstudio op run studio.set_properties --write --input "@size2-in.json" --expected-revision "$(arev d4.json)" --json` (R3) | **6** | `errors[0].code` `"stale_revision"`, `details.reason` `"revision_moved"`, `details.cause` `"properties_changed"`, `details.expected_revision` R3, `details.current_revision` R4, `details.properties` one entry `{property: "Size", baseline: {type: "Vector3", x: 4, y: 2, z: 4}, live: {type: "Vector3", x: 6, y: 1, z: 4}}`, no `other_changed`, the change `planned`. Studio's Size stays `6, 1, 4`. |
+| 5d | command | The same as 5c **without** `--json`: `run d5c betterstudio op run studio.set_properties --write --input "@size2-in.json" --expected-revision "$(arev d4.json)"` | **6** | `d5c.json` (text, not JSON) ends with `conflict (revision_moved): to see what is there now, run …studio.read…`, then `  changed since your revision, and set by this write: Size`, then the `Size: baseline …, live …` line. |
+| 6 | command | `run d6 betterstudio op run studio.set_properties --write --input "@scope-in.json" --expected-revision "$(arev d4.json)" --json` (`conflict_scope` `"instance"`, Transparency, R3) | **6** | Refused as before 1.11: `details.reason` `"revision_moved"`, `details.cause` `"revision_mismatch"`, `details.current_revision` R4, `details.other_changed` `["Size"]`, no `details.properties`. Transparency stays `0` in Studio. |
+| 8 | **You** + Claude Code | Below | n/a | The write succeeds and Claude Code reports the warning naming `BrickColor` and `Color`. |
+| 9 | command | Clean-up, below | **0** | Nothing left running; the copy closed without saving. |
+
+No step above sends a write twice, and steps 5c, 5d and 6 send nothing to Studio at all.
+
+#### Step 8: Claude Code
+
+Register the server for this folder: `claude mcp add --transport stdio betterstudio -- betterstudio mcp --project /tmp/bs-live-diffing`. Start `claude` in `/tmp/bs-live-diffing`, check `/mcp` lists `betterstudio`, and approve each BetterStudio tool call when asked.
+
+1. Prompt: *"Read Workspace.FixtureLab.RoundTrip with BetterStudio and tell me its revision and Transparency."* Expect a `scene_read` call with `studio.read`.
+2. **You**: set RoundTrip's **Color** to `0, 255, 0` (green) in the Properties panel. No read sees this edit.
+3. Prompt: *"Now set its Transparency to 0.5 with BetterStudio, using the revision you read."* Expect a `scene_change` call with `studio.set_properties` and that `expected_revision`, status `succeeded`, `rebased_from` the revision it read, and a warning naming `BrickColor` and `Color` (the write's own check before sending found your edit; it isn't a property this write sets). Expect Claude Code to tell you about the warning. In Studio, RoundTrip is green and half see-through. The warning names the **observed revision** the write was built on (the one its check before sending recorded, decision 0011 rule 9), while the result's `revision_before` stays the revision the instance had when the write started, the one the agent read (0007 rule 11, 0011 rule 8): in the 2026-12-19 run `revision_before` was R4, the warning named `…:5` and `revision_after` was `…:6`.
+
+Copy Claude Code's tool calls and replies (text or screenshots).
+
+#### Step 9: clean-up
+
+1. Quit Claude Code; `claude mcp remove betterstudio` in `/tmp/bs-live-diffing` if you don't want it registered there.
+2. Close `fixture-run-c` **without saving**.
+3. `run d9 betterstudio daemon stop --json`: exit **0**, `outcome` `"stopped"`. `pgrep -fl betterstudio` lists nothing.
+
+### Studio-free check (the fake server)
+
+The command steps above, run against 1.3's fake Studio MCP server instead of Studio, with the fake's `person_edit_at` option making your edits (Color before the second read, Size before the fifth `inspect_instance` of RoundTrip). There is no Undo on the fake, so step 7 is left out. From the repo root, build the CLI and the fake, then in a new empty folder:
+
+```sh
+cargo build -p betterstudio-cli --locked
+cargo build -p betterstudio-adapter-studio --features test-support --bin betterstudio-fake-studio-mcp --locked
+```
+
+```sh
+REPO=$(pwd)
+export PATH="$REPO/target/debug:$PATH"
+export BETTERSTUDIO_STUDIO_MCP="$REPO/target/debug/betterstudio-fake-studio-mcp"
+export BETTERSTUDIO_FAKE_SCENARIO="normal,person_edit_at=2:Workspace.FixtureLab.RoundTrip:Color=1;0;0,person_edit_at=5:Workspace.FixtureLab.RoundTrip:Size=6;1;4"
+export BETTERSTUDIO_DAEMON_ADDR="$(mktemp -d)/daemon.sock"
+mkdir -p /tmp/bs-fake-diffing && cd /tmp/bs-fake-diffing && git init -q
+```
+
+Paste the helpers from "Before you start" step 3 above, run `betterstudio connect --init --studio "<studio-id-1>" --json` (the fake's one Studio; exit **0**), then the Setup block and steps 1, 3, 4, 5b, 5c, 5d and 6 as written, and `betterstudio daemon stop`. `BETTERSTUDIO_DAEMON_ADDR` keeps this daemon apart from your own (Windows: give it a pipe name instead). Checked on Linux when this section was written:
+
+| Step | Exit | Expect on the fake |
+|---|---|---|
+| connect | **0** | `.betterstudio/studio.json` names `<studio-id-1>` |
+| d0 | **0** | `fixture_version` `"fixture-place/1"`, `place_name` `"fixture-run-a.rbxlx"` |
+| d1 | **0** | `changed_since_last_read` `false`, no `changed_properties` |
+| d3 | **0** | `changed_properties` one entry, `Color`, `after` `"1, 0, 0"` (the fake's `before` is its own grey, not the fixture's white) |
+| d4 | **0** | `succeeded`, `rebased_from` d1's revision, one warning naming `Color` |
+| d5a | **0** | `changed_properties` one entry, `Size`, `after` `"6, 1, 4"` |
+| d5b | **6** | `revision_moved`, `properties_changed`, `properties` `[Size]` with `baseline` x 4, y 2, z 4 and `live` x 6, y 1, z 4 |
+| d5c | **6** | the text ends with the `conflict (revision_moved)` line, `changed since your revision, and set by this write: Size`, and the `Size:` line |
+| d6 | **6** | `revision_moved`, `revision_mismatch`, `other_changed` `["Size"]` |
+| daemon stop | **0** | |
+
+### What to send back
+
+- Studio's build (from `d0.json`), `betterstudio --version`, `claude --version` and `git rev-parse HEAD`.
+- `exits.txt` and every `d*.json` from `/tmp/bs-live-diffing`, with the Studio id replaced by `<studio_id>` (`sed -i '' "s/$STUDIO_ID/<studio_id>/g" d*.json`; GNU sed: `sed -i`).
+- What you saw in Studio: RoundTrip's Size and colour after step 4, after the Undo (step 7), after 5c and after 6; how many Undo presses step 7 took and what each reverted.
+- Step 8: Claude Code's tool calls and replies, and whether it mentioned the warning.
+- Anything that differed from this section, with the step number.
+
+The boss scrubs Studio ids, user names and home paths before anything goes under the plan's `evidence/` folder.

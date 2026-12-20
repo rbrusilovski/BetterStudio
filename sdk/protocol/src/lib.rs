@@ -5,6 +5,8 @@
 //!   and how to read one (decision 0010 rules 1–5).
 //! - [`channel`]: the daemon's channel: handshake frames, the frame format and cap, and where
 //!   the daemon listens (decision 0006 rules 2 and 4).
+//! - [`digest`]: the SHA-256 hex digest that revisions and long-value digests share
+//!   (decisions 0009 rule 6, 0010 rule 6, 0011 rule 12).
 //! - [`envelope`]: [`Request`], [`OperationResult`] and the types inside them.
 //! - [`ids`]: typed identifiers that can't hold a malformed value (0005 rule 6).
 //! - [`rules`]: the envelope rules the types alone can't enforce, and parsing that checks them
@@ -12,6 +14,9 @@
 //! - [`service`]: what the core daemon shares with clients and the project folder: the project
 //!   identity file, access levels and operation descriptors (decision 0006).
 //! - [`schema`]: the settings every published JSON Schema is generated with (0005 rule 9).
+//!
+//! The crate depends only on `serde`, `serde_json`, `schemars` and `sha2` (decision 0005 rule 1, as
+//! amended by 0011 rule 12 for [`digest`]).
 
 #![warn(missing_docs)]
 
@@ -21,6 +26,7 @@ compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/s
 
 pub mod channel;
 pub mod conflict;
+pub mod digest;
 pub mod envelope;
 pub mod ids;
 pub mod rules;

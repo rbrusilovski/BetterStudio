@@ -29,8 +29,9 @@ pub const FAMILIES: [(&str, &str); 4] = [
         "scene_change",
         "Changes the open Roblox Studio place. Studio can undo a change; BetterStudio can't. \
          Read the instance with scene_read's studio.read first and pass the revision it returned \
-         as expected_revision, so a change made by anyone else since stops the write \
-         (stale_revision). dry_run reports what would change and applies nothing. If the \
+         as expected_revision, so a change made by anyone else since to a property the write \
+         sets stops it (stale_revision, naming those properties); a change to other properties \
+         doesn't, and the result says so in a warning. dry_run reports what would change and applies nothing. If the \
          daemon connection breaks mid-change, this server asks the same daemon for the result by \
          the change's idempotency key and never sends it to a restarted daemon: that answer is \
          not_connected, outcome unknown, with a studio.read of the instance in \

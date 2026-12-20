@@ -5,6 +5,8 @@
 - **Proposed by:** Rik's agent
 - **Roadmap IDs:** 1.1 (shapes 1.2–1.5 and 1.8)
 - **Supersedes:** none
+- **Amended 2026-12-19 by [0011](0011-property-level-conflicts.md) rule 6 (accepted by Rik, 2026-12-19):** an operation whose decision record checks `expected_revision` per property (`studio.set_properties` v2, by default) stops only when a property it changes moved since that revision, or the revision can't be compared. The edited cell in rule 2 is marked.
+- **Amended 2026-12-19 by [0011](0011-property-level-conflicts.md) rule 12 (Rik's call on the PR 18 re-review, his decision card, accepted by Rik 2026-12-19):** `betterstudio-protocol` may also depend on `sha2`, for the one shared SHA-256 hex helper (`digest::sha256_hex`) that file revisions and 1.11's long-value digests use. The edited sentence in rule 1 is marked.
 
 ## Context
 
@@ -30,7 +32,7 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
 
 ## Decision
 
-1. **Where the types live:** a crate `betterstudio-protocol` at `sdk/protocol/`, depending only on `serde`, `serde_json` and `schemars`. §26 gives schemas to `sdk/`, and 0004 rule 3 lets `sdk/` hold more than one crate. `core`, `adapters/studio` and the `sdk` CLI and MCP server all depend on it without depending on each other. The schema registry in `betterstudio_sdk::schemas` lists its types. This adds `sdk/protocol/` to 0004's layout under 0004 rule 3 (a crate split inside its own §26 folder), so 0004 itself is unchanged; the README's layout tree lists it.
+1. **Where the types live:** a crate `betterstudio-protocol` at `sdk/protocol/`, depending only on `serde`, `serde_json`, `schemars` and `sha2` (the shared SHA-256 hex helper, `digest`, decision 0011 rule 12). *[Updated 2026-12-19 by decision 0011 rule 12, Rik's call on the PR 18 re-review. The original text was: "depending only on `serde`, `serde_json` and `schemars`."]* §26 gives schemas to `sdk/`, and 0004 rule 3 lets `sdk/` hold more than one crate. `core`, `adapters/studio` and the `sdk` CLI and MCP server all depend on it without depending on each other. The schema registry in `betterstudio_sdk::schemas` lists its types. This adds `sdk/protocol/` to 0004's layout under 0004 rule 3 (a crate split inside its own §26 folder), so 0004 itself is unchanged; the README's layout tree lists it.
 
 2. **Request fields** (§13.3). Unknown fields are rejected (rule 7).
 
@@ -41,7 +43,7 @@ Nothing depends on these types yet. 1.2 (daemon), 1.3 (Studio adapter), 1.4 (CLI
    | `session` | `SessionId` string | yes | Which agent session sends it (§23: each agent gets a session ID) |
    | `operation` | object `{ name, version }` | yes | `name` is an `OperationName`, `version` an `OperationVersion` (rule 6) |
    | `input` | any JSON | no, default `{}` | The operation's own input. The envelope doesn't look inside; the generic runner validates it against that operation's schema before dispatch (§13.3) |
-   | `expected_revision` | `Revision` string | no | If given and the current revision differs, the operation stops with `stale_revision` (§13.6): before changing anything (status `failed`), or, if the revision moves partway, as `partially_applied` with the changes not made left `planned` (R9) |
+   | `expected_revision` | `Revision` string | no | If given and the current revision differs, the operation stops with `stale_revision` (§13.6): before changing anything (status `failed`), or, if the revision moves partway, as `partially_applied` with the changes not made left `planned` (R9). An operation whose decision record checks it **per property** (decision 0011 rule 6: `studio.set_properties` v2 unless its `conflict_scope` is `instance`) stops only when a property it changes differs between `expected_revision` and the current revision, or `expected_revision` can no longer be compared; otherwise it goes ahead against the current revision and says so in its result (decision 0011 rule 8). *[Updated 2026-12-19 by decision 0011 rule 6, accepted by Rik. The original text was: "If given and the current revision differs, the operation stops with `stale_revision` (§13.6): before changing anything (status `failed`), or, if the revision moves partway, as `partially_applied` with the changes not made left `planned` (R9)"]* |
    | `scope` | array of resource references | no, default `[]` | Resources the operation may touch. Empty means no narrowing beyond the session's own scope. No duplicates |
    | `dry_run` | boolean | no, default `false` | Plan only: report the changes, apply none |
    | `idempotency_key` | `IdempotencyKey` string | no | For operations that support retries: the core applies a key at most once per project and answers a repeat with the first result. 1.2 decides how long keys are kept. Operations that can't be retried safely, such as an asset upload or a publish, are never retried automatically (§13.3) |

@@ -40,11 +40,13 @@ fn transparency(t: f64) -> SetPropertiesRequest {
         studio_id: STUDIO.into(),
         path: ROUND_TRIP.into(),
         properties: BTreeMap::from([("Transparency".to_string(), PropertyValue::Number(t))]),
+        conflict_scope: None,
     }
 }
 
 fn read_request(studio_id: &str) -> ReadRequest {
     ReadRequest {
+        since_revision: None,
         studio_id: studio_id.into(),
         path: ROUND_TRIP.into(),
         properties: None,
@@ -692,6 +694,7 @@ async fn cut_off_after_its_baseline_went(
     );
     let (first, _) = read(&a).await;
     let other = ReadRequest {
+        since_revision: None,
         studio_id: STUDIO.into(),
         path: "Workspace.Baseplate".into(),
         properties: None,

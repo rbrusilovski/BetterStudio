@@ -385,6 +385,69 @@ fn mcp_tools_lists_exactly_the_five_tools_with_honest_hints() {
     daemon.stop();
 }
 
+/// Roadmap 1.11 (decision 0011 rules 5 and 11; 0008 rule 13): the Studio family tools list
+/// `studio.read` and `studio.set_properties` at version 2 only, v1 being gone from the daemon,
+/// and their descriptions, from the registry, name the new fields.
+#[test]
+fn mcp_tools_studio_operations_are_version_2_only_with_their_new_fields() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let ops = operations(&env);
+    for name in ["studio.read", "studio.set_properties"] {
+        let versions: Vec<u32> = ops
+            .iter()
+            .filter(|d| d.name.as_str() == name)
+            .map(|d| d.version.get())
+            .collect();
+        assert_eq!(versions, [2], "{name}");
+    }
+    runtime().block_on(async {
+        let mcp = env.mcp(project.path(), &[]).await;
+        let tools = mcp.tools().await;
+        let description = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t.name == name)
+                .and_then(|t| t.description.clone())
+                .unwrap()
+                .to_string()
+        };
+        let read = description("scene_read");
+        assert!(read.contains("studio.read (version 2)"), "{read}");
+        assert!(!read.contains("(version 1): Reads one instance"), "{read}");
+        for fact in [
+            "changed_properties",
+            "since_revision",
+            "since_revision_unknown",
+        ] {
+            assert!(read.contains(fact), "scene_read lacks {fact}: {read}");
+        }
+        let change = description("scene_change");
+        assert!(
+            change.contains("studio.set_properties (version 2)"),
+            "{change}"
+        );
+        for fact in ["conflict_scope", "rebased_from", "per property"] {
+            assert!(change.contains(fact), "scene_change lacks {fact}: {change}");
+        }
+        // describe_operation gives v2's input schema, with the new inputs.
+        let described = mcp
+            .call(
+                "describe_operation",
+                json!({ "operation": "studio.read", "version": 2 }),
+            )
+            .await;
+        let schema = &structured(&described)["input_schema"];
+        assert!(
+            schema["properties"].get("since_revision").is_some(),
+            "{schema}"
+        );
+        mcp.close().await;
+    });
+    daemon.stop();
+}
+
 #[test]
 fn mcp_tools_descriptions_hold_no_text_from_studios_tools() {
     let env = Env::new();
@@ -493,7 +556,7 @@ fn mcp_tools_results_carry_the_envelope_and_is_error_follows_failed() {
         let envelope = structured(&read);
         assert_eq!(envelope["status"], "succeeded");
         assert!(
-            text(&read).starts_with("studio.read v1: succeeded"),
+            text(&read).starts_with("studio.read v2: succeeded"),
             "{read:?}"
         );
         let revision = envelope["output"]["revision"].as_str().unwrap().to_string();

@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn an_invocation_checks_its_name_version_and_input() {
-        assert!(Invocation::new("studio.read", 1, json!({})).is_ok());
+        assert!(Invocation::new("studio.read", 2, json!({})).is_ok());
         let bad = Invocation::new("Studio Read", 1, json!({})).unwrap_err();
         assert_eq!((bad.code, bad.exit), (ErrorCode::InvalidRequest, 2));
         assert_eq!(
@@ -421,12 +421,12 @@ mod tests {
             2
         );
         assert_eq!(
-            Invocation::new("studio.read", 1, json!([1]))
+            Invocation::new("studio.read", 2, json!([1]))
                 .unwrap_err()
                 .exit,
             2
         );
-        let inv = Invocation::new("studio.read", 1, json!({}))
+        let inv = Invocation::new("studio.read", 2, json!({}))
             .unwrap()
             .with_expected_revision(Some(""));
         assert_eq!(inv.unwrap_err().exit, 2);

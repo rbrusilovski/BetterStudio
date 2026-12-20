@@ -1597,7 +1597,7 @@ async fn conflict_report_studio_has_script() {
 
 /// The SHA-256 of `bytes`, for comparing a file before and after by digest.
 fn digest(bytes: &[u8]) -> String {
-    betterstudio_adapter_filesystem::revision::sha256_hex(bytes)
+    betterstudio_protocol::digest::sha256_hex(bytes)
 }
 
 /// `sync.read_script` of `path` in [`STUDIO`], checked: `succeeded`, read-only.

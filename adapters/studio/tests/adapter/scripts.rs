@@ -252,6 +252,7 @@ async fn scripts_without_script_read_turn_off_only_script_readback() {
     // studio.read still works, on scripts too.
     let read = a
         .read(&ReadRequest {
+            since_revision: None,
             studio_id: STUDIO.into(),
             path: DOOR_LOGIC.into(),
             properties: None,
@@ -263,6 +264,7 @@ async fn scripts_without_script_read_turn_off_only_script_readback() {
     let part = "Workspace.FixtureLab.RoundTrip";
     let current = a
         .read(&ReadRequest {
+            since_revision: None,
             studio_id: STUDIO.into(),
             path: part.into(),
             properties: None,
@@ -274,6 +276,7 @@ async fn scripts_without_script_read_turn_off_only_script_readback() {
         studio_id: STUDIO.into(),
         path: part.into(),
         properties: BTreeMap::from([("Transparency".to_string(), PropertyValue::Number(0.5))]),
+        conflict_scope: None,
     };
     let outcome = a.set_properties(&write, Some(&current), false).await;
     assert_eq!(outcome.status(), Status::Succeeded, "{:#?}", outcome.errors);
