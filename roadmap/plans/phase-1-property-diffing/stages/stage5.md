@@ -94,7 +94,7 @@ Rik's correction (2026-12-20): "i asked not to run the review at a deep level, j
 
 **Deliverables:**
 - Final `plan:` commit with the status board; CI green on it; then a **re-check that the ✅ still holds**: if the plan commit is the only change since the reviewed head (`git diff --stat <reviewed>..<head>` lists only this plan's folder), merge; otherwise re-review first
-- Squash merge: `gh api -X PUT repos/rbrusilovski/BetterStudio/pulls/<n>/merge -f merge_method=squash -f sha=<head>` (Rik's standing instruction for this plan; PLAN.md Conventions)
+- Squash merge by the **review thread** on its ✅ with CI green (2026-12-20); the boss doesn't merge
 - Sheet row 1.11 stays **Agent committed**, Notes "Merged <sha> after ✅ standard review; Complete needs Rik's OK" (never set Complete)
 - Handoff message to Rik: merged SHA, the review reports and verdicts, what 1.11 leaves to 1.8 and 1.10, and the one-line ask to OK the sheet's Complete
 
