@@ -10,6 +10,7 @@
 use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::luau;
 
@@ -112,18 +113,27 @@ pub fn list_names(names: &[&str]) -> String {
 /// returned unchanged when its compact JSON serialisation is at most [`LONG_VALUE_BYTES`] bytes;
 /// a longer one is never repeated in full.
 ///
-/// The rule replaces a long value with `{"sha256": "<64 lowercase hex>", "bytes": n}`. The
-/// SHA-256 part waits on Rik's call in decision 0011 (whether `adapters/studio` may depend on the
-/// workspace's `sha2`), so for now a long value becomes `{"bytes": n}` only: its length, and none
-/// of its text. This function is the only place that decides it.
+/// A longer value becomes `{"sha256": "<64 lowercase hex>", "bytes": n}`: the SHA-256 of that
+/// serialisation and its length in bytes, so two long values can still be told equal or not
+/// without repeating either. This function is the only place that decides it.
 pub fn digest_long_value(value: &Value) -> Value {
-    let bytes = serde_json::to_vec(value)
-        .expect("a JSON value serialises")
-        .len();
-    if bytes <= LONG_VALUE_BYTES {
+    let serialised = serde_json::to_vec(value).expect("a JSON value serialises");
+    if serialised.len() <= LONG_VALUE_BYTES {
         return value.clone();
     }
-    json!({ "bytes": bytes })
+    json!({ "sha256": sha256_hex(&serialised), "bytes": serialised.len() })
+}
+
+/// The SHA-256 of `bytes`, as 64 lowercase hex digits.
+fn sha256_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest.iter() {
+        out.push(char::from(HEX[usize::from(byte >> 4)]));
+        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -215,16 +225,33 @@ mod tests {
         assert_eq!(list_names(&["A", "B"]), "A, B");
     }
 
-    /// Covers the length part of the 1 KiB rule only: the SHA-256 part waits on Rik's call.
     #[test]
-    fn digest_long_value_keeps_short_values_and_hides_long_ones_length_only() {
+    fn digest_long_value_keeps_short_values_and_hides_long_ones() {
         let short = json!("x".repeat(LONG_VALUE_BYTES - 2));
         assert_eq!(serde_json::to_vec(&short).unwrap().len(), LONG_VALUE_BYTES);
         assert_eq!(digest_long_value(&short), short);
+        // The serialisation is `"` + 1023 `y` + `"`, 1025 bytes. The expected digest was
+        // computed outside Rust: `printf '"%s"' "$(printf 'y%.0s' $(seq 1023))" | sha256sum`.
         let long = json!("y".repeat(LONG_VALUE_BYTES - 1));
         let hidden = digest_long_value(&long);
-        assert_eq!(hidden, json!({ "bytes": LONG_VALUE_BYTES + 1 }));
+        assert_eq!(
+            hidden,
+            json!({
+                "sha256": "96f3966612695505442060fce217fd557edeb2c4c0bfce26e24c9f6777c9b93a",
+                "bytes": LONG_VALUE_BYTES + 1,
+            })
+        );
         assert!(!hidden.to_string().contains("yyyy"));
+        // Equal long values digest equal, different ones don't.
+        assert_eq!(digest_long_value(&long), hidden);
+        assert_ne!(
+            digest_long_value(&json!("z".repeat(LONG_VALUE_BYTES - 1)))["sha256"],
+            hidden["sha256"]
+        );
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
         assert_eq!(digest_long_value(&json!(0.5)), json!(0.5));
     }
 }

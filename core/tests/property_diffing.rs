@@ -496,7 +496,7 @@ fn revision_moved_two_agents_writing_the_same_property_conflict() {
 }
 
 /// Decision 0011 rule 12: a value over 1 KiB in a `revision_moved` report is never repeated in
-/// full. (The SHA-256 half of the rule waits on Rik's call; this checks the length part.)
+/// full: it becomes the SHA-256 of its compact serialisation and that length in bytes.
 #[test]
 fn revision_moved_a_long_value_in_the_report_is_not_its_text() {
     let long = "z".repeat(2000);
@@ -515,7 +515,15 @@ fn revision_moved_a_long_value_in_the_report_is_not_its_text() {
     assert_eq!(report.cause.as_deref(), Some("properties_changed"));
     let p = &report.properties[0];
     assert_eq!(p.baseline, Some(json!("")));
-    assert_eq!(p.live, Some(json!({ "bytes": 2002 })));
+    let live = p.live.as_ref().expect("the live value is in the report");
+    assert_eq!(live["bytes"], json!(2002), "{live}");
+    let sha = live["sha256"].as_str().expect("a sha256 digest");
+    assert_eq!(sha.len(), 64, "{sha}");
+    assert!(
+        sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "64 lowercase hex digits: {sha}"
+    );
+    assert_eq!(live.as_object().map(|o| o.len()), Some(2), "{live}");
     let text = serde_json::to_string(&result).unwrap();
     assert!(
         !text.contains(&"z".repeat(100)),
