@@ -473,18 +473,23 @@ fn other_changed(names: &[&str]) -> (Vec<String>, String) {
     (kept, sentence)
 }
 
-/// A write whose `expected_revision` isn't the instance's current revision, under
-/// `conflict_scope` `instance`: nothing was sent. `others` names the properties that changed
-/// between the two revisions but aren't written, when both maps are known (decision 0011 rule
-/// 10).
+/// A write under `conflict_scope` `instance` that found the instance changed (decision 0011
+/// rule 9): its `expected_revision` isn't the current revision, or, with no `expected_revision`,
+/// the check before sending found unrelated live changes. Nothing was sent. `others` names the
+/// properties that changed but aren't written, when both maps are known (decision 0011 rule 10).
 pub fn revision_mismatch(subject: &Conflicted, others: &[&str]) -> OperationError {
     let (names, more) = other_changed(others);
+    let what = if subject.expected.is_some() {
+        "is at another revision than the request expected"
+    } else {
+        "changed since BetterStudio last read it"
+    };
     subject
         .report(ConflictReason::RevisionMoved)
         .with_cause("revision_mismatch")
         .with_other_changed(names)
         .into_error(format!(
-            "{} is at another revision than the request expected. Read it again with studio.read.{more}",
+            "{} {what}, so nothing was written. Read it again with studio.read.{more}",
             subject.path
         ))
 }
@@ -771,6 +776,39 @@ mod tests {
         let report = betterstudio_protocol::ConflictReport::of_error(&gone).unwrap();
         assert_eq!(report.cause.as_deref(), Some("history_gone"));
         assert!(report.other_changed.is_empty() && report.properties.is_empty());
+    }
+
+    #[test]
+    fn revision_mismatch_without_an_expected_revision_says_changed_since_last_read() {
+        let with = revision_mismatch(&subject(), &["Color"]);
+        assert!(
+            with.message
+                .starts_with("Workspace.Part is at another revision than the request expected"),
+            "{}",
+            with.message
+        );
+        let without = revision_mismatch(
+            &Conflicted {
+                expected: None,
+                ..subject()
+            },
+            &["Color"],
+        );
+        assert!(
+            without
+                .message
+                .starts_with("Workspace.Part changed since BetterStudio last read it"),
+            "{}",
+            without.message
+        );
+        assert!(
+            !without.message.contains("the request expected"),
+            "{}",
+            without.message
+        );
+        let report = betterstudio_protocol::ConflictReport::of_error(&without).unwrap();
+        assert_eq!(report.cause.as_deref(), Some("revision_mismatch"));
+        assert_eq!(report.other_changed, ["Color"]);
     }
 
     #[test]

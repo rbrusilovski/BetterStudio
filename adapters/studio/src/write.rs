@@ -9,11 +9,12 @@
 //! request's `expected_revision` (if any) must pass the per-property check (v2, decision 0011
 //! rule 6: an older revision is refused only if a property the write sets changed since, or the
 //! revision is no longer in the instance's history; otherwise the write goes ahead on the current
-//! revision with `rebased_from` and a warning; `conflict_scope` `instance` refuses any other
-//! revision, as v1 did), the contract must allow writes, and an `inspect_instance` of the path
+//! revision with `rebased_from` and a warning; `conflict_scope` `instance` refuses any change
+//! since the agent's revision, rule 9), the contract must allow writes, and an `inspect_instance` of the path
 //! must find the same `uniqueId` and class with the written properties still at their baseline
 //! values. Other properties found changed there become an **observed revision** the write builds
-//! on (rule 9; refused under `conflict_scope` `instance`). Then one `execute_luau` call runs the
+//! on (rule 9); under `conflict_scope` `instance` they refuse the write instead, even with no
+//! `expected_revision`, as `revision_mismatch` with the observed revision as current. Then one `execute_luau` call runs the
 //! template, which checks the baseline again in the same unyielding chunk, applies the
 //! properties in order and reads them back. Last, an independent `inspect_instance` confirms
 //! what landed: those changes are `verified`.
@@ -94,7 +95,9 @@ pub enum ConflictScope {
     /// Only a change to a property the write sets (the default).
     #[default]
     Properties,
-    /// Any change to the instance, as `studio.set_properties` v1 did.
+    /// Any change to the instance since the agent's revision (decision 0011 rule 9): an older
+    /// `expected_revision` is refused whatever changed, and so are unrelated live changes the
+    /// check before sending finds, which are recorded as an observed revision first.
     Instance,
 }
 
