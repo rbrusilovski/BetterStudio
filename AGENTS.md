@@ -40,6 +40,7 @@ cargo test --workspace --locked
 - If a PR has several hundred lines of real logic, make each commit one clear step and add a "Where to look" section to the PR that walks the reviewer through it.
 - Name roadmap IDs in the PR title or description: `completes 2.3` only when the work fully meets that subphase's description, otherwise `progresses 2.3`. List several as `completes 2.3, 2.4`.
 - Fill in every section of the PR template.
+- **PR reviews run in standard mode.** The first review round of every PR uses a review skill's standard mode (for `deep-pr-review`, standard even on a small PR, where it would otherwise pick quick). Never run deep mode, under any circumstances (Rik, 2026-12-20). Ask for a "standard review", not a "deep review": the skill switches to deep mode when a request says deep, full, thorough or everything.
 
 ## Done means evidence
 

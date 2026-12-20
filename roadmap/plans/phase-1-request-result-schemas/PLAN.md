@@ -17,7 +17,7 @@
 | [`stages/stage2.md`](stages/stage2.md) | The protocol crate and the envelope types | Building or reviewing the types |
 | [`stages/stage3.md`](stages/stage3.md) | Envelope rules (validation) and their tests | Building or reviewing validation |
 | [`stages/stage4.md`](stages/stage4.md) | Generated schema files, MCP-compatible settings, cross-language check | Building or reviewing the schema files |
-| [`stages/stage5.md`](stages/stage5.md) | PR, boss review, deep PR review, sheet, handoff | Closing the plan out |
+| [`stages/stage5.md`](stages/stage5.md) | PR, boss review, standard PR review, sheet, handoff | Closing the plan out |
 | [`boss/BOSS.md`](boss/BOSS.md) | How the boss runs the loop, the review checklist, the worker rules | Running the boss or judging the PR |
 | [`boss/briefs/1.1.md`](boss/briefs/1.1.md) | The worker's brief | Starting or debugging the worker |
 
@@ -53,7 +53,7 @@ Boss reads PLAN.md, BOSS.md, AGENTS.md
    │        (returns a WORKER REPORT; boss reviews against BOSS.md's checklist;
    │         failures go back to the same worker, at most two rounds)
    │
-   └── Boss → stage 5: open the PR, deep PR review (standard), sheet, handoff
+   └── Boss → stage 5: open the PR, standard PR review, sheet, handoff
 ```
 
 One worker is enough: the stages depend on each other in a straight line and touch the same files.
@@ -77,7 +77,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 4.3 | Examples validate against the files outside Rust's types | [x] | 216718a: `--test schema_files` → 9 valid pass, 8 invalid rejected by the schema, 13 rust-only (listed in 0005); ID patterns cross-checked against the Rust parser. Boss re-ran the full chain on 22feb9d: CHAIN-OK. |
 | 5.1 | Full local check and push | [x] | Boss: full CI chain on Linux → CHAIN-OK; branch pushed |
 | 5.2 | Open the PR | [x] | [PR #11](https://github.com/rbrusilovski/BetterStudio/pull/11) (draft), all template sections filled; roadmap-ids bot lists 1.1; CI rust (windows-latest) and rust (macos-latest) green on 4b49145 |
-| 5.3 | Boss review and deep PR review (standard) | [x] | Boss checklist 12/12 PASS. Deep review (standard) on 4b49145: 🔴 changes required, 16 findings (12 confirmed, 1 changed, 3 for the author); report `/mnt/project-files/pr-reviews/pr-review_BetterStudio_11_4b49145.md`. Worker round 2 applied fix-list items 1–7 (eaf08e7…ccd45b8); boss re-ran the chain → CHAIN-OK and the Python check (trailing newline now rejected). Three author questions left open for Rik and Tay |
+| 5.3 | Boss review and standard PR review | [x] | Boss checklist 12/12 PASS. Deep review (standard) on 4b49145: 🔴 changes required, 16 findings (12 confirmed, 1 changed, 3 for the author); report `/mnt/project-files/pr-reviews/pr-review_BetterStudio_11_4b49145.md`. Worker round 2 applied fix-list items 1–7 (eaf08e7…ccd45b8); boss re-ran the chain → CHAIN-OK and the Python check (trailing newline now rejected). Three author questions left open for Rik and Tay |
 | 5.4 | Update the progress sheet | [x] | Boss wrote Checklist row 1.1 via the Sheets connector and read it back: G "Agent committed (waiting for review)", H Rik, K PR #11, L Dec 14, 2026. Nothing set to Complete |
 | 5.5 | Hand off to Tay and close out | [~] | Handoff note given to Rik 2026-12-14. Decision 0005 accepted by Rik (2026-12-14). Rik answered the two open questions the same day: `unknown` change state (R12) and the IDs-never-file-names rule added in c6de361, fd93ba6, c143313; boss re-ran the chain → CHAIN-OK. Waiting on: Tay's review and merge |
 

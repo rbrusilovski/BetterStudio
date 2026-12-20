@@ -1,7 +1,7 @@
 # Stage 5 · PR, review and handoff
 
-- **End-user goal:** Tay has one reviewed PR for 1.2, the sheet says it's waiting for review, and Rik has a deep review report with a merge verdict.
-- **Validation:** the PR's CI is green on Windows and macOS, the boss checklist is 12/12 PASS, and the deep PR review (standard level) has no unresolved required fix.
+- **End-user goal:** Tay has one reviewed PR for 1.2, the sheet says it's waiting for review, and Rik has a standard review report with a merge verdict.
+- **Validation:** the PR's CI is green on Windows and macOS, the boss checklist is 12/12 PASS, and the standard PR review has no unresolved required fix.
 - **Testing layer:** HUMAN-INTERRUPTED. Phase 5.4: Rik OKs the sheet write if the boss can't make it. Phase 5.5: Rik or Tay accepts or rejects decision 0006; Tay reviews and merges (0004 rule 8).
 - **Depends on:** stages 1–4.
 
@@ -49,13 +49,13 @@ The draft PR is opened early, after worker-1.2a's review (see [`../boss/BOSS.md`
 
 ---
 
-## Phase 5.3 · Boss review and deep PR review (standard)
+## Phase 5.3 · Boss review and standard PR review
 
-**Goal:** the PR has passed the boss checklist and Rik's `deep-pr-review` skill at standard level, with every required fix made.
+**Goal:** the PR has passed the boss checklist and Rik's `deep-pr-review` skill in standard mode (never deep mode), with every required fix made.
 
 **Deliverables:**
 - Boss checklist result (12 items, [`../boss/BOSS.md`](../boss/BOSS.md#review-checklist))
-- Deep review report `.md` from the `deep-pr-review` skill, standard level, saved under `/mnt/project-files/pr-reviews/` and given to Rik. Per Rik's rule for plan + boss loop + review asks, the review runs in its own review thread, which spawns the review agents; the boss tells that thread when the PR is ready and the head commit to review
+- Review report `.md` from the `deep-pr-review` skill, standard mode (never deep mode), saved under `/mnt/project-files/pr-reviews/` and given to Rik. Per Rik's rule for plan + boss loop + review asks, the review runs in its own review thread, which spawns the review agents; the boss tells that thread when the PR is ready and the head commit to review
 - Fix commits for every required fix, each re-checked; a re-review of the fixes if the report asks for one
 
 **Test case (Claude-driven):**

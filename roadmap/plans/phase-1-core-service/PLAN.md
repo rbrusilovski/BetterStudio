@@ -6,7 +6,7 @@
 - **Spec sections:** §13.1 (bootstrap: resolve project, session, permissions), §13.2 (write configuration only with permission), §13.3 (one set of typed operations behind CLI and MCP; tool descriptions carry cost, duration class, side effects, permissions), §13.6 (scoped project paths, reject traversal, explicit approval for irreversible actions), §23 (each agent gets a session ID, scope and baseline), §26 (`core/` owns the local service, registry, permissions and project identity), §27 directive 001 of [the spec](../../../BetterStudio_AI_Capability_Platform.md)
 - **Decisions that bind this work:** [0003](../../../docs/decisions/0003-core-service-stack.md) rule 2 (tokio), rule 7 (one long-running daemon; the record on how clients reach it is written at the start of 1.2), rule 8 (sessions don't survive a restart); [0004](../../../docs/decisions/0004-repo-layout-and-conventions.md) rules 3, 4 and 6; [0005](../../../docs/decisions/0005-operation-envelope.md) rules 2, 5, 10 and 11 (1.2 sets idempotency-key retention and caps frame size; receivers parse with `from_json`)
 - **Created:** 2026-12-14
-- **How it runs:** a boss Claude Code session runs two worker subagents one after the other, reviews each against the checklist in [`boss/BOSS.md`](boss/BOSS.md), then pushes, opens the PR and hands it to a separate review thread for the deep PR review. Nothing needs Studio, so the whole plan can run in a cloud session; Windows and macOS behaviour is proven by CI on the PR.
+- **How it runs:** a boss Claude Code session runs two worker subagents one after the other, reviews each against the checklist in [`boss/BOSS.md`](boss/BOSS.md), then pushes, opens the PR and hands it to a separate review thread for the standard PR review. Nothing needs Studio, so the whole plan can run in a cloud session; Windows and macOS behaviour is proven by CI on the PR.
 
 ## How to read this plan
 
@@ -17,7 +17,7 @@
 | [`stages/stage2.md`](stages/stage2.md) | Project identity and path scoping (library only) | Building or reviewing paths and project files |
 | [`stages/stage3.md`](stages/stage3.md) | Operation registry, sessions, permissions and dispatch (in-process) | Building or reviewing dispatch |
 | [`stages/stage4.md`](stages/stage4.md) | The daemon process, its channel, a client, and end-to-end tests | Building or reviewing the daemon |
-| [`stages/stage5.md`](stages/stage5.md) | PR, boss review, deep PR review, sheet, handoff | Closing the plan out |
+| [`stages/stage5.md`](stages/stage5.md) | PR, boss review, standard PR review, sheet, handoff | Closing the plan out |
 | [`boss/BOSS.md`](boss/BOSS.md) | How the boss runs the loop, the review checklist, the worker rules | Running the boss or judging the PR |
 | [`boss/briefs/1.2-library.md`](boss/briefs/1.2-library.md) | Brief for `worker-1.2a` (stages 1–3) | Starting or debugging that worker |
 | [`boss/briefs/1.2-daemon.md`](boss/briefs/1.2-daemon.md) | Brief for `worker-1.2b` (stage 4) | Starting or debugging that worker |
@@ -58,7 +58,7 @@ Boss reads PLAN.md, BOSS.md, AGENTS.md, decisions 0003–0005
    ├── worker-1.2b → stage 4 (handshake types, channel, lifecycle, end-to-end), phases 4.1 → 4.4
    │        boss reviews, at most two fix rounds, pushes; CI proves 4.2–4.4 on Windows and macOS
    │
-   └── Boss → stage 5: finish the PR, ask the review thread for the deep PR review (standard),
+   └── Boss → stage 5: finish the PR, ask the review thread for the standard PR review,
             apply the fix list through the worker, sheet, handoff
 ```
 
@@ -84,7 +84,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 4.4 | End-to-end: two clients, one daemon | [x] | Linux 7 e2e_ passed; CI run 49286809116: all 7 e2e_ ok on Windows and macOS. Test step time: macOS 13 s, Windows 68 s (limit 15 min). |
 | 5.1 | Full local check and push | [x] | fmt OK, clippy clean (also msvc and darwin check-only), workspace 216 passed, preserve_order 27 passed; pushed a34a0ab. |
 | 5.2 | Open the PR | [x] | PR #13 titled 1.2: Core service, base main; every template section filled with Where to look, 0006 and branch notes; Roadmap IDs bot lists 1.2; rust (windows-latest) and rust (macos-latest) success at a34a0ab (run 49286809116). |
-| 5.3 | Boss review and deep PR review (standard) | [~] | Deep review at c36d470: changes required, 12 should-fix (/mnt/project-files/pr-reviews/pr-review_BetterStudio_13_c36d470.md). Fixes 2-6, 8-12 and the Unix part of 1 made (1280afa..4cbebeb); boss re-check 248 passed 0 failed, daemon tests 10/10 at 16 threads; CI run 49295100639 green on Windows and macOS. Fix 7 and the Windows part of fix 1 wait on Rik (windows-sys in the sdk). |
+| 5.3 | Boss review and standard PR review | [~] | Deep review at c36d470: changes required, 12 should-fix (/mnt/project-files/pr-reviews/pr-review_BetterStudio_13_c36d470.md). Fixes 2-6, 8-12 and the Unix part of 1 made (1280afa..4cbebeb); boss re-check 248 passed 0 failed, daemon tests 10/10 at 16 threads; CI run 49295100639 green on Windows and macOS. Fix 7 and the Windows part of fix 1 wait on Rik (windows-sys in the sdk). |
 | 5.4 | Update the progress sheet | [x] | Sheet Checklist row 1.2: Status Agent committed (waiting for review), Owner Rik, PR #13, Notes Made by: Rik. |
 | 5.5 | Hand off to Tay and close out | [ ] | |
 

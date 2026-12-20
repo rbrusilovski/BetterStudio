@@ -6,7 +6,7 @@
 - **Spec sections:** §13.1 (bootstrap resolves project, session, Studio build, connection status and permissions; never assume the focused Studio window is the target), §13.2 (onboarding order: choose project and Studio, read-only smoke test, write configuration only with permission, non-destructive probe that shows ready, unavailable and needs-approval; register the MCP server through each client's documented configuration; CLI with machine-readable results for any other agent), §13.3 (JSON output mode, explicit project and session selection, stable exit codes, read-only commands distinguishable from changes, no implicit publish or purchase; small discoverable MCP families whose descriptions give cost, duration class, side effects, permissions and whether an editor is needed; CLI and MCP on the same typed operations with equivalent results), §13.6 (keep reads working when a dependency is unavailable; separate approval for irreversible actions), §23 (session ID, scope and baseline per agent), §26 (`sdk/`: CLI, MCP, client integration, schemas) of [the spec](../../../BetterStudio_AI_Capability_Platform.md)
 - **Decisions that bind this work:** [0003](../../../docs/decisions/0003-core-service-stack.md) rules 2, 3, 5 and 7 (tokio; `rmcp` pinned `=3.13.0`, `server` side for BetterStudio's own MCP server; schemas from Rust types; the CLI and the MCP server are clients of the one daemon, never their own core); [0004](../../../docs/decisions/0004-repo-layout-and-conventions.md) rules 3, 4 and 6 (a crate may split inside its §26 folder without a record; generated schemas; CI); [0005](../../../docs/decisions/0005-operation-envelope.md) (error codes, statuses, R1–R12; no new error code); [0006](../../../docs/decisions/0006-core-daemon-and-channel.md) rules 4–10 (`hello` and `control_hello`, `doctor` never starts the daemon, `connect` may, `init` only with the person's permission, `daemon stop` over a control connection that MCP never opens, both front doors list and call operations only through the registry); [0007](../../../docs/decisions/0007-studio-adapter.md) rules 6 and 12 (every `studio.*` operation but the probe names its `studio_id`; `connect` asks the person which Studio)
 - **Created:** 2026-12-16
-- **How it runs:** a boss Claude Code session runs three worker subagents one after the other, reviews each against the checklist in [`boss/BOSS.md`](boss/BOSS.md), pushes, opens the PR, hands Rik the live checklist for Stage 6, and then hands the PR to a separate review thread for the deep PR review. Stages 1–5 need no Studio and run in a cloud session against the 1.3 fake Studio MCP server; Windows and macOS behaviour is proven by CI on the PR. Stage 6 needs a real Studio and a real MCP client (Claude Code) on Rik's Mac, and on Windows.
+- **How it runs:** a boss Claude Code session runs three worker subagents one after the other, reviews each against the checklist in [`boss/BOSS.md`](boss/BOSS.md), pushes, opens the PR, hands Rik the live checklist for Stage 6, and then hands the PR to a separate review thread for the standard PR review. Stages 1–5 need no Studio and run in a cloud session against the 1.3 fake Studio MCP server; Windows and macOS behaviour is proven by CI on the PR. Stage 6 needs a real Studio and a real MCP client (Claude Code) on Rik's Mac, and on Windows.
 
 ## How to read this plan
 
@@ -19,7 +19,7 @@
 | [`stages/stage4.md`](stages/stage4.md) | `doctor`, `connect`, `sync status` | Building or reviewing 1.4's named commands |
 | [`stages/stage5.md`](stages/stage5.md) | `betterstudio mcp`: stdio MCP server, tool families, equivalence with the CLI, client registration docs | Building or reviewing 1.5 |
 | [`stages/stage6.md`](stages/stage6.md) | Live runs: the CLI and Claude Code through the MCP server on a real Studio, macOS and Windows | Preparing or running the live checks |
-| [`stages/stage7.md`](stages/stage7.md) | PR, boss review, deep PR review, sheet, handoff | Closing the plan out |
+| [`stages/stage7.md`](stages/stage7.md) | PR, boss review, standard PR review, sheet, handoff | Closing the plan out |
 | [`boss/BOSS.md`](boss/BOSS.md) | How the boss runs the loop, the review checklist, the worker rules | Running the boss or judging the PR |
 | [`boss/briefs/1.4-design-core.md`](boss/briefs/1.4-design-core.md) | Brief for `worker-1.4a` (stages 1–2) | Starting or debugging that worker |
 | [`boss/briefs/1.4-cli.md`](boss/briefs/1.4-cli.md) | Brief for `worker-1.4b` (stages 3–4) | Starting or debugging that worker |
@@ -74,7 +74,7 @@ Boss reads PLAN.md, BOSS.md, AGENTS.md, decisions 0003–0007
    │        waits; reads the evidence; live failures go back to the owning worker,
    │        then the person re-runs the failing step
    │
-   └── Boss → stage 7: finish the PR, ask the review thread for the deep PR review (standard),
+   └── Boss → stage 7: finish the PR, ask the review thread for the standard PR review,
             apply the fix list through the owning worker, sheet, handoff
 ```
 
@@ -107,7 +107,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 6.3 | Live run on Windows | [x] | evidence/windows-2026-12-16/RESULTS.md; Tay, Windows 10 19045, Studio 0.750.0.7502041, at 1b3caf2: all steps PASS |
 | 7.1 | Full local check and push | [x] | CHAIN-OK at ea4eb1a (Linux); pushed |
 | 7.2 | Open the PR | [x] | PR 15, title and base main; bot lists completes 1.4, 1.5; CI green at 3e83b02 (Windows, macOS, fixtures) |
-| 7.3 | Boss review and deep PR review (standard) | [~] | Checklist 12/12 PASS at 3e83b02; deep review (standard) requested |
+| 7.3 | Boss review and standard PR review | [~] | Checklist 12/12 PASS at 3e83b02; deep review (standard) requested |
 | 7.4 | Update the progress sheet | [x] | Rows 1.4, 1.5: Agent committed (waiting for review), Owner Rik, PR 15, Dec 16, 2026; read back |
 | 7.5 | Hand off to Tay and close out | [ ] | |
 

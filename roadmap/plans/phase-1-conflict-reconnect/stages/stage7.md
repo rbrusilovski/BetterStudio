@@ -1,7 +1,7 @@
 # Stage 7 · PR, reviews, sheet and handoff
 
 - **End-user goal:** Tay has one reviewed pull request for 1.7 with the plan, the code, the live evidence and the review report behind it; the progress sheet says it's waiting for review; Rik has the review report.
-- **Validation:** the PR is ready for review with CI green on Windows, macOS and the `fixtures` job; the boss's checklist item 12 passes; the deep PR review (standard) says merge, or merge after small fixes that were then made; sheet row 1.7 reads "Agent committed (waiting for review)" with Owner Rik.
+- **Validation:** the PR is ready for review with CI green on Windows, macOS and the `fixtures` job; the boss's checklist item 12 passes; the standard PR review says merge, or merge after small fixes that were then made; sheet row 1.7 reads "Agent committed (waiting for review)" with Owner Rik.
 - **Testing layer:** HUMAN-INTERRUPTED (7.4 if the boss can't write the sheet; 7.5: a person accepts 0010 and merges).
 - **Depends on:** stages 1–6.
 
@@ -56,13 +56,13 @@
 
 ---
 
-## Phase 7.3 · Boss review and deep PR review (standard)
+## Phase 7.3 · Boss review and standard PR review
 
-**Goal:** the boss's checklist passes, and Rik's deep PR review finds nothing left to fix.
+**Goal:** the boss's checklist passes, and Rik's standard PR review finds nothing left to fix.
 
 **Deliverables:**
 - Checklist items 1–12 recorded here, PASS each
-- The review thread asked for Rik's `deep-pr-review` skill at **standard** level on the head commit; its report saved under the project's `pr-reviews/` folder by that thread
+- The review thread asked for Rik's `deep-pr-review` skill in **standard** mode (never deep mode) on the head commit; its report saved under the project's `pr-reviews/` folder by that thread
 - Every required fix sent to the owning worker, re-checked and pushed; a re-review asked for if the report calls for one; live steps re-run if a fix touched what they cover
 
 **Test case (Claude-driven):**
@@ -73,7 +73,7 @@
 
 **Completion criteria:**
 - [ ] Checklist 12/12
-- [ ] Deep review verdict recorded, every required fix done
+- [ ] Review verdict recorded, every required fix done
 - [ ] CI green on the final head
 
 **Status:** [ ]

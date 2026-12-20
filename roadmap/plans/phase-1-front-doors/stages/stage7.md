@@ -1,7 +1,7 @@
 # Stage 7 · PR, review and handoff
 
-- **End-user goal:** Tay has one reviewed PR for 1.4 and 1.5, the sheet says it's waiting for review, and Rik has a deep review report with a merge verdict.
-- **Validation:** the PR's CI is green on Windows and macOS (and the `fixtures` job), the live runs are recorded (or Rik's call to merge without one is), the boss checklist is 12/12 PASS, and the deep PR review (standard level) has no unresolved required fix.
+- **End-user goal:** Tay has one reviewed PR for 1.4 and 1.5, the sheet says it's waiting for review, and Rik has a standard review report with a merge verdict.
+- **Validation:** the PR's CI is green on Windows and macOS (and the `fixtures` job), the live runs are recorded (or Rik's call to merge without one is), the boss checklist is 12/12 PASS, and the standard PR review has no unresolved required fix.
 - **Testing layer:** HUMAN-INTERRUPTED. Phase 7.4: Rik OKs the sheet write if the boss can't make it. Phase 7.5: Rik or Tay accepts or rejects decision 0008; Tay reviews and merges (0004 rule 8).
 - **Depends on:** stages 1–6.
 
@@ -50,19 +50,19 @@ The draft PR is opened early, after worker-1.4a's review (see [`../boss/BOSS.md`
 
 ---
 
-## Phase 7.3 · Boss review and deep PR review (standard)
+## Phase 7.3 · Boss review and standard PR review
 
-**Goal:** the PR passes the boss checklist and Rik's deep PR review at standard level, with every required fix made.
+**Goal:** the PR passes the boss checklist and Rik's standard PR review, with every required fix made.
 
-**Deliverables:** checklist 12/12 PASS recorded here; a deep review report at `/mnt/project-files/pr-reviews/pr-review_BetterStudio_<n>_<sha7>.md` written by the review thread; every required fix made through the worker that owns the code, re-checked, pushed; a re-review if the report asks for one.
+**Deliverables:** checklist 12/12 PASS recorded here; a standard review report at `/mnt/project-files/pr-reviews/pr-review_BetterStudio_<n>_<sha7>.md` written by the review thread; every required fix made through the worker that owns the code, re-checked, pushed; a re-review if the report asks for one.
 
 **Test case (Claude-driven):**
-- *Action:* the boss runs checklist items 1–12, then asks the review thread for the `deep-pr-review` skill at **standard** level on the head commit, and reads the report.
+- *Action:* the boss runs checklist items 1–12, then asks the review thread for the `deep-pr-review` skill in **standard** mode (never deep mode) on the head commit, and reads the report.
 - *Pass signal:* checklist 12/12 PASS; the latest report's verdict is merge-ready, or every required fix it lists is marked done with the commit that did it.
 
 **Completion criteria:**
 - [x] Checklist 12/12 PASS
-- [ ] Deep review report saved; every required fix done or answered with Rik's call
+- [ ] Review report saved; every required fix done or answered with Rik's call
 - [ ] A fix that touches auto-start, the MCP server's stdio handling or `connect`'s writes gets the affected live step re-run by the person
 
 **Status:** [~]

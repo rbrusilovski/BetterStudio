@@ -6,7 +6,7 @@
 - **Spec sections:** §13.6 ("On timeout or disconnection, preserve the latest known revision and any partial effects, then reconnect and read back actual state. If the expected revision changed, stop the mutation and present a conflict. If a dependency is unavailable, report degraded capabilities and keep read-only functions working"), §23 (check conflicts before mutation; record a new revision only on acknowledgement or independent inspection; detect deletion, recreation and ambiguous matches and "require resolution rather than assuming identity"; for filesystem conflicts use normal Git workflows; "If a human edits an affected object, detect the revision change where supported and stop stale agent mutations"), §13.3 (typed results; read-only and changing operations distinguishable; idempotency keys) of [the spec](../../../BetterStudio_AI_Capability_Platform.md)
 - **Decisions that bind this work:** [0003](../../../docs/decisions/0003-core-service-stack.md) rules 2, 4, 7 and 8 (tokio; a timeout on every call; the daemon owns the Studio connection and revisions; revisions unambiguous across restarts without persisting); [0004](../../../docs/decisions/0004-repo-layout-and-conventions.md) rules 2–4 and 6; [0005](../../../docs/decisions/0005-operation-envelope.md) (no new error code, status or change state; `stale_revision` "a conflict, the mutation stopped"; `details` is any JSON the operation adds; R6, R9, R11, R12); [0006](../../../docs/decisions/0006-core-daemon-and-channel.md) rules 4, 5, 9 and 10 (handshake and `welcome`; lifecycle; the registry's descriptor; idempotency keys, which a retry after a dropped connection may reuse from a new session, and which are lost on restart); [0007](../../../docs/decisions/0007-studio-adapter.md) rules 1, 3, 6, 7, 9, 10 and 11 (one child, the next call starts a new one; 30-second call timeout and what a timed-out write reports; a gone `studio_id` drops its baselines; one error module; revisions and when baselines drop; the write template; change states); [0008](../../../docs/decisions/0008-cli-and-mcp-server.md) rules 6, 10, 12 and 14 (exit 4 "needs a readback" and exit 6 "conflict"; `sync status`; the MCP server's resend-reads-only rule; equivalent results); [0009](../../../docs/decisions/0009-script-sync.md) rules 8, 9, 11 and 16 (script states, "behind" versus `studio_differs`, the write's conflict check and wait, and "resolving a conflict is 1.7's")
 - **Created:** 2026-12-17
-- **How it runs:** a boss Claude Code session runs four worker subagents one after the other, reviews each against the checklist in [`boss/BOSS.md`](boss/BOSS.md), pushes, opens the PR, gets Rik to run a short live diagnostic early (Stage 2) and the full live checks late (Stage 6), and then hands the PR to a separate review thread for the deep PR review. Stages 1, 3, 4 and 5 need no Studio and run in a cloud session against 1.3's fake Studio MCP server, taught new ways to fail here; Windows and macOS behaviour is proven by CI on the PR.
+- **How it runs:** a boss Claude Code session runs four worker subagents one after the other, reviews each against the checklist in [`boss/BOSS.md`](boss/BOSS.md), pushes, opens the PR, gets Rik to run a short live diagnostic early (Stage 2) and the full live checks late (Stage 6), and then hands the PR to a separate review thread for the standard PR review. Stages 1, 3, 4 and 5 need no Studio and run in a cloud session against 1.3's fake Studio MCP server, taught new ways to fail here; Windows and macOS behaviour is proven by CI on the PR.
 
 ## How to read this plan
 
@@ -19,7 +19,7 @@
 | [`stages/stage4.md`](stages/stage4.md) | The daemon and Studio: in-doubt instances, reconnect then read back inside the write, daemon-side deadlines, new fake-server failures | Building or reviewing the Studio-side work |
 | [`stages/stage5.md`](stages/stage5.md) | Agents and the daemon: telling a restarted daemon from a broken connection, safe resends, readback after a broken change, `sync status`, the gate test suite | Building or reviewing the front-door work |
 | [`stages/stage6.md`](stages/stage6.md) | Live runs on a real Studio, macOS and Windows | Preparing or running the live checks |
-| [`stages/stage7.md`](stages/stage7.md) | PR, boss review, deep PR review, sheet, handoff | Closing the plan out |
+| [`stages/stage7.md`](stages/stage7.md) | PR, boss review, standard PR review, sheet, handoff | Closing the plan out |
 | [`boss/BOSS.md`](boss/BOSS.md) | How the boss runs the loop, the review checklist, the worker rules | Running the boss or judging the PR |
 | [`boss/briefs/1.7-design-diagnostic.md`](boss/briefs/1.7-design-diagnostic.md) | Brief for `worker-1.7a` (stage 1, Phase 2.1) | Starting or debugging that worker |
 | [`boss/briefs/1.7-conflicts.md`](boss/briefs/1.7-conflicts.md) | Brief for `worker-1.7b` (stage 3) | Starting or debugging that worker |
@@ -81,7 +81,7 @@ Boss reads PLAN.md, BOSS.md, AGENTS.md, decisions 0003–0009, the 1.6 review re
    ├── Boss → stage 6: posts Rik the live checklist; Tay gets the Windows steps (Rik decides);
    │        failures go back to the owning worker, then the person re-runs the failing step
    │
-   └── Boss → stage 7: finish the PR, ask the review thread for the deep PR review (standard),
+   └── Boss → stage 7: finish the PR, ask the review thread for the standard PR review,
             apply the fix list through the owning worker, sheet, handoff
 ```
 
@@ -114,7 +114,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 6.3 | Live run on Windows | [ ] | |
 | 7.1 | Full local check and push | [x] | 801 passed, 0 failed, 13 ignored; pushed at 15fa8f2 |
 | 7.2 | Open the PR (or finish the draft) | [x] | PR 17 ready for review; CI green on Windows, macOS, fixtures |
-| 7.3 | Boss review and deep PR review (standard) | [x] | ad90a1a changes required → 4c3eb70 and f1c7d2f merge after small fixes; all fixed by 15fa8f2 (`pr-reviews/pr-review_BetterStudio_17_f1c7d2f.md`) |
+| 7.3 | Boss review and standard PR review | [x] | ad90a1a changes required → 4c3eb70 and f1c7d2f merge after small fixes; all fixed by 15fa8f2 (`pr-reviews/pr-review_BetterStudio_17_f1c7d2f.md`) |
 | 7.4 | Update the progress sheet | [x] | Row 1.7: Agent committed (waiting for review), Owner Rik, PR #17 |
 | 7.5 | Hand off to Tay and close out | [~] | Handoff sent to Rik; waiting on Tay's Windows run (6.3) and Tay's review/merge |
 

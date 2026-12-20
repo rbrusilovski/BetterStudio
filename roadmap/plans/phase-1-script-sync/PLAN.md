@@ -6,7 +6,7 @@
 - **Spec sections:** §23 (declare authority per domain: local scripts may be authoritative through the project's configured sync tool; use Script Sync or Rojo where compatible, and Git for filesystem revisions; a sync transaction has a baseline revision, affected resources, ownership, expected values, change plan, application result and destination readback; check conflicts before mutation; record a new revision only on acknowledgement or independent inspection; distinguish written, synchronized, integrated and verified: "If a model changes a file but Studio has not received it, the operation remains unsynchronized"; names and paths alone are not identity; for filesystem conflicts use normal Git workflows), §13.1 (bootstrap resolves connection status; never assume the focused Studio), §13.2 (identify source ownership, filesystem or editor, per domain during onboarding; write configuration only with permission), §13.3 (JSON output, read-only commands distinguishable from changes, same typed operations behind CLI and MCP), §13.6 (scoped project paths, reject traversal outside roots, untrusted repository content, on timeout or disconnect read back actual state, keep reads working when a dependency is missing), §26 (`adapters/filesystem/`: ownership, sync and Git integration) of [the spec](../../../BetterStudio_AI_Capability_Platform.md)
 - **Decisions that bind this work:** [0003](../../../docs/decisions/0003-core-service-stack.md) rules 2, 5, 7 and 8 (tokio; schemas from Rust types; the daemon owns the Studio connection and revisions; revisions unambiguous across restarts); [0004](../../../docs/decisions/0004-repo-layout-and-conventions.md) rules 2–4 and 6 (code in `adapters/filesystem/`; new crate named `betterstudio-*`; generated schemas; live tests `#[ignore = "needs live Studio"]`); [0005](../../../docs/decisions/0005-operation-envelope.md) (the §23 change states `written`, `synced`, `integrated`, `verified` and `unknown` already exist; R1–R12; no new error code or status); [0006](../../../docs/decisions/0006-core-daemon-and-channel.md) rules 6–10 (`.betterstudio/` ignores itself; path checks against the roots; sessions, access levels, registry, idempotency); [0007](../../../docs/decisions/0007-studio-adapter.md) rules 4–9 and 13 (the allowlist already holds `script_read`; contract check; `studio_id` always explicit; one error module; `uniqueId` and ambiguity; revisions; `set_properties` refuses `Source` and `LinkedSource` until 1.6); [0008](../../../docs/decisions/0008-cli-and-mcp-server.md) rules 3, 8, 10, 13 and 15 (`--write` for changing operations; `.betterstudio/studio.json` supplies `studio_id`; `sync.status` "1.6 fills in scripts here"; a changing `sync.*` operation is in no MCP family until the family map names it)
 - **Created:** 2026-12-16
-- **How it runs:** a boss Claude Code session runs four worker subagents one after the other, reviews each against the checklist in [`boss/BOSS.md`](boss/BOSS.md), pushes, opens the PR, gets Rik to run a short live diagnostic early (Stage 2) and the full live checks late (Stage 6), and then hands the PR to a separate review thread for the deep PR review. Stages 1, 3, 4 and 5 need no Studio and run in a cloud session against 1.3's fake Studio MCP server, extended here to hold scripts and simulate a sync tool; Windows and macOS behaviour is proven by CI on the PR.
+- **How it runs:** a boss Claude Code session runs four worker subagents one after the other, reviews each against the checklist in [`boss/BOSS.md`](boss/BOSS.md), pushes, opens the PR, gets Rik to run a short live diagnostic early (Stage 2) and the full live checks late (Stage 6), and then hands the PR to a separate review thread for the standard PR review. Stages 1, 3, 4 and 5 need no Studio and run in a cloud session against 1.3's fake Studio MCP server, extended here to hold scripts and simulate a sync tool; Windows and macOS behaviour is proven by CI on the PR.
 
 ## How to read this plan
 
@@ -19,7 +19,7 @@
 | [`stages/stage4.md`](stages/stage4.md) | Studio side: reading a script's source back, the integration check, the fake server's scripts and fake sync tool | Building or reviewing the adapter changes |
 | [`stages/stage5.md`](stages/stage5.md) | Core operations `sync.check`, `sync.write_script`, `sync.status` v2, and the CLI and MCP pieces | Building or reviewing the operations |
 | [`stages/stage6.md`](stages/stage6.md) | Live runs on a real Studio with Script Sync, macOS and Windows | Preparing or running the live checks |
-| [`stages/stage7.md`](stages/stage7.md) | PR, boss review, deep PR review, sheet, handoff | Closing the plan out |
+| [`stages/stage7.md`](stages/stage7.md) | PR, boss review, standard PR review, sheet, handoff | Closing the plan out |
 | [`boss/BOSS.md`](boss/BOSS.md) | How the boss runs the loop, the review checklist, the worker rules | Running the boss or judging the PR |
 | [`boss/briefs/1.6-design-diagnostic.md`](boss/briefs/1.6-design-diagnostic.md) | Brief for `worker-1.6a` (stage 1, Phase 2.1) | Starting or debugging that worker |
 | [`boss/briefs/1.6-filesystem.md`](boss/briefs/1.6-filesystem.md) | Brief for `worker-1.6b` (stage 3) | Starting or debugging that worker |
@@ -80,7 +80,7 @@ Boss reads PLAN.md, BOSS.md, AGENTS.md, decisions 0003–0008
    ├── Boss → stage 6: posts Rik the live checklist; Tay gets the Windows steps (Rik decides);
    │        failures go back to the owning worker, then the person re-runs the failing step
    │
-   └── Boss → stage 7: finish the PR, ask the review thread for the deep PR review (standard),
+   └── Boss → stage 7: finish the PR, ask the review thread for the standard PR review,
             apply the fix list through the owning worker, sheet, handoff
 ```
 
@@ -113,7 +113,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 6.3 | Live run on Windows | [~] | NOT RUN: Rik's call 2026-12-16 to go ahead without it; Tay's results to follow (Rik) |
 | 7.1 | Full local check and push | [x] | CHAIN-OK after review fixes (be34809): 661 passed; preserve_order 49 passed; schemas up to date |
 | 7.2 | Open the PR (or finish the draft) | [x] | PR #16, body final, completes 1.6 (Windows run 6.3 not run: Rik's call 2026-12-16 "go ahead, i will get you tays results later") |
-| 7.3 | Boss review and deep PR review (standard) | [x] | 06318b7: changes required, all 8 fixed; re-review at cbc0e47: Ready to merge (pr-review_BetterStudio_16_cbc0e47.md); CI green |
+| 7.3 | Boss review and standard PR review | [x] | 06318b7: changes required, all 8 fixed; re-review at cbc0e47: Ready to merge (pr-review_BetterStudio_16_cbc0e47.md); CI green |
 | 7.4 | Update the progress sheet | [x] | row 1.6 read back: Agent committed (waiting for review), Rik, PR #16, Dec 16, 2026 |
 | 7.5 | Hand off to Tay and close out | [x] | handoff sent to Rik 2026-12-17; merge is Rik's or Tay's; Windows run 6.3 (Tay) to follow |
 

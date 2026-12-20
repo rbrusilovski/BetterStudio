@@ -6,7 +6,7 @@
 - **Spec sections:** §13.1 (bootstrap resolves Studio build and connection status; never assume the focused Studio window is the target), §13.2 (non-destructive capability probe; show which features are ready, unavailable or need approval), §13.3 (typed operations; descriptions carry cost, duration class, side effects, permissions, whether an editor is needed), §13.6 (on timeout or disconnect keep the last known revision and partial effects, read back; report degraded capabilities, keep reads working; uploads and publishing need separate approval), §23 (discover the Studio build and supported operations at runtime; distinguish capability unavailable, permission denied, not connected, incompatible revision and partial failure; record a new revision only on acknowledgement; stable IDs, ambiguous matches), §24 (tests only in fixture places), §26 (`adapters/studio/`) of [the spec](../../../BetterStudio_AI_Capability_Platform.md)
 - **Decisions that bind this work:** [0001](../../../docs/decisions/0001-studio-bridge-route.md) rules 1–8 (built-in Studio MCP behind an adapter: launch, allowlist, contract check on every connect, Luau write templates, adapter-owned revisions and error codes, `uniqueId`, first tests); [0003](../../../docs/decisions/0003-core-service-stack.md) rules 2–7 (tokio, `rmcp` pinned `=3.13.0`, launch with a timeout on every call and confirm the server exited, live-Studio tests opt-in, the daemon owns the one Studio connection); [0004](../../../docs/decisions/0004-repo-layout-and-conventions.md) rules 2, 3, 4 and 6; [0005](../../../docs/decisions/0005-operation-envelope.md) (error codes, change states, R1–R12; no new error code); [0006](../../../docs/decisions/0006-core-daemon-and-channel.md) rules 8–10 (sessions, permissions, registry, idempotency)
 - **Created:** 2026-12-14
-- **How it runs:** a boss Claude Code session runs three worker subagents one after the other, reviews each against the checklist in [`boss/BOSS.md`](boss/BOSS.md), pushes, opens the PR, hands a person the live-Studio checklist for Stage 6, and then hands the PR to a separate review thread for the deep PR review. Stages 1–5 and 7 need no Studio and run in a cloud session against a fake Studio MCP server; Windows and macOS behaviour is proven by CI on the PR. Stage 6 needs a real Studio on macOS and on Windows.
+- **How it runs:** a boss Claude Code session runs three worker subagents one after the other, reviews each against the checklist in [`boss/BOSS.md`](boss/BOSS.md), pushes, opens the PR, hands a person the live-Studio checklist for Stage 6, and then hands the PR to a separate review thread for the standard PR review. Stages 1–5 and 7 need no Studio and run in a cloud session against a fake Studio MCP server; Windows and macOS behaviour is proven by CI on the PR. Stage 6 needs a real Studio on macOS and on Windows.
 
 ## How to read this plan
 
@@ -20,7 +20,7 @@
 | [`stages/stage5.md`](stages/stage5.md) | The adapter hosted in the daemon, schemas, the five failure kinds end to end | Building or reviewing the daemon side |
 | [`stages/stage6.md`](stages/stage6.md) | Live Studio runs on macOS and Windows (0001 rule 8's first tests) | Preparing or running the live tests |
 | [`stages/stage7.md`](stages/stage7.md) | Retire the 0.2 spike: move the fixture checker, repoint links, CI job | Building or reviewing the spike removal |
-| [`stages/stage8.md`](stages/stage8.md) | PR, boss review, deep PR review, sheet, handoff | Closing the plan out |
+| [`stages/stage8.md`](stages/stage8.md) | PR, boss review, standard PR review, sheet, handoff | Closing the plan out |
 | [`boss/BOSS.md`](boss/BOSS.md) | How the boss runs the loop, the review checklist, the worker rules | Running the boss or judging the PR |
 | [`boss/briefs/1.3-adapter.md`](boss/briefs/1.3-adapter.md) | Brief for `worker-1.3a` (stages 1–3) | Starting or debugging that worker |
 | [`boss/briefs/1.3-writes-daemon.md`](boss/briefs/1.3-writes-daemon.md) | Brief for `worker-1.3b` (stages 4–5, and live-run fixes) | Starting or debugging that worker |
@@ -78,7 +78,7 @@ Boss reads PLAN.md, BOSS.md, AGENTS.md, decisions 0001, 0003–0006
    ├── worker-1.3c → stage 7 (move the checker, pin links, CI job, delete the 0.2 spike)
    │        boss reviews, pushes; CI's new fixtures job proves it
    │
-   └── Boss → stage 8: finish the PR, ask the review thread for the deep PR review (standard),
+   └── Boss → stage 8: finish the PR, ask the review thread for the standard PR review,
             apply the fix list through the owning worker, sheet, handoff
 ```
 
@@ -111,7 +111,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 7.2 | Delete `spikes/studio-bridge/` | [x] | PASS: cde895a spike deleted; stack-0.4 untouched; CI green |
 | 8.1 | Full local check and push | [x] | PASS: full chain incl. fixtures and checker tests; pushed |
 | 8.2 | Open the PR | [x] | PASS: PR 14, CI green Windows + macOS at every head |
-| 8.3 | Boss review and deep PR review (standard) | [x] | PASS: deep review at 88f5b7f and re-review at e718c13, both merge after small fixes; fixes done |
+| 8.3 | Boss review and standard PR review | [x] | PASS: deep review at 88f5b7f and re-review at e718c13, both merge after small fixes; fixes done |
 | 8.4 | Update the progress sheet | [x] | PASS: row 1.3 Complete on Rik's OK (2026-12-16), Windows run noted as pending |
 | 8.5 | Hand off to Tay and close out | [x] | Rik merged PR 14 (2026-12-16); Tay's Windows run recorded after, with the hands-on timing fixes |
 

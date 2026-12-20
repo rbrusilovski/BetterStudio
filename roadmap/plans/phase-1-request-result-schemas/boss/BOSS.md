@@ -24,7 +24,7 @@ In a cloud session, the same sentence works; the session's own branch replaces `
 2. Start `worker-1.1` (below) for stages 1–4, in the foreground: the stages run in a straight line and there is nothing to do in parallel.
 3. When it returns its report, mark each phase in the stage files and the status board: `[x]` with evidence for PASS, `[~]` with the failure under **Notes** otherwise.
 4. Review against the [review checklist](#review-checklist) items 1–11 (item 12 needs the PR). Send failures back to the worker with the item number and what to fix. After two rounds on the same item, stop and ask Rik.
-5. Commit the plan files (status board and stage statuses) in their own commit, labelled `plan:`, and run Stage 5 yourself: push, open the PR, run checklist item 12, run Rik's `deep-pr-review` skill at **standard** level on the PR, fix or send back every required fix, update the sheet, write the handoff note.
+5. Commit the plan files (status board and stage statuses) in their own commit, labelled `plan:`, and run Stage 5 yourself: push, open the PR, run checklist item 12, run Rik's `deep-pr-review` skill in **standard** mode (never deep mode) on the PR, fix or send back every required fix, update the sheet, write the handoff note.
 6. After CI or review fixes, update the status board again in a new `plan:` commit.
 
 ## What the boss must never do

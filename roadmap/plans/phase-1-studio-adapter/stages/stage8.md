@@ -1,7 +1,7 @@
 # Stage 8 · PR, review and handoff
 
-- **End-user goal:** Tay has one reviewed PR for 1.3, the sheet says it's waiting for review, and Rik has a deep review report with a merge verdict.
-- **Validation:** the PR's CI is green on Windows and macOS (and the `fixtures` job), both live runs are recorded, the boss checklist is 12/12 PASS, and the deep PR review (standard level) has no unresolved required fix.
+- **End-user goal:** Tay has one reviewed PR for 1.3, the sheet says it's waiting for review, and Rik has a standard review report with a merge verdict.
+- **Validation:** the PR's CI is green on Windows and macOS (and the `fixtures` job), both live runs are recorded, the boss checklist is 12/12 PASS, and the standard PR review has no unresolved required fix.
 - **Testing layer:** HUMAN-INTERRUPTED. Phase 8.4: Rik OKs the sheet write if the boss can't make it. Phase 8.5: Rik or Tay accepts or rejects decision 0007; Tay reviews and merges (0004 rule 8).
 - **Depends on:** stages 1–7.
 
@@ -50,19 +50,19 @@ The draft PR is opened early, after worker-1.3a's review (see [`../boss/BOSS.md`
 
 ---
 
-## Phase 8.3 · Boss review and deep PR review (standard)
+## Phase 8.3 · Boss review and standard PR review
 
-**Goal:** the PR passes the boss checklist and Rik's deep PR review at standard level, with every required fix made.
+**Goal:** the PR passes the boss checklist and Rik's standard PR review, with every required fix made.
 
-**Deliverables:** checklist 12/12 PASS recorded here; a deep review report at `/mnt/project-files/pr-reviews/pr-review_BetterStudio_<n>_<sha7>.md` written by the review thread; every required fix made through the worker that owns the code, re-checked, pushed; a re-review if the report asks for one.
+**Deliverables:** checklist 12/12 PASS recorded here; a standard review report at `/mnt/project-files/pr-reviews/pr-review_BetterStudio_<n>_<sha7>.md` written by the review thread; every required fix made through the worker that owns the code, re-checked, pushed; a re-review if the report asks for one.
 
 **Test case (Claude-driven):**
-- *Action:* the boss runs checklist items 1–12, then asks the review thread for the `deep-pr-review` skill at **standard** level on the head commit, and reads the report.
+- *Action:* the boss runs checklist items 1–12, then asks the review thread for the `deep-pr-review` skill in **standard** mode (never deep mode) on the head commit, and reads the report.
 - *Pass signal:* the latest report's verdict has no unresolved required fix, and the boss lists each fix with the commit that made it.
 
 **Completion criteria:**
 - [ ] Checklist 12/12 PASS
-- [ ] Latest deep review: no required fix left open
+- [ ] Latest review: no required fix left open
 - [ ] A fix that touched the write template or the connection has its live test re-run by a person (Stage 6), or the PR says it wasn't and why
 
 **Status:** [ ]
