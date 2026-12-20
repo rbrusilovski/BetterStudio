@@ -1,7 +1,7 @@
-# Stage 5 · PR, standard PR review loop, merge on ✅
+# Stage 5 · PR, review in its own thread, merge on ✅
 
 - **End-user goal:** 1.11 is merged into `main` after a ✅ standard PR review of its final head, the sheet says it's waiting for Rik's Complete, and Rik has every review report.
-- **Validation:** the last `deep-pr-review` (standard) report for the PR's merged head says ✅ Ready to merge; CI was green on Windows, macOS and the `fixtures` job for that head; the PR is merged with that head's SHA.
+- **Validation:** the review thread's last `deep-pr-review` (standard) report for the PR's merged head says ✅ Ready to merge; CI was green on Windows, macOS and the `fixtures` job for that head; the PR is merged with that head's SHA.
 - **Testing layer:** HUMAN-INTERRUPTED (0011 acceptance before 5.3; 5.3 again only if the verdict is ⏸️).
 - **Depends on:** stages 1–4.
 
@@ -58,22 +58,22 @@
 
 ---
 
-## Phase 5.3 · PR review loop (standard mode only, boss as defense)
+## Phase 5.3 · PR review loop (its own review thread, standard mode)
 
-Rik's rule (2026-12-20): "The first round of review should be standard thoroughness review NOT deep, do not run deep review under any circumstances." Every round, the first review and every re-review, runs the `deep-pr-review` skill in **standard** mode only; never pass or accept `deep` mode, even if the skill suggests it for a large PR.
+Rik's correction (2026-12-20): "i asked not to run the review at a deep level, just standard and quick, stick with your original workflow and make review its own thread." The review runs in its **own review thread**, never in the boss session. It uses `deep-pr-review` in **standard** (or quick) mode, never deep mode.
 
 **Goal:** a ✅ verdict on the PR's current head.
 
 **Deliverables:**
-- Before the first review: 0011 accepted by Rik (his message, or his explicit word for the boss to mark it), and its amendments applied in place to 0007 and 0010 in the marked format, in a commit Rik's word covers. If he hasn't answered, ask once with a decision card and wait; an unaccepted record is a review blocker
-- Each round: the boss runs Rik's `deep-pr-review:deep-pr-review` skill on the PR at **standard** mode, as the **defense** (`Defense: author session`), conceding right charges and rebutting wrong ones with evidence, never changing code during the trial. Each report saved to the project's shared `pr-reviews/` folder (`pr-review_BetterStudio_<n>_<sha7>.md`) and listed in this phase's Notes with its verdict
-- 🔴 or 🟡: every **upheld** item fixed (blockers and should-fix; nits fixed when cheap), each fix through the worker that owns that code, re-checked by the boss (full check, 5.1), pushed, CI green; then a **re-review** of the new head (the skill's re-review, still in standard mode, never deep). A fix that changes the write check, the read diff or the report re-runs the affected live step (4.2) with Rik first
-- ⏸️: stop, and tell Rik in one message exactly what the review needs (the charge, the question, the options); resume on his answer
+- Before the first review: 0011 accepted by Rik and its amendments applied in place in the marked format (done 2026-12-19)
+- The boss tells the coordinator the PR is ready; the **review thread** runs `deep-pr-review` on it in standard mode (never deep) and saves each report to the project's shared `pr-reviews/` folder (`pr-review_BetterStudio_<n>_<sha7>.md`). Each report is listed in this phase's Notes with its verdict
+- 🔴 or 🟡: when the review thread sends its fix list, every **upheld** item fixed (blockers and should-fix; nits fixed when cheap), each fix through the worker that owns that code, re-checked by the boss (full check, 5.1), pushed, CI green; the review thread then re-reviews the new head. A fix that changes the write check, the read diff or the report re-runs the affected live step (4.2) with Rik first
+- ⏸️: stop, and tell Rik in one message exactly what the review needs; resume on his answer
 - At most **three** fix-and-re-review rounds; if the fourth verdict still isn't ✅, stop and ask Rik
 
 **Test case (Claude-driven):**
 - *Setup:* the ready PR, CI green.
-- *Action:* run the skill; read the verdict line of the report.
+- *Action:* read the verdict line of the review thread's latest report.
 - *Expected:* ✅ Ready to merge on the current head.
 - *Pass signal:* the latest report's verdict is ✅ and its head SHA equals `gh api repos/rbrusilovski/BetterStudio/pulls/<n> --jq .head.sha`.
 

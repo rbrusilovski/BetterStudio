@@ -1,6 +1,6 @@
 # Boss loop for 1.11
 
-This file is the instruction set for the **boss**: one Claude Code session that runs this plan by starting two worker subagents one after the other, checking each against the review checklist, sending failures back, getting Rik to run the live check (Stage 4), then reviewing its own PR with Rik's `deep-pr-review` skill, fixing what the review upholds, and merging on ✅ (Stage 5). Stages 1–3 need no Studio, so the boss can run in a cloud session (claude.ai/code) or on Rik's Mac. Windows and macOS behaviour is proven by the PR's CI, which the boss reads.
+This file is the instruction set for the **boss**: one Claude Code session that runs this plan by starting two worker subagents one after the other, checking each against the review checklist, sending failures back, getting Rik to run the live check (Stage 4), then handing the PR to a separate review thread (Rik's `deep-pr-review` skill, standard mode), fixing what that review upholds, and merging on ✅ (Stage 5). Stages 1–3 need no Studio, so the boss can run in a cloud session (claude.ai/code) or on Rik's Mac. Windows and macOS behaviour is proven by the PR's CI, which the boss reads.
 
 ## How Rik starts it
 
@@ -32,24 +32,24 @@ In a cloud session, the same sentence works. First run `git fetch origin claude/
 
 ## Review-and-merge loop
 
-Rik's instruction for this plan (2026-12-19): "When the PR for phase 1.11 is open, run deep-pr-review:deep-pr-review on it in standard mode. This boss built the PR, so it acts as the defense. Merge only on a ✅ verdict. On 🟡 or 🔴, fix every upheld item, push, and run a re-review. If the verdict is ⏸️, stop and tell me what it needs." This is his standing approval for the fixes, pushes, re-reviews and the merge below; the skill's usual "ask before fixing" step is already answered.
+Rik's correction (2026-12-20): "i asked not to run the review at a deep level, just standard and quick, stick with your original workflow and make review its own thread." The review runs in its **own review thread**, never in the boss session. It uses `deep-pr-review` in **standard** (or quick) mode, never deep mode.
 
-Rik's rule (2026-12-20): "The first round of review should be standard thoroughness review NOT deep, do not run deep review under any circumstances." Every round, the first review and every re-review, runs the `deep-pr-review` skill in **standard** mode only; never pass or accept `deep` mode, even if the skill suggests it for a large PR.
+Rik's 1.11 instruction (2026-12-19) still sets the outcome: merge only on a ✅ verdict; on 🟡 or 🔴 every upheld item is fixed and pushed and the PR is re-reviewed; on ⏸️ the work stops and Rik is told what the review needs. It is his standing approval for the fixes, pushes and the merge on ✅.
 
-1. **0011 first.** If Rik hasn't accepted 0011, ask him once with a decision card ("Accept 0011 so the 1.11 review can run?": accept as written / accept with changes / not yet) and wait. On his yes, set its status to accepted (dated with his local day) and apply its amendments to 0007 rule 9 and 0010 rules 3 and 4 in place, in his marked format, in one commit; push; wait for CI.
-2. **Review.** With CI green on the head, invoke the `deep-pr-review:deep-pr-review` skill on the PR at **standard** mode. This session is the **defense** (`Defense: author session`): concede charges that are right, rebut the rest with file and line evidence, and don't change code, push or edit charges during the trial. Save the report to the project's shared `pr-reviews/` folder as the skill says, and post Rik a two-line summary (verdict, upheld count, report attached).
-3. **Verdict:**
+1. **0011 first.** If Rik hasn't accepted 0011, ask him once with a decision card and wait. On his yes, set its status to accepted (dated with his local day) and apply its marked amendments in place in one commit; push; wait for CI. (Done 2026-12-19.)
+2. **Hand the PR to the review thread.** With the PR ready for review and CI green, tell the coordinator the PR is ready, so the separate review thread reviews it with `deep-pr-review` in standard mode (never deep). The boss doesn't run the review, doesn't act as its defense, and doesn't start reviewer agents.
+3. **Verdict from the review thread:**
    - ✅ **Ready to merge:** go to step 5.
-   - 🟡 **Merge after small fixes** or 🔴 **Changes required:** fix **every upheld item** (blockers and should-fix; nits when cheap). Send each fix to the worker that owns that code (start it again with its brief, the rules, its stages, its last report and the fix list); re-check (full check, Phase 5.1's commands), push, wait for CI. If a fix changes the write check, the read diff or the conflict report, ask Rik to re-run the affected live step first. Then step 4.
-   - ⏸️ **Can't judge yet:** stop. Tell Rik in one message what the review needs (which charge, the question, the options and your recommendation), and wait for his answer before anything else.
-4. **Re-review.** Invoke the skill again on the new head in **standard** mode again, never deep (its re-review reads the previous report and checks each finding). Back to step 3. At most three fix rounds: if the fourth verdict still isn't ✅, stop and ask Rik.
-5. **Merge.** Only with a ✅ report whose head SHA is the PR's current head and CI green on Windows, macOS and `fixtures`. If you need a final `plan:` commit, push it first and confirm `git diff --stat <reviewed>..<head>` lists only this plan's folder; anything else needs a re-review. Then `gh api -X PUT repos/rbrusilovski/BetterStudio/pulls/<n>/merge -f merge_method=squash -f sha=<head>`. Update the sheet (Agent committed, "Merged <sha> after ✅ standard review; Complete needs Rik's OK") and send Rik the handoff (Phase 5.4).
+   - 🟡 **Merge after small fixes** or 🔴 **Changes required:** when the review thread sends its fix list, fix **every upheld item** (blockers and should-fix; nits when cheap). Send each fix to the worker that owns that code (start it again with its brief, the rules, its stages, its last report and the fix list); re-check (Phase 5.1's commands), push, wait for CI, and tell the review thread the new head so it re-reviews. If a fix changes the write check, the read diff or the conflict report, ask Rik to re-run the affected live step first.
+   - ⏸️ **Can't judge yet:** stop. Tell Rik in one message what the review needs, and wait.
+4. **Re-review** happens in the review thread on each new head. At most three fix rounds: if the fourth verdict still isn't ✅, stop and ask Rik.
+5. **Merge.** Only with a ✅ report from the review thread whose head SHA is the PR's current head and CI green on Windows, macOS and `fixtures`. If you need a final `plan:` commit, push it first and confirm `git diff --stat <reviewed>..<head>` lists only this plan's folder; anything else needs a re-review. Then `gh api -X PUT repos/rbrusilovski/BetterStudio/pulls/<n>/merge -f merge_method=squash -f sha=<head>`. Update the sheet (Agent committed, "Merged <sha> after ✅ standard review; Complete needs Rik's OK") and send Rik the handoff (Phase 5.4).
 
 ## What the boss must never do
 
 - Merge without a ✅ on the current head, push to `main`, rewrite history on `main` or anyone else's branch, or set a sheet row to **Complete**.
 - Mark a phase `[x]` without evidence in its stage file, record a Windows or macOS case as passing without reading it in a CI log, or record a live step as passing without Rik's output.
-- Soften the verdict: the defense argues charges; it never edits the charges, the rulings or the verdict script's output.
+- Run the PR review itself, act as its defense, start reviewer agents, or soften a verdict: the review is the review thread's.
 - Run, or let a worker run, anything against a Studio place that isn't a `fixture-run-*` copy; call any Studio tool off 0007's allowlist or add a new Studio call; write a script's `Source`; publish, upload, save a place or purchase anything (AGENTS.md).
 - Kill, stop or restart any process on a person's machine.
 - Set decision 0011 to `accepted`, or edit 0007 or 0010, without Rik's explicit word in this session.

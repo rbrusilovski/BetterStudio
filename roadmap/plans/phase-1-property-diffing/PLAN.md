@@ -6,7 +6,7 @@
 - **Spec sections:** §23 ("Check conflicts before mutation." "For filesystem conflicts, use normal Git workflows; for supported object-level changes, compare property-level baselines." "If a human edits an affected object, detect the revision change where supported and stop stale agent mutations."), §13.3 (typed results, expected revision, warnings), §13.6 (stop the mutation and present a conflict) of [the spec](../../../BetterStudio_AI_Capability_Platform.md)
 - **Decisions that bind this work:** [0003](../../../docs/decisions/0003-core-service-stack.md) rules 7 and 8 (the daemon owns revisions; nothing persisted); [0004](../../../docs/decisions/0004-repo-layout-and-conventions.md) rules 2–4 and 6; [0005](../../../docs/decisions/0005-operation-envelope.md) (no new error code, status or change state; rule 8 versioning; `stale_revision` "a conflict, the mutation stopped"); [0007](../../../docs/decisions/0007-studio-adapter.md) rules 8, 9, 10, 11 and 13 (ids; one revision per `(studio_id, uniqueId)` and its baseline; the write template's per-property check; change states; "property-level diffing beyond the written properties' baseline (1.11)"); [0008](../../../docs/decisions/0008-cli-and-mcp-server.md) rules 13 and 14 (a newer operation version removes the older; CLI and MCP give equivalent results); [0010](../../../docs/decisions/0010-conflict-and-reconnect.md) rules 2–5, 9, 13 and 24 (the conflict report and its `properties` field; the order of `stale_revision` reasons; in doubt; "whole-instance property diffing (1.11: the report compares only the properties a write named)")
 - **Created:** 2026-12-19
-- **How it runs:** one boss Claude Code session runs two worker subagents one after the other, reviews each against [`boss/BOSS.md`](boss/BOSS.md), pushes, opens the PR, gets Rik to run a short live check on his Mac (Stage 4), then runs Rik's `deep-pr-review` skill on the PR **itself**, in standard mode (never deep mode, for any round), acting as the defense, fixes every upheld item and re-reviews until the verdict is ✅, and merges only then (Stage 5). Stages 1–3 need no Studio and run in a cloud session against 1.3's fake Studio MCP server; Windows and macOS are proven by CI on the PR.
+- **How it runs:** one boss Claude Code session runs two worker subagents one after the other, reviews each against [`boss/BOSS.md`](boss/BOSS.md), pushes, opens the PR, gets Rik to run a short live check on his Mac (Stage 4), then hands the PR to a **separate review thread**, which runs Rik's `deep-pr-review` skill in standard mode (never deep mode); the boss fixes every upheld item it sends, pushes for a re-review until the verdict is ✅, and merges only then (Stage 5). Stages 1–3 need no Studio and run in a cloud session against 1.3's fake Studio MCP server; Windows and macOS are proven by CI on the PR.
 
 ## How to read this plan
 
@@ -17,7 +17,7 @@
 | [`stages/stage2.md`](stages/stage2.md) | Revision history and the property-level write check in the Studio adapter | Building or reviewing the write side |
 | [`stages/stage3.md`](stages/stage3.md) | Reads that say which properties changed; front doors, schemas, docs, the 1.11 test suite | Building or reviewing the read side |
 | [`stages/stage4.md`](stages/stage4.md) | Live run on Rik's Mac | Preparing or running the live check |
-| [`stages/stage5.md`](stages/stage5.md) | PR, standard PR review loop run by the boss, merge on ✅, sheet, handoff | Closing the plan out |
+| [`stages/stage5.md`](stages/stage5.md) | PR, review in its own thread, fixes by the boss, merge on ✅, sheet, handoff | Closing the plan out |
 | [`boss/BOSS.md`](boss/BOSS.md) | How the boss runs the loop, the review checklist, the review-and-merge loop, the worker rules | Running the boss or judging the PR |
 | [`boss/briefs/1.11-history-writes.md`](boss/briefs/1.11-history-writes.md) | Brief for `worker-1.11a` (stages 1 and 2) | Starting or debugging that worker |
 | [`boss/briefs/1.11-reads-frontdoors.md`](boss/briefs/1.11-reads-frontdoors.md) | Brief for `worker-1.11b` (stage 3, Phase 4.1) | Starting or debugging that worker |
@@ -36,7 +36,7 @@ Deliverables:
 2. **The write side** (Stage 2): revision history in `adapters/studio/src/revisions.rs`; `studio.set_properties` v2 with the property-level check and `conflict_scope`; the conflict report's `properties` filled for `revision_moved`; unrelated live changes found by the pre-send read recorded before the write's own revision.
 3. **The read side** (Stage 3): `studio.read` v2 with `changed_properties` and an optional `since_revision`; CLI and MCP descriptions, equivalence tests, generated schemas, docs; one test suite, `core/tests/property_diffing.rs`, that runs every 1.11 case through the daemon.
 4. **Proof on real Studio** (Stage 4): on Rik's Mac, a person's edit to one property doesn't stop an agent's write to another, an edit to the same property does, with a report naming it, and one Undo still reverts exactly the agent's write.
-5. **Merged** (Stage 5): the boss reviews its own PR with `deep-pr-review` (standard), fixes every upheld item, re-reviews, and merges on ✅.
+5. **Merged** (Stage 5): a separate review thread reviews the PR with `deep-pr-review` (standard); the boss fixes every upheld item and pushes for re-review, and merges on ✅.
 
 ## Stages
 
@@ -66,9 +66,9 @@ Boss reads PLAN.md, BOSS.md, AGENTS.md, decisions 0005, 0007, 0008, 0010, the PR
    │
    ├── Boss → stage 4: posts Rik the live steps, waits; failures go back to the owning worker
    │
-   └── Boss → stage 5: PR ready; asks Rik to accept 0011 if he hasn't; runs deep-pr-review
-            (standard) as the defense; 🟡/🔴 → fix every upheld item through the owning worker,
-            push, re-review; ✅ → merge; ⏸️ → stop and tell Rik what it needs
+   └── Boss → stage 5: PR ready; asks Rik to accept 0011 if he hasn't; hands the PR to the
+            review thread (standard); 🟡/🔴 → fix every upheld item through the owning worker,
+            push, review thread re-reviews; ✅ → merge; ⏸️ → stop and tell Rik what it needs
 ```
 
 ## Status board
@@ -89,7 +89,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 4.2 | Live run on macOS (Rik) | [x] | Rik, 2026-12-19 at 1c647f6: 12 of 12 PASS (`evidence/macos-2026-12-19/`); D1 BrickColor and D4 `revision_before` explained, LIVE.md updated (7b723b7) |
 | 5.1 | Full local check, sync with `main`, push | [x] | origin/main has nothing new since ea4cf0e; last full run 839 passed at 81f79c5, only Markdown changed since; CI at head |
 | 5.2 | PR ready for review | [ ] | |
-| 5.3 | PR review loop (standard mode only, boss as defense) | [ ] | |
+| 5.3 | PR review loop (review thread, standard mode) | [ ] | |
 | 5.4 | Merge on ✅, sheet, handoff | [ ] | |
 
 ## Human checkpoints
@@ -113,7 +113,7 @@ The Windows live run is **not planned** for 1.11: the change is pure revision lo
 - **Working alongside 1.8 and 1.10 (Tay):** both may touch `revisions.rs` and `write.rs`. The boss merges `origin/main` into the branch before Stage 5 and after any PR merges to `main` during the review loop, re-runs the full check, and never rewrites anyone else's history.
 - **Branch:** the plan files are on `claude/project-thread-57ux6l`. The boss runs on its own cloud session branch started from it, not on `rik/1.11-property-diffing` as 0004 rule 7 asks, because a cloud session may push only to its own branch. The PR says so. A run on Rik's Mac uses `rik/1.11-property-diffing`. There is no plan-only PR: the 1.11 PR carries the plan commit.
 - **PR title:** `1.11: Property-level diffing`, with `completes 1.11` when stages 1–4 passed (CI on both OSes and the macOS live run); otherwise `progresses 1.11`.
-- **Merging:** Rik's standing instruction for this plan (2026-12-19): the boss merges the PR itself, **only** on a ✅ verdict from `deep-pr-review` (standard) on the PR's current head, with CI green on Windows, macOS and the `fixtures` job. Squash merge through `gh api -X PUT repos/rbrusilovski/BetterStudio/pulls/<n>/merge -f merge_method=squash -f sha=<head>`. This replaces the usual "Tay reviews and merges" for 1.11 only.
+- **Merging:** Rik's standing instruction for this plan (2026-12-19): the boss merges the PR itself, **only** on a ✅ verdict from the review thread's `deep-pr-review` (standard) on the PR's current head, with CI green on Windows, macOS and the `fixtures` job. Squash merge through `gh api -X PUT repos/rbrusilovski/BetterStudio/pulls/<n>/merge -f merge_method=squash -f sha=<head>`. This replaces the usual "Tay reviews and merges" for 1.11 only.
 - **Plan files:** workers never edit them. The boss keeps the status board current in `plan:` commits on the same branch. Live evidence goes under `evidence/`, scrubbed of Studio ids, user names and home paths.
 - **Generated schemas:** every new or changed type or operation input/output is regenerated with `cargo run -p betterstudio-sdk --bin gen-schemas` and committed in its own `mechanical:` commit.
 - **New dependencies:** none. A worker that thinks it needs one stops and reports it; the boss asks Rik.
@@ -140,5 +140,6 @@ Stated defaults, not yet settled by a person. Decision 0011 records each one, an
 | 2026-12-19 | Plan created | Rik asked for a 1.11 plan and a boss loop that reviews its own PR with `deep-pr-review` (standard) and merges on ✅ |
 | 2026-12-19 | Rik accepted 0011 as written, including `sha2` in `adapters/studio`; amendments to 0005, 0007, 0010 applied (baa4f62) | Rik's decision card (Pacific day 2026-12-19) |
 | 2026-12-20 | Stage 2 clarifications built (in worker report): observed map keeps written keys at baseline values; `rebased_from` also set when an observed revision moves the write; rebase and observed warnings are separate; a late write whose own check finds a conflict is refused with it and drops nothing | Each refines 0011 rules 8–9 without changing a call of Rik's |
+| 2026-12-20 | The PR review runs in its own review thread (standard or quick, never deep); the boss doesn't review or defend, it applies the upheld fixes and pushes | Rik's correction: "i asked not to run the review at a deep level, just standard and quick, stick with your original workflow and make review its own thread" |
 | 2026-12-20 | Mac live runs ship as one Claude Code prompt (`live-runs/1.11-macos-live-run-prompt.md` in the project folder) | Rik: "from now on this is how you will ship me mac live runs" |
 | 2026-12-20 | Every review round, first and re-reviews, runs `deep-pr-review` in standard mode only; deep mode is never run | Rik's rule: "The first round of review should be standard thoroughness review NOT deep, do not run deep review under any circumstances." |
