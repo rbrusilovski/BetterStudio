@@ -6,10 +6,11 @@ What a Windows or macOS machine needs to build and test BetterStudio's Rust work
 
 1. **Visual Studio Build Tools** with the MSVC x64/x86 build tools and a Windows 11 SDK. On Tay's machine (Windows 10) the 2026 Build Tools installer from `https://aka.ms/vs/stable/vs_buildtools.exe` ran with
    `--add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.28000`
-   and installed MSVC 14.52 and SDK 10.0.28000 in about 23 minutes. rustup's guide says Build Tools requires that you already have a license to the Community, Professional or Enterprise edition of Visual Studio; check that those terms fit you.
+   and installed MSVC 14.52 and SDK 10.0.28000 in about 23 minutes. rustup's guide says Build Tools requires that you already have a license to the Community, Professional or Enterprise edition of Visual Studio; check that those terms fit you. If your Windows user folder's name has a space, see step 5 afterwards.
 2. **rustup** from [rustup.rs](https://rustup.rs), with the default host `x86_64-pc-windows-msvc`. If you installed it with another host, run `rustup set default-host x86_64-pc-windows-msvc`. If `cargo` isn't found afterwards, add `%USERPROFILE%\.cargo\bin` to `PATH`.
 3. **Don't use the GNU toolchain** (`x86_64-pc-windows-gnu`). Current Windows crates need a GNU assembler it doesn't ship, and the workaround with LLVM's `dlltool` produced a program that crashed before `main`. The details are in [`spikes/stack-0.4/evidence/toolchain-notes.md`](../spikes/stack-0.4/evidence/toolchain-notes.md). BetterStudio's crates stop a GNU build with an error that points to this page.
 4. **Long paths.** Some repo paths get deep. Clone with `git -c core.longpaths=true clone https://github.com/rbrusilovski/BetterStudio.git`, run `git config core.longpaths true` inside the clone, and keep the clone on a short path.
+5. **A space in your user folder's name** (`C:\Users\First Last`). The Build Tools install in step 1 can leave a file named `C:\Users\First`: on one machine (2026-12-12) it ran the Visual C++ Redistributable with `/log %TEMP%\dd_setup_….log` without quotes, and the redistributable wrote its log to `C:\Users\First`, plus `First_000_vcRuntime*.log` files beside it. While that file exists, any program that starts something in your user folder without quotes gets that file instead and fails with error 193 ("not a valid Win32 application"). Roblox's installer does that when it updates Studio, so Studio stays on its old build: its log in `%LOCALAPPDATA%\Roblox\logs` says `InstallerFailedToLaunchItself` with error code 193. The preflight in [Check Studio before a live run](#check-studio-before-a-live-run-windows) finds the file, and its `-Fix` renames it.
 
 ## macOS
 
@@ -39,6 +40,26 @@ cargo install --path sdk/cli --locked
 This builds the `betterstudio` command and puts it in Cargo's bin folder (`~/.cargo/bin` on macOS, `%USERPROFILE%\.cargo\bin` on Windows), which rustup adds to `PATH`. `betterstudio --help` lists its commands; [`sdk/cli/README.md`](../sdk/cli/README.md) says what each does. To use a build without installing it, run `cargo build -p betterstudio-cli --locked` and use `target/debug/betterstudio` (`target\debug\betterstudio.exe` on Windows) wherever these steps say `betterstudio`.
 
 Then set up a game folder with `betterstudio connect` in it (it asks before writing `.betterstudio/` and asks which Studio to use).
+
+## Check Studio before a live run (Windows)
+
+The live checks (`core/LIVE.md`, `sdk/cli/LIVE.md`, `adapters/filesystem/LIVE.md`, `adapters/studio/tests/LIVE.md`) need a current Studio whose MCP tools match BetterStudio's tool contract (`adapters/studio/contract/studio-mcp-tools.json`, [decision 0007](decisions/0007-studio-adapter.md) rule 5). With Studio open, from the repo root in Windows PowerShell:
+
+```powershell
+powershell -NoProfile -File adapters\studio\tests\windows-preflight.ps1
+```
+
+If your execution policy blocks scripts, add `-ExecutionPolicy Bypass` before `-File` for that run. Each check prints PASS, WARN, FAIL, INFO or NOT RUN, and the script exits 1 if any check fails. Nothing in it is tied to one account: every path comes from the environment of whoever runs it.
+
+| Check | What it looks at | What to do when it fails or warns |
+|---|---|---|
+| `studio-version` | The installed Studio build against Roblox's latest for Windows (one request to Roblox's public version service; `-Offline` skips it) | Close Studio and open it again: it updates when it starts. Then open it once more (see `mcp-tools`) |
+| `unquoted-path` | A file at `C:\Users\First` when your user folder is `C:\Users\First Last` (step 5 under Windows) | Run the script again with `-Fix`: it renames the file to `<name>.txt`, and when the file is Administrators', as in `C:\Users`, through one elevated PowerShell that Windows asks you to allow. Nothing is deleted |
+| `studio-installer` | Studio's last update attempt, in `%LOCALAPPDATA%\Roblox\logs` | Error 193 is `unquoted-path`. If a failed update is still marked in progress, Studio may skip its update at start: run `RobloxStudioInstaller.exe` from the folder of `RobloxStudioBeta.exe` |
+| `mcp-launcher` | Which `StudioMCP.exe` BetterStudio starts: the one `%LOCALAPPDATA%\Roblox\mcp.bat` names (through `cmd.exe`, as the adapter does), or `BETTERSTUDIO_STUDIO_MCP` | After an update, `mcp.bat` should name the new build's folder |
+| `mcp-tools` | Studio's MCP tool list against the tool contract, and which BetterStudio features a difference turns off | Close Studio, open it again and rerun: Studio applies new settings on its next start, and its MCP tools change with them (on 2026-12-20 the first start after an update still listed the old tools). If a current, restarted Studio still differs, save its list with `-SaveToolList <file>` (the form of `adapters/studio/tests/fixtures/tools/`, descriptions hashed) and send it to whoever maintains the contract |
+
+Apart from `-Fix`, it only reads: it asks Studio's MCP server for its tool list without calling any tool, never opens or saves a place, and stops only the server it started.
 
 ## Register the MCP server in Claude Code
 
