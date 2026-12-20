@@ -6,7 +6,9 @@
 //! `sync.read_script` and `sync.write_script` v2 (decisions 0009 and 0010) run against real
 //! script states. The list of
 //! operations to compare is checked against `daemon.operations`, so an operation added to a
-//! family without a comparison here fails the test.
+//! family without a comparison here fails the test. Roadmap 1.11's cases compare `studio.read`
+//! v2 with `since_revision` and `studio.set_properties` v2's per-property decisions and
+//! `conflict_scope` (decision 0011).
 
 mod support;
 
@@ -281,6 +283,9 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         // back, then MCP does the same.
         let write = Case::new("studio.set_properties", transparency(0.5));
         let cli = cli_run(&env, folder, &ops, &write, true);
+        // The revision the CLI's write made, where Transparency was 0.5: older than the current
+        // revision once the reset lands, for the property-level cases below.
+        let mid = cli["revision_after"].as_str().unwrap().to_string();
         let reset = Case::new("studio.set_properties", transparency(0.0));
         cli_run(&env, folder, &ops, &reset, true);
         let over_mcp = mcp_run(&mcp, &ops, &write).await;
@@ -310,6 +315,71 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         let got = sides.compare(&stale, true, "stale_revision", c).await;
         assert_eq!(got["errors"][0]["code"], "stale_revision", "{got}");
         assert_eq!(env.fake.count("luau set_properties"), 4, "nothing sent");
+
+        // Roadmap 1.11 (decision 0011; 0008 rule 14): studio.read v2 with since_revision, and
+        // studio.set_properties v2's per-property decisions on an older revision (`mid`, where
+        // Transparency was 0.5; it is 0 now). Each changes nothing in Studio, so both sides
+        // start from the same state and history.
+        let mut since = Case::new(
+            "studio.read",
+            json!({ "path": ROUND_TRIP, "since_revision": mid }),
+        );
+        let got = sides.compare(&since, false, "since_revision", c).await;
+        assert_eq!(got["operation"]["version"], 2, "{got}");
+        let listed = &got["output"]["changed_properties"];
+        assert_eq!(listed[0]["property"], "Transparency", "{got}");
+        assert_eq!(listed[0]["before"], 0.5, "{got}");
+        since.input["since_revision"] = json!("studio:0123456789abcdef0123456789abcdef:1");
+        let got = sides
+            .compare(&since, false, "since_revision_unknown", c)
+            .await;
+        assert_eq!(got["output"]["since_revision_unknown"], true, "{got}");
+        assert!(got["output"].get("changed_properties").is_none(), "{got}");
+        // A write to another property on `mid` would be rebased: as a dry run, so neither side
+        // moves the revision and both name the same revisions in rebased_from and the warning.
+        let mut rebased = Case::new(
+            "studio.set_properties",
+            json!({ "path": ROUND_TRIP, "properties": {
+                "Size": { "type": "Vector3", "x": 4, "y": 1, "z": 2 } } }),
+        );
+        rebased.dry_run = true;
+        rebased.expected_revision = Some(mid.clone());
+        let got = sides.compare(&rebased, true, "rebased dry run", c).await;
+        assert_eq!(got["status"], "succeeded", "{got}");
+        assert_eq!(got["output"]["rebased_from"], mid.as_str(), "{got}");
+        assert!(
+            got["warnings"][0]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("Transparency")),
+            "{got}"
+        );
+        // The same property on `mid`: refused, the report naming it with both values.
+        let mut overlap = Case::new("studio.set_properties", transparency(0.25));
+        overlap.expected_revision = Some(mid.clone());
+        let got = sides.compare(&overlap, true, "properties_changed", c).await;
+        let details = &got["errors"][0]["details"];
+        assert_eq!(details["cause"], "properties_changed", "{got}");
+        assert_eq!(
+            details["properties"][0]["property"], "Transparency",
+            "{got}"
+        );
+        // conflict_scope "instance" on `mid`, writing another property: refused as before 1.11,
+        // other_changed naming Transparency.
+        let mut scoped = rebased.clone();
+        scoped.dry_run = false;
+        scoped.input["conflict_scope"] = json!("instance");
+        scoped.expected_revision = Some(mid.clone());
+        let got = sides
+            .compare(&scoped, true, "conflict_scope instance", c)
+            .await;
+        let details = &got["errors"][0]["details"];
+        assert_eq!(details["cause"], "revision_mismatch", "{got}");
+        assert_eq!(details["other_changed"], json!(["Transparency"]), "{got}");
+        assert_eq!(
+            env.fake.count("luau set_properties"),
+            4,
+            "the 1.11 cases sent nothing"
+        );
 
         // sync.write_script (decision 0009 rule 9). A dry run and a stale revision write
         // nothing on either side.
