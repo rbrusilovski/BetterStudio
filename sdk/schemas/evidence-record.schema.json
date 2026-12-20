@@ -164,7 +164,7 @@
       ]
     },
     "EvidenceCheck": {
-      "description": "One check a record holds (decision 0012 rule 2). `expected` and `measured` over 4,096 bytes\nof JSON are stored as `{\"omitted\": \"too_large\", \"bytes\": <n>}`.",
+      "description": "One check a record holds (decision 0012 rule 2). An `expected` or `measured` value whose\ncompact JSON is longer than 1 KiB is stored as its digest, `{\"sha256\": <hex>, \"bytes\": <n>}`,\nby the rule 1.11 uses for long values (decision 0011 rule 12).",
       "type": "object",
       "properties": {
         "expected": {
