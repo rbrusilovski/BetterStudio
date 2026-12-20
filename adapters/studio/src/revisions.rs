@@ -18,7 +18,9 @@
 //! (its baseline) newest, within [`HISTORY_BYTES`] of kept maps across the adapter, each map
 //! counted as its compact JSON length when it is added. Over the cap, the oldest entries across
 //! every instance go first, by the order their revisions were issued; an instance's current entry
-//! never goes. A history is dropped exactly when its baseline is, on every drop path, and lives in
+//! never goes. Only entries that can go are in the eviction order, so a cap check with nothing
+//! to evict costs nothing however many instances are tracked, and the current entry shares its
+//! map with the instance's baseline (one [`Arc`], not two copies). A history is dropped exactly when its baseline is, on every drop path, and lives in
 //! memory only. Maps are compared with the one diff helper ([`crate::diff::diff`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -137,8 +139,9 @@ pub enum InstanceKey {
 pub struct Tracked {
     /// The instance's current revision.
     pub revision: Revision,
-    /// Every property value from the last read or acknowledged write.
-    pub baseline: Map<String, Value>,
+    /// Every property value from the last read or acknowledged write: the same map as the
+    /// newest entry of the instance's revision history (decision 0011 rule 1), shared.
+    pub baseline: Arc<Map<String, Value>>,
     /// The path it was read at.
     pub path: String,
     /// Its class.
@@ -226,7 +229,9 @@ pub struct Revisions {
     /// Each tracked instance's revision history, oldest first; the newest entry is its current
     /// revision and baseline (decision 0011 rule 1).
     histories: HashMap<Slot, VecDeque<Entry>>,
-    /// Every kept history entry by its revision's number, for evicting the oldest first.
+    /// Every kept history entry that can be evicted, by its revision's number, for evicting the
+    /// oldest first. An instance's newest (current) entry is never here: it goes in when a newer
+    /// one is pushed, so a cap check with nothing evictable stops at once.
     order: BTreeMap<u64, Slot>,
     /// The bytes every kept history entry was counted as.
     history_bytes: usize,
@@ -271,23 +276,26 @@ impl Revisions {
     }
 
     /// Adds `map` as the newest entry of `slot`'s history, for a revision just issued, then
-    /// keeps the per-instance and the byte caps (decision 0011 rules 1 and 2).
+    /// keeps the per-instance and the byte caps (decision 0011 rules 1 and 2). The entry that
+    /// was newest becomes evictable; the new one, the current, never is.
     fn push_history(
         &mut self,
         slot: &Slot,
         revision: Revision,
         seq: u64,
-        map: &Map<String, Value>,
+        map: Arc<Map<String, Value>>,
     ) {
-        let bytes = map_bytes(map);
+        let bytes = map_bytes(&map);
         let history = self.histories.entry(slot.clone()).or_default();
+        if let Some(was_current) = history.back() {
+            self.order.insert(was_current.seq, slot.clone());
+        }
         history.push_back(Entry {
             revision,
             seq,
-            map: Arc::new(map.clone()),
+            map,
             bytes,
         });
-        self.order.insert(seq, slot.clone());
         self.history_bytes += bytes;
         if history.len() > HISTORY_PER_INSTANCE
             && let Some(old) = history.pop_front()
@@ -300,28 +308,27 @@ impl Revisions {
 
     /// Replaces the newest entry's map of `slot`'s history (its baseline replaced without a new
     /// revision, decision 0011 rule 1), counting it again.
-    fn replace_newest(&mut self, slot: &Slot, map: &Map<String, Value>) {
+    fn replace_newest(&mut self, slot: &Slot, map: Arc<Map<String, Value>>) {
         let Some(newest) = self.histories.get_mut(slot).and_then(VecDeque::back_mut) else {
             return;
         };
-        let bytes = map_bytes(map);
+        let bytes = map_bytes(&map);
         self.history_bytes = self.history_bytes - newest.bytes + bytes;
         newest.bytes = bytes;
-        newest.map = Arc::new(map.clone());
+        newest.map = map;
         self.keep_history_cap();
     }
 
     /// Evicts the oldest history entries across every instance, never an instance's current
     /// one, until the kept bytes fit the cap again (decision 0011 rule 2).
+    ///
+    /// `order` holds only evictable entries, so each step takes its first one, and a check with
+    /// nothing evictable stops at once.
     fn keep_history_cap(&mut self) {
         while self.history_bytes > self.history_cap {
-            // An instance's entries are in issue order, so the first of its entries met here is
-            // its oldest, the front of its history.
-            let oldest = self.order.iter().find_map(|(seq, slot)| {
-                let history = self.histories.get(slot)?;
-                (history.back().map(|e| e.seq) != Some(*seq)).then(|| slot.clone())
-            });
-            let Some(slot) = oldest else {
+            // An instance's entries are in issue order, so its oldest evictable entry is the
+            // front of its history.
+            let Some((seq, slot)) = self.order.pop_first() else {
                 return;
             };
             let old = self
@@ -329,7 +336,7 @@ impl Revisions {
                 .get_mut(&slot)
                 .and_then(VecDeque::pop_front)
                 .expect("an entry the order lists");
-            self.order.remove(&old.seq);
+            debug_assert_eq!(old.seq, seq, "the order's oldest is its history's front");
             self.history_bytes -= old.bytes;
         }
     }
@@ -421,12 +428,13 @@ impl Revisions {
             self.drop_history(&slot);
         }
         let (revision, seq) = self.issue();
-        self.push_history(&slot, revision.clone(), seq, &properties);
+        let baseline = Arc::new(properties);
+        self.push_history(&slot, revision.clone(), seq, Arc::clone(&baseline));
         self.tracked.insert(
             slot,
             Tracked {
                 revision: revision.clone(),
-                baseline: properties,
+                baseline,
                 path: path.to_string(),
                 class: class.to_string(),
                 in_doubt: None,
@@ -454,10 +462,12 @@ impl Revisions {
         }
         let (revision, seq) = self.issue();
         let t = self.tracked.get_mut(&slot).expect("checked above");
-        t.baseline.extend(written);
+        let mut map = Map::clone(&t.baseline);
+        map.extend(written);
+        let map = Arc::new(map);
+        t.baseline = Arc::clone(&map);
         t.revision = revision.clone();
-        let map = t.baseline.clone();
-        self.push_history(&slot, revision.clone(), seq, &map);
+        self.push_history(&slot, revision.clone(), seq, map);
         Some(revision)
     }
 
@@ -480,7 +490,8 @@ impl Revisions {
             return None;
         }
         let (revision, seq) = self.issue();
-        self.push_history(&slot, revision.clone(), seq, &live);
+        let live = Arc::new(live);
+        self.push_history(&slot, revision.clone(), seq, Arc::clone(&live));
         let t = self.tracked.get_mut(&slot).expect("checked above");
         t.baseline = live;
         t.revision = revision.clone();
@@ -641,9 +652,9 @@ impl Revisions {
         let slot = (studio_id.to_string(), key.clone());
         match self.tracked.get_mut(&slot) {
             Some(t) => {
-                t.baseline = properties;
-                let map = t.baseline.clone();
-                self.replace_newest(&slot, &map);
+                let map = Arc::new(properties);
+                t.baseline = Arc::clone(&map);
+                self.replace_newest(&slot, map);
                 true
             }
             None => false,
@@ -1294,6 +1305,62 @@ mod tests {
         }
     }
 
+    /// The eviction order holds exactly the entries that can go: every kept entry but each
+    /// instance's current one.
+    fn assert_order_holds_only_evictable(r: &Revisions) {
+        let mut evictable = BTreeMap::new();
+        for (slot, history) in &r.histories {
+            for entry in history.iter().take(history.len() - 1) {
+                evictable.insert(entry.seq, slot.clone());
+            }
+        }
+        assert_eq!(r.order, evictable);
+    }
+
+    #[test]
+    fn history_cap_check_with_only_current_entries_has_nothing_to_walk() {
+        let mut r = Revisions::new();
+        r.history_cap = map_bytes(&named(0));
+        // Many instances, each with only its current entry: far over the cap, nothing evictable.
+        for i in 0..200 {
+            r.observe("s1", uid(&format!("i{i}")), "p", "Part", named(i));
+        }
+        assert!(r.order.is_empty(), "current entries are never in the order");
+        assert!(r.history_bytes() > r.history_cap);
+        // A write and a replaced baseline keep it that way: the cap check finds no entry to
+        // look at and stops.
+        r.record_write("s1", &uid("i0"), named(999)).unwrap();
+        assert_order_holds_only_evictable(&r);
+        r.keep_history_cap();
+        assert!(r.order.is_empty());
+        assert_eq!(r.history("s1", &uid("i0")).len(), 1);
+        assert!(r.set_baseline("s1", &uid("i1"), named(7)));
+        assert!(r.order.is_empty());
+        // The baseline and the newest history entry are one shared map, not two copies.
+        for i in [0, 1, 2] {
+            let key = uid(&format!("i{i}"));
+            let t = r.current("s1", &key).unwrap();
+            let newest = r.histories[&("s1".to_string(), key.clone())]
+                .back()
+                .unwrap();
+            assert!(Arc::ptr_eq(&t.baseline, &newest.map), "i{i}");
+        }
+    }
+
+    #[test]
+    fn history_eviction_order_never_lists_a_current_entry() {
+        let mut r = Revisions::new();
+        r.history_cap = map_bytes(&named(0)) * 7;
+        revisions_of(&mut r, "s1", "a", 20);
+        assert_order_holds_only_evictable(&r);
+        revisions_of(&mut r, "s2", "b", 3);
+        assert_order_holds_only_evictable(&r);
+        r.record_write("s1", &uid("a"), named(5)).unwrap();
+        assert_order_holds_only_evictable(&r);
+        r.drop_studio("s2");
+        assert_order_holds_only_evictable(&r);
+    }
+
     #[test]
     fn history_goes_with_every_baseline_drop() {
         let mut r = Revisions::new();
@@ -1382,7 +1449,7 @@ mod tests {
         assert_ne!(observed, moved);
         let t = r.current("s1", &uid("a")).unwrap();
         assert_eq!(
-            (t.revision.clone(), t.baseline.clone()),
+            (t.revision.clone(), Map::clone(&t.baseline)),
             (observed.clone(), live.clone())
         );
         assert_eq!(

@@ -923,7 +923,7 @@ impl StudioAdapter {
                     // checks it against what this run last saw (rule 7).
                     let mut live = now.properties.clone();
                     live.retain(|k, _| !written.iter().any(|w| diff::touches(w, k)));
-                    for (k, v) in &tracked.baseline {
+                    for (k, v) in tracked.baseline.iter() {
                         if written.iter().any(|w| diff::touches(w, k)) {
                             live.insert(k.clone(), v.clone());
                         }
