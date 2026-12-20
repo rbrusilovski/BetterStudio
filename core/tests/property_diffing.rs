@@ -161,6 +161,7 @@ fn property_scope_instance_scope_refuses_any_change_since_the_revision() {
     assert_eq!(report.cause.as_deref(), Some("revision_mismatch"));
     assert_eq!(report.expected_revision.as_ref(), Some(&first));
     assert_eq!(report.current_revision.as_ref(), Some(&second));
+    assert_eq!(report.other_changed, ["Color"], "decision 0011 rule 10");
     assert_eq!(h.log.count(LUAU_WRITE), 0, "nothing sent");
     // Nothing dropped: the current revision still writes.
     let again = write(&h, size(), Some(&second), Some("instance"), false);
@@ -390,6 +391,136 @@ fn property_scope_instance_scope_refuses_an_unseen_unrelated_edit() {
     let history = adapter.revisions().history(STUDIO, &key);
     assert_eq!(history.len(), 2, "read and observed: {history:?}");
     assert_eq!(report.current_revision.as_ref(), Some(&history[1]));
+    assert_eq!(report.other_changed, ["Color"]);
+    assert_eq!(h.log.count(LUAU_WRITE), 0, "nothing sent");
+    h.finish();
+}
+
+/// Stage 2 case (b): a person changes `Size` (and `Color`), a read sees it, and a write to
+/// `Size` on the first revision is refused: `revision_moved`, `properties_changed`, the report
+/// naming `Size` with its value at each revision and `Color` in `other_changed`. Nothing sent,
+/// and the report round-trips.
+#[test]
+fn revision_moved_a_written_property_changed_since_is_refused_with_both_values() {
+    let scenario = format!(
+        "normal,person_edit_at=2:{ROUND_TRIP}:Size=8;1;2,person_edit_at=2:{ROUND_TRIP}:Color={PERSON_COLOR}"
+    );
+    let h = Harness::new(&scenario, &[]);
+    let first = read(&h);
+    let size_then = first.output.as_ref().unwrap()["properties"]["Size"].clone();
+    let first = revision_of(&first);
+    let second = revision_of(&read(&h));
+
+    let result = write(&h, size(), Some(&first), None, false);
+    let report = conflict(&result);
+    assert_eq!(report.cause.as_deref(), Some("properties_changed"));
+    assert_eq!(report.expected_revision.as_ref(), Some(&first));
+    assert_eq!(report.current_revision.as_ref(), Some(&second));
+    assert_eq!(report.properties.len(), 1, "{report:#?}");
+    let p = &report.properties[0];
+    assert_eq!(p.property, "Size");
+    let numbers = |v: &Value| [v["x"].as_f64(), v["y"].as_f64(), v["z"].as_f64()];
+    let then: Vec<f64> = size_then
+        .as_str()
+        .unwrap()
+        .split(',')
+        .map(|x| x.trim().parse().unwrap())
+        .collect();
+    assert_eq!(
+        numbers(p.baseline.as_ref().unwrap()),
+        [Some(then[0]), Some(then[1]), Some(then[2])]
+    );
+    assert_eq!(
+        numbers(p.live.as_ref().unwrap()),
+        [Some(8.0), Some(1.0), Some(2.0)]
+    );
+    assert_eq!(p.sent, None);
+    assert_eq!(report.other_changed, ["Color"]);
+    let details = result.errors[0].details.as_ref().unwrap();
+    assert_eq!(ConflictReport::from_details(details).unwrap(), report);
+    assert_eq!(h.log.count(LUAU_WRITE), 0, "nothing sent");
+    assert_eq!(h.log.count("tools/call execute_luau"), 0);
+    // Nothing dropped: the current revision writes.
+    succeeded(&write(&h, size(), Some(&second), None, false));
+    h.finish();
+}
+
+/// Stage 2 case (d): an `expected_revision` aged out of the history (16 newer revisions) is
+/// `revision_moved` with `cause` `history_gone`, no properties and nothing sent.
+#[test]
+fn revision_moved_an_aged_out_revision_is_history_gone() {
+    let h = Harness::new("normal", &[]);
+    let first = revision_of(&read(&h));
+    for i in 0..16 {
+        let t = f64::from(i + 1) / 32.0;
+        succeeded(&write(&h, json!({ "Transparency": t }), None, None, false));
+    }
+    assert_eq!(h.log.count(LUAU_WRITE), 16);
+    let result = write(&h, size(), Some(&first), None, false);
+    let report = conflict(&result);
+    assert_eq!(report.cause.as_deref(), Some("history_gone"));
+    assert_eq!(report.expected_revision.as_ref(), Some(&first));
+    assert!(report.properties.is_empty() && report.other_changed.is_empty());
+    assert_eq!(h.log.count(LUAU_WRITE), 16, "nothing sent");
+    h.finish();
+}
+
+/// Decision 0011 rule 14: two agents writing the same property from one read: the second is
+/// refused, naming the property with the value it read and the first agent's value.
+#[test]
+fn revision_moved_two_agents_writing_the_same_property_conflict() {
+    let h = Harness::new("normal", &[]);
+    let shared = revision_of(&read(&h));
+    succeeded(&write(
+        &h,
+        json!({ "Transparency": 0.25 }),
+        Some(&shared),
+        None,
+        false,
+    ));
+    let second = write(
+        &h,
+        json!({ "Transparency": 0.75 }),
+        Some(&shared),
+        None,
+        false,
+    );
+    let report = conflict(&second);
+    assert_eq!(report.cause.as_deref(), Some("properties_changed"));
+    let p = &report.properties[0];
+    assert_eq!(p.property, "Transparency");
+    assert_eq!(p.baseline, Some(json!(0)));
+    assert_eq!(p.live, Some(json!(0.25)));
+    assert_eq!(h.log.count(LUAU_WRITE), 1, "the second was never sent");
+    h.finish();
+}
+
+/// Decision 0011 rule 12: a value over 1 KiB in a `revision_moved` report is never repeated in
+/// full. (The SHA-256 half of the rule waits on Rik's call; this checks the length part.)
+#[test]
+fn revision_moved_a_long_value_in_the_report_is_not_its_text() {
+    let long = "z".repeat(2000);
+    let scenario = format!("normal,person_edit_at=2:{ROUND_TRIP}:MaterialVariant={long}");
+    let h = Harness::new(&scenario, &[]);
+    let first = revision_of(&read(&h));
+    revision_of(&read(&h));
+    let result = write(
+        &h,
+        json!({ "MaterialVariant": "short" }),
+        Some(&first),
+        None,
+        false,
+    );
+    let report = conflict(&result);
+    assert_eq!(report.cause.as_deref(), Some("properties_changed"));
+    let p = &report.properties[0];
+    assert_eq!(p.baseline, Some(json!("")));
+    assert_eq!(p.live, Some(json!({ "bytes": 2002 })));
+    let text = serde_json::to_string(&result).unwrap();
+    assert!(
+        !text.contains(&"z".repeat(100)),
+        "no long text anywhere in the result"
+    );
     assert_eq!(h.log.count(LUAU_WRITE), 0, "nothing sent");
     h.finish();
 }

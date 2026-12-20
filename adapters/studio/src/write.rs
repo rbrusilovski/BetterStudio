@@ -397,10 +397,13 @@ fn refusal(blocked: WriteBlocked, subject: errors::Conflicted) -> OperationError
             },
             sent_conflicts(&properties),
         ),
-        WriteBlocked::Moved { revision } => errors::revision_mismatch(&errors::Conflicted {
-            current: Some(revision),
-            ..subject
-        }),
+        WriteBlocked::Moved { revision } => errors::revision_mismatch(
+            &errors::Conflicted {
+                current: Some(revision),
+                ..subject
+            },
+            &[],
+        ),
     }
 }
 
@@ -443,11 +446,18 @@ fn check_moved(
     subject: &errors::Conflicted,
 ) -> Result<Changed, OperationError> {
     let sid = request.studio_id.as_str();
+    let written: Vec<&str> = request.properties.keys().map(String::as_str).collect();
+    let changed = revisions.changed_since(sid, key, base);
     if scope == ConflictScope::Instance {
-        return Err(errors::revision_mismatch(subject));
+        // The properties that changed but aren't written, when both maps are known (rule 10).
+        let others = changed
+            .as_ref()
+            .map(|c| c.split_by(written.iter().copied()).1)
+            .unwrap_or_default();
+        return Err(errors::revision_mismatch(subject, &others));
     }
     let (Some(changed), Some(then), Some(now)) = (
-        revisions.changed_since(sid, key, base),
+        changed,
         revisions.map_at(sid, key, base),
         revisions.current(sid, key),
     ) else {
@@ -472,7 +482,8 @@ fn check_moved(
     if overlapping.is_empty() {
         Ok(changed)
     } else {
-        Err(errors::properties_changed(subject, overlapping))
+        let others = changed.split_by(written.iter().copied()).1;
+        Err(errors::properties_changed(subject, overlapping, &others))
     }
 }
 
@@ -920,7 +931,7 @@ impl StudioAdapter {
                     let names: Vec<&str> = others.iter().map(String::as_str).collect();
                     match scope {
                         ConflictScope::Instance => {
-                            return draft.fail(errors::revision_mismatch(&at(&built_on)));
+                            return draft.fail(errors::revision_mismatch(&at(&built_on), &names));
                         }
                         ConflictScope::Properties => draft.warn(
                             None,

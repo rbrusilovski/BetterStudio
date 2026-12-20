@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::connection::{CallError, Stage, ToolReply};
 use crate::contract::{ContractReport, Feature};
+use crate::diff;
 use crate::tools::StudioTool;
 
 fn error(
@@ -449,13 +450,41 @@ pub fn no_baseline(subject: &Conflicted) -> OperationError {
     ))
 }
 
-/// A write whose `expected_revision` isn't the instance's current revision: nothing was sent.
-pub fn revision_mismatch(subject: &Conflicted) -> OperationError {
+/// `other_changed` as a report holds it (decision 0011 rule 10): at most [`diff::MAX_NAMES`]
+/// names, sorted, and the sentence the message adds for the rest, if any.
+fn other_changed(names: &[&str]) -> (Vec<String>, String) {
+    let mut sorted: Vec<&str> = names.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let kept: Vec<String> = sorted
+        .iter()
+        .take(diff::MAX_NAMES)
+        .map(|n| n.to_string())
+        .collect();
+    let more = sorted.len() - kept.len();
+    let sentence = if more > 0 {
+        format!(
+            " Other properties changed too: other_changed lists {}, and {more} more changed.",
+            kept.len()
+        )
+    } else {
+        String::new()
+    };
+    (kept, sentence)
+}
+
+/// A write whose `expected_revision` isn't the instance's current revision, under
+/// `conflict_scope` `instance`: nothing was sent. `others` names the properties that changed
+/// between the two revisions but aren't written, when both maps are known (decision 0011 rule
+/// 10).
+pub fn revision_mismatch(subject: &Conflicted, others: &[&str]) -> OperationError {
+    let (names, more) = other_changed(others);
     subject
         .report(ConflictReason::RevisionMoved)
         .with_cause("revision_mismatch")
+        .with_other_changed(names)
         .into_error(format!(
-            "{} is at another revision than the request expected. Read it again with studio.read.",
+            "{} is at another revision than the request expected. Read it again with studio.read.{more}",
             subject.path
         ))
 }
@@ -475,14 +504,17 @@ pub fn history_gone(subject: &Conflicted) -> OperationError {
 
 /// A write on an older `expected_revision` that a property it writes changed since (decision
 /// 0011 rules 6 and 10): nothing was sent. `properties` lists each such property with its value
-/// at `expected_revision` (`baseline`) and at the current revision (`live`).
+/// at `expected_revision` (`baseline`) and at the current revision (`live`), both through the
+/// 1 KiB rule; `others` names the properties that changed too but aren't written.
 pub fn properties_changed(
     subject: &Conflicted,
     properties: Vec<PropertyConflict>,
+    others: &[&str],
 ) -> OperationError {
     let names: Vec<&str> = properties.iter().map(|p| p.property.as_str()).collect();
+    let (others, more) = other_changed(others);
     let message = format!(
-        "{} changed on {} since the revision the request expected, so nothing was written. Read it again with studio.read.",
+        "{} changed on {} since the revision the request expected, so nothing was written. Read it again with studio.read.{more}",
         names.join(", "),
         subject.path
     );
@@ -490,6 +522,7 @@ pub fn properties_changed(
         .report(ConflictReason::RevisionMoved)
         .with_cause("properties_changed")
         .with_properties(properties)
+        .with_other_changed(others)
         .into_error(message)
 }
 
@@ -702,6 +735,43 @@ pub fn template_refused(reason: &str, detail: Option<&str>) -> OperationError {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn subject() -> Conflicted {
+        Conflicted {
+            studio_id: "<studio-id-1>".into(),
+            path: "Workspace.Part".into(),
+            resource: betterstudio_protocol::ResourceRef {
+                kind: betterstudio_protocol::ResourceKind::parse("studio_instance").unwrap(),
+                id: betterstudio_protocol::ResourceId::parse("<studio-id-1>:RBX1").unwrap(),
+            },
+            expected: Some(Revision::parse("studio:0123:1").unwrap()),
+            current: Some(Revision::parse("studio:0123:5").unwrap()),
+        }
+    }
+
+    #[test]
+    fn revision_moved_other_changed_names_at_most_twenty_and_the_message_counts_the_rest() {
+        let names: Vec<String> = (0..25).rev().map(|i| format!("P{i:02}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        for e in [
+            revision_mismatch(&subject(), &refs),
+            properties_changed(&subject(), vec![], &refs),
+        ] {
+            let report = betterstudio_protocol::ConflictReport::of_error(&e).unwrap();
+            assert_eq!(report.other_changed.len(), diff::MAX_NAMES);
+            assert_eq!(report.other_changed[0], "P00", "sorted");
+            assert_eq!(report.other_changed[19], "P19");
+            assert!(e.message.contains("and 5 more changed"), "{}", e.message);
+        }
+        let few = revision_mismatch(&subject(), &["Color"]);
+        let report = betterstudio_protocol::ConflictReport::of_error(&few).unwrap();
+        assert_eq!(report.other_changed, ["Color"]);
+        assert!(!few.message.contains("more changed"), "{}", few.message);
+        let gone = history_gone(&subject());
+        let report = betterstudio_protocol::ConflictReport::of_error(&gone).unwrap();
+        assert_eq!(report.cause.as_deref(), Some("history_gone"));
+        assert!(report.other_changed.is_empty() && report.properties.is_empty());
+    }
 
     #[test]
     fn conflict_report_only_another_runs_instance_revision_is_from_another_run() {
