@@ -92,10 +92,20 @@ fn scripts(scenario: &str) -> Harness {
 
 /// `sync.write_script` of `content` to [`SCRIPT`], in [`STUDIO`] when `studio` is true.
 fn write_script(h: &Harness, content: &str, studio: bool, wait_seconds: u32) -> OperationResult {
+    write_script_in(h, content, studio.then_some(STUDIO), wait_seconds)
+}
+
+/// `sync.write_script` of `content` to [`SCRIPT`], in `studio_id` if given.
+fn write_script_in(
+    h: &Harness,
+    content: &str,
+    studio_id: Option<&str>,
+    wait_seconds: u32,
+) -> OperationResult {
     let before = file_revision(&std::fs::read(h.folder().join(SCRIPT)).unwrap());
     let mut input = json!({ "path": SCRIPT, "content": content, "wait_seconds": wait_seconds });
-    if studio {
-        input["studio_id"] = json!(STUDIO);
+    if let Some(studio_id) = studio_id {
+        input["studio_id"] = json!(studio_id);
     }
     h.run_with(
         "sync.write_script",
@@ -374,5 +384,74 @@ fn a_script_with_no_studio_is_not_run() {
     assert_eq!(record.tested.len(), 1, "only the file: {record:#?}");
     assert_eq!(record.tested[0].revision, result.revision_after);
     assert_eq!(record.tested[0].path.as_deref(), Some(SCRIPT));
+    h.finish();
+}
+
+#[test]
+fn a_script_edited_in_studio_while_waiting_is_a_failed_record() {
+    // script_read 1: the write's Studio check; 2: the wait's first readback, just before which
+    // a person types in Studio.
+    let h = scripts(&format!(
+        "normal,sync_never,studio_edit_at=2:{SCRIPT_STUDIO}"
+    ));
+    let content = "return 2\n";
+    let result = write_script(&h, content, true, 5);
+    assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Written);
+    let record = only_record(&h, &result);
+    assert_eq!(record.result, EvidenceResult::Fail);
+    assert_eq!(record.checks.len(), 1, "no integration check: {record:#?}");
+    let text = check(&record, "studio_text");
+    assert_eq!(text.result, EvidenceResult::Fail);
+    // Studio's copy at the person's text: neither the file's nor the text it replaced.
+    let measured = text.measured.clone().expect("Studio's revision");
+    for other in [content, LOGIC_SOURCE] {
+        assert_ne!(measured, json!({ "revision": studio_text_revision(other) }));
+    }
+    assert_eq!(record.tested.len(), 2, "{record:#?}");
+    assert_eq!(
+        json!({ "revision": record.tested[1].revision.clone().unwrap() }),
+        measured
+    );
+    h.finish();
+}
+
+#[test]
+fn a_script_whose_studio_cant_be_read_is_blocked() {
+    // Studio answers that this studio_id isn't connected: a reply, not a broken connection.
+    let h = scripts("normal");
+    let result = write_script_in(&h, "return 2\n", Some("<no-such-studio>"), 5);
+    assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Written);
+    let record = only_record(&h, &result);
+    assert_eq!(record.result, EvidenceResult::Blocked);
+    assert_eq!(
+        check(&record, "studio_text").result,
+        EvidenceResult::Blocked
+    );
+    assert_eq!(record.tested.len(), 1, "Studio was never read: {record:#?}");
+    h.finish();
+}
+
+#[test]
+fn a_script_whose_studio_stays_unreachable_is_blocked() {
+    // Every call outlasts a 500 ms cap, so every read of Studio ends with its connection
+    // broken: Studio couldn't be read, which isn't the same as not having the text yet.
+    let h = Harness::with(Options {
+        scenario: "normal,slow_reply_ms=3000",
+        sync: true,
+        configure: |config| config.call_timeout = Duration::from_millis(500),
+        ..Options::default()
+    });
+    let result = write_script(&h, "return 2\n", true, 1);
+    assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Written);
+    let record = only_record(&h, &result);
+    assert_eq!(record.result, EvidenceResult::Blocked, "{record:#?}");
+    assert_eq!(
+        check(&record, "studio_text").result,
+        EvidenceResult::Blocked
+    );
+    assert_eq!(record.tested.len(), 1, "Studio was never read: {record:#?}");
     h.finish();
 }

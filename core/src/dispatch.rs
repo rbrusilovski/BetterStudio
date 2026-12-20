@@ -246,17 +246,25 @@ impl Dispatcher {
                 took.as_millis()
             );
         }
-        let result = match ran {
-            // The records are made and saved here, outside the handler, so the store's time isn't
-            // part of the operation's deadline (decision 0012 rule 8).
-            Ok(Ok(mut outcome)) => {
+        // The records are made and saved here, outside the handler, so the store's time isn't
+        // part of the operation's deadline (decision 0012 rule 8). A panic there is caught like a
+        // handler's, so the key is still finished below.
+        let attached = ran.map(|ran| {
+            ran.map(|mut outcome| {
                 let drafts = std::mem::take(&mut outcome.evidence);
-                crate::evidence::attach(&ctx, build(&request, outcome), drafts)
-            }
+                let built = build(&request, outcome);
+                catch_unwind(AssertUnwindSafe(|| {
+                    crate::evidence::attach(&ctx, built, drafts)
+                }))
+            })
+        });
+        let result = match attached {
+            Ok(Ok(Ok(result))) => result,
             Ok(Err(err)) => fail(err),
             // The key is kept (its error isn't retriable): the handler may have changed something
-            // before it stopped, so a retry with the key gets this answer, not a second run.
-            Err(_) => fail(error(
+            // before it, or recording its evidence, stopped, so a retry with the key gets this
+            // answer, not a second run.
+            Err(_) | Ok(Ok(Err(_))) => fail(error(
                 ErrorCode::Internal,
                 "the operation stopped unexpectedly (a bug in BetterStudio); it may have \
                  made changes before it stopped, so read back before retrying",
@@ -2214,5 +2222,113 @@ mod tests {
         assert_eq!(digest["sha256"].as_str().unwrap().len(), 64, "{digest}");
         assert!(!digest.to_string().contains("xxxx"));
         assert_eq!(measured(1), json!(short));
+    }
+
+    // Review fixes for Tasks 4 and 5.
+
+    #[test]
+    fn a_certain_change_marks_before_an_unknown_one() {
+        // The store keeps a record's first mark, so a change that certainly landed must mark
+        // `changed_by_operation` even when an `unknown` change on the same thing comes first.
+        let h = harness();
+        let older = h.scripted(json!({
+            "changes": [{ "path": "src/main.luau", "state": "synced" }],
+            "drafts": [{ "change": "src/main.luau", "kind": "readback", "result": "pass" }]
+        }));
+        let result = h.scripted(json!({
+            "changes": [
+                { "path": "src/main.luau", "state": "unknown" },
+                { "path": "src/main.luau", "state": "synced" }
+            ]
+        }));
+        assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+        let mark = h.record(&older.evidence_ids[0]).stale.unwrap();
+        assert_eq!(mark.reason, StaleReason::ChangedByOperation);
+    }
+
+    #[test]
+    fn a_replaced_result_that_cant_be_saved_leaves_no_ids() {
+        let h = harness();
+        std::fs::create_dir(h.evidence_file()).unwrap();
+        let result = h.scripted(json!({
+            "changes": [{ "path": "src/a.luau", "state": "verified" }],
+            "readback": true
+        }));
+        let internal = result
+            .errors
+            .iter()
+            .find(|e| e.code == ErrorCode::Internal)
+            .expect("the internal error");
+        assert_eq!(
+            internal.details,
+            Some(json!({ "violations": [VERIFIED_WITHOUT_EVIDENCE] }))
+        );
+        assert_eq!(result.changes[0].state, ChangeState::Unknown);
+        assert!(result.evidence_ids.is_empty(), "{result:#?}");
+        assert!(result.changes[0].evidence_ids.is_empty(), "{result:#?}");
+        assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+        let message = &result.warnings[0].message;
+        assert!(
+            message.starts_with("The evidence for this change couldn't be saved (")
+                && message.ends_with("), so nothing here is reported as verified."),
+            "nothing was applied, so it doesn't say the change was made: {message}"
+        );
+    }
+
+    #[test]
+    fn a_busy_store_means_synced_and_a_warning_within_its_wait() {
+        let h = harness();
+        // The file exists; another connection then holds its write lock.
+        h.scripted(json!({ "changes": [{ "path": "src/b.luau", "state": "synced" }] }));
+        let holder = rusqlite::Connection::open(h.evidence_file()).unwrap();
+        holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let started = Instant::now();
+        let result = h.scripted(json!({
+            "changes": [{ "path": "src/a.luau", "state": "verified" }],
+            "drafts": [{ "change": "src/a.luau", "kind": "readback", "result": "pass" }],
+            "readback": true
+        }));
+        let took = started.elapsed();
+        holder.execute_batch("ROLLBACK").unwrap();
+        drop(holder);
+        assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+        assert_eq!(result.changes[0].state, ChangeState::Synced);
+        assert_eq!(result.output.as_ref().unwrap()["states"], json!(["synced"]));
+        assert!(result.evidence_ids.is_empty());
+        assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+        let message = &result.warnings[0].message;
+        assert!(message.contains("busy"), "{message}");
+        assert!(
+            message.ends_with("The change itself was made."),
+            "{message}"
+        );
+        assert!(
+            took < Duration::from_secs(3),
+            "the store waits 2 s for its lock; the answer took {took:?}"
+        );
+        assert_eq!(h.records().len(), 1, "only the first change's record");
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_panic_while_attaching_evidence_is_internal_and_keeps_its_key() {
+        // A draft no change uses is a handler's bug, caught by a debug assertion in `attach`.
+        let h = harness();
+        let request = h.request(
+            "test.scripted",
+            json!({
+                "input": {
+                    "changes": [{ "path": "src/a.luau", "state": "synced" }],
+                    "drafts": [{ "change": "src/other.luau", "kind": "readback", "result": "pass" }]
+                },
+                "idempotency_key": "k1"
+            }),
+        );
+        let first = h.send(request.clone());
+        let err = only_error(&first);
+        assert_eq!(err.code, ErrorCode::Internal);
+        assert!(!err.retriable);
+        let second = h.send(request);
+        assert_eq!(second, first, "the key was finished, not left running");
     }
 }

@@ -91,13 +91,23 @@ pub(crate) fn attach(
 ) -> OperationResult {
     let project = match ctx.caller() {
         Caller::Session(session) if !result.dry_run => session.project(),
-        _ => return finalize(result),
+        _ => {
+            debug_assert!(
+                drafts.is_empty(),
+                "drafts with nothing to record: {drafts:?}"
+            );
+            return finalize(result);
+        }
     };
     if !result
         .changes
         .iter()
         .any(|change| leaves_record(change.state))
     {
+        debug_assert!(
+            drafts.is_empty(),
+            "drafts with nothing to record: {drafts:?}"
+        );
         return finalize(result);
     }
 
@@ -120,6 +130,27 @@ pub(crate) fn attach(
         result.evidence_ids.push(id.clone());
         made.push(Made { index, id, draft });
     }
+    // A handler's bugs, caught in debug builds and tests: a draft no change took, and a
+    // `verified` change whose output repeats its state without the draft saying where, which
+    // an unsaved record (rule 7) would leave saying `verified`.
+    debug_assert!(
+        drafts.iter().all(Option::is_none),
+        "drafts no applied or unknown change took: {drafts:?}"
+    );
+    debug_assert!(
+        made.iter().all(|m| {
+            let verified = result.changes[m.index].state == ChangeState::Verified;
+            let pointed = |output: &Value| {
+                m.draft
+                    .as_ref()
+                    .and_then(|draft| draft.state_in_output.as_deref())
+                    .and_then(|pointer| output.pointer(pointer))
+                    == Some(&Value::from("verified"))
+            };
+            !verified || m.draft.is_none() || result.output.as_ref().is_none_or(pointed)
+        }),
+        "a verified change's draft has no state_in_output pointing at its state"
+    );
 
     let unbacked = made.iter().any(|m| {
         result.changes[m.index].state == ChangeState::Verified
@@ -205,14 +236,13 @@ fn batch(ctx: &Context<'_>, result: &OperationResult, made: &[Made], use_drafts:
         }
 
         let certain = change.state.is_applied();
-        let mut touch = |item: &Tested| {
-            let item = Touched {
+        // One entry per item; if any change that touches it certainly landed, it is certain.
+        let mut touch = |item: &Tested| match touched.iter_mut().find(|t| t.tested == *item) {
+            Some(seen) => seen.certain |= certain,
+            None => touched.push(Touched {
                 tested: item.clone(),
                 certain,
-            };
-            if !touched.contains(&item) {
-                touched.push(item);
-            }
+            }),
         };
         touch(&own);
         if let Some(instance) = instance_of(&change.resource) {
@@ -242,6 +272,9 @@ fn batch(ctx: &Context<'_>, result: &OperationResult, made: &[Made], use_drafts:
         debug_assert_eq!(record.validate(), Ok(()), "{record:?}");
         records.push(record);
     }
+    // The store keeps a record's first mark: items a change certainly reached go first, so a
+    // record another item also matches says `changed_by_operation`, not `may_have_changed`.
+    touched.sort_by_key(|t| !t.certain);
     Batch {
         operation: result.operation.clone(),
         at,
@@ -286,8 +319,9 @@ fn capped(check: &EvidenceCheck) -> EvidenceCheck {
 }
 
 /// `result` when its records couldn't be saved (decision 0012 rule 7): no evidence IDs, every
-/// `verified` is `synced` in `changes` and where the output repeats it, and a warning says why.
-/// The status, revisions and acknowledgement stay; no change is refused for this.
+/// `verified` is `synced` in `changes` and where the output repeats it, and a warning says why,
+/// adding that the change was made only when something was applied. The status, revisions and
+/// acknowledgement stay; no change is refused for this.
 fn unsaved(mut result: OperationResult, made: &[Made], err: &StoreError) -> OperationResult {
     result.evidence_ids.clear();
     for change in &mut result.changes {
@@ -309,11 +343,17 @@ fn unsaved(mut result: OperationResult, made: &[Made], err: &StoreError) -> Oper
             }
         }
     }
-    // The store's own text names `.betterstudio/evidence.db`, never an absolute path.
+    // The store's own text names `.betterstudio/evidence.db`, never an absolute path. A result
+    // replaced as inconsistent has nothing applied: its changes are `unknown`.
+    let made_it = if result.changes.iter().any(|c| c.state.is_applied()) {
+        " The change itself was made."
+    } else {
+        ""
+    };
     result.warnings.push(Warning {
         message: format!(
             "The evidence for this change couldn't be saved ({err}), so nothing here is reported \
-             as verified. The change itself was made."
+             as verified.{made_it}"
         ),
         resource: None,
     });
