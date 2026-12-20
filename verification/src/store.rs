@@ -8,8 +8,8 @@
 //!   and `evidence.db` and its rollback journal `evidence.db-journal`, where they exist, regular
 //!   files: a link, a junction or a folder is refused on every OS, because SQLite's no-follow
 //!   flag (also set) does nothing on Windows, and SQLite rolls a hot journal back into the file
-//!   before any check of ours runs. Then `trusted_schema=OFF`, `synchronous=FULL`,
-//!   `journal_mode=DELETE` and a 2 s busy timeout.
+//!   before any check of ours runs. Then `trusted_schema=OFF`, `synchronous=FULL` and
+//!   `journal_mode=DELETE`, and each use waits at most 2 s in all for other connections' locks.
 //! - **Checking:** before anything else runs, an existing file's `application_id`,
 //!   `user_version`, whole schema and project ID must be ours; otherwise the call fails and the
 //!   file is left as it is. BetterStudio never repairs, moves or deletes it.
@@ -46,8 +46,8 @@ const APPLICATION_ID: i64 = 0x4253_4556;
 const FORMAT: i64 = 1;
 /// The tables, indexes and triggers of format [`FORMAT`].
 const SCHEMA: &str = include_str!("schema.sql");
-/// How long a wait for another connection's lock lasts, in real time, before the call gives up
-/// with [`StoreError::Busy`].
+/// How long one use of the store waits for other connections' locks, in all and in real time,
+/// before it gives up with [`StoreError::Busy`] (the busy timeout).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often a waiting call tries the lock again.
 const BUSY_RETRY: Duration = Duration::from_millis(10);
@@ -137,7 +137,7 @@ pub enum StoreError {
     Damaged(String),
     /// The file is in this newer format.
     NewerFormat(i64),
-    /// Another connection held the file for longer than the 2 s busy timeout.
+    /// Another connection held the file: the call waited 2 s in all for its lock.
     Busy,
     /// Anything else, such as a read-only or full disk, in words.
     Io(String),
@@ -162,7 +162,7 @@ impl fmt::Display for StoreError {
             ),
             StoreError::Busy => write!(
                 f,
-                "{SHOWN} is busy: another process held it for more than {} s",
+                "{SHOWN} is busy: another process held it for the {} s this call waits",
                 BUSY_TIMEOUT.as_secs()
             ),
             StoreError::Io(why) => write!(f, "{SHOWN} couldn't be used: {why}"),
@@ -477,22 +477,26 @@ fn open(file: &Path, create: bool) -> Result<Connection, StoreError> {
     Ok(conn)
 }
 
-/// The busy handler: each wait for another connection's lock ends after [`BUSY_TIMEOUT`] of real
-/// time. SQLite's own busy timeout counts only the sleeps it asks for, which last longer on
-/// Windows, as do its lock retries: there a 2 s busy timeout took 3.2 s.
+/// The busy handler for one connection, and so for one use of the store: it waits
+/// [`BUSY_TIMEOUT`] of real time in all, over every lock the use waits for (the schema read,
+/// `BEGIN IMMEDIATE`, the commit). SQLite's own busy timeout counts only the sleeps it asks for,
+/// which last longer on Windows, as do its lock retries: there a 2 s busy timeout took 3.2 s for
+/// one lock.
 fn wait_for_lock() -> impl FnMut(i32) -> bool + Send + 'static {
-    let mut since = Instant::now();
+    let mut left = BUSY_TIMEOUT;
+    let mut previous = Instant::now();
     move |earlier_calls| {
         let now = Instant::now();
-        // SQLite counts the calls for each wait from 0.
-        if earlier_calls == 0 {
-            since = now;
+        // SQLite counts the calls for each lock from 0. Between two calls for the same lock the
+        // call slept and SQLite tried again: all of it was waiting.
+        if earlier_calls > 0 {
+            left = left.saturating_sub(now.duration_since(previous));
         }
-        let waited = now.duration_since(since);
-        if waited >= BUSY_TIMEOUT {
+        previous = now;
+        if left.is_zero() {
             return false;
         }
-        std::thread::sleep(BUSY_RETRY.min(BUSY_TIMEOUT - waited));
+        std::thread::sleep(BUSY_RETRY.min(left));
         true
     }
 }
