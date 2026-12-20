@@ -24,6 +24,10 @@ jsonschema = { version = "0.66", default-features = false }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# SHA-256 for content revisions and long-value digests (`betterstudio_protocol::digest`;
+# decisions 0009 rule 6, 0011 rule 12). Already in Cargo.lock through rmcp, so nothing new is
+# downloaded. MIT OR Apache-2.0.
+sha2 = { version = "0.11", default-features = false }
 # Dev-dependency only: throwaway project folders and socket directories in tests (roadmap 1.2).
 tempfile = "3"
 # The async runtime (decision 0003 rule 2): the daemon's channel, signals and the SDK's client.
