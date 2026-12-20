@@ -5,7 +5,7 @@
   "type": "object",
   "properties": {
     "cause": {
-      "description": "The finer reason the path gave before decision 0010 (`revision_mismatch`,\n`instance_gone`, `class_changed`, `unique_id_changed`, `not_found`, `class_mismatch`,\n`ambiguous`), or where the check ran (`inspect`, `template`, `while_waiting`).",
+      "description": "The finer reason the path gave before decision 0010 (`revision_mismatch`,\n`instance_gone`, `class_changed`, `unique_id_changed`, `not_found`, `class_mismatch`,\n`ambiguous`), where the check ran (`inspect`, `template`, `while_waiting`), or, for\n`revision_moved` (decision 0011 rule 6), `properties_changed` (a property the write sets\nchanged since `expected_revision`) or `history_gone` (`expected_revision` is no longer\nkept, so what changed can't be told).",
       "type": [
         "string",
         "null"
@@ -36,6 +36,13 @@
     "next": {
       "description": "The read-only operation that settles it.",
       "$ref": "#/$defs/NextRead"
+    },
+    "other_changed": {
+      "description": "For `revision_moved` when both revisions' values are known (decision 0011 rule 10): the\nnames of properties that changed between `expected_revision` and `current_revision` but\nweren't written, sorted, at most 20 (the error's `message` says how many more). Names\nonly.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     },
     "path": {
       "description": "The dot path a Studio write named.",
@@ -88,7 +95,7 @@
       "description": "Why an operation stopped with `stale_revision` (decision 0010 rule 3). A closed list: a new\nreason needs a new decision record.",
       "oneOf": [
         {
-          "description": "`revision_moved`: the request's `expected_revision` is from this daemon run but isn't the\ninstance's current revision. Settled by `studio.read`.",
+          "description": "`revision_moved`: the request's `expected_revision` is from this daemon run but isn't the\ninstance's current revision, and the operation can't go ahead on the current one: for\n`studio.set_properties` v2 (decision 0011 rule 6), a property it sets changed since\n(`cause` `properties_changed`), the revision is no longer kept (`history_gone`), or the\nrequest asked for `conflict_scope` `instance` (`revision_mismatch`). Settled by\n`studio.read`.",
           "type": "string",
           "const": "revision_moved"
         },
