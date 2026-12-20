@@ -14,6 +14,9 @@
 //! - [`service`]: what the core daemon shares with clients and the project folder: the project
 //!   identity file, access levels and operation descriptors (decision 0006).
 //! - [`schema`]: the settings every published JSON Schema is generated with (0005 rule 9).
+//!
+//! The crate depends only on `serde`, `serde_json`, `schemars` and `sha2` (decision 0005 rule 1, as
+//! amended by 0011 rule 12 for [`digest`]).
 
 #![warn(missing_docs)]
 

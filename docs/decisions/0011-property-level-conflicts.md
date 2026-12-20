@@ -5,6 +5,7 @@
 - **Proposed by:** Rik
 - **Roadmap IDs:** 1.11
 - **Supersedes:** none. Amends [0005](0005-operation-envelope.md) rule 2 (what `expected_revision` stops, for an operation that checks it per property), [0007](0007-studio-adapter.md) rule 9 (the revision history, the observed revision, what "differ" means) and rule 12 (`studio.set_properties` v2 and `studio.read` v2 in the operations table), and [0010](0010-conflict-and-reconnect.md) rule 2 (the report's `properties` for `revision_moved`, the new `other_changed`, the new causes), rule 3 (what `revision_moved` means) and rule 4 (d) (when `revision_moved` fires). The text of each amendment is written out under "Amendments to apply on acceptance" below. All of them took effect when Rik accepted this record on 2026-12-19, and each older record was updated in place the same day, with an "Amended" header line and each edited sentence marked, keeping the original text.
+- **Amended 2026-12-19 (Rik's call on the PR 18 re-review, his decision card, accepted by Rik 2026-12-19):** the SHA-256 helper the 1 KiB digest uses is shared: `betterstudio_protocol::digest::sha256_hex` in `sdk/protocol`, which both `adapters/studio` and `adapters/filesystem` call, so `sha2` is a dependency of `sdk/protocol` (named once in the workspace dependencies) and not of either adapter. 0005 rule 1 is amended to allow it. The edited sentences in rule 12, "Design changes from the plan", "Calls that are Rik's", "Options weighed" and "Consequences" are marked.
 
 ## Context
 
@@ -85,7 +86,7 @@ An agent building 1.11 follows these rules. Each is a default Rik can accept or 
     - A read too early to settle an in-doubt write (0010 rule 10) keeps the kept revision as today, and its `changed_properties` compares the kept baseline with what it found. The settling, replacing and lost-list paths of 0010 rules 10 and 11 are unchanged.
     - The read compares and records under one hold of the revisions lock (the PR 17 review's follow-up), so an in-doubt mark set between the read's check and its `observe` can't be cleared unsettled.
 
-12. **The 1 KiB digest rule.** Property values are Studio's data in `inspect_instance`'s form, never instructions to the agent (0007 rule 7). Any value 1.11 adds to an output or a report (`changed_properties`' `before` and `after`, a `revision_moved` report's `baseline` and `live`) whose compact JSON serialisation is longer than **1 KiB** (1024 bytes) is replaced by `{"sha256": "<64 lowercase hex>", "bytes": n}`: SHA-256 of that serialisation and its length in bytes, so two long values can still be told equal or not, and no long string (such as a script's text, if `inspect_instance` ever returns one) is repeated in full. The `properties` map `studio.read` already returns, and the values 0010's other reports carry, are unchanged. SHA-256 comes from the workspace's existing `sha2` crate (Rik's call, below: `adapters/studio` doesn't depend on it today).
+12. **The 1 KiB digest rule.** Property values are Studio's data in `inspect_instance`'s form, never instructions to the agent (0007 rule 7). Any value 1.11 adds to an output or a report (`changed_properties`' `before` and `after`, a `revision_moved` report's `baseline` and `live`) whose compact JSON serialisation is longer than **1 KiB** (1024 bytes) is replaced by `{"sha256": "<64 lowercase hex>", "bytes": n}`: SHA-256 of that serialisation and its length in bytes, so two long values can still be told equal or not, and no long string (such as a script's text, if `inspect_instance` ever returns one) is repeated in full. The `properties` map `studio.read` already returns, and the values 0010's other reports carry, are unchanged. SHA-256 comes from the workspace's existing `sha2` crate through the shared `betterstudio_protocol::digest::sha256_hex`, which `adapters/filesystem` also uses for file revisions (0005 rule 1 as amended; no adapter depends on the other, 0009 rule 2). *[Updated 2026-12-19 by Rik's call on the PR 18 re-review (his decision card): `sha2` lives in `sdk/protocol` behind `digest::sha256_hex`. The original text was: "SHA-256 comes from the workspace's existing `sha2` crate (Rik's call, below: `adapters/studio` doesn't depend on it today)."]*
 
 ### What stays whole-instance
 
@@ -107,7 +108,7 @@ An agent building 1.11 follows these rules. Each is a default Rik can accept or 
 
 ### Amendments to apply on acceptance
 
-*Applied 2026-12-19, when Rik accepted this record with every default below (including `sha2` in `adapters/studio`). `<date>` in the text below is 2026-12-19 in the older records.*
+*Applied 2026-12-19, when Rik accepted this record with every default below (including `sha2` for the digest, now through `sdk/protocol`, see the Amended line above). `<date>` in the text below is 2026-12-19 in the older records.* *[Updated 2026-12-19 by Rik's call on the PR 18 re-review (his decision card): `sha2` lives in `sdk/protocol` behind `digest::sha256_hex`. The original text was: "*Applied 2026-12-19, when Rik accepted this record with every default below (including `sha2` in `adapters/studio`). `<date>` in the text below is 2026-12-19 in the older records.*"]*
 
 Each is written in Rik's format (0007 rules 5, 6 and 13; 0010's amendments): a header line added to the older record, and each changed sentence replaced in place with an inline note keeping the original text. `<date>` is the day Rik accepts this record.
 
@@ -145,18 +146,18 @@ The plan's Assumptions describe most of this record; these points are filled in 
 - **`since_revision` compares with the map the read found**, not the current revision's map (the same thing, except on a read too early to settle an in-doubt write).
 - **`live` in a `revision_moved` report is the value at `current_revision`** from the history (rule 10): the check calls no Studio tool.
 - **The 1 KiB digest rule also covers the new `revision_moved` report values** (rule 10), as the worker rules for 1.11 ask for every diff and conflict report.
-- **The digest needs SHA-256 in `adapters/studio`** (rule 12), which today has none (the workspace's `sha2` is used by `adapters/filesystem` only).
+- **The digest needs SHA-256** (rule 12): `adapters/studio` calls the shared `betterstudio_protocol::digest::sha256_hex`, so `sha2` is a dependency of `sdk/protocol` only. *[Updated 2026-12-19 by Rik's call on the PR 18 re-review (his decision card): `sha2` lives in `sdk/protocol` behind `digest::sha256_hex`. The original text was: "- **The digest needs SHA-256 in `adapters/studio`** (rule 12), which today has none (the workspace's `sha2` is used by `adapters/filesystem` only)."]*
 
 ### Calls that are Rik's
 
-*Rik accepted every default below on 2026-12-19, including adding `sha2` to `adapters/studio` (rule 12); the amendments were applied in place the same day.*
+*Rik accepted every default below on 2026-12-19, including `sha2` for the digest (rule 12), which on the PR 18 re-review he placed in `sdk/protocol` behind `digest::sha256_hex`; the amendments were applied in place the same day.* *[Updated 2026-12-19 by Rik's call on the PR 18 re-review (his decision card): `sha2` lives in `sdk/protocol` behind `digest::sha256_hex`. The original text was: "*Rik accepted every default below on 2026-12-19, including adding `sha2` to `adapters/studio` (rule 12); the amendments were applied in place the same day.*"]*
 
 Each is a default; Rik answers yes or a change. The options for each are under "Options weighed".
 
 - **Property-level by default, and how §13.6 is read** (rules 5, 6 and 8; amends 0005 rule 2 and 0010 rules 3 and 4): `studio.set_properties` v2 checks per property unless `conflict_scope` is `instance`; v1 removed; a write on an older revision that no written property moved goes ahead with `rebased_from` and a warning. This reads §13.6's "If the expected revision changed, stop the mutation" together with §23's "compare property-level baselines" and "stop stale agent mutations". Default: yes.
 - **How much history** (rules 1–3): 16 maps per instance, 32 MiB across the daemon, oldest first, never the current one; memory only; dropped with the baseline. Default: yes.
 - **What a read reports** (rules 11 and 12): `changed_properties` with values before and after, `since_revision` for any revision still kept, values over 1 KiB as a digest. Default: yes.
-- **SHA-256 for the digest** (rule 12): add the workspace's existing `sha2` crate (0.11, `default-features = false`, MIT OR Apache-2.0, already in `Cargo.lock` through `adapters/filesystem`) to `adapters/studio`'s dependencies, a new dependency edge but no new crate. The other option is to apply the digest in core, which already reaches `sha2` through `adapters/filesystem`, after the adapter answers. Default: add the edge.
+- **SHA-256 for the digest** (rule 12): use the workspace's existing `sha2` crate (0.11, `default-features = false`, MIT OR Apache-2.0, already in `Cargo.lock`) through one shared helper, `betterstudio_protocol::digest::sha256_hex` in `sdk/protocol`, which both adapters call. No new crate. *[Updated 2026-12-19 by Rik's call on the PR 18 re-review (his decision card): `sha2` lives in `sdk/protocol` behind `digest::sha256_hex`. The original text was: "- **SHA-256 for the digest** (rule 12): add the workspace's existing `sha2` crate (0.11, `default-features = false`, MIT OR Apache-2.0, already in `Cargo.lock` through `adapters/filesystem`) to `adapters/studio`'s dependencies, a new dependency edge but no new crate. The other option is to apply the digest in core, which already reaches `sha2` through `adapters/filesystem`, after the adapter answers. Default: add the edge."]*
 
 ### Questions this record answers
 
@@ -194,7 +195,7 @@ Each is a default; Rik answers yes or a change. The options for each are under "
   - **B. The whole previous map.** Not chosen: it repeats every unchanged property and doubles the read's size.
   - **C. `{property, before, after}` for the changed properties only, any kept revision on request, long values as a digest. Chosen** (rules 11 and 12).
 - **SHA-256 for the digest** (Rik's call)
-  - **A. Add the workspace's `sha2` to `adapters/studio`. Chosen by default:** the digest stays next to the code that builds reads and reports; no new crate enters the lockfile.
+  - **A. Use the workspace's `sha2` for the digest in the adapter, through the shared `sdk/protocol` helper `digest::sha256_hex`. Chosen:** the digest stays next to the code that builds reads and reports, the SHA-256 code isn't copied between adapters, and no new crate enters the lockfile. *[Updated 2026-12-19 by Rik's call on the PR 18 re-review (his decision card): `sha2` lives in `sdk/protocol` behind `digest::sha256_hex`. The original text was: "  - **A. Add the workspace's `sha2` to `adapters/studio`. Chosen by default:** the digest stays next to the code that builds reads and reports; no new crate enters the lockfile."]*
   - **B. Digest in core, after the adapter answers.** Not chosen by default: the adapter's own outputs and reports would leave it with long values in them, and core would have to rewrite `details` of an error it didn't build.
   - **C. A digest without SHA-256 (a length and a non-cryptographic hash).** Not chosen: the plan names `sha256`, and the workspace already uses it for text revisions (0010 rule 6).
 
@@ -207,7 +208,7 @@ Each is a default; Rik answers yes or a change. The options for each are under "
   - Values are compared at two points in time: a property changed and changed back between `expected_revision` and now (A to B to A) counts as unchanged, and a rebased write goes ahead.
   - Clients that pinned `studio.set_properties` v1 or `studio.read` v1 break (both removed).
   - Values within float32 precision no longer move a revision, which a client comparing raw JSON could notice.
-  - `adapters/studio` gains a dependency edge on `sha2` (if Rik accepts that call).
+  - `sdk/protocol` gains a dependency edge on `sha2`, its fourth dependency (0005 rule 1 as amended), instead of each adapter depending on it. *[Updated 2026-12-19 by Rik's call on the PR 18 re-review (his decision card): `sha2` lives in `sdk/protocol` behind `digest::sha256_hex`. The original text was: "  - `adapters/studio` gains a dependency edge on `sha2` (if Rik accepts that call)."]*
 
 ### Revisit if
 
