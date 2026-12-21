@@ -23,7 +23,7 @@
       ]
     },
     "expected_revision": {
-      "description": "The revision the operation was checked from: the request's `expected_revision`, or the file\nrevision the file check expected. For an edit that named none (decision 0014 rule 7), the\none its session was last given for the instance, or, if it was given none, the one the\ninstance had when the edit arrived.",
+      "description": "The revision the operation was checked from: the request's `expected_revision`, or the file\nrevision the file check expected. For an edit that named none (decision 0014 rule 7), the\none its session was last given for the instance, or, if it was given none, the one the\ninstance had when the edit arrived. For `file_changed` with `cause` `while_waiting`, the\nrevision the write itself left.",
       "anyOf": [
         {
           "$ref": "#/$defs/Revision"
@@ -95,12 +95,12 @@
       "description": "Why an operation stopped with `stale_revision` (decision 0010 rule 3). A closed list: a new\nreason needs a new decision record.",
       "oneOf": [
         {
-          "description": "`revision_moved`: the revision the operation was checked from (the report's\n`expected_revision`) is from this daemon run but isn't the instance's current revision, and\nthe operation can't go ahead on the current one: for `studio.set_properties` v2 (decision\n0011 rule 6), a property it sets changed since\n(`cause` `properties_changed`), the revision is no longer kept (`history_gone`), or the\nrequest asked for `conflict_scope` `instance` (`revision_mismatch`). Settled by\n`studio.read`.",
+          "description": "`revision_moved`: the revision the operation was checked from (the report's\n`expected_revision`) is from this daemon run but isn't the instance's current revision, and\nthe operation can't go ahead on the current one: for `studio.set_properties` v2 (decision\n0011 rule 6), a property it sets changed since (`cause` `properties_changed`), the revision\nis no longer kept (`history_gone`), or the request asked for `conflict_scope` `instance`\n(`revision_mismatch`). Settled by `studio.read`.",
           "type": "string",
           "const": "revision_moved"
         },
         {
-          "description": "`no_baseline`: this daemon run has never read the instance (or its baseline was dropped),\nor the request names no revision and its session, which replaced one whose connection broke,\nhasn't read it (decision 0014 rule 11), so nothing can be compared. Settled by\n`studio.read`.",
+          "description": "`no_baseline`: this daemon run has never read the instance (or its baseline was dropped),\nor the request names no revision and either nobody had read the instance when it arrived, or\nits session replaced one whose connection broke and hasn't read it (decision 0014 rules 7\nand 11). So nothing can be compared. Settled by `studio.read`.",
           "type": "string",
           "const": "no_baseline"
         },
