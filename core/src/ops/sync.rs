@@ -103,8 +103,9 @@ pub struct SyncStatusOutput {
     /// evidence store, the unmarked records of the last 7 days whose change's outcome is
     /// `unknown`, a write cut off by the daemon stopping included. `evidence.list` with result
     /// `inconclusive` shows them. Left out, with a warning, when the count would be incomplete:
-    /// the store can't be read, or a change an earlier daemon run never confirmed couldn't
-    /// become a record. So a count of 0 means there are none.
+    /// the store can't be read, it holds a record this version can't read, or a change an earlier
+    /// daemon run never confirmed couldn't become a record. A count of 0 never hides one an
+    /// earlier run left.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unknown_outcomes: Option<UnknownOutcomes>,
 }
@@ -348,8 +349,9 @@ impl Handler for SyncStatus {
 
 /// The changes never confirmed in `project`'s evidence store (decision 0012 rule 12), once the
 /// running notes another daemon run left are records too. `None` and a warning when some of them
-/// aren't, or the store can't be read: a count known to be incomplete could say 0 while an unknown
-/// change sits in the file. The warning names `.betterstudio/evidence.db`, never an absolute path.
+/// aren't, or the store or one of its records can't be read: a count known to be incomplete could
+/// say 0 while an unknown change sits in the file. The warning names `.betterstudio/evidence.db`,
+/// never an absolute path.
 fn unknown_outcomes(
     ctx: &Context<'_>,
     project: &Project,
@@ -378,13 +380,16 @@ fn unknown_outcomes(
         .evidence(project)
         .unknown_outcomes(&since, UNKNOWN_OUTCOMES_NEWEST)
     {
-        Ok(found) => (
-            Some(UnknownOutcomes {
-                count: found.count,
-                newest: found.newest,
-            }),
-            None,
-        ),
+        Ok(found) => match crate::evidence::unreadable_records(found.unreadable) {
+            Some(why) => left_out(why),
+            None => (
+                Some(UnknownOutcomes {
+                    count: found.count,
+                    newest: found.newest,
+                }),
+                None,
+            ),
+        },
         Err(err) => left_out(format!("The evidence store couldn't be read ({err}).")),
     }
 }

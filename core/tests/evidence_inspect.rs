@@ -706,6 +706,108 @@ fn an_unusable_store_is_internal_evidence_store() {
     h.finish();
 }
 
+/// A record in the project's store by hand, as one that came with the project folder or from a
+/// later version: a good record's JSON with `edit` applied, saved under its own ID.
+fn plant(h: &Harness, edit: impl FnOnce(&mut Value)) -> EvidenceId {
+    let id = EvidenceId::parse(format!("ev-{}", uuid::Uuid::new_v4().simple())).unwrap();
+    let mut record = json!({
+        "format_version": 1,
+        "id": id,
+        "recorded_at": "2026-12-20T09:00:00.000Z",
+        "kind": "readback",
+        "result": "pass",
+        "operation": { "name": "sync.write_script", "version": 2 },
+        "tested": [{ "resource": { "kind": "file", "id": SCRIPT }, "path": SCRIPT }],
+        "checks": [{ "name": "studio_text", "result": "pass" }],
+        "environment": { "daemon_run": "elsewhere", "betterstudio_version": "9.0.0", "os": "windows" }
+    });
+    edit(&mut record);
+    let raw = rusqlite::Connection::open(h.folder().join(".betterstudio/evidence.db")).unwrap();
+    raw.execute(
+        "INSERT INTO evidence (id, result, record) VALUES (?1, 'pass', ?2)",
+        [id.as_str(), &record.to_string()],
+    )
+    .unwrap();
+    id
+}
+
+#[test]
+fn a_record_this_version_cant_read_hides_no_other_and_is_never_shown() {
+    let h = Harness::new("normal", &[]);
+    let (good, _) = property_evidence(&h);
+    // A later version's record with one more field: read, the field ignored (0005 rule 7).
+    let later = plant(&h, |record| record["seen_by"] = json!("a later version"));
+    let (listed, _) = h.run("evidence.list", json!({}));
+    assert_eq!(listed.status, Status::Succeeded, "{listed:#?}");
+    assert!(listed.warnings.is_empty(), "{listed:#?}");
+    let (status, _) = h.run("sync.status", json!({}));
+    assert_eq!(status.output.unwrap()["unknown_outcomes"]["count"], 0);
+
+    // One that tested nothing and says it passed though its check failed, one in another
+    // format, and one under another ID.
+    let bad = [
+        plant(&h, |record| {
+            record["tested"] = json!([]);
+            record["checks"][0]["result"] = json!("fail");
+        }),
+        plant(&h, |record| record["format_version"] = json!(7)),
+        plant(&h, |record| record["id"] = json!(good)),
+    ];
+    let about_them = |result: &OperationResult| {
+        let messages: Vec<&str> = result
+            .warnings
+            .iter()
+            .map(|w| w.message.as_str())
+            .filter(|m| m.contains(".betterstudio/evidence.db"))
+            .collect();
+        let [message] = messages[..] else {
+            panic!("one warning about the store: {messages:?}");
+        };
+        assert!(message.starts_with("3 evidence record(s)"), "{message}");
+        message.to_string()
+    };
+    let (listed, _) = h.run("evidence.list", json!({}));
+    assert_eq!(listed.status, Status::Succeeded, "{listed:#?}");
+    about_them(&listed);
+    let output = listed.output.unwrap();
+    assert_eq!(output["total"], 2, "{output:#}");
+    let ids: Vec<&Value> = output["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| &entry["record"]["id"])
+        .collect();
+    assert_eq!(ids, [&json!(later), &json!(good)]);
+
+    for id in &bad {
+        let (result, _) = h.run("evidence.inspect", json!({ "id": id }));
+        assert_eq!(result.status, Status::Failed, "{result:#?}");
+        let error = &result.errors[0];
+        assert_eq!(error.code, ErrorCode::Internal, "{result:#?}");
+        assert_eq!(error.details.as_ref().unwrap()["reason"], "evidence_store");
+        assert!(!error.retriable);
+        assert!(
+            error.message.contains(".betterstudio/evidence.db")
+                && !error.message.contains("store can't be used"),
+            "{}",
+            error.message
+        );
+    }
+    assert_eq!(state(&inspect(&h, &good)), "current");
+
+    // Any of them may be an unknown change, so the count would be incomplete.
+    let (status, _) = h.run("sync.status", json!({}));
+    assert_eq!(status.status, Status::Succeeded, "{status:#?}");
+    let message = about_them(&status);
+    assert!(
+        message.ends_with("So unknown_outcomes is left out."),
+        "{message}"
+    );
+    let output = status.output.unwrap();
+    assert!(output.get("unknown_outcomes").is_none(), "{output:#}");
+    h.finish();
+}
+
 /// A tested file: `path`, relative to the project folder, at `revision`.
 fn tested_file(path: &str, revision: Revision) -> Tested {
     Tested {

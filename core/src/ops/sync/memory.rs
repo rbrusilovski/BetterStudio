@@ -1,5 +1,6 @@
 //! What the daemon remembers about script files between operations, in memory only (decision
-//! 0009 rules 8, 9 and 11; nothing is persisted, 1.8 decides what to keep).
+//! 0009 rules 8, 9 and 11): nothing here is persisted, and a restart forgets it (decision 0012
+//! rule 13).
 //!
 //! Per project:
 //! - each file's **last observed state**, with the file revision it was seen at and when, for

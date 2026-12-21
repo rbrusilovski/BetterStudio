@@ -688,12 +688,13 @@ mod tests {
     use crate::evidence::{EvidenceDraft, VERIFIED_WITHOUT_EVIDENCE};
     use crate::registry::{Handler, OperationInfo};
     use crate::session::tests::{client, file, project};
+    use betterstudio_protocol::time::has_rfc3339_shape;
     use betterstudio_protocol::{
         AccessLevel, Change, ChangeKind, DurationClass, EvidenceCheck, EvidenceId, EvidenceKind,
         EvidenceRecord, EvidenceResult, ResourceId, ResourceKind, ResourceRef, Revision,
         SideEffects, StaleReason, Tested,
     };
-    use betterstudio_verification::{EvidenceStore, Filter, RunningNote, Stored};
+    use betterstudio_verification::{CUT_OFF_PAGE, EvidenceStore, Filter, RunningNote, Stored};
     use schemars::JsonSchema;
     use serde::{Deserialize, Serialize};
     use std::sync::Condvar;
@@ -2464,8 +2465,23 @@ mod tests {
 
     // Decision 0012 rule 12: changes cut off by a crash.
 
-    const CUT_OFF_NOTE: &str =
-        "no outcome was saved for this change: the daemon stopped, or couldn't save it";
+    /// When [`leave_note`]'s change started.
+    const STARTED: &str = "2026-12-20T09:00:00.000Z";
+
+    /// Checks a cut-off record's note, and returns the time the change started that it names, if
+    /// it names one: the running note is deleted, so nothing else keeps it.
+    fn started_in(record: &EvidenceRecord) -> Option<String> {
+        let note = record.checks[0].note.clone().expect("a note");
+        let rest = note
+            .strip_prefix("no outcome was saved for this change")
+            .and_then(|rest| rest.strip_suffix(": the daemon stopped, or couldn't save it"))
+            .unwrap_or_else(|| panic!("{note}"));
+        (!rest.is_empty()).then(|| {
+            rest.strip_prefix(", started ")
+                .unwrap_or_else(|| panic!("{note}"))
+                .to_string()
+        })
+    }
 
     /// Every running note in the project's store, whichever run saved it.
     fn notes(h: &Harness) -> Vec<(i64, RunningNote)> {
@@ -2479,7 +2495,7 @@ mod tests {
                 name: OperationName::parse("test.write").unwrap(),
                 version: OperationVersion::new(1).unwrap(),
             },
-            started_at: "2026-12-20T09:00:00.000Z".to_string(),
+            started_at: STARTED.to_string(),
             path: Some(path.to_string()),
             studio_id: None,
         };
@@ -2515,9 +2531,33 @@ mod tests {
                 result: EvidenceResult::Inconclusive,
                 expected: None,
                 measured: None,
-                note: Some(CUT_OFF_NOTE.to_string()),
+                note: record.checks[0].note.clone(),
             }]
         );
+        let started = started_in(record).expect("when it started");
+        assert!(has_rfc3339_shape(&started), "{started}");
+        assert!(started <= record.recorded_at, "{started}");
+    }
+
+    #[test]
+    fn a_cut_off_record_says_when_the_change_started() {
+        let h = harness();
+        leave_note(&h, "src/a.luau");
+        // A note whose time isn't one, as only something else writes: its text is left out.
+        plant_note(
+            &h,
+            &json!({
+                "operation": { "name": "test.write", "version": 1 },
+                "started_at": "at noon\u{1b}[2K",
+                "path": "src/b.luau"
+            })
+            .to_string(),
+        );
+        h.send(h.request("evidence.list", json!({})));
+        let records = h.records();
+        assert_eq!(records.len(), 2);
+        assert_eq!(started_in(&records[0].record).as_deref(), Some(STARTED));
+        assert_eq!(started_in(&records[1].record), None);
     }
 
     #[test]
@@ -2830,6 +2870,32 @@ mod tests {
         assert_eq!(h.records().len(), 3);
         let message = Unsettled::OutOfTime.to_string();
         assert!(message.contains(".betterstudio/evidence.db"), "{message}");
+    }
+
+    #[test]
+    fn only_the_time_stops_converting_notes_not_how_many_there_are() {
+        use crate::evidence::{Unsettled, settle_within};
+        let h = harness();
+        leave_note(&h, "src/first.luau");
+        // More than the store reads at once, saved in one transaction to keep the test quick.
+        let mut raw = rusqlite::Connection::open(h.evidence_file()).unwrap();
+        let tx = raw.transaction().unwrap();
+        for _ in 0..CUT_OFF_PAGE + 1 {
+            tx.execute(
+                "INSERT INTO running (daemon_run, note) SELECT daemon_run, note FROM running \
+                 WHERE id = 1",
+                [],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        drop(raw);
+        let settle = |time| settle_within(h.dispatcher.state(), h.session.project(), time);
+        assert_eq!(settle(Duration::ZERO), Err(Unsettled::OutOfTime));
+        assert_eq!(h.records().len(), 1);
+        assert_eq!(settle(Duration::from_secs(600)), Ok(()));
+        assert_eq!(h.records().len(), CUT_OFF_PAGE + 2, "every one, in one use");
+        assert!(notes(&h).is_empty());
     }
 
     #[test]

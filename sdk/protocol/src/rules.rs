@@ -61,9 +61,9 @@ pub enum RuleViolation {
     /// R7: a `verified` change needs `acknowledgement` `readback` or at least one evidence ID
     /// (spec §23: verified means an independent read or a test confirmed it, not just that it
     /// was written; a test's record is evidence, §24). The evidence that lets a change count as
-    /// `verified` must be a test or readback record of that change. Today this rule only checks
-    /// that `evidence_ids` is not empty; 1.8 checks what the evidence actually is once evidence
-    /// records have real contents.
+    /// `verified` must be a test or readback record of that change. This rule can't see records, so
+    /// it checks no more than the above; the daemon checks the record itself before it sends the
+    /// result (`verified_without_evidence`, decision 0012 rule 6).
     VerifiedWithoutConfirmation,
     /// R13: an evidence ID listed on a change is also listed on the result's `evidence_ids`
     /// (decision 0012 rule 6).

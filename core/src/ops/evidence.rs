@@ -10,14 +10,17 @@
 //!   Studio adapter's `still_at` (at most one `inspect_instance`), and Studio's copy of a script is
 //!   read back, with its integration when that check passed before. Anything changed or gone makes
 //!   the record `stale`, and the mark is saved; otherwise anything BetterStudio can't tell makes it
-//!   `unconfirmed`. Only a record whose every item was read just now and is the same is `current`.
+//!   `unconfirmed`, as does having tested nothing. Only a record whose every item was read just now
+//!   and is the same is `current`.
 //!
 //! Both are `read_only`: a stale mark, or the record of a change cut off by a crash, is
 //! BetterStudio's own note of what it saw. Neither calls `execute_luau`, changes an adapter
 //! baseline or revision, or settles a write in doubt, and neither needs an editor: without
 //! Studio, `inspect` answers `unconfirmed`. A store that can't be used is `internal`,
 //! `details.reason` `evidence_store`, in the store's own words, which name
-//! `.betterstudio/evidence.db` and never an absolute path.
+//! `.betterstudio/evidence.db` and never an absolute path. One record this version can't read (a
+//! later version's, a damaged or a planted one) doesn't make the store unusable: `list` leaves it
+//! out and a warning says how many there are, and `inspect` of it fails the same way as above.
 
 use std::time::{Duration, SystemTime};
 
@@ -83,7 +86,8 @@ pub struct ListInput {
 pub struct ListOutput {
     /// The matching records, newest first, at most `limit`.
     pub entries: Vec<ListEntry>,
-    /// How many records match, past the limit too.
+    /// How many records match, past the limit too. One this version can't read isn't counted: a
+    /// warning says how many of those the project has.
     pub total: u64,
 }
 
@@ -116,8 +120,9 @@ impl Handler for EvidenceList {
                           that made a record stale when it has one. Filters by file \
                           (project-relative path) and result; limit 1 to 200, default 20. A \
                           change an earlier daemon run started and never confirmed (it stopped \
-                          first) is listed as an inconclusive record. Reads only the store, so it \
-                          never says a record is current: evidence.inspect looks.",
+                          first) is listed as an inconclusive record. A record this version can't \
+                          read is left out, and a warning says how many there are. Reads only the \
+                          store, so it never says a record is current: evidence.inspect looks.",
             side_effects: SideEffects::ReadOnly,
             duration: DurationClass::Instant,
             cost: "Reads .betterstudio/evidence.db, where it may save the records of changes an \
@@ -174,6 +179,11 @@ impl Handler for EvidenceList {
         outcome
             .warnings
             .extend(unsettled.map(|unsettled| unsettled.warning()));
+        let unreadable = crate::evidence::unreadable_records(page.unreadable);
+        outcome.warnings.extend(unreadable.map(|message| Warning {
+            message,
+            resource: None,
+        }));
         Ok(outcome)
     }
 }
@@ -226,7 +236,8 @@ pub enum FreshnessState {
 /// Why a tested item isn't confirmed the same.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct FreshnessReason {
-    /// The tested item. Absent for a mark saved before, which names no item (see `stale`).
+    /// The tested item. Absent for a mark saved before, which names no item (see `stale`), and
+    /// for `nothing_tested`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource: Option<ResourceRef>,
     /// Why.
@@ -264,6 +275,9 @@ pub enum Reason {
     StudioAmbiguous,
     /// Unconfirmed: it was saved without a revision, or without what it takes to look again.
     NoRevision,
+    /// Unconfirmed: the record names nothing it tested, so there is nothing to look at. No record
+    /// BetterStudio saves is like that, and the store reads none that is: a second check.
+    NothingTested,
 }
 
 impl From<StaleReason> for Reason {
@@ -357,31 +371,7 @@ impl Handler for EvidenceInspect {
             }
             None => look_at_all(ctx, &stored.record),
         };
-        let mut reasons = Vec::new();
-        let mut changed = None;
-        let mut unconfirmed = false;
-        for (resource, look) in looks {
-            let reason = match look {
-                Look::Same => continue,
-                Look::Stale(why) => {
-                    changed.get_or_insert(why);
-                    why.into()
-                }
-                Look::Unconfirmed(why) => {
-                    unconfirmed = true;
-                    why
-                }
-            };
-            reasons.push(FreshnessReason {
-                resource: Some(resource),
-                reason,
-            });
-        }
-        let mut state = match (changed, unconfirmed) {
-            (Some(_), _) => FreshnessState::Stale,
-            (None, true) => FreshnessState::Unconfirmed,
-            (None, false) => FreshnessState::Current,
-        };
+        let (mut state, mut reasons, changed) = judge(looks);
 
         let mut warnings = Vec::new();
         if let Some(reason) = changed {
@@ -438,6 +428,47 @@ impl Handler for EvidenceInspect {
         outcome.warnings = warnings;
         Ok(outcome)
     }
+}
+
+/// What the looks at a record's tested items make it (decision 0012 rule 11): `stale` when any
+/// changed or is gone, otherwise `unconfirmed` when any can't be told or there are none, `current`
+/// only when all of them are the same. With why for each that isn't the same, and the first stale
+/// one's reason.
+fn judge(
+    looks: Vec<(ResourceRef, Look)>,
+) -> (FreshnessState, Vec<FreshnessReason>, Option<StaleReason>) {
+    let mut reasons = Vec::new();
+    let mut changed = None;
+    let mut unconfirmed = looks.is_empty();
+    if unconfirmed {
+        reasons.push(FreshnessReason {
+            resource: None,
+            reason: Reason::NothingTested,
+        });
+    }
+    for (resource, look) in looks {
+        let reason = match look {
+            Look::Same => continue,
+            Look::Stale(why) => {
+                changed.get_or_insert(why);
+                why.into()
+            }
+            Look::Unconfirmed(why) => {
+                unconfirmed = true;
+                why
+            }
+        };
+        reasons.push(FreshnessReason {
+            resource: Some(resource),
+            reason,
+        });
+    }
+    let state = match (changed, unconfirmed) {
+        (Some(_), _) => FreshnessState::Stale,
+        (None, true) => FreshnessState::Unconfirmed,
+        (None, false) => FreshnessState::Current,
+    };
+    (state, reasons, changed)
 }
 
 /// Each tested item of `record`, with what looking at it now found.
@@ -569,11 +600,15 @@ fn script_copy(
     }
 }
 
-/// An unusable store (decision 0012 rule 8): `internal`, in the store's own words.
+/// An unusable store, or a record this version can't read (decision 0012 rule 8): `internal`, in
+/// the store's own words.
 fn store_error(err: StoreError) -> OperationError {
     OperationError {
         code: ErrorCode::Internal,
-        message: format!("The evidence store can't be used: {err}."),
+        message: match &err {
+            StoreError::Unreadable(_) => format!("This record can't be shown: {err}."),
+            _ => format!("The evidence store can't be used: {err}."),
+        },
         resource: None,
         details: Some(json!({ "reason": "evidence_store" })),
         retriable: err == StoreError::Busy,
@@ -591,5 +626,59 @@ fn unknown_evidence(id: &EvidenceId) -> OperationError {
         resource: None,
         details: Some(json!({ "reason": "unknown_evidence", "id": id })),
         retriable: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: &str) -> ResourceRef {
+        serde_json::from_value(json!({ "kind": "file", "id": id })).unwrap()
+    }
+
+    #[test]
+    fn a_record_is_current_only_when_every_item_was_looked_at_and_is_the_same() {
+        let judged = |looks: Vec<Look>| {
+            let (state, reasons, changed) = judge(
+                looks
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, look)| (item(&format!("src/{i}.luau")), look))
+                    .collect(),
+            );
+            let reasons: Vec<(Option<String>, Reason)> = reasons
+                .into_iter()
+                .map(|r| (r.resource.map(|r| r.id.as_str().to_string()), r.reason))
+                .collect();
+            (state, reasons, changed)
+        };
+        assert_eq!(
+            judged(vec![Look::Same, Look::Same]),
+            (FreshnessState::Current, vec![], None)
+        );
+        assert_eq!(
+            judged(vec![
+                Look::Unconfirmed(Reason::OutOfScope),
+                Look::Stale(StaleReason::Gone)
+            ]),
+            (
+                FreshnessState::Stale,
+                vec![
+                    (Some("src/0.luau".to_string()), Reason::OutOfScope),
+                    (Some("src/1.luau".to_string()), Reason::Gone)
+                ],
+                Some(StaleReason::Gone)
+            )
+        );
+        // Nothing to look at is never current.
+        assert_eq!(
+            judged(vec![]),
+            (
+                FreshnessState::Unconfirmed,
+                vec![(None, Reason::NothingTested)],
+                None
+            )
+        );
     }
 }

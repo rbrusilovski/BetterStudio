@@ -41,7 +41,7 @@ use std::fmt;
 use std::time::{Duration, Instant, SystemTime};
 
 use betterstudio_adapter_studio::diff::digest_long_value;
-use betterstudio_protocol::time::rfc3339;
+use betterstudio_protocol::time::{has_rfc3339_shape, rfc3339};
 use betterstudio_protocol::{
     Change, ChangeKind, ChangeState, EVIDENCE_FORMAT_VERSION, EvidenceCheck, EvidenceEnvironment,
     EvidenceId, EvidenceKind, EvidenceRecord, EvidenceResult, Operation, OperationResult,
@@ -66,9 +66,20 @@ const READBACK_CHECK: &str = "readback";
 const NO_READBACK: &str = "no readback was recorded";
 
 /// The note of the record of a change whose outcome was never saved (decision 0012 rule 12): the
-/// daemon stopped before it saved the change's records, or couldn't save them (rule 7).
-pub const CUT_OFF_NOTE: &str =
-    "no outcome was saved for this change: the daemon stopped, or couldn't save it";
+/// daemon stopped before it saved the change's records, or couldn't save them (rule 7). It keeps
+/// when the change started, which the record holds nowhere else and whose running note is deleted;
+/// a `started_at` that isn't written as a time, which only something else could have saved, is
+/// left out.
+fn cut_off_note(started_at: &str) -> String {
+    let started = if has_rfc3339_shape(started_at) {
+        format!(", started {started_at}")
+    } else {
+        String::new()
+    };
+    format!(
+        "no outcome was saved for this change{started}: the daemon stopped, or couldn't save it"
+    )
+}
 
 /// A `studio_property`'s kind: its instance is the part of its ID before the last `#`.
 const PROPERTY_KIND: &str = "studio_property";
@@ -443,7 +454,8 @@ pub(crate) fn settle_cut_off(daemon: &DaemonState, project: &Project) -> Result<
 }
 
 /// [`settle_cut_off`], stopping once `time` has passed. It always tries one note, so every use
-/// gets further.
+/// gets further. The store gives the notes a page at a time; only the time stops it, not how many
+/// there are.
 pub(crate) fn settle_within(
     daemon: &DaemonState,
     project: &Project,
@@ -456,21 +468,45 @@ pub(crate) fn settle_within(
     );
     let started = Instant::now();
     let store = daemon.evidence(project);
-    let left = store
-        .cut_off(daemon.daemon_run())
-        .map_err(Unsettled::Store)?;
-    let mut notes = left.notes.into_iter().peekable();
-    while let Some((note_id, note)) = notes.next() {
-        let (_, batch) = cut_off_batch(daemon, project, Some(note_id), &note);
-        store.record_cut_off(&batch).map_err(Unsettled::Store)?;
-        if notes.peek().is_some() && started.elapsed() >= time {
+    // Looked at before each conversion but the first, and before each page but the first: either
+    // may wait 2 s for a lock, so a use waits for one of them past `time` at most.
+    let time_is_up = || started.elapsed() >= time;
+    let mut tried = false;
+    loop {
+        let left = store
+            .cut_off(daemon.daemon_run())
+            .map_err(Unsettled::Store)?;
+        for (note_id, note) in left.notes {
+            if tried && time_is_up() {
+                return Err(Unsettled::OutOfTime);
+            }
+            let (_, batch) = cut_off_batch(daemon, project, Some(note_id), &note);
+            store.record_cut_off(&batch).map_err(Unsettled::Store)?;
+            tried = true;
+        }
+        // This page's notes are records now, so the next page starts after them.
+        if !left.more {
+            return match left.unreadable {
+                0 => Ok(()),
+                notes => Err(Unsettled::Unreadable(notes)),
+            };
+        }
+        if time_is_up() {
             return Err(Unsettled::OutOfTime);
         }
     }
-    match left.unreadable {
-        0 => Ok(()),
-        notes => Err(Unsettled::Unreadable(notes)),
-    }
+}
+
+/// What `evidence.list` and `sync.status` say about records this version can't read (decision
+/// 0012 rules 8, 10 and 12), or `None` when there are none.
+pub(crate) fn unreadable_records(records: u64) -> Option<String> {
+    (records > 0).then(|| {
+        format!(
+            "{records} evidence record(s) in .betterstudio/evidence.db can't be read by this \
+             version of BetterStudio, so they aren't listed or counted: a newer version saved \
+             them, or something else changed or added them."
+        )
+    })
 }
 
 /// The running note of the request `ctx` runs: its operation, the time and, when its input gives
@@ -548,10 +584,11 @@ fn noted(project: &Project, note: &RunningNote) -> Tested {
 }
 
 /// The record of a change whose outcome was never saved, in place of its running note `note_id`
-/// if that was saved (decision 0012 rule 12), and the batch that saves it: change state `unknown` (kind `modified`:
-/// whether it would have created the file isn't known), one check `readback`, `inconclusive`, with
-/// [`CUT_OFF_NOTE`], naming what [`noted`] says. Touching that marks older evidence of it
-/// `may_have_changed`, evidence saved after the change too, which errs on the safe side (rule 16).
+/// if that was saved (decision 0012 rule 12), and the batch that saves it: change state `unknown`
+/// (kind `modified`: whether it would have created the file isn't known), one check `readback`,
+/// `inconclusive`, with [`cut_off_note`], naming what [`noted`] says. Touching that marks older
+/// evidence of it `may_have_changed`, evidence saved after the change too, which errs on the safe
+/// side (rule 16).
 fn cut_off_batch(
     daemon: &DaemonState,
     project: &Project,
@@ -580,7 +617,7 @@ fn cut_off_batch(
             result: EvidenceResult::Inconclusive,
             expected: None,
             measured: None,
-            note: Some(CUT_OFF_NOTE.to_string()),
+            note: Some(cut_off_note(&note.started_at)),
         }],
         environment: environment(daemon),
     };

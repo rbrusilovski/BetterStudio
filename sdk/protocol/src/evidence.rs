@@ -7,6 +7,10 @@
 //!
 //! The record never holds script text, absolute paths or the OS user name: a file is named by
 //! its project-relative path and its content by its revision.
+//!
+//! Records travel in results, so a reader ignores fields it doesn't know (decision 0005 rule 7):
+//! an older client can read a newer daemon's record. Only the operation and resource references
+//! inside refuse them, as everywhere.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -70,9 +74,8 @@ impl EvidenceResult {
 /// compact JSON is longer than 1 KiB is stored as its digest, `{"sha256": <hex>, "bytes": <n>}`,
 /// by the rule 1.11 uses for long values (decision 0011 rule 12).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct EvidenceCheck {
-    /// The check's name, such as `text_matches`.
+    /// The check's name, such as `studio_text`.
     pub name: String,
     /// How the check came out.
     pub result: EvidenceResult,
@@ -89,7 +92,6 @@ pub struct EvidenceCheck {
 
 /// One thing a record tested, with the revision it was tested at (decision 0012 rule 2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct Tested {
     /// The resource tested.
     pub resource: ResourceRef,
@@ -99,14 +101,14 @@ pub struct Tested {
     /// The Studio window it was tested in, when it is a Studio resource.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub studio_id: Option<String>,
-    /// The project-relative path with `/`, when it is a file. Never an absolute path.
+    /// Its path: a file's, relative to the project folder with `/`, never absolute; or a Studio
+    /// instance's dot path, such as `ServerScriptService.Door`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
 }
 
 /// Where a record was made (decision 0012 rule 2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct EvidenceEnvironment {
     /// The daemon run that made the record.
     pub daemon_run: String,
@@ -119,7 +121,6 @@ pub struct EvidenceEnvironment {
 /// One evidence record (decision 0012 rule 2). Append-only: a record is never edited, only
 /// marked stale (see [`StaleMark`]) in the store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct EvidenceRecord {
     /// [`EVIDENCE_FORMAT_VERSION`].
     pub format_version: u32,
@@ -176,7 +177,6 @@ pub enum StaleReason {
 
 /// The mark that makes a record stale, for good (decision 0012 rule 9).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct StaleMark {
     /// Why it went stale.
     pub reason: StaleReason,
@@ -204,7 +204,7 @@ mod tests {
                 { "resource": { "kind": "file", "id": "src/a.luau" }, "revision": "r1", "path": "src/a.luau" }
             ],
             "checks": [
-                { "name": "text_matches", "result": "pass" }
+                { "name": "studio_text", "result": "pass" }
             ],
             "environment": { "daemon_run": "run-1", "betterstudio_version": "0.1.0", "os": "windows" }
         }))
@@ -254,14 +254,25 @@ mod tests {
     }
 
     #[test]
-    fn optional_fields_are_left_out_and_unknown_ones_refused() {
+    fn optional_fields_are_left_out_and_unknown_ones_ignored() {
         let value = serde_json::to_value(record()).unwrap();
         assert!(value.get("change").is_none());
         assert!(value["checks"][0].get("expected").is_none());
         assert!(value["tested"][0].get("studio_id").is_none());
+        // Decision 0005 rule 7: a reader ignores a field a newer daemon added, at every level.
         let mut extra = value;
-        extra["surprise"] = json!(true);
-        assert!(serde_json::from_value::<EvidenceRecord>(extra).is_err());
+        for place in ["", "/checks/0", "/tested/0", "/environment"] {
+            extra.pointer_mut(place).unwrap()["surprise"] = json!({ "a": [1, null] });
+        }
+        assert_eq!(
+            serde_json::from_value::<EvidenceRecord>(extra).unwrap(),
+            record()
+        );
+        let mark = json!({ "reason": "gone", "at": "2026-12-20T09:30:00.250Z", "surprise": 1 });
+        assert_eq!(
+            serde_json::from_value::<StaleMark>(mark).unwrap().reason,
+            StaleReason::Gone
+        );
     }
 
     #[test]

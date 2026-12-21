@@ -458,8 +458,9 @@ fn a_script_whose_studio_stays_unreachable_is_blocked() {
 
 // Decision 0012 rule 12: a change whose outcome was never saved, because the daemon stopped.
 
-const CUT_OFF_NOTE: &str =
-    "no outcome was saved for this change: the daemon stopped, or couldn't save it";
+/// The note of the record of a change [`left_by_an_earlier_run`].
+const CUT_OFF_NOTE: &str = "no outcome was saved for this change, started \
+     2026-12-20T09:00:00.000Z: the daemon stopped, or couldn't save it";
 
 /// The running note an earlier daemon run left when it stopped during `operation` (at the version
 /// the registry lists) on `path`, in [`STUDIO`].

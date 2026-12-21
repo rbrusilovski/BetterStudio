@@ -18,6 +18,7 @@ mod support;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use betterstudio_protocol::time::has_rfc3339_shape;
 use betterstudio_protocol::{ChangeState, ErrorCode, Status};
 use serde_json::{Value, json};
 use support::*;
@@ -46,10 +47,6 @@ fn world(env: &mut Env, holder: &Path) {
     env.set("BETTERSTUDIO_FAKE_STATE", holder.join("world.json"));
 }
 
-/// The note of a record whose change's outcome was never saved (decision 0012 rule 12).
-const CUT_OFF_NOTE: &str =
-    "no outcome was saved for this change: the daemon stopped, or couldn't save it";
-
 /// The one record `evidence list --json` shows for `folder`, which must be the record of a change
 /// of `operation` whose outcome was never saved, naming `resource` (`{kind, id}`).
 fn the_cut_off_record(env: &Env, folder: &Path, operation: &str, resource: Value) -> Value {
@@ -63,9 +60,16 @@ fn the_cut_off_record(env: &Env, folder: &Path, operation: &str, resource: Value
     assert_eq!(record["change"]["state"], "unknown", "{record:#}");
     assert_eq!(record["change"]["resource"], resource, "{record:#}");
     assert_eq!(record["tested"][0]["resource"], resource, "{record:#}");
+    // The note says when the change started (decision 0012 rule 12).
+    let note = record["checks"][0]["note"].as_str().expect("a note");
+    let started = note
+        .strip_prefix("no outcome was saved for this change, started ")
+        .and_then(|rest| rest.strip_suffix(": the daemon stopped, or couldn't save it"))
+        .unwrap_or_else(|| panic!("{note}"));
+    assert!(has_rfc3339_shape(started), "{note}");
     assert_eq!(
         record["checks"],
-        json!([{ "name": "readback", "result": "inconclusive", "note": CUT_OFF_NOTE }]),
+        json!([{ "name": "readback", "result": "inconclusive", "note": note }]),
         "{record:#}"
     );
     record

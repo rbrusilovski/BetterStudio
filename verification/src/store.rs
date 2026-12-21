@@ -30,6 +30,11 @@
 //!   deleted with its records or once it ended without changing anything. Another daemon run's
 //!   note is a change whose outcome was never saved ([`EvidenceStore::cut_off`]): the daemon
 //!   saves a record in its place, once ([`EvidenceStore::record_cut_off`], rule 12).
+//! - **Reading:** a record this build can't read (another format, one that breaks a rule every saved
+//!   record keeps, or a damaged one) is counted and left out, so it hides no other; asked for by
+//!   its ID it is [`StoreError::Unreadable`]. It can still be marked stale. The file travels with
+//!   the project folder, so what a record says is data: a forged row can't be told from a real one
+//!   (rule 16).
 //!
 //! Errors name `.betterstudio/evidence.db`, never an absolute path.
 
@@ -41,11 +46,12 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use betterstudio_protocol::{
-    EvidenceId, EvidenceRecord, EvidenceResult, Operation, ProjectId, ResourceRef, StaleMark,
-    StaleReason, Tested,
+    ChangeState, EVIDENCE_FORMAT_VERSION, EvidenceId, EvidenceRecord, EvidenceResult, Operation,
+    ProjectId, ResourceRef, StaleMark, StaleReason, Tested,
 };
 use rusqlite::{
-    Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior,
+    params,
 };
 use serde_json::Value;
 
@@ -73,13 +79,19 @@ const SCHEMA: &str = include_str!("schema.sql");
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 /// How often a waiting call tries the lock again.
 const BUSY_RETRY: Duration = Duration::from_millis(10);
+/// The most notes one [`EvidenceStore::cut_off`] gives, so a file full of them isn't loaded whole
+/// each time. Turning them into records takes as many calls as its time allows (decision 0012 rule
+/// 12), so this sets no limit of its own.
+pub const CUT_OFF_PAGE: usize = 100;
 /// The whole of `sqlite_schema` as one text: every column of every entry, quoted, so no two
 /// schemas give the same text.
 const SCHEMA_TEXT: &str = "SELECT group_concat(quote(type) || ' ' || quote(name) || ' ' || \
      quote(tbl_name) || ' ' || quote(sql), char(10) ORDER BY name) FROM sqlite_schema";
-/// The records [`Filter`] lets through, over `evidence e`: `?1` a result word, `?2` a folded file
-/// path, each `NULL` for any.
-const MATCHES: &str = "WHERE (?1 IS NULL OR e.result = ?1) AND (?2 IS NULL OR EXISTS \
+/// The records, as [`read_row`] reads them.
+const RECORDS: &str = "FROM evidence e LEFT JOIN stale s ON s.evidence = e.seq";
+/// Whether a [`Filter`] lets a record through, over `evidence e`: `?1` a result word, `?2` a folded
+/// file path, each `NULL` for any.
+const MATCHES: &str = "(?1 IS NULL OR e.result = ?1) AND (?2 IS NULL OR EXISTS \
      (SELECT 1 FROM tested t WHERE t.evidence = e.seq AND t.kind = 'file' AND t.resource = ?2))";
 
 /// One project's evidence store. Holds only where the file is and whose it is: each call opens
@@ -142,8 +154,13 @@ pub struct Filter {
 pub struct Page {
     /// The matching records, newest first, up to the filter's limit.
     pub entries: Vec<Stored>,
-    /// How many records match the filter, past the limit too.
+    /// How many records match the filter, past the limit too. One this build can't read isn't
+    /// counted: `unreadable` says how many of those there are.
     pub total: u64,
+    /// How many of the project's records, whatever the filter, this build can't read (decision
+    /// 0012 rule 8): their JSON isn't a record, they are in another format, they break a rule
+    /// every saved record keeps, or they name another ID than the one they were saved under.
+    pub unreadable: u64,
 }
 
 /// A change about to run (decision 0012 rule 12): saved before its handler starts and deleted
@@ -167,8 +184,12 @@ pub struct CutOff {
     /// The notes, oldest first, each with its ID.
     pub notes: Vec<(i64, RunningNote)>,
     /// How many more there are that can't be read, such as one something else wrote or damaged.
-    /// Nothing says what they changed, and BetterStudio leaves them there.
+    /// Nothing says what they changed, and BetterStudio leaves them there. With `more`, only those
+    /// among the notes read so far.
     pub unreadable: u64,
+    /// Whether notes were left out: one call gives at most [`CUT_OFF_PAGE`], and the next call,
+    /// once these are records, goes on after them.
+    pub more: bool,
 }
 
 /// What [`EvidenceStore::unknown_outcomes`] found.
@@ -179,6 +200,9 @@ pub struct Unconfirmed {
     pub count: u64,
     /// The newest of their IDs, newest first, at most as many as asked for.
     pub newest: Vec<EvidenceId>,
+    /// How many of the project's records this build can't read (as [`Page::unreadable`]). Any of
+    /// them may be of an unknown change, so with any, `count` is incomplete.
+    pub unreadable: u64,
 }
 
 /// Why the store couldn't be used. Its text names `.betterstudio/evidence.db`, never an absolute
@@ -197,6 +221,8 @@ pub enum StoreError {
     Damaged(String),
     /// The file is in this newer format.
     NewerFormat(i64),
+    /// This build can't read the one record asked for, and why. The file is otherwise usable.
+    Unreadable(String),
     /// Another connection held the file: the call waited 2 s in all for its lock.
     Busy,
     /// Anything else, such as a read-only or full disk, in words.
@@ -211,7 +237,10 @@ impl fmt::Display for StoreError {
                 "{SHOWN} wasn't opened: .betterstudio, the file or a file beside it is a link or \
                  the wrong kind of entry"
             ),
-            StoreError::WrongProject => write!(f, "{SHOWN} belongs to another project"),
+            StoreError::WrongProject => write!(
+                f,
+                "{SHOWN} belongs to another project; delete it to start this project's own evidence"
+            ),
             StoreError::Damaged(why) => write!(
                 f,
                 "{SHOWN} is damaged or isn't BetterStudio's ({why}); BetterStudio didn't repair, \
@@ -220,6 +249,10 @@ impl fmt::Display for StoreError {
             StoreError::NewerFormat(found) => write!(
                 f,
                 "{SHOWN} is in format {found}; this build reads format {FORMAT}"
+            ),
+            StoreError::Unreadable(why) => write!(
+                f,
+                "{SHOWN} holds this record in a form this version of BetterStudio can't read: {why}"
             ),
             StoreError::Busy => write!(
                 f,
@@ -372,10 +405,10 @@ impl EvidenceStore {
         tx.commit().map_err(sqlite_error)
     }
 
-    /// Every running note another daemon run than `daemon_run` left, oldest first, with its ID:
-    /// changes whose outcome was never saved, because that run stopped or couldn't save it. A
-    /// note that can't be read is counted and doesn't hide the others. Reads only, and never
-    /// creates the file.
+    /// The running notes other daemon runs than `daemon_run` left, oldest first, each with its ID:
+    /// changes whose outcome was never saved, because that run stopped or couldn't save it. At most
+    /// [`CUT_OFF_PAGE`] a call ([`CutOff::more`] says when there are more). A note that can't be
+    /// read is counted and doesn't hide the others. Reads only, and never creates the file.
     pub fn cut_off(&self, daemon_run: &str) -> Result<CutOff, StoreError> {
         let mut found = CutOff::default();
         let Some((mut conn, file)) = self.open_existing()? else {
@@ -396,7 +429,13 @@ impl EvidenceStore {
             })
             .map_err(sqlite_error)?;
         for row in rows {
-            match row.map_err(sqlite_error)? {
+            let row = row.map_err(sqlite_error)?;
+            // One row past a full page is enough to know there are more; SQLite reads no further.
+            if found.notes.len() == CUT_OFF_PAGE {
+                found.more = true;
+                break;
+            }
+            match row {
                 (id, Some(note)) => found.notes.push((id, note)),
                 (_, None) => found.unreadable += 1,
             }
@@ -406,52 +445,41 @@ impl EvidenceStore {
 
     /// The unmarked records recorded at or after `since` (RFC 3339, UTC) whose change's outcome
     /// is `unknown`: how many, and the newest `newest` of their IDs, newest first (decision 0012
-    /// rule 12). Never creates the file.
+    /// rule 12), with how many records can't be read, any of which may be one more. Never creates
+    /// the file.
     pub fn unknown_outcomes(&self, since: &str, newest: usize) -> Result<Unconfirmed, StoreError> {
-        let nothing = Unconfirmed {
+        let mut found = Unconfirmed {
             count: 0,
             newest: Vec::new(),
+            unreadable: 0,
         };
         let Some((mut conn, file)) = self.open_existing()? else {
-            return Ok(nothing);
+            return Ok(found);
         };
         let tx = conn.transaction().map_err(sqlite_error)?;
         if self.check(&tx, &file)? == Found::Empty {
-            return Ok(nothing);
+            return Ok(found);
         }
         // Both times are written by `betterstudio_protocol::time::rfc3339`, always the same
-        // width, so comparing them as text compares the times. A record whose JSON isn't valid
-        // counts as nothing here; reading it elsewhere reports the damage.
-        let mut statement = tx
-            .prepare(
-                "SELECT e.id FROM evidence e \
-                 WHERE NOT EXISTS (SELECT 1 FROM stale s WHERE s.evidence = e.seq) \
-                 AND CASE WHEN json_valid(e.record) \
-                     THEN json_extract(e.record, '$.change.state') = 'unknown' \
-                      AND json_extract(e.record, '$.recorded_at') >= ?1 \
-                     ELSE 0 END \
-                 ORDER BY e.seq DESC",
-            )
-            .map_err(sqlite_error)?;
-        let ids = statement
-            .query_map([since], |row| row.get::<_, String>(0))
-            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
-            .map_err(sqlite_error)?;
-        Ok(Unconfirmed {
-            count: u64::try_from(ids.len()).unwrap_or(u64::MAX),
-            newest: ids
-                .into_iter()
-                .take(newest)
-                .map(|id| {
-                    EvidenceId::parse(id).map_err(|_| {
-                        StoreError::Damaged("a stored record's ID can't be read".to_string())
-                    })
-                })
-                .collect::<Result<_, _>>()?,
-        })
+        // width, so comparing them as text compares the times.
+        let unreadable = each_record(&tx, None, None, |stored, _| {
+            let record = stored.record;
+            let unknown = record
+                .change
+                .is_some_and(|change| change.state == ChangeState::Unknown);
+            if unknown && stored.stale.is_none() && record.recorded_at.as_str() >= since {
+                found.count += 1;
+                if found.newest.len() < newest {
+                    found.newest.push(record.id);
+                }
+            }
+        })?;
+        found.unreadable = unreadable;
+        Ok(found)
     }
 
-    /// The record with `id`, or `None` when the store doesn't hold it. Never creates the file.
+    /// The record with `id`, or `None` when the store doesn't hold it; one this build can't read
+    /// is [`StoreError::Unreadable`]. Never creates the file.
     pub fn get(&self, id: &EvidenceId) -> Result<Option<Stored>, StoreError> {
         let Some((mut conn, file)) = self.open_existing()? else {
             return Ok(None);
@@ -460,65 +488,50 @@ impl EvidenceStore {
         if self.check(&tx, &file)? == Found::Empty {
             return Ok(None);
         }
-        let row: Option<(String, Option<String>)> = tx
-            .query_row(
-                "SELECT e.record, s.mark FROM evidence e LEFT JOIN stale s ON s.evidence = e.seq \
-                 WHERE e.id = ?1",
-                [id.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(sqlite_error)?;
-        row.map(|(record, mark)| stored(&record, mark.as_deref()))
-            .transpose()
+        tx.query_row(
+            &format!("SELECT e.id, e.record, s.mark {RECORDS} WHERE e.id = ?1"),
+            [id.as_str()],
+            read_row,
+        )
+        .optional()
+        .map_err(sqlite_error)?
+        .transpose()
+        .map_err(StoreError::Unreadable)
     }
 
-    /// The records that match `filter`, newest first. Never creates the file.
+    /// The records that match `filter`, newest first. One this build can't read is left out and
+    /// counted, and hides no other. Never creates the file.
     pub fn list(&self, filter: &Filter) -> Result<Page, StoreError> {
-        let nothing = Page {
+        let mut page = Page {
             entries: Vec::new(),
             total: 0,
+            unreadable: 0,
         };
         let Some((mut conn, file)) = self.open_existing()? else {
-            return Ok(nothing);
+            return Ok(page);
         };
         let tx = conn.transaction().map_err(sqlite_error)?;
         if self.check(&tx, &file)? == Found::Empty {
-            return Ok(nothing);
+            return Ok(page);
         }
         let result = filter.result.map(word).transpose()?;
         let file = filter.file.as_deref().map(fold_file);
-        let total: i64 = tx
-            .query_row(
-                &format!("SELECT count(*) FROM evidence e {MATCHES}"),
-                params![result, file],
-                |row| row.get(0),
-            )
-            .map_err(sqlite_error)?;
-        let mut statement = tx
-            .prepare(&format!(
-                "SELECT e.record, s.mark FROM evidence e LEFT JOIN stale s ON s.evidence = e.seq \
-                 {MATCHES} ORDER BY e.seq DESC LIMIT ?3"
-            ))
-            .map_err(sqlite_error)?;
-        let rows = statement
-            .query_map(params![result, file, filter.limit], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-            })
-            .map_err(sqlite_error)?;
-        let mut entries = Vec::new();
-        for row in rows {
-            let (record, mark) = row.map_err(sqlite_error)?;
-            entries.push(stored(&record, mark.as_deref())?);
-        }
-        Ok(Page {
-            entries,
-            total: u64::try_from(total).unwrap_or(0),
-        })
+        let limit = usize::try_from(filter.limit).unwrap_or(usize::MAX);
+        let unreadable = each_record(&tx, result, file, |stored, matches| {
+            if matches {
+                page.total += 1;
+                if page.entries.len() < limit {
+                    page.entries.push(stored);
+                }
+            }
+        })?;
+        page.unreadable = unreadable;
+        Ok(page)
     }
 
     /// Marks the record with `id` stale. A record already marked keeps its first mark, and an
-    /// ID the store doesn't hold marks nothing. Never creates the file.
+    /// ID the store doesn't hold marks nothing. It never reads the record, so one this build
+    /// can't read is marked too. Never creates the file.
     pub fn mark_stale(&self, id: &EvidenceId, mark: &StaleMark) -> Result<(), StoreError> {
         let Some((mut conn, file)) = self.open_existing()? else {
             return Ok(());
@@ -1020,23 +1033,80 @@ fn mark_json(mark: &StaleMark) -> Result<String, StoreError> {
         .map_err(|err| StoreError::Io(format!("a stale mark couldn't be written: {err}")))
 }
 
-/// A record and its mark, read back.
-fn stored(record: &str, mark: Option<&str>) -> Result<Stored, StoreError> {
-    let record = serde_json::from_str(record).map_err(|err| unreadable("record", &err))?;
+/// Gives `each` every record this build can read, newest first, and whether `result` (a word) and
+/// `file` (folded) let it through, `None` for any. Returns how many it can't read. All of them are
+/// read, whatever the filter: only reading one tells whether it can be.
+fn each_record(
+    tx: &Transaction<'_>,
+    result: Option<String>,
+    file: Option<String>,
+    mut each: impl FnMut(Stored, bool),
+) -> Result<u64, StoreError> {
+    let mut statement = tx
+        .prepare(&format!(
+            "SELECT e.id, e.record, s.mark, {MATCHES} {RECORDS} ORDER BY e.seq DESC"
+        ))
+        .map_err(sqlite_error)?;
+    let mut rows = statement
+        .query(params![result, file])
+        .map_err(sqlite_error)?;
+    let mut unreadable = 0;
+    while let Some(row) = rows.next().map_err(sqlite_error)? {
+        match read_row(row).map_err(sqlite_error)? {
+            Ok(stored) => each(stored, row.get(3).map_err(sqlite_error)?),
+            Err(_) => unreadable += 1,
+        }
+    }
+    Ok(unreadable)
+}
+
+/// A row of `e.id`, `e.record` and `s.mark`: the record and its mark, or why this build can't read
+/// them. The why never holds the stored text, which could be anything.
+fn read_row(row: &Row<'_>) -> rusqlite::Result<Result<Stored, String>> {
+    let not_utf8 = |_| "its text isn't UTF-8".to_string();
+    let (id, record, mark) = (row.get_ref(0)?, row.get_ref(1)?, row.get_ref(2)?);
+    Ok((|| {
+        stored(
+            id.as_str().map_err(not_utf8)?,
+            record.as_str().map_err(not_utf8)?,
+            mark.as_str_or_null().map_err(not_utf8)?,
+        )
+    })())
+}
+
+/// The record saved under `id` and its mark, or why this build can't read them (decision 0012
+/// rule 8). A file that came with its project can hold a record BetterStudio never made, so what
+/// every record it saves keeps is checked again here: the format, the rules of `validate()` and
+/// the ID. That doesn't tell a carefully forged record from a real one (rule 16).
+fn stored(id: &str, record: &str, mark: Option<&str>) -> Result<Stored, String> {
+    let record: EvidenceRecord =
+        serde_json::from_str(record).map_err(|err| not_json("it", &err))?;
+    if record.format_version != EVIDENCE_FORMAT_VERSION {
+        return Err(format!(
+            "it is in record format {}, and this version reads format {EVIDENCE_FORMAT_VERSION}",
+            record.format_version
+        ));
+    }
+    if record.id.as_str() != id {
+        return Err("it names another ID than the one it was saved under".to_string());
+    }
+    record
+        .validate()
+        .map_err(|rule| format!("it breaks a rule every saved record keeps ({rule})"))?;
     let stale = mark
         .map(serde_json::from_str)
         .transpose()
-        .map_err(|err| unreadable("stale mark", &err))?;
+        .map_err(|err| not_json("its stale mark", &err))?;
     Ok(Stored { record, stale })
 }
 
-/// A stored value that doesn't parse. Says where, not what: the text could be anything.
-fn unreadable(what: &str, err: &serde_json::Error) -> StoreError {
-    StoreError::Damaged(format!(
-        "a stored {what} can't be read, at line {} column {}",
+/// Stored JSON that isn't what it should be. Says where, not what: the text could be anything.
+fn not_json(what: &str, err: &serde_json::Error) -> String {
+    format!(
+        "{what} doesn't parse, at line {} column {}",
         err.line(),
         err.column()
-    ))
+    )
 }
 
 /// An OS error, in words. `io::Error`'s text never holds the path.
@@ -1602,7 +1672,8 @@ mod tests {
             store.list(&all()).unwrap(),
             Page {
                 entries: Vec::new(),
-                total: 0
+                total: 0,
+                unreadable: 0
             }
         );
         store.mark_stale(&id, &mark(StaleReason::Gone, AT)).unwrap();
@@ -1612,7 +1683,8 @@ mod tests {
             store.unknown_outcomes(AT, 5).unwrap(),
             Unconfirmed {
                 count: 0,
-                newest: Vec::new()
+                newest: Vec::new(),
+                unreadable: 0
             }
         );
         assert!(
@@ -1794,6 +1866,7 @@ mod tests {
                     (last, note(Some("src/b.luau"))),
                 ],
                 unreadable: 7,
+                more: false,
             }
         );
         // Its own run's notes aren't cut off, readable or not.
@@ -1846,6 +1919,178 @@ mod tests {
         let all = store.unknown_outcomes(since, 100).unwrap();
         assert_eq!(all.newest.len(), 7);
         assert_eq!(all.newest.last(), Some(&at_since.id));
+        assert_eq!(all.unreadable, 0);
+    }
+
+    #[test]
+    fn cut_off_reads_a_page_of_notes_at_a_time() {
+        let f = Fixture::new();
+        let store = f.store();
+        store.begin("run-1", &note(Some("src/first.luau"))).unwrap();
+        let mut raw = Connection::open(f.file()).unwrap();
+        let tx = raw.transaction().unwrap();
+        // Unreadable notes before the others don't fill the page, so they can't hide them.
+        for i in 0..CUT_OFF_PAGE + 5 {
+            tx.execute(
+                "INSERT INTO running (daemon_run, note) VALUES ('run-1', 'not json')",
+                [],
+            )
+            .unwrap();
+            let text = note_json(&note(Some(&format!("src/{i}.luau")))).unwrap();
+            tx.execute(
+                "INSERT INTO running (daemon_run, note) VALUES ('run-1', ?1)",
+                [text],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        drop(raw);
+        let page = store.cut_off("run-2").unwrap();
+        assert_eq!(page.notes.len(), CUT_OFF_PAGE);
+        assert!(page.more);
+        assert_eq!(page.notes[0].1.path.as_deref(), Some("src/first.luau"));
+        for (id, _) in &page.notes {
+            store.finish(*id).unwrap();
+        }
+        let rest = store.cut_off("run-2").unwrap();
+        assert_eq!(rest.notes.len(), 6, "the ones after the page");
+        assert!(!rest.more);
+        assert_eq!(rest.unreadable, u64::try_from(CUT_OFF_PAGE + 5).unwrap());
+    }
+
+    // Records this build can't read: a later version's, a damaged one or a planted one.
+
+    /// Adds a row to `evidence` by hand, saved under `id`, and one saying it tested the file
+    /// `src/a.luau`.
+    fn plant(raw: &Connection, id: &str, record: &str) {
+        raw.execute(
+            "INSERT INTO evidence (id, result, record) VALUES (?1, 'pass', ?2)",
+            [id, record],
+        )
+        .unwrap();
+        raw.execute(
+            "INSERT INTO tested (evidence, kind, resource, path) \
+             VALUES (last_insert_rowid(), 'file', 'src/a.luau', 'src/a.luau')",
+            [],
+        )
+        .unwrap();
+    }
+
+    /// Saves one good record of an unknown change, then plants a record with a field from a
+    /// later build, which this one ignores, and one unreadable record of each sort. Returns the
+    /// two good IDs, oldest first, and the unreadable ones with the text of why.
+    fn planted(f: &Fixture) -> (Vec<EvidenceId>, Vec<(EvidenceId, &'static str)>) {
+        let good = change_record(ChangeState::Unknown, AT);
+        f.store()
+            .record(&batch(vec![], vec![good.clone()]))
+            .unwrap();
+        let raw = Connection::open(f.file()).unwrap();
+        // `record` with `edit` applied to its JSON, saved under its own ID.
+        let edited = |edit: &dyn Fn(&mut Value)| {
+            let record = change_record(ChangeState::Unknown, AT);
+            let mut json = serde_json::to_value(&record).unwrap();
+            edit(&mut json);
+            plant(&raw, record.id.as_str(), &json.to_string());
+            record.id
+        };
+        let later = edited(&|json| json["from_a_later_build"] = json!({ "a": 1 }));
+        let mut bad = vec![
+            (
+                edited(&|json| json["format_version"] = json!(7)),
+                "format 7",
+            ),
+            (edited(&|json| json["tested"] = json!([])), "nothing_tested"),
+            (
+                edited(&|json| json["result"] = json!("pass")),
+                "result_not_worst_check",
+            ),
+            (edited(&|json| json["id"] = json!(new_id().as_str())), "ID"),
+            (edited(&|json| json["kind"] = json!("rumour")), "line"),
+        ];
+        // A mark that isn't one: whether the record is stale can't be read.
+        let marked = edited(&|_| {});
+        raw.execute(
+            "INSERT INTO stale (evidence, mark) SELECT seq, '{}' FROM evidence WHERE id = ?1",
+            [marked.as_str()],
+        )
+        .unwrap();
+        bad.push((marked, "line"));
+        // Text that isn't UTF-8.
+        let not_text = new_id();
+        raw.execute(
+            "INSERT INTO evidence (id, result, record) \
+             VALUES (?1, 'pass', CAST(x'7bff7d' AS TEXT))",
+            [not_text.as_str()],
+        )
+        .unwrap();
+        bad.push((not_text, "UTF-8"));
+        (vec![good.id, later], bad)
+    }
+
+    #[test]
+    fn a_record_it_cant_read_is_counted_and_hides_no_other() {
+        let f = Fixture::new();
+        let store = f.store();
+        let (good, bad) = planted(&f);
+        let ids = |page: &Page| -> Vec<EvidenceId> {
+            page.entries.iter().map(|s| s.record.id.clone()).collect()
+        };
+        let newest_first: Vec<EvidenceId> = good.iter().rev().cloned().collect();
+
+        let page = store.list(&all()).unwrap();
+        assert_eq!(ids(&page), newest_first);
+        assert_eq!(page.total, 2, "only records it can read");
+        assert_eq!(page.unreadable, 7);
+        // The project's unreadable records are counted whatever the filter and the limit.
+        let one = store
+            .list(&Filter {
+                file: Some("src/a.luau".to_string()),
+                result: None,
+                limit: 1,
+            })
+            .unwrap();
+        assert_eq!((ids(&one).len(), one.total, one.unreadable), (1, 2, 7));
+
+        let unknown = store.unknown_outcomes(AT, 5).unwrap();
+        assert_eq!(unknown.newest, newest_first);
+        assert_eq!((unknown.count, unknown.unreadable), (2, 7));
+
+        for (id, why) in &bad {
+            let err = store.get(id).unwrap_err();
+            assert!(matches!(err, StoreError::Unreadable(_)), "{why}: {err:?}");
+            let text = err.to_string();
+            assert!(text.contains(".betterstudio/evidence.db"), "{text}");
+            assert!(text.contains(why), "{why}: {text}");
+            // Never the stored text, which could say anything.
+            assert!(!text.contains("rumour"), "{text}");
+        }
+        for id in &good {
+            assert_eq!(store.get(id).unwrap().unwrap().record.id, *id);
+        }
+    }
+
+    #[test]
+    fn a_record_it_cant_read_can_still_be_marked() {
+        let f = Fixture::new();
+        let store = f.store();
+        let (_, bad) = planted(&f);
+        let marks = || -> i64 {
+            Connection::open(f.file())
+                .unwrap()
+                .query_row("SELECT count(*) FROM stale", [], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(marks(), 1, "the planted one");
+        store
+            .mark_stale(&bad[0].0, &mark(StaleReason::Gone, AT))
+            .unwrap();
+        assert_eq!(marks(), 2);
+        // A change to the file marks the rest that tested it, by the lookup rows alone: every
+        // record but the one marked, the one with the planted mark and the one with no lookup row.
+        store
+            .record(&batch(vec![file("src/a.luau")], vec![]))
+            .unwrap();
+        assert_eq!(marks(), 2 + 9 - 3);
     }
 
     // Review fixes carried from Task 3.
@@ -1880,34 +2125,6 @@ mod tests {
         // ERROR_SHARING_VIOLATION: someone holds it, and it stays.
         assert!(!pending_deletion(&io::Error::from_raw_os_error(32)));
         assert!(!pending_deletion(&io::Error::other("no code")));
-    }
-
-    #[test]
-    fn text_that_isnt_utf8_is_damaged() {
-        let f = Fixture::new();
-        let store = f.store();
-        let one = pass(vec![file("src/a.luau")]);
-        store.record(&batch(vec![], vec![one])).unwrap();
-        let raw = Connection::open(f.file()).unwrap();
-        raw.execute(
-            "INSERT INTO evidence (id, result, record) \
-             VALUES ('ev-planted', 'pass', CAST(x'7bff7d' AS TEXT))",
-            [],
-        )
-        .unwrap();
-        drop(raw);
-        for (call, result) in [
-            ("list", store.list(&all()).err()),
-            (
-                "get",
-                store.get(&EvidenceId::parse("ev-planted").unwrap()).err(),
-            ),
-        ] {
-            assert!(
-                matches!(result, Some(StoreError::Damaged(_))),
-                "{call}: {result:?}"
-            );
-        }
     }
 
     #[test]
@@ -1950,6 +2167,12 @@ mod tests {
 
         let other = EvidenceStore::at(&f.config(), &project("proj-b"));
         every_call_refuses(&other, &StoreError::WrongProject);
+        // A copied project meets this once it has its own ID: the text says what to do.
+        let text = StoreError::WrongProject.to_string();
+        assert!(
+            text.ends_with("delete it to start this project's own evidence"),
+            "{text}"
+        );
         assert_eq!(fs::read(f.file()).unwrap(), before);
     }
 
