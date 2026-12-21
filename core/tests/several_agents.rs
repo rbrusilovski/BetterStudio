@@ -10,6 +10,7 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::thread::{Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
@@ -561,4 +562,198 @@ fn a_script_write_replaced_while_it_waits_says_the_file_moved_on() {
         .find(|f| f["path"] == SCRIPT);
     assert_eq!(script.unwrap()["last_state"], "integrated", "{status:#?}");
     h.finish();
+}
+
+// ----- The storm -----
+
+/// What one agent did that counts, in the storm: a read, or an edit that landed.
+enum Event {
+    Read {
+        revision: u64,
+        values: Values,
+    },
+    Edit {
+        revision: u64,
+        property: &'static str,
+        value: Value,
+        /// The value the agent last saw there; `None` if it was told that it had changed since.
+        believed: Option<Value>,
+    },
+}
+
+type Values = BTreeMap<&'static str, Value>;
+
+const PROPERTIES: [&str; 3] = ["Transparency", "Reflectance", "MaterialVariant"];
+
+fn number(revision: &Value) -> u64 {
+    let last = revision.as_str().unwrap().rsplit(':').next().unwrap();
+    last.parse().unwrap()
+}
+
+/// One agent's part in the storm: `steps` reads and edits picked by `seed`, never naming a
+/// revision. Every value it writes is its own (`first`, `first + 1`, …), so an edit can be
+/// recognised. After a conflict it reads, as the report tells it to. Returns what it did, and how
+/// many edits were refused.
+fn rampage(agent: &Agent<'_>, steps: usize, seed: u64, first: usize) -> (Vec<Event>, usize) {
+    let mut state = seed;
+    let mut pick = |n: usize| {
+        // xorshift64
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let look = |known: &mut BTreeMap<&'static str, Option<Value>>| {
+        let seen = agent.read_output();
+        let values: Values = PROPERTIES
+            .map(|p| (p, seen["properties"][p].clone()))
+            .into();
+        *known = values.iter().map(|(p, v)| (*p, Some(v.clone()))).collect();
+        let revision = number(&seen["revision"]);
+        Event::Read { revision, values }
+    };
+    let mut known = BTreeMap::new();
+    let (mut events, mut refused) = (vec![look(&mut known)], 0);
+    for step in first..first + steps {
+        if pick(4) == 0 {
+            events.push(look(&mut known));
+            continue;
+        }
+        let property = PROPERTIES[pick(3)];
+        let value = match property {
+            "MaterialVariant" => json!(format!("m{step}")),
+            _ => json!(step as f64 / 1024.0),
+        };
+        let (result, _) = agent.edit(json!({ property: value }), None);
+        if result.status == Status::Failed {
+            stopped(&result);
+            refused += 1;
+            events.push(look(&mut known));
+            continue;
+        }
+        let revision = number(&json!(landed(&result)));
+        let believed = known.insert(property, Some(value.clone())).unwrap();
+        for other in PROPERTIES {
+            if other != property && !warned(&result, other).is_empty() {
+                known.insert(other, None);
+            }
+        }
+        events.push(Event::Edit {
+            revision,
+            property,
+            value,
+            believed,
+        });
+    }
+    (events, refused)
+}
+
+/// One storm: four agents, each with its own session, read and edit one instance at random, all at
+/// once. Then every edit is replayed in the order of its revision. Returns how many edits landed
+/// and how many were refused.
+fn storm(seed: u64) -> (usize, usize) {
+    const AGENTS: usize = 4;
+    const STEPS: usize = 12;
+    // Slow enough that edits land between a read's two calls, and reads while an edit runs.
+    let slow = "normal,answer_late=*:execute_luau:4,answer_late=*:search_game_tree:6";
+    let h = Harness::new(slow, &[]);
+    let looks_on = Agent::new(&h);
+    let before = looks_on.read_output();
+    let done = std::thread::scope(|s| {
+        let h = &h;
+        let agents = (0..AGENTS).map(|n| {
+            s.spawn(move || {
+                let seed = seed * 0x9E37_79B9 + n as u64 + 1;
+                rampage(&Agent::new(h), STEPS, seed, 1 + n * STEPS)
+            })
+        });
+        let agents: Vec<_> = agents.collect();
+        let done = agents.into_iter().map(|a| a.join().unwrap());
+        done.collect::<Vec<_>>()
+    });
+    let refused = done.iter().map(|(_, refused)| refused).sum();
+    let events: Vec<Event> = done.into_iter().flat_map(|(events, _)| events).collect();
+
+    let mut edits = BTreeMap::new();
+    for event in &events {
+        if let Event::Edit { revision, .. } = event {
+            assert!(edits.insert(*revision, event).is_none(), "seed {seed}");
+        }
+    }
+    // The instance after no edit, after the first, after the first two, …
+    let first: Values = PROPERTIES
+        .map(|p| (p, before["properties"][p].clone()))
+        .into();
+    let mut states = vec![first];
+    for edit in edits.values() {
+        let Event::Edit {
+            property,
+            value,
+            believed,
+            ..
+        } = edit
+        else {
+            unreachable!()
+        };
+        let mut state = states.last().unwrap().clone();
+        let replaced = state.insert(*property, value.clone());
+        assert!(
+            believed.is_none() || *believed == replaced,
+            "seed {seed}: {property} was {replaced:?}, its agent believed {believed:?}, and it \
+             overwrote it without being told"
+        );
+        states.push(state);
+    }
+    for event in &events {
+        if let Event::Read { revision, values } = event {
+            let done = edits.range(..=revision).count();
+            let running = states.get(done + 1);
+            assert!(
+                states[done] == *values || running == Some(values),
+                "seed {seed}: revision {revision} read as {values:?}, but it was {:?}",
+                states[done]
+            );
+        }
+    }
+    let now = looks_on.read_output();
+    for (property, value) in states.last().unwrap() {
+        assert_eq!(now["properties"][property], *value, "seed {seed}");
+    }
+    let lines = h.log.lines();
+    let marks: Vec<&String> = lines
+        .iter()
+        .filter(|l| [TEMPLATE, ANSWERED].contains(&l.as_str()))
+        .collect();
+    assert_eq!(marks.len(), 2 * edits.len(), "seed {seed}: each sent once");
+    let in_turn = |pair: &[&String]| pair[0] == TEMPLATE && pair[1] == ANSWERED;
+    assert!(marks.chunks(2).all(in_turn), "seed {seed}: two overlapped");
+    h.finish();
+    (edits.len(), refused)
+}
+
+/// Rules 1, 3, 4 and 7 under load: four agents read and edit one instance at random, all at once,
+/// none ever naming a revision.
+///
+/// - No edit replaces a value its agent hadn't seen, unless it had been told that it changed.
+/// - Every read shows the instance as it was at the revision it gives, or with the edit then
+///   running: never half of one and half of another, never an old value under a new revision.
+/// - Every edit that lands is sent once, no two at a time, and the last ones are what is there.
+///
+/// `BETTERSTUDIO_STORM_SEED` runs one storm with a seed of your own.
+#[test]
+fn a_storm_of_agents_loses_no_edit_and_overwrites_nothing_unheard() {
+    let seeds = match std::env::var("BETTERSTUDIO_STORM_SEED") {
+        Ok(seed) => vec![seed.parse().expect("a number above 0")],
+        Err(_) => vec![1, 2, 3],
+    };
+    let done: Vec<(usize, usize)> = std::thread::scope(|s| {
+        let storms: Vec<_> = seeds
+            .iter()
+            .map(|&seed| s.spawn(move || storm(seed)))
+            .collect();
+        storms.into_iter().map(|s| s.join().unwrap()).collect()
+    });
+    println!("edits landed and refused, per storm: {done:?}");
+    assert!(done.iter().all(|(landed, _)| *landed > 0), "{done:?}");
+    assert!(done.iter().any(|(_, refused)| *refused > 0), "{done:?}");
 }

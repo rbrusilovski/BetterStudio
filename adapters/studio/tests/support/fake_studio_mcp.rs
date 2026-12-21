@@ -54,10 +54,10 @@
 //!   `;` written for `, ` (so `Size=4;1;2` is `"4, 1, 2"`). For roadmap 1.10 (calls that overlap), a
 //!   scenario may add `answer_late=<n>:<tool>:<ms>` (repeatable): the `n`th `tools/call` of that
 //!   tool in this process, counted from 1, is worked out at once and answered `ms` later, while
-//!   the fake goes on answering other calls, as Studio's own server does; it logs `answered late
-//!   <tool>` just before that answer goes out. And `never_answer=<n>:<tool>` (repeatable): that
-//!   call is worked out and never answered, while others are; it logs `never answered <tool>`. Both
-//!   take `tools/list` as a `<tool>` too.
+//!   the fake goes on answering other calls, as Studio's own server does (`*` for `<n>` is every
+//!   call of it); it logs `answered late <tool>` just before that answer goes out. And
+//!   `never_answer=<n>:<tool>` (repeatable): that call is worked out and never answered, while
+//!   others are; it logs `never answered <tool>`. Both take `tools/list` as a `<tool>` too.
 //!   `work_late=<n>:<tool>:<ms>` (repeatable) is a call Studio only gets to `ms` after it arrived:
 //!   it is worked out then, on the world as it is then, and logs `worked late <tool>`; meanwhile
 //!   the fake goes on. `slow_start_ms=<n>` waits before it answers `initialize`. A scenario may
@@ -284,6 +284,9 @@ struct Fake {
     /// Where `work_late` sends a call once its time has come.
     later: std::sync::mpsc::Sender<Event>,
 }
+
+/// Every call, where an option counts calls from 1.
+const EVERY: usize = 0;
 
 /// An answer held back while the fake goes on answering others (roadmap 1.10).
 #[derive(Debug, Clone)]
@@ -1383,7 +1386,7 @@ impl Options {
     fn held(&self, tool: &str, nth: usize) -> Option<Held> {
         self.held
             .iter()
-            .find(|(n, held)| *n == nth && held.tool == tool)
+            .find(|(n, held)| (*n == nth || *n == EVERY) && held.tool == tool)
             .map(|(_, held)| held.clone())
     }
 
@@ -1455,9 +1458,12 @@ impl Options {
                 let (n, tool, ms) = (field(), field().to_string(), field());
                 let after = std::time::Duration::from_millis(ms.parse().expect(usage));
                 let after = Some(after);
-                options
-                    .held
-                    .push((n.parse().expect(usage), Held { tool, after }));
+                let n = if n == "*" {
+                    EVERY
+                } else {
+                    n.parse().expect(usage)
+                };
+                options.held.push((n, Held { tool, after }));
             } else if let Some(at) = part.strip_prefix("work_late=") {
                 let usage = "work_late=<n>:<tool>:<milliseconds>";
                 let mut fields = at.split(':');
