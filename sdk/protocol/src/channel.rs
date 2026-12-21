@@ -101,6 +101,11 @@ pub struct Hello {
     #[serde(default)]
     #[schemars(extend("uniqueItems" = true))]
     pub scope: Vec<ResourceRef>,
+    /// The session replaces one whose connection broke (decision 0014 rule 11). What the agent had
+    /// read in that one is gone with it, so in this one its edits that name no revision are refused
+    /// until it has read the instance again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reopened: bool,
 }
 
 impl Hello {
@@ -113,6 +118,7 @@ impl Hello {
             project_root: project_root.into(),
             access,
             scope: Vec::new(),
+            reopened: false,
         }
     }
 
@@ -711,7 +717,17 @@ mod tests {
         let hello = Hello::new(client(), "/work/game", AccessLevel::ReadWrite);
         let text = serde_json::to_string(&hello).unwrap();
         assert!(text.contains(r#""type":"hello""#), "{text}");
+        assert!(
+            !text.contains("reopened"),
+            "only said when it is so: {text}"
+        );
         assert_eq!(Hello::from_json(&text).unwrap(), hello);
+        let hello = Hello {
+            reopened: true,
+            ..hello
+        };
+        let text = serde_json::to_string(&hello).unwrap();
+        assert_eq!(Hello::from_json(&text).unwrap(), hello, "{text}");
     }
 
     #[test]

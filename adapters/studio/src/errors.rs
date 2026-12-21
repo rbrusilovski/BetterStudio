@@ -61,7 +61,7 @@ pub fn from_call_error(e: &CallError) -> OperationError {
         CallError::Timeout { stage, after } => error(
             ErrorCode::Timeout,
             format!(
-                "Studio's MCP server didn't answer {} within {} s; BetterStudio stopped it and will start it again on the next request.",
+                "Studio's MCP server didn't answer {} within {} s; BetterStudio starts a new one for the next request.",
                 stage_name(*stage),
                 after.as_secs()
             ),
@@ -85,6 +85,15 @@ pub fn from_call_error(e: &CallError) -> OperationError {
             ),
             json!({ "stage": stage_name(*stage), "reason": "deadline" }),
             true,
+        ),
+        CallError::Unreadable { stage, detail } => error(
+            ErrorCode::CapabilityUnavailable,
+            format!(
+                "Studio's MCP server answered {} with something BetterStudio can't read ({detail}).",
+                stage_name(*stage)
+            ),
+            json!({ "stage": stage_name(*stage), "reason": "unreadable_answer" }),
+            false,
         ),
         CallError::Rejected { stage, message } => error(
             ErrorCode::CapabilityUnavailable,
@@ -545,7 +554,8 @@ pub struct Conflicted {
     pub path: String,
     /// The instance as a resource: `studio_instance`.
     pub resource: ResourceRef,
-    /// The request's `expected_revision`, if any.
+    /// The revision the write was based on: the request's `expected_revision`, or what stands in
+    /// for it (decision 0014 rule 7), if any.
     pub expected: Option<Revision>,
     /// The instance's current revision, when this run tracks it.
     pub current: Option<Revision>,
@@ -586,12 +596,13 @@ pub fn daemon_restarted(subject: &Conflicted) -> OperationError {
     ))
 }
 
-/// A write to an instance this run has no baseline for (0007 rule 9): nothing was sent. The
-/// message covers both ways to get here: never read in this daemon run, or read and its
-/// baseline dropped since (a conflict, a lost Studio; Rik's macOS live run, step 1 note).
+/// A write to an instance this run has no baseline for (0007 rule 9): nothing was sent. The message
+/// covers every way to get here: not read in this daemon run when the write came (decision 0014
+/// rule 7), not read since the agent's session was replaced (rule 11), or read and its baseline
+/// dropped since (a conflict, a lost Studio; Rik's macOS live run, step 1 note).
 pub fn no_baseline(subject: &Conflicted) -> OperationError {
     subject.report(ConflictReason::NoBaseline).into_error(format!(
-        "BetterStudio has no current read of {} in this Studio to compare with: it hasn't read it in this daemon run, or it dropped that read after a conflict or after losing the Studio. So it can't tell whether a write would overwrite someone else's change, and nothing was written. Read it again with studio.read, then write with the revision that read gives.",
+        "BetterStudio has no read of {} in this Studio to compare with: it hasn't read it in this daemon run, or hadn't when this write came; your connection was replaced since you read it; or it dropped that read after a conflict or after losing the Studio. So it can't tell whether a write would overwrite someone else's change, and nothing was written. Read it again with studio.read, then write with the revision that read gives.",
         subject.path
     ))
 }
@@ -626,7 +637,7 @@ fn other_changed(names: &[&str]) -> (Vec<String>, String) {
 pub fn revision_mismatch(subject: &Conflicted, others: &[&str]) -> OperationError {
     let (names, more) = other_changed(others);
     let what = if subject.expected.is_some() {
-        "is at another revision than the request expected"
+        "is at another revision than this write was based on"
     } else {
         "changed since BetterStudio last read it"
     };
@@ -648,7 +659,7 @@ pub fn history_gone(subject: &Conflicted) -> OperationError {
         .report(ConflictReason::RevisionMoved)
         .with_cause("history_gone")
         .into_error(format!(
-            "{} is at another revision than the request expected, and BetterStudio no longer keeps that revision's values, so it can't tell which properties changed since. Nothing was written. Read it again with studio.read.",
+            "{} is at another revision than this write was based on, and BetterStudio no longer keeps that revision's values, so it can't tell which properties changed since. Nothing was written. Read it again with studio.read.",
             subject.path
         ))
 }
@@ -665,7 +676,7 @@ pub fn properties_changed(
     let names: Vec<&str> = properties.iter().map(|p| p.property.as_str()).collect();
     let (others, more) = other_changed(others);
     let message = format!(
-        "{} changed on {} since the revision the request expected, so nothing was written. Read it again with studio.read.{more}",
+        "{} changed on {} since the revision this write was based on, so nothing was written. Read it again with studio.read.{more}",
         names.join(", "),
         subject.path
     );
@@ -949,7 +960,7 @@ mod tests {
         let with = revision_mismatch(&subject(), &["Color"]);
         assert!(
             with.message
-                .starts_with("Workspace.Part is at another revision than the request expected"),
+                .starts_with("Workspace.Part is at another revision than this write was based on"),
             "{}",
             with.message
         );
@@ -968,7 +979,7 @@ mod tests {
             without.message
         );
         assert!(
-            !without.message.contains("the request expected"),
+            !without.message.contains("this write was based on"),
             "{}",
             without.message
         );

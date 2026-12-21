@@ -3,9 +3,9 @@
 //!
 //! The order of work, which is the point of this module:
 //!
-//! 1. This adapter isn't already running tests in that Studio. From here to the end the run holds
-//!    the connection (`Held`), so no other operation's call reaches Studio during the playtest: a
-//!    read that names no data model is answered by the running game.
+//! 1. This adapter isn't already running tests in that Studio. From here to the end the run holds it
+//!    (`Held`), so no other operation's call reaches it during the playtest: a read that names no
+//!    data model is answered by the running game.
 //! 2. Studio lists it in `Edit` mode, with a local file named like a fixture copy, and its marker
 //!    names a `fixture-place/` version (0001 R28). A playtest runs a game's own code.
 //! 3. The list is asked again as the last call before the start. "Game Started" is also the answer
@@ -35,7 +35,7 @@ use crate::StudioAdapter;
 use crate::connection::{CallError, Held, Stage, ToolReply, deadline};
 use crate::contract::Feature;
 use crate::errors::{self, ReplyContext, ReplyKind};
-use crate::probe::{InstanceState, StudioDetails};
+use crate::probe::{InstanceState, StudioDetails, StudioInstance};
 use crate::read::check_text;
 use crate::tools::StudioTool;
 use crate::write::{in_phase, maybe_sent};
@@ -60,6 +60,11 @@ const LUAU_SECONDS: u64 = 25;
 /// The least time left in which a start is sent. Studio takes 2 to 3 s to start a playtest, so one
 /// sent later would only be cut off.
 const START_NEEDS: Duration = Duration::from_secs(5);
+
+/// How long a run waits for the other calls to its Studio that are out (decision 0014 rule 4). Studio
+/// answers in well under a second, so one that takes longer hangs, and everyone who comes after the
+/// run would wait for it too.
+const CALLS_END: Duration = Duration::from_secs(5);
 
 /// How long one stop may take to answer (Studio's took about 1 s), so a server that hangs leaves
 /// time to ask a new one.
@@ -218,10 +223,9 @@ impl StudioAdapter {
         }
         // Held until this returns, so a second run can't start, or stop, this one's playtest.
         let _claim = self.claim_playtest(studio_id)?;
-        let stage = Stage::Call(StudioTool::ListRobloxStudios);
-        let mut held = tokio::select! {
-            held = self.connection().hold(stage) => {
-                held.map_err(|e| errors::from_call_error(&e))?
+        let held = tokio::select! {
+            held = self.connection().hold(studio_id, CALLS_END) => {
+                held.ok_or_else(|| errors::studio_busy(studio_id))?
             }
             () = self.winding_down() => return Err(errors::tests_cut_short(studio_id)),
         };
@@ -229,17 +233,17 @@ impl StudioAdapter {
         // The checks, the start and the tests get the deadline less the time kept for stopping.
         let budget = self.connection().config().playtest_stop_budget;
         let tests_end = deadline::phase_end().map(|end| end.checked_sub(budget).unwrap_or(end));
-        let played = in_phase(tests_end, self.play_and_test(&mut held, studio_id)).await;
+        let played = in_phase(tests_end, self.play_and_test(&held, studio_id)).await;
         match played {
             Ok((place, counted)) => {
-                let playtest = self.stop_playtest(&mut held, studio_id, budget).await;
+                let playtest = self.stop_playtest(&held, studio_id, budget).await;
                 Ok(finished(studio_id, place, counted, playtest))
             }
             Err(Cut::NotStarted(error)) => Err(error),
             Err(Cut::Over(error)) => Err(ran(error)),
             Err(Cut::MayBePlaying(error)) => {
                 let error = ran(error);
-                match self.stop_playtest(&mut held, studio_id, budget).await {
+                match self.stop_playtest(&held, studio_id, budget).await {
                     PlaytestEnd::LeftRunning => Err(errors::with_playtest_left_running(error)),
                     _ => Err(error),
                 }
@@ -265,7 +269,7 @@ impl StudioAdapter {
     /// The checks, the start and the tests: everything before the stop.
     async fn play_and_test(
         &self,
-        held: &mut Held<'_>,
+        held: &Held<'_>,
         studio_id: &str,
     ) -> Result<(StudioDetails, Counted), Cut> {
         let place = self
@@ -277,47 +281,69 @@ impl StudioAdapter {
         Ok((place, counted))
     }
 
+    /// Refuses a run that waiting can't help: the tools aren't as built against, the Studio isn't
+    /// open, or its place is no fixture copy. The daemon asks before the run waits for its turn
+    /// (decision 0014 rule 4), so that one in a real game hears it at once and holds nobody up. A
+    /// Studio that is playing or doesn't answer is no reason: that may be another run, which ends.
+    pub async fn refuse_tests_early(
+        &self,
+        request: &RunTestsRequest,
+    ) -> Result<(), OperationError> {
+        check_text("studio_id", &request.studio_id, 256)?;
+        self.check_tools().await?;
+        let studio = self.listed(&request.studio_id).await?;
+        let known = studio.answers && studio.state == InstanceState::Ready;
+        if known && !studio.has_fixture_copy_open() {
+            return Err(errors::not_a_fixture(&request.studio_id));
+        }
+        Ok(())
+    }
+
     /// Refuses unless the tools are as built against, and Studio has a fixture copy open in Edit
     /// mode. The list is asked before the place is read, so a refusal costs no `execute_luau`, and
     /// again after it, so nothing but the start comes after the last look at the mode.
     async fn check_can_play(
         &self,
-        held: &mut Held<'_>,
+        held: &Held<'_>,
         studio_id: &str,
     ) -> Result<StudioDetails, OperationError> {
-        let contract = held
-            .contract()
-            .await
-            .map_err(|e| errors::from_call_error(&e))?;
-        if !contract.allows(Feature::RunTests) {
-            return Err(errors::feature_off(Feature::RunTests, &contract));
-        }
-        self.check_listed(held, studio_id).await?;
-        let read = self.studio_details(held, studio_id).await;
+        self.check_tools().await?;
+        self.check_listed(studio_id).await?;
+        let read = self.details_as(Some(held), studio_id).await;
         let place = match (read.value, read.error) {
             (Some(details), _) if is_fixture_copy(&details) => details,
             (Some(_), _) | (None, None) => return Err(errors::not_a_fixture(studio_id)),
             (None, Some(error)) => return Err(error),
         };
-        self.check_listed(held, studio_id).await?;
+        self.check_listed(studio_id).await?;
         Ok(place)
     }
 
+    /// Refuses unless the tools are as built against (0007 rule 5).
+    async fn check_tools(&self) -> Result<(), OperationError> {
+        let contract = self.connection().contract().await;
+        let contract = contract.map_err(|e| errors::from_call_error(&e))?;
+        if !contract.allows(Feature::RunTests) {
+            return Err(errors::feature_off(Feature::RunTests, &contract));
+        }
+        Ok(())
+    }
+
+    /// `studio_id` as Studio lists it, or the reason why nobody can say.
+    async fn listed(&self, studio_id: &str) -> Result<StudioInstance, OperationError> {
+        let listed = self.list_instances(Some(studio_id)).await;
+        if let Some(error) = listed.error {
+            return Err(error);
+        }
+        let mut studios = listed.value.into_iter().flatten();
+        studios
+            .find(|s| s.studio_id == studio_id)
+            .ok_or_else(|| errors::studio_not_listed(studio_id))
+    }
+
     /// Refuses unless Studio lists `studio_id` in Edit mode with a local fixture copy open.
-    async fn check_listed(
-        &self,
-        held: &mut Held<'_>,
-        studio_id: &str,
-    ) -> Result<(), OperationError> {
-        let listed = self.list_instances(held, Some(studio_id)).await;
-        let studios = match (listed.value, listed.error) {
-            (Some(studios), _) => studios,
-            (None, Some(error)) => return Err(error),
-            (None, None) => Vec::new(),
-        };
-        let Some(studio) = studios.iter().find(|s| s.studio_id == studio_id) else {
-            return Err(errors::studio_not_listed(studio_id));
-        };
+    async fn check_listed(&self, studio_id: &str) -> Result<(), OperationError> {
+        let studio = self.listed(studio_id).await?;
         if studio.state == InstanceState::Starting {
             return Err(errors::place_not_open(studio_id));
         }
@@ -337,7 +363,7 @@ impl StudioAdapter {
     }
 
     /// Starts the playtest, unless there is no time left for one or BetterStudio is stopping.
-    async fn start_playtest(&self, held: &mut Held<'_>, studio_id: &str) -> Result<(), Cut> {
+    async fn start_playtest(&self, held: &Held<'_>, studio_id: &str) -> Result<(), Cut> {
         if self.is_winding_down() {
             return Err(Cut::NotStarted(errors::tests_cut_short(studio_id)));
         }
@@ -348,7 +374,9 @@ impl StudioAdapter {
         }
         let reply = match self.start_stop_play(held, studio_id, true).await {
             Ok(reply) => reply,
-            Err(e) if maybe_sent(&e) => return Err(Cut::MayBePlaying(errors::from_call_error(&e))),
+            Err(e) if maybe_sent(StudioTool::StartStopPlay, &e) => {
+                return Err(Cut::MayBePlaying(errors::from_call_error(&e)));
+            }
             Err(e) => return Err(Cut::NotStarted(errors::from_call_error(&e))),
         };
         let kind = errors::reply_kind(&reply);
@@ -380,7 +408,7 @@ impl StudioAdapter {
 
     /// Runs the template in the playtest. Asked to stop meanwhile (`Self::winding_down`), it leaves
     /// the tests where they are: stopping the playtest ends them.
-    async fn run_template(&self, held: &mut Held<'_>, studio_id: &str) -> Result<Counted, Cut> {
+    async fn run_template(&self, held: &Held<'_>, studio_id: &str) -> Result<Counted, Cut> {
         let seconds = deadline::time_left().map_or(LUAU_SECONDS, |left| {
             left.as_secs().saturating_sub(1).clamp(1, LUAU_SECONDS)
         });
@@ -411,7 +439,7 @@ impl StudioAdapter {
 
     async fn start_stop_play(
         &self,
-        held: &mut Held<'_>,
+        held: &Held<'_>,
         studio_id: &str,
         start: bool,
     ) -> Result<ToolReply, CallError> {
@@ -428,7 +456,7 @@ impl StudioAdapter {
     /// good, none can be.
     async fn stop_playtest(
         &self,
-        held: &mut Held<'_>,
+        held: &Held<'_>,
         studio_id: &str,
         budget: Duration,
     ) -> PlaytestEnd {
@@ -439,7 +467,7 @@ impl StudioAdapter {
                 let done = answer.is_ok_and(|r| !r.is_error && r.text.trim() == "Game Stopped");
                 if done {
                     for _ in 0..MODE_TRIES {
-                        if self.lists_edit(held, studio_id).await {
+                        if self.lists_edit(studio_id).await {
                             return true;
                         }
                         if !self.pause().await {
@@ -462,8 +490,8 @@ impl StudioAdapter {
     }
 
     /// Whether Studio lists `studio_id` in Edit mode now.
-    async fn lists_edit(&self, held: &mut Held<'_>, studio_id: &str) -> bool {
-        let listed = self.list_instances(held, None).await.value;
+    async fn lists_edit(&self, studio_id: &str) -> bool {
+        let listed = self.list_instances(None).await.value;
         listed
             .unwrap_or_default()
             .iter()
@@ -747,6 +775,23 @@ mod tests {
             is_error: false,
             text: v.to_string(),
         }
+    }
+
+    /// Lists overlap with a run (decision 0014 rule 4), and one from before the note may have seen
+    /// Edit because the start hadn't got that far.
+    #[test]
+    fn only_a_later_list_shows_that_a_playtest_left_running_is_over() {
+        let a = StudioAdapter::from_env();
+        let before = Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        a.note_left_running("s");
+        a.forget_left_running("s", before);
+        assert!(a.was_left_running("s"));
+        std::thread::sleep(Duration::from_millis(2));
+        a.forget_left_running("other", Instant::now());
+        assert!(a.was_left_running("s"));
+        a.forget_left_running("s", Instant::now());
+        assert!(!a.was_left_running("s"));
     }
 
     #[test]

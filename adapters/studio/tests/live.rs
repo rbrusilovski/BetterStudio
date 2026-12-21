@@ -351,6 +351,71 @@ async fn live_smoke() {
     live.finish().await;
 }
 
+/// Reads at once on the adapter's one connection (decision 0014 rule 1): four instances, each read
+/// twice, first one after another, then all at once, five rounds of both. Every answer must be the
+/// right instance's, with the values the first read of it gave, and at once must be faster.
+#[tokio::test]
+#[ignore = "needs live Studio"]
+async fn live_reads_side_by_side() {
+    let mut live = Live::start("live_reads_side_by_side").await;
+    let paths = ["RoundTrip", "Awkward", "Door", "FixtureSpawn"];
+    let paths = paths.map(|name| format!("Workspace.FixtureLab.{name}"));
+    let mut first = Vec::new();
+    for path in &paths {
+        first.push(live.read(path).await.expect("read it once"));
+    }
+    let asked: Vec<usize> = (0..paths.len()).chain(0..paths.len()).collect();
+    let right = |answers: Vec<Result<ReadOutput, OperationError>>| {
+        for (&n, answer) in asked.iter().zip(answers) {
+            let answer = answer.expect("read");
+            assert_eq!(answer.path, first[n].path);
+            assert_eq!(answer.unique_id, first[n].unique_id);
+            assert_eq!(answer.properties, first[n].properties, "{}", paths[n]);
+            assert_eq!(answer.revision, first[n].revision, "nothing changed");
+        }
+    };
+    let (mut in_turn, mut at_once) = (Vec::new(), Vec::new());
+    for _ in 0..5 {
+        let t = Instant::now();
+        let mut answers = Vec::new();
+        for &n in &asked {
+            answers.push(live.read(&paths[n]).await);
+        }
+        in_turn.push(ms(t));
+        right(answers);
+        let t = Instant::now();
+        let ask = |i: usize| live.read(&paths[asked[i]]);
+        let (a, b, c, d, e, f, g, h) = tokio::join!(
+            ask(0),
+            ask(1),
+            ask(2),
+            ask(3),
+            ask(4),
+            ask(5),
+            ask(6),
+            ask(7)
+        );
+        at_once.push(ms(t));
+        right(vec![a, b, c, d, e, f, g, h]);
+    }
+    live.evidence.set("reads_per_round", json!(asked.len()));
+    live.evidence.set("in_turn_ms", json!(in_turn));
+    live.evidence.set("at_once_ms", json!(at_once));
+    let starts = live.adapter.server_starts();
+    live.evidence.set("server_starts", json!(starts));
+    assert_eq!(starts, 1);
+    let median = |rounds: &mut Vec<u64>| {
+        rounds.sort_unstable();
+        rounds[rounds.len() / 2]
+    };
+    let (in_turn, at_once) = (median(&mut in_turn), median(&mut at_once));
+    assert!(
+        at_once < in_turn,
+        "{at_once} ms at once, {in_turn} ms in turn"
+    );
+    live.finish().await;
+}
+
 /// The live tool list against the checked-in snapshot. On a mismatch, writes the diff and a
 /// regenerated snapshot to the evidence folder (never to `contract/`) and fails.
 #[tokio::test]

@@ -9,14 +9,14 @@
 //!
 //! 1. [`ConflictReport::reason`] says why the operation stopped (one of [`ConflictReason`]'s
 //!    closed list), and `cause`, when present, the finer reason the path gave before 1.7.
-//! 2. `expected_revision` is what the request expected, `current_revision` what is there now
-//!    (each when known). For a Studio instance, `properties` lists each property the write named
-//!    with its `baseline` (the last read) and `live` (what Studio has now) values; for
-//!    `revision_moved` with `cause` `properties_changed`, each written property that changed
-//!    between the two revisions, with its value at each (decision 0011 rule 10), and
-//!    `other_changed` names the properties that changed but weren't written. For a script,
-//!    `script` names the file, the Studio script it maps to and Studio's text revision
-//!    (`studio:sha256:<hex>`), never any text.
+//! 2. `expected_revision` is the revision the operation was checked from (the request's, or what
+//!    stood in for it when it named none), `current_revision` what is there now (each when known).
+//!    For a Studio instance, `properties` lists each property the write named with its `baseline`
+//!    (the last read) and `live` (what Studio has now) values; for `revision_moved` with `cause`
+//!    `properties_changed`, each written property that changed between the two revisions, with its
+//!    value at each (decision 0011 rule 10), and `other_changed` names the properties that changed
+//!    but weren't written. For a script, `script` names the file, the Studio script it maps to and
+//!    Studio's text revision (`studio:sha256:<hex>`), never any text.
 //! 3. [`ConflictReport::next`] is the read-only operation that settles it, with its input: run
 //!    it, decide, and send the change again with the revisions that read returned
 //!    (`expected_revision`, and for a script `expected_studio_revision`).
@@ -36,15 +36,17 @@ use crate::ids::Revision;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConflictReason {
-    /// `revision_moved`: the request's `expected_revision` is from this daemon run but isn't the
-    /// instance's current revision, and the operation can't go ahead on the current one: for
-    /// `studio.set_properties` v2 (decision 0011 rule 6), a property it sets changed since
-    /// (`cause` `properties_changed`), the revision is no longer kept (`history_gone`), or the
-    /// request asked for `conflict_scope` `instance` (`revision_mismatch`). Settled by
-    /// `studio.read`.
+    /// `revision_moved`: the revision the operation was checked from (the report's
+    /// `expected_revision`) is from this daemon run but isn't the instance's current revision, and
+    /// the operation can't go ahead on the current one: for `studio.set_properties` v2 (decision
+    /// 0011 rule 6), a property it sets changed since (`cause` `properties_changed`), the revision
+    /// is no longer kept (`history_gone`), or the request asked for `conflict_scope` `instance`
+    /// (`revision_mismatch`). Settled by `studio.read`.
     RevisionMoved,
     /// `no_baseline`: this daemon run has never read the instance (or its baseline was dropped),
-    /// so nothing can be compared. Settled by `studio.read`.
+    /// or the request names no revision and either nobody had read the instance when it arrived, or
+    /// its session replaced one whose connection broke and hasn't read it (decision 0014 rules 7
+    /// and 11). So nothing can be compared. Settled by `studio.read`.
     NoBaseline,
     /// `daemon_restarted`: the `expected_revision` names another daemon run; nothing from then
     /// is known. Settled by `studio.read`.
@@ -65,7 +67,9 @@ pub enum ConflictReason {
     /// with other text. Settled by `sync.read_script`.
     StudioHasScript,
     /// `file_changed`: the file's revision isn't the request's `expected_revision` (or it exists
-    /// and none was given, or doesn't and one was). Settled by `sync.read_script`.
+    /// and none was given, or doesn't and one was); or, with `cause` `while_waiting`, the file was
+    /// written and then changed again before Studio got this text (decision 0014 rule 10). Settled
+    /// by `sync.read_script`.
     FileChanged,
 }
 
@@ -205,8 +209,11 @@ pub struct ConflictReport {
     /// The dot path a Studio write named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// What the agent expected: the request's `expected_revision`, or the file revision the file
-    /// check expected.
+    /// The revision the operation was checked from: the request's `expected_revision`, or the file
+    /// revision the file check expected. For an edit that named none (decision 0014 rule 7), the
+    /// one its session was last given for the instance, or, if it was given none, the one the
+    /// instance had when the edit arrived. For `file_changed` with `cause` `while_waiting`, the
+    /// revision the write itself left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<Revision>,
     /// The instance's or file's revision now, when known.

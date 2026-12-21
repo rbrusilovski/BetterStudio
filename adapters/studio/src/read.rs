@@ -8,10 +8,10 @@
 //! A read of an instance **in doubt** (decision 0010 rules 10 and 11) also says what happened to
 //! the write whose outcome was unknown: each property it sent `landed`, `not_landed` or was
 //! `changed_by_someone_else` (`settled`), and the mark is cleared. A sent value still at its
-//! baseline settles only when the read starts at least `settle_after` (5 s) after the cut-off,
-//! since a cut-off write can land a moment after an early read (D4); sooner, the read settles
-//! nothing and warns. A read of the same `uniqueId` in the same Studio settles a lost entry the
-//! same way.
+//! baseline settles only when the read starts at least `settle_after` (5 s) after the cut-off, and
+//! after the server the write was sent to has gone (decision 0014 rule 2), since a cut-off write
+//! can land a moment after an early read (D4); sooner, the read settles nothing and warns. A read
+//! of the same `uniqueId` in the same Studio settles a lost entry the same way.
 //!
 //! `studio.read` v2 (decision 0011 rule 11) also says **what** changed: `changed_properties`
 //! lists, through the one diff helper ([`crate::diff`]), each property that changed since the
@@ -21,8 +21,15 @@
 //! daemon run's) is a normal answer, `since_revision_unknown: true`, never an error. Every value
 //! in the list goes through the 1 KiB digest rule ([`crate::diff::digest_long_value`]). The read
 //! compares and records under one hold of the revisions lock.
+//!
+//! With several agents at work (decision 0014 rules 3 and 8), "last read" is the agent's own:
+//! [`StudioAdapter::read_for`] compares with the revision that agent was last given, whoever
+//! recorded what is there now. And since reads and edits overlap, another agent's edit may be
+//! recorded between a read's look at the instance and its own record: a read overtaken that way
+//! looks again ([`LOOKS`]), so an old value is never recorded as a new change.
 
-use std::time::Instant;
+use std::sync::MutexGuard;
+use std::time::{Duration, Instant};
 
 use betterstudio_protocol::{
     OperationError, ResourceId, ResourceKind, ResourceRef, Revision, Warning,
@@ -32,12 +39,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::StudioAdapter;
+use crate::agent::AgentRevisions;
+use crate::connection::{Answer, deadline};
 use crate::contract::Feature;
 use crate::diff::{self, Changed};
 use crate::errors::{self, ReplyContext, ReplyKind};
 use crate::luau;
-use crate::revisions::{InDoubt, InstanceKey, SentProperty};
+use crate::revisions::{InDoubt, InstanceKey, Revisions, SentProperty};
 use crate::tools::StudioTool;
+
+/// The most times one read looks at its instance when other agents' reads and edits overtake it
+/// (decision 0014 rule 3). An edit's readback does the same.
+pub(crate) const LOOKS: usize = 3;
 
 /// What `studio.read` takes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -111,18 +124,23 @@ pub struct ReadOutput {
     pub properties: Map<String, Value>,
     /// The instance's revision after this read (0007 rule 9).
     pub revision: Revision,
-    /// Whether this run had read it before and found other values this time.
+    /// Whether it changed since this session was last given its revision, by a read or by its own
+    /// edit; for a session that never was, whether this daemon run had read it before and found
+    /// other values this time (decision 0014 rule 8). Also `true` when nobody can tell
+    /// (`since_revision_unknown`).
     pub changed_since_last_read: bool,
     /// The properties that changed, sorted by name, each with its value before and after
-    /// (decision 0011 rule 11). Without `since_revision`: since the previous baseline, present
-    /// exactly when `changed_since_last_read` is true, covering the whole instance even when
-    /// `properties` names only some. With `since_revision`: since that revision, present when
-    /// anything changed since it. Values longer than 1 KiB are a SHA-256 digest (rule 12).
+    /// (decision 0011 rule 11). Without `since_revision`: what `changed_since_last_read` is about,
+    /// covering the whole instance even when `properties` names only some. With `since_revision`:
+    /// since that revision, present when anything changed since it. Values longer than 1 KiB are a
+    /// SHA-256 digest (rule 12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_properties: Option<Vec<PropertyChange>>,
     /// Present, as `true`, only when the request's `since_revision` isn't in this instance's
     /// history (aged out, from before a dropped baseline, another instance's or another daemon
-    /// run's): nothing can be compared with it, so there is no `changed_properties`.
+    /// run's), or the request named none and that goes for the revision this session was last
+    /// given, or what its agent saw went with a session that this one replaced (decision 0014 rule
+    /// 11): nothing can be compared with it, so there is no `changed_properties`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub since_revision_unknown: bool,
     /// The instance as a resource: kind `studio_instance`.
@@ -204,8 +222,12 @@ fn settle(
     record: &InDoubt,
     properties: &Map<String, Value>,
     started: Instant,
-    settle_after: std::time::Duration,
+    patience: &Patience,
 ) -> Option<Settled> {
+    // A look from before the write was cut off may have seen Studio before the write reached it.
+    if started < record.cut_off {
+        return None;
+    }
     let settled: Vec<SettledProperty> = record
         .properties
         .iter()
@@ -220,8 +242,7 @@ fn settle(
             }
         })
         .collect();
-    let early = started.saturating_duration_since(record.cut_off) < settle_after;
-    if early
+    if patience.early(record, started)
         && settled
             .iter()
             .any(|p| p.outcome == SettleOutcome::NotLanded)
@@ -236,15 +257,40 @@ fn settle(
     })
 }
 
-/// The warning of a read too early to settle `record`.
-fn too_early(path: &str, record: &InDoubt, settle_after: std::time::Duration) -> Warning {
-    let left = settle_after.saturating_sub(record.cut_off.elapsed());
-    Warning {
-        message: format!(
-            "An earlier write to {path} was cut off and its outcome is unknown, and Studio still shows a value it sent at the old value; a cut-off write can still land a moment later, so this read settles nothing and {path} stays in doubt. Read it again in {:.1} s or later.",
-            left.as_secs_f64()
-        ),
-        resource: None,
+/// When a cut-off write that Studio doesn't show may be said not to have landed (decision 0010 rule
+/// 10): `after` it was cut off, and after the last server that was given up on had gone, since one
+/// that still runs may yet hand it to Studio (decision 0014 rule 2).
+struct Patience {
+    after: Duration,
+    /// [`crate::connection::Connection::quiet_since`].
+    quiet_since: Option<Instant>,
+}
+
+impl Patience {
+    /// The moment from which `after` counts for `record`; `None` while a server given up on runs.
+    fn from(&self, record: &InDoubt) -> Option<Instant> {
+        self.quiet_since.map(|quiet| quiet.max(record.cut_off))
+    }
+
+    /// Whether a look that began at `started` was too early to say that `record`'s write didn't
+    /// land.
+    fn early(&self, record: &InDoubt, started: Instant) -> bool {
+        self.from(record)
+            .is_none_or(|from| started.saturating_duration_since(from) < self.after)
+    }
+
+    /// The warning of a read too early to settle `record`.
+    fn warning(&self, path: &str, record: &InDoubt) -> Warning {
+        let left = self
+            .from(record)
+            .map_or(self.after, |from| self.after.saturating_sub(from.elapsed()));
+        Warning {
+            message: format!(
+                "An earlier write to {path} was cut off and its outcome is unknown, and Studio still shows a value it sent at the old value; a cut-off write can still land a moment later, so this read settles nothing and {path} stays in doubt. Read it again in {:.1} s or later.",
+                left.as_secs_f64()
+            ),
+            resource: None,
+        }
     }
 }
 
@@ -263,6 +309,18 @@ pub fn instance_resource(
             errors::invalid_input(format!("The studio_id or path can't name a resource: {e}."))
         })?,
     })
+}
+
+/// How the adapter names an instance read with this `uniqueId` (or none), path and class (0007
+/// rule 8).
+fn key_of(unique_id: Option<&str>, path: &str, class: &str) -> InstanceKey {
+    match unique_id {
+        Some(uid) => InstanceKey::UniqueId(uid.to_string()),
+        None => InstanceKey::PathClass {
+            path: path.to_string(),
+            class: class.to_string(),
+        },
+    }
 }
 
 /// One instance as `inspect_instance` describes it.
@@ -362,6 +420,16 @@ pub(crate) fn check_text(field: &str, value: &str, max: usize) -> Result<(), Ope
     Ok(())
 }
 
+/// What a read saw, with the revisions lock still held, so nothing can be recorded between the
+/// check that it wasn't overtaken and its own record.
+struct Look<'a> {
+    instance: Inspected,
+    key: InstanceKey,
+    /// When this look started.
+    started: Instant,
+    revisions: MutexGuard<'a, Revisions>,
+}
+
 impl StudioAdapter {
     /// Reads one instance (`studio.read`).
     pub async fn read(&self, request: &ReadRequest) -> Result<ReadOutput, OperationError> {
@@ -374,7 +442,75 @@ impl StudioAdapter {
         &self,
         request: &ReadRequest,
     ) -> Result<(ReadOutput, Vec<Warning>), OperationError> {
-        let started = Instant::now();
+        self.read_as(request, None).await
+    }
+
+    /// [`Self::read_reporting`] for one of several agents (decision 0014 rule 8): it says what
+    /// changed since `agent` was last given the instance's revision, and gives it this one.
+    pub async fn read_for(
+        &self,
+        request: &ReadRequest,
+        agent: &AgentRevisions,
+    ) -> Result<(ReadOutput, Vec<Warning>), OperationError> {
+        let (output, warnings) = self.read_as(request, Some(agent)).await?;
+        let key = key_of(
+            output.unique_id.as_deref(),
+            &output.path,
+            &output.class_name,
+        );
+        let revision = output.revision.clone();
+        agent.tell(&output.studio_id, &output.path, key, revision);
+        Ok((output, warnings))
+    }
+
+    /// Looks at the instance at `path`, again if something newer than what this look saw was
+    /// recorded meanwhile (decision 0014 rule 3). One overtaken [`LOOKS`] times answers with what
+    /// was recorded last: it was recorded while this read ran, so it is as good an answer as
+    /// another look.
+    async fn look(&self, studio_id: &str, path: &str) -> Result<Look<'_>, OperationError> {
+        let mut looks = 0;
+        loop {
+            looks += 1;
+            let started = Instant::now();
+            let mark = self.revisions().mark();
+            let mut instance = self.inspect(studio_id, path).await?;
+            self.confirm_unique(studio_id, &instance).await?;
+            let mut key = key_of(
+                instance.unique_id.as_deref(),
+                &instance.path,
+                &instance.class,
+            );
+            let revisions = self.revisions();
+            let (at, seen) = (&instance.path, &instance.properties);
+            if let Some((newer, recorded)) = revisions.newer(studio_id, &key, at, seen, mark) {
+                if looks < LOOKS {
+                    continue;
+                }
+                key = newer;
+                instance = Inspected {
+                    unique_id: match &key {
+                        InstanceKey::UniqueId(uid) => Some(uid.clone()),
+                        InstanceKey::PathClass { .. } => None,
+                    },
+                    path: recorded.path,
+                    class: recorded.class,
+                    properties: Map::clone(&recorded.baseline),
+                };
+            }
+            return Ok(Look {
+                instance,
+                key,
+                started,
+                revisions,
+            });
+        }
+    }
+
+    async fn read_as(
+        &self,
+        request: &ReadRequest,
+        agent: Option<&AgentRevisions>,
+    ) -> Result<(ReadOutput, Vec<Warning>), OperationError> {
         check_text("studio_id", &request.studio_id, 256)?;
         check_text("path", &request.path, 1024)?;
         for p in request.properties.iter().flatten() {
@@ -391,8 +527,15 @@ impl StudioAdapter {
             return Err(errors::feature_off(Feature::Read, &contract));
         }
 
-        let instance = self.inspect(studio_id, &request.path).await?;
-        self.confirm_unique(studio_id, &instance).await?;
+        // The read compares and records under one hold of the revisions lock (decision 0011
+        // rule 11), so an in-doubt mark set between its check and its `observe` can't be cleared
+        // unsettled. Nothing below awaits.
+        let Look {
+            instance,
+            key,
+            started,
+            mut revisions,
+        } = self.look(studio_id, &request.path).await?;
 
         let properties = match &request.properties {
             None => instance.properties.clone(),
@@ -409,28 +552,16 @@ impl StudioAdapter {
             }
         };
 
-        let key = match &instance.unique_id {
-            Some(uid) => InstanceKey::UniqueId(uid.clone()),
-            None => InstanceKey::PathClass {
-                path: instance.path.clone(),
-                class: instance.class.clone(),
-            },
-        };
         let resource = instance_resource(studio_id, &key)?;
-        let settle_after = self.connection().config().settle_after;
+        let patience = Patience {
+            after: self.connection().config().settle_after,
+            quiet_since: self.connection().quiet_since(),
+        };
         let mut warnings = Vec::new();
         let mut settled = None;
-        // The read compares and records under one hold of the revisions lock (decision 0011
-        // rule 11), so an in-doubt mark set between its check and its `observe` can't be cleared
-        // unsettled. Nothing below awaits.
-        let mut revisions = self.revisions();
-        // An in-doubt instance tracked at this path isn't the one found: it was replaced, so its
-        // write can't be settled and goes to the lost list (decision 0010 rule 10).
-        if let Some((old, tracked)) = revisions.find_path(studio_id, &instance.path)
-            && old != key
-            && tracked.in_doubt.is_some()
-            && revisions.replaced(studio_id, &old)
-        {
+        // Another instance tracked at this path was replaced. If it was in doubt, its write can't
+        // be settled and goes to the lost list (decision 0010 rule 10).
+        if revisions.found_at(studio_id, &key, &instance.path) {
             warnings.push(Warning {
                 message: format!(
                     "An earlier write to the instance that was at {} has an unknown outcome, and another instance is there now, so that write can't be settled: it is on the lost list.",
@@ -446,25 +577,40 @@ impl StudioAdapter {
                 .map_at(studio_id, &key, r)
                 .map(|m| diff::diff(m, &instance.properties))
         });
-        let since_revision_unknown = matches!(since, Some(None));
-        // Since the previous baseline, when there is one.
-        let since_baseline = revisions
-            .current(studio_id, &key)
-            .map(|t| diff::diff(&t.baseline, &instance.properties));
-        let changed_properties = |since_baseline: Option<Changed>| match since.clone() {
-            Some(since) => since.and_then(listed),
-            None => since_baseline.and_then(listed),
+        // Since this agent was last given the instance's revision (decision 0014 rule 8): what
+        // changed, or `None` when nobody can say, because the history no longer holds that revision
+        // (it has aged out, or the baseline was dropped), or because what the agent was given went
+        // with an earlier session (rule 11). An agent that was given none, or none of this
+        // instance, compares with the previous baseline, if any.
+        let told = agent
+            .and_then(|agent| agent.told(studio_id, &instance.path))
+            .filter(|told| told.key == key);
+        let since_last = if let Some(told) = told {
+            revisions
+                .map_at(studio_id, &key, &told.revision)
+                .map(|then| diff::diff(then, &instance.properties))
+        } else if agent.is_some_and(AgentRevisions::has_started_over) {
+            None
+        } else {
+            let previous = revisions.current(studio_id, &key);
+            Some(previous.map_or_else(Changed::default, |t| {
+                diff::diff(&t.baseline, &instance.properties)
+            }))
         };
+        let changed_since_last_read = since_last.as_ref().is_none_or(|c| !c.is_empty());
+        let since = since.unwrap_or(since_last);
+        let since_revision_unknown = since.is_none();
+        let changed_properties = since.and_then(listed);
         let record = revisions
             .current(studio_id, &key)
             .and_then(|t| t.in_doubt.clone());
         let mut lost = None;
         if let Some(record) = record {
-            match settle(&record, &instance.properties, started, settle_after) {
+            match settle(&record, &instance.properties, started, &patience) {
                 Some(done) => settled = Some(done),
                 None => {
                     // Too early: nothing is settled, and the kept revision stands.
-                    warnings.push(too_early(&instance.path, &record, settle_after));
+                    warnings.push(patience.warning(&instance.path, &record));
                     let revision = revisions
                         .current(studio_id, &key)
                         .expect("just found")
@@ -473,10 +619,8 @@ impl StudioAdapter {
                     drop(revisions);
                     let output = ReadOutput {
                         studio_id: studio_id.to_string(),
-                        changed_since_last_read: since_baseline
-                            .as_ref()
-                            .is_some_and(|c| !c.is_empty()),
-                        changed_properties: changed_properties(since_baseline),
+                        changed_since_last_read,
+                        changed_properties,
                         since_revision_unknown,
                         revision,
                         path: instance.path,
@@ -502,10 +646,10 @@ impl StudioAdapter {
         if let Some(lost) = lost {
             // The same Studio and uniqueId again: the lost write is settled like an in-doubt one
             // (decision 0010 rule 11), or, if this read is too early, is in doubt again.
-            match settle(&lost.record, &instance.properties, started, settle_after) {
+            match settle(&lost.record, &instance.properties, started, &patience) {
                 Some(done) => settled = Some(done),
                 None => {
-                    warnings.push(too_early(&instance.path, &lost.record, settle_after));
+                    warnings.push(patience.warning(&instance.path, &lost.record));
                     revisions.mark_in_doubt(studio_id, &key, lost.record);
                 }
             }
@@ -518,11 +662,8 @@ impl StudioAdapter {
             unique_id: instance.unique_id,
             properties,
             revision: observed.revision,
-            changed_since_last_read: observed.changed_since_last_read,
-            // `observe` found a change exactly when the diff since the baseline isn't empty.
-            changed_properties: changed_properties(
-                since_baseline.filter(|_| observed.changed_since_last_read),
-            ),
+            changed_since_last_read,
+            changed_properties,
             since_revision_unknown,
             resource,
             settled,
@@ -539,12 +680,12 @@ impl StudioAdapter {
         path: &str,
         args: Map<String, Value>,
     ) -> Result<String, OperationError> {
-        let reply = self
+        let answer = self
             .connection()
             .call(tool, args)
             .await
             .map_err(|e| errors::from_call_error(&e))?;
-        self.reply_text(tool, studio_id, path, reply)
+        self.reply_text(tool, studio_id, path, answer)
     }
 
     /// A read tool's reply as text, or the error it stands for, dropping the Studio's baselines
@@ -554,19 +695,29 @@ impl StudioAdapter {
         tool: StudioTool,
         studio_id: &str,
         path: &str,
-        reply: crate::ToolReply,
+        answer: Answer,
     ) -> Result<String, OperationError> {
         let cx = ReplyContext {
             studio_id: Some(studio_id),
             path: Some(path),
         };
-        if let Some(e) = errors::from_reply(tool, &reply, cx) {
-            if errors::studio_gone(errors::reply_kind(&reply)) {
-                self.revisions().drop_studio(studio_id);
-            }
+        if let Some(e) = errors::from_reply(tool, &answer.reply, cx) {
+            self.drop_if_gone(&answer, studio_id);
             return Err(e);
         }
-        Ok(reply.text)
+        Ok(answer.reply.text)
+    }
+
+    /// Drops the Studio's baselines when `answer` says that it isn't there (0007 rule 6), unless
+    /// the answer may only have missed it (decision 0014 rule 2). Asked and dropped under one hold
+    /// of the revisions lock: whoever hears from the Studio records it after that.
+    pub(crate) fn drop_if_gone(&self, answer: &Answer, studio_id: &str) {
+        if errors::studio_gone(errors::reply_kind(&answer.reply)) {
+            let mut revisions = self.revisions();
+            if !answer.may_have_missed(studio_id) {
+                revisions.drop_studio(studio_id);
+            }
+        }
     }
 
     pub(crate) async fn inspect(
@@ -588,16 +739,34 @@ impl StudioAdapter {
         path: &str,
     ) -> Result<Option<Inspected>, OperationError> {
         let tool = StudioTool::InspectInstance;
-        let reply = self
+        let answer = self
             .connection()
             .call(tool, inspect_args(studio_id, path))
             .await
             .map_err(|e| errors::from_call_error(&e))?;
-        if errors::reply_kind(&reply) == ReplyKind::InstanceNotFound {
+        if errors::reply_kind(&answer.reply) == ReplyKind::InstanceNotFound {
             return Ok(None);
         }
-        let text = self.reply_text(tool, studio_id, path, reply)?;
+        let text = self.reply_text(tool, studio_id, path, answer)?;
         parse_inspect(&text, studio_id, path).map(Some)
+    }
+
+    /// [`Self::inspect`], and once more, on a new server, if the server went away under it. Calls
+    /// share it, so another agent's call may have taken it down (decision 0014 rule 2).
+    pub(crate) async fn inspect_through(
+        &self,
+        studio_id: &str,
+        path: &str,
+    ) -> Result<Inspected, OperationError> {
+        let seen = self.inspect(studio_id, path).await;
+        let least = self.connection().config().min_call_time;
+        let again = seen.as_ref().is_err_and(errors::connection_broke)
+            && !self.connection().is_stopping()
+            && deadline::time_left().is_none_or(|left| left >= least);
+        if again {
+            return self.inspect(studio_id, path).await;
+        }
+        seen
     }
 
     /// Confirms with `search_game_tree` that the instance's path names exactly one instance

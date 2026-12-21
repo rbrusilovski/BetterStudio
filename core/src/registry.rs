@@ -2,6 +2,7 @@
 //! list and the typed handler the dispatcher calls (spec §13.3, decision 0006 rule 9).
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use betterstudio_protocol::schema::{input_schema, output_schema};
 use betterstudio_protocol::{
@@ -11,13 +12,14 @@ use betterstudio_protocol::{
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::paths::{ProjectRoots, ScopedPath};
 use crate::permissions;
 use crate::project::Project;
 use crate::session::{ControlConnection, Session};
 use crate::state::DaemonState;
+use crate::turns::{NoTurn, Turn};
 
 /// What an operation says about itself; the registry adds the schemas and the derived fields to
 /// make its [`OperationDescriptor`].
@@ -221,6 +223,82 @@ impl Context<'_> {
         } else {
             Err(permissions::path_outside_scope(&path, input))
         }
+    }
+}
+
+/// How long a live edit has to wait before its result says so.
+const LONG_WAIT: Duration = Duration::from_secs(1);
+
+/// A Studio's edit turn (decision 0014 rule 4). Hold it for as long as the edit or test run goes.
+#[derive(Debug)]
+pub struct EditTurn<'a> {
+    _turn: Turn<'a, String>,
+    waited: Duration,
+}
+
+impl EditTurn<'_> {
+    /// Says so when the edit waited long for its turn, so its agent knows why it was slow.
+    pub fn warning(&self) -> Option<Warning> {
+        (self.waited >= LONG_WAIT).then(|| Warning {
+            message: format!(
+                "This waited {:.1} s for its turn: live edits and test runs in one Studio go one at \
+                 a time, and another was running.",
+                self.waited.as_secs_f64()
+            ),
+            resource: None,
+        })
+    }
+}
+
+impl Context<'_> {
+    /// `studio_id`'s edit turn, for an operation that runs Luau in that Studio's edit data model
+    /// or takes the Studio over (decision 0014 rules 4 and 5). Waits in line behind the edits that
+    /// came before, for at most a third of the time the operation has left, so what remains is
+    /// enough to run in. If the turn doesn't come, nothing was sent, and the same request may be
+    /// sent again: `timeout`, or `not_connected` once the daemon is stopping.
+    pub fn edit_turn(&self, studio_id: &str) -> Result<EditTurn<'_>, OperationError> {
+        let arrived = Instant::now();
+        let turn = self
+            .daemon
+            .edit_turns()
+            .take(studio_id.to_string(), crate::deadline::turn_ends())
+            .map_err(|why| no_edit_turn(why, studio_id, arrived.elapsed()))?;
+        Ok(EditTurn {
+            _turn: turn,
+            waited: arrived.elapsed(),
+        })
+    }
+}
+
+fn no_edit_turn(why: NoTurn, studio_id: &str, waited: Duration) -> OperationError {
+    let (code, message) = match why {
+        NoTurn::TimedOut => (
+            ErrorCode::Timeout,
+            format!(
+                "another live edit or test run in this Studio was still going after {:.1} s, so this \
+                 one was never sent: they go one at a time in a Studio, in the order they came. \
+                 Send it again; if that keeps happening, studio.probe says whether Studio still \
+                 answers",
+                waited.as_secs_f64()
+            ),
+        ),
+        NoTurn::Closed => (
+            ErrorCode::NotConnected,
+            "the daemon is stopping, so this live edit, still waiting for its turn, was never \
+             sent; start the daemon again, then send it again"
+                .to_string(),
+        ),
+    };
+    OperationError {
+        code,
+        message,
+        resource: None,
+        details: Some(json!({
+            "reason": "edit_turn",
+            "studio_id": studio_id,
+            "waited_ms": waited.as_millis() as u64,
+        })),
+        retriable: true,
     }
 }
 

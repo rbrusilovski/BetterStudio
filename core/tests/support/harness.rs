@@ -153,18 +153,7 @@ impl Harness {
             StudioHost::new(StudioAdapter::new(config))
         };
         let sessions = Arc::new(SessionTable::new());
-        let opened = Arc::new(Project::open(project.path()).unwrap());
-        let session = sessions
-            .open(
-                opened,
-                AccessLevel::ReadWrite,
-                vec![],
-                ClientInfo {
-                    name: "harness-test".into(),
-                    version: "0.0.0".into(),
-                },
-            )
-            .unwrap();
+        let session = open_session(&sessions, project.path());
         let state = DaemonState::with_studio(sessions, host);
         let mut dispatcher =
             Dispatcher::with_state(Registry::builtin(), state, DEFAULT_IDEMPOTENCY_CAP);
@@ -187,12 +176,27 @@ impl Harness {
         self.run_with(name, json!({ "input": input }))
     }
 
+    /// Another agent's session on the same project (roadmap 1.10).
+    pub fn another_session(&self) -> Arc<Session> {
+        open_session(self.dispatcher.state().sessions(), self.project.path())
+    }
+
     /// [`Harness::run`], with `extra` envelope fields (`input` among them).
     pub fn run_with(&self, name: &str, extra: Value) -> (OperationResult, Duration) {
+        self.run_as(&self.session, name, extra)
+    }
+
+    /// [`Harness::run_with`] in `session`, as another agent sends it.
+    pub fn run_as(
+        &self,
+        session: &Session,
+        name: &str,
+        extra: Value,
+    ) -> (OperationResult, Duration) {
         let mut request = json!({
             "envelope_version": 1,
-            "project": self.session.project_id(),
-            "session": self.session.id(),
+            "project": session.project_id(),
+            "session": session.id(),
             "operation": { "name": name, "version": self.version(name) },
         });
         if let (Value::Object(fields), Value::Object(extra)) = (&mut request, extra) {
@@ -201,7 +205,7 @@ impl Harness {
         let started = Instant::now();
         let result = self
             .dispatcher
-            .handle(&self.session, request.to_string().as_bytes());
+            .handle(session, request.to_string().as_bytes());
         let took = started.elapsed();
         if let Err(violations) = result.validate() {
             panic!("invalid result {violations:?}: {result:#?}");
@@ -258,6 +262,17 @@ impl Harness {
         self.runtime.block_on(adapter.shutdown());
         self.runtime.block_on(all_fakes_gone(&self.log));
     }
+}
+
+fn open_session(sessions: &SessionTable, project: &Path) -> Arc<Session> {
+    let client = ClientInfo {
+        name: "harness-test".into(),
+        version: "0.0.0".into(),
+    };
+    let project = Arc::new(Project::open(project).unwrap());
+    sessions
+        .open(project, AccessLevel::ReadWrite, vec![], client)
+        .unwrap()
 }
 
 fn path_arg(path: &Path) -> String {

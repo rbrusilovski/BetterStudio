@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::StudioAdapter;
-use crate::connection::{CallError, Held, ServerInfo, Stage, deadline};
+use crate::connection::{CallError, Held, ServerInfo, deadline};
 use crate::contract::{ContractReport, Feature};
 use crate::errors::{self, ReplyContext};
 use crate::playtest::{COPY_PREFIX, is_fixture_copy};
@@ -53,7 +53,8 @@ impl<T> ProbePart<T> {
         }
     }
 
-    fn err(error: OperationError) -> Self {
+    /// A part that couldn't be read, and why.
+    pub fn err(error: OperationError) -> Self {
         Self {
             value: None,
             error: Some(error),
@@ -212,6 +213,21 @@ fn status(operation: &str, reason: Option<UnavailableReason>) -> OperationStatus
     }
 }
 
+impl ProbeReport {
+    /// Adds what the named Studio's own Luau said of it. Only that shows whether the place has the
+    /// fixture's marker, so tests may turn out not to run there after all.
+    pub fn add_studio(&mut self, studio: ProbePart<StudioDetails>) {
+        let mut operations = self.operations.iter_mut();
+        if let Some(tests) = operations.find(|op| op.operation == OPERATIONS[3])
+            && matches!(tests.reason, None | Some(UnavailableReason::Playing))
+            && studio.value.as_ref().is_some_and(|s| !is_fixture_copy(s))
+        {
+            *tests = status(OPERATIONS[3], Some(UnavailableReason::NotAFixture));
+        }
+        self.studio = Some(studio);
+    }
+}
+
 /// `list_roblox_studios`'s text as instances, if it has the recorded shape.
 pub fn parse_studios(text: &str) -> Option<Vec<StudioInstance>> {
     let v: Value = serde_json::from_str(text).ok()?;
@@ -244,21 +260,32 @@ pub fn parse_studios(text: &str) -> Option<Vec<StudioInstance>> {
 impl StudioAdapter {
     /// Runs the capability probe. Never fails as a whole: each part carries its own error.
     pub async fn probe(&self, studio_id: Option<&str>) -> ProbeReport {
-        let mut held = match self.connection().hold(Stage::Initialize).await {
-            Ok(held) => held,
-            Err(e) => return Self::probe_unreachable(&e, studio_id),
-        };
-        let server = match held.server_info().await {
+        let mut report = self.probe_without_luau(studio_id).await;
+        if let Some(id) = studio_id
+            && report.studio.is_none()
+        {
+            report.add_studio(self.studio_details(id).await);
+        }
+        report
+    }
+
+    /// [`Self::probe`] but for the one call that runs Luau, which reads the named Studio's build,
+    /// place and marker, and which the daemon makes in that Studio's turn (decision 0014 rule 4).
+    /// `studio` is left out when that call is still to be made ([`Self::studio_details`], then
+    /// [`ProbeReport::add_studio`]); when there is no use in making it, it says why.
+    pub async fn probe_without_luau(&self, studio_id: Option<&str>) -> ProbeReport {
+        let connection = self.connection();
+        let server = match connection.server_info().await {
             Ok(info) => info,
             Err(e) => return Self::probe_unreachable(&e, studio_id),
         };
-        let contract = match held.contract().await {
+        let contract = match connection.contract().await {
             Ok(c) => c,
             Err(e) => return Self::probe_unreachable(&e, studio_id),
         };
 
         let instances = if contract.allows(Feature::ProbeInstances) {
-            self.list_instances(&mut held, studio_id).await
+            self.list_instances(studio_id).await
         } else {
             ProbePart::err(errors::feature_off(Feature::ProbeInstances, &contract))
         };
@@ -266,20 +293,16 @@ impl StudioAdapter {
             .value
             .as_ref()
             .map(|list| list.iter().map(|s| s.studio_id.clone()).collect());
-        if let Some(listed) = &listed {
-            self.revisions().retain_studios(listed);
-        }
 
         let studio = match studio_id {
-            None => None,
             Some(id) if listed.as_ref().is_some_and(|l| !l.contains(id)) => {
-                self.revisions().drop_studio(id);
                 Some(ProbePart::err(errors::studio_not_listed(id)))
             }
             Some(_) if !contract.allows(Feature::ProbeBuild) => Some(ProbePart::err(
                 errors::feature_off(Feature::ProbeBuild, &contract),
             )),
-            Some(id) => Some(self.studio_details(&mut held, id).await),
+            // Nothing was asked about one Studio, or its details are still to be read.
+            _ => None,
         };
 
         let probe_reason =
@@ -309,10 +332,9 @@ impl StudioAdapter {
                 .filter(asked)
                 .filter(|s| s.has_fixture_copy_open())
                 .collect();
-            let place = studio.as_ref().and_then(|part| part.value.as_ref());
             if studio_id.is_some() && listed.iter().filter(asked).any(|s| !s.answers) {
                 Some(UnavailableReason::Busy)
-            } else if copies.is_empty() || place.is_some_and(|details| !is_fixture_copy(details)) {
+            } else if copies.is_empty() {
                 Some(UnavailableReason::NotAFixture)
             } else if copies.iter().any(|s| s.mode.as_deref() == Some("Edit")) {
                 None
@@ -362,19 +384,18 @@ impl StudioAdapter {
     /// doesn't answer, as while a playtest starts: until it does, its mode isn't known.
     pub(crate) async fn list_instances(
         &self,
-        held: &mut Held<'_>,
         wanted: Option<&str>,
     ) -> ProbePart<Vec<StudioInstance>> {
         let Some(studio_id) = wanted else {
-            return self.list_once(held).await;
+            return self.list_once().await;
         };
-        if let Err(e) = held.attach(studio_id).await {
+        if let Err(e) = self.connection().attach(studio_id).await {
             return ProbePart::err(errors::from_call_error(&e));
         }
         let config = self.connection().config();
         let until = Instant::now() + config.attach_wait;
         loop {
-            let listed = self.list_once(held).await;
+            let listed = self.list_once().await;
             let silent = listed
                 .value
                 .iter()
@@ -389,32 +410,41 @@ impl StudioAdapter {
         }
     }
 
-    /// One `list_roblox_studios`.
-    async fn list_once(&self, held: &mut Held<'_>) -> ProbePart<Vec<StudioInstance>> {
+    /// One `list_roblox_studios`. The baselines of every Studio that isn't in it are dropped (0007
+    /// rule 6), unless the list may only have missed it: a list can be older than another agent's
+    /// read (decision 0014 rule 3), or older than Studio's attaching to a new server (decision 0010
+    /// rule 11).
+    async fn list_once(&self) -> ProbePart<Vec<StudioInstance>> {
         let tool = StudioTool::ListRobloxStudios;
-        let reply = match held.call(tool, Map::new()).await {
-            Ok(r) => r,
+        let answer = match self.connection().call(tool, Map::new()).await {
+            Ok(answer) => answer,
             Err(e) => return ProbePart::err(errors::from_call_error(&e)),
         };
-        if let Some(e) = errors::from_reply(tool, &reply, ReplyContext::default()) {
+        let reply = &answer.reply;
+        if let Some(e) = errors::from_reply(tool, reply, ReplyContext::default()) {
             return ProbePart::err(e);
         }
-        let studios = parse_studios(&reply.text);
-        for studio in studios.iter().flatten() {
-            if studio.mode.as_deref() == Some("Edit") {
-                self.forget_left_running(&studio.studio_id);
-            }
+        let Some(list) = parse_studios(&reply.text) else {
+            return ProbePart::err(errors::unexpected_reply(tool, reply, "a list of Studios"));
+        };
+        self.revisions().retain_studios(|sid| {
+            list.iter().any(|s| s.studio_id == sid) || answer.may_have_missed(sid)
+        });
+        for studio in list.iter().filter(|s| s.mode.as_deref() == Some("Edit")) {
+            self.forget_left_running(&studio.studio_id, answer.asked);
         }
-        match studios {
-            Some(list) => ProbePart::ok(list),
-            None => ProbePart::err(errors::unexpected_reply(tool, &reply, "a list of Studios")),
-        }
+        ProbePart::ok(list)
     }
 
     /// One Studio's build, place and fixture marker, through one `execute_luau` call in Edit.
-    pub(crate) async fn studio_details(
+    pub async fn studio_details(&self, studio_id: &str) -> ProbePart<StudioDetails> {
+        self.details_as(None, studio_id).await
+    }
+
+    /// [`Self::studio_details`], for whoever `held` that Studio, or else beside everyone's calls.
+    pub(crate) async fn details_as(
         &self,
-        held: &mut Held<'_>,
+        held: Option<&Held<'_>>,
         studio_id: &str,
     ) -> ProbePart<StudioDetails> {
         let tool = StudioTool::ExecuteLuau;
@@ -423,25 +453,24 @@ impl StudioAdapter {
             ("datamodel_type".to_string(), json!("Edit")),
             ("code".to_string(), json!(PROBE_LUAU)),
         ]);
-        let reply = match held.call(tool, args).await {
-            Ok(r) => r,
+        let answer = match self.connection().call_as(held, tool, args).await {
+            Ok(answer) => answer,
             Err(e) => return ProbePart::err(errors::from_call_error(&e)),
         };
+        let reply = &answer.reply;
         let cx = ReplyContext {
             studio_id: Some(studio_id),
             path: None,
         };
-        if let Some(e) = errors::from_reply(tool, &reply, cx) {
-            if errors::studio_gone(errors::reply_kind(&reply)) {
-                self.revisions().drop_studio(studio_id);
-            }
+        if let Some(e) = errors::from_reply(tool, reply, cx) {
+            self.drop_if_gone(&answer, studio_id);
             return ProbePart::err(e);
         }
         let parsed: Option<Map<String, Value>> = serde_json::from_str(&reply.text).ok();
         let Some(v) = parsed.filter(|v| v.get("template") == Some(&json!("probe/1"))) else {
             return ProbePart::err(errors::unexpected_reply(
                 tool,
-                &reply,
+                reply,
                 "the probe template's answer",
             ));
         };

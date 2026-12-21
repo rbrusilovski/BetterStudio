@@ -10,6 +10,8 @@
 //! - [`channel`]: the daemon's side of the channel: socket or named pipe, handshake, frames
 //!   (0006 rules 2–5).
 //! - [`state`]: daemon-wide state, including the shutdown flag (0006 rule 5).
+//! - [`turns`]: whose turn it is, for live edits in one Studio and writes to one script file (0014
+//!   rules 4, 5 and 9).
 //! - [`daemon`]: the daemon's entry point, shared by `betterstudio-daemon` and the CLI (0008
 //!   rule 2).
 
@@ -28,3 +30,4 @@ pub mod project;
 pub mod registry;
 pub mod session;
 pub mod state;
+pub mod turns;

@@ -10,6 +10,7 @@ use betterstudio_protocol::{OperationError, SessionId};
 use crate::ops::studio::StudioHost;
 use crate::ops::sync::memory::ScriptMemory;
 use crate::session::SessionTable;
+use crate::turns::Turns;
 
 /// The daemon's version, as `daemon.status` and the handshake report it.
 pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -74,7 +75,8 @@ pub struct DaemonState {
     sessions: Arc<SessionTable>,
     shutdown: ShutdownFlag,
     studio: StudioHost,
-    scripts: ScriptMemory,
+    scripts: Arc<ScriptMemory>,
+    edit_turns: Arc<Turns<String>>,
 }
 
 impl DaemonState {
@@ -91,6 +93,14 @@ impl DaemonState {
         let shutdown = ShutdownFlag::default();
         let table = Arc::clone(&sessions);
         shutdown.on_request(move || table.stop());
+        // Nobody waits in line any more once the daemon is stopping (0014 rules 5 and 9).
+        let edit_turns = Arc::new(Turns::default());
+        let scripts = Arc::new(ScriptMemory::default());
+        let (edits, files) = (Arc::clone(&edit_turns), Arc::clone(&scripts));
+        shutdown.on_request(move || {
+            edits.close();
+            files.close();
+        });
         // A test run that is going ends its tests now and stops its playtest, well inside the time
         // requests in flight get (decision 0013 rule 4).
         shutdown.on_request(studio.adapter().wind_down_handle());
@@ -104,7 +114,8 @@ impl DaemonState {
             sessions,
             shutdown,
             studio,
-            scripts: ScriptMemory::default(),
+            scripts,
+            edit_turns,
         }
     }
 
@@ -114,9 +125,16 @@ impl DaemonState {
     }
 
     /// What the daemon remembers about script files: last states, its own pending writes and
-    /// each project's write lock (decision 0009 rules 8, 9 and 11). In memory only.
+    /// whose turn it is to write each file (decision 0009 rules 8, 9 and 11, decision 0014 rule
+    /// 9). In memory only.
     pub fn scripts(&self) -> &ScriptMemory {
         &self.scripts
+    }
+
+    /// Whose turn it is to edit in each Studio, by `studio_id` (decision 0014 rule 4). An
+    /// operation takes its turn with [`Context::edit_turn`](crate::registry::Context::edit_turn).
+    pub fn edit_turns(&self) -> &Turns<String> {
+        &self.edit_turns
     }
 
     /// Stops the daemon for the project session `id`, only if it is the only session open

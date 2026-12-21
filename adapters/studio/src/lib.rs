@@ -13,6 +13,7 @@
 //!   rule 9, decision 0011 rules 1–3).
 //! - [`diff`]: the one diff helper for property maps (decision 0011 rule 4).
 //! - [`probe`]: `studio.probe` (0007 rule 12).
+//! - [`agent`]: what each agent was last told, its own baseline (0014 rules 6–8).
 //! - [`read`]: `studio.read` (0007 rules 8 and 12).
 //! - [`write`]: `studio.set_properties` (0007 rules 9–11).
 //! - [`playtest`]: `studio.run_tests`, a fixture place's unit tests in a playtest (decision 0013).
@@ -27,6 +28,7 @@
 #[cfg(all(windows, not(target_env = "msvc")))]
 compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
 
+pub mod agent;
 pub mod connection;
 pub mod contract;
 pub mod diff;
@@ -44,11 +46,13 @@ pub mod test_support;
 pub mod tools;
 pub mod write;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
 
 use tokio::sync::watch;
 
+pub use agent::{AgentRevisions, Arrival};
 pub use connection::{CallError, Connection, ConnectionConfig, ShutdownReport, ToolReply};
 pub use playtest::{RunTestsOutput, RunTestsRequest, TestsRun};
 pub use probe::ProbeReport;
@@ -65,8 +69,9 @@ pub struct StudioAdapter {
     revisions: Mutex<Revisions>,
     /// The Studios this adapter is running tests in now (decision 0013 rule 4).
     playtests: watch::Sender<BTreeSet<String>>,
-    /// The Studios whose playtest it couldn't confirm it stopped, until one is seen in Edit again.
-    left_running: Mutex<BTreeSet<String>>,
+    /// The Studios whose playtest it couldn't confirm it stopped, and since when, until one is seen
+    /// in Edit again.
+    left_running: Mutex<BTreeMap<String, Instant>>,
     /// Set once the daemon is stopping: a test run ends its tests and stops its playtest.
     winding_down: watch::Sender<bool>,
     /// Test-only: skip the value comparison before sending a write, so the template's own
@@ -82,7 +87,7 @@ impl StudioAdapter {
             connection: Connection::new(config),
             revisions: Mutex::new(Revisions::new()),
             playtests: watch::Sender::new(BTreeSet::new()),
-            left_running: Mutex::new(BTreeSet::new()),
+            left_running: Mutex::default(),
             winding_down: watch::Sender::new(false),
             #[cfg(feature = "test-support")]
             skip_value_precheck: std::sync::atomic::AtomicBool::new(false),
@@ -124,23 +129,26 @@ impl StudioAdapter {
             .send_if_modified(|held| held.remove(studio_id));
     }
 
-    fn left_running(&self) -> MutexGuard<'_, BTreeSet<String>> {
+    fn left_running(&self) -> MutexGuard<'_, BTreeMap<String, Instant>> {
         self.left_running.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Notes that BetterStudio's playtest in `studio_id` may still be going.
     pub(crate) fn note_left_running(&self, studio_id: &str) {
-        self.left_running().insert(studio_id.to_string());
+        let since = Instant::now();
+        self.left_running().insert(studio_id.to_string(), since);
     }
 
-    /// Notes that `studio_id` was seen in Edit mode, so nothing of BetterStudio's plays there.
-    pub(crate) fn forget_left_running(&self, studio_id: &str) {
-        self.left_running().remove(studio_id);
+    /// Notes that a list `asked` for then had `studio_id` in Edit mode, so nothing of BetterStudio's
+    /// plays there. An older one says nothing: a start Studio hasn't finished shows Edit too.
+    pub(crate) fn forget_left_running(&self, studio_id: &str, asked: Instant) {
+        self.left_running()
+            .retain(|left, since| left != studio_id || *since > asked);
     }
 
     /// Whether the playtest in `studio_id` may be one BetterStudio left running.
     pub(crate) fn was_left_running(&self, studio_id: &str) -> bool {
-        self.left_running().contains(studio_id)
+        self.left_running().contains_key(studio_id)
     }
 
     /// Whether a playtest BetterStudio started may be going, in any Studio: what a stopping daemon

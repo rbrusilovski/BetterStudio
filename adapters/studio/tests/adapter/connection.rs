@@ -198,7 +198,6 @@ async fn shutdown_cuts_a_call_in_flight_short_and_is_final() {
         assert!(Instant::now() < deadline, "the call never arrived");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    // (Not c.pid(): it waits for the lock the call in flight holds.)
     let started = Instant::now();
     let report = c.shutdown().await;
     assert!(
@@ -227,25 +226,25 @@ async fn shutdown_cuts_a_call_in_flight_short_and_is_final() {
 }
 
 #[tokio::test]
-async fn a_request_queued_behind_another_operations_call_keeps_its_deadline() {
-    // Review fix 4 (decision 0010 rules 16 and 18): one operation's call holds the connection
-    // for 3 s; another operation with 1.5 s left (and 1 s kept for a request) waits for it only
-    // 0.5 s, then answers NoTimeLeft without sending anything, long before the first call ends.
+async fn a_request_waiting_for_a_server_to_start_keeps_its_deadline() {
+    // Review fix 4 (decision 0010 rules 16 and 18): one operation starts the server, which takes
+    // 3 s; another operation with 1.5 s left (and 1 s kept for a request) waits for it only 0.5 s,
+    // then answers NoTimeLeft without sending anything, long before the server is up. (A call
+    // holds nobody up: `side_by_side.rs`.)
     use betterstudio_adapter_studio::connection::deadline;
     let log = LogDir::new();
     let mut config = ConnectionConfig::new(LaunchPlan::Command(
-        LaunchCommand::program(fake_bin()).with_args(fake_args("slow_reply_ms=3000", &log)),
+        LaunchCommand::program(fake_bin()).with_args(fake_args("slow_start_ms=3000", &log)),
     ));
     config.call_timeout = Duration::from_secs(10);
     config.init_timeout = Duration::from_secs(5);
     config.min_call_time = Duration::from_secs(1);
     let c = Connection::new(config);
-    c.server_info().await.unwrap();
     let first = list(&c);
     let second = async {
         let until = Instant::now() + Duration::from_secs(5);
-        while log.count("tools/call list_roblox_studios") == 0 {
-            assert!(Instant::now() < until, "the first call never arrived");
+        while log.count("initialize") == 0 {
+            assert!(Instant::now() < until, "the server never started");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let started = Instant::now();
@@ -291,7 +290,7 @@ async fn a_request_queued_behind_another_operations_call_keeps_its_deadline() {
     );
     assert!(
         took < Duration::from_millis(1500),
-        "every request gave up by its deadline, not after the first call: {took:?}"
+        "every request gave up by its deadline, not once the server was up: {took:?}"
     );
     let e = from_call_error(&call_err);
     assert_eq!(e.code, ErrorCode::Timeout);
@@ -299,7 +298,7 @@ async fn a_request_queued_behind_another_operations_call_keeps_its_deadline() {
     assert_eq!(
         log.count("tools/call list_roblox_studios"),
         1,
-        "the queued request was never sent"
+        "the waiting request was never sent"
     );
     // Free again, a request in a fresh phase goes through.
     let end = Instant::now() + Duration::from_secs(8);

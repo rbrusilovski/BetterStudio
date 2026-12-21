@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use betterstudio_protocol::channel::{Address, ClientName};
+use betterstudio_protocol::channel::{Address, ClientName, Hello};
 use betterstudio_protocol::{AccessLevel, ErrorCode, SideEffects, Status};
 use betterstudio_sdk::client::{Client, ClientError, Connection, DEFAULT_TIMEOUT, default_address};
 use betterstudio_sdk::frontdoor::reports::{DaemonCommand, DaemonOutcome, DaemonReport};
@@ -92,14 +92,19 @@ pub async fn ensure_daemon(address: &Address) -> Result<Ensured, FrontDoorError>
 /// `control_hello`, and returns that session (decision 0008 rule 12, 0006 rule 4): for `betterstudio
 /// mcp`, which never opens a control connection. Also returns the started daemon's process ID
 /// when this call started it. A `hello` the daemon refuses (no project file, say) fails at once
-/// with the refusal.
+/// with the refusal. `reopened` says that the session replaces one whose connection broke
+/// (decision 0014 rule 11).
 pub async fn ensure_session(
     address: &Address,
     folder: &Path,
     access: AccessLevel,
     client: ClientName,
+    reopened: bool,
 ) -> Result<(Client, Option<u32>), FrontDoorError> {
-    let hello = hello_for(folder, access, client)?;
+    let hello = Hello {
+        reopened,
+        ..hello_for(folder, access, client)?
+    };
     ensure_with(address, || {
         Client::connect(address, &hello, DEFAULT_TIMEOUT)
     })

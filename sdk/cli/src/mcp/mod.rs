@@ -101,8 +101,10 @@ pub fn instructions(read_only: bool) -> String {
          details.readback holds a read of what is there now (studio.read after scene_change, \
          sync.check after script_change, studio.probe after test_run). Only read-only tools \
          (`project`, `scene_read`, `describe_operation`) may simply be called again. After a \
-         broken scene_change, call scene_read to see what happened before trying the change again, \
-         and after a broken script_change, call sync.check.",
+         break, what you had read no longer counts: read an instance again before a change that \
+         names no `expected_revision`. After a broken scene_change, call scene_read to see what \
+         happened before trying the change again, and after a broken script_change, call \
+         sync.check.",
     );
     if read_only {
         text.push_str(
@@ -266,11 +268,8 @@ impl Server {
         // same daemon run with the same idempotency key (decision 0010 rule 19).
         match daemon.call(&invocation, &descriptor).await {
             Ok(raw) => {
-                let choose_again =
-                    matches!(filled, Filled::FromChoice(_))
-                        && raw.result.errors.first().is_some_and(|e| {
-                            e.code == betterstudio_protocol::ErrorCode::NotConnected
-                        });
+                let choose_again = matches!(filled, Filled::FromChoice(_))
+                    && raw.result.errors.first().is_some_and(studio::is_gone);
                 Ok(envelope_result(&raw, choose_again))
             }
             Err(err) => Ok(front_door_error(&err)),
