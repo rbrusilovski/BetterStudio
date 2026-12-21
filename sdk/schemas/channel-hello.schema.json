@@ -23,6 +23,10 @@
       "maximum": 4294967295,
       "minimum": 1
     },
+    "reopened": {
+      "description": "The session replaces one whose connection broke (decision 0014 rule 11). What the agent had\nread in that one is gone with it, so in this one its edits that name no revision are refused\nuntil it has read the instance again.",
+      "type": "boolean"
+    },
     "scope": {
       "description": "The resources the session may touch; empty means the whole project. No duplicates.",
       "type": "array",
