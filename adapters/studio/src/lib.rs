@@ -13,7 +13,8 @@
 //!   rule 9, decision 0011 rules 1–3).
 //! - [`diff`]: the one diff helper for property maps (decision 0011 rule 4).
 //! - [`probe`]: `studio.probe` (0007 rule 12).
-//! - [`read`]: `studio.read` (0007 rules 8 and 12).
+//! - [`read`]: `studio.read` (0007 rules 8 and 12), and `still_at`, the look `evidence.inspect`
+//!   takes (decision 0012 rule 11).
 //! - [`write`]: `studio.set_properties` (0007 rules 9–11).
 //! - [`scripts`]: script readback for script sync (0009 rule 7).
 //! - [`luau`]: the write template and its parameters, the only route from input to Luau (0007
@@ -46,7 +47,7 @@ use std::sync::{Mutex, MutexGuard};
 
 pub use connection::{CallError, Connection, ConnectionConfig, ShutdownReport, ToolReply};
 pub use probe::ProbeReport;
-pub use read::{ReadOutput, ReadRequest};
+pub use read::{ReadOutput, ReadRequest, StillAt};
 pub use revisions::Revisions;
 pub use scripts::ScriptSource;
 pub use tools::StudioTool;

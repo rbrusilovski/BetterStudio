@@ -292,8 +292,10 @@ impl Registry {
 
     /// A registry with the built-in operations: 1.2's `daemon.status`, `project.info` and
     /// `daemon.shutdown` (decision 0006 rule 9), 1.3's `studio.probe`, `studio.read` and
-    /// `studio.set_properties` (decision 0007 rule 12), and 1.4's `daemon.operations` (decision
-    /// 0008 rule 11) and `sync.status` (decision 0008 rules 10 and 11).
+    /// `studio.set_properties` (decision 0007 rule 12), 1.4's `daemon.operations` (decision
+    /// 0008 rule 11) and `sync.status` (decision 0008 rules 10 and 11), 1.6's other `sync.*`
+    /// operations (decision 0009 rule 11), and 1.8's `evidence.list` and `evidence.inspect`
+    /// (decision 0012 rule 10).
     pub fn builtin() -> Self {
         let mut registry = Self::new();
         crate::ops::register(&mut registry);
@@ -397,6 +399,7 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ops::evidence::{InspectInput, InspectOutput, ListInput, ListOutput};
     use crate::ops::studio::ProbeInput;
     use crate::ops::sync::{
         ReadScriptInput, ReadScriptOutput, SyncCheckInput, SyncCheckOutput, SyncStatusInput,
@@ -425,6 +428,8 @@ mod tests {
                 ("daemon.operations".to_string(), 1, SideEffects::ReadOnly),
                 ("daemon.shutdown".to_string(), 1, SideEffects::ChangesDaemon),
                 ("daemon.status".to_string(), 1, SideEffects::ReadOnly),
+                ("evidence.inspect".to_string(), 1, SideEffects::ReadOnly),
+                ("evidence.list".to_string(), 1, SideEffects::ReadOnly),
                 ("project.info".to_string(), 1, SideEffects::ReadOnly),
                 ("studio.probe".to_string(), 1, SideEffects::ReadOnly),
                 ("studio.read".to_string(), 2, SideEffects::ReadOnly),
@@ -460,6 +465,8 @@ mod tests {
             let (duration, editor) = match name {
                 "studio.probe" => (DurationClass::Seconds, false),
                 "studio.read" | "studio.set_properties" => (DurationClass::Instant, true),
+                // Decision 0012 rule 10: inspect reads Studio again, and answers without it.
+                "evidence.inspect" => (DurationClass::Seconds, false),
                 // 0009 rule 11: one readback per script, and a write waits for Studio.
                 "sync.check" | "sync.read_script" | "sync.write_script" => {
                     (DurationClass::Seconds, true)
@@ -573,6 +580,16 @@ mod tests {
                 "daemon.status",
                 schemas::input_schema::<NoInput>(),
                 schemas::output_schema::<StatusOutput>(),
+            ),
+            (
+                "evidence.inspect",
+                schemas::input_schema::<InspectInput>(),
+                schemas::output_schema::<InspectOutput>(),
+            ),
+            (
+                "evidence.list",
+                schemas::input_schema::<ListInput>(),
+                schemas::output_schema::<ListOutput>(),
             ),
             (
                 "project.info",

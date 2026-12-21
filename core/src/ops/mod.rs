@@ -1,8 +1,10 @@
 //! The built-in operations (decision 0006 rule 9): 1.2's `daemon.status`, `project.info` and
 //! `daemon.shutdown`, 1.3's `studio.*` operations in [`studio`] (decision 0007 rule 12), and
 //! 1.4's `daemon.operations` and `sync.status` and 1.6's `sync.check` and `sync.write_script` in
-//! [`sync`] (decision 0008 rule 11, decision 0009 rule 11).
+//! [`sync`] (decision 0008 rule 11, decision 0009 rule 11), and 1.8's `evidence.list` and
+//! `evidence.inspect` in [`evidence`] (decision 0012 rules 10 and 11).
 
+pub mod evidence;
 pub mod studio;
 pub mod sync;
 
@@ -25,6 +27,7 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.add(DaemonOperations);
     studio::register(registry);
     sync::register(registry);
+    evidence::register(registry);
 }
 
 /// The input of an operation that takes none: `{}`, refusing any field.
@@ -236,10 +239,12 @@ mod tests {
     use super::*;
 
     /// Every built-in operation, as `daemon.operations` must list them.
-    const BUILTIN: [&str; 11] = [
+    const BUILTIN: [&str; 13] = [
         "daemon.operations",
         "daemon.shutdown",
         "daemon.status",
+        "evidence.inspect",
+        "evidence.list",
         "project.info",
         "studio.probe",
         "studio.read",
