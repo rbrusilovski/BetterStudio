@@ -104,14 +104,14 @@ Put it in the file `.mcp.json` in the game folder (source: Copilot CLI's documen
 ```
 
 - In JSON, write each backslash of a Windows path twice, or use `/`. The file holds your path, so keep it out of Git. Claude Code reads `.mcp.json` too, and will offer you the same server.
-- Copilot CLI reads the file only in a folder you trust.
+- Copilot CLI reads the file only in a folder you trust. An unattended run (`-p`) in any other folder leaves the server out; `--trust-folder` trusts the folder for that run.
 - On **macOS**, add `"env": { "TMPDIR": "${TMPDIR}" }` to the server. Copilot CLI passes a server only `PATH` and a few other variables, and BetterStudio finds its daemon through `TMPDIR`: without it, a second daemon would start that your terminal's `betterstudio daemon status` doesn't show.
 - `copilot mcp add betterstudio -- betterstudio mcp --project <absolute path>` writes to `~/.copilot/mcp-config.json` instead, which applies in **every** folder.
 
-Copilot CLI asks before each tool call. For an unattended run, use **a new empty folder connected to a fixture copy, never a real game's folder**, and allow the tools that run needs by name. These rules last for that run:
+Copilot CLI asks before each tool call. For an unattended run, use **a new empty folder connected to a fixture copy, never a real game's folder**, and allow the tools that run needs by name. All of this lasts for that run only:
 
 ```sh
-copilot -p "…" --allow-tool='betterstudio(project)' --allow-tool='betterstudio(script_change)' --allow-tool='betterstudio(test_run)' --allow-tool='betterstudio(describe_operation)'
+copilot -p "…" --trust-folder --allow-tool='betterstudio(project)' --allow-tool='betterstudio(script_change)' --allow-tool='betterstudio(test_run)' --allow-tool='betterstudio(describe_operation)'
 ```
 
 `--allow-tool=betterstudio` alone would allow `scene_change` as well. A real Copilot CLI session hasn't run BetterStudio yet either.
@@ -131,7 +131,7 @@ Read, change and test this game's Studio place with the `betterstudio` command, 
 - Read a script: `betterstudio op run sync.read_script --json --input "@input.json"`, with `path` in the input. Keep `output.file.revision`.
 - Change it: `betterstudio op run sync.write_script --write --json --expected-revision <that revision> --input "@input.json"`, with `path` and the whole new text as `content`. Studio runs it once the state is `integrated`.
 - Test it, only in a copy of BetterStudio's fixture place: `betterstudio op run studio.run_tests --write --json`.
-- Exit codes: **0** done. **9** the tests didn't pass: some failed, or none ran. **6** someone changed it since you read it: run the read that `errors[0].details.next` names, then decide again. **4** partly done, or unknown: run the read the message names before you try again. **2** your request is wrong: the message says how. **3** no daemon runs: `betterstudio daemon start`. **5** not allowed: ask the person. **7** Studio can't do it now: it is closed, its tools changed, or a playtest is running or was stopped. Read the message, and ask the person when it needs them. **1** something else went wrong, such as tests that ran out of time: read the message.
+- Exit codes: **0** done. **9** the tests didn't pass: some failed, or none ran. **6** someone changed it since you read it: run the read that `errors[0].details.next` names, then decide again. **4** partly done, or unknown: read before you try again; if the message names a read, run that one. **2** your request is wrong: the message says how. **3** no daemon runs: `betterstudio daemon start`. **5** not allowed: ask the person. **7** Studio can't do it now: it is closed, its tools changed, or a playtest is running or was stopped. Read the message, and ask the person when it needs them. **1** something else went wrong, such as tests that ran out of time: read the message.
 - Only the person picks a Studio, with `betterstudio connect`. Never pick one yourself.
 ```
 
