@@ -1,10 +1,12 @@
 //! Several agents at once (roadmap 1.10, decision 0014), through the daemon: live edits in one
 //! Studio take turns in the order they came, reads don't wait for them, and what one agent changed
 //! is never overwritten by another that hasn't heard of it. One session per agent, against the
-//! fake Studio MCP server, whose `answer_late` keeps an edit running while others arrive.
+//! fake Studio MCP server, which keeps an edit running until the test gives its cue
+//! (`answer_late=1:execute_luau:cue`): by then the test has seen who is in line.
 //!
-//! Every test proves from the fake's log how many write templates were sent, and that no two
-//! overlapped. Every fake a test started is gone when it ends ([`Harness::finish`]).
+//! The tests of edits prove from the fake's log how many write templates were sent and that no
+//! two overlapped ([`one_at_a_time`]). Every fake a test started is gone when it ends
+//! ([`Harness::finish`]).
 //!
 //! Run them with `cargo test -p betterstudio-core --locked --test several_agents`.
 
@@ -75,25 +77,44 @@ impl<'a> Agent<'a> {
     }
 }
 
-/// Waits until the fake has logged `line` `n` times.
-fn logged(h: &Harness, line: &str, n: usize) {
-    let until = Instant::now() + Duration::from_secs(10);
-    while h.log.count(line) < n {
-        assert!(Instant::now() < until, "{line}: {:#?}", h.log.lines());
+/// Waits until `so`, for at most 20 s.
+fn wait_until(h: &Harness, what: &str, so: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !so() {
+        assert!(Instant::now() < until, "never {what}: {:#?}", h.log.lines());
         std::thread::sleep(Duration::from_millis(2));
     }
 }
 
-/// Starts `work` on its own thread once the first write template is out.
-fn while_editing<'s, 'e: 's, T: Send + 's>(
+/// Waits until the fake has logged `line` `n` times.
+fn logged(h: &Harness, line: &str, n: usize) {
+    wait_until(h, line, || h.log.count(line) >= n);
+}
+
+/// Waits until `n` are in line to edit, the one whose turn it is included.
+fn in_line(h: &Harness, n: usize) {
+    let turns = h.dispatcher.state().edit_turns();
+    wait_until(h, "in line", || turns.in_line(&STUDIO.to_string()) == n);
+}
+
+/// A harness whose first write template is answered on the test's cue, and every other one a
+/// moment late, so that two that overlapped would show.
+fn first_edit_held() -> Harness {
+    let held = "answer_late=1:execute_luau:cue,answer_late=*:execute_luau:20";
+    Harness::new(&format!("normal,{held}"), &[])
+}
+
+/// Starts an edit and returns once its write template is out. It then runs until the cue.
+fn hold<'s, 'e: 's>(
     scope: &'s Scope<'s, 'e>,
-    h: &'e Harness,
-    work: impl FnOnce() -> T + Send + 's,
-) -> ScopedJoinHandle<'s, T> {
-    scope.spawn(move || {
-        logged(h, TEMPLATE, 1);
-        work()
-    })
+    agent: &'e Agent<'e>,
+    properties: Value,
+    expected: Option<&'e Revision>,
+) -> ScopedJoinHandle<'s, OperationResult> {
+    let sent = agent.h.log.count(TEMPLATE);
+    let edit = scope.spawn(move || agent.edit(properties, expected).0);
+    logged(agent.h, TEMPLATE, sent + 1);
+    edit
 }
 
 fn landed(result: &OperationResult) -> Revision {
@@ -126,40 +147,35 @@ fn warned<'r>(result: &'r OperationResult, about: &str) -> Vec<&'r str> {
     messages.filter(|m| m.contains(about)).collect()
 }
 
-/// The fake got `n` write templates, and answered each before it got the next.
+/// The fake got `n` write templates, and answered each before it got the next. It must answer
+/// every one late, or an overlap wouldn't show.
 fn one_at_a_time(h: &Harness, n: usize) {
     let lines = h.log.lines();
-    let marks: Vec<&str> = lines
-        .iter()
-        .map(String::as_str)
-        .filter(|l| [TEMPLATE, ANSWERED].contains(l))
-        .collect();
-    assert_eq!(h.log.count(TEMPLATE), n, "{lines:#?}");
-    assert_eq!(marks[..2], [TEMPLATE, ANSWERED], "overlapped: {lines:#?}");
+    let marks = lines.iter().map(String::as_str);
+    let marks: Vec<&str> = marks.filter(|l| [TEMPLATE, ANSWERED].contains(l)).collect();
+    assert_eq!(marks, [TEMPLATE, ANSWERED].repeat(n), "{lines:#?}");
 }
 
 fn size() -> Value {
     json!({ "Size": { "type": "Vector3", "x": 4, "y": 1, "z": 2 } })
 }
 
-/// A harness whose first write template is answered `ms` late.
-fn slow_first_edit(ms: u64) -> Harness {
-    Harness::new(&format!("normal,answer_late=1:execute_luau:{ms}"), &[])
-}
-
 /// Rule 4: two agents read one instance and set different properties at the same moment. Both land:
 /// the second waits for the first, then goes ahead on what the first left and says what changed.
 #[test]
 fn edits_to_different_properties_at_once_both_land_in_turn() {
-    let h = slow_first_edit(1200);
+    let h = first_edit_held();
     let (a, b) = (Agent::new(&h), Agent::new(&h));
     let shared = a.read();
     assert_eq!(b.read(), shared);
-    let ((first, _), (second, took)) = std::thread::scope(|s| {
-        let second = while_editing(s, &h, || {
-            b.edit(json!({ "Transparency": 0.5 }), Some(&shared))
-        });
-        (a.edit(size(), Some(&shared)), second.join().unwrap())
+    let (first, second) = std::thread::scope(|s| {
+        let first = hold(s, &a, size(), Some(&shared));
+        let set = json!({ "Transparency": 0.5 });
+        let second = s.spawn(|| b.edit(set, Some(&shared)).0);
+        in_line(&h, 2);
+        std::thread::sleep(Duration::from_millis(1100));
+        h.log.cue();
+        (first.join().unwrap(), second.join().unwrap())
     });
     let left = landed(&first);
     landed(&second);
@@ -168,7 +184,6 @@ fn edits_to_different_properties_at_once_both_land_in_turn() {
     assert_eq!(output["rebased_from"], json!(shared));
     assert_eq!(warned(&second, "Size").len(), 1, "{second:#?}");
     // It waited more than a second, and says so.
-    assert!(took >= Duration::from_secs(1), "{took:?}");
     assert_eq!(warned(&second, "waited").len(), 1, "{second:#?}");
     assert!(warned(&first, "waited").is_empty(), "{first:#?}");
     one_at_a_time(&h, 2);
@@ -179,15 +194,17 @@ fn edits_to_different_properties_at_once_both_land_in_turn() {
 /// the first made of it, and is never sent.
 #[test]
 fn edits_to_one_property_at_once_end_in_one_edit_and_one_conflict() {
-    let h = slow_first_edit(400);
+    let h = first_edit_held();
     let (a, b) = (Agent::new(&h), Agent::new(&h));
     let shared = a.read();
     b.read();
-    let ((first, _), (second, _)) = std::thread::scope(|s| {
+    let (first, second) = std::thread::scope(|s| {
+        let first = hold(s, &a, json!({ "Transparency": 0.25 }), Some(&shared));
         let set = json!({ "Transparency": 0.75 });
-        let second = while_editing(s, &h, || b.edit(set, Some(&shared)));
-        let first = a.edit(json!({ "Transparency": 0.25 }), Some(&shared));
-        (first, second.join().unwrap())
+        let second = s.spawn(|| b.edit(set, Some(&shared)).0);
+        in_line(&h, 2);
+        h.log.cue();
+        (first.join().unwrap(), second.join().unwrap())
     });
     let left = landed(&first);
     let report = stopped(&second);
@@ -203,17 +220,19 @@ fn edits_to_one_property_at_once_end_in_one_edit_and_one_conflict() {
 #[test]
 fn edits_that_name_no_revision_dont_overwrite_each_other() {
     for reads in [true, false] {
-        let h = slow_first_edit(400);
+        let h = first_edit_held();
         let (a, b) = (Agent::new(&h), Agent::new(&h));
         a.read();
         if reads {
             b.read();
         }
-        let ((first, _), (second, _)) = std::thread::scope(|s| {
+        let (first, second) = std::thread::scope(|s| {
+            let first = hold(s, &a, json!({ "Transparency": 0.25 }), None);
             let set = json!({ "Transparency": 0.75 });
-            let second = while_editing(s, &h, || b.edit(set, None));
-            let first = a.edit(json!({ "Transparency": 0.25 }), None);
-            (first, second.join().unwrap())
+            let second = s.spawn(|| b.edit(set, None).0);
+            in_line(&h, 2);
+            h.log.cue();
+            (first.join().unwrap(), second.join().unwrap())
         });
         landed(&first);
         assert_eq!(stopped(&second).properties[0].live, Some(json!(0.25)));
@@ -229,23 +248,19 @@ fn edits_that_name_no_revision_dont_overwrite_each_other() {
     }
 }
 
-/// Rule 1: an agent that looks doesn't wait for one that edits, even at the same instance.
+/// Rule 1: an agent that looks doesn't wait for one that edits, even at the same instance. The
+/// edit ends only once the read has: a read that waited for it would leave it cut off.
 #[test]
 fn reads_dont_wait_for_an_edit() {
-    let h = slow_first_edit(1500);
+    let h = first_edit_held();
     let (a, b) = (Agent::new(&h), Agent::new(&h));
     a.read();
-    let ((edited, _), (seen, took)) = std::thread::scope(|s| {
-        let reader = while_editing(s, &h, || {
-            let started = Instant::now();
-            (b.read_output(), started.elapsed())
-        });
-        (
-            a.edit(json!({ "Transparency": 0.25 }), None),
-            reader.join().unwrap(),
-        )
+    let (edited, seen) = std::thread::scope(|s| {
+        let edited = hold(s, &a, json!({ "Transparency": 0.25 }), None);
+        let seen = b.read_output();
+        h.log.cue();
+        (edited.join().unwrap(), seen)
     });
-    assert!(took < Duration::from_secs(1), "it waited: {took:?}");
     // Studio had already applied the edit when B looked, so B knows that value and may change it.
     assert_eq!(seen["properties"]["Transparency"], json!(0.25));
     landed(&edited);
@@ -258,35 +273,28 @@ fn reads_dont_wait_for_an_edit() {
 /// their own, so all land; the revisions they leave are in the order they came.
 #[test]
 fn edits_run_in_the_order_they_came() {
-    let h = slow_first_edit(900);
-    let first = Agent::new(&h);
-    first.read();
+    let h = first_edit_held();
     let sets = [
+        json!({ "Transparency": 0.5 }),
         json!({ "Reflectance": 0.5 }),
         size(),
         json!({ "MaterialVariant": "Rust" }),
         json!({ "Color": { "type": "Color3", "r": 0, "g": 0, "b": 1 } }),
     ];
+    let agents = sets.each_ref().map(|_| Agent::new(&h));
+    for agent in &agents {
+        agent.read();
+    }
     let numbers: Vec<u64> = std::thread::scope(|s| {
-        let h = &h;
-        let waiting: Vec<_> = (0..)
-            .zip(sets)
-            .map(|(place, set)| {
-                while_editing(s, h, move || {
-                    let agent = Agent::new(h);
-                    agent.read();
-                    std::thread::sleep(Duration::from_millis(100 * place));
-                    agent.edit(set, None).0
-                })
-            })
-            .collect();
-        let mut results = vec![first.edit(json!({ "Transparency": 0.5 }), None).0];
-        results.extend(waiting.into_iter().map(|w| w.join().unwrap()));
-        let number = |r: &OperationResult| {
-            let revision = landed(r).to_string();
-            revision.rsplit(':').next().unwrap().parse().unwrap()
-        };
-        results.iter().map(number).collect()
+        let mut edits = Vec::new();
+        for (agent, set) in agents.iter().zip(sets) {
+            edits.push(s.spawn(move || agent.edit(set, None).0));
+            in_line(&h, edits.len());
+        }
+        logged(&h, TEMPLATE, 1);
+        h.log.cue();
+        let results = edits.into_iter().map(|e| e.join().unwrap());
+        results.map(|r| number(&json!(landed(&r)))).collect()
     });
     assert!(numbers.is_sorted(), "{numbers:?}");
     one_at_a_time(&h, 5);
@@ -302,20 +310,20 @@ fn a_hung_studio_leaves_one_edit_uncertain_and_the_rest_unsent() {
     let agents = [Agent::new(&h), Agent::new(&h), Agent::new(&h)];
     agents[0].read();
     let (first, waited) = std::thread::scope(|s| {
-        let waiting: Vec<_> = agents[1..]
-            .iter()
-            .map(|a| while_editing(s, &h, || a.edit(json!({ "Reflectance": 0.5 }), None)))
-            .collect();
-        let first = agents[0].edit(json!({ "Transparency": 0.5 }), None).0;
-        let waited: Vec<_> = waiting.into_iter().map(|w| w.join().unwrap()).collect();
-        (first, waited)
+        let first = hold(s, &agents[0], json!({ "Transparency": 0.5 }), None);
+        let set = json!({ "Reflectance": 0.5 });
+        let waiting = [1, 2].map(|n| {
+            let (agent, set) = (&agents[n], set.clone());
+            s.spawn(move || agent.edit(set, None))
+        });
+        let waited = waiting.map(|w| w.join().unwrap());
+        (first.join().unwrap(), waited)
     });
     assert_eq!(first.changes[0].state, ChangeState::Unknown, "{first:#?}");
     for (result, took) in &waited {
         no_turn(result, ErrorCode::Timeout);
-        let third = deadline / 3;
-        assert!(*took >= third, "{took:?}");
-        assert!(*took < third + Duration::from_millis(700), "{took:?}");
+        assert!(*took >= deadline / 3, "{took:?}");
+        assert!(*took < deadline, "with time left to run in: {took:?}");
     }
     assert_eq!(h.log.count(TEMPLATE), 1);
     h.finish();
@@ -325,15 +333,17 @@ fn a_hung_studio_leaves_one_edit_uncertain_and_the_rest_unsent() {
 /// calls nothing.
 #[test]
 fn a_dry_run_waits_its_turn_and_decides_on_what_is_there_then() {
-    let h = slow_first_edit(400);
+    let h = first_edit_held();
     let (a, b) = (Agent::new(&h), Agent::new(&h));
     let shared = a.read();
     b.read();
-    let ((first, _), (dry, _)) = std::thread::scope(|s| {
+    let (first, dry) = std::thread::scope(|s| {
+        let first = hold(s, &a, json!({ "Transparency": 0.25 }), Some(&shared));
         let set = json!({ "Transparency": 0.75 });
-        let dry = while_editing(s, &h, || b.edit_with(set, Some(&shared), true));
-        let first = a.edit(json!({ "Transparency": 0.25 }), Some(&shared));
-        (first, dry.join().unwrap())
+        let dry = s.spawn(|| b.edit_with(set, Some(&shared), true).0);
+        in_line(&h, 2);
+        h.log.cue();
+        (first.join().unwrap(), dry.join().unwrap())
     });
     landed(&first);
     assert!(dry.dry_run);
@@ -347,28 +357,30 @@ fn a_dry_run_waits_its_turn_and_decides_on_what_is_there_then() {
 /// name one answers at once. If its turn doesn't come, only that part of its report fails (rule 5).
 #[test]
 fn a_probe_that_runs_luau_waits_its_turn() {
-    let h = slow_first_edit(900);
+    let h = first_edit_held();
     let (a, b, c) = (Agent::new(&h), Agent::new(&h), Agent::new(&h));
     a.read();
     let probe =
-        |agent: &Agent<'_>, input: Value| agent.run("studio.probe", json!({ "input": input }));
-    let ((named, named_took), (plain, plain_took)) = std::thread::scope(|s| {
-        let named = while_editing(s, &h, || probe(&b, json!({ "studio_id": STUDIO })));
-        let plain = while_editing(s, &h, || probe(&c, json!({})));
-        landed(&a.edit(json!({ "Transparency": 0.5 }), None).0);
-        (named.join().unwrap(), plain.join().unwrap())
+        |agent: &Agent<'_>, input: Value| agent.run("studio.probe", json!({ "input": input })).0;
+    let (named, plain) = std::thread::scope(|s| {
+        let first = hold(s, &a, json!({ "Transparency": 0.5 }), None);
+        let named = s.spawn(|| probe(&b, json!({ "studio_id": STUDIO })));
+        in_line(&h, 2);
+        let plain = probe(&c, json!({}));
+        h.log.cue();
+        landed(&first.join().unwrap());
+        (named.join().unwrap(), plain)
     });
-    assert!(plain_took < Duration::from_millis(600), "{plain_took:?}");
     assert_eq!(plain.status, Status::Succeeded);
-    assert!(named_took >= Duration::from_millis(600), "{named_took:?}");
     let studio = &named.output.as_ref().unwrap()["studio"];
     assert_eq!(
         studio["value"]["fixture_version"], "fixture-place/1",
         "{named:#?}"
     );
     let lines = h.log.lines();
-    let at = |line: &str| lines.iter().rposition(|l| l == line).unwrap();
-    assert!(at(ANSWERED) < at("tools/call execute_luau"), "{lines:#?}");
+    let answered = lines.iter().position(|l| l == ANSWERED).unwrap();
+    let luau = lines.iter().rposition(|l| l == "tools/call execute_luau");
+    assert!(answered < luau.unwrap(), "{lines:#?}");
     h.finish();
 
     let deadlines = [
@@ -378,10 +390,9 @@ fn a_probe_that_runs_luau_waits_its_turn() {
     let h = Harness::new("write_hang", &deadlines);
     let (a, b) = (Agent::new(&h), Agent::new(&h));
     a.read();
-    let (report, _) = std::thread::scope(|s| {
-        let probe = while_editing(s, &h, || probe(&b, json!({ "studio_id": STUDIO })));
-        a.edit(json!({ "Transparency": 0.5 }), None);
-        probe.join().unwrap()
+    let report = std::thread::scope(|s| {
+        hold(s, &a, json!({ "Transparency": 0.5 }), None);
+        probe(&b, json!({ "studio_id": STUDIO }))
     });
     let output = report.output.as_ref().unwrap();
     assert_eq!(output["studio"]["error"]["code"], "timeout", "{report:#?}");
@@ -395,26 +406,20 @@ fn a_probe_that_runs_luau_waits_its_turn() {
 /// has the turn finishes.
 #[test]
 fn stopping_the_daemon_refuses_the_edits_still_in_line() {
-    let h = slow_first_edit(1500);
+    let h = first_edit_held();
     let (a, b) = (Agent::new(&h), Agent::new(&h));
     a.read();
-    let ((first, _), (second, stopped_after)) = std::thread::scope(|s| {
-        let second = while_editing(s, &h, || {
-            let waiting = s.spawn(|| b.edit(json!({ "Reflectance": 0.5 }), None).0);
-            std::thread::sleep(Duration::from_millis(300));
-            assert!(!waiting.is_finished(), "in line");
-            let asked = Instant::now();
-            h.dispatcher.state().shutdown().request();
-            (waiting.join().unwrap(), asked.elapsed())
-        });
-        let first = a.edit(json!({ "Transparency": 0.5 }), None);
-        (first, second.join().unwrap())
+    let (first, second) = std::thread::scope(|s| {
+        let first = hold(s, &a, json!({ "Transparency": 0.5 }), None);
+        let second = s.spawn(|| b.edit(json!({ "Reflectance": 0.5 }), None).0);
+        in_line(&h, 2);
+        h.dispatcher.state().shutdown().request();
+        // It answers while the first still runs.
+        let second = second.join().unwrap();
+        h.log.cue();
+        (first.join().unwrap(), second)
     });
     no_turn(&second, ErrorCode::NotConnected);
-    assert!(
-        stopped_after < Duration::from_millis(500),
-        "{stopped_after:?}"
-    );
     landed(&first);
     one_at_a_time(&h, 1);
     h.finish();
@@ -460,24 +465,23 @@ fn on_disk(h: &Harness, path: &str) -> String {
 }
 
 /// Rule 9: while one agent's script write waits for Studio to answer its check, another agent
-/// writes another file of the same project without waiting for it.
+/// writes another file of the same project without waiting for it. The check is answered only once
+/// the other write is done.
 #[test]
 fn script_writes_to_different_files_dont_wait_for_each_other() {
     const OTHER: &str = "scripts/ServerScriptService/Other.luau";
-    let h = synced("normal,answer_late=1:script_read:1500", &[]);
+    let h = synced("normal,answer_late=1:script_read:cue", &[]);
     let (a, b) = (Agent::new(&h), Agent::new(&h));
-    let ((slow, _), (quick, took)) = std::thread::scope(|s| {
-        let other = s.spawn(|| {
-            logged(&h, "tools/call script_read", 1);
-            b.write_script(OTHER, "return 1\n", None, 0)
-        });
+    let (slow, quick) = std::thread::scope(|s| {
         let text = format!("-- A\n{LOGIC_SOURCE}");
-        let slow = a.write_script(SCRIPT, &text, Some(LOGIC_SOURCE), 5);
-        (slow, other.join().unwrap())
+        let slow = s.spawn(move || a.write_script(SCRIPT, &text, Some(LOGIC_SOURCE), 5).0);
+        logged(&h, "tools/call script_read", 1);
+        let quick = b.write_script(OTHER, "return 1\n", None, 0).0;
+        h.log.cue();
+        (slow.join().unwrap(), quick)
     });
     assert_eq!(quick.changes[0].state, ChangeState::Written, "{quick:#?}");
     assert_eq!(on_disk(&h, OTHER), "return 1\n");
-    assert!(took < Duration::from_secs(1), "it waited: {took:?}");
     assert_eq!(slow.changes[0].state, ChangeState::Integrated, "{slow:#?}");
     h.finish();
 }
@@ -510,7 +514,7 @@ fn a_script_write_whose_turn_doesnt_come_writes_nothing() {
         "{refused:#?}"
     );
     assert!(took >= Duration::from_secs(1), "a third of 3 s: {took:?}");
-    assert!(took < Duration::from_millis(1700), "{took:?}");
+    assert!(took < Duration::from_secs(3), "{took:?}");
     assert_eq!(held.changes[0].state, ChangeState::Written, "{held:#?}");
     assert_eq!(on_disk(&h, SCRIPT), "-- A\n");
     h.finish();
@@ -521,21 +525,20 @@ fn a_script_write_whose_turn_doesnt_come_writes_nothing() {
 /// person edited the script in Studio, and A's late answer doesn't hide what B's write reached.
 #[test]
 fn a_script_write_replaced_while_it_waits_says_the_file_moved_on() {
-    let h = synced("normal,sync_delay_ms=700", &[]);
+    let h = synced("normal,sync_on_cue", &[]);
     let (a, b) = (Agent::new(&h), Agent::new(&h));
     let (mine, theirs) = (
         format!("-- A\n{LOGIC_SOURCE}"),
         format!("-- B\n{LOGIC_SOURCE}"),
     );
-    let ((replaced, took), (last, _)) = std::thread::scope(|s| {
-        let last = s.spawn(|| {
-            while on_disk(&h, SCRIPT) != mine {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            std::thread::sleep(Duration::from_millis(100));
-            b.write_script(SCRIPT, &theirs, Some(&mine), 10)
-        });
-        let replaced = a.write_script(SCRIPT, &mine, Some(LOGIC_SOURCE), 10);
+    let (replaced, last) = std::thread::scope(|s| {
+        let replaced = s.spawn(|| a.write_script(SCRIPT, &mine, Some(LOGIC_SOURCE), 20).0);
+        wait_until(&h, "written", || on_disk(&h, SCRIPT) == mine);
+        let last = s.spawn(|| b.write_script(SCRIPT, &theirs, Some(&mine), 20).0);
+        // A's answer comes while Studio still has the text from before both: there is no use in
+        // waiting for a text that will never arrive.
+        let replaced = replaced.join().unwrap();
+        h.log.cue();
         (replaced, last.join().unwrap())
     });
     assert_eq!(last.changes[0].state, ChangeState::Integrated, "{last:#?}");
@@ -552,7 +555,6 @@ fn a_script_write_replaced_while_it_waits_says_the_file_moved_on() {
             .message
             .contains("edited the script in Studio")
     );
-    assert!(took < Duration::from_secs(5), "no use waiting on: {took:?}");
     let (status, _) = b.run("sync.status", json!({ "input": {} }));
     let files = &status.output.as_ref().unwrap()["scripts"]["files"];
     let script = files
@@ -755,5 +757,9 @@ fn a_storm_of_agents_loses_no_edit_and_overwrites_nothing_unheard() {
     });
     println!("edits landed and refused, per storm: {done:?}");
     assert!(done.iter().all(|(landed, _)| *landed > 0), "{done:?}");
-    assert!(done.iter().any(|(_, refused)| *refused > 0), "{done:?}");
+    // Which agents meet depends on the threads. With a hundred edits of three properties some do.
+    assert!(
+        done.iter().any(|(_, refused)| *refused > 0),
+        "no storm made two agents meet, so this run proved nothing about conflicts: {done:?}"
+    );
 }

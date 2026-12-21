@@ -60,9 +60,11 @@
 //!   others are; it logs `never answered <tool>`. Both take `tools/list` as a `<tool>` too.
 //!   `work_late=<n>:<tool>:<ms>` (repeatable) is a call Studio only gets to `ms` after it arrived:
 //!   it is worked out then, on the world as it is then, and logs `worked late <tool>`; meanwhile
-//!   the fake goes on. `slow_start_ms=<n>` waits before it answers `initialize`. A scenario may
+//!   the fake goes on. For both, `cue` in place of `<ms>` waits for the test instead of the clock:
+//!   the first such call goes on once the file `<log>.cue` holds one byte, the second at two, and
+//!   so on. `slow_start_ms=<n>` waits before it answers `initialize`. A scenario may
 //!   add sync options after commas (roadmap 1.6, see below):
-//!   `sync_delay_ms=<n>`, `sync_never`, `studio_edit=<path>` (repeatable),
+//!   `sync_delay_ms=<n>`, `sync_on_cue`, `sync_never`, `studio_edit=<path>` (repeatable),
 //!   `studio_edit_at=<n>:<path>` (repeatable), `script_read_fail_from=<n>`,
 //!   `script_read_missing` (the tool is absent from the tool list) and
 //!   `script_read_no_content` (an empty script's reply has no content item), as in
@@ -103,7 +105,8 @@
 //! instance already at the path keeps its class. It reads only files inside `project`
 //! (relative names, no `..`, links followed and checked), and logs `sync refused <file>` for any
 //! other. Options: `sync_delay_ms=<n>` (after the start, a change reaches Studio only `n` ms
-//! after the file's modification time), `sync_never` (after the start, nothing reaches Studio),
+//! after the file's modification time), `sync_on_cue` (after the start, nothing reaches Studio until
+//! the test has given its first cue), `sync_never` (after the start, nothing reaches Studio),
 //! `studio_edit=<path>` (a person typed `-- edited in Studio by a person` at the top of that
 //! script once it first synced; it no longer follows its file), `studio_edit_at=<n>:<path>` (the
 //! same person types the same line at the top of whatever that script holds in Studio just
@@ -281,6 +284,8 @@ struct Fake {
     tool_calls: BTreeMap<String, usize>,
     /// What to do with the answer to the call being worked on, when an option names it.
     held: Option<Held>,
+    /// How many calls and answers have waited for a cue so far.
+    cues: std::cell::Cell<u64>,
     /// Where `work_late` sends a call once its time has come.
     later: std::sync::mpsc::Sender<Event>,
 }
@@ -292,8 +297,34 @@ const EVERY: usize = 0;
 #[derive(Debug, Clone)]
 struct Held {
     tool: String,
-    /// How much later it goes out; `None`: never.
-    after: Option<std::time::Duration>,
+    /// When it goes out; `None`: never.
+    until: Option<Until>,
+}
+
+/// What a call or an answer that is put off waits for (roadmap 1.10).
+#[derive(Debug, Clone, Copy)]
+enum Until {
+    /// This much time.
+    Later(std::time::Duration),
+    /// The test's next cue ([`Fake::wait`]).
+    Cue,
+}
+
+impl Until {
+    /// `cue`, or a number of milliseconds.
+    fn parse(text: &str) -> Option<Self> {
+        if text == "cue" {
+            return Some(Until::Cue);
+        }
+        let ms = text.parse().ok()?;
+        Some(Until::Later(std::time::Duration::from_millis(ms)))
+    }
+}
+
+/// How many cues the test has given: the size of `<log>.cue`.
+fn cues_given(log: Option<&str>) -> u64 {
+    let cue = format!("{}.cue", log.expect("a cue needs --log"));
+    std::fs::metadata(cue).map_or(0, |m| m.len())
 }
 
 /// Appends `line` to the log file at `path`, if there is one.
@@ -347,6 +378,7 @@ impl Fake {
             started: std::time::Instant::now(),
             tool_calls: BTreeMap::new(),
             held: None,
+            cues: Default::default(),
             later,
         };
         fake.build_world();
@@ -666,15 +698,33 @@ impl Fake {
         let Some(held) = self.held.clone() else {
             return print(&msg);
         };
-        let Some(after) = held.after else {
+        let Some(until) = held.until else {
             return self.log(&format!("never answered {}", held.tool));
         };
         let log = self.log.clone();
+        let wait = self.wait(until);
         std::thread::spawn(move || {
-            std::thread::sleep(after);
+            wait();
             append(log.as_deref(), &format!("answered late {}", held.tool));
             print(&msg);
         });
+    }
+
+    /// What waits for `until`, on a thread of its own. Those that wait for a cue get them in the
+    /// order they came here.
+    fn wait(&self, until: Until) -> impl FnOnce() + Send + 'static {
+        if matches!(until, Until::Cue) {
+            self.cues.set(self.cues.get() + 1);
+        }
+        let (nth, log) = (self.cues.get(), self.log.clone());
+        move || match until {
+            Until::Later(wait) => std::thread::sleep(wait),
+            Until::Cue => {
+                while cues_given(log.as_deref()) < nth {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            }
+        }
     }
 
     fn reply(&self, id: &Value, result: Value) {
@@ -725,10 +775,11 @@ impl Fake {
                 self.log(&format!("tools/call {tool}"));
                 let nth = self.tool_calls.entry(tool.clone()).or_default();
                 *nth += 1;
-                if let Some(wait) = self.options.work_late(&tool, *nth) {
+                if let Some(until) = self.options.work_late(&tool, *nth) {
                     let (later, msg) = (self.later.clone(), msg.clone());
+                    let wait = self.wait(until);
                     std::thread::spawn(move || {
-                        std::thread::sleep(wait);
+                        wait();
                         let _ = later.send(Event::Late(msg));
                     });
                     return true;
@@ -1369,17 +1420,19 @@ struct Options {
     /// `answer_late` and `never_answer` (roadmap 1.10): (n, what to do with that answer).
     held: Vec<(usize, Held)>,
     /// `work_late=<n>:<tool>:<ms>` (roadmap 1.10).
-    work_late: Vec<(usize, String, std::time::Duration)>,
+    work_late: Vec<(usize, String, Until)>,
+    /// `sync_on_cue` (roadmap 1.10).
+    sync_on_cue: bool,
     slow_start: Option<std::time::Duration>,
 }
 
 impl Options {
-    /// How long the `nth` call of `tool` waits before it is worked out, when an option names it.
-    fn work_late(&self, tool: &str, nth: usize) -> Option<std::time::Duration> {
+    /// What the `nth` call of `tool` waits for before it is worked out, when an option names it.
+    fn work_late(&self, tool: &str, nth: usize) -> Option<Until> {
         self.work_late
             .iter()
             .find(|(n, named, _)| *n == nth && named == tool)
-            .map(|(_, _, wait)| *wait)
+            .map(|(_, _, until)| *until)
     }
 
     /// What to do with the answer to the `nth` call of `tool`, when an option names it.
@@ -1398,6 +1451,8 @@ impl Options {
             if let Some(ms) = part.strip_prefix("sync_delay_ms=") {
                 let ms = ms.parse().expect("sync_delay_ms=<milliseconds>");
                 options.delay = Some(std::time::Duration::from_millis(ms));
+            } else if part == "sync_on_cue" {
+                options.sync_on_cue = true;
             } else if part == "sync_never" {
                 options.never = true;
             } else if let Some(path) = part.strip_prefix("studio_edit=") {
@@ -1452,27 +1507,26 @@ impl Options {
                     value,
                 ));
             } else if let Some(at) = part.strip_prefix("answer_late=") {
-                let usage = "answer_late=<n>:<tool>:<milliseconds>";
+                let usage = "answer_late=<n>:<tool>:<milliseconds or cue>";
                 let mut fields = at.split(':');
                 let mut field = || fields.next().expect(usage);
-                let (n, tool, ms) = (field(), field().to_string(), field());
-                let after = std::time::Duration::from_millis(ms.parse().expect(usage));
-                let after = Some(after);
+                let (n, tool, until) = (field(), field().to_string(), field());
+                let until = Some(Until::parse(until).expect(usage));
                 let n = if n == "*" {
                     EVERY
                 } else {
                     n.parse().expect(usage)
                 };
-                options.held.push((n, Held { tool, after }));
+                options.held.push((n, Held { tool, until }));
             } else if let Some(at) = part.strip_prefix("work_late=") {
-                let usage = "work_late=<n>:<tool>:<milliseconds>";
+                let usage = "work_late=<n>:<tool>:<milliseconds or cue>";
                 let mut fields = at.split(':');
                 let mut field = || fields.next().expect(usage);
-                let (n, tool, ms) = (field(), field().to_string(), field());
-                let wait = std::time::Duration::from_millis(ms.parse().expect(usage));
+                let (n, tool, until) = (field(), field().to_string(), field());
+                let until = Until::parse(until).expect(usage);
                 options
                     .work_late
-                    .push((n.parse().expect(usage), tool, wait));
+                    .push((n.parse().expect(usage), tool, until));
             } else if let Some(ms) = part.strip_prefix("slow_start_ms=") {
                 let ms = ms.parse().expect("slow_start_ms=<milliseconds>");
                 options.slow_start = Some(std::time::Duration::from_millis(ms));
@@ -1482,7 +1536,7 @@ impl Options {
                 let tool = tool.to_string();
                 options
                     .held
-                    .push((n.parse().expect(usage), Held { tool, after: None }));
+                    .push((n.parse().expect(usage), Held { tool, until: None }));
             } else if let Some(ms) = part.strip_prefix("attach_after_ms=") {
                 let ms = ms.parse().expect("attach_after_ms=<milliseconds>");
                 options.attach_after = Some(std::time::Duration::from_millis(ms));
@@ -1532,15 +1586,17 @@ impl Fake {
 
     /// Moves each mapped file's current bytes into its script, as Script Sync or Rojo would:
     /// creating the script (and missing folders above it) if the file is new, leaving Studio as
-    /// it was if the file is absent. `initial` is the sync at start, which ignores `sync_never`
-    /// and `sync_delay_ms`; after it, `sync_never` moves nothing and `sync_delay_ms=<n>` moves a
-    /// file only `n` ms after its modification time. A `studio_edit` script gets
+    /// it was if the file is absent. `initial` is the sync at start, which ignores `sync_never`,
+    /// `sync_on_cue` and `sync_delay_ms`; after it, `sync_never` moves nothing, `sync_on_cue`
+    /// nothing before the test's first cue, and `sync_delay_ms=<n>` a file only `n` ms after its
+    /// modification time. A `studio_edit` script gets
     /// [`STUDIO_EDIT_LINE`] above its file's text once, then no longer follows the file.
     fn sync_now(&mut self, initial: bool) {
         let Some(tool) = self.sync.take() else {
             return;
         };
-        if initial || !self.options.never {
+        let cue = self.options.sync_on_cue && cues_given(self.log.as_deref()) == 0;
+        if initial || !(self.options.never || cue) {
             for script in &tool.scripts {
                 self.sync_one(&tool.project, script, initial);
             }

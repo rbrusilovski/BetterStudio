@@ -97,6 +97,11 @@ impl<K: Eq + Hash> Turns<K> {
         Err(why)
     }
 
+    /// How many are in `key`'s line, the one whose turn it is included.
+    pub fn in_line(&self, key: &K) -> usize {
+        self.lock().lines.get(key).map_or(0, VecDeque::len)
+    }
+
     /// Ends every wait, now and from now on: no more turns are given. Turns already held stay.
     pub fn close(&self) {
         self.lock().closed = true;
@@ -134,7 +139,7 @@ mod tests {
     /// Waits until `n` are in `key`'s line, its holder included.
     fn in_line(turns: &Turns<&'static str>, key: &'static str, n: usize) {
         let until = Instant::now() + Duration::from_secs(5);
-        while turns.lock().lines.get(key).map_or(0, VecDeque::len) != n {
+        while turns.in_line(&key) != n {
             assert!(Instant::now() < until, "never {n} in line");
             std::thread::sleep(Duration::from_millis(1));
         }
