@@ -314,6 +314,95 @@ pub fn studio_not_listed(studio_id: &str) -> OperationError {
     )
 }
 
+/// A listed Studio with no place open yet (0.2 B): its reply's own error, for a caller that saw it
+/// in the list instead.
+pub fn place_not_open(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::NotConnected,
+        "That Studio has no place open yet; it may still be starting.",
+        json!({ "reason": "place_not_open", "studio_id": studio_id }),
+        true,
+    )
+}
+
+/// `studio.run_tests` found a playtest already running, or this daemon already running tests there
+/// (`mode` absent): nothing was started, and that playtest was left alone (decision 0013 rule 4).
+pub fn playtest_running(studio_id: &str, mode: Option<&str>) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "That Studio is already in a playtest, so its tests can't start, and BetterStudio doesn't stop a playtest it didn't start. Try again once it is back in Edit mode.",
+        json!({ "reason": "playtest_running", "studio_id": studio_id, "mode": mode }),
+        true,
+    )
+}
+
+/// `studio.run_tests` in a place that isn't a fixture copy: nothing was started (decision 0013
+/// rule 3).
+pub fn not_a_fixture(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::PermissionDenied,
+        "BetterStudio runs tests only in a copy of its fixture place: one named fixture-run-*, with the fixture's marker. A playtest runs a game's own code, so no other place is ever played.",
+        json!({ "reason": "not_a_fixture", "studio_id": studio_id }),
+        false,
+    )
+}
+
+/// The fixture copy has no `ServerStorage.UnitTest.RunUnitTest` (decision 0013 rule 5).
+pub fn no_test_runner(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::InvalidRequest,
+        "The place has no unit-test runner at ServerStorage.UnitTest.RunUnitTest.",
+        json!({ "reason": "no_test_runner", "studio_id": studio_id }),
+        false,
+    )
+}
+
+/// The place's runner raised an error, or answered with counts that don't add up: no outcome can
+/// be told, so none is (decision 0013 rule 5). `text` is the place's own.
+pub fn test_runner_failed(studio_id: &str, text: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "The place's unit-test runner stopped with an error or gave counts that don't add up, so whether the tests pass isn't known.",
+        json!({ "reason": "test_runner_failed", "studio_id": studio_id, "studio_text": text }),
+        false,
+    )
+}
+
+/// The playtest ended while the tests ran: a person pressed Stop, or the place closed (decision
+/// 0013 rule 5).
+pub fn playtest_ended(studio_id: &str, text: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "The playtest ended while the tests were running, for example because someone pressed Stop, so whether they pass isn't known.",
+        json!({ "reason": "playtest_ended", "studio_id": studio_id, "studio_text": text }),
+        true,
+    )
+}
+
+/// The tests ran past the time they had (decision 0013 rule 5). `text` is Studio's, when it stopped
+/// them itself.
+pub fn tests_timed_out(studio_id: &str, text: Option<&str>) -> OperationError {
+    error(
+        ErrorCode::Timeout,
+        "The tests didn't finish in time, so whether they pass isn't known.",
+        json!({ "reason": "tests_timed_out", "studio_id": studio_id, "studio_text": text }),
+        true,
+    )
+}
+
+/// What a person must do about a playtest BetterStudio started and couldn't confirm it stopped.
+pub const PLAYTEST_LEFT_RUNNING: &str =
+    "BetterStudio couldn't confirm that the playtest it started has stopped: press Stop in Studio.";
+
+/// `error`, saying as well that the playtest may still be running (decision 0013 rule 4):
+/// `details.playtest` `left_running`.
+pub fn with_playtest_left_running(mut error: OperationError) -> OperationError {
+    error.message = format!("{} {PLAYTEST_LEFT_RUNNING}", error.message);
+    let details = error.details.get_or_insert_with(|| json!({}));
+    details["playtest"] = json!("left_running");
+    error
+}
+
 /// A feature the contract check turned off (0007 rule 5).
 pub fn feature_off(feature: Feature, report: &ContractReport) -> OperationError {
     let tools: Vec<Value> = report

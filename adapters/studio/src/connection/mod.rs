@@ -64,14 +64,17 @@ pub struct ConnectionConfig {
     /// How often `list_roblox_studios` is asked while waiting for that attach (decision 0010
     /// rule 11: 250 ms).
     pub attach_poll: Duration,
+    /// The time `studio.run_tests` keeps back to stop the playtest it started (decision 0013 rule
+    /// 4: 12 s).
+    pub playtest_stop_budget: Duration,
 }
 
 impl ConnectionConfig {
     /// 0007's and 0010's defaults: 10 s for `initialize` and `tools/list`, 30 s per call, 5 s to
     /// exit, 1 s left to send a call, a 20 s recovery budget, a second readback 3 s after the
     /// first, `not_landed` only from 5 s after a cut-off, and up to 5 s, asking every 250 ms,
-    /// for a Studio to attach to a new server. Tests shorten them; nothing in a
-    /// shipped build reads them from the environment.
+    /// for a Studio to attach to a new server; and 0013's 12 s to stop a playtest. Tests shorten
+    /// them; nothing in a shipped build reads them from the environment.
     pub fn new(launch: LaunchPlan) -> Self {
         Self {
             launch,
@@ -84,6 +87,7 @@ impl ConnectionConfig {
             settle_after: Duration::from_secs(5),
             attach_wait: Duration::from_secs(5),
             attach_poll: Duration::from_millis(250),
+            playtest_stop_budget: Duration::from_secs(12),
         }
     }
 }

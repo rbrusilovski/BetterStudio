@@ -96,12 +96,13 @@ fn every_fixture_parses_and_names_its_source() {
                 .unwrap_or_else(|e| panic!("{} doesn't parse: {e}", path.display()));
             let file = v["source"]["file"].as_str().unwrap_or("");
             let commit = v["source"]["commit"].as_str().unwrap_or("");
-            // The spikes' evidence, or a live run's evidence under the 1.3, 1.6 or 1.7 plan.
+            // The spikes' evidence, or a live run's evidence under the 1.3, 1.6, 1.7 or 1.9 plan.
             let (spike, live) = (
                 file.starts_with("spikes/studio-bridge/evidence/"),
                 file.starts_with("roadmap/plans/phase-1-studio-adapter/evidence/")
                     || file.starts_with("roadmap/plans/phase-1-script-sync/evidence/")
-                    || file.starts_with("roadmap/plans/phase-1-conflict-reconnect/evidence/"),
+                    || file.starts_with("roadmap/plans/phase-1-conflict-reconnect/evidence/")
+                    || file.starts_with("roadmap/plans/phase-1-second-agent/evidence/"),
             );
             assert!(spike || live, "{} names no source file", path.display());
             // The spike was deleted, so its files are pinned to a commit. A live run's evidence
@@ -141,7 +142,7 @@ fn every_fixture_parses_and_names_its_source() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 30);
+    assert_eq!(seen, 31);
 }
 
 #[tokio::test]

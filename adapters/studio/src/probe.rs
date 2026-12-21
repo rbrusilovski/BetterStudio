@@ -18,13 +18,20 @@ use crate::StudioAdapter;
 use crate::connection::{CallError, ServerInfo};
 use crate::contract::{ContractReport, Feature};
 use crate::errors::{self, ReplyContext};
+use crate::playtest::is_fixture_copy;
 use crate::tools::StudioTool;
 
 /// The probe's Luau, compiled in (0007 rule 10: templates are versioned with the adapter).
 pub const PROBE_LUAU: &str = include_str!("../luau/probe.luau");
 
-/// The operations 1.3 offers, in the order the probe lists them.
-pub const OPERATIONS: [&str; 3] = ["studio.probe", "studio.read", "studio.set_properties"];
+/// The `studio.*` operations, in the order the probe lists them: 1.3's, then 1.9's
+/// `studio.run_tests` (decision 0013).
+pub const OPERATIONS: [&str; 4] = [
+    "studio.probe",
+    "studio.read",
+    "studio.set_properties",
+    "studio.run_tests",
+];
 
 /// One part of the probe: its value, or the error that stopped it.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -122,6 +129,10 @@ pub enum UnavailableReason {
     NoStudio,
     /// The server couldn't be reached, or the named Studio isn't connected.
     NotConnected,
+    /// The named Studio's place isn't a fixture copy, the only kind `studio.run_tests` plays
+    /// (decision 0013 rule 3). Only a probe with a `studio_id` reads the place, so one without
+    /// never says this.
+    NotAFixture,
 }
 
 /// One operation's line in the probe.
@@ -244,10 +255,15 @@ impl StudioAdapter {
                 }
             }
         };
+        let tests_reason = studio_reason(Feature::RunTests).or_else(|| {
+            let details = studio.as_ref()?.value.as_ref()?;
+            (!is_fixture_copy(details)).then_some(UnavailableReason::NotAFixture)
+        });
         let operations = vec![
             status(OPERATIONS[0], probe_reason),
             status(OPERATIONS[1], studio_reason(Feature::Read)),
             status(OPERATIONS[2], studio_reason(Feature::SetProperties)),
+            status(OPERATIONS[3], tests_reason),
         ];
 
         ProbeReport {
@@ -279,7 +295,8 @@ impl StudioAdapter {
         }
     }
 
-    async fn list_instances(&self) -> ProbePart<Vec<StudioInstance>> {
+    /// The open Studios, from `list_roblox_studios`.
+    pub(crate) async fn list_instances(&self) -> ProbePart<Vec<StudioInstance>> {
         let tool = StudioTool::ListRobloxStudios;
         let reply = match self.connection().call(tool, Map::new()).await {
             Ok(r) => r,
@@ -294,7 +311,8 @@ impl StudioAdapter {
         }
     }
 
-    async fn studio_details(&self, studio_id: &str) -> ProbePart<StudioDetails> {
+    /// One Studio's build, place and fixture marker, through one `execute_luau` call in Edit.
+    pub(crate) async fn studio_details(&self, studio_id: &str) -> ProbePart<StudioDetails> {
         let tool = StudioTool::ExecuteLuau;
         let args = Map::from_iter([
             ("studio_id".to_string(), json!(studio_id)),

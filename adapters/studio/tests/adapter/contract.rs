@@ -70,7 +70,11 @@ async fn a_missing_execute_luau_turns_off_writes_and_the_build_read_only() {
     assert_eq!(status(&report, "execute_luau"), ToolStatus::Missing);
     assert_eq!(
         report.disabled,
-        [Feature::ProbeBuild, Feature::SetProperties]
+        [
+            Feature::ProbeBuild,
+            Feature::SetProperties,
+            Feature::RunTests
+        ]
     );
     assert!(report.allows(Feature::Read));
     c.shutdown().await;
