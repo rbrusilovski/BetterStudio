@@ -196,14 +196,14 @@ async fn the_write_answers_name_the_recording_that_held_them() {
     }
 }
 
-/// Roadmap 1.10: an answer held back doesn't hold up the others, and `answer_late` answers with
-/// what was so when the call came, `work_late` with what is so when Studio gets to it.
+/// Roadmap 1.10: a call held back doesn't hold up the others, and `answer_late` answers with what
+/// was so when the call came, `work_late` with what is so when Studio gets to it.
 #[tokio::test]
 async fn late_answers_and_late_work_overlap_with_other_calls() {
     let edit = "person_edit_at=2:Workspace.Baseplate:Transparency=0.5";
-    for (option, then) in [
-        ("answer_late=1:inspect_instance:600", "before"),
-        ("work_late=1:inspect_instance:600", "after"),
+    for (option, expected) in [
+        ("answer_late=1:inspect_instance:cue", (0.0, 0.5)),
+        ("work_late=1:inspect_instance:cue", (0.5, 0.0)),
     ] {
         let log = LogDir::new();
         let (client, mut child) = rmcp_client(&format!("normal,{option},{edit}"), &log).await;
@@ -215,28 +215,22 @@ async fn late_answers_and_late_work_overlap_with_other_calls() {
             let call = CallToolRequestParams::new("inspect_instance").with_arguments(arguments);
             let peer = client.peer().clone();
             async move {
-                let started = std::time::Instant::now();
                 let result = serde_json::to_value(peer.call_tool(call).await.unwrap()).unwrap();
                 let text = result["content"][0]["text"].as_str().unwrap();
                 let v: Value = serde_json::from_str(text).unwrap();
-                (v["properties"]["Transparency"].clone(), started.elapsed())
+                v["properties"]["Transparency"].as_f64().unwrap()
             }
         };
-        let ((late, late_took), (quick, quick_took)) = tokio::join!(inspect(), inspect());
-        assert!(
-            late_took >= Duration::from_millis(600),
-            "{option}: {late_took:?}"
-        );
-        assert!(
-            quick_took < Duration::from_millis(500),
-            "{option}: {quick_took:?}"
-        );
+        let quick = async {
+            while log.count("tools/call inspect_instance") < 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let quick = inspect().await;
+            log.cue();
+            quick
+        };
         // The person's edit comes with the second `inspect_instance` the fake works out.
-        let (late, quick) = (late.as_f64().unwrap(), quick.as_f64().unwrap());
-        match then {
-            "before" => assert_eq!((late, quick), (0.0, 0.5), "{option}"),
-            _ => assert_eq!((late, quick), (0.5, 0.0), "{option}"),
-        }
+        assert_eq!(tokio::join!(inspect(), quick), expected, "{option}");
         drop(client);
         let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
     }

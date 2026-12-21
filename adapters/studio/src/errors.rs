@@ -61,7 +61,7 @@ pub fn from_call_error(e: &CallError) -> OperationError {
         CallError::Timeout { stage, after } => error(
             ErrorCode::Timeout,
             format!(
-                "Studio's MCP server didn't answer {} within {} s. BetterStudio starts a new one for the next request, unless this one is still answering others.",
+                "Studio's MCP server didn't answer {} within {} s; BetterStudio starts a new one for the next request.",
                 stage_name(*stage),
                 after.as_secs()
             ),
@@ -85,6 +85,15 @@ pub fn from_call_error(e: &CallError) -> OperationError {
             ),
             json!({ "stage": stage_name(*stage), "reason": "deadline" }),
             true,
+        ),
+        CallError::Unreadable { stage, detail } => error(
+            ErrorCode::CapabilityUnavailable,
+            format!(
+                "Studio's MCP server answered {} with something BetterStudio can't read ({detail}).",
+                stage_name(*stage)
+            ),
+            json!({ "stage": stage_name(*stage), "reason": "unreadable_answer" }),
+            false,
         ),
         CallError::Rejected { stage, message } => error(
             ErrorCode::CapabilityUnavailable,

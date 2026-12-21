@@ -61,7 +61,7 @@ use crate::contract::Feature;
 use crate::diff::{self, Changed};
 use crate::errors::{self, ReplyContext, ReplyKind};
 use crate::luau::{self, Params, PropertyValue, Step, StepStatus, TemplateReply};
-use crate::read::{check_text, instance_resource};
+use crate::read::{Inspected, LOOKS, check_text, instance_resource};
 use crate::recover::{Found, RecoveryState, Target};
 use crate::revisions::{InDoubt, InstanceKey, LostReason, Revisions, SentProperty, WriteBlocked};
 use crate::tools::StudioTool;
@@ -341,8 +341,9 @@ async fn in_phase<F: std::future::Future>(end: Option<std::time::Instant>, f: F)
     }
 }
 
-/// Whether a failed call may have reached Studio: a timeout or a lost connection during the
-/// `tools/call` itself. A failure to start or initialize the server never sent it.
+/// Whether a failed call may have reached Studio: a timeout, a lost connection or an answer nobody
+/// can read, during the `tools/call` itself. A failure to start or initialize the server never sent
+/// it.
 fn maybe_sent(e: &CallError) -> bool {
     matches!(
         e,
@@ -350,6 +351,9 @@ fn maybe_sent(e: &CallError) -> bool {
             stage: Stage::Call(_),
             ..
         } | CallError::Disconnected {
+            stage: Stage::Call(_),
+            ..
+        } | CallError::Unreadable {
             stage: Stage::Call(_),
             ..
         }
@@ -613,9 +617,9 @@ impl StudioAdapter {
         }
         let back = self.recovery_readback(target).await;
         let mut changed = Vec::new();
-        if let Some((found, properties)) = &back.found {
+        if let Some(seen) = &back.seen {
             let mut unsettled = Vec::new();
-            for (i, (f, step)) in found.iter().zip(target.steps).enumerate() {
+            for (i, (f, step)) in seen.sent.iter().zip(target.steps).enumerate() {
                 match f {
                     Found::Sent(live) => {
                         draft.set_state(i, ChangeState::Verified);
@@ -633,23 +637,36 @@ impl StudioAdapter {
                     }
                 }
             }
-            if found.iter().any(|f| matches!(f, Found::Sent(_))) {
+            if seen.sent.iter().any(|f| matches!(f, Found::Sent(_))) {
                 draft.outcome.acknowledgement = Acknowledgement::Readback;
             }
             if back.state == RecoveryState::Settled {
                 // Independent inspection confirmed every change (0005 R7, 0007 rule 9).
-                let observed = self.revisions().observe(
-                    sid,
-                    key.clone(),
-                    target.path,
-                    target.class,
-                    properties.clone(),
-                );
-                draft.outcome.revision_after = Some(observed.revision);
-                if lost.is_some() {
-                    // The same instance in the same Studio was read back: that settles the
-                    // lost entry this write just made (decision 0010 rule 11).
-                    self.revisions().take_lost(sid, target.unique_id);
+                let mut revisions = self.revisions();
+                if revisions.overtaken(sid, key, seen.mark) {
+                    // Another agent's read settled this write with what it saw since, which is
+                    // newer (decision 0014 rule 3).
+                    draft.warn(
+                        None,
+                        format!(
+                            "{} was read again by someone else while this write was read back, so this write has no revision of its own. Read it again with studio.read.",
+                            target.path
+                        ),
+                    );
+                } else {
+                    let observed = revisions.observe(
+                        sid,
+                        key.clone(),
+                        target.path,
+                        target.class,
+                        seen.properties.clone(),
+                    );
+                    draft.outcome.revision_after = Some(observed.revision);
+                    if lost.is_some() {
+                        // The same instance in the same Studio was read back: that settles the
+                        // lost entry this write just made (decision 0010 rule 11).
+                        revisions.take_lost(sid, target.unique_id);
+                    }
                 }
             } else {
                 self.revisions().narrow_in_doubt(sid, key, &unsettled);
@@ -671,6 +688,27 @@ impl StudioAdapter {
                 .push(errors::changed_during_recovery(subject, changed));
         }
         draft.outcome
+    }
+
+    /// Looks at an instance that a write has just changed, again if something newer about it was
+    /// recorded meanwhile, at most [`LOOKS`] times (decision 0014 rule 3). Returns the last look,
+    /// and the mark from before it.
+    async fn read_back(
+        &self,
+        studio_id: &str,
+        path: &str,
+        key: &InstanceKey,
+    ) -> (Result<Inspected, OperationError>, u64) {
+        let mut looks = 0;
+        loop {
+            looks += 1;
+            let mark = self.revisions().mark();
+            let back = self.inspect(studio_id, path).await;
+            let overtaken = self.revisions().overtaken(studio_id, key, mark);
+            if back.is_err() || !overtaken || looks == LOOKS {
+                return (back, mark);
+            }
+        }
     }
 
     /// Writes properties of one instance (`studio.set_properties`). `expected_revision` is the
@@ -1120,7 +1158,19 @@ impl StudioAdapter {
 
         let steps = match answer {
             TemplateReply::Conflict(conflicts) => {
-                self.revisions().drop_instance(sid, &key);
+                let mut subject = subject;
+                {
+                    let mut revisions = self.revisions();
+                    let current = revisions.current(sid, &key).map(|t| t.revision.clone());
+                    if current == subject.current {
+                        revisions.drop_instance(sid, &key);
+                    } else {
+                        // Another agent's read was recorded since this write was checked. That is
+                        // newer than what the template compared with, so it stays (decision 0014
+                        // rule 3).
+                        subject.current = current;
+                    }
+                }
                 let list = conflicts
                     .into_iter()
                     .map(|c| PropertyConflict {
@@ -1199,7 +1249,8 @@ impl StudioAdapter {
 
         // An independent readback: what it confirms is verified (0005 R7, 0007 rule 11).
         let mut readback_baseline = None;
-        match self.inspect(sid, &now.path).await {
+        let (back, mark) = self.read_back(sid, &now.path, &key).await;
+        match back {
             Ok(back) if back.unique_id.as_deref() == Some(uid.as_str()) => {
                 for (i, step) in steps.iter().enumerate() {
                     if step.status != StepStatus::Applied {
@@ -1258,9 +1309,11 @@ impl StudioAdapter {
         };
         {
             let mut revisions = self.revisions();
+            let overtaken = revisions.overtaken(sid, &key, mark);
             draft.outcome.revision_after = revisions.record_write(sid, &key, written);
             if let Some(baseline) = readback_baseline
                 && draft.outcome.revision_after.is_some()
+                && !overtaken
             {
                 revisions.set_baseline(sid, &key, baseline);
             }

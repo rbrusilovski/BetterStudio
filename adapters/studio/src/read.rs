@@ -29,7 +29,7 @@
 //! looks again ([`LOOKS`]), so an old value is never recorded as a new change.
 
 use std::sync::MutexGuard;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use betterstudio_protocol::{
     OperationError, ResourceId, ResourceKind, ResourceRef, Revision, Warning,
@@ -47,9 +47,9 @@ use crate::luau;
 use crate::revisions::{InDoubt, InstanceKey, Revisions, SentProperty};
 use crate::tools::StudioTool;
 
-/// The most times one read looks at its instance when other agents' edits overtake it (decision
-/// 0014 rule 3).
-const LOOKS: usize = 3;
+/// The most times one read looks at its instance when other agents' reads and edits overtake it
+/// (decision 0014 rule 3). An edit's readback does the same.
+pub(crate) const LOOKS: usize = 3;
 
 /// What `studio.read` takes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -219,8 +219,12 @@ fn settle(
     record: &InDoubt,
     properties: &Map<String, Value>,
     started: Instant,
-    settle_after: std::time::Duration,
+    patience: &Patience,
 ) -> Option<Settled> {
+    // A look from before the write was cut off may have seen Studio before the write reached it.
+    if started < record.cut_off {
+        return None;
+    }
     let settled: Vec<SettledProperty> = record
         .properties
         .iter()
@@ -235,8 +239,7 @@ fn settle(
             }
         })
         .collect();
-    let early = started.saturating_duration_since(record.cut_off) < settle_after;
-    if early
+    if patience.early(record, started)
         && settled
             .iter()
             .any(|p| p.outcome == SettleOutcome::NotLanded)
@@ -251,15 +254,39 @@ fn settle(
     })
 }
 
-/// The warning of a read too early to settle `record`.
-fn too_early(path: &str, record: &InDoubt, settle_after: std::time::Duration) -> Warning {
-    let left = settle_after.saturating_sub(record.cut_off.elapsed());
-    Warning {
-        message: format!(
-            "An earlier write to {path} was cut off and its outcome is unknown, and Studio still shows a value it sent at the old value; a cut-off write can still land a moment later, so this read settles nothing and {path} stays in doubt. Read it again in {:.1} s or later.",
-            left.as_secs_f64()
-        ),
-        resource: None,
+/// When a cut-off write that Studio doesn't show may be said not to have landed (decision 0010 rule
+/// 10): `after` it was cut off, and after the last server that was given up on had gone, since one
+/// that still runs may yet hand it to Studio (decision 0014 rule 2).
+struct Patience {
+    after: Duration,
+    /// [`crate::connection::Connection::quiet_since`].
+    quiet_since: Option<Instant>,
+}
+
+impl Patience {
+    /// The moment from which `after` counts for `record`; `None` while a server given up on runs.
+    fn from(&self, record: &InDoubt) -> Option<Instant> {
+        self.quiet_since.map(|quiet| quiet.max(record.cut_off))
+    }
+
+    /// Whether a look that began at `started` was too early to say that `record`'s write didn't land.
+    fn early(&self, record: &InDoubt, started: Instant) -> bool {
+        self.from(record)
+            .is_none_or(|from| started.saturating_duration_since(from) < self.after)
+    }
+
+    /// The warning of a read too early to settle `record`.
+    fn warning(&self, path: &str, record: &InDoubt) -> Warning {
+        let left = self
+            .from(record)
+            .map_or(self.after, |from| self.after.saturating_sub(from.elapsed()));
+        Warning {
+            message: format!(
+                "An earlier write to {path} was cut off and its outcome is unknown, and Studio still shows a value it sent at the old value; a cut-off write can still land a moment later, so this read settles nothing and {path} stays in doubt. Read it again in {:.1} s or later.",
+                left.as_secs_f64()
+            ),
+            resource: None,
+        }
     }
 }
 
@@ -513,7 +540,10 @@ impl StudioAdapter {
         };
 
         let resource = instance_resource(studio_id, &key)?;
-        let settle_after = self.connection().config().settle_after;
+        let patience = Patience {
+            after: self.connection().config().settle_after,
+            quiet_since: self.connection().quiet_since(),
+        };
         let mut warnings = Vec::new();
         let mut settled = None;
         // Another instance tracked at this path was replaced. If it was in doubt, its write can't
@@ -558,11 +588,11 @@ impl StudioAdapter {
             .and_then(|t| t.in_doubt.clone());
         let mut lost = None;
         if let Some(record) = record {
-            match settle(&record, &instance.properties, started, settle_after) {
+            match settle(&record, &instance.properties, started, &patience) {
                 Some(done) => settled = Some(done),
                 None => {
                     // Too early: nothing is settled, and the kept revision stands.
-                    warnings.push(too_early(&instance.path, &record, settle_after));
+                    warnings.push(patience.warning(&instance.path, &record));
                     let revision = revisions
                         .current(studio_id, &key)
                         .expect("just found")
@@ -598,10 +628,10 @@ impl StudioAdapter {
         if let Some(lost) = lost {
             // The same Studio and uniqueId again: the lost write is settled like an in-doubt one
             // (decision 0010 rule 11), or, if this read is too early, is in doubt again.
-            match settle(&lost.record, &instance.properties, started, settle_after) {
+            match settle(&lost.record, &instance.properties, started, &patience) {
                 Some(done) => settled = Some(done),
                 None => {
-                    warnings.push(too_early(&instance.path, &lost.record, settle_after));
+                    warnings.push(patience.warning(&instance.path, &lost.record));
                     revisions.mark_in_doubt(studio_id, &key, lost.record);
                 }
             }

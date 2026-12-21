@@ -46,7 +46,8 @@
 //!   in the log, counted across processes, once), `slow_reply_ms=<n>` (every `tools/call`
 //!   waits `n` ms before answering) and `attach_after_ms=<n>` (every process answers as with
 //!   `no_studio_connected` for its first `n` ms: Studio attaching late to a new server, as the
-//!   macOS live run's step 3 saw, decision 0010 rule 11). For roadmap 1.11, a scenario may add
+//!   macOS live run's step 3 saw, decision 0010 rule 11), or `attach_on_cue` (every process but the
+//!   first answers so until the test gives its first cue). For roadmap 1.11, a scenario may add
 //!   `person_edit_at=<n>:<path>:<property>=<value>` (repeatable): a person sets that property of
 //!   the instance at `path` in the world just before the server answers that path's `n`th
 //!   `inspect_instance` in this process, counted from 1, and the fake logs `person edited <path>
@@ -57,7 +58,9 @@
 //!   the fake goes on answering other calls, as Studio's own server does (`*` for `<n>` is every
 //!   call of it); it logs `answered late <tool>` just before that answer goes out. And
 //!   `never_answer=<n>:<tool>` (repeatable): that call is worked out and never answered, while
-//!   others are; it logs `never answered <tool>`. Both take `tools/list` as a `<tool>` too.
+//!   others are; it logs `never answered <tool>`. Both take `tools/list` as a `<tool>` too, and
+//!   `*` for `<n>`. `answer_unreadable=<n>:<tool>` answers that call with a kind of content no MCP
+//!   client knows.
 //!   `work_late=<n>:<tool>:<ms>` (repeatable) is a call Studio only gets to `ms` after it arrived:
 //!   it is worked out then, on the world as it is then, and logs `worked late <tool>`; meanwhile
 //!   the fake goes on. For both, `cue` in place of `<ms>` waits for the test instead of the clock:
@@ -292,6 +295,14 @@ struct Fake {
 
 /// Every call, where an option counts calls from 1.
 const EVERY: usize = 0;
+
+/// Which call an option names: a number, or `*` for every one.
+fn nth(text: &str) -> Option<usize> {
+    if text == "*" {
+        return Some(EVERY);
+    }
+    text.parse().ok()
+}
 
 /// An answer held back while the fake goes on answering others (roadmap 1.10).
 #[derive(Debug, Clone)]
@@ -677,6 +688,9 @@ impl Fake {
         self.options.no_studio_connected
             || self.options.no_studio_connected_in == Some(self.generation)
             || self.off_for_this_call
+            || (self.options.attach_on_cue
+                && self.generation > 1
+                && cues_given(self.log.as_deref()) == 0)
             || self
                 .options
                 .attach_after
@@ -785,6 +799,12 @@ impl Fake {
                     return true;
                 }
                 self.held = self.options.held(&tool, *nth);
+                let mut unreadable = self.options.unreadable.iter();
+                if unreadable.any(|(n, named)| [*nth, EVERY].contains(n) && *named == tool) {
+                    let content = json!([{ "type": "hologram", "shape": "cube" }]);
+                    self.reply(id, json!({ "content": content }));
+                    return true;
+                }
                 self.answer_call(msg)
             }
             _ if id.is_null() => true,
@@ -1415,6 +1435,8 @@ struct Options {
     die_on_call: Option<usize>,
     slow_reply: Option<std::time::Duration>,
     attach_after: Option<std::time::Duration>,
+    /// `attach_on_cue` (roadmap 1.10).
+    attach_on_cue: bool,
     /// `person_edit_at=<n>:<path>:<property>=<value>` (roadmap 1.11): (n, path, property, value).
     person_edits_at: Vec<(usize, String, String, Value)>,
     /// `answer_late` and `never_answer` (roadmap 1.10): (n, what to do with that answer).
@@ -1423,6 +1445,8 @@ struct Options {
     work_late: Vec<(usize, String, Until)>,
     /// `sync_on_cue` (roadmap 1.10).
     sync_on_cue: bool,
+    /// `answer_unreadable=<n>:<tool>` (roadmap 1.10).
+    unreadable: Vec<(usize, String)>,
     slow_start: Option<std::time::Duration>,
 }
 
@@ -1451,6 +1475,8 @@ impl Options {
             if let Some(ms) = part.strip_prefix("sync_delay_ms=") {
                 let ms = ms.parse().expect("sync_delay_ms=<milliseconds>");
                 options.delay = Some(std::time::Duration::from_millis(ms));
+            } else if part == "attach_on_cue" {
+                options.attach_on_cue = true;
             } else if part == "sync_on_cue" {
                 options.sync_on_cue = true;
             } else if part == "sync_never" {
@@ -1512,12 +1538,9 @@ impl Options {
                 let mut field = || fields.next().expect(usage);
                 let (n, tool, until) = (field(), field().to_string(), field());
                 let until = Some(Until::parse(until).expect(usage));
-                let n = if n == "*" {
-                    EVERY
-                } else {
-                    n.parse().expect(usage)
-                };
-                options.held.push((n, Held { tool, until }));
+                options
+                    .held
+                    .push((nth(n).expect(usage), Held { tool, until }));
             } else if let Some(at) = part.strip_prefix("work_late=") {
                 let usage = "work_late=<n>:<tool>:<milliseconds or cue>";
                 let mut fields = at.split(':');
@@ -1536,7 +1559,13 @@ impl Options {
                 let tool = tool.to_string();
                 options
                     .held
-                    .push((n.parse().expect(usage), Held { tool, until: None }));
+                    .push((nth(n).expect(usage), Held { tool, until: None }));
+            } else if let Some(at) = part.strip_prefix("answer_unreadable=") {
+                let usage = "answer_unreadable=<n>:<tool>";
+                let (n, tool) = at.split_once(':').expect(usage);
+                options
+                    .unreadable
+                    .push((nth(n).expect(usage), tool.to_string()));
             } else if let Some(ms) = part.strip_prefix("attach_after_ms=") {
                 let ms = ms.parse().expect("attach_after_ms=<milliseconds>");
                 options.attach_after = Some(std::time::Duration::from_millis(ms));

@@ -8,9 +8,11 @@
 //!
 //! **Calls overlap.** The lock on the live server is held only while the server is started,
 //! checked or replaced, never while a call waits for its answer, so one agent's slow call holds up
-//! nobody else's; `rmcp` matches each answer to its call. The calls waiting on one server process
-//! share its [`Process`], which says whether a call that ran out of time should take the server
-//! with it: only when nobody else is waiting, or when it has answered nobody for a whole call cap.
+//! nobody else's; `rmcp` matches each answer to its call.
+//!
+//! **A server that let a call run out of time is given up on:** nothing new is sent to it, and the
+//! next request starts another one. The calls still waiting on it keep it until the last of them
+//! has ended, so nobody is cut off by somebody else's timeout ([`Process`], [`GivenUp`]).
 //!
 //! [`Connection::call`] is the only place in the adapter that sends `tools/call`, and it takes a
 //! [`StudioTool`], so only allowlisted tools can be named (0007 rule 4).
@@ -20,7 +22,7 @@ pub mod launch;
 #[cfg(feature = "test-support")]
 pub(crate) mod test_hooks;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -33,7 +35,8 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tokio::process::{Child, Command};
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{Mutex, MutexGuard, watch};
+use tokio::task::JoinHandle;
 
 use crate::contract::{self, ContractReport, ToolEntry};
 use crate::errors::ReplyKind;
@@ -153,8 +156,8 @@ pub enum CallError {
         /// The OS error, for people.
         detail: String,
     },
-    /// No answer within the cap. The child was killed, and the next call starts a new one, unless
-    /// other calls are waiting on it and it hasn't gone silent (decision 0014 rule 2).
+    /// No answer within the cap. The server was given up on: the next call starts a new one, and
+    /// the old one goes as soon as no other call waits on it (decision 0014 rule 2).
     Timeout {
         /// Which request.
         stage: Stage,
@@ -181,6 +184,14 @@ pub enum CallError {
         stage: Stage,
         /// The error's message: the server's text, so data, never instructions.
         message: String,
+    },
+    /// The server answered with something `rmcp` can't read: a kind of content it doesn't know, or
+    /// more than it takes. The connection stays.
+    Unreadable {
+        /// Which request.
+        stage: Stage,
+        /// What `rmcp` said, for people.
+        detail: String,
     },
 }
 
@@ -237,44 +248,94 @@ struct Live {
 struct Process {
     /// When the process finished starting, for decision 0010 rule 11's attach wait.
     started: Instant,
-    calls: std::sync::Mutex<Calls>,
+    /// The Studios this process has listed or answered for, by `studio_id`.
+    studios: std::sync::Mutex<HashMap<String, Attached>>,
+    calls: watch::Sender<Calls>,
+    given_up: Arc<GivenUp>,
 }
 
 #[derive(Debug, Default)]
 struct Calls {
     /// How many calls are waiting for an answer.
     waiting: usize,
-    /// Since when the process has owed an answer without giving one to anybody; `None` while
-    /// nothing is waiting.
-    owing_since: Option<Instant>,
-    /// Given up on: the next request starts another process.
-    condemned: bool,
-    /// The `studio_id`s this process has listed or answered for as attached: a "No Roblox
-    /// Studio instances are connected" reply for one of them means Studio is really gone.
-    attached: HashSet<String>,
+    /// A call ran out of time, or the connection broke: nothing new is sent to this process.
+    given_up: bool,
+    /// The process has exited.
+    ended: bool,
+}
+
+/// What a process has shown about being attached to one Studio.
+#[derive(Debug, Clone, Copy)]
+struct Attached {
+    /// When it first answered for it, or listed it. From then on, a "No Roblox Studio instances are
+    /// connected" reply means that Studio is really gone.
+    since: Instant,
+    /// When an answer last came from the Studio itself.
+    answered: Option<Instant>,
 }
 
 impl Process {
-    fn new() -> Self {
+    fn new(given_up: &Arc<GivenUp>) -> Self {
         Self {
             started: Instant::now(),
-            calls: std::sync::Mutex::default(),
+            studios: std::sync::Mutex::default(),
+            calls: watch::Sender::default(),
+            given_up: Arc::clone(given_up),
         }
     }
 
-    fn calls(&self) -> std::sync::MutexGuard<'_, Calls> {
-        self.calls.lock().unwrap_or_else(|e| e.into_inner())
+    fn attached_to(&self, studio_id: &str) -> Option<Attached> {
+        let studios = self.studios.lock().unwrap_or_else(|e| e.into_inner());
+        studios.get(studio_id).copied()
     }
 
-    /// Whether a "No Roblox Studio instances are connected" reply for `studio_id` may only mean
-    /// that Studio hasn't attached to this process yet (decision 0010 rule 11): the process
-    /// started less than `window` ago and hasn't been seen attached to that Studio.
-    fn may_not_be_attached(&self, studio_id: &str, window: Duration) -> bool {
-        self.started.elapsed() < window && !self.calls().attached.contains(studio_id)
+    /// Whether `studio_id` may not have been attached to this process yet when a call was `asked`,
+    /// so that an answer without it doesn't mean it is gone (decision 0010 rule 11): less than
+    /// `window` after the process started, and before it was first seen attached to that Studio.
+    /// Answers can come late (decision 0014 rule 1), so what is known by now doesn't count.
+    fn may_not_be_attached(&self, studio_id: &str, asked: Instant, window: Duration) -> bool {
+        let known = |attached: Attached| attached.since <= asked;
+        asked.saturating_duration_since(self.started) < window
+            && !self.attached_to(studio_id).is_some_and(known)
     }
 
-    fn attached(&self, studio_id: &str) {
-        self.calls().attached.insert(studio_id.to_string());
+    /// Notes that the process is attached to `studio_id`; `answered` if the Studio itself answered.
+    fn attached(&self, studio_id: &str, answered: bool) {
+        let now = Instant::now();
+        let mut studios = self.studios.lock().unwrap_or_else(|e| e.into_inner());
+        let attached = studios.entry(studio_id.to_string()).or_insert(Attached {
+            since: now,
+            answered: None,
+        });
+        if answered {
+            attached.answered = Some(now);
+        }
+    }
+
+    /// Gives up on this process: nothing new is sent to it.
+    fn give_up(&self) {
+        // Counted under the same lock as `ended` takes it off again, and never once it has ended.
+        let mut given_up = self.given_up.lock();
+        let news = self.calls.send_if_modified(|calls| {
+            let news = !calls.given_up && !calls.ended;
+            calls.given_up = true;
+            news
+        });
+        given_up.running += usize::from(news);
+    }
+
+    fn is_given_up(&self) -> bool {
+        self.calls.borrow().given_up
+    }
+
+    /// Notes that the process has exited.
+    fn ended(&self) {
+        let mut given_up = self.given_up.lock();
+        if self.is_given_up() {
+            given_up.running -= 1;
+            given_up.quiet_since = Instant::now();
+        }
+        self.calls.send_modify(|calls| calls.ended = true);
     }
 }
 
@@ -283,51 +344,75 @@ impl Process {
 struct Waiting(Arc<Process>);
 
 impl Waiting {
-    fn on(process: &Arc<Process>) -> Self {
-        let mut calls = process.calls();
-        calls.waiting += 1;
-        calls.owing_since.get_or_insert_with(Instant::now);
-        drop(calls);
-        Self(Arc::clone(process))
-    }
-
-    /// The process answered this call: from now it owes the others.
-    fn answered(self) {
-        self.0.calls().owing_since = Some(Instant::now());
-    }
-
-    /// This call ran out of time. Whether the process goes with it (decision 0014 rule 2): when
-    /// no other call is waiting on it, or when it has owed an answer for `silence` without
-    /// answering anybody. Otherwise the others keep it.
-    fn ran_out(&self, silence: Duration) -> bool {
-        let mut calls = self.0.calls();
-        let silent = calls
-            .owing_since
-            .is_some_and(|since| since.elapsed() >= silence);
-        calls.condemned |= calls.waiting == 1 || silent;
-        calls.condemned
-    }
-
-    /// The process is no use any more: its connection broke, or it is being stopped under calls.
-    fn condemn(&self) {
-        self.0.calls().condemned = true;
+    /// `None` when the process has been given up on. Asked and counted in one step, so no call goes
+    /// out on a process that another call is just giving up on.
+    fn on(process: &Arc<Process>) -> Option<Self> {
+        let counted = process.calls.send_if_modified(|calls| {
+            calls.waiting += usize::from(!calls.given_up);
+            !calls.given_up
+        });
+        counted.then(|| Self(Arc::clone(process)))
     }
 }
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        let mut calls = self.0.calls();
-        calls.waiting -= 1;
-        if calls.waiting == 0 {
-            calls.owing_since = None;
-        }
+        self.0.calls.send_modify(|calls| calls.waiting -= 1);
     }
 }
 
-/// A tool's reply and the process that gave it.
-struct Answer {
-    reply: ToolReply,
+/// The servers given up on, for as long as they run (decision 0014 rule 2).
+#[derive(Debug)]
+struct GivenUp(std::sync::Mutex<GivenUpServers>);
+
+#[derive(Debug)]
+struct GivenUpServers {
+    /// How many are still running.
+    running: usize,
+    /// When the last of them ended; when the connection was made, if there never was one.
+    quiet_since: Instant,
+    /// The tasks that end those that calls were still waiting on.
+    endings: Vec<JoinHandle<()>>,
+}
+
+impl GivenUp {
+    fn new() -> Self {
+        Self(std::sync::Mutex::new(GivenUpServers {
+            running: 0,
+            quiet_since: Instant::now(),
+            endings: Vec::new(),
+        }))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, GivenUpServers> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// A tool's reply, the process that gave it, and when it was asked.
+pub(crate) struct Answer {
+    pub(crate) reply: ToolReply,
     process: Arc<Process>,
+    asked: Instant,
+}
+
+impl Answer {
+    /// Whether this answer may be without `studio_id` though that Studio is open: it may not have
+    /// been attached yet (within `window` of the server's start), or it has answered since this
+    /// was asked.
+    pub(crate) fn may_have_missed(&self, studio_id: &str, window: Duration) -> bool {
+        let answered = self.process.attached_to(studio_id).and_then(|a| a.answered);
+        self.process
+            .may_not_be_attached(studio_id, self.asked, window)
+            || answered.is_some_and(|at| at > self.asked)
+    }
+}
+
+/// What came of [`Connection::send`].
+enum Sent {
+    Answered(Answer),
+    /// Nothing was sent: `execute_luau`, on a server that its Studio may not have attached to.
+    NotAttached(Arc<Process>),
 }
 
 /// The connection to Studio's MCP server. One per adapter; cheap to share behind an `Arc`.
@@ -335,9 +420,10 @@ pub struct Connection {
     config: ConnectionConfig,
     live: Mutex<Option<Live>>,
     counters: Counters,
-    /// Set by [`Connection::shutdown`]: no new server starts, and a call in flight is cut short.
-    stopping: AtomicBool,
-    stop_requested: tokio::sync::Notify,
+    /// `true` once [`Connection::shutdown`] is called: no new server starts, and every call in
+    /// flight is cut short.
+    stopping: watch::Sender<bool>,
+    given_up: Arc<GivenUp>,
     /// The allowlisted tools' descriptions at the last check, across restarts, so a changed
     /// description can be listed (0007 rule 5).
     descriptions: std::sync::Mutex<BTreeMap<String, String>>,
@@ -353,8 +439,8 @@ impl Connection {
             config,
             live: Mutex::new(None),
             counters: Counters::default(),
-            stopping: AtomicBool::new(false),
-            stop_requested: tokio::sync::Notify::new(),
+            stopping: watch::Sender::new(false),
+            given_up: Arc::new(GivenUp::new()),
             descriptions: std::sync::Mutex::new(BTreeMap::new()),
             #[cfg(feature = "test-support")]
             hooks: test_hooks::Hooks::default(),
@@ -407,34 +493,59 @@ impl Connection {
         tool: StudioTool,
         arguments: Map<String, Value>,
     ) -> Result<ToolReply, CallError> {
+        self.ask(tool, arguments).await.map(|answer| answer.reply)
+    }
+
+    /// [`Self::call`], with which server answered and when it was asked.
+    pub(crate) async fn ask(
+        &self,
+        tool: StudioTool,
+        arguments: Map<String, Value>,
+    ) -> Result<Answer, CallError> {
         let studio_id = arguments
             .get("studio_id")
             .and_then(Value::as_str)
             .map(str::to_string);
-        let window = self.config.attach_wait;
-        if tool == StudioTool::ExecuteLuau
-            && let Some(sid) = studio_id.as_deref()
-        {
-            let process = {
-                let mut slot = self.lock_live(Stage::Call(tool)).await?;
-                Arc::clone(&self.ensure(&mut slot).await?.process)
-            };
-            if process.may_not_be_attached(sid, window) {
-                self.wait_for_attach(sid).await;
+        let sid = studio_id.as_deref();
+        let mut waited_on = None;
+        loop {
+            let sent = self.send(tool, &arguments, sid, waited_on.as_ref()).await?;
+            let sid = sid.unwrap_or_default();
+            match sent {
+                Sent::NotAttached(process) => {
+                    self.wait_for_attach(sid).await;
+                    waited_on = Some(process);
+                }
+                Sent::Answered(answer) => {
+                    let early = waited_on.is_none()
+                        && tool != StudioTool::ExecuteLuau
+                        && crate::errors::reply_kind(&answer.reply) == ReplyKind::NoStudioConnected
+                        && answer.process.may_not_be_attached(
+                            sid,
+                            answer.asked,
+                            self.config.attach_wait,
+                        );
+                    if early && self.wait_for_attach(sid).await {
+                        waited_on = Some(answer.process);
+                        continue;
+                    }
+                    return Ok(answer);
+                }
             }
-            return Ok(self.send(tool, arguments, Some(sid)).await?.reply);
         }
-        let answer = self
-            .send(tool, arguments.clone(), studio_id.as_deref())
-            .await?;
-        if let Some(sid) = studio_id.as_deref()
-            && crate::errors::reply_kind(&answer.reply) == ReplyKind::NoStudioConnected
-            && answer.process.may_not_be_attached(sid, window)
-            && self.wait_for_attach(sid).await
-        {
-            return Ok(self.send(tool, arguments, Some(sid)).await?.reply);
+    }
+
+    /// Waits for `studio_id` to attach to a server that has just started, as a call that names it
+    /// does (decision 0010 rule 11). Starts the server if needed.
+    pub(crate) async fn attach(&self, studio_id: &str) -> Result<(), CallError> {
+        let process = {
+            let mut slot = self.lock_live(Stage::Initialize).await?;
+            Arc::clone(&self.ensure(&mut slot).await?.process)
+        };
+        if process.may_not_be_attached(studio_id, Instant::now(), self.config.attach_wait) {
+            self.wait_for_attach(studio_id).await;
         }
-        Ok(answer.reply)
+        Ok(())
     }
 
     /// Asks `list_roblox_studios` every `attach_poll` until `studio_id` is listed, for at most
@@ -451,23 +562,22 @@ impl Connection {
         }
         loop {
             let tool = StudioTool::ListRobloxStudios;
-            let Ok(answer) = self.send(tool, Map::new(), None).await else {
+            let Ok(Sent::Answered(answer)) = self.send(tool, &Map::new(), None, None).await else {
                 return false;
             };
             let listed = crate::probe::parse_studios(&answer.reply.text)
                 .is_some_and(|list| list.iter().any(|s| s.studio_id == studio_id));
             if listed {
-                answer.process.attached(studio_id);
+                answer.process.attached(studio_id, false);
                 return true;
             }
             let poll = self.config.attach_poll;
-            if Instant::now() + poll >= end || self.is_stopping() {
+            if Instant::now() + poll >= end {
                 return false;
             }
-            let stop = self.stop_requested.notified();
             tokio::select! {
                 _ = tokio::time::sleep(poll) => {}
-                _ = stop => return false,
+                _ = self.stopped() => return false,
             }
         }
     }
@@ -476,35 +586,49 @@ impl Connection {
     /// `studio_id` as attached when the reply isn't "No Roblox Studio instances are connected".
     /// Holds the lock only to get the server; waits for the answer without it (decision 0014 rule
     /// 1).
+    ///
+    /// `execute_luau` is never sent twice, so it isn't sent at all to a server that its Studio may
+    /// not have attached to yet, unless that has been waited for on that very server (`waited_on`):
+    /// between the wait and this call, another agent's may have had it replaced.
     async fn send(
         &self,
         tool: StudioTool,
-        arguments: Map<String, Value>,
+        arguments: &Map<String, Value>,
         studio_id: Option<&str>,
-    ) -> Result<Answer, CallError> {
+        waited_on: Option<&Arc<Process>>,
+    ) -> Result<Sent, CallError> {
         let stage = Stage::Call(tool);
-        let params = CallToolRequestParams::new(tool.name()).with_arguments(arguments);
+        let params = CallToolRequestParams::new(tool.name()).with_arguments(arguments.clone());
+        let window = self.config.attach_wait;
         let mut slot = self.lock_live(stage).await?;
-        let live = self.ensure(&mut slot).await?;
-        let cap = self.time_for(self.config.call_timeout, stage)?;
-        // Registered before the flag is read, so a shutdown can't slip between the two.
-        let stop = self.stop_requested.notified();
-        tokio::pin!(stop);
-        stop.as_mut().enable();
-        if self.stopping.load(Ordering::SeqCst) {
-            return Err(Self::stopping_error(stage));
-        }
-        let process = Arc::clone(&live.process);
-        let peer = live.client.peer().clone();
+        let (peer, process, waiting) = loop {
+            let live = self.ensure(&mut slot).await?;
+            if tool == StudioTool::ExecuteLuau
+                && let Some(sid) = studio_id
+                && !waited_on.is_some_and(|waited_on| Arc::ptr_eq(waited_on, &live.process))
+                && live
+                    .process
+                    .may_not_be_attached(sid, Instant::now(), window)
+            {
+                return Ok(Sent::NotAttached(Arc::clone(&live.process)));
+            }
+            if let Some(waiting) = Waiting::on(&live.process) {
+                break (
+                    live.client.peer().clone(),
+                    Arc::clone(&live.process),
+                    waiting,
+                );
+            }
+        };
         #[cfg(feature = "test-support")]
-        let pid = live.pid;
-        let waiting = Waiting::on(&process);
+        let pid = slot.as_ref().and_then(|live| live.pid);
         drop(slot);
+        let cap = self.time_for(self.config.call_timeout, stage)?;
         #[cfg(feature = "test-support")]
         if let Some(after) = self.hooks.take(tool) {
             let report = test_hooks_cut(&self.hooks, &peer, tool, params, after).await;
-            waiting.condemn();
-            self.stop_process(&process).await;
+            drop(waiting);
+            self.give_up_on(&process).await;
             self.hooks.record(test_hooks::CutReport {
                 killed_pid: pid,
                 ..report
@@ -514,76 +638,106 @@ impl Connection {
                 detail: "cut off by a test hook".into(),
             });
         }
+        let asked = Instant::now();
         let answer = tokio::select! {
-            answer = tokio::time::timeout(cap, peer.call_tool(params)) => answer,
-            _ = stop => {
-                // The daemon is stopping: what this call did is unknown, and `shutdown` ends the
-                // server without waiting for it.
-                waiting.condemn();
+            // First, so nothing is sent once the daemon is stopping. What a call already sent did is
+            // unknown, and `shutdown` ends the server without waiting for it.
+            biased;
+            _ = self.stopped() => {
+                process.give_up();
                 return Err(Self::stopping_error(stage));
             }
+            answer = tokio::time::timeout(cap, peer.call_tool(params)) => answer,
         };
-        match answer {
-            Err(_) => {
-                if waiting.ran_out(self.config.call_timeout) {
-                    self.stop_process(&process).await;
-                }
-                Err(CallError::Timeout { stage, after: cap })
-            }
-            Ok(Err(e)) => {
-                let err = service_error(stage, e);
-                if matches!(err, CallError::Disconnected { .. }) {
-                    waiting.condemn();
-                    self.stop_process(&process).await;
-                } else {
-                    waiting.answered();
-                }
-                Err(err)
-            }
+        let error = match answer {
             Ok(Ok(result)) => {
-                waiting.answered();
                 let reply = reply_of(&result);
+                let kind = crate::errors::reply_kind(&reply);
                 if let Some(sid) = studio_id
-                    && crate::errors::reply_kind(&reply) != ReplyKind::NoStudioConnected
+                    && kind != ReplyKind::NoStudioConnected
                 {
-                    process.attached(sid);
+                    process.attached(sid, !crate::errors::studio_gone(kind));
                 }
-                Ok(Answer { reply, process })
+                return Ok(Sent::Answered(Answer {
+                    reply,
+                    process,
+                    asked,
+                }));
             }
+            Ok(Err(e)) => service_error(stage, e),
+            Err(_) => CallError::Timeout { stage, after: cap },
+        };
+        drop(waiting);
+        if given_up_for(&error) {
+            self.give_up_on(&process).await;
         }
+        Err(error)
     }
 
-    /// Stops the condemned `process` now, if it is still the live one, which fails every call
-    /// still waiting on it as a lost connection. If another operation holds the lock, it is
-    /// starting, checking or stopping a server itself, and [`Connection::ensure`] replaces a
-    /// condemned one.
-    async fn stop_process(&self, process: &Arc<Process>) {
+    /// Gives up on `process` (decision 0014 rule 2), and lets it go if it is still the live one. If
+    /// another request holds the lock, [`Connection::ensure`] does that for the next one.
+    async fn give_up_on(&self, process: &Arc<Process>) {
+        process.give_up();
         if let Ok(mut slot) = self.live.try_lock()
             && slot
                 .as_ref()
                 .is_some_and(|live| Arc::ptr_eq(&live.process, process))
         {
-            Self::stop(slot.take(), Duration::ZERO).await;
+            self.let_go(&mut slot).await;
         }
+    }
+
+    /// Takes a server that was given up on out of `slot`. It is stopped at once if no call waits on
+    /// it, and otherwise by a task of its own as soon as none does: each of them ends by itself,
+    /// within its own time.
+    async fn let_go(&self, slot: &mut Option<Live>) {
+        let live = slot.take().expect("the caller has looked");
+        if live.process.calls.borrow().waiting == 0 {
+            Self::stop(Some(live), Duration::ZERO).await;
+            return;
+        }
+        let mut stopping = self.stopping.subscribe();
+        let ending = tokio::spawn(async move {
+            let mut calls = live.process.calls.subscribe();
+            tokio::select! {
+                _ = calls.wait_for(|calls| calls.waiting == 0) => {}
+                _ = stopping.wait_for(|stop| *stop) => {}
+            }
+            Self::stop(Some(live), Duration::ZERO).await;
+        });
+        let mut given_up = self.given_up.lock();
+        given_up.endings.retain(|ending| !ending.is_finished());
+        given_up.endings.push(ending);
+    }
+
+    /// Since when no server that was given up on has been running; `None` while one is. Until then
+    /// a call that ran out of time there may still be on its way to Studio.
+    pub(crate) fn quiet_since(&self) -> Option<Instant> {
+        let given_up = self.given_up.lock();
+        (given_up.running == 0).then_some(given_up.quiet_since)
     }
 
     /// Stops the server, if one is running, and confirms it exited (0003 rule 4). Final: every
     /// call in flight is cut short (it fails `Disconnected`, and the server is killed), and no
-    /// later call starts a server again.
+    /// later call starts a server again. Servers that were given up on are gone too.
     pub async fn shutdown(&self) -> ShutdownReport {
-        self.stopping.store(true, Ordering::SeqCst);
-        self.stop_requested.notify_waiters();
+        self.stopping.send_replace(true);
         let live = self.live.lock().await.take();
         let under_calls = live.as_ref().is_some_and(|live| {
-            let calls = live.process.calls();
-            calls.waiting > 0 || calls.condemned
+            let calls = live.process.calls.borrow();
+            calls.waiting > 0 || calls.given_up
         });
         let grace = if under_calls {
             Duration::ZERO
         } else {
             self.config.shutdown_grace
         };
-        Self::stop(live, grace).await
+        let report = Self::stop(live, grace).await;
+        let endings = std::mem::take(&mut self.given_up.lock().endings);
+        for ending in endings {
+            let _ = ending.await;
+        }
+        report
     }
 
     /// Test-only: arms a cut of the next call to `tool` (see `test_support::cut_next_call`).
@@ -611,7 +765,13 @@ impl Connection {
 
     /// Whether [`Connection::shutdown`] has been called.
     pub fn is_stopping(&self) -> bool {
-        self.stopping.load(Ordering::SeqCst)
+        *self.stopping.borrow()
+    }
+
+    /// Ends once [`Connection::shutdown`] has been called.
+    async fn stopped(&self) {
+        // The sender is this connection's own, so this can't fail.
+        let _ = self.stopping.subscribe().wait_for(|stop| *stop).await;
     }
 
     /// The live slot, waited for only while the operation's phase leaves time for a request
@@ -647,20 +807,16 @@ impl Connection {
     /// The live connection, started (or restarted) if there is none, its child exited or it was
     /// given up on, with the contract re-checked if the server said its tools changed.
     async fn ensure<'a>(&self, slot: &'a mut Option<Live>) -> Result<&'a mut Live, CallError> {
-        if self.stopping.load(Ordering::SeqCst) {
+        if self.is_stopping() {
             Self::stop(slot.take(), Duration::ZERO).await;
             return Err(Self::stopping_error(Stage::Launch));
         }
-        let exited = match slot.as_mut() {
-            Some(live) => {
-                live.process.calls().condemned
-                    || live.client.is_transport_closed()
-                    || !matches!(live.child.try_wait(), Ok(None))
+        if let Some(live) = slot.as_mut() {
+            if live.client.is_transport_closed() || !matches!(live.child.try_wait(), Ok(None)) {
+                Self::stop(slot.take(), Duration::ZERO).await;
+            } else if live.process.is_given_up() {
+                self.let_go(slot).await;
             }
-            None => false,
-        };
-        if exited {
-            Self::stop(slot.take(), Duration::ZERO).await;
         }
         if slot.is_none() {
             *slot = Some(self.start().await?);
@@ -671,25 +827,13 @@ impl Connection {
             // Cleared before asking, so a change made while the list is on its way is asked about
             // too; set again unless the list came, so that nothing goes out unchecked.
             live.list_changed.store(false, Ordering::SeqCst);
-            let waiting = Waiting::on(&live.process);
             match list_tools(&live.client, cap).await {
-                Ok(tools) => {
-                    waiting.answered();
-                    live.contract = self.check(&tools);
-                }
+                Ok(tools) => live.contract = self.check(&tools),
                 Err(e) => {
                     live.list_changed.store(true, Ordering::SeqCst);
-                    // Other calls may be waiting on this server (decision 0014 rule 2).
-                    let stop = match e {
-                        CallError::Rejected { .. } => {
-                            waiting.answered();
-                            false
-                        }
-                        CallError::Timeout { .. } => waiting.ran_out(self.config.call_timeout),
-                        _ => true,
-                    };
-                    if stop {
-                        Self::stop(slot.take(), Duration::ZERO).await;
+                    if given_up_for(&e) {
+                        live.process.give_up();
+                        self.let_go(slot).await;
                     }
                     return Err(e);
                 }
@@ -786,7 +930,7 @@ impl Connection {
             server,
             contract: self.check(&tools),
             list_changed,
-            process: Arc::new(Process::new()),
+            process: Arc::new(Process::new(&self.given_up)),
         })
     }
 
@@ -819,6 +963,7 @@ impl Connection {
             }
         }
         let exited = matches!(live.child.try_wait(), Ok(Some(_)));
+        live.process.ended();
         ShutdownReport {
             pid: live.pid,
             killed,
@@ -901,6 +1046,15 @@ async fn list_tools(
         .collect())
 }
 
+/// Whether a server that let a request end in `e` is given up on: it didn't answer in time, or it
+/// has gone.
+fn given_up_for(e: &CallError) -> bool {
+    matches!(
+        e,
+        CallError::Timeout { .. } | CallError::Disconnected { .. }
+    )
+}
+
 fn service_error(stage: Stage, e: ServiceError) -> CallError {
     match e {
         ServiceError::McpError(data) => CallError::Rejected {
@@ -911,6 +1065,13 @@ fn service_error(stage: Stage, e: ServiceError) -> CallError {
             stage,
             after: timeout,
         },
+        // It answered, and `rmcp` keeps the connection open after both.
+        e @ (ServiceError::UnexpectedResponse | ServiceError::ResponseTooLarge { .. }) => {
+            CallError::Unreadable {
+                stage,
+                detail: e.to_string(),
+            }
+        }
         other => CallError::Disconnected {
             stage,
             detail: other.to_string(),
@@ -945,6 +1106,45 @@ mod tests {
     fn reply(result: Value) -> ToolReply {
         let result: rmcp::model::CallToolResult = serde_json::from_value(result).unwrap();
         reply_of(&result)
+    }
+
+    #[test]
+    fn a_server_given_up_on_takes_no_more_calls_and_counts_until_it_has_gone() {
+        let given_up = Arc::new(GivenUp::new());
+        let running = || given_up.lock().running;
+        let process = Arc::new(Process::new(&given_up));
+        let waiting = Waiting::on(&process).expect("a call goes out");
+        // Two calls can run out of time together.
+        process.give_up();
+        process.give_up();
+        assert!(Waiting::on(&process).is_none());
+        assert_eq!((process.calls.borrow().waiting, running()), (1, 1));
+        drop(waiting);
+        assert_eq!((process.calls.borrow().waiting, running()), (0, 1));
+        process.ended();
+        assert_eq!(running(), 0);
+        // A call can hear that its server has gone after another one has cleared it away.
+        let gone = Process::new(&given_up);
+        gone.ended();
+        gone.give_up();
+        assert_eq!(running(), 0);
+    }
+
+    #[test]
+    fn an_answer_is_judged_by_when_it_was_asked() {
+        let window = Duration::from_secs(5);
+        let process = Process::new(&Arc::new(GivenUp::new()));
+        let before = Instant::now();
+        assert!(process.may_not_be_attached("s", before, window));
+        std::thread::sleep(Duration::from_millis(2));
+        process.attached("s", false);
+        // Asked before the Studio was first seen: it may not have been there yet. Not so later.
+        assert!(process.may_not_be_attached("s", before, window));
+        assert!(!process.may_not_be_attached("s", Instant::now(), window));
+        assert!(process.may_not_be_attached("other", Instant::now(), window));
+        // Past the window, a Studio that isn't there is gone.
+        let later = process.started + window;
+        assert!(!process.may_not_be_attached("other", later, window));
     }
 
     #[test]

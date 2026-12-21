@@ -62,9 +62,20 @@ pub(crate) struct Readback {
     pub(crate) server_restarted: bool,
     /// How long the last `inspect_instance` took.
     pub(crate) readback_ms: Option<u64>,
-    /// Each sent property's place at the last readback that found the tracked instance, in
-    /// the steps' order, with every property that readback returned.
-    pub(crate) found: Option<(Vec<Found>, Map<String, Value>)>,
+    /// The last readback that found the tracked instance.
+    pub(crate) seen: Option<Seen>,
+}
+
+/// What a readback that found the tracked instance saw.
+#[derive(Debug, Clone)]
+pub(crate) struct Seen {
+    /// Each sent property's place, in the steps' order.
+    pub(crate) sent: Vec<Found>,
+    /// Every property it returned.
+    pub(crate) properties: Map<String, Value>,
+    /// [`crate::revisions::Revisions::mark`] from before it: what it saw is only recorded if nothing
+    /// newer was meanwhile (decision 0014 rule 3).
+    pub(crate) mark: u64,
 }
 
 impl Readback {
@@ -138,7 +149,7 @@ impl StudioAdapter {
             reason: Some(reason),
             server_restarted: false,
             readback_ms: None,
-            found: None,
+            seen: None,
         };
         // 1. The next call: a new server if the old one is gone, and the contract check.
         let contract = match self.connection().contract().await {
@@ -169,7 +180,17 @@ impl StudioAdapter {
                 tokio::time::sleep(wait).await;
             }
             let t0 = Instant::now();
-            let read = self.inspect(target.studio_id, target.path).await;
+            let mark = self.revisions().mark();
+            let mut read = self.inspect(target.studio_id, target.path).await;
+            if let Err(e) = &read
+                && crate::errors::connection_broke(e)
+                && !self.connection().is_stopping()
+                && deadline::time_left().is_none_or(|left| left >= config.min_call_time)
+            {
+                // The server went away under it, perhaps because of another agent's call. Looking
+                // changes nothing, and the next call starts a new one.
+                read = self.inspect(target.studio_id, target.path).await;
+            }
             let readback_ms = Some(t0.elapsed().as_millis() as u64);
             let now = match read {
                 Ok(now) => now,
@@ -186,7 +207,7 @@ impl StudioAdapter {
                             reason: Some(reason),
                             server_restarted: false,
                             readback_ms,
-                            found: None,
+                            seen: None,
                         },
                         None => Readback {
                             readback_ms,
@@ -202,7 +223,7 @@ impl StudioAdapter {
                     reason: Some("instance_replaced"),
                     server_restarted: false,
                     readback_ms,
-                    found: None,
+                    seen: None,
                 };
             }
             let found: Vec<Found> = target
@@ -228,7 +249,11 @@ impl StudioAdapter {
                 reason,
                 server_restarted: false,
                 readback_ms,
-                found: Some((found, now.properties)),
+                seen: Some(Seen {
+                    sent: found,
+                    properties: now.properties,
+                    mark,
+                }),
             };
             if reason != Some("not_landed_yet") {
                 return out;

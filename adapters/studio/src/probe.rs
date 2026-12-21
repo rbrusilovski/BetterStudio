@@ -45,7 +45,8 @@ impl<T> ProbePart<T> {
         }
     }
 
-    fn err(error: OperationError) -> Self {
+    /// A part that couldn't be read, and why.
+    pub fn err(error: OperationError) -> Self {
         Self {
             value: None,
             error: Some(error),
@@ -191,21 +192,26 @@ pub fn parse_studios(text: &str) -> Option<Vec<StudioInstance>> {
 impl StudioAdapter {
     /// Runs the capability probe. Never fails as a whole: each part carries its own error.
     pub async fn probe(&self, studio_id: Option<&str>) -> ProbeReport {
-        self.probe_unless(studio_id, None).await
+        let mut report = self.probe_without_luau(studio_id).await;
+        if let Some(id) = studio_id
+            && report.studio.is_none()
+        {
+            report.studio = Some(self.studio_details(id).await);
+        }
+        report
     }
 
-    /// [`Self::probe`] of `studio_id` without its Luau, for a probe whose turn to run any there
-    /// didn't come (decision 0014 rule 5): `why` stands where that Studio's details would.
-    pub async fn probe_without_luau(&self, studio_id: &str, why: OperationError) -> ProbeReport {
-        self.probe_unless(Some(studio_id), Some(why)).await
-    }
-
-    async fn probe_unless(
-        &self,
-        studio_id: Option<&str>,
-        no_luau: Option<OperationError>,
-    ) -> ProbeReport {
+    /// [`Self::probe`] but for the one call that runs Luau, which reads the named Studio's build,
+    /// place and marker, and which the daemon makes in that Studio's turn (decision 0014 rule 4).
+    /// `studio` is left out when that call is still to be made ([`Self::studio_details`]); when
+    /// there is no use in making it, it says why.
+    pub async fn probe_without_luau(&self, studio_id: Option<&str>) -> ProbeReport {
         let connection = self.connection();
+        if let Some(id) = studio_id
+            && let Err(e) = connection.attach(id).await
+        {
+            return Self::probe_unreachable(&e, studio_id);
+        }
         let server = match connection.server_info().await {
             Ok(info) => info,
             Err(e) => return Self::probe_unreachable(&e, studio_id),
@@ -224,23 +230,16 @@ impl StudioAdapter {
             .value
             .as_ref()
             .map(|list| list.iter().map(|s| s.studio_id.clone()).collect());
-        if let Some(listed) = &listed {
-            self.revisions().retain_studios(listed);
-        }
 
         let studio = match studio_id {
-            None => None,
             Some(id) if listed.as_ref().is_some_and(|l| !l.contains(id)) => {
-                self.revisions().drop_studio(id);
                 Some(ProbePart::err(errors::studio_not_listed(id)))
             }
             Some(_) if !contract.allows(Feature::ProbeBuild) => Some(ProbePart::err(
                 errors::feature_off(Feature::ProbeBuild, &contract),
             )),
-            Some(id) => Some(match no_luau {
-                Some(why) => ProbePart::err(why),
-                None => self.studio_details(id).await,
-            }),
+            // Nothing was asked about one Studio, or its details are still to be read.
+            _ => None,
         };
 
         let probe_reason =
@@ -296,22 +295,31 @@ impl StudioAdapter {
         }
     }
 
+    /// The open Studios. The baselines of every other one are dropped (0007 rule 6), unless the
+    /// list may only have missed it: a list can be older than another agent's read (decision 0014
+    /// rule 3), or older than Studio's attaching to a new server (decision 0010 rule 11).
     async fn list_instances(&self) -> ProbePart<Vec<StudioInstance>> {
         let tool = StudioTool::ListRobloxStudios;
-        let reply = match self.connection().call(tool, Map::new()).await {
-            Ok(r) => r,
+        let answer = match self.connection().ask(tool, Map::new()).await {
+            Ok(answer) => answer,
             Err(e) => return ProbePart::err(errors::from_call_error(&e)),
         };
-        if let Some(e) = errors::from_reply(tool, &reply, ReplyContext::default()) {
+        let reply = &answer.reply;
+        if let Some(e) = errors::from_reply(tool, reply, ReplyContext::default()) {
             return ProbePart::err(e);
         }
-        match parse_studios(&reply.text) {
-            Some(list) => ProbePart::ok(list),
-            None => ProbePart::err(errors::unexpected_reply(tool, &reply, "a list of Studios")),
-        }
+        let Some(list) = parse_studios(&reply.text) else {
+            return ProbePart::err(errors::unexpected_reply(tool, reply, "a list of Studios"));
+        };
+        let window = self.connection().config().attach_wait;
+        self.revisions().retain_studios(|sid| {
+            list.iter().any(|s| s.studio_id == sid) || answer.may_have_missed(sid, window)
+        });
+        ProbePart::ok(list)
     }
 
-    async fn studio_details(&self, studio_id: &str) -> ProbePart<StudioDetails> {
+    /// A Studio's build, place and fixture marker, read with Luau.
+    pub async fn studio_details(&self, studio_id: &str) -> ProbePart<StudioDetails> {
         let tool = StudioTool::ExecuteLuau;
         let args = Map::from_iter([
             ("studio_id".to_string(), json!(studio_id)),

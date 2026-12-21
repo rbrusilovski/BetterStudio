@@ -327,3 +327,104 @@ async fn attach_late_execute_luau_waits_first_and_goes_once() {
     c.shutdown().await;
     log.assert_all_gone();
 }
+
+/// Waits until the fake has logged `line` `n` times.
+async fn logged(log: &LogDir, line: &str, n: usize) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while log.count(line) < n {
+        assert!(Instant::now() < until, "{line}: {:#?}", log.lines());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn attach_a_late_no_studio_answer_isnt_taken_for_a_closed_studio() {
+    // Two agents read on a new server before Studio has attached to it (decision 0014 rule 1: their
+    // calls overlap). Both are told that nothing is connected. Agent B's answer arrives only after
+    // agent A has seen Studio attach: it is old news, not a Studio that went away, so B's read is
+    // made again and nobody's baseline is dropped.
+    let log = LogDir::new();
+    let a = adapter(
+        "normal,attach_after_ms=1000,answer_late=1:inspect_instance:cue",
+        &log,
+    );
+    let request = read_request();
+    let other = async {
+        logged(&log, "tools/call inspect_instance", 1).await;
+        let seen = read(&a).await;
+        log.cue();
+        seen
+    };
+    let (late, seen) = tokio::join!(a.read(&request), other);
+    let late = late.expect("asked again");
+    assert_eq!(late.revision, seen.revision);
+    assert!(baseline_kept(&a));
+    assert_eq!(a.server_starts(), 1);
+    finish(a, &log, 0).await;
+}
+
+#[tokio::test]
+async fn attach_a_probe_meanwhile_drops_nobodys_baseline() {
+    // Agent A has a baseline, and its server is killed. While A's next read waits for Studio to
+    // attach to the new one, agent B probes and is told that no Studio is open. That may only mean
+    // "not yet", so nothing is forgotten, and A's edit goes through.
+    let log = LogDir::new();
+    let a = adapter("normal,attach_on_cue", &log);
+    let before = read(&a).await;
+    kill_server(&a).await;
+    let list = "tools/call list_roblox_studios";
+    let asked = log.count(list);
+    let probe = async {
+        logged(&log, "started", 2).await;
+        logged(&log, list, asked + 1).await;
+        let report = a.probe(None).await;
+        assert_eq!(report.instances.value, Some(vec![]), "nothing attached yet");
+        assert!(baseline_kept(&a), "still known");
+        log.cue();
+    };
+    let (after, ()) = tokio::join!(read(&a), probe);
+    assert_eq!(after.revision, before.revision);
+    let result = write(&a, &before.revision).await;
+    assert_eq!(states(&result), [ChangeState::Verified], "{result:#?}");
+    assert_eq!(a.revisions().lost().count(), 0);
+    finish(a, &log, 1).await;
+}
+
+#[tokio::test]
+async fn attach_a_probe_that_names_a_studio_waits_for_it() {
+    // A probe of a named Studio as the first call on a new server: like every call that names one
+    // (0010 rule 11), it waits for that Studio to attach before it says whether it is there.
+    let log = LogDir::new();
+    let a = adapter(&format!("normal,{LATE}"), &log);
+    let report = a.probe(Some(STUDIO)).await;
+    let studio = report.studio.expect("asked for");
+    assert!(studio.error.is_none(), "{:?}", studio.error);
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn attach_a_list_answered_late_forgets_no_studio_that_answered_since() {
+    // Studio's MCP server is off for a moment, just when agent B's probe asks for the open Studios.
+    // The empty list arrives after agent A's read of the same Studio was answered. A's answer is
+    // the newer one, so its baseline stays.
+    let log = LogDir::new();
+    let mut config = world_config(
+        "normal,no_studio_connected_on_call=3,answer_late=1:list_roblox_studios:cue",
+        &log,
+        Duration::from_secs(5),
+    );
+    // Not a server that has just started: that is the case above.
+    config.attach_wait = Duration::ZERO;
+    let a = StudioAdapter::new(config);
+    read(&a).await;
+    let other = async {
+        logged(&log, "tools/call list_roblox_studios", 1).await;
+        read(&a).await;
+        log.cue();
+    };
+    let (report, ()) = tokio::join!(a.probe(None), other);
+    assert_eq!(report.instances.value, Some(vec![]));
+    assert!(baseline_kept(&a));
+    finish(a, &log, 0).await;
+}

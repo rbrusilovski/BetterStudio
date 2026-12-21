@@ -385,3 +385,45 @@ async fn recovery_with_no_budget_is_not_attempted() {
     assert!(in_doubt(&a));
     finish(a, &log).await;
 }
+
+#[tokio::test]
+async fn recovery_isnt_held_up_or_ended_by_another_agents_call() {
+    // Decision 0014 rule 2: A's write lands and is never answered, and agent B's read hangs on the
+    // same server. A's timeout gives the server up, so A's recovery reads on a new one, while B is
+    // still waiting on the old. There the server dies under the recovery's own read, as when another
+    // agent's call takes it down: with time left, it reads once more.
+    use betterstudio_adapter_studio::connection::deadline;
+    let log = LogDir::new();
+    // tools/call 1-2: the first read; 3: B's; 4: A's check; 5: its template; 6: its readback.
+    let scenario = "write_applies_then_hangs,never_answer=2:inspect_instance,die_on_call=6";
+    let mut config = world_config(scenario, &log, Duration::from_secs(20));
+    config.min_call_time = Duration::from_millis(100);
+    config.recovery_budget = Duration::from_secs(10);
+    let a = StudioAdapter::new(config);
+    let first = read(&a).await;
+    let within = |time: u64| std::time::Instant::now() + Duration::from_secs(time);
+    let mut other = ReadRequest {
+        since_revision: None,
+        studio_id: STUDIO.into(),
+        path: "Workspace.Baseplate".into(),
+        properties: None,
+    };
+    other.properties = Some(vec!["Transparency".into()]);
+    let b = deadline::within(within(6), a.read(&other));
+    let cut = async {
+        while log.count("tools/call inspect_instance") < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        deadline::within(within(12), write(&a, Some(&first.revision))).await
+    };
+    let (b, cut) = tokio::join!(b, cut);
+    assert_eq!(b.unwrap_err().code, ErrorCode::Timeout, "its own");
+    assert_eq!(cut.changes[0].state, ChangeState::Verified, "{cut:#?}");
+    assert_eq!(cut.status, Status::PartiallyApplied);
+    let recovery = &cut.errors[0].details.as_ref().unwrap()["recovery"];
+    assert_eq!(recovery["state"], "settled", "{recovery}");
+    assert_eq!(log.count(LUAU_WRITE), 1);
+    assert_eq!(a.server_starts(), 3);
+    a.shutdown().await;
+    log.assert_all_gone();
+}

@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use betterstudio_adapter_studio::luau::PropertyValue;
+use betterstudio_adapter_studio::read::SettleOutcome;
 use betterstudio_adapter_studio::revisions::{InstanceKey, LostReason};
 use betterstudio_adapter_studio::test_support::kill_server;
 use betterstudio_adapter_studio::{
@@ -801,6 +802,61 @@ async fn in_doubt_a_cut_off_write_whose_studio_was_dropped_stays_lost_when_its_r
         assert!(revisions.current(STUDIO, &key()).is_none(), "not tracked");
         assert!(!revisions.write_in_flight(STUDIO, &key()), "no claim left");
     }
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn in_doubt_a_write_isnt_said_not_to_have_landed_while_its_server_still_runs() {
+    // 0010 rule 10 with 0014 rule 2: A's write runs out of time before Studio has got to it. Its
+    // server is given up on but stays, because B still waits on it, and may yet hand the write to
+    // Studio. So however long ago the write was cut off, a read that finds the old value settles
+    // nothing. Once B has its answer the server goes, and `settle_after` later a read can say it.
+    use betterstudio_adapter_studio::connection::deadline;
+    let log = LogDir::new();
+    let settle_after = Duration::from_millis(200);
+    // B's is the 6th inspect, so that the next server, which counts from 1, holds none back.
+    let scenario = "normal,answer_late=6:inspect_instance:cue,work_late=1:execute_luau:cue";
+    let mut config = world_config(scenario, &log, Duration::from_secs(20));
+    config.settle_after = settle_after;
+    config.min_call_time = Duration::from_millis(100);
+    config.recovery_budget = Duration::from_secs(1);
+    let a = StudioAdapter::new(config);
+    for _ in 0..4 {
+        read(&a).await;
+    }
+    let first = read(&a).await.0;
+    let b_waits = async {
+        let mut request = read_request(STUDIO);
+        request.path = "Workspace.Baseplate".into();
+        a.read(&request).await
+    };
+    let rest = async {
+        while log.count("tools/call inspect_instance") < 6 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let end = std::time::Instant::now() + Duration::from_secs(3);
+        let cut = transparency(0.5);
+        let cut = a.set_properties(&cut, Some(&first.revision), false);
+        let cut = checked(deadline::within(end, cut).await, false);
+        assert_eq!(cut.changes[0].state, ChangeState::Unknown, "{cut:#?}");
+        tokio::time::sleep(settle_after * 2).await;
+        let (seen, warnings) = read(&a).await;
+        assert!(seen.settled.is_none(), "{:?}", seen.settled);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        log.cue();
+    };
+    let (b, ()) = tokio::join!(b_waits, rest);
+    b.expect("B's answer, from the server given up on");
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let settled = loop {
+        tokio::time::sleep(settle_after).await;
+        if let Some(settled) = read(&a).await.0.settled {
+            break settled;
+        }
+        assert!(std::time::Instant::now() < until, "never settled");
+    };
+    assert_eq!(settled.properties[0].outcome, SettleOutcome::NotLanded);
     a.shutdown().await;
     log.assert_all_gone();
 }

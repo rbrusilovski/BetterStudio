@@ -24,9 +24,10 @@
 //! baseline is, on every drop path, and lives in memory only. Maps are compared with the one diff
 //! helper ([`crate::diff::diff`]).
 //!
-//! **Overtaken reads** (decision 0014 rule 3): every change to a baseline is counted, so a read that
-//! took a [`Revisions::mark`] before it called Studio can tell whether another agent's read or edit
-//! of the same instance was recorded meanwhile. What it saw may then be the older of the two.
+//! **Overtaken looks** (decision 0014 rule 3): every change to a baseline is counted, and every write
+//! left in doubt, so a read (or an edit's readback) that took a [`Revisions::mark`] before it called
+//! Studio can tell whether something about the same instance was recorded meanwhile. What it saw may
+//! then be the older of the two.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
@@ -153,7 +154,7 @@ pub struct Tracked {
     pub class: String,
     /// Set while a write to it has an unknown outcome that no read has settled.
     pub in_doubt: Option<InDoubt>,
-    /// The count of baseline changes when its baseline last changed.
+    /// The count of changes when its baseline last changed or it was last left in doubt.
     changed_at: u64,
 }
 
@@ -244,7 +245,7 @@ pub struct Revisions {
     history_bytes: usize,
     /// The cap on `history_bytes` ([`HISTORY_BYTES`]; smaller in tests).
     history_cap: usize,
-    /// How many times any instance's baseline has changed.
+    /// How many times any instance's baseline has changed or a write has left one in doubt.
     changes: u64,
 }
 
@@ -272,19 +273,20 @@ impl Revisions {
         }
     }
 
-    /// Where the count of baseline changes stands: take it before calling Studio, and
-    /// [`Self::overtaken`] tells whether what the call saw may be out of date.
+    /// Where the count of changes stands: take it before calling Studio, and [`Self::overtaken`]
+    /// tells whether what the call saw may be out of date.
     pub fn mark(&self) -> u64 {
         self.changes
     }
 
-    /// Whether the baseline of `key` in `studio_id` changed since `mark` was taken.
+    /// Whether the baseline of `key` in `studio_id` changed, or a write left it in doubt, since
+    /// `mark` was taken.
     pub fn overtaken(&self, studio_id: &str, key: &InstanceKey, mark: u64) -> bool {
         self.current(studio_id, key)
             .is_some_and(|t| t.changed_at > mark)
     }
 
-    /// Counts one more baseline change, and returns the count.
+    /// Counts one more change, and returns the count.
     fn count_change(&mut self) -> u64 {
         self.changes += 1;
         self.changes
@@ -724,16 +726,16 @@ impl Revisions {
         self.drop_where(|sid| sid == studio_id)
     }
 
-    /// Drops every baseline whose `studio_id` isn't in `listed` (a probe's list), moving their
+    /// Drops every baseline whose `studio_id` isn't `open` (as a probe's list says), moving their
     /// in-doubt records to the lost list. Returns the dropped `studio_id`s.
-    pub fn retain_studios(&mut self, listed: &BTreeSet<String>) -> BTreeSet<String> {
+    pub fn retain_studios(&mut self, open: impl Fn(&str) -> bool) -> BTreeSet<String> {
         let gone: BTreeSet<String> = self
             .tracked
             .keys()
             .map(|(sid, _)| sid.clone())
-            .filter(|sid| !listed.contains(sid))
+            .filter(|sid| !open(sid))
             .collect();
-        self.drop_where(|sid| !listed.contains(sid));
+        self.drop_where(|sid| gone.contains(sid));
         gone
     }
 
@@ -796,9 +798,11 @@ impl Revisions {
     /// kept, and no write may build on them until a read settles the record. `false` if it has
     /// no baseline.
     pub fn mark_in_doubt(&mut self, studio_id: &str, key: &InstanceKey, record: InDoubt) -> bool {
+        let changed_at = self.count_change();
         match self.tracked.get_mut(&(studio_id.to_string(), key.clone())) {
             Some(t) => {
                 t.in_doubt = Some(record);
+                t.changed_at = changed_at;
                 true
             }
             None => false,
@@ -819,8 +823,10 @@ impl Revisions {
         record: InDoubt,
     ) -> Option<LostReason> {
         let slot = (studio_id.to_string(), key.clone());
+        let changed_at = self.count_change();
         if let Some(t) = self.tracked.get_mut(&slot) {
             t.in_doubt = Some(record);
+            t.changed_at = changed_at;
             return None;
         }
         let reason = self
@@ -1016,7 +1022,7 @@ mod tests {
         let mut r = Revisions::new();
         r.observe("s1", uid("a"), "p", "Part", props(0.0));
         r.observe("s2", uid("a"), "p", "Part", props(0.0));
-        let gone = r.retain_studios(&BTreeSet::from(["s2".to_string()]));
+        let gone = r.retain_studios(|sid| sid == "s2");
         assert_eq!(gone, BTreeSet::from(["s1".to_string()]));
         assert!(r.current("s1", &uid("a")).is_none());
         assert!(r.current("s2", &uid("a")).is_some());
@@ -1461,7 +1467,7 @@ mod tests {
         revisions_of(&mut r, "s2", "b", 2);
         assert_eq!(r.drop_studio("s1"), 1);
         assert!(r.history("s1", &uid("a")).is_empty());
-        r.retain_studios(&BTreeSet::new());
+        r.retain_studios(|_| false);
         assert!(r.history("s2", &uid("b")).is_empty());
         assert_eq!(only(&r), 0);
         // A read finding another instance at the path; a write's drop before its claim.
@@ -1577,7 +1583,7 @@ mod tests {
     fn a_look_is_overtaken_by_any_change_to_its_own_instances_baseline() {
         let (a, b) = (uid("a"), uid("b"));
         type Change = fn(&mut Revisions, &InstanceKey, Map<String, Value>);
-        let changes: [(&str, Change); 4] = [
+        let changes: [(&str, Change); 5] = [
             ("a read", |r, k, m| {
                 r.observe("s1", k.clone(), "W.A", "Part", m);
             }),
@@ -1590,6 +1596,9 @@ mod tests {
             ("an edit's check", |r, k, m| {
                 let looked = r.current("s1", k).unwrap().revision.clone();
                 r.observe_for_write("s1", k, &looked, m).unwrap();
+            }),
+            ("a cut-off edit", |r, k, _| {
+                assert_eq!(r.mark_in_doubt_or_lose("s1", k, "W.A", record()), None);
             }),
         ];
         for (what, change) in changes {

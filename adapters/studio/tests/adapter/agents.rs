@@ -6,13 +6,15 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::agent::AgentRevisions;
-use betterstudio_adapter_studio::luau::PropertyValue;
+use betterstudio_adapter_studio::luau::{PropertyValue, TypedValue};
 use betterstudio_adapter_studio::revisions::InstanceKey;
 use betterstudio_adapter_studio::write::ConflictScope;
 use betterstudio_adapter_studio::{
     ReadOutput, ReadRequest, SetPropertiesRequest, StudioAdapter, WriteOutcome,
 };
-use betterstudio_protocol::{ConflictReason, ConflictReport, ErrorCode, Revision, Status};
+use betterstudio_protocol::{
+    ChangeState, ConflictReason, ConflictReport, ErrorCode, Revision, Status,
+};
 use serde_json::{Value, json};
 
 use crate::support::{LogDir, STUDIO, adapter, world_config};
@@ -80,13 +82,18 @@ fn conflict(outcome: &WriteOutcome) -> ConflictReport {
     ConflictReport::of_error(&outcome.errors[0]).expect("a conflict report")
 }
 
-/// Waits until the fake has got `n` `inspect_instance` calls.
-async fn inspects(log: &LogDir, n: usize) {
-    let until = Instant::now() + Duration::from_secs(5);
-    while log.count(INSPECT) < n {
-        assert!(Instant::now() < until, "{:?}", log.lines());
+/// Waits until the fake has logged `line` `n` times.
+async fn logged(log: &LogDir, line: &str, n: usize) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while log.count(line) < n {
+        assert!(Instant::now() < until, "{line}: {:?}", log.lines());
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+/// Waits until the fake has got `n` `inspect_instance` calls.
+async fn inspects(log: &LogDir, n: usize) {
+    logged(log, INSPECT, n).await;
 }
 
 fn history(a: &StudioAdapter) -> Vec<Revision> {
@@ -95,16 +102,18 @@ fn history(a: &StudioAdapter) -> Vec<Revision> {
 
 #[tokio::test]
 async fn agents_a_read_overtaken_by_a_write_looks_again() {
-    // Rule 3: agent A's inspect sees Transparency 0 and is answered 0.8 s late. Meanwhile agent B
-    // sets it to 0.5, and that is recorded. What A saw is now older than what is recorded: taken
-    // as it is, it would look like someone set Transparency back. A looks again.
+    // Rule 3: agent A's inspect sees Transparency 0, and its answer is late. Meanwhile agent B sets
+    // it to 0.5, and that is recorded. What A saw is now older than what is recorded: taken as it
+    // is, it would look like someone set Transparency back. A looks again.
     let log = LogDir::new();
-    let a = adapter("normal,answer_late=2:inspect_instance:800", &log);
+    let a = adapter("normal,answer_late=2:inspect_instance:cue", &log);
     let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
     let first = read(&a, &two).await.revision;
     let edit = async {
         inspects(&log, 2).await;
-        landed(&write(&a, &two, &transparency(0.5), None).await)
+        let edited = landed(&write(&a, &two, &transparency(0.5), None).await);
+        log.cue();
+        edited
     };
     let (seen, edited) = tokio::join!(read(&a, &one), edit);
     assert_eq!(seen.properties["Transparency"], json!(0.5));
@@ -127,7 +136,7 @@ async fn agents_a_read_overtaken_every_time_answers_with_what_was_recorded_last(
     // Rule 3: three looks, each overtaken by another edit. The read doesn't go on for ever: it
     // answers with what the last edit left, at its revision.
     let log = LogDir::new();
-    let late = [2, 5, 8].map(|n| format!("answer_late={n}:inspect_instance:400"));
+    let late = [2, 5, 8].map(|n| format!("answer_late={n}:inspect_instance:cue"));
     let a = adapter(&format!("normal,{}", late.join(",")), &log);
     let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
     read(&a, &two).await;
@@ -136,6 +145,7 @@ async fn agents_a_read_overtaken_every_time_answers_with_what_was_recorded_last(
         for (n, t) in [(2, 0.25), (5, 0.5), (8, 0.75)] {
             inspects(&log, n).await;
             last = Some(landed(&write(&a, &two, &transparency(t), None).await));
+            log.cue();
         }
         last.unwrap()
     };
@@ -475,5 +485,117 @@ async fn agents_an_edit_of_an_instance_nobody_had_read_is_refused_at_its_turn() 
     assert_eq!(log.count(LUAU_WRITE), 0);
     let named = a.set_properties_for(&edit, Some(&theirs), &arrival, false);
     landed(&named.await);
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn agents_an_edits_readback_that_a_read_overtook_is_made_again() {
+    // Rule 3, for an edit: A's edit lands, and its readback (the 4th inspect) sees the old Color.
+    // Before that answer arrives, a person changes Color and agent B's read records it. The
+    // readback is the older of the two: recorded over B's read, it would look like someone had
+    // changed Color back, and B's edit of Color would be refused with a value Studio doesn't have.
+    let log = LogDir::new();
+    let scenario = format!(
+        "normal,answer_late=4:inspect_instance:cue,person_edit_at=5:{ROUND_TRIP}:Color=1;0;0"
+    );
+    let a = adapter(&scenario, &log);
+    let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
+    read(&a, &one).await;
+    read(&a, &two).await;
+    let edit = transparency(0.5);
+    let beside = async {
+        inspects(&log, 4).await;
+        let seen = read(&a, &two).await;
+        log.cue();
+        seen
+    };
+    let (edited, seen) = tokio::join!(write(&a, &one, &edit, None), beside);
+    assert_eq!(changed(&seen)[0].0, "Color");
+    let after = landed(&edited);
+    let kept = a.revisions().current(STUDIO, &key()).unwrap().clone();
+    assert_eq!(kept.revision, after);
+    assert_eq!(kept.baseline["Color"], json!("1, 0, 0"), "as B saw it");
+    assert_eq!(kept.baseline["Transparency"], json!(0.5));
+    let recolour = PropertyValue::Typed(TypedValue::Color3 {
+        r: 0.0,
+        g: 0.0,
+        b: 1.0,
+    });
+    landed(&write(&a, &two, &super::agents::edit("Color", recolour), None).await);
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn agents_a_conflict_the_template_finds_keeps_what_a_read_recorded_since() {
+    // Rule 3, for an edit: A's template is out when a person changes Transparency and agent B's
+    // read records it. Then Studio gets to the template, which finds the change: A is refused. What
+    // B has just read is newer than what A was refused for, so it stays, and B can edit.
+    let log = LogDir::new();
+    let scenario = format!(
+        "normal,work_late=1:execute_luau:cue,person_edit_at=4:{ROUND_TRIP}:Transparency=0.5"
+    );
+    let a = adapter(&scenario, &log);
+    let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
+    read(&a, &one).await;
+    read(&a, &two).await;
+    let edit = transparency(0.75);
+    let beside = async {
+        logged(&log, "tools/call execute_luau", 1).await;
+        let seen = read(&a, &two).await;
+        log.cue();
+        seen
+    };
+    let (refused, seen) = tokio::join!(write(&a, &one, &edit, None), beside);
+    assert_eq!(seen.properties["Transparency"], json!(0.5));
+    let report = conflict(&refused);
+    assert_eq!(report.reason, ConflictReason::ValuesChanged);
+    assert_eq!(report.current_revision.as_ref(), Some(&seen.revision));
+    landed(&write(&a, &two, &transparency(0.25), None).await);
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn agents_a_look_from_before_an_edit_doesnt_say_what_became_of_it() {
+    // Rule 3, for settling (0010 rule 10): a person sets Transparency to 0.5 for a moment, and agent
+    // B's read sees that. Its second call is answered late. Meanwhile A sends the same 0.5, which
+    // Studio doesn't get to before A runs out of time. B's look began before A's edit was cut off,
+    // so that it saw 0.5 doesn't mean A's edit landed. B looks again, on a new server, and finds the
+    // old value, too soon after to settle anything.
+    use betterstudio_adapter_studio::connection::deadline;
+    let log = LogDir::new();
+    // The 6th and 7th inspect, so that the new server, which counts from 1, never gets there.
+    let scenario = format!(
+        "normal,person_edit_at=6:{ROUND_TRIP}:Transparency=0.5,\
+         person_edit_at=7:{ROUND_TRIP}:Transparency=0,\
+         answer_late=6:search_game_tree:cue,work_late=1:execute_luau:cue"
+    );
+    let mut config = world_config(&scenario, &log, Duration::from_secs(20));
+    config.min_call_time = Duration::from_millis(100);
+    config.recovery_budget = Duration::from_secs(1);
+    let a = StudioAdapter::new(config);
+    let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
+    for _ in 0..5 {
+        read(&a, &one).await;
+    }
+    let edit = transparency(0.5);
+    let beside = async {
+        logged(&log, "tools/call search_game_tree", 6).await;
+        let end = Instant::now() + Duration::from_secs(3);
+        let cut = deadline::within(end, write(&a, &one, &edit, None)).await;
+        log.cue();
+        cut
+    };
+    let request = ReadRequest {
+        studio_id: STUDIO.into(),
+        path: ROUND_TRIP.into(),
+        properties: None,
+        since_revision: None,
+    };
+    let (seen, cut) = tokio::join!(a.read_for(&request, &two), beside);
+    assert_eq!(cut.changes[0].state, ChangeState::Unknown, "{cut:#?}");
+    let (seen, warnings) = seen.expect("the read works");
+    assert!(seen.settled.is_none(), "{:?}", seen.settled);
+    assert_eq!(seen.properties["Transparency"].as_f64(), Some(0.0));
+    assert_eq!(warnings.len(), 1, "still in doubt: {warnings:?}");
     a.shutdown().await;
 }

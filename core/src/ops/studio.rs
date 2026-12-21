@@ -8,6 +8,7 @@
 use std::future::Future;
 
 use betterstudio_adapter_studio::connection::deadline;
+use betterstudio_adapter_studio::probe::ProbePart;
 use betterstudio_adapter_studio::{
     ProbeReport, ReadOutput, ReadRequest, SetPropertiesOutput, SetPropertiesRequest, StudioAdapter,
 };
@@ -126,22 +127,25 @@ impl Handler for StudioProbe {
         input: ProbeInput,
     ) -> Result<Outcome<ProbeReport>, OperationError> {
         let host = ctx.daemon().studio();
-        let Some(studio_id) = &input.studio_id else {
-            return Ok(Outcome::output(host.run(host.adapter().probe(None))?));
-        };
-        // Reading a Studio's build runs Luau in it, so it takes that Studio's turn (0014 rule 4).
-        let (report, warning) = match ctx.edit_turn(studio_id) {
-            Ok(turn) => {
-                let report = host.run(host.adapter().probe(Some(studio_id)))?;
-                (report, turn.warning())
-            }
-            Err(why) => {
-                let report = host.run(host.adapter().probe_without_luau(studio_id, why))?;
-                (report, None)
-            }
-        };
+        let adapter = host.adapter();
+        let named = input.studio_id.as_deref();
+        let mut report = host.run(adapter.probe_without_luau(named))?;
+        let mut warnings = Vec::new();
+        if let Some(studio_id) = named
+            && report.studio.is_none()
+        {
+            // Reading a Studio's build runs Luau in it, so that call takes the Studio's turn (0014
+            // rule 4). The rest of the probe doesn't.
+            report.studio = Some(match ctx.edit_turn(studio_id) {
+                Ok(turn) => {
+                    warnings.extend(turn.warning());
+                    host.run(adapter.studio_details(studio_id))?
+                }
+                Err(why) => ProbePart::err(why),
+            });
+        }
         Ok(Outcome {
-            warnings: warning.into_iter().collect(),
+            warnings,
             ..Outcome::output(report)
         })
     }
