@@ -336,8 +336,11 @@ impl StudioAdapter {
         Err(errors::playtest_running(studio_id, studio.mode.as_deref()))
     }
 
-    /// Starts the playtest.
+    /// Starts the playtest, unless there is no time left for one or BetterStudio is stopping.
     async fn start_playtest(&self, held: &mut Held<'_>, studio_id: &str) -> Result<(), Cut> {
+        if self.is_winding_down() {
+            return Err(Cut::NotStarted(errors::tests_cut_short(studio_id)));
+        }
         if deadline::time_left().is_some_and(|left| left < START_NEEDS) {
             let stage = Stage::Call(StudioTool::StartStopPlay);
             let error = errors::from_call_error(&CallError::NoTimeLeft { stage });

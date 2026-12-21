@@ -568,6 +568,24 @@ async fn nothing_else_reaches_studio_during_a_run() {
     a.shutdown().await;
 }
 
+/// The daemon is asked to stop while the place is still being checked: nothing is started.
+#[tokio::test]
+async fn a_run_cut_short_during_its_checks_starts_nothing() {
+    let log = LogDir::new();
+    let a = adapter("normal,slow_reply_ms=300", &log);
+    let stop = async {
+        while log.count("tools/call execute_luau") == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        a.wind_down_handle()();
+    };
+    let (cut, ()) = tokio::join!(run(&a), stop);
+    assert_eq!(reason(&cut.unwrap_err()), "daemon_stopping");
+    assert_eq!(log.count("asked to start"), 0);
+    assert_eq!(log.count("asked to stop"), 0);
+    a.shutdown().await;
+}
+
 /// The daemon is asked to stop while the tests run: they end there, the playtest is stopped, and
 /// only then does the server go.
 #[tokio::test]
