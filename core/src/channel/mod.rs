@@ -27,9 +27,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterstudio_protocol::channel::{
-    Address, AddressEnv, AddressOs, AddressUser, ControlWelcome, FrameDecoder, HelloError,
-    HelloReply, MAX_FRAME_BYTES, Opening, PROTOCOL_VERSION, Refusal, Welcome, encode_frame,
-    parse_opening, resolve_address,
+    Address, AddressEnv, AddressOs, AddressUser, ClientName, ControlWelcome, FrameDecoder,
+    HelloError, HelloReply, MAX_FRAME_BYTES, Opening, PROTOCOL_VERSION, Refusal, Welcome,
+    encode_frame, parse_opening, resolve_address,
 };
 use betterstudio_protocol::{ENVELOPE_VERSION, ErrorCode, OperationError};
 use serde::Serialize;
@@ -578,10 +578,9 @@ fn handshake(dispatcher: &Dispatcher, frame: &[u8]) -> Result<Opened, OperationE
         ));
     }
     let project = Project::open(root).map_err(|err| err.to_operation_error())?;
-    let client = ClientInfo {
-        name: hello.client.name,
-        version: hello.client.version,
-    };
+    // `daemon.status` shows it to people, so it is cleaned here, whichever client sent it.
+    let ClientName { name, version } = hello.client.cleaned();
+    let client = ClientInfo { name, version };
     // The session table refuses once the daemon is stopping.
     sessions
         .open(Arc::new(project), hello.access, hello.scope, client)

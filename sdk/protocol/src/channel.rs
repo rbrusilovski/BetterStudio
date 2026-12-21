@@ -255,14 +255,39 @@ impl fmt::Display for HelloError {
 
 impl std::error::Error for HelloError {}
 
-/// Who is connecting, as the client says.
+/// Who is connecting, as the client says. Only for people to read: anything can call itself
+/// anything, so it must never decide what a client may do (decision 0013 rule 8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClientName {
-    /// The client's name, such as `betterstudio-cli`.
+    /// The client's name, such as `betterstudio-cli`, or for a session `betterstudio mcp` opens, the
+    /// agent client's own, such as `codex-mcp-client`.
     pub name: String,
     /// The client's version.
     pub version: String,
+}
+
+/// The most characters of a client's name, and of its version, that [`ClientName::cleaned`] keeps.
+pub const MAX_CLIENT_TEXT: usize = 64;
+
+impl ClientName {
+    /// This name and version as they may be shown on a person's terminal or in a list: letters and
+    /// digits of any script, printable ASCII and spaces, trimmed and cut to [`MAX_CLIENT_TEXT`]
+    /// characters each. Terminal escapes, line breaks and marks that reverse the text are dropped.
+    pub fn cleaned(&self) -> Self {
+        let clean = |text: &str| {
+            let kept: String = text
+                .chars()
+                .filter(|c| c.is_alphanumeric() || c.is_ascii_graphic() || *c == ' ')
+                .collect();
+            let cut: String = kept.trim().chars().take(MAX_CLIENT_TEXT).collect();
+            cut.trim_end().to_string()
+        };
+        Self {
+            name: clean(&self.name),
+            version: clean(&self.version),
+        }
+    }
 }
 
 /// The daemon's answer to a first frame (decision 0006 rule 4): `welcome` to a [`Hello`],
@@ -674,6 +699,28 @@ mod tests {
             name: "test".into(),
             version: "0.0.0".into(),
         }
+    }
+
+    #[test]
+    fn a_client_name_is_cleaned_for_people_to_read() {
+        let cleaned = |name: &str| {
+            let raw = ClientName {
+                name: name.into(),
+                version: "1.0".into(),
+            };
+            raw.cleaned().name
+        };
+        for same in [
+            "codex-mcp-client",
+            "Claude Code",
+            "agente-español",
+            "エージェント",
+        ] {
+            assert_eq!(cleaned(same), same);
+        }
+        assert_eq!(cleaned("  a\r\nb\t\u{1b}]0;x\u{7} \u{202e}c "), "ab]0;x c");
+        assert_eq!(cleaned("\u{1b}\u{0}\n"), "");
+        assert_eq!(cleaned(&"é".repeat(300)).chars().count(), MAX_CLIENT_TEXT);
     }
 
     #[test]

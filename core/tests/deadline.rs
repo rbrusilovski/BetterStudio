@@ -15,7 +15,7 @@ use std::time::Duration;
 use betterstudio_core::registry::Registry;
 use betterstudio_protocol::{ChangeState, ErrorCode, Status};
 use serde_json::{Value, json};
-use support::harness::{Harness, ROUND_TRIP, SCRIPT, STUDIO};
+use support::harness::{Harness, Options, ROUND_TRIP, SCRIPT, STUDIO};
 
 /// A dispatcher whose Studio is the fake in `scenario`, with the adapter's default caps (30 s
 /// per call) except a 1 s recovery budget and a 100 ms pause before a second readback, and
@@ -140,6 +140,35 @@ fn deadline_sync_write_script_against_a_hung_studio_is_the_daemons_answer() {
 }
 
 #[test]
+fn deadline_run_tests_that_hang_is_the_daemons_answer_and_the_playtest_stops() {
+    // The tests hang: they get the time until the deadline less the time kept for stopping, then
+    // the playtest is stopped through a new server, and the answer comes by the deadline.
+    let deadline = Duration::from_secs(4);
+    let h = Harness::with(Options {
+        scenario: "normal,playtest=hang",
+        deadlines: &[("studio.run_tests", deadline)],
+        world: true,
+        configure: |config| config.playtest_stop_budget = Duration::from_secs(2),
+        ..Options::default()
+    });
+    let (result, took) = h.run("studio.run_tests", json!({ "studio_id": STUDIO }));
+    assert_eq!(result.status, Status::Failed, "{result:#?}");
+    let error = &result.errors[0];
+    assert_eq!(error.code, ErrorCode::Timeout);
+    let details = error.details.as_ref().unwrap();
+    assert_eq!(details["reason"], "tests_timed_out");
+    assert!(details.get("playtest").is_none(), "it stopped: {details}");
+    h.in_time("studio.run_tests", took, deadline);
+    assert!(
+        took >= Duration::from_millis(1500),
+        "the tests ran to the deadline less the budget: {took:?}"
+    );
+    assert_eq!(h.log.count("luau run_tests"), 1, "never run twice");
+    assert_eq!(h.log.count("play stopped"), 1);
+    h.finish();
+}
+
+#[test]
 fn deadline_every_builtin_operation_declares_one() {
     // Decision 0010 rule 16 asks it of every changing operation; 1.7 gives every operation one,
     // so a front door never has to guess.
@@ -159,5 +188,7 @@ fn deadline_every_builtin_operation_declares_one() {
     };
     assert_eq!(declared("studio.set_properties"), Some(60));
     assert_eq!(declared("sync.write_script"), Some(55));
+    // Decision 0013 rule 2: inside the 60 s Codex waits for a tool by default.
+    assert_eq!(declared("studio.run_tests"), Some(50));
     assert_eq!(declared("daemon.shutdown"), Some(15));
 }

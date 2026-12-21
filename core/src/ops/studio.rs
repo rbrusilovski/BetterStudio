@@ -1,5 +1,6 @@
-//! The `studio.*` operations (decision 0007 rule 12): `studio.probe`, `studio.read` and
-//! `studio.set_properties`, each a thin handler over the daemon's one [`StudioAdapter`].
+//! The `studio.*` operations (decision 0007 rule 12, decision 0013 rule 2): `studio.probe`,
+//! `studio.read`, `studio.set_properties` and `studio.run_tests`, each a thin handler over the
+//! daemon's one [`StudioAdapter`].
 //!
 //! Handlers are sync and run on tokio's blocking pool (the channel's `spawn_blocking`); the
 //! adapter is async, so a handler waits on it through the daemon's runtime handle
@@ -9,7 +10,8 @@ use std::future::Future;
 
 use betterstudio_adapter_studio::connection::deadline;
 use betterstudio_adapter_studio::{
-    ProbeReport, ReadOutput, ReadRequest, SetPropertiesOutput, SetPropertiesRequest, StudioAdapter,
+    ProbeReport, ReadOutput, ReadRequest, RunTestsOutput, RunTestsRequest, SetPropertiesOutput,
+    SetPropertiesRequest, StudioAdapter,
 };
 use betterstudio_protocol::{DurationClass, ErrorCode, OperationError, SideEffects};
 use schemars::JsonSchema;
@@ -23,6 +25,7 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.add(StudioProbe);
     registry.add(StudioRead);
     registry.add(StudioSetProperties);
+    registry.add(StudioRunTests);
 }
 
 /// The daemon's Studio adapter and the runtime its handlers wait on. Created with the daemon;
@@ -228,6 +231,51 @@ impl Handler for StudioSetProperties {
             revision_after: written.revision_after,
             acknowledgement: written.acknowledgement,
             evidence_ids: Vec::new(),
+        })
+    }
+}
+
+/// `studio.run_tests` v1: a fixture copy's own unit tests, in a playtest BetterStudio starts and
+/// always stops (decision 0013 rules 2 to 5). It needs `read_write` because it takes over the
+/// person's Studio for a few seconds and runs the place's code; it changes nothing in the place, so
+/// it reports no change, and nothing as verified.
+#[derive(Debug, Clone, Copy)]
+pub struct StudioRunTests;
+
+impl Handler for StudioRunTests {
+    type Input = RunTestsRequest;
+    type Output = RunTestsOutput;
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "studio.run_tests",
+            version: 1,
+            description: "Runs the open fixture place's own unit tests in a playtest, stops the \
+                          playtest, and reports pass, fail or not_run with each test's name and \
+                          failure message. Runs only in a copy of BetterStudio's fixture place \
+                          (permission_denied anywhere else), and only when Studio is in Edit mode: \
+                          it never stops a playtest someone else started. Changes nothing in the \
+                          place.",
+            side_effects: SideEffects::ChangesProject,
+            duration: DurationClass::Seconds,
+            cost: "Takes over that Studio for a few seconds: one playtest started and stopped, and \
+                   two execute_luau calls, the first of which adds one undo waypoint. A dry run \
+                   calls nothing.",
+            needs_editor: true,
+            deadline_seconds: Some(50),
+        }
+    }
+
+    fn run(
+        &self,
+        ctx: &Context<'_>,
+        input: RunTestsRequest,
+    ) -> Result<Outcome<RunTestsOutput>, OperationError> {
+        let host = ctx.daemon().studio();
+        let done = host.run(host.adapter().run_tests(&input, ctx.dry_run()))??;
+        Ok(Outcome {
+            warnings: done.warnings,
+            ..Outcome::output(done.output)
         })
     }
 }

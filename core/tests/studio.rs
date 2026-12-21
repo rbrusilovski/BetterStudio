@@ -18,8 +18,8 @@ use std::ffi::OsString;
 use std::time::Instant;
 
 use betterstudio_protocol::{
-    AccessLevel, ChangeState, ConflictReason, ConflictReport, ErrorCode, NextOperation,
-    OperationResult, Revision, Status,
+    AccessLevel, Acknowledgement, ChangeState, ConflictReason, ConflictReport, ErrorCode,
+    NextOperation, OperationResult, Revision, Status,
 };
 use betterstudio_sdk::client::{Client, ControlClient};
 use serde_json::{Value, json};
@@ -135,7 +135,12 @@ async fn lifecycle_the_first_probe_starts_the_server_once() {
         .collect();
     assert_eq!(
         ready,
-        ["studio.probe", "studio.read", "studio.set_properties"]
+        [
+            "studio.probe",
+            "studio.read",
+            "studio.set_properties",
+            "studio.run_tests"
+        ]
     );
     assert_eq!(log.count("started"), 1);
     let again = call(&mut c, "studio.probe", json!({ "studio_id": STUDIO })).await;
@@ -835,4 +840,54 @@ async fn conflict_report_instance_replaced() {
         );
         assert_eq!(report.next.input.path, ROUND_TRIP, "{scenario}");
     }
+}
+
+/// Roadmap 1.9 (decision 0013): the fixture's unit tests, through the daemon.
+#[tokio::test(flavor = "multi_thread")]
+async fn run_tests_reports_the_fixtures_tests_and_changes_nothing() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let _daemon = daemon(&address, "normal", &log).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut c = client(&address, &project, AccessLevel::ReadWrite).await;
+    let input = json!({ "studio_id": STUDIO });
+    let result = call(&mut c, "studio.run_tests", input.clone()).await;
+    assert_eq!(result.status, Status::Succeeded, "{result:?}");
+    let output = result.output.unwrap();
+    assert_eq!(output["outcome"], "pass");
+    assert_eq!(output["run"], 5);
+    assert_eq!(output["cases"].as_array().unwrap().len(), 5);
+    assert_eq!(output["playtest"], "stopped");
+    // It says nothing was changed, synced or verified: it only tested.
+    assert!(result.changes.is_empty());
+    assert_eq!(result.acknowledgement, Acknowledgement::None);
+    assert!(result.revision_after.is_none());
+    assert_eq!(log.count("play stopped"), 1);
+
+    // A dry run says what it is, and starts nothing.
+    let mut request = c.request("studio.run_tests", 1, input);
+    request.dry_run = true;
+    let planned = c.call(&request).await.unwrap();
+    assert_eq!(planned.status, Status::Succeeded, "{planned:?}");
+    assert_eq!(planned.output.unwrap()["outcome"], "not_run");
+    assert_eq!(log.count("play started"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_tests_is_refused_to_a_read_only_session_and_in_a_real_game() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let _daemon = daemon(&address, "not_fixture", &log).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let input = json!({ "studio_id": STUDIO });
+    let mut reader = client(&address, &project, AccessLevel::ReadOnly).await;
+    let refused = call(&mut reader, "studio.run_tests", input.clone()).await;
+    assert_eq!(first_error(&refused), ErrorCode::PermissionDenied);
+    assert_eq!(log.count("started"), 0, "Studio wasn't even asked");
+    let mut writer = client(&address, &project, AccessLevel::ReadWrite).await;
+    let refused = call(&mut writer, "studio.run_tests", input).await;
+    assert_eq!(first_error(&refused), ErrorCode::PermissionDenied);
+    let details = refused.errors[0].details.as_ref().unwrap();
+    assert_eq!(details["reason"], "not_a_fixture");
+    assert_eq!(log.count("tools/call start_stop_play"), 0);
 }
