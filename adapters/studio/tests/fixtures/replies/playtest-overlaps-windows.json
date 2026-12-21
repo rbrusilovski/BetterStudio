@@ -1,0 +1,40 @@
+{
+  "case": "playtest-overlaps",
+  "what": "start_stop_play while an earlier start or stop is still going: refused, and nothing done",
+  "source": {
+    "file": "roadmap/plans/phase-1-second-agent/evidence/windows-2026-12-20/playtest-overlaps.json"
+  },
+  "copied": "Copied for roadmap 1.9 (decision 0013) from Tay's live recording on Windows, Studio 0.751.0.7511598, 2026-12-20. Nothing changed but the field names.",
+  "replies": [
+    {
+      "tool": "start_stop_play",
+      "is_error": true,
+      "text": "Start play hasn't finished yet",
+      "field": "stop_while_starting",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "is_start": false
+      }
+    },
+    {
+      "tool": "start_stop_play",
+      "is_error": true,
+      "text": "Start play hasn't finished yet",
+      "field": "start_while_starting",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "is_start": true
+      }
+    },
+    {
+      "tool": "start_stop_play",
+      "is_error": true,
+      "text": "Stop play hasn't finished yet",
+      "field": "start_while_stopping",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "is_start": true
+      }
+    }
+  ]
+}

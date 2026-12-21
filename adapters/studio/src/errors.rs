@@ -135,6 +135,9 @@ pub enum ReplyKind {
     /// not a script: it picks one without saying so, which is why script readback checks
     /// ambiguity itself (0009 rule 7).
     NotAScript,
+    /// "Start play hasn't finished yet" or "Stop play hasn't finished yet" from `start_stop_play`,
+    /// with `isError` (1.9's overlap recording): Studio did nothing.
+    PlaytestChanging,
     /// Any other reply flagged `isError` (0.2 F's raw text, and anything never seen).
     Unrecognised,
 }
@@ -152,6 +155,7 @@ impl ReplyKind {
             ReplyKind::LuauCapability => "luau_capability",
             ReplyKind::ScriptNotFound => "script_not_found",
             ReplyKind::NotAScript => "not_a_script",
+            ReplyKind::PlaytestChanging => "playtest_changing",
             ReplyKind::Unrecognised => "unrecognised",
         }
     }
@@ -178,6 +182,11 @@ pub fn reply_kind(reply: &ToolReply) -> ReplyKind {
         ReplyKind::ScriptNotFound
     } else if reply.is_error && text.contains("Object at path is not a script type.") {
         ReplyKind::NotAScript
+    } else if reply.is_error
+        && (text.starts_with("Start play hasn't finished")
+            || text.starts_with("Stop play hasn't finished"))
+    {
+        ReplyKind::PlaytestChanging
     } else if reply.is_error {
         ReplyKind::Unrecognised
     } else {
@@ -245,6 +254,11 @@ pub fn from_reply(
             ErrorCode::InvalidRequest,
             format!("The instance{at} isn't a script."),
             false,
+        ),
+        ReplyKind::PlaytestChanging => (
+            ErrorCode::CapabilityUnavailable,
+            "Studio is still starting or stopping a playtest, so it did nothing.".to_string(),
+            true,
         ),
         ReplyKind::Unrecognised => (
             ErrorCode::CapabilityUnavailable,
@@ -336,12 +350,34 @@ pub fn playtest_running(studio_id: &str, mode: Option<&str>) -> OperationError {
     )
 }
 
+/// As [`playtest_running`], when the playtest may be one BetterStudio started and couldn't confirm
+/// it stopped: it can't tell, so it leaves it, and a person has to end it.
+pub fn playtest_still_running(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        format!("That Studio is in a playtest, so its tests can't start. {PLAYTEST_LEFT_RUNNING}"),
+        json!({ "reason": "playtest_running", "studio_id": studio_id, "playtest": "left_running" }),
+        true,
+    )
+}
+
+/// The daemon is stopping, so the tests were ended before they finished, or never started
+/// (decision 0013 rule 4).
+pub fn tests_cut_short(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "The BetterStudio daemon is stopping, so it ended the tests before they finished; whether they pass isn't known.",
+        json!({ "reason": "daemon_stopping", "studio_id": studio_id }),
+        false,
+    )
+}
+
 /// `studio.run_tests` in a place that isn't a fixture copy: nothing was started (decision 0013
 /// rule 3).
 pub fn not_a_fixture(studio_id: &str) -> OperationError {
     error(
         ErrorCode::PermissionDenied,
-        "BetterStudio runs tests only in a copy of its fixture place: one named fixture-run-*, with the fixture's marker. A playtest runs a game's own code, so no other place is ever played.",
+        "BetterStudio runs tests only in a copy of its fixture place: a file on this computer named fixture-run-*, with the fixture's marker. A playtest runs a game's own code, so no other place is ever played, and none stored on Roblox.",
         json!({ "reason": "not_a_fixture", "studio_id": studio_id }),
         false,
     )
@@ -375,7 +411,7 @@ pub fn playtest_ended(studio_id: &str, text: &str) -> OperationError {
         ErrorCode::CapabilityUnavailable,
         "The playtest ended while the tests were running, for example because someone pressed Stop, so whether they pass isn't known.",
         json!({ "reason": "playtest_ended", "studio_id": studio_id, "studio_text": text }),
-        true,
+        false,
     )
 }
 
@@ -386,7 +422,7 @@ pub fn tests_timed_out(studio_id: &str, text: Option<&str>) -> OperationError {
         ErrorCode::Timeout,
         "The tests didn't finish in time, so whether they pass isn't known.",
         json!({ "reason": "tests_timed_out", "studio_id": studio_id, "studio_text": text }),
-        true,
+        false,
     )
 }
 

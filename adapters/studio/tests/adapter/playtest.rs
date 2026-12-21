@@ -1,15 +1,17 @@
 //! `studio.run_tests` against the fake Studio (roadmap 1.9, decision 0013 rules 2 to 5): the
-//! fixture's own unit tests in a playtest BetterStudio starts and always stops. The fake plays the
-//! replies recorded on a real Studio (`tests/fixtures/replies/playtest-windows.json`) and judges the
-//! five tests from the text `ServerScriptService.FixtureDoorLogic` holds.
+//! fixture's own unit tests in a playtest BetterStudio starts and stops. The fake plays the replies
+//! recorded on a real Studio (`playtest-windows.json` and `playtest-overlaps-windows.json` in
+//! `tests/fixtures/replies/`) and judges the five tests from the text
+//! `ServerScriptService.FixtureDoorLogic` holds.
 
 use std::time::{Duration, Instant};
 
-use betterstudio_adapter_studio::StudioAdapter;
+use betterstudio_adapter_studio::connection::deadline;
 use betterstudio_adapter_studio::playtest::{
     CaseOutcome, PlaytestEnd, RunTestsRequest, TestsOutcome, TestsRun,
 };
 use betterstudio_adapter_studio::probe::{Readiness, UnavailableReason};
+use betterstudio_adapter_studio::{ReadRequest, StudioAdapter};
 use betterstudio_protocol::{ErrorCode, OperationError};
 use serde_json::{Value, json};
 
@@ -28,6 +30,12 @@ async fn run(a: &StudioAdapter) -> Result<TestsRun, OperationError> {
 
 fn reason(err: &OperationError) -> &str {
     err.details.as_ref().unwrap()["reason"].as_str().unwrap()
+}
+
+/// An adapter whose fake Studio keeps its world when its server dies, with 5 s for each call: a CI
+/// runner on Windows can take over a second to start a process (commit b250203).
+fn adapter_in_a_world(scenario: &str, log: &LogDir) -> StudioAdapter {
+    StudioAdapter::new(world_config(scenario, log, Duration::from_secs(5)))
 }
 
 /// The lines the fake logged that show the order of work: its tool calls, the tests, and each
@@ -94,6 +102,8 @@ async fn the_fixtures_tests_pass_and_studio_is_back_in_edit() {
         [
             "tools/call list_roblox_studios",
             "tools/call execute_luau",
+            // Asked again, so nothing but the start comes after the last look at the mode.
+            "tools/call list_roblox_studios",
             "tools/call start_stop_play",
             "play started",
             "tools/call execute_luau",
@@ -128,8 +138,7 @@ async fn a_failed_test_is_a_fail_that_names_its_case() {
     assert!(message.ends_with("expected a truthy value, got false"));
     assert_eq!(done.warnings.len(), 1, "{:?}", done.warnings);
     let warning = &done.warnings[0].message;
-    assert!(warning.contains("1 of 5 tests failed"), "{warning}");
-    assert!(warning.contains(BOUNDARY), "{warning}");
+    assert_eq!(*warning, format!("1 of 5 tests failed: \"{BOUNDARY}\"."));
     assert_eq!(out.playtest, PlaytestEnd::Stopped);
     a.shutdown().await;
 }
@@ -152,15 +161,66 @@ async fn a_playtest_someone_else_started_is_refused_and_left_alone() {
     assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
     assert_eq!(reason(&err), "playtest_running");
     assert!(err.retriable);
-    assert_eq!(steps(&log), ["tools/call list_roblox_studios"]);
+    assert!(err.details.as_ref().unwrap().get("playtest").is_none());
+    let asked = steps(&log);
+    let only_the_list = |line: &String| line == "tools/call list_roblox_studios";
+    assert!(asked.iter().all(only_the_list), "{asked:?}");
+    a.shutdown().await;
+}
+
+/// The mode is looked at again after the place was read, so a person who presses Play meanwhile
+/// keeps their playtest: it isn't tested in, and it isn't stopped.
+#[tokio::test]
+async fn a_person_who_presses_play_during_the_checks_keeps_their_playtest() {
+    let log = LogDir::new();
+    let a = adapter("normal,playtest=person_plays", &log);
+    let err = run(&a).await.unwrap_err();
+    assert_eq!(reason(&err), "playtest_running");
+    assert_eq!(log.count("a person pressed Play"), 1);
+    assert_eq!(log.count("tools/call start_stop_play"), 0);
+    a.shutdown().await;
+}
+
+/// Studio refuses a start while a person's own is still going. That playtest is theirs.
+#[tokio::test]
+async fn a_person_whose_playtest_is_still_starting_keeps_it() {
+    let log = LogDir::new();
+    let a = adapter("normal,playtest=person_starting", &log);
+    let err = run(&a).await.unwrap_err();
+    assert_eq!(reason(&err), "playtest_running");
+    assert!(err.retriable, "nothing of BetterStudio's ran");
+    assert_eq!(log.count("asked to start"), 1);
+    assert_eq!(log.count("asked to stop"), 0);
+    a.shutdown().await;
+}
+
+/// The checks used the time up, so no start was sent: a playtest that runs there now is a person's.
+#[tokio::test]
+async fn a_start_that_was_never_sent_is_never_followed_by_a_stop() {
+    let log = LogDir::new();
+    let mut config = world_config("normal,slow_reply_ms=600", &log, Duration::from_secs(5));
+    config.playtest_stop_budget = Duration::from_secs(2);
+    let a = StudioAdapter::new(config);
+    // 6 s for the checks and the start, and a start needs 5.
+    let end = Instant::now() + Duration::from_secs(8);
+    let err = deadline::within(end, run(&a)).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Timeout);
+    assert_eq!(reason(&err), "deadline");
+    assert!(err.details.as_ref().unwrap().get("playtest").is_none());
+    assert_eq!(log.count("tools/call start_stop_play"), 0);
     a.shutdown().await;
 }
 
 #[tokio::test]
 async fn only_a_fixture_copy_is_ever_played() {
-    // Another game; the fixture's original, which nobody may test in; and a game that only took a
-    // copy's name.
-    for scenario in ["not_fixture", "normal,place=fixture-place.rbxlx"] {
+    // Another game; the fixture's original, which nobody may test in; a game that only took a
+    // copy's name; and a copy stored on Roblox, whose scripts could reach live data.
+    for scenario in [
+        "not_fixture",
+        "normal,place=fixture-place.rbxlx",
+        "normal,marker=my-game/1",
+        "normal,cloud",
+    ] {
         let log = LogDir::new();
         let a = adapter(scenario, &log);
         let err = run(&a).await.unwrap_err();
@@ -187,6 +247,24 @@ async fn a_studio_that_isnt_open_is_not_connected() {
     }
 }
 
+/// A server that has just started lists no Studio until Studio attaches to it (decision 0010 rule
+/// 11), which is no reason to say that the person closed it.
+#[tokio::test]
+async fn the_first_run_waits_for_studio_to_attach() {
+    let log = LogDir::new();
+    let a = adapter("normal,attach_after_ms=1000", &log);
+    let done = run(&a).await.unwrap();
+    assert_eq!(done.output.outcome, TestsOutcome::Pass);
+    assert!(log.count("not attached list_roblox_studios") > 0);
+    // The same for a probe that names the Studio, which is what follows a lost test run.
+    let late = LogDir::new();
+    let b = adapter("normal,attach_after_ms=1000", &late);
+    let instances = b.probe(Some(STUDIO)).await.instances.value.unwrap();
+    assert_eq!(instances.len(), 1);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_start_that_fails_is_followed_by_a_stop() {
     let log = LogDir::new();
@@ -201,15 +279,12 @@ async fn a_start_that_fails_is_followed_by_a_stop() {
 #[tokio::test]
 async fn tests_that_hang_time_out_and_the_playtest_is_stopped() {
     let log = LogDir::new();
-    let config = world_config("normal,playtest=hang", &log, Duration::from_secs(1));
-    let a = StudioAdapter::new(config);
-    let started = Instant::now();
+    let a = adapter_in_a_world("normal,playtest=hang", &log);
     let err = run(&a).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::Timeout);
     assert_eq!(reason(&err), "tests_timed_out");
-    assert!(err.retriable);
+    assert!(!err.retriable, "the tests did run");
     assert!(err.details.as_ref().unwrap().get("playtest").is_none());
-    assert!(started.elapsed() < Duration::from_secs(5));
     // The hung server was stopped with the playtest still on; a new one stopped it.
     assert_eq!(log.count("started"), 2);
     assert_eq!(log.count("play stopped"), 1);
@@ -221,12 +296,65 @@ async fn tests_that_hang_time_out_and_the_playtest_is_stopped() {
 #[tokio::test]
 async fn studios_server_dying_mid_run_still_stops_the_playtest() {
     let log = LogDir::new();
-    let config = world_config("normal,playtest=die", &log, Duration::from_secs(5));
-    let a = StudioAdapter::new(config);
+    let a = adapter_in_a_world("normal,playtest=die", &log);
     let err = run(&a).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::NotConnected);
+    assert!(!err.retriable, "the tests may have run");
     assert_eq!(log.count("play stopped"), 1);
     assert_eq!(log.count("luau run_tests"), 1, "never run twice");
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+/// Studio carries a start out even when the server that sent it is gone. Until it has, it refuses
+/// every stop and may still list Edit, so Edit alone would be taken for the end.
+#[tokio::test]
+async fn a_start_whose_answer_was_lost_is_stopped_once_studio_has_finished_it() {
+    for (how, code) in [
+        ("start_dies", ErrorCode::NotConnected),
+        ("start_hangs", ErrorCode::Timeout),
+    ] {
+        let log = LogDir::new();
+        let scenario = format!("normal,start_ms=1500,playtest={how}");
+        let a = adapter_in_a_world(&scenario, &log);
+        let err = run(&a).await.unwrap_err();
+        assert_eq!(err.code, code, "{how}");
+        assert!(!err.retriable, "{how}: a playtest did start");
+        let details = err.details.as_ref().unwrap();
+        assert!(details.get("playtest").is_none(), "{how}: {details}");
+        assert_eq!(log.count("play started"), 1, "{how}");
+        assert_eq!(log.count("play stopped"), 1, "{how}");
+        assert_eq!(
+            log.lines().last().unwrap(),
+            "tools/call list_roblox_studios"
+        );
+        assert_eq!(log.count("luau run_tests"), 0, "{how}");
+        a.shutdown().await;
+        log.assert_all_gone();
+    }
+}
+
+#[tokio::test]
+async fn a_stop_studio_takes_its_time_over_is_waited_for() {
+    let log = LogDir::new();
+    let a = adapter("normal,stop_ms=2500", &log);
+    let done = run(&a).await.unwrap();
+    assert_eq!(done.output.playtest, PlaytestEnd::Stopped);
+    assert_eq!(log.count("play stopped"), 1);
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_stop_that_is_never_answered_is_sent_again() {
+    let log = LogDir::new();
+    // With the 30 s a call really gets, one stop could use up all the time there is for stopping.
+    let config = world_config("normal,playtest=stop_hangs", &log, Duration::from_secs(30));
+    let a = StudioAdapter::new(config);
+    let done = run(&a).await.unwrap();
+    assert_eq!(done.output.outcome, TestsOutcome::Pass);
+    assert_eq!(done.output.playtest, PlaytestEnd::Stopped);
+    assert_eq!(log.count("asked to stop"), 2);
+    assert_eq!(log.count("started"), 2, "through a new server");
     a.shutdown().await;
     log.assert_all_gone();
 }
@@ -238,16 +366,26 @@ async fn a_person_pressing_stop_is_said_to_be_that() {
     let err = run(&a).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
     assert_eq!(reason(&err), "playtest_ended");
-    assert!(err.retriable);
+    assert!(
+        !err.retriable,
+        "they stopped it: it must not come back by itself"
+    );
+    // BetterStudio's playtest is over, so a stop could only end one of theirs.
+    assert_eq!(log.count("asked to stop"), 0);
     a.shutdown().await;
 }
 
 #[tokio::test]
 async fn a_playtest_that_wont_stop_is_reported() {
-    // Studio's own "Game Stopped" doesn't settle it: the mode does.
+    let giving_up_soon = |scenario: &str, log: &LogDir| {
+        let mut config = world_config(scenario, log, Duration::from_secs(5));
+        config.playtest_stop_budget = Duration::from_secs(4);
+        StudioAdapter::new(config)
+    };
+    // Studio's own "Game Stopped" doesn't settle it: the mode does too.
     for how in ["stop_fails", "stop_ignored"] {
         let log = LogDir::new();
-        let a = adapter(&format!("normal,playtest={how}"), &log);
+        let a = giving_up_soon(&format!("normal,playtest={how}"), &log);
         let done = run(&a).await.unwrap();
         assert_eq!(done.output.outcome, TestsOutcome::Pass, "{how}");
         assert_eq!(done.output.playtest, PlaytestEnd::LeftRunning, "{how}");
@@ -256,12 +394,19 @@ async fn a_playtest_that_wont_stop_is_reported() {
             .iter()
             .any(|w| w.message.contains("press Stop"));
         assert!(said, "{how}: {:?}", done.warnings);
-        assert!(log.count("tools/call start_stop_play") >= 3, "tried again");
+        assert!(log.count("asked to stop") >= 2, "tried again");
+        // The next run can't tell whether it is still the same playtest, so it leaves it alone and
+        // says what a person has to do.
+        let err = run(&a).await.unwrap_err();
+        assert_eq!(reason(&err), "playtest_running", "{how}");
+        assert_eq!(err.details.as_ref().unwrap()["playtest"], "left_running");
+        assert!(err.message.contains("press Stop"), "{}", err.message);
+        assert!(a.may_have_left_a_playtest());
         a.shutdown().await;
     }
     // The same when the run itself failed: the error says so too.
     let log = LogDir::new();
-    let a = adapter("normal,playtest=runner_errors,playtest=stop_fails", &log);
+    let a = giving_up_soon("normal,playtest=runner_errors,playtest=stop_fails", &log);
     let err = run(&a).await.unwrap_err();
     assert_eq!(err.details.as_ref().unwrap()["playtest"], "left_running");
     assert!(err.message.contains("press Stop"), "{}", err.message);
@@ -345,6 +490,62 @@ async fn two_runs_at_once_start_one_playtest() {
     a.shutdown().await;
 }
 
+/// A read that names no data model is answered by the running game (recorded), so another agent's
+/// waits until the playtest is over.
+#[tokio::test]
+async fn nothing_else_reaches_studio_during_a_run() {
+    let log = LogDir::new();
+    let a = adapter("normal,start_ms=700", &log);
+    let read = async {
+        while log.count("asked to start") == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let request = ReadRequest {
+            since_revision: None,
+            studio_id: STUDIO.into(),
+            path: "Workspace.FixtureLab.RoundTrip".into(),
+            properties: None,
+        };
+        a.read(&request).await
+    };
+    let (done, read) = tokio::join!(run(&a), read);
+    assert_eq!(done.unwrap().output.outcome, TestsOutcome::Pass);
+    assert!(read.is_ok(), "{read:?}");
+    let lines = log.lines();
+    let at = |line: &str| lines.iter().position(|l| l == line).unwrap();
+    assert!(
+        at("tools/call inspect_instance") > at("play stopped"),
+        "{lines:?}"
+    );
+    a.shutdown().await;
+}
+
+/// The daemon is asked to stop while the tests run: they end there, the playtest is stopped, and
+/// only then does the server go.
+#[tokio::test]
+async fn a_run_cut_short_by_a_stopping_daemon_still_stops_its_playtest() {
+    let log = LogDir::new();
+    let a = adapter_in_a_world("normal,playtest=hang", &log);
+    let stop = async {
+        while log.count("luau run_tests") == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        a.shutdown().await
+    };
+    let (cut, stopped) = tokio::join!(run(&a), stop);
+    let err = cut.unwrap_err();
+    assert_eq!(reason(&err), "daemon_stopping");
+    assert!(!err.retriable);
+    assert_eq!(log.count("play stopped"), 1);
+    assert_eq!(log.count("started"), 1, "the same server took the stop");
+    assert!(stopped.exited);
+    assert!(!a.may_have_left_a_playtest());
+    // And no new run starts.
+    assert_eq!(reason(&run(&a).await.unwrap_err()), "daemon_stopping");
+    assert_eq!(log.count("play started"), 1);
+    log.assert_all_gone();
+}
+
 #[tokio::test]
 async fn it_is_off_without_its_tools_and_the_probe_says_where_it_can_run() {
     let of = |report: &betterstudio_adapter_studio::ProbeReport| {
@@ -371,9 +572,23 @@ async fn it_is_off_without_its_tools_and_the_probe_says_where_it_can_run() {
     assert_eq!(of(&a.probe(Some(STUDIO)).await), (Readiness::Ready, None));
     a.shutdown().await;
 
-    // Only a probe that reads the place can tell it isn't a fixture.
+    // Whether or not the probe names the Studio: a real game, a copy that isn't one, and a
+    // playtest already running.
+    for (scenario, why) in [
+        ("not_fixture", UnavailableReason::NotAFixture),
+        ("normal,cloud", UnavailableReason::NotAFixture),
+        ("normal,playtest=already", UnavailableReason::Playing),
+    ] {
+        let log = LogDir::new();
+        let a = adapter(scenario, &log);
+        let off = (Readiness::Unavailable, Some(why));
+        assert_eq!(of(&a.probe(None).await), off, "{scenario}");
+        assert_eq!(of(&a.probe(Some(STUDIO)).await), off, "{scenario}");
+        a.shutdown().await;
+    }
+    // Only a probe that reads the place sees that its marker is missing.
     let log = LogDir::new();
-    let a = adapter("not_fixture", &log);
+    let a = adapter("normal,marker=my-game/1", &log);
     assert_eq!(of(&a.probe(None).await), (Readiness::Ready, None));
     assert_eq!(
         of(&a.probe(Some(STUDIO)).await),

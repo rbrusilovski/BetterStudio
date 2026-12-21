@@ -142,7 +142,7 @@ fn every_fixture_parses_and_names_its_source() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 31);
+    assert_eq!(seen, 32);
 }
 
 #[tokio::test]

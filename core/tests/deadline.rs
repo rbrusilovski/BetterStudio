@@ -142,15 +142,17 @@ fn deadline_sync_write_script_against_a_hung_studio_is_the_daemons_answer() {
 #[test]
 fn deadline_run_tests_that_hang_is_the_daemons_answer_and_the_playtest_stops() {
     // The tests hang: they get the time until the deadline less the time kept for stopping, then
-    // the playtest is stopped through a new server, and the answer comes by the deadline.
-    let deadline = Duration::from_secs(4);
+    // the playtest is stopped through a new server, and the answer comes by the deadline. The probe
+    // starts the first server, so a slow machine's start isn't taken from the tests.
+    let deadline = Duration::from_secs(10);
     let h = Harness::with(Options {
         scenario: "normal,playtest=hang",
         deadlines: &[("studio.run_tests", deadline)],
         world: true,
-        configure: |config| config.playtest_stop_budget = Duration::from_secs(2),
+        configure: |config| config.playtest_stop_budget = Duration::from_secs(4),
         ..Options::default()
     });
+    h.run("studio.probe", json!({ "studio_id": STUDIO }));
     let (result, took) = h.run("studio.run_tests", json!({ "studio_id": STUDIO }));
     assert_eq!(result.status, Status::Failed, "{result:#?}");
     let error = &result.errors[0];
@@ -160,11 +162,35 @@ fn deadline_run_tests_that_hang_is_the_daemons_answer_and_the_playtest_stops() {
     assert!(details.get("playtest").is_none(), "it stopped: {details}");
     h.in_time("studio.run_tests", took, deadline);
     assert!(
-        took >= Duration::from_millis(1500),
+        took >= Duration::from_millis(5500),
         "the tests ran to the deadline less the budget: {took:?}"
     );
     assert_eq!(h.log.count("luau run_tests"), 1, "never run twice");
     assert_eq!(h.log.count("play stopped"), 1);
+    h.finish();
+}
+
+#[test]
+fn deadline_run_tests_that_hang_in_a_playtest_that_wont_stop_is_still_in_time() {
+    // Nothing goes well: the tests hang, and Studio refuses every stop. Stopping is tried until its
+    // time is over, not longer, and the answer says what a person must do.
+    let deadline = Duration::from_secs(9);
+    let h = Harness::with(Options {
+        scenario: "normal,playtest=hang,playtest=stop_fails",
+        deadlines: &[("studio.run_tests", deadline)],
+        world: true,
+        configure: |config| config.playtest_stop_budget = Duration::from_secs(3),
+        ..Options::default()
+    });
+    h.run("studio.probe", json!({ "studio_id": STUDIO }));
+    let (result, took) = h.run("studio.run_tests", json!({ "studio_id": STUDIO }));
+    assert_eq!(result.errors[0].code, ErrorCode::Timeout, "{result:#?}");
+    let details = result.errors[0].details.as_ref().unwrap();
+    assert_eq!(details["reason"], "tests_timed_out");
+    assert_eq!(details["playtest"], "left_running");
+    assert!(result.errors[0].message.contains("press Stop"));
+    h.in_time("studio.run_tests", took, deadline);
+    assert!(h.log.count("asked to stop") >= 2, "tried again");
     h.finish();
 }
 

@@ -23,6 +23,7 @@ use serde_json::Value;
 use crate::envelope::{OperationError, ResourceRef};
 use crate::ids::{ProjectId, SessionId};
 use crate::service::AccessLevel;
+use crate::text::shown;
 
 /// The channel protocol version this crate speaks: the handshake and the frame format. Separate
 /// from `envelope_version` (decision 0006 rule 4).
@@ -260,10 +261,11 @@ impl std::error::Error for HelloError {}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClientName {
-    /// The client's name, such as `betterstudio-cli`, or for a session `betterstudio mcp` opens, the
-    /// agent client's own, such as `codex-mcp-client`.
+    /// The client's name, such as `betterstudio-cli`, or for a session `betterstudio mcp` opens,
+    /// the agent client's own, such as `codex-mcp-client`. People are shown only its letters,
+    /// digits, printable ASCII and spaces, 64 characters at most.
     pub name: String,
-    /// The client's version.
+    /// The client's version, shown the same way.
     pub version: String,
 }
 
@@ -271,21 +273,12 @@ pub struct ClientName {
 pub const MAX_CLIENT_TEXT: usize = 64;
 
 impl ClientName {
-    /// This name and version as they may be shown on a person's terminal or in a list: letters and
-    /// digits of any script, printable ASCII and spaces, trimmed and cut to [`MAX_CLIENT_TEXT`]
-    /// characters each. Terminal escapes, line breaks and marks that reverse the text are dropped.
+    /// This name and version as a person may be shown them ([`shown`]), cut to
+    /// [`MAX_CLIENT_TEXT`] characters each.
     pub fn cleaned(&self) -> Self {
-        let clean = |text: &str| {
-            let kept: String = text
-                .chars()
-                .filter(|c| c.is_alphanumeric() || c.is_ascii_graphic() || *c == ' ')
-                .collect();
-            let cut: String = kept.trim().chars().take(MAX_CLIENT_TEXT).collect();
-            cut.trim_end().to_string()
-        };
         Self {
-            name: clean(&self.name),
-            version: clean(&self.version),
+            name: shown(&self.name, MAX_CLIENT_TEXT),
+            version: shown(&self.version, MAX_CLIENT_TEXT),
         }
     }
 }
@@ -702,25 +695,15 @@ mod tests {
     }
 
     #[test]
-    fn a_client_name_is_cleaned_for_people_to_read() {
-        let cleaned = |name: &str| {
-            let raw = ClientName {
-                name: name.into(),
-                version: "1.0".into(),
-            };
-            raw.cleaned().name
+    fn a_client_name_and_version_are_cleaned_for_people_to_read() {
+        let raw = ClientName {
+            name: format!("codex\u{1b}[31m\n{}", "x".repeat(300)),
+            version: "\u{202e}1.0\r".into(),
         };
-        for same in [
-            "codex-mcp-client",
-            "Claude Code",
-            "agente-español",
-            "エージェント",
-        ] {
-            assert_eq!(cleaned(same), same);
-        }
-        assert_eq!(cleaned("  a\r\nb\t\u{1b}]0;x\u{7} \u{202e}c "), "ab]0;x c");
-        assert_eq!(cleaned("\u{1b}\u{0}\n"), "");
-        assert_eq!(cleaned(&"é".repeat(300)).chars().count(), MAX_CLIENT_TEXT);
+        let cleaned = raw.cleaned();
+        assert!(cleaned.name.starts_with("codex[31mxxx"));
+        assert_eq!(cleaned.name.chars().count(), MAX_CLIENT_TEXT);
+        assert_eq!(cleaned.version, "1.0");
     }
 
     #[test]

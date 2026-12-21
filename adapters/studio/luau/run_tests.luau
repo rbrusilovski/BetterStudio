@@ -1,13 +1,16 @@
--- betterstudio:run_tests v1 (decision 0013 rule 4). Run by studio.run_tests through execute_luau in the
--- Server data model of a playtest BetterStudio started, on a fixture copy only. It calls the place's own
--- runner, ServerStorage.UnitTest.RunUnitTest, and answers with one JSON document: { refused = reason },
--- { ok = false, error = text } or { ok = true, run, passed, failed, marked, lines }, always with the
--- template version. lines are the runner's own [PASS], [FAIL] and [TIMEOUT] lines since this run's mark;
--- marked says whether the mark was found. MARK's 32 hex digits come from the adapter: no agent input ever
--- reaches this chunk. Unlike the write template it yields, since it changes nothing in the place.
+-- betterstudio:run_tests v1 (decision 0013 rule 4). Run by studio.run_tests through execute_luau
+-- in the Server data model of a playtest BetterStudio started, on a fixture copy only. It calls the
+-- place's own runner, ServerStorage.UnitTest.RunUnitTest, and answers with one JSON document:
+-- { refused = reason }, { ok = false, error = text } or { ok = true, run, passed, failed, lines },
+-- always with the template version. lines are the runner's own [PASS], [FAIL] and [TIMEOUT] lines
+-- since this run's mark, so none if the log lost the mark. MARK's 32 hex digits come from the
+-- adapter: no agent input ever reaches this chunk. Unlike the write template it yields, since it
+-- changes nothing in the place.
 local MARK = "[betterstudio run_tests __BETTERSTUDIO_MARK__]"
 local TEMPLATE = "run_tests/1"
-local SECONDS_PER_TEST = 5
+-- The fixture has five tests, and Studio ends this chunk after 25 seconds: even if every test runs
+-- into this limit, the runner still gets to say so.
+local SECONDS_PER_TEST = 4
 local MAX_LINES = 200
 local HttpService = game:GetService("HttpService")
 local LogService = game:GetService("LogService")
@@ -30,8 +33,11 @@ local function starts(text, prefix)
 	return string.sub(text, 1, #prefix) == prefix
 end
 
+-- A local file has neither ID. A place stored on Roblox has both, and its scripts can reach that
+-- game's live data.
+local stored = game.PlaceId ~= 0 or game.GameId ~= 0
 local marker = workspace:FindFirstChild("BetterStudioFixture")
-if not (marker and marker:IsA("StringValue") and starts(marker.Value, "fixture-place/")) then
+if stored or not (marker and marker:IsA("StringValue") and starts(marker.Value, "fixture-place/")) then
 	return answer({ refused = "not_a_fixture" })
 end
 local folder = ServerStorage:FindFirstChild("UnitTest")
@@ -70,6 +76,5 @@ return answer({
 	run = result.run,
 	passed = result.passed,
 	failed = result.failed,
-	marked = marked,
 	lines = lines,
 })

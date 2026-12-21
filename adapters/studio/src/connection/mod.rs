@@ -240,6 +240,44 @@ impl Live {
     }
 }
 
+/// The connection, taken for several calls in a row: until this is dropped, no other operation's
+/// call reaches any Studio. A test run holds it for as long as its playtest may be on (decision
+/// 0013 rule 4).
+pub(crate) struct Held<'a> {
+    connection: &'a Connection,
+    live: MutexGuard<'a, Option<Live>>,
+}
+
+impl Held<'_> {
+    /// As [`Connection::server_info`].
+    pub(crate) async fn server_info(&mut self) -> Result<ServerInfo, CallError> {
+        let live = self.connection.ensure(&mut self.live).await?;
+        Ok(live.server.clone())
+    }
+
+    /// As [`Connection::contract`].
+    pub(crate) async fn contract(&mut self) -> Result<ContractReport, CallError> {
+        let live = self.connection.ensure(&mut self.live).await?;
+        Ok(live.contract.clone())
+    }
+
+    /// As [`Connection::call`].
+    pub(crate) async fn call(
+        &mut self,
+        tool: StudioTool,
+        arguments: Map<String, Value>,
+    ) -> Result<ToolReply, CallError> {
+        self.connection
+            .call_on(&mut self.live, tool, arguments)
+            .await
+    }
+
+    /// As [`Connection::attach`]: before a `list_roblox_studios` that is asked about one Studio.
+    pub(crate) async fn attach(&mut self, studio_id: &str) -> Result<(), CallError> {
+        self.connection.attach(&mut self.live, studio_id).await
+    }
+}
+
 /// The connection to Studio's MCP server. One per adapter; cheap to share behind an `Arc`.
 pub struct Connection {
     config: ConnectionConfig,
@@ -288,17 +326,22 @@ impl Connection {
 
     /// The server's name and version, starting it if needed.
     pub async fn server_info(&self) -> Result<ServerInfo, CallError> {
-        let mut guard = self.lock_live(Stage::Initialize).await?;
-        let live = self.ensure(&mut guard).await?;
-        Ok(live.server.clone())
+        self.hold(Stage::Initialize).await?.server_info().await
     }
 
     /// The contract report for the tool list the server gives now, starting the server if
     /// needed and re-listing the tools if it said they changed (0007 rule 5).
     pub async fn contract(&self) -> Result<ContractReport, CallError> {
-        let mut guard = self.lock_live(Stage::ListTools).await?;
-        let live = self.ensure(&mut guard).await?;
-        Ok(live.contract.clone())
+        self.hold(Stage::ListTools).await?.contract().await
+    }
+
+    /// Takes the connection for several calls in a row ([`Held`]), waiting for it as a call at
+    /// `stage` would.
+    pub(crate) async fn hold(&self, stage: Stage) -> Result<Held<'_>, CallError> {
+        Ok(Held {
+            connection: self,
+            live: self.lock_live(stage).await?,
+        })
     }
 
     /// Calls an allowlisted tool. The only `tools/call` site in the adapter. Crate-private, so
@@ -317,8 +360,17 @@ impl Connection {
         tool: StudioTool,
         arguments: Map<String, Value>,
     ) -> Result<ToolReply, CallError> {
-        let stage = Stage::Call(tool);
-        let mut guard = self.lock_live(stage).await?;
+        let mut held = self.hold(Stage::Call(tool)).await?;
+        held.call(tool, arguments).await
+    }
+
+    /// [`Self::call`], on a connection already taken.
+    async fn call_on(
+        &self,
+        guard: &mut Option<Live>,
+        tool: StudioTool,
+        arguments: Map<String, Value>,
+    ) -> Result<ToolReply, CallError> {
         let studio_id = arguments
             .get("studio_id")
             .and_then(Value::as_str)
@@ -327,16 +379,13 @@ impl Connection {
         if tool == StudioTool::ExecuteLuau
             && let Some(sid) = studio_id.as_deref()
         {
-            let live = self.ensure(&mut guard).await?;
-            if live.may_not_be_attached(sid, window) {
-                self.wait_for_attach(&mut guard, sid).await;
-            }
+            self.attach(guard, sid).await?;
             return self
-                .send(&mut guard, tool, arguments, studio_id.as_deref())
+                .send(guard, tool, arguments, studio_id.as_deref())
                 .await;
         }
         let reply = self
-            .send(&mut guard, tool, arguments.clone(), studio_id.as_deref())
+            .send(guard, tool, arguments.clone(), studio_id.as_deref())
             .await?;
         let Some(sid) = studio_id.as_deref() else {
             return Ok(reply);
@@ -345,10 +394,20 @@ impl Connection {
             && guard
                 .as_ref()
                 .is_some_and(|live| live.may_not_be_attached(sid, window));
-        if not_attached && self.wait_for_attach(&mut guard, sid).await {
-            return self.send(&mut guard, tool, arguments, Some(sid)).await;
+        if not_attached && self.wait_for_attach(guard, sid).await {
+            return self.send(guard, tool, arguments, Some(sid)).await;
         }
         Ok(reply)
+    }
+
+    /// Waits for a server process that has just started to be seen attached to `studio_id`
+    /// (decision 0010 rule 11). Returns at once for one that has been.
+    async fn attach(&self, guard: &mut Option<Live>, studio_id: &str) -> Result<(), CallError> {
+        let live = self.ensure(guard).await?;
+        if live.may_not_be_attached(studio_id, self.config.attach_wait) {
+            self.wait_for_attach(guard, studio_id).await;
+        }
+        Ok(())
     }
 
     /// Asks `list_roblox_studios` every `attach_poll` until `studio_id` is listed, for at most
