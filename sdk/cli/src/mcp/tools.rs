@@ -47,8 +47,10 @@ pub const FAMILIES: [(&str, &str); 4] = [
          both sides with project's sync.read_script and pass its studio revision as \
          expected_studio_revision. The result says how far the change \
          got: written (on disk), synced (Studio holds the text) or integrated (and the script \
-         can run as mapped); never verified. A timeout is partially_applied: the file stays \
-         written, so check again before writing more. Git, or Studio's own undo for what the \
+         can run as mapped); never verified. A timeout that is partially_applied means the file \
+         is written and Studio hasn't got it yet: check again before writing more. One that is \
+         failed (reason file_turn) means other writes to that file held this one up and nothing \
+         was written: send it again. Git, or Studio's own undo for what the \
          sync tool applied, are how a person takes a change back; BetterStudio can't. dry_run \
          reports what would change and writes nothing. If the daemon connection breaks \
          mid-write, this server asks the same daemon for the result by the write's idempotency \

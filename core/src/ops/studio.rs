@@ -168,18 +168,19 @@ impl Handler for StudioRead {
             version: 2,
             description: "Reads one instance's properties by dot path in a named Studio, records \
                           them as the baseline later writes are checked against, and returns its \
-                          revision. When anything changed since you last read or edited it, lists \
-                          each changed property with its value before and after \
-                          (changed_properties), whoever changed it; with \
-                          since_revision, lists what changed since that revision instead, or says \
-                          since_revision_unknown when this daemon run no longer holds it. A path \
+                          revision. When anything changed since you last read or edited it in \
+                          this session, lists each changed property with its value before and \
+                          after (changed_properties), whoever changed it; with since_revision, \
+                          lists what changed since that revision instead, or says \
+                          since_revision_unknown when this daemon run no longer holds it. Each \
+                          CLI command is a session of its own: pass since_revision there. A path \
                           that names more than one instance is refused. On an instance whose last \
                           write was cut off, also says per property whether that write landed \
                           (settled).",
             side_effects: SideEffects::ReadOnly,
             duration: DurationClass::Instant,
-            cost: "Two calls to Studio's MCP server (inspect_instance, search_game_tree); no undo \
-                   waypoint.",
+            cost: "Two calls to Studio's MCP server (inspect_instance, search_game_tree), up to \
+                   six when other agents' reads and edits overtake them; no undo waypoint.",
             needs_editor: true,
             deadline_seconds: Some(30),
         }
@@ -217,11 +218,11 @@ impl Handler for StudioSetProperties {
                           checking conflicts per property: stops with stale_revision if anyone, \
                           another agent included, changed a property it sets since \
                           expected_revision (left out: since you last read or edited the \
-                          instance in this session), and otherwise \
-                          writes on the current revision and names it in rebased_from \
-                          (conflict_scope \"instance\" stops on any change to the instance); \
-                          reports per property whether it was applied and confirmed by an \
-                          independent read. \
+                          instance in this session), and otherwise writes on the current \
+                          revision, with a warning naming what else changed, and in rebased_from \
+                          the revision you gave (conflict_scope \"instance\" stops on any change \
+                          to the instance); reports per property whether it was applied and \
+                          confirmed by an independent read. \
                           Refuses a script's Source or LinkedSource with permission_denied: \
                           a script's source is changed by writing its file with \
                           sync.write_script, which the project's sync tool carries into Studio. \
@@ -231,7 +232,8 @@ impl Handler for StudioSetProperties {
             side_effects: SideEffects::ChangesProject,
             duration: DurationClass::Instant,
             cost: "One execute_luau call, which adds one undo waypoint in that Studio, plus two \
-                   inspect_instance calls (before, and the readback after). A dry run, or a \
+                   inspect_instance calls (before, and the readback after), up to four when \
+                   other agents' reads overtake the readback. A dry run, or a \
                    write naming Source or LinkedSource, calls nothing.",
             needs_editor: true,
             deadline_seconds: Some(60),

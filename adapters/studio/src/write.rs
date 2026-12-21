@@ -87,15 +87,17 @@ pub struct SetPropertiesRequest {
     /// `Source` and `LinkedSource` are refused with `permission_denied`: a script's source
     /// changes through `sync.write_script`.
     pub properties: BTreeMap<String, PropertyValue>,
-    /// How an older `expected_revision` is checked (decision 0011 rule 6): `properties` (the
-    /// default) refuses the write only if a property it sets changed since that revision, and
-    /// otherwise writes on the current revision and says so in `rebased_from`; `instance` refuses
-    /// it if anything about the instance changed since.
+    /// What stops the write when the instance changed since the revision it is based on, which is
+    /// its `expected_revision` or, left out, the one this session was last given (decisions 0011
+    /// rule 6 and 0014 rule 7): with `properties` (the default) only a change to a property it
+    /// sets; otherwise it writes on the current revision and says so in a warning, and in
+    /// `rebased_from` if the request named the older one. With `instance`, any change does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict_scope: Option<ConflictScope>,
 }
 
-/// What a write's `expected_revision` stops (decision 0011 rules 5 and 6).
+/// What stops a write whose instance changed since the revision it is based on (decision 0011 rules
+/// 5 and 6).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConflictScope {

@@ -8,9 +8,9 @@
 //! A read of an instance **in doubt** (decision 0010 rules 10 and 11) also says what happened to
 //! the write whose outcome was unknown: each property it sent `landed`, `not_landed` or was
 //! `changed_by_someone_else` (`settled`), and the mark is cleared. A sent value still at its
-//! baseline settles only when the read starts at least `settle_after` (5 s) after the cut-off,
-//! since a cut-off write can land a moment after an early read (D4); sooner, the read settles
-//! nothing and warns. A read of the same `uniqueId` in the same Studio settles a lost entry the
+//! baseline settles only when the read starts at least `settle_after` (5 s) after the cut-off, and
+//! after the server the write was sent to has gone (decision 0014 rule 2), since a cut-off write can
+//! land a moment after an early read (D4); sooner, the read settles nothing and warns. A read of the same `uniqueId` in the same Studio settles a lost entry the
 //! same way.
 //!
 //! `studio.read` v2 (decision 0011 rule 11) also says **what** changed: `changed_properties`

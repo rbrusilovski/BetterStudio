@@ -103,7 +103,8 @@ pub struct WriteScriptOutput {
     /// How far the change got: `planned`, `written`, `synced`, `integrated` or `unknown`.
     pub state: ChangeState,
     /// Why it stopped there: `disabled`, `wrong_class` or `wrong_run_context` (synced, not
-    /// integrated); `not_synced_yet`, `no_studio_chosen` or an error code (written).
+    /// integrated); `not_synced_yet`, `file_changed` (the file was changed again before Studio got
+    /// this text), `no_studio_chosen` or an error code (written).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Whether Studio's copy was checked before the write.
@@ -130,7 +131,11 @@ impl Handler for SyncWriteScript {
                           it: partially_applied with timeout, run sync.check later), synced \
                           (Studio's source matches, read back) or integrated (synced, in place, \
                           right class, enabled). A conflict is stale_revision and writes \
-                          nothing; its details say why and name the read that settles it. Get \
+                          nothing (except file_changed with partially_applied: the file was \
+                          written, and changed again before Studio got this text); its details \
+                          say why and name the read that settles it. Writes to one file go one \
+                          at a time: this waits its turn, at most 10 s, then is failed with \
+                          timeout (reason file_turn), nothing written: send it again. Get \
                           the revision from sync.check first; leave it out only to create a new \
                           file. When Studio's copy differs (someone edited it in Studio), read \
                           both sides with sync.read_script and write the text you choose with \

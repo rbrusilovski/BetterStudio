@@ -113,7 +113,7 @@ pub fn conflict_hints(result: &OperationResult) -> Vec<String> {
                 .collect();
             if !names.is_empty() {
                 lines.push(format!(
-                    "  changed since your revision, and set by this write: {}",
+                    "  changed meanwhile, and set by this write: {}",
                     names.join(", ")
                 ));
             }
@@ -127,7 +127,7 @@ pub fn conflict_hints(result: &OperationResult) -> Vec<String> {
             .collect();
         if !others.is_empty() {
             lines.push(format!(
-                "  also changed since your revision, not set by this write: {}",
+                "  also changed meanwhile, not set by this write: {}",
                 others.join(", ")
             ));
         }
@@ -223,13 +223,10 @@ mod tests {
         let lines = conflict_hints(&result);
         assert_eq!(lines.len(), 4, "{lines:?}");
         assert!(lines[0].starts_with("conflict (revision_moved): to see what is there now"));
-        assert_eq!(
-            lines[1],
-            "  changed since your revision, and set by this write: Size"
-        );
+        assert_eq!(lines[1], "  changed meanwhile, and set by this write: Size");
         assert_eq!(
             lines[2],
-            "  also changed since your revision, not set by this write: Color"
+            "  also changed meanwhile, not set by this write: Color"
         );
         assert_eq!(lines[3], r#"  Size: baseline "4, 1, 2", live "8, 1, 2""#);
     }

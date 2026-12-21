@@ -334,7 +334,7 @@ Paste the helpers from "Before you start" step 3 above, run `betterstudio connec
 | d4 | **0** | `succeeded`, `rebased_from` d1's revision, one warning naming `Color` |
 | d5a | **0** | `changed_properties` one entry, `Size`, `after` `"6, 1, 4"` |
 | d5b | **6** | `revision_moved`, `properties_changed`, `properties` `[Size]` with `baseline` x 4, y 2, z 4 and `live` x 6, y 1, z 4 |
-| d5c | **6** | the text ends with the `conflict (revision_moved)` line, `changed since your revision, and set by this write: Size`, and the `Size:` line |
+| d5c | **6** | the text ends with the `conflict (revision_moved)` line, `changed meanwhile, and set by this write: Size`, and the `Size:` line |
 | d6 | **6** | `revision_moved`, `revision_mismatch`, `other_changed` `["Size"]` |
 | daemon stop | **0** | |
 

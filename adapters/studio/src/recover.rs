@@ -2,8 +2,9 @@
 //! write whose template was sent and whose answer didn't come (or raised an error, or didn't
 //! parse), the same operation makes the next call (which starts a new server if the old one is
 //! gone, with the contract check), reads the instance back with one `inspect_instance`, and, if
-//! a sent value still holds its baseline, once more `second_readback_after` (3 s) later. All of
-//! it within the recovery budget (20 s), every call capped by the time left.
+//! a sent value still holds its baseline, once more `second_readback_after` (3 s) later. A look
+//! whose server goes away under it is made again (decision 0014 rule 2: another agent's call may
+//! have taken it down). All of it within the recovery budget (20 s), every call capped by the time left.
 //!
 //! It never calls `execute_luau` (so it adds no undo waypoint), never a tool outside 0007 rule
 //! 4's allowlist, and never sends the write again. It only looks; `write.rs` decides what the
