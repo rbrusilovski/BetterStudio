@@ -115,14 +115,21 @@ fn tested_name(tested: &Value) -> String {
     }
 }
 
-/// What a record is about: the resource its change names, or the first thing it tested when it
-/// is about no change.
+/// What a record is about, the way a person knows it: a changed file's project path; otherwise the
+/// path of the first thing it tested, with the property's name (the change's ID after its last `#`)
+/// for a property; the resource's ID only when there is no path.
 fn about(record: &Value) -> String {
     let changed = &record["change"]["resource"];
-    if changed.is_object() {
-        format!("{} {}", text(changed, "kind"), text(changed, "id"))
-    } else {
-        tested_name(&record["tested"][0])
+    let tested = &record["tested"][0];
+    let (kind, id) = (changed["kind"].as_str(), changed["id"].as_str());
+    match (kind, id, tested["path"].as_str()) {
+        (Some("studio_property"), Some(id), Some(path)) => match id.rsplit_once('#') {
+            Some((_, property)) => escape_invisible(&format!("{path}.{property}")),
+            None => escape_invisible(path),
+        },
+        // A file's ID is its project path.
+        (Some("file"), Some(id), _) | (_, Some(id), None) => escape_invisible(id),
+        _ => tested_name(tested),
     }
 }
 
@@ -319,40 +326,79 @@ mod tests {
     }
 
     #[test]
-    fn each_list_line_says_what_the_record_is_about() {
-        let entry = |fields: Value| {
+    fn each_list_line_names_the_change_the_way_a_person_knows_it() {
+        let item = |kind: &str, id: &str, path: Option<&str>| {
+            let mut item = json!({ "resource": { "kind": kind, "id": id } });
+            if let Some(path) = path {
+                item["path"] = json!(path);
+            }
+            item
+        };
+        let about = |change: Option<(&str, &str)>, tested: Vec<Value>| {
             let mut record = json!({
                 "id": "ev-1", "result": "inconclusive", "kind": "readback",
                 "recorded_at": "2026-12-20T09:00:00.000Z",
-                "operation": { "name": "sync.write_script" }
+                "operation": { "name": "sync.write_script" }, "tested": tested
             });
-            record
-                .as_object_mut()
-                .unwrap()
-                .extend(fields.as_object().unwrap().clone());
-            json!({ "record": record })
+            if let Some((kind, id)) = change {
+                record["change"] = json!({ "resource": { "kind": kind, "id": id } });
+            }
+            let list = render_list(&json!({ "entries": [{ "record": record }], "total": 1 }));
+            list.lines()
+                .next()
+                .and_then(|line| {
+                    line.strip_prefix(
+                        "ev-1  INCONCLUSIVE  readback  2026-12-20T09:00:00.000Z  sync.write_script  ",
+                    )
+                })
+                .unwrap_or_else(|| panic!("{list}"))
+                .to_string()
         };
-        let list = render_list(&json!({
-            "entries": [
-                entry(json!({
-                    "change": { "resource": { "kind": "studio_property", "id": "s1:7#Transparency" } },
-                    "tested": [{ "resource": { "kind": "studio_instance", "id": "s1:7" }, "path": "Workspace.Door" }]
-                })),
-                entry(json!({
-                    "tested": [{ "resource": { "kind": "file", "id": "src/a.luau" }, "path": "src/a.luau" }]
-                })),
-                entry(json!({ "tested": [{ "resource": { "kind": "project", "id": "p1" } }] })),
-            ],
-            "total": 3
-        }));
-        let start = "ev-1  INCONCLUSIVE  readback  2026-12-20T09:00:00.000Z  sync.write_script  ";
-        let lines: Vec<&str> = list.lines().collect();
-        for (line, about) in
-            lines
-                .iter()
-                .zip(["studio_property s1:7#Transparency", "src/a.luau", "p1"])
-        {
-            assert_eq!(*line, format!("{start}{about}"));
+        let door = || item("studio_instance", "s1:7", Some("Workspace.Door"));
+        // A property: its instance's path and its name, after the last `#` of the ID.
+        assert_eq!(
+            about(Some(("studio_property", "s#1:7#Size")), vec![door()]),
+            "Workspace.Door.Size"
+        );
+        // An instance, as a cut-off property write names it: its path.
+        assert_eq!(
+            about(
+                Some(("studio_instance", "s1:path=Workspace.Door")),
+                vec![door()]
+            ),
+            "Workspace.Door"
+        );
+        // A script: the file's project path, whatever its record tested first.
+        let script = item("file", "src/a.luau", Some("src/a.luau"));
+        let copy = item(
+            "studio_instance",
+            "s1:path=ServerScriptService.A",
+            Some("ServerScriptService.A"),
+        );
+        for tested in [vec![script.clone(), copy.clone()], vec![copy, script]] {
+            assert_eq!(about(Some(("file", "src/a.luau")), tested), "src/a.luau");
         }
+        // No path anywhere: the change's ID, or the tested item's when there is no change.
+        assert_eq!(
+            about(
+                Some(("studio_property", "s1:7#Size")),
+                vec![item("studio_property", "s1:7#Size", None)]
+            ),
+            "s1:7#Size"
+        );
+        assert_eq!(
+            about(Some(("project", "p1")), vec![item("project", "p1", None)]),
+            "p1"
+        );
+        assert_eq!(about(None, vec![door()]), "Workspace.Door");
+        assert_eq!(about(None, vec![item("project", "p1", None)]), "p1");
+        // Escaped, the property's name too.
+        assert_eq!(
+            about(
+                Some(("studio_property", "s1:7#Si\u{1b}ze")),
+                vec![item("studio_instance", "s1:7", Some("A\u{202e}B"))]
+            ),
+            r"A\u{202e}B.Si\u{1b}ze"
+        );
     }
 }

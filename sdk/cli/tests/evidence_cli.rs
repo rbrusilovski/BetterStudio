@@ -224,10 +224,10 @@ fn evidence_list_human_text_is_one_line_per_record_newest_first_with_a_last_line
         "{run:?}"
     );
     assert!(!lines[0].contains("stale"), "{run:?}");
-    // Each says what it is about: the change's resource.
+    // Each names the change the way a person knows it: the instance's path and the property.
     for line in &lines[..2] {
         assert!(
-            line.contains("  studio_property ") && line.contains("#Transparency"),
+            line.contains(&format!("  {ROUND_TRIP}.Transparency")),
             "{run:?}"
         );
     }
