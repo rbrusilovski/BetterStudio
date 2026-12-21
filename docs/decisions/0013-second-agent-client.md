@@ -74,7 +74,7 @@ An agent building on this follows these rules. Each is a default Rik or Tay can 
    | `playtest_ended` | `capability_unavailable`, retriable | The playtest ended while the tests ran, for example because a person pressed Stop |
    | `tests_timed_out` | `timeout`, retriable | The tests ran past the time left |
 
-6. **The `test_run` tool.** One more MCP tool, holding `studio.run_tests` alone (0008 rule 13, §13.3's `test` family): not read-only, **not destructive**, not idempotent, closed-world. `studio.*` operations otherwise join `scene_read` or `scene_change` by their side effects; this one is named in `mcp_family`, because calling it destructive would be untrue and calling it read-only would let a client start playtests unasked.
+6. **The `test_run` tool.** One more MCP tool, holding `studio.run_tests` alone (0008 rule 13, §13.3's `test` family): not read-only, **not destructive**, not idempotent, closed-world. `studio.*` operations otherwise join `scene_read` or `scene_change` by their side effects; this one is named in `mcp_family`, because calling it read-only or destructive would be untrue. Clients act on these hints: Codex asks a person before `scene_change` and `script_change`, and starts `test_run`'s short playtest without asking, in a fixture copy only (rule 3). A person who wants to be asked sets that tool to prompt in the client.
 
 7. **Exit code 9:** the tests ran and at least one failed, or none ran (0008 rule 6 lets new codes follow 8). A dry run exits 0. A command that runs tests and exits 0 when they fail would mislead every script and every agent that reads exit codes.
 
@@ -86,7 +86,7 @@ An agent building on this follows these rules. Each is a default Rik or Tay can 
 
    | What | Codex | Claude Code | GitHub Copilot CLI 1.0.112 | What BetterStudio does |
    |---|---|---|---|---|
-   | A result the model sees | `structuredContent` only, when there is any ([`models.rs`]) | the text only, for an error (0008's 1.7 live run) | not checked | Both halves carry each error's code and message, and a conflict's report (0008 rule 14, unchanged) |
+   | A result the model sees | `structuredContent` only, when there is any ([`models.rs`]) | `structuredContent` for a success, the text only for an error (seen with 2.1.334) | not checked | Both halves carry each error's code and message, and a conflict's report (0008 rule 14, unchanged) |
    | The server's instructions | used; "keep the first 512 characters self-contained" ([docs][codex-mcp]) | used | left out unless `--allow-all-mcp-server-instructions` (`copilot --help`) | The rules an agent must follow come first, in 512 characters, and the tool descriptions repeat them |
    | How much of a text | that first part is promised; more isn't said | 4,096 characters of the instructions and of each description (2,048 before 2.1.296), the rest cut without a word ([docs][claude-mcp]) | not checked | Each description opens with what matters most, and a test holds every one, and the instructions, to 4,096 |
    | Changing tools, with no person to ask | refused unless allowed in the config: a tool that is destructive or open-world needs approval, and `codex exec` can't ask ([`mcp_tool_call.rs`]) | refused unless allowed (`--allowedTools`) | refused unless allowed (`copilot --help`) | Honest hints (rule 6); setup says exactly what to allow |

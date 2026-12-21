@@ -53,7 +53,80 @@ claude mcp add --transport stdio betterstudio -- betterstudio mcp --project <abs
 - If `betterstudio` isn't on `PATH`, give its full path instead (for a build, `<repo>/target/debug/betterstudio`). On Windows, rustup doesn't always add `%USERPROFILE%\.cargo\bin` to `PATH` (check with `Get-Command betterstudio`); if it's missing, register `"$env:USERPROFILE\.cargo\bin\betterstudio.exe"`, or add that folder to `PATH` and open a new terminal.
 - Add `--read-only` after `mcp` for a server that can only read.
 
-Check it with `claude mcp get betterstudio` (or `claude mcp list`), and inside Claude Code with `/mcp`. Remove it with `claude mcp remove betterstudio`. The server starts the BetterStudio daemon if none is running; the daemon keeps running after Claude Code exits, until `betterstudio daemon stop` (not yet verified on Windows when `betterstudio mcp` itself started the daemon: [`sdk/cli/LIVE.md`](../sdk/cli/LIVE.md) step 8 checks it).
+Check it with `claude mcp get betterstudio` (or `claude mcp list`), and inside Claude Code with `/mcp`. Remove it with `claude mcp remove betterstudio`. The server starts the BetterStudio daemon if none is running; the daemon keeps running after Claude Code exits, until `betterstudio daemon stop` (also when `betterstudio mcp` itself started it: seen on Windows on 2026-12-20 with Claude Code 2.1.334; [`sdk/cli/LIVE.md`](../sdk/cli/LIVE.md) step 8 checks it).
+
+## Register the MCP server in Codex
+
+Codex starts `betterstudio mcp` the same way. Put it in the **game's own** Codex configuration, the file `.codex/config.toml` in the game folder (source: Codex's MCP documentation, `https://learn.chatgpt.com/docs/extend/mcp.md?surface=cli`, read on 2026-12-20):
+
+```toml
+[mcp_servers.betterstudio]
+command = "betterstudio"
+args = ["mcp", "--project", '<absolute path to the game folder>']
+required = true
+startup_timeout_sec = 20
+tool_timeout_sec = 150
+```
+
+- Keep the single quotes around the path: inside them, a Windows path's backslashes stay as they are.
+- Codex reads this file only in a folder you trust; it asks the first time you start it there. The file holds your path, so keep it out of Git.
+- `required = true` makes Codex stop with BetterStudio's reason when the server can't start. Without it, Codex waits one second and may begin without BetterStudio's tools.
+- `tool_timeout_sec`: by default Codex gives up on a call after 60 seconds, and the longest BetterStudio answer takes about two minutes.
+- `codex mcp add betterstudio -- betterstudio mcp --project <absolute path>` works too, but it writes to `~/.codex/config.toml`, which Codex uses in **every** folder: an agent working on something else could then change this game's Studio.
+- If `betterstudio` isn't on `PATH`, give its full path, as for Claude Code. Add `"--read-only"` to `args` for a server that can only read.
+
+Check it with `codex mcp list` in the game folder, and inside Codex with `/mcp`. Codex asks you before `scene_change` and `script_change`, and runs the other tools without asking; that includes `test_run`, which plays a fixture copy for a few seconds. To be asked before that one too, add `default_tools_approval_mode = "writes"`. `codex exec` has nobody to ask, so it refuses what needs a yes. For an unattended run **in a fixture copy only**, allow the tool by name:
+
+```toml
+[mcp_servers.betterstudio.tools.script_change]
+approval_mode = "approve"
+```
+
+BetterStudio's tests start its server as Codex would, but a real Codex hasn't run it yet: [`sdk/cli/LIVE-LOOP.md`](../sdk/cli/LIVE-LOOP.md) is that check.
+
+## Register the MCP server in GitHub Copilot CLI
+
+Put it in the file `.mcp.json` in the game folder (source: Copilot CLI's documentation, `https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers`, and `copilot help permissions` of version 1.0.112, both read on 2026-12-20):
+
+```json
+{
+  "mcpServers": {
+    "betterstudio": {
+      "type": "local",
+      "command": "betterstudio",
+      "args": ["mcp", "--project", "<absolute path to the game folder>"]
+    }
+  }
+}
+```
+
+- In JSON, write each backslash of a Windows path twice, or use `/`. The file holds your path, so keep it out of Git. Claude Code reads `.mcp.json` too, and will offer you the same server.
+- Copilot CLI reads the file only in a folder you trust.
+- On **macOS**, add `"env": { "TMPDIR": "${TMPDIR}" }` to the server. Copilot CLI passes a server only `PATH` and a few other variables, and BetterStudio finds its daemon through `TMPDIR`: without it, a second daemon would start that your terminal's `betterstudio daemon status` doesn't show.
+- `copilot mcp add betterstudio -- betterstudio mcp --project <absolute path>` writes to `~/.copilot/mcp-config.json` instead, which applies in **every** folder.
+
+Copilot CLI asks before each tool call. For an unattended run **in a fixture copy only**, `copilot -p "…" --allow-tool=betterstudio` allows BetterStudio's tools. A real Copilot CLI session hasn't run BetterStudio yet either.
+
+## Any other agent
+
+**One that supports MCP** can use the same server if it starts local (stdio) servers: the command `betterstudio`, with the arguments `mcp`, `--project` and the game folder's absolute path. The server needs `PATH`, and `LOCALAPPDATA` on Windows or `TMPDIR` on macOS; some clients pass on only the variables you name. If the client limits how long one call may take, give it at least 150 seconds.
+
+**One that only has a terminal** uses the CLI. Paste this into the game's `AGENTS.md`:
+
+```markdown
+## Roblox Studio
+
+Read, change and test this game's Studio place with the `betterstudio` command, and nothing else. `--json` prints one JSON object. Put an operation's input in a file and pass it with `--input "@input.json"`.
+
+- What it can do: `betterstudio op list`; `betterstudio op describe <operation>` shows one operation's input and output.
+- Read a script: `betterstudio op run sync.read_script --json --input "@input.json"`, with `path` in the input. Keep `output.file.revision`.
+- Change it: `betterstudio op run sync.write_script --write --json --expected-revision <that revision> --input "@input.json"`, with `path` and the whole new text as `content`. Studio runs it once the state is `integrated`.
+- Test it, only in a copy of BetterStudio's fixture place: `betterstudio op run studio.run_tests --write --json`.
+- Exit codes: **0** done. **9** the tests ran and didn't all pass. **6** someone changed it since you read it: run the read that `errors[0].details.next` names, then decide again. **4** partly done, or unknown: read before you try again. **3** no daemon runs: `betterstudio daemon start`. **5** not allowed, or **7** no Studio: ask the person.
+- Only the person picks a Studio, with `betterstudio connect`. Never pick one yourself.
+```
+
+An agent whose shell runs in a sandbox may not reach BetterStudio's daemon from it. Its MCP server runs outside the sandbox, so use that where the agent has MCP.
 
 ## Set up script sync
 

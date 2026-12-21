@@ -89,7 +89,11 @@ PLACE_NAME=fixture-run-a node fixture-check.mjs
 
 ## Run the unit tests
 
-On a copy, in a playtest:
+The short way, once a folder is connected to the copy with `betterstudio connect` (roadmap 1.9; see
+[`sdk/cli/LIVE-LOOP.md`](../../sdk/cli/LIVE-LOOP.md)): `betterstudio op run studio.run_tests --write`. It starts a
+playtest, runs the five tests and stops it. Exit 0 means they all passed, 9 that they didn't.
+
+By hand, on a copy, in a playtest:
 
 1. Start a playtest (Studio MCP `start_stop_play`, or Play).
 2. On the server, run the manifest's `unit_tests.run` (Studio MCP `execute_luau` with `datamodel_type: "Server"`):
