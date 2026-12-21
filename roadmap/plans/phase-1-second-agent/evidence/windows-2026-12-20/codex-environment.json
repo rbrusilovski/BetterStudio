@@ -1,5 +1,6 @@
 {
  "what": "BetterStudio on a real Studio as Codex would start it: `betterstudio mcp` got only the environment variables Codex passes to an MCP server, and spoke to a scripted client that calls itself codex-mcp-client. No Codex ran. A private daemon address, and a private LOCALAPPDATA holding a copy of Roblox's mcp.bat, kept it apart from this PC's own BetterStudio.",
+ "built_from": "d841806",
  "studio": "0.751.0.7511598, Windows 10, a fixture-run copy of fixture-place/1",
  "date": "2026-12-20",
  "betterstudio": "built from this branch",
@@ -29,7 +30,7 @@
   {
    "cli": "connect --init --studio <studio-id-1> --json",
    "exit": 0,
-   "seconds": 0.3,
+   "seconds": 1.0,
    "stdout": {
     "project": "<removed>",
     "side_effects": "changes_project",
@@ -88,7 +89,7 @@
   {
    "mcp": "scene_read",
    "operation": "studio.probe",
-   "seconds": 0.21,
+   "seconds": 0.19,
    "isError": false,
    "structuredContent": {
     "acknowledgement": "none",
@@ -212,7 +213,7 @@
   {
    "mcp": "test_run",
    "operation": "studio.run_tests",
-   "seconds": 3.68,
+   "seconds": 3.74,
    "isError": false,
    "structuredContent": {
     "acknowledgement": "none",
@@ -290,7 +291,7 @@
   {
    "cli": "op run studio.run_tests --write --json",
    "exit": 0,
-   "seconds": 3.6,
+   "seconds": 3.8,
    "stdout": {
     "envelope_version": 1,
     "operation": {

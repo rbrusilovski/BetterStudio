@@ -9,7 +9,7 @@
       "reason": "playtest_running",
       "studio_id": "<studio-id>"
     },
-    "message": "That Studio is already in a playtest, so its tests can't start, and BetterStudio doesn't stop a playtest it didn't start. Try again once it is back in Edit mode.",
+    "message": "That Studio is already in a playtest, so its tests can't start, and BetterStudio doesn't stop a playtest it can't tell is its own. Try again once it is back in Edit mode; if nobody is playing, press Stop in Studio.",
     "retriable": true
   },
   "run": {
@@ -44,7 +44,7 @@
     "run": 5,
     "studio_id": "<studio-id>"
   },
-  "run_ms": 3709,
+  "run_ms": 3740,
   "state_after_the_refusal": {
     "Ok": [
       false,

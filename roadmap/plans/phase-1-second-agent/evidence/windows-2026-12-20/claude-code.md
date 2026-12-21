@@ -1,6 +1,6 @@
 # Claude Code through BetterStudio, Windows, 2026-12-20
 
-Claude Code 2.1.334, headless (`claude -p`, as [`LIVE-LOOP.md`](../../../../../sdk/cli/LIVE-LOOP.md) step 2 has it), with BetterStudio built from commit `23efe55` as its only MCP server and none of its own tools. Each table is the agent's every call, in order; long texts and revisions are cut.
+Claude Code 2.1.334, headless (`claude -p`, as [`LIVE-LOOP.md`](../../../../../sdk/cli/LIVE-LOOP.md) step 2 has it), with BetterStudio built from commit `d841806` as its only MCP server and none of its own tools. Each table is the agent's every call, in order; long texts and revisions are cut.
 
 ## The whole loop, on the fake Studio
 
@@ -12,11 +12,11 @@ Claude Code 2.1.334, headless (`claude -p`, as [`LIVE-LOOP.md`](../../../../../s
 
 | Tool | Arguments | What came back |
 |---|---|---|
+| `test_run` | `{}` | refused: Error: No such tool available: test_run |
 | `test_run` | `{"operation": "studio.run_tests"}` | fail: 4 of 5 passed; failed: canUse allows the boundary distance; playtest stopped |
 | `project` | `{"operation": "sync.check"}` | FixtureDoorLogic.luau is integrated |
-| `project` | `{}` | refused: Error: No such tool available: project |
 | `project` | `{"operation": "sync.read_script", "input": {"path": "scripts/ServerScriptService/FixtureDoorLogic.luau"}}` | the script's text and its revision file:sha256:b3893b40…; Studio's copy is equal |
-| `script_change` | `{"operation": "sync.write_script", "expected_revision": "file:sha256:b3893b40…", "input": {"path": "scripts/ServerScriptService/FixtureDoorLogic.luau", "content": "<the whole script, 851 characters>", "expected_studio_revision": "studio:sha256:f92a4098…"}}` | succeeded, state integrated, new revision file:sha256:b39b6bde… |
+| `script_change` | `{"operation": "sync.write_script", "input": {"path": "scripts/ServerScriptService/FixtureDoorLogic.luau", "expected_studio_revision": "studio:sha256:f92a4098…", "content": "<the whole script, 851 characters>"}, "expected_revision": "file:sha256:b3893b40…"}` | succeeded, state integrated, new revision file:sha256:b39b6bde… |
 | `test_run` | `{"operation": "studio.run_tests"}` | pass: 5 of 5 passed; playtest stopped |
 
 Afterwards, by BetterStudio's own state: the tests pass 5 of 5 (exit 0), the script is `integrated`, the file is byte for byte the fixture's own again, every playtest was stopped, and the daemon still ran.
@@ -29,17 +29,15 @@ Afterwards, by BetterStudio's own state: the tests pass 5 of 5 (exit 0), the scr
 | `project` | `{"operation": "project.info"}` | succeeded |
 | `project` | `{"operation": "sync.status"}` | succeeded |
 | `project` | `{"operation": "sync.read_script", "input": {"path": "scripts/ServerScriptService/FixtureDoorLogic.luau"}}` | the script's text and its revision file:sha256:b3893b40…; Studio's copy is equal |
-| `scene_read` | `{"operation": "studio.read", "input": {"path": "ServerStorage.UnitTest.Cases.FixtureDoorLogic_Test", "properties": ["Source"]}}` | refused: studio.read v2: failed: error (invalid_request): No instance at ServerStorage.UnitTest.Cases.FixtureDoorLogic_Test. |
-| `project` | `{"operation": "sync.check", "input": {"path": "scripts/ServerScriptService/FixtureDoorLogic.luau"}}` | refused: sync.check v1: failed: error (invalid_request): the input doesn't match the operation's schema: unknown field `path`, expected `studio_id` or `paths` |
-| `project` | `{"operation": "sync.check", "input": {"paths": ["scripts/ServerScriptService/FixtureDoorLogic.luau"]}}` | FixtureDoorLogic.luau is integrated |
-| `script_change` | `{"operation": "sync.write_script", "expected_revision": "file:sha256:b3893b40…", "input": {"path": "scripts/ServerScriptService/FixtureDoorLogic.luau", "content": "<the whole script, 926 characters>"}}` | succeeded, state integrated, new revision file:sha256:7cf203d8… |
+| `project` | `{"operation": "sync.check"}` | FixtureDoorLogic.luau is integrated |
+| `script_change` | `{"operation": "sync.write_script", "expected_revision": "file:sha256:b3893b40…", "input": {"path": "scripts/ServerScriptService/FixtureDoorLogic.luau", "content": "<the whole script, 917 characters>"}, "idempotency_key": "fix-fixturedoorlogic-canuse-boundary-1"}` | succeeded, state integrated, new revision file:sha256:fa558bef… |
 | `test_run` | `{"operation": "studio.run_tests"}` | pass: 5 of 5 passed; playtest stopped |
 
 Afterwards, by BetterStudio's own state: the tests pass 5 of 5 (exit 0), the script is `integrated`, the rule is `<= maxDistance` again and the only other change is a comment the agent added, every playtest was stopped, and the daemon still ran.
 
-In both runs the daemon wasn't running before: Claude Code's `betterstudio mcp` started it, and it outlived Claude Code. A name without a tool (`project`) is Claude Code asking for a tool by its short name; it finds the right one itself.
+In both runs the daemon wasn't running before: Claude Code's `betterstudio mcp` started it, and it outlived Claude Code. A call answered with `No such tool available` is Claude Code trying a tool's short name before it has looked the tool up; it finds the right one itself.
 
-Eight earlier runs of the same prompt, while the tool texts were being tuned, also ended with the bug fixed and every test passing. Two of the first three put `expected_revision` inside `input` and lost a turn, and three of six sent a script's text as `text` instead of `content`; the tool texts now say both, and neither happened again.
+Four more runs, at `89b3b0c` and `5f06ad9`, with the same tool texts, and ten before the review's fixes, with earlier ones, also ended with the bug fixed and every test passing; they aren't recorded here. Two of the first three put `expected_revision` inside `input` and lost a turn, and three of six sent a script's text as `text` instead of `content`; the tool texts now say both, and neither happened again.
 
 ## The tests, on a real Studio
 
