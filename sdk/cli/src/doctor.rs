@@ -275,7 +275,7 @@ async fn diagnose(folder: &Path) -> DoctorReport {
         }
         let unavailable: Vec<String> = operations
             .iter()
-            .filter(|o| o.status == Readiness::Unavailable)
+            .filter(|o| needs_something(o))
             .map(|o| {
                 format!(
                     "{} ({})",
@@ -285,7 +285,16 @@ async fn diagnose(folder: &Path) -> DoctorReport {
             })
             .collect();
         checks.push(if unavailable.is_empty() {
-            check("operations", CheckState::Ok, "every operation is ready")
+            let no_copy = operations
+                .iter()
+                .any(|o| o.status == Readiness::Unavailable);
+            let reason = if no_copy {
+                "every operation is ready, except studio.run_tests, which runs only in a copy of \
+                 BetterStudio's own fixture place"
+            } else {
+                "every operation is ready"
+            };
+            check("operations", CheckState::Ok, reason)
         } else {
             check(
                 "operations",
@@ -335,18 +344,23 @@ async fn diagnose(folder: &Path) -> DoctorReport {
     }
 }
 
+/// Whether an operation can't run for a reason a person could do something about. A test run that
+/// has no fixture copy open isn't one: in a real game that is how it should be (decision 0013
+/// rule 3).
+fn needs_something(o: &OperationReadiness) -> bool {
+    o.status == Readiness::Unavailable && o.reason.as_deref() != Some("not_a_fixture")
+}
+
 /// What to do about the unavailable operations, from their reasons.
 fn next_steps(operations: &[OperationReadiness]) -> String {
     let mut steps: Vec<&str> = Vec::new();
-    for o in operations
-        .iter()
-        .filter(|o| o.status == Readiness::Unavailable)
-    {
+    for o in operations.iter().filter(|o| needs_something(o)) {
         let step = match o.reason.as_deref() {
             Some("contract") => "update BetterStudio for this Studio build",
             Some("no_studio") => "open a place in Roblox Studio with its MCP server on",
             Some("os") => "use BetterStudio's Studio operations on Windows or macOS",
             Some("not_checked") => "fix the checks above (not checked yet)",
+            Some("playing") => "stop the playtest in Studio",
             _ => "run `betterstudio connect` to reconnect to Studio",
         };
         if !steps.contains(&step) {

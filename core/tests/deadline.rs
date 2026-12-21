@@ -10,12 +10,13 @@
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use betterstudio_adapter_filesystem::file_revision;
 use betterstudio_core::registry::Registry;
 use betterstudio_protocol::{ChangeState, ErrorCode, Status};
 use serde_json::{Value, json};
-use support::harness::{Harness, ROUND_TRIP, SCRIPT, STUDIO};
+use support::harness::{Harness, Options, ROUND_TRIP, SCRIPT, STUDIO};
 
 /// A dispatcher whose Studio is the fake in `scenario`, with the adapter's default caps (30 s
 /// per call) except a 1 s recovery budget and a 100 ms pause before a second readback, and
@@ -140,6 +141,107 @@ fn deadline_sync_write_script_against_a_hung_studio_is_the_daemons_answer() {
 }
 
 #[test]
+fn deadline_run_tests_that_hang_is_the_daemons_answer_and_the_playtest_stops() {
+    // The tests hang: they get the time until the deadline less the time kept for stopping, then
+    // the playtest is stopped through a new server, and the answer comes by the deadline. The probe
+    // starts the first server, so a slow machine's start isn't taken from the tests.
+    let deadline = Duration::from_secs(10);
+    let h = Harness::with(Options {
+        scenario: "normal,playtest=hang",
+        deadlines: &[("studio.run_tests", deadline)],
+        world: true,
+        configure: |config| config.playtest_stop_budget = Duration::from_secs(4),
+        ..Options::default()
+    });
+    h.run("studio.probe", json!({ "studio_id": STUDIO }));
+    let (result, took) = h.run("studio.run_tests", json!({ "studio_id": STUDIO }));
+    assert_eq!(result.status, Status::Failed, "{result:#?}");
+    let error = &result.errors[0];
+    assert_eq!(error.code, ErrorCode::Timeout);
+    let details = error.details.as_ref().unwrap();
+    assert_eq!(details["reason"], "tests_timed_out");
+    assert!(details.get("playtest").is_none(), "it stopped: {details}");
+    h.in_time("studio.run_tests", took, deadline);
+    assert!(
+        took >= Duration::from_millis(5500),
+        "the tests ran to the deadline less the budget: {took:?}"
+    );
+    assert_eq!(h.log.count("luau run_tests"), 1, "never run twice");
+    assert_eq!(h.log.count("play stopped"), 1);
+    h.finish();
+}
+
+#[test]
+fn deadline_run_tests_that_hang_in_a_playtest_that_wont_stop_is_still_in_time() {
+    // Nothing goes well: the tests hang, and Studio refuses every stop. Stopping is tried until its
+    // time is over, not longer, and the answer says what a person must do.
+    let deadline = Duration::from_secs(9);
+    let h = Harness::with(Options {
+        scenario: "normal,playtest=hang,playtest=stop_fails",
+        deadlines: &[("studio.run_tests", deadline)],
+        world: true,
+        configure: |config| config.playtest_stop_budget = Duration::from_secs(3),
+        ..Options::default()
+    });
+    h.run("studio.probe", json!({ "studio_id": STUDIO }));
+    let (result, took) = h.run("studio.run_tests", json!({ "studio_id": STUDIO }));
+    assert_eq!(result.errors[0].code, ErrorCode::Timeout, "{result:#?}");
+    let details = result.errors[0].details.as_ref().unwrap();
+    assert_eq!(details["reason"], "tests_timed_out");
+    assert_eq!(details["playtest"], "left_running");
+    assert!(result.errors[0].message.contains("press Stop"));
+    h.in_time("studio.run_tests", took, deadline);
+    assert!(h.log.count("asked to stop") >= 2, "tried again");
+    h.finish();
+}
+
+/// Decision 0013 rule 4: a test run keeps every other call out of Studio, for up to 50 s when the
+/// tests hang. A script write that never gets to look at Studio in that time writes nothing: Studio
+/// can be reached, and here it holds a person's edit that the write would replace.
+#[test]
+fn deadline_a_script_write_beside_a_hanging_test_run_writes_nothing() {
+    let h = Harness::with(Options {
+        scenario: "normal,playtest=hang,studio_edit=ServerScriptService.FixtureDoorLogic",
+        deadlines: &[
+            ("studio.run_tests", Duration::from_secs(16)),
+            ("sync.write_script", Duration::from_secs(4)),
+        ],
+        world: true,
+        sync: true,
+        configure: |config| config.playtest_stop_budget = Duration::from_secs(4),
+        ..Options::default()
+    });
+    let before = std::fs::read(h.folder().join(SCRIPT)).unwrap();
+    let write = json!({
+        "expected_revision": file_revision(&before),
+        "input": { "studio_id": STUDIO, "path": SCRIPT, "content": "return { changed = true }\n" }
+    });
+    // By itself the write is refused for the person's edit.
+    let (alone, _) = h.run_with("sync.write_script", write.clone());
+    assert_eq!(alone.errors[0].code, ErrorCode::StaleRevision, "{alone:#?}");
+    std::thread::scope(|threads| {
+        let tests = threads.spawn(|| h.run("studio.run_tests", json!({ "studio_id": STUDIO })));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while h.log.count("luau run_tests") == 0 {
+            assert!(Instant::now() < deadline, "the tests never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (beside, took) = h.run_with("sync.write_script", write);
+        assert_eq!(beside.status, Status::Failed, "{beside:#?}");
+        assert_eq!(beside.changes[0].state, ChangeState::Planned);
+        let error = &beside.errors[0];
+        assert_eq!(error.code, ErrorCode::CapabilityUnavailable);
+        assert_eq!(error.details.as_ref().unwrap()["reason"], "studio_busy");
+        assert!(error.retriable);
+        h.in_time("sync.write_script", took, Duration::from_secs(4));
+        let (tests, _) = tests.join().unwrap();
+        assert_eq!(tests.errors[0].code, ErrorCode::Timeout, "{tests:#?}");
+    });
+    assert_eq!(std::fs::read(h.folder().join(SCRIPT)).unwrap(), before);
+    h.finish();
+}
+
+#[test]
 fn deadline_every_builtin_operation_declares_one() {
     // Decision 0010 rule 16 asks it of every changing operation; 1.7 gives every operation one,
     // so a front door never has to guess.
@@ -159,5 +261,7 @@ fn deadline_every_builtin_operation_declares_one() {
     };
     assert_eq!(declared("studio.set_properties"), Some(60));
     assert_eq!(declared("sync.write_script"), Some(55));
+    // Decision 0013 rule 2: inside the 60 s Codex waits for a tool by default.
+    assert_eq!(declared("studio.run_tests"), Some(50));
     assert_eq!(declared("daemon.shutdown"), Some(15));
 }

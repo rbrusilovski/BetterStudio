@@ -15,6 +15,7 @@
 //! - [`probe`]: `studio.probe` (0007 rule 12).
 //! - [`read`]: `studio.read` (0007 rules 8 and 12).
 //! - [`write`]: `studio.set_properties` (0007 rules 9–11).
+//! - [`playtest`]: `studio.run_tests`, a fixture place's unit tests in a playtest (decision 0013).
 //! - [`scripts`]: script readback for script sync (0009 rule 7).
 //! - [`luau`]: the write template and its parameters, the only route from input to Luau (0007
 //!   rule 10).
@@ -31,6 +32,7 @@ pub mod contract;
 pub mod diff;
 pub mod errors;
 pub mod luau;
+pub mod playtest;
 pub mod probe;
 pub mod read;
 mod recover;
@@ -42,9 +44,13 @@ pub mod test_support;
 pub mod tools;
 pub mod write;
 
+use std::collections::BTreeSet;
 use std::sync::{Mutex, MutexGuard};
 
+use tokio::sync::watch;
+
 pub use connection::{CallError, Connection, ConnectionConfig, ShutdownReport, ToolReply};
+pub use playtest::{RunTestsOutput, RunTestsRequest, TestsRun};
 pub use probe::ProbeReport;
 pub use read::{ReadOutput, ReadRequest};
 pub use revisions::Revisions;
@@ -57,6 +63,12 @@ pub use write::{SetPropertiesOutput, SetPropertiesRequest, WriteOutcome};
 pub struct StudioAdapter {
     connection: Connection,
     revisions: Mutex<Revisions>,
+    /// The Studios this adapter is running tests in now (decision 0013 rule 4).
+    playtests: watch::Sender<BTreeSet<String>>,
+    /// The Studios whose playtest it couldn't confirm it stopped, until one is seen in Edit again.
+    left_running: Mutex<BTreeSet<String>>,
+    /// Set once the daemon is stopping: a test run ends its tests and stops its playtest.
+    winding_down: watch::Sender<bool>,
     /// Test-only: skip the value comparison before sending a write, so the template's own
     /// check (0007 rule 10 step 2) is the one that finds a conflict. See `test_support`.
     #[cfg(feature = "test-support")]
@@ -69,6 +81,9 @@ impl StudioAdapter {
         Self {
             connection: Connection::new(config),
             revisions: Mutex::new(Revisions::new()),
+            playtests: watch::Sender::new(BTreeSet::new()),
+            left_running: Mutex::new(BTreeSet::new()),
+            winding_down: watch::Sender::new(false),
             #[cfg(feature = "test-support")]
             skip_value_precheck: std::sync::atomic::AtomicBool::new(false),
         }
@@ -97,6 +112,62 @@ impl StudioAdapter {
         self.revisions.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Notes that a test run is going in `studio_id`; `false` if one already is.
+    pub(crate) fn hold_playtest(&self, studio_id: &str) -> bool {
+        self.playtests
+            .send_if_modified(|held| held.insert(studio_id.to_string()))
+    }
+
+    /// Notes that the test run in `studio_id` is over.
+    pub(crate) fn release_playtest(&self, studio_id: &str) {
+        self.playtests
+            .send_if_modified(|held| held.remove(studio_id));
+    }
+
+    fn left_running(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.left_running.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Notes that BetterStudio's playtest in `studio_id` may still be going.
+    pub(crate) fn note_left_running(&self, studio_id: &str) {
+        self.left_running().insert(studio_id.to_string());
+    }
+
+    /// Notes that `studio_id` was seen in Edit mode, so nothing of BetterStudio's plays there.
+    pub(crate) fn forget_left_running(&self, studio_id: &str) {
+        self.left_running().remove(studio_id);
+    }
+
+    /// Whether the playtest in `studio_id` may be one BetterStudio left running.
+    pub(crate) fn was_left_running(&self, studio_id: &str) -> bool {
+        self.left_running().contains(studio_id)
+    }
+
+    /// Whether a playtest BetterStudio started may be going, in any Studio: what a stopping daemon
+    /// tells a person.
+    pub fn may_have_left_a_playtest(&self) -> bool {
+        !self.left_running().is_empty() || !self.playtests.borrow().is_empty()
+    }
+
+    /// What to call when the daemon is asked to stop: a test run that is going then ends its tests
+    /// and stops its playtest, and no new one starts.
+    pub fn wind_down_handle(&self) -> impl Fn() + Send + Sync + 'static {
+        let winding_down = self.winding_down.clone();
+        move || {
+            winding_down.send_replace(true);
+        }
+    }
+
+    pub(crate) fn is_winding_down(&self) -> bool {
+        *self.winding_down.borrow()
+    }
+
+    /// Returns once the daemon is stopping.
+    pub(crate) async fn winding_down(&self) {
+        // An error would mean the sender is gone, but this adapter owns it.
+        let _ = self.winding_down.subscribe().wait_for(|on| *on).await;
+    }
+
     /// Whether a write skips its value comparison before sending: only ever with the
     /// `test-support` feature, when a test asked for it; always `false` in the daemon.
     pub(crate) fn skips_value_precheck(&self) -> bool {
@@ -116,8 +187,14 @@ impl StudioAdapter {
         self.revisions().run().to_string()
     }
 
-    /// Stops the server, if one is running, and confirms it exited (0003 rule 4).
+    /// Stops the server, if one is running, and confirms it exited (0003 rule 4). A test run that
+    /// is still going stops its playtest first, in the time it keeps for that (decision 0013 rule
+    /// 4): afterwards nothing can.
     pub async fn shutdown(&self) -> ShutdownReport {
+        self.wind_down_handle()();
+        let mut playtests = self.playtests.subscribe();
+        let budget = self.connection.config().playtest_stop_budget;
+        let _ = tokio::time::timeout(budget, playtests.wait_for(BTreeSet::is_empty)).await;
         self.connection.shutdown().await
     }
 }

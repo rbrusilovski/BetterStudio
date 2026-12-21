@@ -10,6 +10,7 @@ mod fake;
 mod fake_restart;
 mod fake_sync;
 mod in_doubt;
+mod playtest;
 mod probe;
 mod read;
 mod recovery;

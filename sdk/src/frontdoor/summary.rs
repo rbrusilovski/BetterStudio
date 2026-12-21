@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 
+use betterstudio_protocol::text::one_line;
 use betterstudio_protocol::{OperationResult, Status};
 use serde_json::Value;
 
@@ -45,11 +46,14 @@ pub fn summarize(result: &OperationResult) -> String {
             let _ = writeln!(text, "  {line}");
         }
     }
+    // On one line each, whatever they quote: a line break or an escape in a place's text must not
+    // start a line that reads as BetterStudio's own.
     for warning in &result.warnings {
-        let _ = writeln!(text, "warning: {}", warning.message);
+        let _ = writeln!(text, "warning: {}", one_line(&warning.message));
     }
     for error in &result.errors {
-        let _ = writeln!(text, "error ({}): {}", name_of(&error.code), error.message);
+        let message = one_line(&error.message);
+        let _ = writeln!(text, "error ({}): {message}", name_of(&error.code));
     }
     // A conflict names the read that settles it, from its report's `next` (decision 0010
     // rules 5 and 20).
@@ -102,5 +106,20 @@ mod tests {
             "{summary}"
         );
         assert!(summary.contains("read the current state back"), "{summary}");
+    }
+
+    /// The text goes to a person's terminal, and to a model as BetterStudio's words.
+    #[test]
+    fn a_warning_or_an_error_stays_on_its_own_line() {
+        let text = r#"{"envelope_version":1,"operation":{"name":"studio.read","version":2},
+            "status":"failed","acknowledgement":"none","changes":[],
+            "warnings":[{"message":"a\nwarning: b\u001b[2K"}],
+            "errors":[{"code":"invalid_request","message":"no\r\nerror (internal): c"}]}"#;
+        let summary = summarize(&OperationResult::from_json(text).unwrap());
+        assert_eq!(
+            summary,
+            "studio.read v2: failed\nwarning: a warning: b [2K\nerror (invalid_request): no  \
+             error (internal): c\n"
+        );
     }
 }

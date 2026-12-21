@@ -327,7 +327,10 @@ fn check_request(request: &SetPropertiesRequest) -> Result<(), OperationError> {
 }
 
 /// Runs `f` in the phase ending at `end`, if there is one.
-async fn in_phase<F: std::future::Future>(end: Option<std::time::Instant>, f: F) -> F::Output {
+pub(crate) async fn in_phase<F: std::future::Future>(
+    end: Option<std::time::Instant>,
+    f: F,
+) -> F::Output {
     match end {
         Some(end) => deadline::within(end, f).await,
         None => f.await,
@@ -336,7 +339,7 @@ async fn in_phase<F: std::future::Future>(end: Option<std::time::Instant>, f: F)
 
 /// Whether a failed call may have reached Studio: a timeout or a lost connection during the
 /// `tools/call` itself. A failure to start or initialize the server never sent it.
-fn maybe_sent(e: &CallError) -> bool {
+pub(crate) fn maybe_sent(e: &CallError) -> bool {
     matches!(
         e,
         CallError::Timeout {

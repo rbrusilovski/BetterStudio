@@ -27,9 +27,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterstudio_protocol::channel::{
-    Address, AddressEnv, AddressOs, AddressUser, ControlWelcome, FrameDecoder, HelloError,
-    HelloReply, MAX_FRAME_BYTES, Opening, PROTOCOL_VERSION, Refusal, Welcome, encode_frame,
-    parse_opening, resolve_address,
+    Address, AddressEnv, AddressOs, AddressUser, ClientName, ControlWelcome, FrameDecoder,
+    HelloError, HelloReply, MAX_FRAME_BYTES, Opening, PROTOCOL_VERSION, Refusal, Welcome,
+    encode_frame, parse_opening, resolve_address,
 };
 use betterstudio_protocol::{ENVELOPE_VERSION, ErrorCode, OperationError};
 use serde::Serialize;
@@ -234,8 +234,15 @@ pub async fn serve(mut listener: Listener, dispatcher: Arc<Dispatcher>, options:
     close_all(dispatcher.state().sessions());
     // Studio's MCP server, if one was started: stdin closed, killed if it doesn't exit, and the
     // exit confirmed before the socket goes (decision 0003 rule 4, 0007 rule 1). A studio call
-    // still in flight is cut short.
-    let studio = dispatcher.state().studio().adapter().shutdown().await;
+    // still in flight is cut short, but a playtest BetterStudio started is stopped first.
+    let adapter = dispatcher.state().studio().adapter();
+    let studio = adapter.shutdown().await;
+    if adapter.may_have_left_a_playtest() {
+        eprintln!(
+            "betterstudio-daemon: a playtest BetterStudio started may still be running: press \
+             Stop in Studio"
+        );
+    }
     if let Some(pid) = studio.pid {
         let how = if studio.killed { "killed" } else { "exited" };
         if studio.exited {
@@ -578,10 +585,9 @@ fn handshake(dispatcher: &Dispatcher, frame: &[u8]) -> Result<Opened, OperationE
         ));
     }
     let project = Project::open(root).map_err(|err| err.to_operation_error())?;
-    let client = ClientInfo {
-        name: hello.client.name,
-        version: hello.client.version,
-    };
+    // `daemon.status` shows it to people, so it is cleaned here, whichever client sent it.
+    let ClientName { name, version } = hello.client.cleaned();
+    let client = ClientInfo { name, version };
     // The session table refuses once the daemon is stopping.
     sessions
         .open(Arc::new(project), hello.access, hello.scope, client)

@@ -15,11 +15,11 @@
 mod support;
 
 use std::ffi::OsString;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use betterstudio_protocol::{
-    AccessLevel, ChangeState, ConflictReason, ConflictReport, ErrorCode, NextOperation,
-    OperationResult, Revision, Status,
+    AccessLevel, Acknowledgement, ChangeState, ConflictReason, ConflictReport, ErrorCode,
+    NextOperation, OperationResult, Revision, Status,
 };
 use betterstudio_sdk::client::{Client, ControlClient};
 use serde_json::{Value, json};
@@ -39,6 +39,28 @@ async fn daemon(address: &TestAddress, scenario: &str, log: &FakeLog) -> Daemon 
             ("BETTERSTUDIO_STUDIO_MCP", OsString::from(fake)),
             ("BETTERSTUDIO_FAKE_SCENARIO", OsString::from(scenario)),
             ("BETTERSTUDIO_FAKE_LOG", log.path().into_os_string()),
+        ],
+    )
+    .await
+}
+
+/// As [`daemon`], with a world file in `holder`, so a new fake server after a kill finds Studio as
+/// the last one left it.
+async fn daemon_in_a_world(
+    address: &TestAddress,
+    scenario: &str,
+    log: &FakeLog,
+    holder: &TempDir,
+) -> Daemon {
+    let fake = env!("CARGO_BIN_EXE_betterstudio-core-fake-studio-mcp");
+    let world = holder.path().join("world.json").into_os_string();
+    Daemon::start_with_env(
+        address,
+        &[
+            ("BETTERSTUDIO_STUDIO_MCP", OsString::from(fake)),
+            ("BETTERSTUDIO_FAKE_SCENARIO", OsString::from(scenario)),
+            ("BETTERSTUDIO_FAKE_LOG", log.path().into_os_string()),
+            ("BETTERSTUDIO_FAKE_STATE", world),
         ],
     )
     .await
@@ -135,7 +157,12 @@ async fn lifecycle_the_first_probe_starts_the_server_once() {
         .collect();
     assert_eq!(
         ready,
-        ["studio.probe", "studio.read", "studio.set_properties"]
+        [
+            "studio.probe",
+            "studio.read",
+            "studio.set_properties",
+            "studio.run_tests"
+        ]
     );
     assert_eq!(log.count("started"), 1);
     let again = call(&mut c, "studio.probe", json!({ "studio_id": STUDIO })).await;
@@ -835,4 +862,140 @@ async fn conflict_report_instance_replaced() {
         );
         assert_eq!(report.next.input.path, ROUND_TRIP, "{scenario}");
     }
+}
+
+/// Decision 0013 rule 4: a daemon asked to stop while tests run ends them there and stops their
+/// playtest before it closes Studio's server, because afterwards nothing could.
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_a_daemon_asked_to_stop_mid_run_stops_the_playtest_first() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let holder = tempfile::tempdir().unwrap();
+    let mut daemon = daemon_in_a_world(&address, "normal,playtest=hang", &log, &holder).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut c = client(&address, &project, AccessLevel::ReadWrite).await;
+    let mut control = control(&address).await;
+    let run = async { call(&mut c, "studio.run_tests", json!({ "studio_id": STUDIO })).await };
+    let stop = async {
+        let deadline = Instant::now() + TIMEOUT;
+        while log.count("luau run_tests") == 0 {
+            assert!(Instant::now() < deadline, "the tests never started");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let request = control.request("daemon.shutdown", 1, json!({}));
+        let result = control.call(&request).await.unwrap();
+        assert_eq!(result.status, Status::Succeeded, "{result:?}");
+    };
+    let (result, ()) = tokio::join!(run, stop);
+    assert_eq!(first_error(&result), ErrorCode::CapabilityUnavailable);
+    let error = &result.errors[0];
+    let details = error.details.as_ref().unwrap();
+    assert_eq!(details["reason"], "daemon_stopping", "{error:?}");
+    assert!(details.get("playtest").is_none(), "it stopped: {details}");
+    assert!(!error.retriable, "it did run");
+    assert_eq!(daemon.exited().await.code(), Some(0), "{}", daemon.stderr());
+    assert_eq!(log.count("play stopped"), 1);
+    assert!(
+        !daemon.stderr().contains("press Stop"),
+        "{}",
+        daemon.stderr()
+    );
+    all_fakes_gone(&log).await;
+}
+
+/// As above, with a Studio that won't stop: the daemon's log tells the person, because nobody else
+/// may be left to.
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_a_daemon_that_leaves_a_playtest_says_so_in_its_log() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let holder = tempfile::tempdir().unwrap();
+    let scenario = "normal,playtest=hang,playtest=stop_ignored";
+    let mut daemon = daemon_in_a_world(&address, scenario, &log, &holder).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut c = client(&address, &project, AccessLevel::ReadWrite).await;
+    let mut control = control(&address).await;
+    let request = c.request("studio.run_tests", 1, json!({ "studio_id": STUDIO }));
+    let run = async {
+        // Studio still plays when the time for requests in flight is over, so the answer is cut
+        // off or says so; either way the daemon ends.
+        let _ = c.call(&request).await;
+    };
+    let stop = async {
+        let deadline = Instant::now() + TIMEOUT;
+        while log.count("luau run_tests") == 0 {
+            assert!(Instant::now() < deadline, "the tests never started");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let request = control.request("daemon.shutdown", 1, json!({}));
+        control.call(&request).await.unwrap();
+    };
+    tokio::join!(run, stop);
+    let deadline = Instant::now() + 2 * TIMEOUT;
+    while daemon.is_running() {
+        assert!(Instant::now() < deadline, "{}", daemon.stderr());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    daemon.join_reader();
+    let said = daemon.stderr();
+    assert!(said.contains("press Stop in Studio"), "{said}");
+    all_fakes_gone(&log).await;
+}
+
+/// Roadmap 1.9 (decision 0013): the fixture's unit tests, through the daemon.
+#[tokio::test(flavor = "multi_thread")]
+async fn run_tests_reports_the_fixtures_tests_and_changes_nothing() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let _daemon = daemon(&address, "normal", &log).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut c = client(&address, &project, AccessLevel::ReadWrite).await;
+    let input = json!({ "studio_id": STUDIO });
+    let result = call(&mut c, "studio.run_tests", input.clone()).await;
+    assert_eq!(result.status, Status::Succeeded, "{result:?}");
+    let output = result.output.unwrap();
+    assert_eq!(output["outcome"], "pass");
+    assert_eq!(output["run"], 5);
+    assert_eq!(output["cases"].as_array().unwrap().len(), 5);
+    assert_eq!(output["playtest"], "stopped");
+    // It says nothing was changed, synced or verified: it only tested.
+    assert!(result.changes.is_empty());
+    assert_eq!(result.acknowledgement, Acknowledgement::None);
+    assert!(result.revision_after.is_none());
+    assert_eq!(log.count("play stopped"), 1);
+
+    // A dry run says what it is, and starts nothing.
+    let mut request = c.request("studio.run_tests", 1, input);
+    request.dry_run = true;
+    let planned = c.call(&request).await.unwrap();
+    assert_eq!(planned.status, Status::Succeeded, "{planned:?}");
+    assert_eq!(planned.output.unwrap()["outcome"], "not_run");
+    assert_eq!(log.count("play started"), 1);
+
+    // It has no revision to compare, so it says so instead of leaving the one it got unread.
+    let mut request = c.request("studio.run_tests", 1, json!({ "studio_id": STUDIO }));
+    request.expected_revision = Some(Revision::parse("file:sha256:0").unwrap());
+    let refused = c.call(&request).await.unwrap();
+    assert_eq!(first_error(&refused), ErrorCode::InvalidRequest);
+    assert!(refused.errors[0].message.contains("expected_revision"));
+    assert_eq!(log.count("play started"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_tests_is_refused_to_a_read_only_session_and_in_a_real_game() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let _daemon = daemon(&address, "not_fixture", &log).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let input = json!({ "studio_id": STUDIO });
+    let mut reader = client(&address, &project, AccessLevel::ReadOnly).await;
+    let refused = call(&mut reader, "studio.run_tests", input.clone()).await;
+    assert_eq!(first_error(&refused), ErrorCode::PermissionDenied);
+    assert_eq!(log.count("started"), 0, "Studio wasn't even asked");
+    let mut writer = client(&address, &project, AccessLevel::ReadWrite).await;
+    let refused = call(&mut writer, "studio.run_tests", input).await;
+    assert_eq!(first_error(&refused), ErrorCode::PermissionDenied);
+    let details = refused.errors[0].details.as_ref().unwrap();
+    assert_eq!(details["reason"], "not_a_fixture");
+    assert_eq!(log.count("tools/call start_stop_play"), 0);
 }

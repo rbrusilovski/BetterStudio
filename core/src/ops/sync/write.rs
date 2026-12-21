@@ -311,6 +311,15 @@ impl SyncWriteScript {
                         Readback::Missing => {
                             (true, behind(pending.as_ref(), before.as_ref(), None))
                         }
+                        // BetterStudio had Studio for something else all that time, such as a
+                        // test run (decision 0013 rule 4). That isn't a Studio that can't be
+                        // reached, which doesn't stop a write (0009 rule 9).
+                        Readback::Failed(err) if errors::never_asked(&err) => {
+                            return Ok(report.studio_unread(OperationError {
+                                resource: Some(resource.clone()),
+                                ..errors::no_turn_to_check()
+                            }));
+                        }
                         Readback::Failed(err) => {
                             warnings.push(Warning {
                         message: format!(

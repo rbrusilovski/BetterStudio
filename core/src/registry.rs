@@ -289,8 +289,9 @@ impl Registry {
 
     /// A registry with the built-in operations: 1.2's `daemon.status`, `project.info` and
     /// `daemon.shutdown` (decision 0006 rule 9), 1.3's `studio.probe`, `studio.read` and
-    /// `studio.set_properties` (decision 0007 rule 12), and 1.4's `daemon.operations` (decision
-    /// 0008 rule 11) and `sync.status` (decision 0008 rules 10 and 11).
+    /// `studio.set_properties` (decision 0007 rule 12), 1.4's `daemon.operations` (decision 0008
+    /// rule 11) and `sync.status` (decision 0008 rules 10 and 11), 1.6's and 1.7's other `sync.*`
+    /// operations, and 1.9's `studio.run_tests` (decision 0013 rule 2).
     pub fn builtin() -> Self {
         let mut registry = Self::new();
         crate::ops::register(&mut registry);
@@ -404,7 +405,8 @@ mod tests {
         StatusOutput,
     };
     use betterstudio_adapter_studio::{
-        ProbeReport, ReadOutput, ReadRequest, SetPropertiesOutput, SetPropertiesRequest,
+        ProbeReport, ReadOutput, ReadRequest, RunTestsOutput, RunTestsRequest, SetPropertiesOutput,
+        SetPropertiesRequest,
     };
     use betterstudio_protocol::OperationList;
     use serde::Deserialize;
@@ -425,6 +427,11 @@ mod tests {
                 ("project.info".to_string(), 1, SideEffects::ReadOnly),
                 ("studio.probe".to_string(), 1, SideEffects::ReadOnly),
                 ("studio.read".to_string(), 2, SideEffects::ReadOnly),
+                (
+                    "studio.run_tests".to_string(),
+                    1,
+                    SideEffects::ChangesProject
+                ),
                 (
                     "studio.set_properties".to_string(),
                     2,
@@ -457,6 +464,8 @@ mod tests {
             let (duration, editor) = match name {
                 "studio.probe" => (DurationClass::Seconds, false),
                 "studio.read" | "studio.set_properties" => (DurationClass::Instant, true),
+                // 0013 rule 2: a playtest starts, runs and stops.
+                "studio.run_tests" => (DurationClass::Seconds, true),
                 // 0009 rule 11: one readback per script, and a write waits for Studio.
                 "sync.check" | "sync.read_script" | "sync.write_script" => {
                     (DurationClass::Seconds, true)
@@ -467,7 +476,7 @@ mod tests {
             assert_eq!(descriptor.needs_editor, editor, "{name}");
         }
         // Each studio.* cost names the undo waypoint where its execute_luau call adds one.
-        for name in ["studio.probe", "studio.set_properties"] {
+        for name in ["studio.probe", "studio.run_tests", "studio.set_properties"] {
             let descriptor = Registry::builtin()
                 .list()
                 .into_iter()
@@ -585,6 +594,11 @@ mod tests {
                 "studio.read",
                 schemas::input_schema::<ReadRequest>(),
                 schemas::output_schema::<ReadOutput>(),
+            ),
+            (
+                "studio.run_tests",
+                schemas::input_schema::<RunTestsRequest>(),
+                schemas::output_schema::<RunTestsOutput>(),
             ),
             (
                 "studio.set_properties",

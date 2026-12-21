@@ -1,0 +1,190 @@
+{
+  "script": "record_playtest",
+  "what": "Studio's MCP server around a playtest on a fixture-run-* copy, for decision 0013. The bug, the renamed runner and the changed marker were made in the playtest's server data model, so nothing in the place changed.",
+  "os": "Windows 10 (19045)",
+  "studio_build": "0.751.0.7511598",
+  "recorded": "2026-12-20",
+  "steps": [
+    {
+      "step": "build",
+      "tool": "execute_luau",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "datamodel_type": "Edit",
+        "code": "return version()"
+      },
+      "is_error": false,
+      "ms": 19,
+      "text": "0.751.0.7511598"
+    },
+    {
+      "step": "list in Edit",
+      "tool": "list_roblox_studios",
+      "arguments": {},
+      "is_error": false,
+      "ms": 20,
+      "text": "{\"studios\":[{\"file\":\"fixture-run-19.rbxlx\",\"id\":\"<studio-id-1>\",\"mode\":\"Edit\",\"name\":\"fixture-run-19.rbxlx\",\"persistedToCloud\":false,\"state\":\"- Current Studio Mode: Edit\\n- Available DataModels: Edit\\n- Focused DataModel in the viewport: Edit\"}]}"
+    },
+    {
+      "step": "stop in Edit",
+      "tool": "start_stop_play",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "is_start": false
+      },
+      "is_error": false,
+      "ms": 1014,
+      "text": "Game Stopped"
+    },
+    {
+      "step": "server in Edit",
+      "tool": "execute_luau",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "datamodel_type": "Server",
+        "code": "return 1"
+      },
+      "is_error": true,
+      "ms": 10,
+      "text": "Server datamodel is not available in Edit mode"
+    },
+    {
+      "step": "start",
+      "tool": "start_stop_play",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "is_start": true
+      },
+      "is_error": false,
+      "ms": 2778,
+      "text": "Game Started"
+    },
+    {
+      "step": "list in Play",
+      "tool": "list_roblox_studios",
+      "arguments": {},
+      "is_error": false,
+      "ms": 24,
+      "text": "{\"studios\":[{\"file\":\"fixture-run-19.rbxlx\",\"id\":\"<studio-id-1>\",\"mode\":\"Play\",\"name\":\"fixture-run-19.rbxlx\",\"persistedToCloud\":false,\"state\":\"- Current Studio Mode: Play\\n- Available DataModels: Client, Server\\n- Focused DataModel in the viewport: Client\\n- Edit is also available during this playtest to tools whose description says so\"}]}"
+    },
+    {
+      "step": "start while playing",
+      "tool": "start_stop_play",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "is_start": true
+      },
+      "is_error": false,
+      "ms": 1016,
+      "text": "Game Started"
+    },
+    {
+      "step": "tests pass",
+      "tool": "execute_luau",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "datamodel_type": "Server",
+        "timeout": 25,
+        "code": "<run_tests.luau, with its mark>"
+      },
+      "is_error": false,
+      "ms": 28,
+      "text": "{\"ok\":true,\"lines\":[\"[PASS] FixtureDoorLogic_Test > openCFrame lifts the door and keeps its rotation\",\"[PASS] FixtureDoorLogic_Test > openCFrame rejects a non-positive lift\",\"[PASS] FixtureDoorLogic_Test > canUse allows the boundary distance\",\"[PASS] FixtureDoorLogic_Test > canUse refuses just outside the distance\",\"[PASS] FixtureDoorLogic_Test > canUse refuses a missing player position\"],\"template\":\"run_tests/1\",\"marked\":true,\"failed\":0,\"run\":5,\"passed\":5}"
+    },
+    {
+      "step": "plant the bug in this playtest only",
+      "tool": "execute_luau",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "datamodel_type": "Server",
+        "code": "local logic = require(game:GetService(\"ServerScriptService\").FixtureDoorLogic)\nlogic.canUse = function(door, player, max) return player ~= nil and (player - door).Magnitude < max end\nreturn \"planted in this playtest only\""
+      },
+      "is_error": false,
+      "ms": 21,
+      "text": "planted in this playtest only"
+    },
+    {
+      "step": "one test fails",
+      "tool": "execute_luau",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "datamodel_type": "Server",
+        "timeout": 25,
+        "code": "<run_tests.luau, with its mark>"
+      },
+      "is_error": false,
+      "ms": 26,
+      "text": "{\"ok\":true,\"lines\":[\"[PASS] FixtureDoorLogic_Test > openCFrame lifts the door and keeps its rotation\",\"[PASS] FixtureDoorLogic_Test > openCFrame rejects a non-positive lift\",\"[FAIL] FixtureDoorLogic_Test > canUse allows the boundary distance | ServerStorage.UnitTest.Cases.FixtureDoorLogic_Test:32: expected a truthy value, got false\",\"[PASS] FixtureDoorLogic_Test > canUse refuses just outside the distance\",\"[PASS] FixtureDoorLogic_Test > canUse refuses a missing player position\"],\"template\":\"run_tests/1\",\"marked\":true,\"failed\":1,\"run\":5,\"passed\":4}"
+    },
+    {
+      "step": "no runner",
+      "tool": "execute_luau",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "datamodel_type": "Server",
+        "timeout": 25,
+        "code": "ServerStorage.UnitTest.RunUnitTest.Name = 'Gone' (this playtest only), then <run_tests.luau, with its mark>"
+      },
+      "is_error": false,
+      "ms": 19,
+      "text": "{\"refused\":\"no_test_runner\",\"template\":\"run_tests/1\"}"
+    },
+    {
+      "step": "not a fixture",
+      "tool": "execute_luau",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "datamodel_type": "Server",
+        "timeout": 25,
+        "code": "Workspace.BetterStudioFixture.Value = 'x' (this playtest only), then <run_tests.luau, with its mark>"
+      },
+      "is_error": false,
+      "ms": 21,
+      "text": "{\"refused\":\"not_a_fixture\",\"template\":\"run_tests/1\"}"
+    },
+    {
+      "step": "past its timeout",
+      "tool": "execute_luau",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "datamodel_type": "Server",
+        "timeout": 2,
+        "code": "task.wait(6)"
+      },
+      "is_error": true,
+      "ms": 2019,
+      "text": "sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Tools.ExecuteLuauTool:285: Script execution timed out after 2 seconds"
+    },
+    {
+      "step": "stopped while running",
+      "tool": "execute_luau",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "datamodel_type": "Server",
+        "code": "task.wait(6)"
+      },
+      "is_error": true,
+      "ms": 1394,
+      "text": "Target is closed (INVOKE_ExecuteLuau.runCode_ToRequester, DMN_ID_PLAYSERVER)"
+    },
+    {
+      "step": "stop",
+      "tool": "start_stop_play",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "is_start": false
+      },
+      "is_error": false,
+      "ms": 1016,
+      "text": "Game Stopped"
+    },
+    {
+      "step": "list after stop",
+      "tool": "list_roblox_studios",
+      "arguments": {},
+      "is_error": false,
+      "ms": 19,
+      "text": "{\"studios\":[{\"file\":\"fixture-run-19.rbxlx\",\"id\":\"<studio-id-1>\",\"mode\":\"Edit\",\"name\":\"fixture-run-19.rbxlx\",\"persistedToCloud\":false,\"state\":\"- Current Studio Mode: Edit\\n- Available DataModels: Edit\\n- Focused DataModel in the viewport: Edit\"}]}"
+    }
+  ]
+}

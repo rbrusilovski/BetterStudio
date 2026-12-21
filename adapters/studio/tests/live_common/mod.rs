@@ -17,7 +17,7 @@ pub const ROUND_TRIP: &str = "Workspace.FixtureLab.RoundTrip";
 /// What `Workspace.BetterStudioFixture` reads in the fixture place.
 pub const MARKER: &str = "fixture-place/1";
 /// The start of every fixture copy's place name.
-pub const COPY_PREFIX: &str = "fixture-run-";
+pub use betterstudio_adapter_studio::playtest::COPY_PREFIX;
 
 /// Prints to the terminal even while the test harness captures output, so a person sees
 /// prompts during a run.
