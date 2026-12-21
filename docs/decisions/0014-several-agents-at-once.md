@@ -1,10 +1,10 @@
 # 0014. Several agents at once: reads side by side, live edits in turn, a baseline for each agent
 
-- **Status:** proposed
+- **Status:** accepted (by Tay, 2026-12-21)
 - **Date:** 2026-12-20
 - **Proposed by:** Tay's agent
 - **Roadmap IDs:** 1.10 (shapes 3.5, 4.1 and 4.6)
-- **Supersedes:** none. Once accepted, it amends [0006](0006-core-daemon-and-channel.md) rule 4, [0007](0007-studio-adapter.md) rules 1, 3, 6, 9 and 12, [0008](0008-cli-and-mcp-server.md) rule 14, [0009](0009-script-sync.md) rules 9 and 13, [0010](0010-conflict-and-reconnect.md) rules 2, 3, 4, 9 to 13 and 16, [0011](0011-property-level-conflicts.md) rules 3, 5, 6, 8, 9, 11 and 14, and [0013](0013-second-agent-client.md) rules 2, 4 and 5 (proposed as well). Each changed sentence is written out under "Amendments to apply on acceptance". The number 0012 is held by roadmap 1.8's pull request.
+- **Supersedes:** none. Amends [0006](0006-core-daemon-and-channel.md) rule 4, [0007](0007-studio-adapter.md) rules 1, 3, 6, 9 and 12, [0008](0008-cli-and-mcp-server.md) rule 14, [0009](0009-script-sync.md) rules 9 and 13, [0010](0010-conflict-and-reconnect.md) rules 2, 3, 4, 9 to 13 and 16, [0011](0011-property-level-conflicts.md) rules 3, 5, 6, 8, 9, 11 and 14, and [0013](0013-second-agent-client.md) rules 2, 4 and 5 (still proposed itself). The text of each amendment is written out under "Amendments to apply on acceptance" below. All of them took effect when Tay accepted this record on 2026-12-21, and each older record was updated in place the same day, with an "Amended" header line and each edited sentence marked, keeping the original text. The number 0012 is held by roadmap 1.8's pull request.
 
 ## Context
 
@@ -28,7 +28,7 @@ Binding decisions: 0005 (no new error code, status or change state, so `envelope
 
 ## Decision
 
-An agent building on this follows these rules. Each is a default Rik or Tay can accept or change on its own.
+An agent building on this follows these rules. Each is a default Rik or Tay can accept or change on its own. *Tay accepted them all on 2026-12-21, among them the five that the pull request asks about: rules 2, 4, 5, 7 and 9.*
 
 ### Reads
 
@@ -113,7 +113,7 @@ Each older record gets the header line given here, after its other "Amended" lin
   - **Rule 9 step 3** (0014 rule 2). Was: "A Studio that can't be reached doesn't stop the write; the result warns that Studio wasn't checked." Becomes: "A Studio that can't be reached doesn't stop the write; the result warns that Studio wasn't checked. When the server goes away during the check, it is made once more on a new one (decision 0014 rule 2)." 0013 changes this sentence too. With both it reads: "A Studio that can't be reached doesn't stop the write; the result warns that Studio wasn't checked. When the server goes away during the check, it is made once more on a new one (decision 0014 rule 2). A check that never got its turn, because BetterStudio had Studio for something else during all of its 10 seconds (a test run, say), does stop it: `failed`, `capability_unavailable`, reason `studio_busy`, `retriable`, nothing written (decision 0013 rule 4)."
   - **Rule 9 step 5** (0014 rule 9). Was: "Steps 2 and 5 run under one per-project lock in the daemon, so two sessions can't interleave a check and a rename;" Becomes: "Steps 2 to 5 run in the file's turn, one write at a time per file (decision 0014 rule 9), so two sessions can't interleave a check and a rename;"
   - **Rule 9, the results table** (0014 rule 10). Was: "While waiting, Studio's copy differs from both the new file and the text it replaced (an edit arrived in Studio)" Becomes: "While waiting, Studio's copy differs from both the new file and the text it replaced, and the file is still what this write left (an edit arrived in Studio)"
-  - **Rule 9, the results table, two new rows before "Refused at steps 1–3"** (0014 rule 10):
+  - **Rule 9, the results table, two new rows before "Refused at steps 1–3"** (0014 rules 9 and 10):
 
     ```text
     | While waiting, the file is no longer what this write left, and Studio doesn't show this write's text (another write, or an edit made in Studio that the sync tool saved) | `partially_applied` | `written` | `stale_revision`, `details.reason` `file_changed`, `cause` `while_waiting` (decision 0014 rule 10) |
@@ -122,12 +122,12 @@ Each older record gets the header line given here, after its other "Amended" lin
 
   - **Rule 13** (0014 rule 9). Was: "a timeout is `partially_applied`, so exit 4;" Becomes: "a timeout while waiting for Studio is `partially_applied`, so exit 4, and one while waiting for the file's turn is `failed`, so exit 1 (decision 0014 rule 9);"
 - **[0010](0010-conflict-and-reconnect.md).** Header: "- **Amended <date> by [0014](0014-several-agents-at-once.md) rules 2 to 5, 7 and 9 to 11 (accepted by <name>, <date>):** an edit waits for its turn instead of being refused because another one runs; a write that names no revision is checked from the one its agent last saw; answers are judged by when they were asked for, and a cut-off write by whether its server is gone. The edited sentences and cells in rules 2, 3, 4, 9 to 13 and 16 are marked."
-  - **Rule 2, the `expected_revision` row** (0014 rule 7). Was: "when the request gave one, or the file check expected one | What the agent expected |" Becomes: "when the request gave one, or the file check expected one, or another stood in for it: the one its agent was last given, or the one the instance had when the write arrived (decision 0014 rule 7) | What the write was checked from; with reason `file_changed` and `cause` `while_waiting`, the revision the write itself left (decision 0014 rule 10) |"
+  - **Rule 2, the `expected_revision` row** (0014 rules 7 and 10). Was: "when the request gave one, or the file check expected one | What the agent expected |" Becomes: "when the request gave one, or the file check expected one, or another stood in for it: the one its agent was last given, or the one the instance had when the write arrived (decision 0014 rule 7) | What the write was checked from; with reason `file_changed` and `cause` `while_waiting`, the revision the write itself left (decision 0014 rule 10) |"
   - **Rule 3, `revision_moved`** (0014 rule 7). Was: "The request's `expected_revision` is from this daemon run, isn't the instance's current revision," Becomes: "The request's `expected_revision`, or what stood in for it (decision 0014 rule 7), is from this daemon run, isn't the instance's current revision,"
   - **Rule 3, `no_baseline`** (0014 rule 11). Was: "This daemon run has never read the instance (or its baseline was dropped), so nothing can be compared" Becomes: "This daemon run has never read the instance (or its baseline was dropped), or the write names no revision and nobody had read the instance when it arrived (decision 0014 rule 7), or its session replaced a broken one and hasn't read it (rule 11 there), so nothing can be compared"
   - **Rule 3, `file_changed`** (0014 rule 10). Was: "(or it exists and none was given, or doesn't and one was) |" Becomes: "(or it exists and none was given, or doesn't and one was); with `cause` `while_waiting`, the file is no longer what this write left (decision 0014 rule 10) |"
   - **Rule 4, the order** (0014 rule 7). Was: "(e) `instance_replaced`; (f) `values_changed`." Becomes: "(e) `instance_replaced`, which comes before (d) when the write names no revision and its agent was last given another instance's at that path (decision 0014 rule 7); (f) `values_changed`."
-  - **Rule 4's table, two new rows before "a write to an instance in doubt"** (0014 rule 7):
+  - **Rule 4's table, two new rows before "a write to an instance in doubt"** (0014 rules 7 and 10):
 
     ```text
     | `sync.write_script` while waiting, once the file is no longer what it left (new, decision 0014 rule 10) | — | `file_changed` | `while_waiting` |
