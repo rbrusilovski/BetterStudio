@@ -7,21 +7,23 @@
 //!   folder open on Windows. SQLite acts on some files on its first read, before any check of
 //!   ours could run, and its no-follow flag (also set) does nothing on Windows, so before SQLite
 //!   sees anything:
-//!   - `.betterstudio` must be a real folder, and `evidence.db` and its rollback journal
-//!     `evidence.db-journal`, where they exist, regular files. A link, a junction or a folder is
-//!     refused on every OS.
+//!   - `.betterstudio` must be a real folder, `evidence.db` and its rollback journal
+//!     `evidence.db-journal`, where they exist, regular files, and `evidence.db-wal` and
+//!     `evidence.db-shm` no link. A link, a junction or a folder is refused on every OS.
+//!   - A non-empty file's header must be SQLite's, in rollback-journal mode, with our
+//!     `application_id` and `user_version` (checked first, so a newer format says so).
+//!   - A journal may not name a super-journal, a path SQLite would read and maybe delete.
 //!   - Nothing may be at `evidence.db-wal` or `evidence.db-shm`: the store never uses a
 //!     write-ahead log, and SQLite would open both and replay the log.
-//!   - A journal may not name a super-journal, a path SQLite would read and maybe delete.
-//!   - A non-empty file's header must be SQLite's, in rollback-journal mode, with our
-//!     `application_id` and `user_version`.
 //!
-//!   A regular hot journal is still rolled back: that is SQLite's crash recovery. Then
-//!   `trusted_schema=OFF`, `cell_size_check=ON`, `synchronous=FULL` and `journal_mode=DELETE`,
-//!   and each use waits at most 2 s in all for other connections' locks.
+//!   Then `trusted_schema=OFF`, `cell_size_check=ON`, `synchronous=FULL` and
+//!   `journal_mode=DELETE`, and each use waits at most 2 s in all for other connections' locks.
 //! - **Checking:** before anything else runs, an existing file's `application_id`,
-//!   `user_version`, whole schema and project ID must be ours; otherwise the call fails and the
-//!   file is left as it is. BetterStudio never repairs, moves or deletes it.
+//!   `user_version`, whole schema and project ID must be ours; otherwise the call fails.
+//!   BetterStudio never repairs, moves or deletes the file, and a refused file stays as it was,
+//!   with one exception: a regular hot journal beside it, as a crash leaves one (or as someone
+//!   plants one), is rolled back into it by SQLite when it first reads the file, before that
+//!   check. That is SQLite's crash recovery, and it runs for every file.
 //! - **Marking:** one `IMMEDIATE` transaction marks older evidence stale first and saves the new
 //!   records second, so a change never marks its own evidence (rule 9).
 //!
@@ -141,7 +143,9 @@ pub struct Page {
 }
 
 /// Why the store couldn't be used. Its text names `.betterstudio/evidence.db`, never an absolute
-/// path. In every case the file was left as it was.
+/// path. BetterStudio never repairs, moves or deletes the file; it stays as it was, unless SQLite
+/// rolled a regular hot journal beside it back into it first, as it does with every file it
+/// reads (module docs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreError {
     /// `.betterstudio` isn't a real folder, or `evidence.db` or a file SQLite keeps beside it
@@ -171,7 +175,8 @@ impl fmt::Display for StoreError {
             StoreError::WrongProject => write!(f, "{SHOWN} belongs to another project"),
             StoreError::Damaged(why) => write!(
                 f,
-                "{SHOWN} is damaged or isn't BetterStudio's ({why}); it was left as it is"
+                "{SHOWN} is damaged or isn't BetterStudio's ({why}); BetterStudio didn't repair, \
+                 move or delete it"
             ),
             StoreError::NewerFormat(found) => write!(
                 f,
@@ -192,6 +197,18 @@ impl std::error::Error for StoreError {}
 /// A SQLite failure as a [`StoreError`]. Never uses rusqlite's message, which names the full
 /// path when the file can't be opened: only SQLite's description of the code.
 fn sqlite_error(err: rusqlite::Error) -> StoreError {
+    // A stored value of a type our own schema never writes there, or text that isn't UTF-8,
+    // which BetterStudio never writes: the file was changed by something else.
+    if matches!(
+        err,
+        rusqlite::Error::InvalidColumnType(..)
+            | rusqlite::Error::FromSqlConversionFailure(..)
+            | rusqlite::Error::Utf8Error(..)
+    ) {
+        return StoreError::Damaged(
+            "a stored value isn't of the type BetterStudio writes".to_string(),
+        );
+    }
     match err.sqlite_error_code() {
         Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => StoreError::Busy,
         Some(ErrorCode::DatabaseCorrupt) => {
@@ -377,15 +394,24 @@ impl EvidenceStore {
             .map_err(|err| io_error("find the project folder", &err))?
             .join(name);
         let file = folder.join(EVIDENCE_FILE);
+        let (wal, shm) = (folder.join(WAL_FILE), folder.join(SHM_FILE));
+        // Links and the wrong kinds of entry first: nothing is read through them.
         let exists = regular_or_absent(&file)?;
         let journal = folder.join(JOURNAL_FILE);
-        if regular_or_absent(&journal)? {
-            refuse_super_journal(&journal)?;
-        }
-        refuse_wal_file(&folder.join(WAL_FILE))?;
-        refuse_wal_file(&folder.join(SHM_FILE))?;
+        let has_journal = regular_or_absent(&journal)?;
+        let (wal_found, shm_found) = (wal_file_at(&wal)?, wal_file_at(&shm)?);
+        // Then what the files hold, read through `std::fs` only: the header first, so a file in
+        // a newer format says so whatever lies beside it.
         if exists {
             check_header(&file)?;
+        }
+        if has_journal {
+            refuse_super_journal(&journal)?;
+        }
+        if wal_found || shm_found {
+            return Err(StoreError::Damaged(
+                "a write-ahead log, which BetterStudio never writes, is beside it".to_string(),
+            ));
         }
         Ok(Some((file, exists)))
     }
@@ -502,26 +528,36 @@ fn regular_or_absent(path: &Path) -> Result<bool, StoreError> {
     }
 }
 
-/// Refuses anything at `path`, the write-ahead log or its shared memory: the store always uses
+/// Whether anything is at `path`, the write-ahead log or its shared memory, refusing a link or
+/// junction there with [`StoreError::UnsafeFolder`]. The store always uses
 /// `journal_mode=DELETE`, so it never leaves either, and SQLite would open them (following links,
-/// on Windows) and replay the log before any check of ours. A link or junction is
-/// [`StoreError::UnsafeFolder`], anything else [`StoreError::Damaged`].
-fn refuse_wal_file(path: &Path) -> Result<(), StoreError> {
+/// on Windows) and replay the log before any check of ours: the caller refuses anything else
+/// found with [`StoreError::Damaged`].
+fn wal_file_at(path: &Path) -> Result<bool, StoreError> {
     match fs::symlink_metadata(path) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(io_error("check the files in .betterstudio", &err)),
         Ok(meta) if meta.file_type().is_symlink() => Err(StoreError::UnsafeFolder),
-        Ok(_) => Err(StoreError::Damaged(
-            "a write-ahead log, which BetterStudio never writes, is beside it".to_string(),
-        )),
+        Ok(_) => Ok(true),
     }
 }
 
 /// Refuses a journal that names a super-journal: rolling it back, SQLite would check that path,
 /// read it and maybe delete it, wherever it is. A journal of one database never names one.
+///
+/// Another connection may commit and delete its journal after [`regular_or_absent`] saw it: one
+/// whose name is gone, or (on Windows) is pending deletion while that connection still holds it
+/// open, is no journal. One this process may not open at all, SQLite can't open to roll back
+/// either.
 fn refuse_super_journal(journal: &Path) -> Result<(), StoreError> {
     let reading = |err: io::Error| io_error("read .betterstudio/evidence.db-journal", &err);
-    let mut opened = File::open(journal).map_err(reading)?;
+    let mut opened = match File::open(journal) {
+        Ok(opened) => opened,
+        Err(err) if err.kind() == io::ErrorKind::NotFound || pending_deletion(&err) => {
+            return Ok(());
+        }
+        Err(err) => return Err(reading(err)),
+    };
     let length = opened.metadata().map_err(reading)?.len();
     if length < 16 {
         return Ok(());
@@ -536,6 +572,20 @@ fn refuse_super_journal(journal: &Path) -> Result<(), StoreError> {
         ));
     }
     Ok(())
+}
+
+/// Whether opening a file failed because it is being deleted: on Windows, a file deleted while
+/// another process holds it open stays until that process closes it, and opening it meanwhile is
+/// refused (`ERROR_ACCESS_DENIED`, or `ERROR_DELETE_PENDING`). Never on other systems, where the
+/// name goes at once.
+fn pending_deletion(err: &io::Error) -> bool {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_DELETE_PENDING: i32 = 303;
+    cfg!(windows)
+        && matches!(
+            err.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED | ERROR_DELETE_PENDING)
+        )
 }
 
 /// Checks SQLite's 100-byte header of a non-empty file before SQLite opens it: SQLite acts on
@@ -1296,6 +1346,86 @@ mod tests {
             fs::symlink_metadata(&config).is_err(),
             ".betterstudio exists"
         );
+    }
+
+    // Review fixes carried from Task 3.
+
+    #[test]
+    fn a_journal_gone_before_it_is_read_is_no_journal() {
+        // Another connection committed and deleted its journal between the folder check and the
+        // read: the journal's name is gone.
+        let f = Fixture::new();
+        let journal = f.config().join(JOURNAL_FILE);
+        assert_eq!(refuse_super_journal(&journal), Ok(()));
+
+        // On Windows a journal another process still holds open while it is deleted can't be
+        // opened (it is pending deletion) and reads as gone too.
+        let mut plain = vec![0xff; 512];
+        plain.extend_from_slice(&[0; 8]);
+        plain.extend_from_slice(&JOURNAL_MAGIC);
+        fs::write(&journal, &plain).unwrap();
+        let holder = File::open(&journal).unwrap();
+        fs::remove_file(&journal).unwrap();
+        assert_eq!(refuse_super_journal(&journal), Ok(()));
+        drop(holder);
+    }
+
+    #[test]
+    fn text_that_isnt_utf8_is_damaged() {
+        let f = Fixture::new();
+        let store = f.store();
+        let one = pass(vec![file("src/a.luau")]);
+        store.record(&batch(vec![], vec![one])).unwrap();
+        let raw = Connection::open(f.file()).unwrap();
+        raw.execute(
+            "INSERT INTO evidence (id, result, record) \
+             VALUES ('ev-planted', 'pass', CAST(x'7bff7d' AS TEXT))",
+            [],
+        )
+        .unwrap();
+        drop(raw);
+        for (call, result) in [
+            ("list", store.list(&all()).err()),
+            (
+                "get",
+                store.get(&EvidenceId::parse("ev-planted").unwrap()).err(),
+            ),
+        ] {
+            assert!(
+                matches!(result, Some(StoreError::Damaged(_))),
+                "{call}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_type_is_damaged() {
+        use rusqlite::types::Type;
+        for err in [
+            rusqlite::Error::InvalidColumnType(0, "id".to_string(), Type::Null),
+            rusqlite::Error::FromSqlConversionFailure(0, Type::Blob, "not text".into()),
+            rusqlite::Error::Utf8Error(0, String::from_utf8(vec![0xff]).unwrap_err().utf8_error()),
+        ] {
+            assert!(
+                matches!(sqlite_error(err), StoreError::Damaged(_)),
+                "a wrong type means a damaged file"
+            );
+        }
+    }
+
+    #[test]
+    fn a_newer_format_with_a_write_ahead_log_beside_it_is_newer_format() {
+        let f = Fixture::new();
+        f.store()
+            .record(&batch(vec![], vec![pass(vec![file("src/a.luau")])]))
+            .unwrap();
+        let raw = Connection::open(f.file()).unwrap();
+        raw.pragma_update(None, "user_version", 2).unwrap();
+        drop(raw);
+        fs::write(f.config().join(WAL_FILE), noise(4096)).unwrap();
+        let before = snapshot(&f.config());
+        every_call_refuses(&f.store(), &StoreError::NewerFormat(2));
+        assert_eq!(snapshot(&f.config()), before);
     }
 
     #[test]
