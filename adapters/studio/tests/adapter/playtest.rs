@@ -11,7 +11,7 @@ use betterstudio_adapter_studio::playtest::{
     CaseOutcome, PlaytestEnd, RunTestsRequest, TestsOutcome, TestsRun,
 };
 use betterstudio_adapter_studio::probe::{Readiness, UnavailableReason};
-use betterstudio_adapter_studio::{ReadRequest, StudioAdapter};
+use betterstudio_adapter_studio::{ReadOutput, ReadRequest, StudioAdapter};
 use betterstudio_protocol::{ErrorCode, OperationError};
 use serde_json::{Value, json};
 
@@ -26,6 +26,28 @@ async fn run(a: &StudioAdapter) -> Result<TestsRun, OperationError> {
         studio_id: STUDIO.into(),
     };
     a.run_tests(&request, false).await
+}
+
+const ROUND_TRIP: &str = "Workspace.FixtureLab.RoundTrip";
+
+/// Another agent's read.
+async fn read(a: &StudioAdapter, path: &str) -> Result<ReadOutput, OperationError> {
+    let request = ReadRequest {
+        since_revision: None,
+        studio_id: STUDIO.into(),
+        path: path.into(),
+        properties: None,
+    };
+    a.read(&request).await
+}
+
+/// Waits until the fake has logged `line` `n` times.
+async fn logged(log: &LogDir, line: &str, n: usize) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while log.count(line) < n {
+        assert!(Instant::now() < until, "{n} × {line:?}: {:?}", log.lines());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 fn reason(err: &OperationError) -> &str {
@@ -559,16 +581,8 @@ async fn nothing_else_reaches_studio_during_a_run() {
     let log = LogDir::new();
     let a = adapter("normal,start_ms=700", &log);
     let read = async {
-        while log.count("asked to start") == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let request = ReadRequest {
-            since_revision: None,
-            studio_id: STUDIO.into(),
-            path: "Workspace.FixtureLab.RoundTrip".into(),
-            properties: None,
-        };
-        a.read(&request).await
+        logged(&log, "asked to start", 1).await;
+        read(&a, ROUND_TRIP).await
     };
     let (done, read) = tokio::join!(run(&a), read);
     assert_eq!(done.unwrap().output.outcome, TestsOutcome::Pass);
@@ -579,6 +593,94 @@ async fn nothing_else_reaches_studio_during_a_run() {
         at("tools/call inspect_instance") > at("play stopped"),
         "{lines:?}"
     );
+    a.shutdown().await;
+}
+
+/// Calls overlap (decision 0014 rule 1), so a run waits for those that are out, on a server that was
+/// given up on too: Studio could answer one of them during the playtest. Whoever comes later waits
+/// for the run.
+#[tokio::test]
+async fn a_run_waits_for_the_calls_that_are_out() {
+    let log = LogDir::new();
+    // The first read is answered on the test's cue. The second never is: when its time is over, it
+    // gives their server up, which is kept for the first.
+    let scenario = "normal,answer_late=1:inspect_instance:cue,never_answer=2:inspect_instance";
+    let mut config = world_config(scenario, &log, Duration::from_secs(20));
+    config.min_call_time = Duration::from_millis(100);
+    let a = StudioAdapter::new(config);
+    let others = async {
+        logged(&log, "tools/call inspect_instance", 1).await;
+        let soon = Instant::now() + Duration::from_secs(1);
+        let hung = deadline::within(soon, read(&a, ROUND_TRIP)).await;
+        assert_eq!(hung.unwrap_err().code, ErrorCode::Timeout);
+        let calls = || {
+            let lines = log.lines();
+            lines
+                .iter()
+                .filter(|l| l.starts_with("tools/call "))
+                .count()
+        };
+        let sent = calls();
+        let later = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            read(&a, "Workspace.Baseplate").await
+        };
+        let cue = async {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            // (The later read may have started the next server already.)
+            assert_eq!(calls(), sent, "the run and the later read wait");
+            log.cue();
+        };
+        tokio::join!(run(&a), later, cue)
+    };
+    let (first, (done, later, ())) = tokio::join!(read(&a, ROUND_TRIP), others);
+    assert_eq!(done.unwrap().output.outcome, TestsOutcome::Pass);
+    assert!(first.is_ok() && later.is_ok(), "{first:?} {later:?}");
+    let lines = log.lines();
+    let at = |line: &str| lines.iter().position(|l| l == line).unwrap();
+    let last = |line: &str| lines.iter().rposition(|l| l == line).unwrap();
+    assert!(
+        at("answered late inspect_instance") < at("asked to start"),
+        "{lines:?}"
+    );
+    for read in ["inspect_instance", "search_game_tree"] {
+        let sent = last(&format!("tools/call {read}"));
+        assert!(sent > at("play stopped"), "{read}: {lines:?}");
+    }
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+/// A run whose time is over before it has Studio to itself starts nothing, and those that came
+/// after it go on at once: the call it waited for is still out.
+#[tokio::test]
+async fn a_run_that_gives_up_waiting_holds_nobody_up() {
+    let log = LogDir::new();
+    let mut config = world_config(
+        "normal,answer_late=1:inspect_instance:cue",
+        &log,
+        Duration::from_secs(20),
+    );
+    config.min_call_time = Duration::from_millis(100);
+    let a = StudioAdapter::new(config);
+    let others = async {
+        logged(&log, "tools/call inspect_instance", 1).await;
+        let soon = Instant::now() + Duration::from_millis(600);
+        let later = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            read(&a, "Workspace.Baseplate").await
+        };
+        let (cut, later) = tokio::join!(deadline::within(soon, run(&a)), later);
+        assert!(later.is_ok(), "{later:?}");
+        let err = cut.unwrap_err();
+        assert_eq!((err.code, reason(&err)), (ErrorCode::Timeout, "deadline"));
+        assert!(err.retriable, "nothing was started");
+        assert_eq!(log.count("answered late inspect_instance"), 0);
+        log.cue();
+    };
+    let (first, ()) = tokio::join!(read(&a, ROUND_TRIP), others);
+    assert!(first.is_ok(), "{first:?}");
+    assert_eq!(log.count("asked to start"), 0);
     a.shutdown().await;
 }
 

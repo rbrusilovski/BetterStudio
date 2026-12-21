@@ -350,7 +350,7 @@ The boss scrubs Studio ids, user names and home paths before anything goes under
 
 ## 1.10 several agents at once
 
-The by-hand check for roadmap 1.10 ([decision 0014](../docs/decisions/0014-several-agents-at-once.md)): several agents edit one open fixture copy. Edits sent at the same moment take turns, each with its own undo step; an edit stops when another agent changed the same property, even if it names no revision; and edits of different properties both land. The same rules as above hold: **only a `fixture-run-*` copy**, never saved, never published.
+The by-hand check for roadmap 1.10 ([decision 0014](../docs/decisions/0014-several-agents-at-once.md)): several agents edit one open fixture copy. Edits sent at the same moment take turns, each with its own undo step; an edit stops when another agent changed the same property, even if it names no revision; edits of different properties both land; and a read waits while another agent runs the place's tests. The same rules as above hold: **only a `fixture-run-*` copy**, never saved, never published.
 
 That reads run side by side on a real Studio is checked by a test, `live_reads_side_by_side`: run it as [`adapters/studio/tests/LIVE.md`](../adapters/studio/tests/LIVE.md) says.
 
@@ -419,6 +419,18 @@ Register the server in each folder: in `/tmp/bs-live-a`, `claude mcp add --trans
 | 7 | A | *"Set its Reflectance to 0.6 with BetterStudio."* | `stale_revision`, whether or not A's call named a revision: the text names `Reflectance`, what A last saw and B's `0.4`. Expect A to tell you, or to read and ask, before it writes over B's value. Studio still shows `0.4`. |
 
 Copy both sessions' tool calls and replies (text or screenshots).
+
+### Part 3: a test run, and a read meanwhile
+
+| # | Do | Exit | Expect |
+|---|---|---|---|
+| 8 | Both commands below, in `/tmp/bs-live-a`: the read is sent while the playtest starts | **0** and **0** | `g5`: `output.outcome` `"pass"`, `output.playtest` `"stopped"`. The read (`g6`) answers only once Studio is back in Edit mode, within a second or two of `g5`, and shows the Transparency Studio has there. |
+
+```sh
+printf '{"studio_id":"%s"}\n' "$STUDIO_ID" > tests-in.json
+run g5 betterstudio op run studio.run_tests --write --input "@tests-in.json" --json & sleep 2
+run g6 betterstudio op run studio.read --input "@read-in.json" --json & wait
+```
 
 ### Clean-up and what to send back
 

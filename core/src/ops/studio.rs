@@ -9,6 +9,7 @@
 use std::future::Future;
 
 use betterstudio_adapter_studio::connection::deadline;
+use betterstudio_adapter_studio::errors::tests_cut_short;
 use betterstudio_adapter_studio::probe::ProbePart;
 use betterstudio_adapter_studio::{
     ProbeReport, ReadOutput, ReadRequest, RunTestsOutput, RunTestsRequest, SetPropertiesOutput,
@@ -305,8 +306,9 @@ impl Handler for StudioRunTests {
             side_effects: SideEffects::ChangesProject,
             duration: DurationClass::Seconds,
             cost: "Takes over that Studio for a few seconds: one playtest started and stopped, and \
-                   two execute_luau calls, the first of which adds one undo waypoint. Other \
-                   operations wait for it meanwhile. A dry run calls nothing.",
+                   two execute_luau calls, the first of which adds one undo waypoint. Waits its \
+                   turn behind the live edits and test runs there, at most 17 s; other operations \
+                   wait for it meanwhile. A dry run calls nothing.",
             needs_editor: true,
             deadline_seconds: Some(50),
         }
@@ -330,9 +332,19 @@ impl Handler for StudioRunTests {
             });
         }
         let host = ctx.daemon().studio();
+        let stopping = ctx.daemon().shutdown();
+        // A playtest takes the whole Studio over, so it takes its turn like an edit (decision 0014
+        // rule 4). A dry run calls nothing, so it waits for nobody.
+        let turn = (!ctx.dry_run()).then(|| ctx.edit_turn(&input.studio_id));
+        let turn = match turn.transpose() {
+            Err(_) if stopping.is_requested() => return Err(tests_cut_short(&input.studio_id)),
+            turn => turn?,
+        };
         let done = host.run(host.adapter().run_tests(&input, ctx.dry_run()))??;
+        let mut warnings = done.warnings;
+        warnings.extend(turn.and_then(|turn| turn.warning()));
         Ok(Outcome {
-            warnings: done.warnings,
+            warnings,
             ..Outcome::output(done.output)
         })
     }

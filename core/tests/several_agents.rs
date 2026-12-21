@@ -1,6 +1,6 @@
-//! Several agents at once (roadmap 1.10, decision 0014), through the daemon: live edits in one
-//! Studio take turns in the order they came, reads don't wait for them, and what one agent changed
-//! is never overwritten by another that hasn't heard of it. One session per agent, against the
+//! Several agents at once (roadmap 1.10, decision 0014), through the daemon: live edits and test
+//! runs in one Studio take turns in the order they came, reads wait only for a test run, and what
+//! one agent changed is never overwritten by another that hasn't heard of it. One session per agent, against the
 //! fake Studio MCP server, which keeps an edit running until the test gives its cue
 //! (`answer_late=1:execute_luau:cue`): by then the test has seen who is in line.
 //!
@@ -27,6 +27,8 @@ use support::harness::{Harness, LOGIC_SOURCE, Options, ROUND_TRIP, SCRIPT, STUDI
 /// The line the fake logs for each write template it gets, and when it answers a held one.
 const TEMPLATE: &str = "luau set_properties";
 const ANSWERED: &str = "answered late execute_luau";
+/// The line it logs for every call that runs Luau.
+const LUAU: &str = "tools/call execute_luau";
 
 /// One agent: its own session on the shared project and Studio.
 struct Agent<'a> {
@@ -73,6 +75,15 @@ impl<'a> Agent<'a> {
             extra["expected_revision"] = json!(expected);
         }
         self.run("studio.set_properties", extra)
+    }
+}
+
+impl Agent<'_> {
+    /// Runs the place's own tests (`studio.run_tests`, roadmap 1.9).
+    fn test(&self, dry_run: bool) -> OperationResult {
+        let input = json!({ "studio_id": STUDIO });
+        let extra = json!({ "input": input, "dry_run": dry_run });
+        self.run("studio.run_tests", extra).0
     }
 }
 
@@ -153,6 +164,42 @@ fn one_at_a_time(h: &Harness, n: usize) {
     let marks = lines.iter().map(String::as_str);
     let marks: Vec<&str> = marks.filter(|l| [TEMPLATE, ANSWERED].contains(l)).collect();
     assert_eq!(marks, [TEMPLATE, ANSWERED].repeat(n), "{lines:#?}");
+}
+
+/// The tests ran, and passed.
+fn passed(result: &OperationResult) {
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    let output = result.output.as_ref().unwrap();
+    assert_eq!(output["outcome"], "pass", "{result:#?}");
+    assert_eq!(output["playtest"], "stopped", "{result:#?}");
+}
+
+/// `n` playtests ran, one after the other, and from its start until it had stopped Studio got no
+/// call but the test run's own.
+fn alone(h: &Harness, n: usize) {
+    let own = [
+        "tools/call list_roblox_studios",
+        "tools/call execute_luau",
+        "tools/call start_stop_play",
+    ];
+    let lines = h.log.lines();
+    let (mut playing, mut runs) = (false, 0);
+    for line in lines.iter().map(String::as_str) {
+        let foreign = line == TEMPLATE || line.starts_with("tools/call ") && !own.contains(&line);
+        assert!(!playing || !foreign, "{line} in a playtest: {lines:#?}");
+        match line {
+            "asked to start" => {
+                assert!(!playing, "two at once: {lines:#?}");
+                playing = true;
+            }
+            "play stopped" => {
+                playing = false;
+                runs += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!((playing, runs), (false, n), "{lines:#?}");
 }
 
 fn size() -> Value {
@@ -380,7 +427,7 @@ fn a_probe_that_runs_luau_waits_its_turn() {
     );
     let lines = h.log.lines();
     let answered = lines.iter().position(|l| l == ANSWERED).unwrap();
-    let luau = lines.iter().rposition(|l| l == "tools/call execute_luau");
+    let luau = lines.iter().rposition(|l| l == LUAU);
     assert!(answered < luau.unwrap(), "{lines:#?}");
     h.finish();
 
@@ -419,26 +466,128 @@ fn a_probe_that_runs_luau_waits_its_turn() {
     h.finish();
 }
 
-/// Rule 5: once the daemon is stopping, an edit still in line is refused at once, and the one that
-/// has the turn finishes.
+/// The fixture's marker shows only once the place's own Luau is read, which takes the turn: a place
+/// that just took a copy's name is no place to run tests in (0013 rule 3).
+#[test]
+fn a_probe_that_has_read_the_place_says_whether_tests_can_run_there() {
+    let h = Harness::new("normal,marker=my-game/1", &[]);
+    let tests = |input: Value| {
+        let (report, _) = h.run("studio.probe", input);
+        report.output.unwrap()["operations"][3].clone()
+    };
+    assert_eq!(tests(json!({}))["status"], "ready");
+    let named = tests(json!({ "studio_id": STUDIO }));
+    assert_eq!(named["operation"], "studio.run_tests");
+    assert_eq!(named["reason"], "not_a_fixture", "{named}");
+    h.finish();
+}
+
+/// Rule 5: once the daemon is stopping, an edit still in line is refused at once, and so is a test
+/// run, which says so in its own words (0013 rule 4). The one that has the turn finishes.
 #[test]
 fn stopping_the_daemon_refuses_the_edits_still_in_line() {
     let h = first_edit_held();
-    let (a, b) = (Agent::new(&h), Agent::new(&h));
+    let (a, b, c) = (Agent::new(&h), Agent::new(&h), Agent::new(&h));
     a.read();
-    let (first, second) = std::thread::scope(|s| {
+    let (first, second, tests) = std::thread::scope(|s| {
         let first = hold(s, &a, json!({ "Transparency": 0.5 }), None);
         let second = s.spawn(|| b.edit(json!({ "Reflectance": 0.5 }), None).0);
-        in_line(&h, 2);
+        let tests = s.spawn(|| c.test(false));
+        in_line(&h, 3);
         h.dispatcher.state().shutdown().request();
-        // It answers while the first still runs.
-        let second = second.join().unwrap();
+        // They answer while the first still runs.
+        let (second, tests) = (second.join().unwrap(), tests.join().unwrap());
         h.log.cue();
-        (first.join().unwrap(), second)
+        (first.join().unwrap(), second, tests)
     });
     no_turn(&second, ErrorCode::NotConnected);
+    let error = &tests.errors[0];
+    assert_eq!(error.code, ErrorCode::CapabilityUnavailable, "{tests:#?}");
+    let details = error.details.as_ref().unwrap();
+    assert_eq!(details["reason"], "daemon_stopping", "{tests:#?}");
     landed(&first);
     one_at_a_time(&h, 1);
+    alone(&h, 0);
+    h.finish();
+}
+
+/// Rule 4: a test run waits its turn like an edit, and then has Studio to itself until its playtest
+/// is over, because the running game could answer a read. A dry run starts nothing, so it waits for
+/// nobody.
+#[test]
+fn a_test_run_takes_its_turn_and_then_has_studio_to_itself() {
+    let h = Harness::new(
+        "normal,start_ms=300,answer_late=1:execute_luau:cue,answer_late=*:execute_luau:20",
+        &[],
+    );
+    let [a, b, c, d] = [(); 4].map(|()| Agent::new(&h));
+    a.read();
+    c.read();
+    let (first, tests, last, seen) = std::thread::scope(|s| {
+        let first = hold(s, &a, json!({ "Transparency": 0.5 }), None);
+        let planned = d.test(true);
+        assert_eq!(planned.output.unwrap()["outcome"], "not_run");
+        let tests = s.spawn(|| b.test(false));
+        in_line(&h, 2);
+        let last = s.spawn(|| c.edit(json!({ "Reflectance": 0.5 }), None).0);
+        in_line(&h, 3);
+        assert_eq!(h.log.count("tools/call list_roblox_studios"), 0);
+        h.log.cue();
+        logged(&h, "asked to start", 1);
+        let seen = d.read_output();
+        let [first, tests, last] = [first, tests, last].map(|t| t.join().unwrap());
+        (first, tests, last, seen)
+    });
+    landed(&first);
+    passed(&tests);
+    landed(&last);
+    assert_eq!(seen["properties"]["Transparency"], 0.5);
+    alone(&h, 1);
+    let lines = h.log.lines();
+    let edits: Vec<usize> = (0..lines.len()).filter(|n| lines[*n] == TEMPLATE).collect();
+    let started = lines.iter().position(|l| l == "asked to start").unwrap();
+    assert_eq!(edits.len(), 2);
+    assert!(edits[0] < started && started < edits[1], "{lines:#?}");
+    h.finish();
+}
+
+/// Rule 4: two agents that run the tests at the same moment both get their answer, one after the
+/// other. The playtest of one is never taken for a person's, nor stopped by the other.
+#[test]
+fn two_test_runs_at_once_go_one_after_the_other() {
+    let h = first_edit_held();
+    let (a, b, c) = (Agent::new(&h), Agent::new(&h), Agent::new(&h));
+    a.read();
+    std::thread::scope(|s| {
+        let first = hold(s, &a, json!({ "Transparency": 0.5 }), None);
+        let runs = [&b, &c].map(|agent| s.spawn(|| agent.test(false)));
+        in_line(&h, 3);
+        h.log.cue();
+        landed(&first.join().unwrap());
+        for run in runs {
+            passed(&run.join().unwrap());
+        }
+    });
+    alone(&h, 2);
+    h.finish();
+}
+
+/// Rule 5: a test run whose turn doesn't come is refused like an edit, and starts nothing.
+#[test]
+fn a_test_run_whose_turn_doesnt_come_starts_nothing() {
+    let deadlines = [
+        ("studio.run_tests", Duration::from_secs(3)),
+        ("studio.set_properties", Duration::from_secs(6)),
+    ];
+    let h = Harness::new("write_hang", &deadlines);
+    let (a, b) = (Agent::new(&h), Agent::new(&h));
+    a.read();
+    let tests = std::thread::scope(|s| {
+        hold(s, &a, json!({ "Transparency": 0.5 }), None);
+        b.test(false)
+    });
+    no_turn(&tests, ErrorCode::Timeout);
+    alone(&h, 0);
     h.finish();
 }
 
@@ -879,11 +1028,12 @@ fn rampage(agent: &Agent<'_>, steps: usize, seed: u64, first: usize) -> (Vec<Eve
 }
 
 /// One storm: four agents, each with its own session, read and edit one instance at random, all at
-/// once. Then every edit is replayed in the order of its revision. Returns how many edits landed
-/// and how many were refused.
+/// once, while a fifth runs the place's tests. Then every edit is replayed in the order of its
+/// revision. Returns how many edits landed and how many were refused.
 fn storm(seed: u64) -> (usize, usize) {
     const AGENTS: usize = 4;
     const STEPS: usize = 12;
+    const RUNS: usize = 3;
     // Slow enough that edits land between a read's two calls, and reads while an edit runs.
     let slow = "normal,answer_late=*:execute_luau:4,answer_late=*:search_game_tree:6";
     let h = Harness::new(slow, &[]);
@@ -898,6 +1048,8 @@ fn storm(seed: u64) -> (usize, usize) {
             })
         });
         let agents: Vec<_> = agents.collect();
+        let tester = Agent::new(h);
+        (0..RUNS).for_each(|_| passed(&tester.test(false)));
         let done = agents.into_iter().map(|a| a.join().unwrap());
         done.collect::<Vec<_>>()
     });
@@ -949,25 +1101,27 @@ fn storm(seed: u64) -> (usize, usize) {
     for (property, value) in states.last().unwrap() {
         assert_eq!(now["properties"][property], *value, "seed {seed}");
     }
+    let sent = h.log.count(TEMPLATE);
+    assert_eq!(sent, edits.len(), "seed {seed}: each sent once");
+    // No two calls that run Luau overlap, the test runs' own included.
     let lines = h.log.lines();
-    let marks: Vec<&String> = lines
-        .iter()
-        .filter(|l| [TEMPLATE, ANSWERED].contains(&l.as_str()))
-        .collect();
-    assert_eq!(marks.len(), 2 * edits.len(), "seed {seed}: each sent once");
-    let in_turn = |pair: &[&String]| pair[0] == TEMPLATE && pair[1] == ANSWERED;
+    let marks = lines.iter().map(String::as_str);
+    let marks: Vec<&str> = marks.filter(|l| [LUAU, ANSWERED].contains(l)).collect();
+    let in_turn = |pair: &[&str]| pair == [LUAU, ANSWERED];
     assert!(marks.chunks(2).all(in_turn), "seed {seed}: two overlapped");
+    alone(&h, RUNS);
     h.finish();
     (edits.len(), refused)
 }
 
 /// Rules 1, 3, 4 and 7 under load: four agents read and edit one instance at random, all at once,
-/// none ever naming a revision.
+/// none ever naming a revision, and a fifth runs the place's tests.
 ///
 /// - No edit replaces a value its agent hadn't seen, unless it had been told that it changed.
 /// - Every read shows the instance as it was at the revision it gives, or with the edit then
 ///   running: never half of one and half of another, never an old value under a new revision.
 /// - Every edit that lands is sent once, no two at a time, and the last ones are what is there.
+/// - Every test run passes, and nothing else reaches Studio while its playtest is on.
 ///
 /// `BETTERSTUDIO_STORM_SEED` runs one storm with a seed of your own.
 #[test]

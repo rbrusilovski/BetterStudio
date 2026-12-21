@@ -229,7 +229,7 @@ impl Context<'_> {
 /// How long a live edit has to wait before its result says so.
 const LONG_WAIT: Duration = Duration::from_secs(1);
 
-/// A Studio's edit turn (decision 0014 rule 4). Hold it for as long as the edit runs.
+/// A Studio's edit turn (decision 0014 rule 4). Hold it for as long as the edit or test run goes.
 #[derive(Debug)]
 pub struct EditTurn<'a> {
     _turn: Turn<'a, String>,
@@ -241,8 +241,8 @@ impl EditTurn<'_> {
     pub fn warning(&self) -> Option<Warning> {
         (self.waited >= LONG_WAIT).then(|| Warning {
             message: format!(
-                "This waited {:.1} s for its turn: live edits in one Studio go one at a time, and \
-                 another was running.",
+                "This waited {:.1} s for its turn: live edits and test runs in one Studio go one at \
+                 a time, and another was running.",
                 self.waited.as_secs_f64()
             ),
             resource: None,
@@ -275,8 +275,8 @@ fn no_edit_turn(why: NoTurn, studio_id: &str, waited: Duration) -> OperationErro
         NoTurn::TimedOut => (
             ErrorCode::Timeout,
             format!(
-                "another live edit in this Studio was still running after {:.1} s, so this one was \
-                 never sent: live edits in one Studio go one at a time, in the order they came. \
+                "another live edit or test run in this Studio was still going after {:.1} s, so this \
+                 one was never sent: they go one at a time in a Studio, in the order they came. \
                  Send it again; if that keeps happening, studio.probe says whether Studio still \
                  answers",
                 waited.as_secs_f64()
