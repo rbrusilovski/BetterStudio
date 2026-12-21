@@ -258,12 +258,10 @@ impl Context<'_> {
     /// sent again: `timeout`, or `not_connected` once the daemon is stopping.
     pub fn edit_turn(&self, studio_id: &str) -> Result<EditTurn<'_>, OperationError> {
         let arrived = Instant::now();
-        let until = crate::deadline::current()
-            .map(|end| arrived + end.saturating_duration_since(arrived) / 3);
         let turn = self
             .daemon
             .edit_turns()
-            .take(studio_id.to_string(), until)
+            .take(studio_id.to_string(), crate::deadline::turn_ends())
             .map_err(|why| no_edit_turn(why, studio_id, arrived.elapsed()))?;
         Ok(EditTurn {
             _turn: turn,

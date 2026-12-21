@@ -16,10 +16,11 @@ use std::time::{Duration, Instant};
 
 use betterstudio_core::session::Session;
 use betterstudio_protocol::{
-    ChangeState, ConflictReason, ConflictReport, ErrorCode, OperationResult, Revision, Status,
+    ChangeState, ConflictReason, ConflictReport, ErrorCode, NextOperation, OperationResult,
+    Revision, Status,
 };
 use serde_json::{Value, json};
-use support::harness::{Harness, ROUND_TRIP, STUDIO};
+use support::harness::{Harness, LOGIC_SOURCE, Options, ROUND_TRIP, SCRIPT, STUDIO};
 
 /// The line the fake logs for each write template it gets, and when it answers a held one.
 const TEMPLATE: &str = "luau set_properties";
@@ -415,5 +416,149 @@ fn stopping_the_daemon_refuses_the_edits_still_in_line() {
     );
     landed(&first);
     one_at_a_time(&h, 1);
+    h.finish();
+}
+
+// ----- Script files (rules 9 and 10) -----
+
+/// A script file's revision for this text.
+fn revision_of(text: &str) -> Revision {
+    betterstudio_adapter_filesystem::file_revision(text.as_bytes())
+}
+
+impl Agent<'_> {
+    fn write_script(
+        &self,
+        path: &str,
+        content: &str,
+        expected: Option<&str>,
+        wait: u32,
+    ) -> (OperationResult, Duration) {
+        let mut extra = json!({ "input": {
+            "studio_id": STUDIO, "path": path, "content": content, "wait_seconds": wait,
+        } });
+        if let Some(text) = expected {
+            extra["expected_revision"] = json!(revision_of(text));
+        }
+        self.run("sync.write_script", extra)
+    }
+}
+
+/// A harness whose project's sync tool carries [`SCRIPT`] into Studio.
+fn synced(scenario: &str, deadlines: &[(&str, Duration)]) -> Harness {
+    Harness::with(Options {
+        scenario,
+        deadlines,
+        sync: true,
+        ..Options::default()
+    })
+}
+
+fn on_disk(h: &Harness, path: &str) -> String {
+    std::fs::read_to_string(h.folder().join(path)).unwrap()
+}
+
+/// Rule 9: while one agent's script write waits for Studio to answer its check, another agent
+/// writes another file of the same project without waiting for it.
+#[test]
+fn script_writes_to_different_files_dont_wait_for_each_other() {
+    const OTHER: &str = "scripts/ServerScriptService/Other.luau";
+    let h = synced("normal,answer_late=1:script_read:1500", &[]);
+    let (a, b) = (Agent::new(&h), Agent::new(&h));
+    let ((slow, _), (quick, took)) = std::thread::scope(|s| {
+        let other = s.spawn(|| {
+            logged(&h, "tools/call script_read", 1);
+            b.write_script(OTHER, "return 1\n", None, 0)
+        });
+        let text = format!("-- A\n{LOGIC_SOURCE}");
+        let slow = a.write_script(SCRIPT, &text, Some(LOGIC_SOURCE), 5);
+        (slow, other.join().unwrap())
+    });
+    assert_eq!(quick.changes[0].state, ChangeState::Written, "{quick:#?}");
+    assert_eq!(on_disk(&h, OTHER), "return 1\n");
+    assert!(took < Duration::from_secs(1), "it waited: {took:?}");
+    assert_eq!(slow.changes[0].state, ChangeState::Integrated, "{slow:#?}");
+    h.finish();
+}
+
+/// Rule 9: the same file, by either spelling. The write that has the turn hangs on Studio; the
+/// other gives up on time with nothing written, and may be sent again.
+#[test]
+fn a_script_write_whose_turn_doesnt_come_writes_nothing() {
+    let deadlines = [("sync.write_script", Duration::from_secs(3))];
+    let h = synced("normal,never_answer=1:script_read", &deadlines);
+    let (a, b) = (Agent::new(&h), Agent::new(&h));
+    let spelled = if cfg!(any(windows, target_os = "macos")) {
+        SCRIPT.to_uppercase().replace(".LUAU", ".luau")
+    } else {
+        SCRIPT.to_string()
+    };
+    let ((held, _), (refused, took)) = std::thread::scope(|s| {
+        let refused = s.spawn(|| {
+            logged(&h, "tools/call script_read", 1);
+            b.write_script(&spelled, "-- B\n", Some(LOGIC_SOURCE), 0)
+        });
+        let held = a.write_script(SCRIPT, "-- A\n", Some(LOGIC_SOURCE), 0);
+        (held, refused.join().unwrap())
+    });
+    let error = &refused.errors[0];
+    assert_eq!(error.code, ErrorCode::Timeout, "{refused:#?}");
+    assert_eq!(error.details.as_ref().unwrap()["reason"], "file_turn");
+    assert!(
+        error.retriable && refused.changes.is_empty(),
+        "{refused:#?}"
+    );
+    assert!(took >= Duration::from_secs(1), "a third of 3 s: {took:?}");
+    assert!(took < Duration::from_millis(1700), "{took:?}");
+    assert_eq!(held.changes[0].state, ChangeState::Written, "{held:#?}");
+    assert_eq!(on_disk(&h, SCRIPT), "-- A\n");
+    h.finish();
+}
+
+/// Rule 10: agent A's text is on disk and waiting for the sync tool when agent B, which read it
+/// there, writes its own. Studio only ever gets B's. A is told that the file moved on, not that a
+/// person edited the script in Studio, and A's late answer doesn't hide what B's write reached.
+#[test]
+fn a_script_write_replaced_while_it_waits_says_the_file_moved_on() {
+    let h = synced("normal,sync_delay_ms=700", &[]);
+    let (a, b) = (Agent::new(&h), Agent::new(&h));
+    let (mine, theirs) = (
+        format!("-- A\n{LOGIC_SOURCE}"),
+        format!("-- B\n{LOGIC_SOURCE}"),
+    );
+    let ((replaced, took), (last, _)) = std::thread::scope(|s| {
+        let last = s.spawn(|| {
+            while on_disk(&h, SCRIPT) != mine {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            b.write_script(SCRIPT, &theirs, Some(&mine), 10)
+        });
+        let replaced = a.write_script(SCRIPT, &mine, Some(LOGIC_SOURCE), 10);
+        (replaced, last.join().unwrap())
+    });
+    assert_eq!(last.changes[0].state, ChangeState::Integrated, "{last:#?}");
+    assert_eq!(replaced.status, Status::PartiallyApplied, "{replaced:#?}");
+    assert_eq!(replaced.changes[0].state, ChangeState::Written);
+    let report = ConflictReport::of_error(&replaced.errors[0]).unwrap();
+    assert_eq!(report.reason, ConflictReason::FileChanged, "{report:#?}");
+    assert_eq!(report.cause.as_deref(), Some("while_waiting"));
+    assert_eq!(report.expected_revision, Some(revision_of(&mine)));
+    assert_eq!(report.current_revision, Some(revision_of(&theirs)));
+    assert_eq!(report.next.operation, NextOperation::SyncReadScript);
+    assert!(
+        !replaced.errors[0]
+            .message
+            .contains("edited the script in Studio")
+    );
+    assert!(took < Duration::from_secs(5), "no use waiting on: {took:?}");
+    let (status, _) = b.run("sync.status", json!({ "input": {} }));
+    let files = &status.output.as_ref().unwrap()["scripts"]["files"];
+    let script = files
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == SCRIPT);
+    assert_eq!(script.unwrap()["last_state"], "integrated", "{status:#?}");
     h.finish();
 }

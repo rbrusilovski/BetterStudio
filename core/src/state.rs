@@ -117,7 +117,8 @@ impl DaemonState {
     }
 
     /// What the daemon remembers about script files: last states, its own pending writes and
-    /// each project's write lock (decision 0009 rules 8, 9 and 11). In memory only.
+    /// whose turn it is to write each file (decision 0009 rules 8, 9 and 11, decision 0014 rule
+    /// 9). In memory only.
     pub fn scripts(&self) -> &ScriptMemory {
         &self.scripts
     }

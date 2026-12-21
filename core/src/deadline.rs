@@ -18,6 +18,13 @@ pub fn current() -> Option<Instant> {
     END.with(Cell::get)
 }
 
+/// When a third of the time left is used up: how long an operation waits for its turn at most, so
+/// that what remains is enough to run in (decision 0014 rules 5 and 9). `None` outside any phase.
+pub fn turn_ends() -> Option<Instant> {
+    let now = Instant::now();
+    current().map(|end| now + end.saturating_duration_since(now) / 3)
+}
+
 /// Runs `f` with its phase ending at `end`, or at the current phase's end if that is sooner,
 /// and restores the current phase afterwards (even if `f` panics).
 pub fn within<R>(end: Instant, f: impl FnOnce() -> R) -> R {
@@ -42,9 +49,13 @@ mod tests {
     #[test]
     fn phases_nest_and_are_restored() {
         assert_eq!(current(), None);
-        let outer = Instant::now() + Duration::from_secs(10);
+        assert_eq!(turn_ends(), None);
+        let outer = Instant::now() + Duration::from_secs(9);
         within(outer, || {
             assert_eq!(current(), Some(outer));
+            let left = outer - turn_ends().unwrap();
+            assert!(left <= Duration::from_secs(6), "{left:?}");
+            assert!(left > Duration::from_millis(5900), "{left:?}");
             within(outer + Duration::from_secs(5), || {
                 assert_eq!(current(), Some(outer), "never outlasts the outer phase");
             });
