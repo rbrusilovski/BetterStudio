@@ -10,6 +10,7 @@ use betterstudio_protocol::{OperationError, SessionId};
 use crate::ops::studio::StudioHost;
 use crate::ops::sync::memory::ScriptMemory;
 use crate::session::SessionTable;
+use crate::turns::Turns;
 
 /// The daemon's version, as `daemon.status` and the handshake report it.
 pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -75,6 +76,7 @@ pub struct DaemonState {
     shutdown: ShutdownFlag,
     studio: StudioHost,
     scripts: ScriptMemory,
+    edit_turns: Arc<Turns<String>>,
 }
 
 impl DaemonState {
@@ -91,6 +93,9 @@ impl DaemonState {
         let shutdown = ShutdownFlag::default();
         let table = Arc::clone(&sessions);
         shutdown.on_request(move || table.stop());
+        let edit_turns = Arc::new(Turns::default());
+        let turns = Arc::clone(&edit_turns);
+        shutdown.on_request(move || turns.close());
         // The daemon's run is its Studio adapter's run (decision 0010 rule 17): one source of
         // truth, so a revision's `<run>` and the `welcome`'s `daemon_run` can never disagree.
         let daemon_run = studio.adapter().run_id();
@@ -102,6 +107,7 @@ impl DaemonState {
             shutdown,
             studio,
             scripts: ScriptMemory::default(),
+            edit_turns,
         }
     }
 
@@ -114,6 +120,12 @@ impl DaemonState {
     /// each project's write lock (decision 0009 rules 8, 9 and 11). In memory only.
     pub fn scripts(&self) -> &ScriptMemory {
         &self.scripts
+    }
+
+    /// Whose turn it is to edit in each Studio, by `studio_id` (decision 0014 rule 4). An
+    /// operation takes its turn with [`Context::edit_turn`](crate::registry::Context::edit_turn).
+    pub fn edit_turns(&self) -> &Turns<String> {
+        &self.edit_turns
     }
 
     /// Stops the daemon for the project session `id`, only if it is the only session open

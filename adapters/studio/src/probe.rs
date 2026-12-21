@@ -191,6 +191,20 @@ pub fn parse_studios(text: &str) -> Option<Vec<StudioInstance>> {
 impl StudioAdapter {
     /// Runs the capability probe. Never fails as a whole: each part carries its own error.
     pub async fn probe(&self, studio_id: Option<&str>) -> ProbeReport {
+        self.probe_unless(studio_id, None).await
+    }
+
+    /// [`Self::probe`] of `studio_id` without its Luau, for a probe whose turn to run any there
+    /// didn't come (decision 0014 rule 5): `why` stands where that Studio's details would.
+    pub async fn probe_without_luau(&self, studio_id: &str, why: OperationError) -> ProbeReport {
+        self.probe_unless(Some(studio_id), Some(why)).await
+    }
+
+    async fn probe_unless(
+        &self,
+        studio_id: Option<&str>,
+        no_luau: Option<OperationError>,
+    ) -> ProbeReport {
         let connection = self.connection();
         let server = match connection.server_info().await {
             Ok(info) => info,
@@ -223,7 +237,10 @@ impl StudioAdapter {
             Some(_) if !contract.allows(Feature::ProbeBuild) => Some(ProbePart::err(
                 errors::feature_off(Feature::ProbeBuild, &contract),
             )),
-            Some(id) => Some(self.studio_details(id).await),
+            Some(id) => Some(match no_luau {
+                Some(why) => ProbePart::err(why),
+                None => self.studio_details(id).await,
+            }),
         };
 
         let probe_reason =

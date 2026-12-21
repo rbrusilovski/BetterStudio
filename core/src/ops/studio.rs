@@ -25,7 +25,9 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.add(StudioSetProperties);
 }
 
-/// The daemon's Studio adapter and the runtime its handlers wait on. Created with the daemon;
+/// The daemon's Studio adapter and the runtime its handlers wait on. Handlers of several agents run
+/// side by side; those that edit a Studio take its turn first
+/// ([`Context::edit_turn`], decision 0014 rule 4). Created with the daemon;
 /// Studio's server starts only when a `studio.*` operation first needs it (0007 rule 1).
 pub struct StudioHost {
     adapter: StudioAdapter,
@@ -111,7 +113,8 @@ impl Handler for StudioProbe {
             side_effects: SideEffects::ReadOnly,
             duration: DurationClass::Seconds,
             cost: "Starts Studio's MCP server if it isn't running. With a studio_id, one \
-                   execute_luau call, which adds one undo waypoint in that Studio; without, none.",
+                   execute_luau call, which adds one undo waypoint in that Studio and waits its \
+                   turn behind any live edit there, at most 10 s; without, none.",
             needs_editor: false,
             deadline_seconds: Some(30),
         }
@@ -123,8 +126,24 @@ impl Handler for StudioProbe {
         input: ProbeInput,
     ) -> Result<Outcome<ProbeReport>, OperationError> {
         let host = ctx.daemon().studio();
-        let report = host.run(host.adapter().probe(input.studio_id.as_deref()))?;
-        Ok(Outcome::output(report))
+        let Some(studio_id) = &input.studio_id else {
+            return Ok(Outcome::output(host.run(host.adapter().probe(None))?));
+        };
+        // Reading a Studio's build runs Luau in it, so it takes that Studio's turn (0014 rule 4).
+        let (report, warning) = match ctx.edit_turn(studio_id) {
+            Ok(turn) => {
+                let report = host.run(host.adapter().probe(Some(studio_id)))?;
+                (report, turn.warning())
+            }
+            Err(why) => {
+                let report = host.run(host.adapter().probe_without_luau(studio_id, why))?;
+                (report, None)
+            }
+        };
+        Ok(Outcome {
+            warnings: warning.into_iter().collect(),
+            ..Outcome::output(report)
+        })
     }
 }
 
@@ -144,8 +163,9 @@ impl Handler for StudioRead {
             version: 2,
             description: "Reads one instance's properties by dot path in a named Studio, records \
                           them as the baseline later writes are checked against, and returns its \
-                          revision. When anything changed since the last read, lists each changed \
-                          property with its value before and after (changed_properties); with \
+                          revision. When anything changed since you last read or edited it, lists \
+                          each changed property with its value before and after \
+                          (changed_properties), whoever changed it; with \
                           since_revision, lists what changed since that revision instead, or says \
                           since_revision_unknown when this daemon run no longer holds it. A path \
                           that names more than one instance is refused. On an instance whose last \
@@ -166,7 +186,8 @@ impl Handler for StudioRead {
         input: ReadRequest,
     ) -> Result<Outcome<ReadOutput>, OperationError> {
         let host = ctx.daemon().studio();
-        let (output, warnings) = host.run(host.adapter().read_reporting(&input))??;
+        let agent = ctx.project_session()?.revisions();
+        let (output, warnings) = host.run(host.adapter().read_for(&input, agent))??;
         Ok(Outcome {
             warnings,
             ..Outcome::output(output)
@@ -188,8 +209,10 @@ impl Handler for StudioSetProperties {
             name: "studio.set_properties",
             version: 2,
             description: "Sets properties of one instance read with studio.read in this run, \
-                          checking conflicts per property: stops with stale_revision if anyone \
-                          changed a property it sets since expected_revision, and otherwise \
+                          checking conflicts per property: stops with stale_revision if anyone, \
+                          another agent included, changed a property it sets since \
+                          expected_revision (left out: since you last read or edited the \
+                          instance in this session), and otherwise \
                           writes on the current revision and names it in rebased_from \
                           (conflict_scope \"instance\" stops on any change to the instance); \
                           reports per property whether it was applied and confirmed by an \
@@ -197,7 +220,9 @@ impl Handler for StudioSetProperties {
                           Refuses a script's Source or LinkedSource with permission_denied: \
                           a script's source is changed by writing its file with \
                           sync.write_script, which the project's sync tool carries into Studio. \
-                          Changes the open place; never saves it.",
+                          Live edits in one Studio go one at a time, in the order they came: \
+                          this waits its turn, at most 20 s, then fails with timeout and nothing \
+                          sent. Changes the open place; never saves it.",
             side_effects: SideEffects::ChangesProject,
             duration: DurationClass::Instant,
             cost: "One execute_luau call, which adds one undo waypoint in that Studio, plus two \
@@ -214,15 +239,21 @@ impl Handler for StudioSetProperties {
         input: SetPropertiesRequest,
     ) -> Result<Outcome<SetPropertiesOutput>, OperationError> {
         let host = ctx.daemon().studio();
+        let adapter = host.adapter();
+        let agent = ctx.project_session()?.revisions();
+        // What the edit is based on is settled when it arrives, before it waits for its turn: what
+        // lands meanwhile counts as a change (decision 0014 rules 4 and 7).
+        let arrival = adapter.arrive(&input.studio_id, &input.path, agent);
+        let turn = ctx.edit_turn(&input.studio_id)?;
         let expected = ctx.request().expected_revision.as_ref();
-        let written = host.run(
-            host.adapter()
-                .set_properties(&input, expected, ctx.dry_run()),
-        )?;
+        let written =
+            host.run(adapter.set_properties_for(&input, expected, &arrival, ctx.dry_run()))?;
+        let mut warnings = written.warnings;
+        warnings.extend(turn.warning());
         Ok(Outcome {
             output: Some(written.output),
             changes: written.changes,
-            warnings: written.warnings,
+            warnings,
             errors: written.errors,
             revision_before: written.revision_before,
             revision_after: written.revision_after,
