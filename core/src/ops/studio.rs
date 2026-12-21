@@ -236,8 +236,8 @@ impl Handler for StudioSetProperties {
             side_effects: SideEffects::ChangesProject,
             duration: DurationClass::Instant,
             cost: "One execute_luau call, which adds one undo waypoint in that Studio, plus two \
-                   inspect_instance calls (before, and the readback after), up to four when \
-                   other agents' reads overtake the readback. A dry run, or a \
+                   inspect_instance calls (before, and the readback after), up to six when \
+                   other agents' reads overtake them. A dry run, or a \
                    write naming Source or LinkedSource, calls nothing.",
             needs_editor: true,
             deadline_seconds: Some(60),

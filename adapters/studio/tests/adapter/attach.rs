@@ -439,8 +439,8 @@ async fn attach_a_server_that_dies_of_being_asked_isnt_started_for_ever() {
     let report = a.probe(Some(STUDIO)).await;
     let error = report.studio.expect("it was asked for").error;
     assert_eq!(error.expect("unknown").code, ErrorCode::NotConnected);
-    // Waiting for it to attach, its list, and twice for its details.
-    assert_eq!(a.server_starts(), 4);
+    // Waiting for it to attach, twice; its list; and twice for its details.
+    assert_eq!(a.server_starts(), 5);
     a.shutdown().await;
     log.assert_all_gone();
 
@@ -474,27 +474,32 @@ async fn attach_a_server_that_dies_of_being_asked_isnt_started_for_ever() {
 }
 
 /// 0014 rule 2, "old answers don't pass for new ones": agent B's read is told that no Studio is
-/// connected, and hears it only after agent A's later read got its answer. B's read fails, and
-/// nothing is forgotten of a Studio that has been heard from since.
+/// connected, and hears it only after that Studio was heard from again, by agent A's later read or
+/// in a probe's list. B's read fails, and nothing is forgotten.
 #[tokio::test]
 async fn attach_an_old_answer_forgets_no_studio_heard_from_since() {
-    let log = LogDir::new();
-    let scenario = "normal,no_studio_connected_on_call=3,answer_late=2:inspect_instance:cue";
-    let a = adapter(scenario, &log);
-    let first = read(&a).await;
-    let request = read_request();
-    let later = async {
-        logged(&log, "tools/call inspect_instance", 2).await;
-        let seen = read(&a).await;
-        log.cue();
-        seen
-    };
-    let (old, later) = tokio::join!(a.read(&request), later);
-    let error = old.unwrap_err();
-    assert_eq!(error.details.unwrap()["reply"], "no_studio_connected");
-    assert_eq!(later.revision, first.revision);
-    assert!(baseline_kept(&a), "it answered since");
-    finish(a, &log, 0).await;
+    for probes in [false, true] {
+        let log = LogDir::new();
+        let scenario = "normal,no_studio_connected_on_call=3,answer_late=2:inspect_instance:cue";
+        let a = adapter(scenario, &log);
+        let first = read(&a).await;
+        let request = read_request();
+        let later = async {
+            logged(&log, "tools/call inspect_instance", 2).await;
+            if probes {
+                let listed = a.probe(None).await.instances.value.unwrap();
+                assert_eq!(listed[0].studio_id, STUDIO);
+            } else {
+                assert_eq!(read(&a).await.revision, first.revision);
+            }
+            log.cue();
+        };
+        let (old, ()) = tokio::join!(a.read(&request), later);
+        let error = old.unwrap_err();
+        assert_eq!(error.details.unwrap()["reply"], "no_studio_connected");
+        assert!(baseline_kept(&a), "it was heard from since");
+        finish(a, &log, 0).await;
+    }
 }
 
 /// The same when the Studio was heard from through another server: a probe's list, without any
@@ -544,6 +549,28 @@ async fn attach_a_wait_that_loses_its_server_goes_on_with_the_next() {
     assert_eq!(again.revision, first.revision);
     assert!(baseline_kept(&a));
     assert_eq!(a.server_starts(), 3);
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+/// The server goes away between two looks at its list: the next one is waited for as long as if it
+/// were the first, not only for what is left of that time.
+#[tokio::test]
+async fn attach_a_server_that_takes_anothers_place_gets_its_own_time() {
+    let log = LogDir::new();
+    let mut config = world_config("normal,attach_after_ms=2000", &log, Duration::from_secs(5));
+    config.attach_wait = Duration::from_secs(3);
+    let a = StudioAdapter::new(config);
+    let gone = async {
+        logged(&log, "tools/call list_roblox_studios", 1).await;
+        // The next server's Studio attaches more than 3 s after the wait began.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        kill_server(&a).await;
+    };
+    let (report, ()) = tokio::join!(a.probe(Some(STUDIO)), gone);
+    let studio = report.studio.expect("it was asked for");
+    assert!(studio.error.is_none(), "{:?}", studio.error);
+    assert_eq!(a.server_starts(), 2);
     a.shutdown().await;
     log.assert_all_gone();
 }

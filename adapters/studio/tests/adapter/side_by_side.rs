@@ -13,6 +13,7 @@ use betterstudio_adapter_studio::connection::{
     CallError, Connection, ConnectionConfig, LaunchCommand, LaunchPlan, Stage, deadline,
 };
 use betterstudio_adapter_studio::errors::from_call_error;
+use betterstudio_adapter_studio::probe::PROBE_LUAU;
 use betterstudio_adapter_studio::test_support::call;
 use betterstudio_adapter_studio::{ReadRequest, StudioAdapter, StudioTool, ToolReply};
 use betterstudio_protocol::{ErrorCode, Status};
@@ -245,6 +246,67 @@ async fn side_by_side_a_tool_list_that_never_comes_leaves_the_calls_that_wait() 
     let (patient, ()) = tokio::join!(list(&c), others);
     assert!(patient.expect("its answer").text.contains(STUDIO));
     assert_eq!(log.count("tools/list"), 3);
+    assert!(c.shutdown().await.exited);
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn side_by_side_a_server_given_up_on_under_another_request_is_replaced() {
+    // Rule 2: a call runs out of time while another request has the connection's lock, because it
+    // waits for the server's new tool list. Nobody can let the server go just then, so the next
+    // request does, and starts another.
+    let log = LogDir::new();
+    let scenario = "list_changed,never_answer=1:list_roblox_studios,answer_late=2:tools/list:cue";
+    let c = connection(scenario, &log);
+    c.contract().await.unwrap();
+    let news = async {
+        // The first request that has heard the news waits for the list until the cue.
+        while log.count("tools/list") < 2 {
+            c.contract().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let hung = async {
+        ran_out(hurried(list(&c)).await);
+        logged(&log, "tools/list", 2).await;
+        log.cue();
+    };
+    tokio::join!(news, hung);
+    assert!(inspect(&c).await.is_ok());
+    assert_eq!(c.starts(), 2);
+    assert!(c.shutdown().await.exited);
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn side_by_side_luau_waits_for_the_server_that_replaced_the_one_it_waited_on() {
+    // Rule 2, "Luau waits for its Studio": it waits for the first server to list the Studio. That
+    // answer comes on the test's cue, after another call ran out of time there, so the Luau goes to
+    // the next server, and only once that one lists the Studio too.
+    let log = LogDir::new();
+    let scenario = "normal,answer_late=1:list_roblox_studios:cue,never_answer=1:inspect_instance";
+    let c = connection(scenario, &log);
+    let luau = json!({ "studio_id": STUDIO, "datamodel_type": "Edit", "code": PROBE_LUAU });
+    let luau = call(
+        &c,
+        StudioTool::ExecuteLuau,
+        luau.as_object().unwrap().clone(),
+    );
+    let beside = async {
+        logged(&log, LIST, 1).await;
+        ran_out(hurried(inspect(&c)).await);
+        log.cue();
+    };
+    let (answer, ()) = tokio::join!(luau, beside);
+    assert!(answer.unwrap().text.contains("probe/1"));
+    assert_eq!(c.starts(), 2);
+    let lines = log.lines();
+    let second = lines.iter().rposition(|l| l == "started").unwrap();
+    let calls = lines[second..]
+        .iter()
+        .filter(|l| l.starts_with("tools/call "));
+    let calls: Vec<&String> = calls.collect();
+    assert_eq!(calls, [LIST, "tools/call execute_luau"], "{lines:#?}");
     assert!(c.shutdown().await.exited);
     log.assert_all_gone();
 }

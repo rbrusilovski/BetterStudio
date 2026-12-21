@@ -756,6 +756,41 @@ async fn in_doubt_a_cut_off_write_whose_studio_was_dropped_is_settled_by_its_rec
     log.assert_all_gone();
 }
 
+/// The Studio's baselines go while the recovery runs, so the write's record is on the lost list by
+/// the time a readback finds everything it sent. That settles it all the same: a write reported
+/// `verified` is on no list.
+#[tokio::test]
+async fn in_doubt_a_write_that_was_lost_during_its_recovery_is_settled_by_it() {
+    let log = LogDir::new();
+    // Calls 1 and 2: the read. 3: the write's check. 4: its template, which lands late. 5: the
+    // recovery's first readback, which finds the old value. 6: another read, answered as with
+    // Studio's server off. Then the second readback finds the value sent.
+    let scenario = "write_lands_late,no_studio_connected_on_call=6";
+    let mut config = world_config(scenario, &log, Duration::from_secs(5));
+    config.second_readback_after = Duration::from_secs(2);
+    config.recovery_budget = Duration::from_secs(10);
+    let a = StudioAdapter::new(config);
+    let (first, _) = read(&a).await;
+    let meanwhile = async {
+        while log.count("tools/call inspect_instance") < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let gone = a.read(&read_request(STUDIO)).await.unwrap_err();
+        assert_eq!(gone.code, ErrorCode::NotConnected);
+        assert_eq!(a.revisions().lost().count(), 1);
+    };
+    let request = transparency(0.5);
+    let write = a.set_properties(&request, Some(&first.revision), false);
+    let (cut, ()) = tokio::join!(write, meanwhile);
+    let cut = checked(cut, false);
+    assert_eq!(states(&cut), [ChangeState::Verified], "{cut:#?}");
+    assert_eq!(a.revisions().lost().count(), 0, "{cut:#?}");
+    assert_eq!(log.count(LUAU_WRITE), 1);
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
 #[tokio::test]
 async fn in_doubt_a_cut_off_write_whose_studio_was_dropped_stays_lost_when_its_recovery_cant_settle_it()
  {

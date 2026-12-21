@@ -838,32 +838,114 @@ async fn agents_an_edit_whose_readback_is_lost_leaves_what_a_read_found_since() 
 
 #[tokio::test]
 async fn agents_an_edit_of_a_part_that_moved_forgets_nothing_that_was_read_since() {
-    // Rule 3, for an edit: a person renames the part while A's template is on its way, and agent B
-    // reads it under its new name. Studio then refuses A's template, since nothing is at the old
-    // path. What B has read is newer than that, so it stays, and B can edit.
+    // Rule 3, for an edit: a person renames the part while A's edit looks at it, or while its
+    // template is on its way, and agent B reads it under its new name. Then nothing is found at the
+    // old path. What B has read is newer than that, so it stays, and B can edit.
     const RENAMED: &str = "Workspace.FixtureLab.Renamed";
-    let log = LogDir::new();
-    let scenario = format!("normal,work_late=1:execute_luau:cue,renamed={ROUND_TRIP}:{RENAMED}");
-    let a = adapter(&scenario, &log);
-    let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
-    read(&a, &one).await;
-    let edit = transparency(0.5);
-    let beside = async {
-        logged(&log, "tools/call execute_luau", 1).await;
-        let seen = read_at(&a, &two, RENAMED).await;
-        log.cue();
-        seen
+    for (late, sent, cause) in [
+        ("2:inspect_instance", INSPECT, "instance_gone"),
+        ("1:execute_luau", "tools/call execute_luau", "not_found"),
+    ] {
+        let log = LogDir::new();
+        let scenario = format!("normal,work_late={late}:cue,renamed={ROUND_TRIP}:{RENAMED}");
+        let a = adapter(&scenario, &log);
+        let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
+        read(&a, &one).await;
+        let edit = transparency(0.5);
+        let beside = async {
+            logged(&log, sent, if sent == INSPECT { 2 } else { 1 }).await;
+            let seen = read_at(&a, &two, RENAMED).await;
+            log.cue();
+            seen
+        };
+        let (refused, seen) = tokio::join!(write(&a, &one, &edit, None), beside);
+        let report = conflict(&refused);
+        assert_eq!(report.reason, ConflictReason::InstanceReplaced);
+        assert_eq!(report.cause.as_deref(), Some(cause));
+        let request = SetPropertiesRequest {
+            path: RENAMED.into(),
+            ..transparency(0.25)
+        };
+        let arrival = a.arrive(STUDIO, RENAMED, &two);
+        let theirs = a.set_properties_for(&request, Some(&seen.revision), &arrival, false);
+        landed(&theirs.await);
+        a.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn agents_an_edits_look_that_saw_a_value_taken_back_since_looks_again() {
+    // Rule 3, for the look an edit makes before it sends. A person tries another Transparency while
+    // agent A's edit looks, and takes it back; agent B's later read finds what is recorded already.
+    // A's look is the older one, so the edit looks again and goes ahead: if it sets that property,
+    // and if it sets another and stops at any change to the instance.
+    let reflectance = edit("Reflectance", PropertyValue::Number(0.5));
+    let whole = SetPropertiesRequest {
+        conflict_scope: Some(ConflictScope::Instance),
+        ..reflectance
     };
-    let (refused, seen) = tokio::join!(write(&a, &one, &edit, None), beside);
-    let report = conflict(&refused);
-    assert_eq!(report.reason, ConflictReason::InstanceReplaced);
-    assert_eq!(report.cause.as_deref(), Some("not_found"));
-    let request = SetPropertiesRequest {
-        path: RENAMED.into(),
-        ..transparency(0.25)
-    };
-    let arrival = a.arrive(STUDIO, RENAMED, &two);
-    let theirs = a.set_properties_for(&request, Some(&seen.revision), &arrival, false);
-    landed(&theirs.await);
-    a.shutdown().await;
+    for edit in [transparency(0.5), whole] {
+        let log = LogDir::new();
+        let scenario = format!(
+            "normal,answer_late=2:inspect_instance:cue,\
+             person_edit_at=2:{ROUND_TRIP}:Transparency=0.7,\
+             person_edit_at=3:{ROUND_TRIP}:Transparency=0"
+        );
+        let a = adapter(&scenario, &log);
+        let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
+        let first = read(&a, &one).await.revision;
+        let beside = async {
+            inspects(&log, 2).await;
+            read(&a, &two).await;
+            log.cue();
+        };
+        let (edited, ()) = tokio::join!(write(&a, &one, &edit, None), beside);
+        let written = landed(&edited);
+        assert!(edited.warnings.is_empty(), "{edited:#?}");
+        assert_eq!(history(&a), [first, written], "and nothing in between");
+        a.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn agents_an_edits_look_that_is_overtaken_every_time_changes_nothing_on_record() {
+    // The same, three times in a row: each of A's looks sees the other value, and B's read after it
+    // finds it taken back. What B saw stays. An edit of another property goes ahead on it; one of
+    // Transparency stops, since it can't be sure, and B can go on.
+    for (edit, lands) in [
+        (edit("Reflectance", PropertyValue::Number(0.5)), true),
+        (transparency(0.5), false),
+    ] {
+        let log = LogDir::new();
+        let tried: String = (1..=3)
+            .map(|look| {
+                let (his, hers) = (2 * look, 2 * look + 1);
+                format!(
+                    ",answer_late={his}:inspect_instance:cue,\
+                     person_edit_at={his}:{ROUND_TRIP}:Transparency=0.7,\
+                     person_edit_at={hers}:{ROUND_TRIP}:Transparency=0"
+                )
+            })
+            .collect();
+        let a = adapter(&format!("normal{tried}"), &log);
+        let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
+        let first = read(&a, &one).await.revision;
+        let beside = async {
+            for look in 1..=3 {
+                inspects(&log, 2 * look).await;
+                read(&a, &two).await;
+                log.cue();
+            }
+        };
+        let (edited, ()) = tokio::join!(write(&a, &one, &edit, None), beside);
+        if lands {
+            assert_eq!(history(&a), [first, landed(&edited)]);
+        } else {
+            let report = conflict(&edited);
+            assert_eq!(report.cause.as_deref(), Some("inspect"), "{report:#?}");
+            assert_eq!(history(&a), [first]);
+            landed(&write(&a, &two, &transparency(0.25), None).await);
+        }
+        a.shutdown().await;
+    }
 }

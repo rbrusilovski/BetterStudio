@@ -643,10 +643,10 @@ impl StudioAdapter {
             if back.state == RecoveryState::Settled {
                 // Independent inspection confirmed every change (0005 R7, 0007 rule 9).
                 let mut revisions = self.revisions();
+                revisions.settle(sid, key);
                 let (at, found) = (target.path, &seen.properties);
                 if revisions.newer(sid, key, at, found, seen.mark).is_some() {
-                    // Another agent's read settled this write with what it saw since, which is
-                    // newer (decision 0014 rule 3).
+                    // What another agent's read found since is newer (decision 0014 rule 3).
                     draft.warn(
                         None,
                         format!(
@@ -663,11 +663,6 @@ impl StudioAdapter {
                         seen.properties.clone(),
                     );
                     draft.outcome.revision_after = Some(observed.revision);
-                    if lost.is_some() {
-                        // The same instance in the same Studio was read back: that settles the
-                        // lost entry this write just made (decision 0010 rule 11).
-                        revisions.take_lost(sid, target.unique_id);
-                    }
                 }
             } else {
                 self.revisions().narrow_in_doubt(sid, key, &unsettled);
@@ -722,10 +717,10 @@ impl StudioAdapter {
         Some(draft.fail(errors::script_source_refused(sid, &request.path, name)))
     }
 
-    /// Looks at an instance that a write has just changed, again if something newer than what it
-    /// saw was recorded meanwhile, at most [`LOOKS`] times (decision 0014 rule 3). Returns the last
-    /// look, and the mark from before it.
-    async fn read_back(
+    /// Looks at an instance for a write, before it sends or after it lands: again if something newer
+    /// than what it saw was recorded meanwhile, at most [`LOOKS`] times (decision 0014 rule 3).
+    /// Returns the last look, and the mark from before it.
+    async fn look_for_write(
         &self,
         studio_id: &str,
         path: &str,
@@ -735,14 +730,14 @@ impl StudioAdapter {
         loop {
             looks += 1;
             let mark = self.revisions().mark();
-            let back = self.inspect_through(studio_id, path).await;
-            let overtaken = back.as_ref().is_ok_and(|back| {
-                let (at, found) = (&back.path, &back.properties);
+            let seen = self.inspect_through(studio_id, path).await;
+            let overtaken = seen.as_ref().is_ok_and(|seen| {
+                let (at, found) = (&seen.path, &seen.properties);
                 let newer = self.revisions().newer(studio_id, key, at, found, mark);
                 newer.is_some()
             });
             if !overtaken || looks == LOOKS {
-                return (back, mark);
+                return (seen, mark);
             }
         }
     }
@@ -957,13 +952,17 @@ impl StudioAdapter {
             return draft.fail(errors::feature_off(Feature::SetProperties, &contract));
         }
 
+        // Is the instance at the path still the one that was read, with the read's values?
+        let look = self.look_for_write(sid, &tracked.path, &key);
+        let (now, looked_at) = in_phase(send_end, look).await;
+
         // What the check before sending found: the instance replaced, or a written property
         // changed. Decision 0011 rule 9: the baseline (and its history) is dropped only if the
         // instance is still at the revision this write looked at; if another write moved it
         // meanwhile, nothing is dropped and rule 6's check runs at the current revision.
         let found = |found: &dyn Fn(&errors::Conflicted) -> OperationError| -> OperationError {
             let mut revisions = self.revisions();
-            match revisions.drop_if_still_at(sid, &key, &looked) {
+            match revisions.drop_if_still_at(sid, &key, &looked, looked_at) {
                 Ok(_) => found(&subject),
                 Err(WriteBlocked::Moved { revision }) => {
                     let subject = errors::Conflicted {
@@ -980,8 +979,7 @@ impl StudioAdapter {
             }
         };
 
-        // Is the instance at the path still the one that was read, with the read's values?
-        let now = match in_phase(send_end, self.inspect(sid, &tracked.path)).await {
+        let now = match now {
             Ok(now) => now,
             Err(e) => {
                 let gone = e
@@ -1047,7 +1045,9 @@ impl StudioAdapter {
             };
             let mut built_on = current.clone();
             if current == looked {
-                if !others.is_empty() {
+                // Not when a later look found them as they were: this one is older, so it isn't
+                // recorded (decision 0014 rule 3).
+                if !others.is_empty() && !revisions.recorded_since(sid, &key, looked_at) {
                     // The live map is the observed revision's baseline, except that each
                     // property this write sets keeps its baseline value, so the template still
                     // checks it against what this run last saw (rule 7).
@@ -1265,7 +1265,7 @@ impl StudioAdapter {
 
         // An independent readback: what it confirms is verified (0005 R7, 0007 rule 11).
         let mut readback_baseline = None;
-        let (back, mark) = self.read_back(sid, &now.path, &key).await;
+        let (back, mark) = self.look_for_write(sid, &now.path, &key).await;
         match back {
             Ok(back) if back.unique_id.as_deref() == Some(uid.as_str()) => {
                 for (i, step) in steps.iter().enumerate() {

@@ -673,21 +673,27 @@ impl Revisions {
     /// instance replaced or a written property changed, which drops the baseline (and its
     /// history) only if the instance is still at `looked`, the revision the write looked at
     /// (decision 0011 rule 9). If another write moved it meanwhile, nothing is dropped:
-    /// [`WriteBlocked::Moved`] with the current revision.
+    /// [`WriteBlocked::Moved`] with the current revision. Nor is anything when a look was recorded
+    /// since `mark`, from before that check: it is the newer one (decision 0014 rule 3).
     pub fn drop_if_still_at(
         &mut self,
         studio_id: &str,
         key: &InstanceKey,
         looked: &Revision,
+        mark: u64,
     ) -> Result<bool, WriteBlocked> {
         if let Some(t) = self.tracked.get(&(studio_id.to_string(), key.clone()))
             && t.in_doubt.is_none()
             && !self.write_in_flight(studio_id, key)
-            && t.revision != *looked
         {
-            return Err(WriteBlocked::Moved {
-                revision: t.revision.clone(),
-            });
+            if t.revision != *looked {
+                return Err(WriteBlocked::Moved {
+                    revision: t.revision.clone(),
+                });
+            }
+            if t.recorded_at() > mark {
+                return Ok(false);
+            }
         }
         self.drop_unless_busy(studio_id, key)
     }
@@ -884,6 +890,17 @@ impl Revisions {
             record
                 .properties
                 .retain(|p| unsettled.contains(&p.property));
+        }
+    }
+
+    /// Everything that a cut-off write of `key` sent was found in Studio, so its record goes: from
+    /// the instance, or from the lost list if the instance was forgotten meanwhile.
+    pub fn settle(&mut self, studio_id: &str, key: &InstanceKey) {
+        if let Some(t) = self.tracked.get_mut(&(studio_id.to_string(), key.clone())) {
+            t.in_doubt = None;
+        }
+        if let InstanceKey::UniqueId(uid) = key {
+            self.take_lost(studio_id, uid);
         }
     }
 
@@ -1604,16 +1621,25 @@ mod tests {
         let mut r = Revisions::new();
         let looked = r.observe("s1", uid("a"), "p", "Part", props(0.0)).revision;
         let moved = r.record_write("s1", &uid("a"), props(0.5)).unwrap();
+        let mark = r.mark();
         assert_eq!(
-            r.drop_if_still_at("s1", &uid("a"), &looked),
+            r.drop_if_still_at("s1", &uid("a"), &looked, mark),
             Err(WriteBlocked::Moved {
                 revision: moved.clone()
             })
         );
         assert_eq!(r.history("s1", &uid("a")).len(), 2, "nothing dropped");
-        assert_eq!(r.drop_if_still_at("s1", &uid("a"), &moved), Ok(true));
+        // Nor when a look was recorded since the write's own began, though it found nothing new.
+        r.observe("s1", uid("a"), "p", "Part", props(0.5));
+        let dropped = r.drop_if_still_at("s1", &uid("a"), &moved, mark);
+        assert_eq!(dropped, Ok(false));
+        assert!(r.current("s1", &uid("a")).is_some());
+        let mark = r.mark();
+        let dropped = r.drop_if_still_at("s1", &uid("a"), &moved, mark);
+        assert_eq!(dropped, Ok(true));
         assert!(r.history("s1", &uid("a")).is_empty());
-        assert_eq!(r.drop_if_still_at("s1", &uid("a"), &moved), Ok(false));
+        let dropped = r.drop_if_still_at("s1", &uid("a"), &moved, mark);
+        assert_eq!(dropped, Ok(false));
     }
 
     // Decision 0014 rule 3: every way a baseline changes counts as overtaking a look that began

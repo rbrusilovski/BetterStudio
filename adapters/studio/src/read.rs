@@ -126,7 +126,8 @@ pub struct ReadOutput {
     pub revision: Revision,
     /// Whether it changed since this session was last given its revision, by a read or by its own
     /// edit; for a session that never was, whether this daemon run had read it before and found
-    /// other values this time (decision 0014 rule 8).
+    /// other values this time (decision 0014 rule 8). Also `true` when nobody can tell
+    /// (`since_revision_unknown`).
     pub changed_since_last_read: bool,
     /// The properties that changed, sorted by name, each with its value before and after
     /// (decision 0011 rule 11). Without `since_revision`: what `changed_since_last_read` is about,

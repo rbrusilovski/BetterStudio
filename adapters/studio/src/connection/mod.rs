@@ -45,6 +45,7 @@ use tokio::task::JoinHandle;
 
 use crate::contract::{self, ContractReport, ToolEntry};
 use crate::errors::ReplyKind;
+use crate::probe::parse_studios;
 use crate::tools::StudioTool;
 pub use launch::{LaunchCommand, LaunchPlan, TargetOs};
 
@@ -415,7 +416,7 @@ pub(crate) struct Answer {
 impl Answer {
     /// Whether this is a list of the open Studios with `studio_id` in it.
     fn lists(&self, studio_id: &str) -> bool {
-        crate::probe::parse_studios(&self.reply.text)
+        parse_studios(&self.reply.text)
             .is_some_and(|list| list.iter().any(|s| s.studio_id == studio_id))
     }
 
@@ -591,10 +592,7 @@ impl Connection {
                 }
             };
             if waits == ATTACH_WAITS {
-                return Err(CallError::Disconnected {
-                    stage: Stage::Initialize,
-                    detail: "it was replaced again while Studio was attaching to it".into(),
-                });
+                return Err(replaced());
             }
             waits += 1;
             match (self.wait_for_attach(held, sid).await, answer) {
@@ -621,14 +619,18 @@ impl Connection {
         held: Option<&Held<'_>>,
         studio_id: &str,
     ) -> Result<(), CallError> {
-        let process = {
-            let mut slot = self.lock_live(Stage::Initialize).await?;
-            Arc::clone(&self.ensure(&mut slot).await?.process)
-        };
-        if process.may_not_be_attached(studio_id, Instant::now()) {
-            // What is asked next says what is wrong, if anything is.
-            let _ = self.wait_for_attach(held, studio_id).await;
+        for _ in 0..ATTACH_WAITS {
+            let process = {
+                let mut slot = self.lock_live(Stage::Initialize).await?;
+                Arc::clone(&self.ensure(&mut slot).await?.process)
+            };
+            if !process.may_not_be_attached(studio_id, Instant::now())
+                || self.wait_for_attach(held, studio_id).await.is_ok()
+            {
+                break;
+            }
         }
+        // What is asked next says what is wrong, if anything is.
         Ok(())
     }
 
@@ -636,13 +638,15 @@ impl Connection {
     /// `attach_wait` and never past the time left in the phase (keeping `min_call_time` for the
     /// call that follows). Returns the last list: it has the Studio, or the Studio has had its time.
     /// `None` if the wait was cut short, because the phase ends, the list can't be read or
-    /// BetterStudio is stopping. An error if the server went away while it was asked.
+    /// BetterStudio is stopping. An error if the server went away or was replaced meanwhile: the
+    /// next one has to be waited for anew.
     async fn wait_for_attach(
         &self,
         held: Option<&Held<'_>>,
         studio_id: &str,
     ) -> Result<Option<Answer>, CallError> {
         let its_time = Instant::now() + self.config.attach_wait;
+        let mut asked: Option<Arc<Process>> = None;
         let latest = deadline::phase_end()
             .map(|end| end.checked_sub(self.config.min_call_time).unwrap_or(end));
         loop {
@@ -653,9 +657,11 @@ impl Connection {
                 Ok(Sent::NotAttached(_)) | Err(_) => return Ok(None),
             };
             if answer.lists(studio_id) {
-                answer.process.attached(studio_id);
-                self.shared.heard_from(studio_id);
                 return Ok(Some(answer));
+            }
+            let first = asked.get_or_insert_with(|| Arc::clone(&answer.process));
+            if !Arc::ptr_eq(first, &answer.process) {
+                return Err(replaced());
             }
             if answer.asked >= its_time {
                 return Ok(Some(answer));
@@ -671,8 +677,9 @@ impl Connection {
         }
     }
 
-    /// Sends one `tools/call` on the live server, starting one if needed, and notes the
-    /// `studio_id` as attached when the reply isn't "No Roblox Studio instances are connected".
+    /// Sends one `tools/call` on the live server, starting one if needed, and notes as attached and
+    /// heard from every Studio that a list names, or the `studio_id` when the reply isn't "No Roblox
+    /// Studio instances are connected".
     /// Holds the lock only to get the server; waits for the answer without it (decision 0014 rule
     /// 1). Unless its operation `held` the connection, it has a share of the gate all that time.
     ///
@@ -745,7 +752,12 @@ impl Connection {
             Ok(Ok(result)) => {
                 let reply = reply_of(&result);
                 let kind = crate::errors::reply_kind(&reply);
-                if let Some(sid) = studio_id
+                if tool == StudioTool::ListRobloxStudios {
+                    for studio in parse_studios(&reply.text).into_iter().flatten() {
+                        process.attached(&studio.studio_id);
+                        self.shared.heard_from(&studio.studio_id);
+                    }
+                } else if let Some(sid) = studio_id
                     && kind != ReplyKind::NoStudioConnected
                 {
                     process.attached(sid);
@@ -1152,6 +1164,14 @@ async fn list_tools(
             input_schema: Value::Object((*t.input_schema).clone()),
         })
         .collect())
+}
+
+/// A call that waited for its Studio to attach to one server, and then has another before it.
+fn replaced() -> CallError {
+    CallError::Disconnected {
+        stage: Stage::Initialize,
+        detail: "it was replaced while Studio was attaching to it".into(),
+    }
 }
 
 /// Whether a server that let a request end in `e` is given up on: it didn't answer in time, or it
