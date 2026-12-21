@@ -62,7 +62,7 @@ The by-hand check for roadmap 1.4 and 1.5 (plan stage 6): the `betterstudio` CLI
 | 5b | `betterstudio op run studio.set_properties --write --input "@set.json" --json` | **0** | `status` `"succeeded"`, `acknowledgement` `"readback"`, one change with `state` `"verified"`, `output.properties[0].readback` `0.5`, and `revision_after` differs from 5a's revision. In Studio, RoundTrip is now half see-through. |
 | 5c | `betterstudio sync status --json` | **0** | `output.instances` holds `Workspace.FixtureLab.RoundTrip` with `revision` equal to 5b's `revision_after`; `output.scripts.state` `"not_available"`. |
 | 6 | `betterstudio op run studio.set_properties --input "@set.json" --json` (no `--write`) | **5** | `status` `"failed"`, `errors[0].code` `"permission_denied"`. Nothing changes in Studio. |
-| 7 | Claude Code, below | n/a | Claude Code lists the five BetterStudio tools, names `scene_change` and `script_change` as the ones that change things, calls `scene_read` and `scene_change`, and the change reads back. |
+| 7 | Claude Code, below | n/a | Claude Code lists the six BetterStudio tools, names `scene_change` and `script_change` as the ones that change things, calls `scene_read` and `scene_change`, and the change reads back. |
 | 8 | Claude Code starts the daemon, below | **0** at 8d | With no daemon running, starting Claude Code makes `betterstudio mcp` start one; after Claude Code exits, `betterstudio daemon status --json` still exits 0 with `outcome` `"running"`: the daemon outlives Claude Code. Record the exit code whatever it is. |
 | 9a | `betterstudio daemon stop --json` | **0** | `outcome` `"stopped"`. (If step 8d exited 3, this exits 3 with `outcome` `"not_running"`; note it and go on.) |
 | 9b | `betterstudio daemon status --json` | **3** | `outcome` `"not_running"`. |
@@ -101,11 +101,11 @@ Expect exit 0, `status` `"succeeded"`, and in `output.studio.value`: `fixture_ve
 
    It prints an `Added …` line. `claude mcp get betterstudio` should show it connected.
 
-2. Start a **new** Claude Code session in the throwaway folder (`claude`). In it, `/mcp` should list `betterstudio` as connected, with five tools.
+2. Start a **new** Claude Code session in the throwaway folder (`claude`). In it, `/mcp` should list `betterstudio` as connected, with six tools.
 
 3. Give it these three prompts, one at a time, approving its BetterStudio tool calls when Claude Code asks:
    1. "List the BetterStudio tools and say which ones change things"
-      Expect: `project`, `scene_read`, `scene_change`, `script_change` and `describe_operation`; it names `scene_change` and `script_change` as the ones that change things (the others are read-only). Script sync itself is checked by [`adapters/filesystem/LIVE.md`](../../adapters/filesystem/LIVE.md).
+      Expect: `project`, `evidence`, `scene_read`, `scene_change`, `script_change` and `describe_operation`; it names `scene_change` and `script_change` as the ones that change things (the others are read-only). Script sync itself is checked by [`adapters/filesystem/LIVE.md`](../../adapters/filesystem/LIVE.md).
    2. "Probe Studio and read Workspace.FixtureLab.RoundTrip"
       Expect: calls to `scene_read` with `studio.probe` and `studio.read`; `Transparency` reads `0.5` (from step 5b).
    3. "Set RoundTrip's Transparency to 0.25 and read it back"
