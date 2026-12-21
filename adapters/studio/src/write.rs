@@ -690,6 +690,37 @@ impl StudioAdapter {
         draft.outcome
     }
 
+    /// A write that can only be refused, whatever Studio holds: its request is malformed, or it sets
+    /// a script's source. The daemon asks before the write waits for its turn (decision 0014 rule
+    /// 4), so that nobody waits to hear what waiting can't change.
+    pub fn refused_unseen(&self, request: &SetPropertiesRequest) -> Option<WriteOutcome> {
+        let mut draft = Draft::new(request);
+        if let Err(e) = check_request(request) {
+            return Some(draft.fail(e));
+        }
+        let sid = request.studio_id.as_str();
+        // A script's Source and LinkedSource are the sync tool's to write (0009 rules 1 and 15),
+        // so they are refused before anything is sent, dry runs included (0007 rules 7, 12, 13).
+        // The names are matched without regard to case, so no spelling of them reaches Studio.
+        let name = request.properties.keys().find(|n| {
+            SCRIPT_SOURCE_PROPERTIES
+                .iter()
+                .any(|p| n.eq_ignore_ascii_case(p))
+        })?;
+        // When the instance is known from this run's read, every change is reported `planned`;
+        // the lookup is the adapter's own memory, not a call to Studio.
+        let known = self.revisions().find_path(sid, &request.path);
+        if let Some((key, tracked)) = known
+            && let InstanceKey::UniqueId(uid) = &key
+            && draft
+                .instance(request, &key, uid, tracked.revision.clone())
+                .is_err()
+        {
+            draft = Draft::new(request);
+        }
+        Some(draft.fail(errors::script_source_refused(sid, &request.path, name)))
+    }
+
     /// Looks at an instance that a write has just changed, again if something newer about it was
     /// recorded meanwhile, at most [`LOOKS`] times (decision 0014 rule 3). Returns the last look,
     /// and the mark from before it.
@@ -755,33 +786,11 @@ impl StudioAdapter {
         unnamed: Unnamed<'_>,
         dry_run: bool,
     ) -> WriteOutcome {
+        if let Some(refused) = self.refused_unseen(request) {
+            return refused;
+        }
         let mut draft = Draft::new(request);
-        if let Err(e) = check_request(request) {
-            return draft.fail(e);
-        }
         let sid = request.studio_id.as_str();
-
-        // A script's Source and LinkedSource are the sync tool's to write (0009 rules 1 and 15),
-        // so they are refused before anything is sent, dry runs included (0007 rules 7, 12, 13).
-        // The names are matched without regard to case, so no spelling of them reaches Studio.
-        if let Some(name) = request.properties.keys().find(|n| {
-            SCRIPT_SOURCE_PROPERTIES
-                .iter()
-                .any(|p| n.eq_ignore_ascii_case(p))
-        }) {
-            // When the instance is known from this run's read, every change is reported
-            // `planned`; the lookup is the adapter's own memory, not a call to Studio.
-            let known = self.revisions().find_path(sid, &request.path);
-            if let Some((key, tracked)) = known
-                && let InstanceKey::UniqueId(uid) = &key
-                && draft
-                    .instance(request, &key, uid, tracked.revision.clone())
-                    .is_err()
-            {
-                draft = Draft::new(request);
-            }
-            return draft.fail(errors::script_source_refused(sid, &request.path, name));
-        }
 
         // An instance in doubt, or with another write to it in flight, is refused first, dry
         // runs included, before any Studio call (decision 0010 rules 4 (a) and 9): no write

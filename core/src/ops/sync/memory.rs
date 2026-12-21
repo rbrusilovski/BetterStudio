@@ -122,6 +122,16 @@ impl ScriptMemory {
             .take((project.clone(), key(path)), Some(until))
     }
 
+    /// Ends every wait for a file's turn: the daemon is stopping (decision 0014 rule 9).
+    pub fn close(&self) {
+        self.file_turns.close();
+    }
+
+    /// How many are in line to write `path`, the one whose turn it is included.
+    pub fn in_line(&self, project: &ProjectId, path: &str) -> usize {
+        self.file_turns.in_line(&(project.clone(), key(path)))
+    }
+
     /// Records the state `path` was seen in.
     pub fn observe(&self, project: &ProjectId, path: &str, seen: Seen) {
         self.projects()

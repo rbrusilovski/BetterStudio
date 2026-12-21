@@ -242,7 +242,7 @@ impl Handler for SyncReadScript {
             }
             Some(studio_id) => {
                 let host = ctx.daemon().studio();
-                match Readback::read(host, studio_id, &script.studio_path) {
+                match Readback::read_through(host, studio_id, &script.studio_path) {
                     Readback::Script(source) => {
                         let too_large = source.source.len() > MAX_TEXT_BYTES;
                         let side = StudioSide {

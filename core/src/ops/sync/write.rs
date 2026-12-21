@@ -35,6 +35,7 @@ use super::scripts::{Readback, behind, code_name, read_relative};
 use crate::ops::studio::StudioHost;
 use crate::permissions::FILE_KIND;
 use crate::registry::{Context, Handler, OperationInfo, Outcome};
+use crate::turns::NoTurn;
 
 /// `sync.write_script`'s deadline before its wait (decision 0010 rule 16): its deadline is this
 /// plus `wait_seconds`.
@@ -43,8 +44,8 @@ const BASE_DEADLINE: Duration = Duration::from_secs(25);
 /// The most the Studio check before the write may take (decision 0010 rule 16).
 const STUDIO_CHECK_TIME: Duration = Duration::from_secs(10);
 
-/// The most a write waits for its file's turn, and never more than a third of the time it has left
-/// (decision 0014 rule 9): the write before it checks Studio for at most [`STUDIO_CHECK_TIME`].
+/// The most a write waits for its file's turn (decision 0014 rule 9): as long as the one before it
+/// may take to check Studio.
 const FILE_TURN_TIME: Duration = STUDIO_CHECK_TIME;
 
 /// How often Studio is read back while waiting (0009 rule 9).
@@ -212,7 +213,7 @@ impl SyncWriteScript {
         let until = crate::deadline::turn_ends().map_or(latest, |end| end.min(latest));
         let turn = memory
             .file_turn(project_id, &resolved.relative, until)
-            .map_err(|_| no_file_turn(&resource, arrived.elapsed()))?;
+            .map_err(|why| no_file_turn(why, &resource, arrived.elapsed()))?;
 
         // Step 2: the file check.
         let expected = ctx.request().expected_revision.as_ref();
@@ -502,7 +503,7 @@ impl SyncWriteScript {
 /// Step 3's read of Studio's copy, given at most [`STUDIO_CHECK_TIME`] (decision 0010 rule 16).
 fn studio_check(host: &StudioHost, studio_id: &str, studio_path: &str) -> Readback {
     crate::deadline::within(Instant::now() + STUDIO_CHECK_TIME, || {
-        Readback::read(host, studio_id, studio_path)
+        Readback::read_through(host, studio_id, studio_path)
     })
 }
 
@@ -540,15 +541,27 @@ fn replaced_since(
 }
 
 /// A write whose file's turn didn't come (decision 0014 rule 9): nothing was written.
-fn no_file_turn(resource: &ResourceRef, waited: Duration) -> OperationError {
-    OperationError {
-        code: ErrorCode::Timeout,
-        message: format!(
-            "another write to this file was still running after {:.1} s, so this one was never \
-             made: writes to one file go one at a time. Check the file (sync.check), then send it \
-             again",
-            waited.as_secs_f64()
+fn no_file_turn(why: NoTurn, resource: &ResourceRef, waited: Duration) -> OperationError {
+    let (code, message) = match why {
+        NoTurn::TimedOut => (
+            ErrorCode::Timeout,
+            format!(
+                "another write to this file was still running after {:.1} s, so this one was \
+                 never made: writes to one file go one at a time. Check the file (sync.check), \
+                 then send it again",
+                waited.as_secs_f64()
+            ),
         ),
+        NoTurn::Closed => (
+            ErrorCode::NotConnected,
+            "the daemon is stopping, so this write, still waiting for its file's turn, was never \
+             made; start the daemon again, check the file (sync.check), then send it again"
+                .to_string(),
+        ),
+    };
+    OperationError {
+        code,
+        message,
         resource: Some(resource.clone()),
         details: Some(json!({
             "reason": "file_turn",

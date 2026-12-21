@@ -247,7 +247,7 @@ impl Handler for SyncCheck {
                         matches: false,
                     },
                     (Some(studio_id), None) => {
-                        let readback = Readback::read(host, studio_id, &script.studio_path);
+                        let readback = Readback::read_through(host, studio_id, &script.studio_path);
                         if let Readback::Failed(err) = &readback
                             && studio_wide(err)
                         {
@@ -274,9 +274,11 @@ impl Handler for SyncCheck {
                             &readback,
                             pending.as_ref(),
                         );
-                        // Clear only the write this check saw: one recorded since is kept.
+                        // Clear only a write whose bytes this check compared with Studio: one that
+                        // landed since the file was read, or was recorded since, is kept.
                         if assessed.matches
                             && let Some(pending) = &pending
+                            && revision.as_ref() == Some(&pending.revision)
                         {
                             memory.clear_write(project_id, &entry.path, &pending.revision);
                         }

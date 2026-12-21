@@ -11,8 +11,9 @@ use betterstudio_adapter_studio::connection::deadline;
 use betterstudio_adapter_studio::probe::ProbePart;
 use betterstudio_adapter_studio::{
     ProbeReport, ReadOutput, ReadRequest, SetPropertiesOutput, SetPropertiesRequest, StudioAdapter,
+    WriteOutcome,
 };
-use betterstudio_protocol::{DurationClass, ErrorCode, OperationError, SideEffects};
+use betterstudio_protocol::{DurationClass, ErrorCode, OperationError, SideEffects, Warning};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio::runtime::Handle;
@@ -244,6 +245,9 @@ impl Handler for StudioSetProperties {
     ) -> Result<Outcome<SetPropertiesOutput>, OperationError> {
         let host = ctx.daemon().studio();
         let adapter = host.adapter();
+        if let Some(refused) = adapter.refused_unseen(&input) {
+            return Ok(edited(refused, None));
+        }
         let agent = ctx.project_session()?.revisions();
         // What the edit is based on is settled when it arrives, before it waits for its turn: what
         // lands meanwhile counts as a change (decision 0014 rules 4 and 7).
@@ -252,17 +256,22 @@ impl Handler for StudioSetProperties {
         let expected = ctx.request().expected_revision.as_ref();
         let written =
             host.run(adapter.set_properties_for(&input, expected, &arrival, ctx.dry_run()))?;
-        let mut warnings = written.warnings;
-        warnings.extend(turn.warning());
-        Ok(Outcome {
-            output: Some(written.output),
-            changes: written.changes,
-            warnings,
-            errors: written.errors,
-            revision_before: written.revision_before,
-            revision_after: written.revision_after,
-            acknowledgement: written.acknowledgement,
-            evidence_ids: Vec::new(),
-        })
+        Ok(edited(written, turn.warning()))
+    }
+}
+
+/// An edit's outcome in the adapter, as the operation's, with a `warning` about its wait, if any.
+fn edited(written: WriteOutcome, warning: Option<Warning>) -> Outcome<SetPropertiesOutput> {
+    let mut warnings = written.warnings;
+    warnings.extend(warning);
+    Outcome {
+        output: Some(written.output),
+        changes: written.changes,
+        warnings,
+        errors: written.errors,
+        revision_before: written.revision_before,
+        revision_after: written.revision_after,
+        acknowledgement: written.acknowledgement,
+        evidence_ids: Vec::new(),
     }
 }

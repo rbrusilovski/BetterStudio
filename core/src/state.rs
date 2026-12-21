@@ -75,7 +75,7 @@ pub struct DaemonState {
     sessions: Arc<SessionTable>,
     shutdown: ShutdownFlag,
     studio: StudioHost,
-    scripts: ScriptMemory,
+    scripts: Arc<ScriptMemory>,
     edit_turns: Arc<Turns<String>>,
 }
 
@@ -93,9 +93,14 @@ impl DaemonState {
         let shutdown = ShutdownFlag::default();
         let table = Arc::clone(&sessions);
         shutdown.on_request(move || table.stop());
+        // Nobody waits in line any more once the daemon is stopping (0014 rules 5 and 9).
         let edit_turns = Arc::new(Turns::default());
-        let turns = Arc::clone(&edit_turns);
-        shutdown.on_request(move || turns.close());
+        let scripts = Arc::new(ScriptMemory::default());
+        let (edits, files) = (Arc::clone(&edit_turns), Arc::clone(&scripts));
+        shutdown.on_request(move || {
+            edits.close();
+            files.close();
+        });
         // The daemon's run is its Studio adapter's run (decision 0010 rule 17): one source of
         // truth, so a revision's `<run>` and the `welcome`'s `daemon_run` can never disagree.
         let daemon_run = studio.adapter().run_id();
@@ -106,7 +111,7 @@ impl DaemonState {
             sessions,
             shutdown,
             studio,
-            scripts: ScriptMemory::default(),
+            scripts,
             edit_turns,
         }
     }

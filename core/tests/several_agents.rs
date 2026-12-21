@@ -425,6 +425,33 @@ fn stopping_the_daemon_refuses_the_edits_still_in_line() {
     h.finish();
 }
 
+/// Rule 4: an edit that can only be refused, whatever Studio holds, needs no turn: while another
+/// edit runs, one of a script's `Source` hears at once what to do instead (0009 rule 15), and one
+/// with nothing in it that it is malformed. Neither is told to send it again.
+#[test]
+fn an_edit_that_can_only_be_refused_doesnt_wait() {
+    let h = first_edit_held();
+    let (a, b) = (Agent::new(&h), Agent::new(&h));
+    a.read();
+    let (first, refused) = std::thread::scope(|s| {
+        let first = hold(s, &a, json!({ "Transparency": 0.5 }), None);
+        let refused = [json!({ "Source": "return 1" }), json!({})].map(|set| b.edit(set, None).0);
+        h.log.cue();
+        (first.join().unwrap(), refused)
+    });
+    landed(&first);
+    for (result, code) in refused
+        .iter()
+        .zip([ErrorCode::PermissionDenied, ErrorCode::InvalidRequest])
+    {
+        assert_eq!(result.errors[0].code, code, "{result:#?}");
+        assert!(!result.errors[0].retriable, "{result:#?}");
+        assert!(result.warnings.is_empty(), "{result:#?}");
+    }
+    one_at_a_time(&h, 1);
+    h.finish();
+}
+
 // ----- Script files (rules 9 and 10) -----
 
 /// A script file's revision for this text.
@@ -517,6 +544,89 @@ fn a_script_write_whose_turn_doesnt_come_writes_nothing() {
     assert!(took < Duration::from_secs(3), "{took:?}");
     assert_eq!(held.changes[0].state, ChangeState::Written, "{held:#?}");
     assert_eq!(on_disk(&h, SCRIPT), "-- A\n");
+    h.finish();
+}
+
+/// Rule 9: once the daemon is stopping, a script write still in line is refused at once, and
+/// nothing is written. The one that has the turn finishes.
+#[test]
+fn stopping_the_daemon_refuses_the_script_writes_still_in_line() {
+    let h = synced("normal,answer_late=1:script_read:cue", &[]);
+    let (a, b) = (Agent::new(&h), Agent::new(&h));
+    let mine = format!("-- A\n{LOGIC_SOURCE}");
+    let (first, second) = std::thread::scope(|s| {
+        let first = s.spawn(|| a.write_script(SCRIPT, &mine, Some(LOGIC_SOURCE), 0).0);
+        logged(&h, "tools/call script_read", 1);
+        let second = s.spawn(|| b.write_script(SCRIPT, "-- B\n", Some(LOGIC_SOURCE), 0).0);
+        let scripts = h.dispatcher.state().scripts();
+        let project = b.session.project_id();
+        wait_until(&h, "in line", || scripts.in_line(project, SCRIPT) == 2);
+        h.dispatcher.state().shutdown().request();
+        // It answers while the first still waits for Studio.
+        let second = second.join().unwrap();
+        h.log.cue();
+        (first.join().unwrap(), second)
+    });
+    let error = &second.errors[0];
+    assert_eq!(error.code, ErrorCode::NotConnected, "{second:#?}");
+    assert_eq!(error.details.as_ref().unwrap()["reason"], "file_turn");
+    assert!(error.retriable && second.changes.is_empty(), "{second:#?}");
+    assert_eq!(first.status, Status::Succeeded, "{first:#?}");
+    assert_eq!(on_disk(&h, SCRIPT), mine);
+    h.finish();
+}
+
+/// Rule 1: calls share the server, so another agent's call can take it down under a script write's
+/// check of Studio (0009 rule 9 step 3). The write looks once more, on a new server, instead of
+/// going ahead unchecked: a person has edited the script in Studio, and that still stops it.
+#[test]
+fn a_script_write_whose_check_is_cut_off_checks_again() {
+    // tools/call 1-3: B's check, whose last answer is held back; 4: A's read, which the server dies
+    // of.
+    let edited = "studio_edit=ServerScriptService.FixtureDoorLogic";
+    let h = synced(
+        &format!("normal,{edited},answer_late=1:script_read:cue,die_on_call=4"),
+        &[],
+    );
+    let (a, b) = (Agent::new(&h), Agent::new(&h));
+    let refused = std::thread::scope(|s| {
+        let write = s.spawn(|| b.write_script(SCRIPT, "-- B\n", Some(LOGIC_SOURCE), 0).0);
+        logged(&h, "tools/call script_read", 1);
+        let input = json!({ "input": { "studio_id": STUDIO, "path": ROUND_TRIP } });
+        assert_eq!(a.run("studio.read", input).0.status, Status::Failed);
+        // The next server holds its first `script_read` too.
+        h.log.cue();
+        write.join().unwrap()
+    });
+    assert_eq!(refused.status, Status::Failed, "{refused:#?}");
+    let report = ConflictReport::of_error(&refused.errors[0]).unwrap();
+    assert_eq!(report.reason, ConflictReason::StudioDiffers, "{report:#?}");
+    assert_eq!(on_disk(&h, SCRIPT), LOGIC_SOURCE, "untouched");
+    h.finish();
+}
+
+/// `sync.check` beside a write (0009 rules 8 and 11): agent B's check has read the file, and waits
+/// for Studio, when agent A's write replaces it. What Studio then shows matches what B had read, not
+/// what A wrote, so the check must not count A's text as delivered: agent C's write, made from A's
+/// revision before the sync tool has caught up, would hear that a person edited the script.
+#[test]
+fn a_check_beside_a_write_doesnt_count_it_as_delivered() {
+    let h = synced("normal,sync_never,answer_late=1:script_read:cue", &[]);
+    let (a, b, c) = (Agent::new(&h), Agent::new(&h), Agent::new(&h));
+    let mine = format!("-- A\n{LOGIC_SOURCE}");
+    std::thread::scope(|s| {
+        let input = json!({ "input": { "studio_id": STUDIO, "paths": [SCRIPT] } });
+        let check = s.spawn(move || b.run("sync.check", input).0);
+        logged(&h, "tools/call script_read", 1);
+        let written = a.write_script(SCRIPT, &mine, Some(LOGIC_SOURCE), 0).0;
+        assert_eq!(written.changes[0].state, ChangeState::Written);
+        h.log.cue();
+        assert_eq!(check.join().unwrap().status, Status::Succeeded);
+    });
+    let next = format!("-- C\n{LOGIC_SOURCE}");
+    let result = c.write_script(SCRIPT, &next, Some(&mine), 0).0;
+    assert_eq!(result.changes[0].state, ChangeState::Written, "{result:#?}");
+    assert_eq!(on_disk(&h, SCRIPT), next);
     h.finish();
 }
 
