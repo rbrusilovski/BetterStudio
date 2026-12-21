@@ -57,6 +57,8 @@ claude mcp add --transport stdio betterstudio -- betterstudio mcp --project <abs
 
 Check it with `claude mcp get betterstudio` (or `claude mcp list`), and inside Claude Code with `/mcp`. Remove it with `claude mcp remove betterstudio`. The server starts the BetterStudio daemon if none is running; the daemon keeps running after Claude Code exits, until `betterstudio daemon stop` (also when `betterstudio mcp` itself started it: seen on Windows on 2026-12-20 with Claude Code 2.1.334; [`sdk/cli/LIVE.md`](../sdk/cli/LIVE.md) step 8 checks it).
 
+**On Windows, start the daemon yourself before an unattended run whose output goes through a pipe** (`betterstudio daemon start`, then for example `claude -p "…" | …`). This holds for every client. A daemon that the server starts keeps that pipe open, so the program reading it waits until the daemon stops, long after the agent has finished (seen on 2026-12-20 with Claude Code 2.1.334).
+
 ## Register the MCP server in Codex
 
 Codex starts `betterstudio mcp` the same way. Put it in the **game's own** Codex configuration, the file `.codex/config.toml` in the game folder (source: Codex's MCP documentation, `https://learn.chatgpt.com/docs/extend/mcp.md?surface=cli`, read on 2026-12-20):
