@@ -61,7 +61,7 @@ pub fn from_call_error(e: &CallError) -> OperationError {
         CallError::Timeout { stage, after } => error(
             ErrorCode::Timeout,
             format!(
-                "Studio's MCP server didn't answer {} within {} s; BetterStudio stopped it and will start it again on the next request.",
+                "Studio's MCP server didn't answer {} within {} s. BetterStudio starts a new one for the next request, unless this one is still answering others.",
                 stage_name(*stage),
                 after.as_secs()
             ),

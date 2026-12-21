@@ -51,8 +51,17 @@
 //!   the instance at `path` in the world just before the server answers that path's `n`th
 //!   `inspect_instance` in this process, counted from 1, and the fake logs `person edited <path>
 //!   <property>`. A value that parses as a number is one; anything else is a string, with each
-//!   `;` written for `, ` (so `Size=4;1;2` is `"4, 1, 2"`). A scenario may add sync options after commas (roadmap
-//!   1.6, see below):
+//!   `;` written for `, ` (so `Size=4;1;2` is `"4, 1, 2"`). For roadmap 1.10 (calls that overlap), a
+//!   scenario may add `answer_late=<n>:<tool>:<ms>` (repeatable): the `n`th `tools/call` of that
+//!   tool in this process, counted from 1, is worked out at once and answered `ms` later, while
+//!   the fake goes on answering other calls, as Studio's own server does; it logs `answered late
+//!   <tool>` just before that answer goes out. And `never_answer=<n>:<tool>` (repeatable): that
+//!   call is worked out and never answered, while others are; it logs `never answered <tool>`. Both
+//!   take `tools/list` as a `<tool>` too.
+//!   `work_late=<n>:<tool>:<ms>` (repeatable) is a call Studio only gets to `ms` after it arrived:
+//!   it is worked out then, on the world as it is then, and logs `worked late <tool>`; meanwhile
+//!   the fake goes on. `slow_start_ms=<n>` waits before it answers `initialize`. A scenario may
+//!   add sync options after commas (roadmap 1.6, see below):
 //!   `sync_delay_ms=<n>`, `sync_never`, `studio_edit=<path>` (repeatable),
 //!   `studio_edit_at=<n>:<path>` (repeatable), `script_read_fail_from=<n>`,
 //!   `script_read_missing` (the tool is absent from the tool list) and
@@ -179,7 +188,8 @@ fn main() {
         let text = std::fs::read_to_string(&p).expect("read the --replay file");
         serde_json::from_str::<Value>(&text).expect("parse the --replay file")
     });
-    let mut fake = Fake::new(scenario, log, replay);
+    let (later, events) = std::sync::mpsc::channel();
+    let mut fake = Fake::new(scenario, log, replay, later.clone());
     fake.log("started");
     fake.log(&format!("pid {}", std::process::id()));
     fake.load_state(state);
@@ -191,16 +201,24 @@ fn main() {
     if let Some(file) = sync {
         fake.start_sync(&file);
     }
-    let stdin = std::io::stdin();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if let Ok(msg) = serde_json::from_str::<Value>(&line)
+                && later.send(Event::Message(msg)).is_err()
+            {
+                return;
+            }
         }
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-            continue;
+        let _ = later.send(Event::Closed);
+    });
+    for event in events {
+        let go_on = match event {
+            Event::Message(msg) => fake.handle(&msg),
+            Event::Late(msg) => fake.work(&msg),
+            Event::Closed => break,
         };
-        if !fake.handle(&msg) {
+        if !go_on {
             return;
         }
     }
@@ -208,6 +226,16 @@ fn main() {
     if fake.scenario == "ignore_stdin_close" {
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
+}
+
+/// What the fake handles, one at a time, in the order it comes.
+enum Event {
+    /// A message from stdin.
+    Message(Value),
+    /// A `tools/call` that `work_late` put off, whose time has come.
+    Late(Value),
+    /// Stdin closed.
+    Closed,
 }
 
 struct Instance {
@@ -249,10 +277,51 @@ struct Fake {
     started: std::time::Instant,
     /// `no_studio_connected_on_call=<n>`: the call being answered is the `n`th.
     off_for_this_call: bool,
+    /// `tools/call`s so far in this process, by tool, for `answer_late` and `never_answer`.
+    tool_calls: BTreeMap<String, usize>,
+    /// What to do with the answer to the call being worked on, when an option names it.
+    held: Option<Held>,
+    /// Where `work_late` sends a call once its time has come.
+    later: std::sync::mpsc::Sender<Event>,
+}
+
+/// An answer held back while the fake goes on answering others (roadmap 1.10).
+#[derive(Debug, Clone)]
+struct Held {
+    tool: String,
+    /// How much later it goes out; `None`: never.
+    after: Option<std::time::Duration>,
+}
+
+/// Appends `line` to the log file at `path`, if there is one.
+fn append(path: Option<&str>, line: &str) {
+    if let Some(path) = path {
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .expect("open the --log file");
+        // In one write: a test may kill this process at any moment, and half a line would run into
+        // the next process's first.
+        f.write_all(format!("{line}\n").as_bytes())
+            .expect("write the --log file");
+    }
+}
+
+/// Writes one message to stdout.
+fn print(msg: &Value) {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{msg}").expect("write stdout");
+    out.flush().expect("flush stdout");
 }
 
 impl Fake {
-    fn new(scenario: String, log: Option<String>, replay: Option<Value>) -> Self {
+    fn new(
+        scenario: String,
+        log: Option<String>,
+        replay: Option<Value>,
+        later: std::sync::mpsc::Sender<Event>,
+    ) -> Self {
         let (scenario, options) = Options::parse(&scenario);
         let mut fake = Fake {
             scenario,
@@ -273,6 +342,9 @@ impl Fake {
             generation: 1,
             late: None,
             started: std::time::Instant::now(),
+            tool_calls: BTreeMap::new(),
+            held: None,
+            later,
         };
         fake.build_world();
         fake
@@ -577,14 +649,7 @@ impl Fake {
     }
 
     fn log(&self, line: &str) {
-        if let Some(path) = &self.log {
-            let mut f = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .expect("open the --log file");
-            writeln!(f, "{line}").expect("write the --log file");
-        }
+        append(self.log.as_deref(), line);
     }
 
     fn logged(&self, line: &str) -> bool {
@@ -595,9 +660,18 @@ impl Fake {
     }
 
     fn send(&self, msg: Value) {
-        let mut out = std::io::stdout().lock();
-        writeln!(out, "{msg}").expect("write stdout");
-        out.flush().expect("flush stdout");
+        let Some(held) = self.held.clone() else {
+            return print(&msg);
+        };
+        let Some(after) = held.after else {
+            return self.log(&format!("never answered {}", held.tool));
+        };
+        let log = self.log.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            append(log.as_deref(), &format!("answered late {}", held.tool));
+            print(&msg);
+        });
     }
 
     fn reply(&self, id: &Value, result: Value) {
@@ -611,6 +685,9 @@ impl Fake {
         match method {
             "initialize" => {
                 self.log("initialize");
+                if let Some(wait) = self.options.slow_start {
+                    std::thread::sleep(wait);
+                }
                 let version = msg["params"]["protocolVersion"]
                     .as_str()
                     .unwrap_or("2025-06-18");
@@ -632,45 +709,29 @@ impl Fake {
             }
             "tools/list" => {
                 self.log("tools/list");
+                let nth = self.tool_calls.entry("tools/list".into()).or_default();
+                *nth += 1;
+                self.held = self.options.held("tools/list", *nth);
                 let tools = self.tools();
                 self.reply(id, json!({ "tools": tools }));
+                self.held = None;
                 true
             }
             "tools/call" => {
                 let tool = msg["params"]["name"].as_str().unwrap_or("").to_string();
-                let args = msg["params"]["arguments"].clone();
                 self.log(&format!("tools/call {tool}"));
-                let calls = self
-                    .log
-                    .as_ref()
-                    .and_then(|p| std::fs::read_to_string(p).ok())
-                    .map(|t| t.lines().filter(|l| l.starts_with("tools/call ")).count())
-                    .unwrap_or(0);
-                self.off_for_this_call = self.options.no_studio_connected_on_call == Some(calls);
-                if self.options.die_on_call == Some(calls) && !self.logged("died") {
-                    self.log("died");
-                    return false;
+                let nth = self.tool_calls.entry(tool.clone()).or_default();
+                *nth += 1;
+                if let Some(wait) = self.options.work_late(&tool, *nth) {
+                    let (later, msg) = (self.later.clone(), msg.clone());
+                    std::thread::spawn(move || {
+                        std::thread::sleep(wait);
+                        let _ = later.send(Event::Late(msg));
+                    });
+                    return true;
                 }
-                if let Some(delay) = self.options.slow_reply {
-                    std::thread::sleep(delay);
-                }
-                if tool == "script_read" {
-                    // Which arguments came, so tests can check no line range was ever sent.
-                    let keys: Vec<&String> = args
-                        .as_object()
-                        .map(|o| o.keys().collect())
-                        .unwrap_or_default();
-                    let keys: Vec<&str> = keys.iter().map(|k| k.as_str()).collect();
-                    let entire = &args["should_read_entire_file"];
-                    self.log(&format!(
-                        "script_read args {} entire={entire}",
-                        keys.join(",")
-                    ));
-                }
-                self.calls += 1;
-                let go_on = self.call(id, &tool, &args);
-                self.save();
-                go_on
+                self.held = self.options.held(&tool, *nth);
+                self.answer_call(msg)
             }
             _ if id.is_null() => true,
             _ => {
@@ -681,6 +742,52 @@ impl Fake {
                 true
             }
         }
+    }
+
+    /// Works out a call that `work_late` put off, now that its time has come.
+    fn work(&mut self, msg: &Value) -> bool {
+        let tool = msg["params"]["name"].as_str().unwrap_or("");
+        self.log(&format!("worked late {tool}"));
+        self.answer_call(msg)
+    }
+
+    /// Works out and answers one `tools/call`; `false` means exit now.
+    fn answer_call(&mut self, msg: &Value) -> bool {
+        let id = &msg["id"];
+        let tool = msg["params"]["name"].as_str().unwrap_or("").to_string();
+        let args = msg["params"]["arguments"].clone();
+        let calls = self
+            .log
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|t| t.lines().filter(|l| l.starts_with("tools/call ")).count())
+            .unwrap_or(0);
+        self.off_for_this_call = self.options.no_studio_connected_on_call == Some(calls);
+        if self.options.die_on_call == Some(calls) && !self.logged("died") {
+            self.log("died");
+            return false;
+        }
+        if let Some(delay) = self.options.slow_reply {
+            std::thread::sleep(delay);
+        }
+        if tool == "script_read" {
+            // Which arguments came, so tests can check no line range was ever sent.
+            let keys: Vec<&String> = args
+                .as_object()
+                .map(|o| o.keys().collect())
+                .unwrap_or_default();
+            let keys: Vec<&str> = keys.iter().map(|k| k.as_str()).collect();
+            let entire = &args["should_read_entire_file"];
+            self.log(&format!(
+                "script_read args {} entire={entire}",
+                keys.join(",")
+            ));
+        }
+        self.calls += 1;
+        let go_on = self.call(id, &tool, &args);
+        self.held = None;
+        self.save();
+        go_on
     }
 
     /// The tool list this scenario serves, from the recorded list.
@@ -798,7 +905,8 @@ impl Fake {
         }
         if self.scenario == "list_changed" && !self.sent_list_changed {
             self.sent_list_changed = true;
-            self.send(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
+            // At once, also when the answer to this call is held back.
+            print(&json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
         }
         true
     }
@@ -1255,9 +1363,30 @@ struct Options {
     attach_after: Option<std::time::Duration>,
     /// `person_edit_at=<n>:<path>:<property>=<value>` (roadmap 1.11): (n, path, property, value).
     person_edits_at: Vec<(usize, String, String, Value)>,
+    /// `answer_late` and `never_answer` (roadmap 1.10): (n, what to do with that answer).
+    held: Vec<(usize, Held)>,
+    /// `work_late=<n>:<tool>:<ms>` (roadmap 1.10).
+    work_late: Vec<(usize, String, std::time::Duration)>,
+    slow_start: Option<std::time::Duration>,
 }
 
 impl Options {
+    /// How long the `nth` call of `tool` waits before it is worked out, when an option names it.
+    fn work_late(&self, tool: &str, nth: usize) -> Option<std::time::Duration> {
+        self.work_late
+            .iter()
+            .find(|(n, named, _)| *n == nth && named == tool)
+            .map(|(_, _, wait)| *wait)
+    }
+
+    /// What to do with the answer to the `nth` call of `tool`, when an option names it.
+    fn held(&self, tool: &str, nth: usize) -> Option<Held> {
+        self.held
+            .iter()
+            .find(|(n, held)| *n == nth && held.tool == tool)
+            .map(|(_, held)| held.clone())
+    }
+
     /// Splits `scenario` into its first other part (`normal` if none) and the sync options.
     fn parse(scenario: &str) -> (String, Options) {
         let mut options = Options::default();
@@ -1319,6 +1448,35 @@ impl Options {
                     property.to_string(),
                     value,
                 ));
+            } else if let Some(at) = part.strip_prefix("answer_late=") {
+                let usage = "answer_late=<n>:<tool>:<milliseconds>";
+                let mut fields = at.split(':');
+                let mut field = || fields.next().expect(usage);
+                let (n, tool, ms) = (field(), field().to_string(), field());
+                let after = std::time::Duration::from_millis(ms.parse().expect(usage));
+                let after = Some(after);
+                options
+                    .held
+                    .push((n.parse().expect(usage), Held { tool, after }));
+            } else if let Some(at) = part.strip_prefix("work_late=") {
+                let usage = "work_late=<n>:<tool>:<milliseconds>";
+                let mut fields = at.split(':');
+                let mut field = || fields.next().expect(usage);
+                let (n, tool, ms) = (field(), field().to_string(), field());
+                let wait = std::time::Duration::from_millis(ms.parse().expect(usage));
+                options
+                    .work_late
+                    .push((n.parse().expect(usage), tool, wait));
+            } else if let Some(ms) = part.strip_prefix("slow_start_ms=") {
+                let ms = ms.parse().expect("slow_start_ms=<milliseconds>");
+                options.slow_start = Some(std::time::Duration::from_millis(ms));
+            } else if let Some(at) = part.strip_prefix("never_answer=") {
+                let usage = "never_answer=<n>:<tool>";
+                let (n, tool) = at.split_once(':').expect(usage);
+                let tool = tool.to_string();
+                options
+                    .held
+                    .push((n.parse().expect(usage), Held { tool, after: None }));
             } else if let Some(ms) = part.strip_prefix("attach_after_ms=") {
                 let ms = ms.parse().expect("attach_after_ms=<milliseconds>");
                 options.attach_after = Some(std::time::Duration::from_millis(ms));

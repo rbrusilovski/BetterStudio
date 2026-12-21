@@ -572,31 +572,18 @@ async fn in_doubt_a_dropped_write_leaves_no_claim() {
     log.assert_all_gone();
 }
 
-/// How many `inspect_instance` calls the fake got after the write template.
-fn inspects_after_the_template(log: &LogDir) -> usize {
-    let lines = log.lines();
-    let sent = lines
-        .iter()
-        .position(|l| l == LUAU_WRITE)
-        .expect("the template was sent");
-    lines[sent + 1..]
-        .iter()
-        .filter(|l| *l == "tools/call inspect_instance")
-        .count()
-}
-
 #[tokio::test]
-async fn in_doubt_a_second_write_that_inspects_during_the_first_ones_recovery_is_refused() {
+async fn in_doubt_a_second_write_that_finds_the_first_ones_value_is_refused_and_drops_nothing() {
     // Re-review fix 2 (decision 0010 rule 9): write B looks before write A claims the instance,
-    // so B's early checks pass. B's inspect then waits behind A's template on the one server
-    // connection. A's template applies and hangs, A is cut off and marked in doubt, and B's
-    // inspect runs during A's recovery and finds A's value at the instance. B must not drop the
+    // so B's early checks pass. Studio gets to B's inspect only after it applied A's template,
+    // whose answer never comes, so B finds A's value at the instance. B must not drop the
     // instance (that moved A's record to the lost list as `instance_replaced`): it is refused,
-    // reason `in_doubt` (cause `write_in_flight` if it found only the claim), and A's recovery
-    // settles A's own record.
+    // reason `in_doubt`, cause `write_in_flight`, and A's recovery settles A's own record. Through
+    // the daemon this can't happen, since the two take turns (decision 0014 rule 4); the claim is
+    // the net under that.
     let log = LogDir::new();
     let a = adapter(
-        "write_applies_then_hangs,restart_same_id",
+        "write_applies_then_hangs,restart_same_id,work_late=3:inspect_instance:600",
         &log,
         Duration::from_secs(30),
     );
@@ -607,10 +594,11 @@ async fn in_doubt_a_second_write_that_inspects_during_the_first_ones_recovery_is
         a.set_properties(&half, Some(&first.revision), false),
         a.set_properties(&quarter, Some(&first.revision), false),
     );
+    let lines = log.lines();
+    let at = |line: &str| lines.iter().position(|l| l == line).expect(line);
     assert!(
-        inspects_after_the_template(&log) >= 2,
-        "B's inspect and A's recovery readback both ran after A's template: {:?}",
-        log.lines()
+        at(LUAU_WRITE) < at("worked late inspect_instance"),
+        "B's inspect saw what A's template did: {lines:?}"
     );
     let one = checked(one, false);
     assert_eq!(one.status, Status::PartiallyApplied, "{one:#?}");
@@ -631,10 +619,7 @@ async fn in_doubt_a_second_write_that_inspects_during_the_first_ones_recovery_is
     assert_eq!(e.code, ErrorCode::StaleRevision);
     let report = e.details.as_ref().unwrap();
     assert_eq!(report["reason"], "in_doubt", "not values_changed: {report}");
-    assert!(
-        report.get("cause").is_none(),
-        "B looked after A was in doubt, so no write_in_flight cause: {report}"
-    );
+    assert_eq!(report["cause"], "write_in_flight", "{report}");
     assert_eq!(
         report["current_revision"],
         json!(first.revision),
@@ -663,22 +648,22 @@ async fn in_doubt_a_second_write_that_inspects_during_the_first_ones_recovery_is
 
 /// The `tools/call` the fake answers "No Roblox Studio instances are connected" in
 /// [`cut_off_after_its_baseline_went`]: read R's `inspect_instance`.
-const R_INSPECT_CALL: usize = 6;
+const R_INSPECT_CALL: usize = 5;
 
 /// Write A (Transparency 0.5 under `write_applies_then_hangs`, so its template applies and
 /// never answers) is cut off after its Studio's baselines were dropped while A held its claim
 /// (re-review should-fix 1, decision 0010 rule 11): A claims the instance (`begin_write`) and
-/// only then waits for the one server connection, and in that wait a `studio.read` R of the
-/// same path gets a studio-gone reply and drops the Studio. A's `cut_off` then finds no
-/// baseline and puts its record on the lost list as `studio_gone`.
+/// sends its template, and before Studio gets to it a `studio.read` R of the same path gets a
+/// studio-gone reply and drops the Studio. A's `cut_off` then finds no baseline and puts its
+/// record on the lost list as `studio_gone`.
 ///
-/// The timing comes from real calls only. The connection is a FIFO (tokio) mutex, one request
-/// at a time; `slow_reply_ms` keeps each call on it for 200 ms. A read X of another path is
-/// polled first and takes it; A and R then queue for their contract checks in that order, so
-/// the connection serves X's inspect, X's `search_game_tree`, A's inspect, R's inspect (the
-/// 6th `tools/call`, answered as with Studio's MCP server off for one call,
-/// `no_studio_connected_on_call`), then A's template, which A sends while it holds the claim.
-/// The log order and R's error are checked, so a change in the order fails here, not later.
+/// The timing comes from real calls only. The fake works on one call at a time, in the order
+/// they came, and `slow_reply_ms` makes each take 200 ms. A read X of another path, A and R are
+/// polled in that order, so their inspects arrive in that order; the 5th `tools/call` is R's,
+/// answered as with Studio's MCP server off for one call (`no_studio_connected_on_call`). A has
+/// its answer 200 ms before R does, so it claims the instance and sends its template while R's is
+/// being worked out. The log order and R's error are checked, so a change in the order fails
+/// here, not later.
 ///
 /// `restart` is the restart option for A's recovery readback, in the fake's next process.
 async fn cut_off_after_its_baseline_went(
@@ -729,9 +714,9 @@ async fn cut_off_after_its_baseline_went(
             "inspect_instance", // the first read
             "search_game_tree", // its uniqueness check
             "inspect_instance", // X
-            "search_game_tree", // X
             "inspect_instance", // A's check before its claim
             "inspect_instance", // R: Studio gone, the Studio's baselines dropped
+            "search_game_tree", // X
             "execute_luau",     // A's template, sent while A held its claim
         ],
         "{lines:?}"

@@ -195,3 +195,49 @@ async fn the_write_answers_name_the_recording_that_held_them() {
         let _ = child.wait().await;
     }
 }
+
+/// Roadmap 1.10: an answer held back doesn't hold up the others, and `answer_late` answers with
+/// what was so when the call came, `work_late` with what is so when Studio gets to it.
+#[tokio::test]
+async fn late_answers_and_late_work_overlap_with_other_calls() {
+    let edit = "person_edit_at=2:Workspace.Baseplate:Transparency=0.5";
+    for (option, then) in [
+        ("answer_late=1:inspect_instance:600", "before"),
+        ("work_late=1:inspect_instance:600", "after"),
+    ] {
+        let log = LogDir::new();
+        let (client, mut child) = rmcp_client(&format!("normal,{option},{edit}"), &log).await;
+        let inspect = || {
+            let arguments = serde_json::json!({
+                "studio_id": "<studio-id-1>", "path": "Workspace.Baseplate"
+            });
+            let arguments = arguments.as_object().unwrap().clone();
+            let call = CallToolRequestParams::new("inspect_instance").with_arguments(arguments);
+            let peer = client.peer().clone();
+            async move {
+                let started = std::time::Instant::now();
+                let result = serde_json::to_value(peer.call_tool(call).await.unwrap()).unwrap();
+                let text = result["content"][0]["text"].as_str().unwrap();
+                let v: Value = serde_json::from_str(text).unwrap();
+                (v["properties"]["Transparency"].clone(), started.elapsed())
+            }
+        };
+        let ((late, late_took), (quick, quick_took)) = tokio::join!(inspect(), inspect());
+        assert!(
+            late_took >= Duration::from_millis(600),
+            "{option}: {late_took:?}"
+        );
+        assert!(
+            quick_took < Duration::from_millis(500),
+            "{option}: {quick_took:?}"
+        );
+        // The person's edit comes with the second `inspect_instance` the fake works out.
+        let (late, quick) = (late.as_f64().unwrap(), quick.as_f64().unwrap());
+        match then {
+            "before" => assert_eq!((late, quick), (0.0, 0.5), "{option}"),
+            _ => assert_eq!((late, quick), (0.5, 0.0), "{option}"),
+        }
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+    }
+}

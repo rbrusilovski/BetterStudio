@@ -15,5 +15,6 @@ mod read;
 mod recovery;
 mod revisions;
 mod scripts;
+mod side_by_side;
 mod support;
 mod write;
