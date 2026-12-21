@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::op::effects_name;
 
 /// The family tools, in the order the tool list gives them, with each one's opening line.
-pub const FAMILIES: [(&str, &str); 4] = [
+pub const FAMILIES: [(&str, &str); 5] = [
     (
         "project",
         "What BetterStudio knows about this project, its daemon and its sync. Changes nothing.",
@@ -55,17 +55,29 @@ pub const FAMILIES: [(&str, &str); 4] = [
          key and never sends it to a restarted daemon: that answer is not_connected, outcome \
          unknown, with a sync.check of the file in details.readback.",
     ),
+    (
+        "test_run",
+        "Runs the open place's own unit tests in a short playtest, then stops it. Use it after \
+         every change to find out whether the place still works, and again after a fix. Only in a \
+         copy of BetterStudio's fixture place. The answer's outcome is pass, fail or not_run: only \
+         pass means the tests passed, and a failed test is not an error, so read outcome, not \
+         isError. cases names each test, with why it failed. A script you just wrote must be \
+         integrated (script_change says so) before its tests mean anything. It takes over the \
+         person's Studio for a few seconds and changes nothing in the place; if someone is already \
+         playing it refuses (playtest_running) and leaves their playtest alone.",
+    ),
 ];
 
 /// The tool that describes one operation.
 pub const DESCRIBE: &str = "describe_operation";
 
 /// Every tool name, families first.
-pub const TOOL_NAMES: [&str; 5] = [
+pub const TOOL_NAMES: [&str; 6] = [
     "project",
     "scene_read",
     "scene_change",
     "script_change",
+    "test_run",
     DESCRIBE,
 ];
 
@@ -133,18 +145,23 @@ fn family_description(intro: &str, ops: &[&OperationDescriptor]) -> String {
     text
 }
 
-/// The hints a tool carries (decision 0008 rule 13): read-only when every operation in it only
-/// reads; otherwise not read-only, destructive and not idempotent. Never open-world: everything
-/// stays in this project and its Studio.
-pub fn annotations(title: &str, ops: &[&OperationDescriptor]) -> ToolAnnotations {
+/// The hints the tool named `name` carries (decision 0008 rule 13): read-only when every operation
+/// in it only reads; otherwise not read-only, destructive and not idempotent. `test_run` isn't
+/// destructive: a playtest takes over the person's Studio for a moment, but nothing in the place
+/// changes (decision 0013 rule 6). Never open-world: everything stays in this project and its
+/// Studio. Clients act on these: Codex runs a changing tool unasked unless it is destructive or
+/// open-world, and `codex exec` refuses it if it is.
+pub fn annotations(name: &str, ops: &[&OperationDescriptor]) -> ToolAnnotations {
     let read_only = ops.iter().all(|d| d.side_effects == SideEffects::ReadOnly);
-    let annotations = ToolAnnotations::with_title(title)
+    let annotations = ToolAnnotations::with_title(title(name))
         .read_only(read_only)
         .open_world(false);
     if read_only {
         annotations
     } else {
-        annotations.destructive(true).idempotent(false)
+        annotations
+            .destructive(name != "test_run")
+            .idempotent(false)
     }
 }
 
@@ -202,7 +219,7 @@ pub fn tools(list: &[OperationDescriptor]) -> Vec<Tool> {
         }
         let tool = Tool::new(name, family_description(intro, &ops), family_schema(&ops))
             .with_title(title(name))
-            .annotate(annotations(title(name), &ops));
+            .annotate(annotations(name, &ops));
         tools.push(tool);
     }
     let all = exposed(list, None);
@@ -237,7 +254,7 @@ pub fn tools(list: &[OperationDescriptor]) -> Vec<Tool> {
         tools.push(
             Tool::new(DESCRIBE, description, input)
                 .with_title(title(DESCRIBE))
-                .annotate(annotations(title(DESCRIBE), &describe_ops)),
+                .annotate(annotations(DESCRIBE, &describe_ops)),
         );
     }
     tools
@@ -250,6 +267,7 @@ fn title(name: &str) -> &'static str {
         "scene_read" => "Read Roblox Studio",
         "scene_change" => "Change Roblox Studio",
         "script_change" => "Change script files",
+        "test_run" => "Run the place's unit tests",
         _ => "Describe a BetterStudio operation",
     }
 }
@@ -319,6 +337,7 @@ mod tests {
             descriptor("studio.read", 1, ReadOnly),
             descriptor("studio.read", 2, ReadOnly),
             descriptor("studio.set_properties", 1, ChangesProject),
+            descriptor("studio.run_tests", 1, ChangesProject),
             descriptor("sync.check", 1, ReadOnly),
             descriptor("sync.write_script", 1, ChangesProject),
             descriptor("daemon.shutdown", 1, ChangesDaemon),
@@ -337,6 +356,7 @@ mod tests {
             [
                 "daemon.operations",
                 "studio.read",
+                "studio.run_tests",
                 "studio.set_properties",
                 "sync.check",
                 "sync.write_script"
@@ -351,9 +371,21 @@ mod tests {
                 "scene_read",
                 "scene_change",
                 "script_change",
+                "test_run",
                 "describe_operation"
             ]
         );
+        // test_run: only studio.run_tests, which changes nothing in the place, so it isn't
+        // destructive; but it isn't read-only either, so a client may still ask first.
+        let tests = &tools[4];
+        let hints = tests.annotations.clone().unwrap();
+        assert_eq!(hints.read_only_hint, Some(false));
+        assert_eq!(hints.destructive_hint, Some(false));
+        assert_eq!(hints.idempotent_hint, Some(false));
+        assert_eq!(hints.open_world_hint, Some(false));
+        let description = tests.description.clone().unwrap();
+        assert!(description.contains("studio.run_tests (version 1)"));
+        assert!(!description.contains("studio.set_properties"));
         // script_change: only sync.write_script, with hints for a change nobody can undo here.
         let script = &tools[3];
         let hints = script.annotations.clone().unwrap();

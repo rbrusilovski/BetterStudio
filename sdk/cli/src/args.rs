@@ -18,6 +18,7 @@ Exit codes:
   6  conflict (stale revision)
   7  Studio isn't available (not connected, or a capability is missing)
   8  doctor found something not ready
+  9  the tests ran and at least one failed, or none ran (op run studio.run_tests)
 `daemon run` exits like betterstudio-daemon instead: 0 stopped, 1 couldn't start,
 3 already running.
 

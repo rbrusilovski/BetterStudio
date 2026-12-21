@@ -14,9 +14,14 @@ use serde_json::{Map, Value, json};
 /// The read-only operation and input that show what a change to `operation` with `input`
 /// left behind (decision 0010 rule 19): `studio.read` of the same `studio_id` and `path`, with
 /// the names of the properties written, for `studio.set_properties`; `sync.check` of the file
-/// (with the same `studio_id`, if any) for `sync.write_script`. `None` for any other operation,
-/// or an input without a `path`.
+/// (with the same `studio_id`, if any) for `sync.write_script`. After a cut-off `studio.run_tests`
+/// what matters is whether a playtest is still going, so it is `studio.probe`, which lists each
+/// Studio's `mode`; with no `studio_id`, so it adds no undo waypoint (decision 0013). `None` for any
+/// other operation, or a write without a `path`.
 pub fn settling_read(operation: &str, input: &Value) -> Option<(&'static str, Value)> {
+    if operation == "studio.run_tests" {
+        return Some(("studio.probe", json!({})));
+    }
     let path = input.get("path")?.as_str()?;
     let studio_id = input.get("studio_id").and_then(Value::as_str);
     match operation {
@@ -262,6 +267,11 @@ mod tests {
             !input.to_string().contains("secret"),
             "never the script's text"
         );
+        let tests = json!({ "studio_id": "s1" });
+        assert_eq!(
+            settling_read("studio.run_tests", &tests),
+            Some(("studio.probe", json!({})))
+        );
         assert_eq!(settling_read("sync.delete_script", &script), None);
         assert_eq!(settling_read("studio.set_properties", &json!({})), None);
     }
@@ -279,6 +289,10 @@ mod tests {
         assert_eq!(
             unknown_outcome_hint("sync.write_script", &script),
             r#"run `betterstudio op run sync.check --input '{"paths":["src/it'\''s.luau"]}'`"#
+        );
+        assert_eq!(
+            unknown_outcome_hint("studio.run_tests", &json!({ "studio_id": "s1" })),
+            "run `betterstudio op run studio.probe --input '{}'`"
         );
         assert_eq!(
             unknown_outcome_hint("other.change", &script),

@@ -323,7 +323,8 @@ pub fn read_timeout(descriptor: Option<&OperationDescriptor>) -> std::time::Dura
 /// server doesn't expose it: `daemon.shutdown`, any `external` or `irreversible` operation, and
 /// any operation whose name falls in no family. `sync.write_script` is `script_change` (decision
 /// 0009 rule 14); any other changing `sync.*` operation stays out until a decision names its
-/// family.
+/// family. `studio.run_tests` is `test_run` (decision 0013 rule 6): in `scene_change` it would be
+/// called destructive, which it isn't.
 pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     let name = descriptor.name.as_str();
     if descriptor.side_effects.needs_approval() {
@@ -337,6 +338,9 @@ pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     }
     if name.starts_with("project.") || name.starts_with("sync.") || name == "daemon.status" {
         return (descriptor.side_effects == SideEffects::ReadOnly).then_some("project");
+    }
+    if name == "studio.run_tests" {
+        return Some("test_run");
     }
     if name.starts_with("studio.") {
         return Some(if descriptor.side_effects == SideEffects::ReadOnly {
@@ -466,6 +470,7 @@ mod tests {
                 ChangesProject,
                 Some("scene_change"),
             ),
+            ("studio.run_tests", ChangesProject, Some("test_run")),
             ("daemon.operations", ReadOnly, Some("describe_operation")),
             ("daemon.shutdown", ChangesDaemon, None),
             ("studio.publish", Irreversible, None),

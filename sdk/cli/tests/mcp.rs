@@ -14,11 +14,12 @@ use betterstudio_sdk::frontdoor::mcp_family;
 use serde_json::{Value, json};
 use support::*;
 
-const FAMILY_TOOLS: [&str; 5] = [
+const FAMILY_TOOLS: [&str; 6] = [
     "project",
     "scene_read",
     "scene_change",
     "script_change",
+    "test_run",
     "describe_operation",
 ];
 
@@ -294,7 +295,7 @@ fn mcp_session_stdout_carries_only_mcp_messages_and_stdin_close_exits_0() {
 // ----- Stage 5.3: the tool families and their descriptions -----
 
 #[test]
-fn mcp_tools_lists_exactly_the_five_tools_with_honest_hints() {
+fn mcp_tools_lists_exactly_the_six_tools_with_honest_hints() {
     let env = Env::new();
     let daemon = Foreground::start(&env);
     let project = connected_project();
@@ -307,9 +308,11 @@ fn mcp_tools_lists_exactly_the_five_tools_with_honest_hints() {
         for tool in &tools {
             let hints = tool.annotations.clone().unwrap();
             assert_eq!(hints.open_world_hint, Some(false), "{}", tool.name);
-            if tool.name == "scene_change" || tool.name == "script_change" {
+            if ["scene_change", "script_change", "test_run"].contains(&tool.name.as_ref()) {
                 assert_eq!(hints.read_only_hint, Some(false), "{}", tool.name);
-                assert_eq!(hints.destructive_hint, Some(true));
+                // Decision 0013 rule 6: running tests changes nothing in the place.
+                let destructive = tool.name != "test_run";
+                assert_eq!(hints.destructive_hint, Some(destructive), "{}", tool.name);
                 assert_eq!(hints.idempotent_hint, Some(false));
             } else {
                 assert_eq!(hints.read_only_hint, Some(true), "{}", tool.name);
@@ -339,6 +342,7 @@ fn mcp_tools_lists_exactly_the_five_tools_with_honest_hints() {
                 // sync.check joins project with no code of its own.
                 match tool.name.as_ref() {
                     "script_change" => assert_eq!(listed, ["sync.write_script"]),
+                    "test_run" => assert_eq!(listed, ["studio.run_tests"]),
                     "project" => assert!(listed.iter().any(|n| n == "sync.check"), "{listed:?}"),
                     _ => {}
                 }
@@ -701,13 +705,13 @@ fn mcp_tools_describe_operation_gives_the_same_schemas_as_daemon_operations() {
 
 #[test]
 fn mcp_tools_side_effects_of_each_exposed_operation_match_its_tool() {
-    // A read-only tool holds only read-only operations; scene_change and script_change only
-    // changing ones.
+    // A read-only tool holds only read-only operations; scene_change, script_change and test_run
+    // only ones that need read_write.
     let env = Env::new();
     let daemon = Foreground::start(&env);
     for d in operations(&env) {
         match mcp_family(&d) {
-            Some("scene_change" | "script_change") => {
+            Some("scene_change" | "script_change" | "test_run") => {
                 assert_ne!(d.side_effects, SideEffects::ReadOnly)
             }
             Some(_) => assert_eq!(d.side_effects, SideEffects::ReadOnly, "{}", d.name.as_str()),

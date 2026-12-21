@@ -39,6 +39,7 @@ Every command but `daemon run` ends with one of these (decision 0008 rule 6). A 
 | `6` | conflict: `stale_revision` |
 | `7` | Studio isn't available: `not_connected`, `capability_unavailable`, or a remembered Studio it no longer knows |
 | `8` | `doctor` found something not ready |
+| `9` | `op run studio.run_tests`: the tests ran and at least one failed, or none ran ([decision 0013](../../docs/decisions/0013-second-agent-client.md) rule 7) |
 
 `daemon run` is the daemon itself and exits like `betterstudio-daemon`: 0 stopped, 1 couldn't start, 3 already running. `mcp` exits 0 when its client closes stdin.
 
@@ -58,6 +59,7 @@ Its tools, built from `daemon.operations` when the session opens:
 | `scene_read` | `studio.probe`, `studio.read` | read-only |
 | `scene_change` | `studio.set_properties` | not read-only, destructive, not idempotent |
 | `script_change` | `sync.write_script`: writes a script file in the project, then waits for the person's sync tool to carry it into Studio ([decision 0009](../../docs/decisions/0009-script-sync.md) rule 14) | not read-only, destructive, not idempotent |
+| `test_run` | `studio.run_tests`: runs a fixture copy's own unit tests in a playtest and stops it ([decision 0013](../../docs/decisions/0013-second-agent-client.md) rules 2–6) | not read-only, not destructive, not idempotent |
 | `describe_operation` | any of the above: its full descriptor and schemas | read-only |
 
 Every tool is closed-world (`openWorldHint: false`). A family tool takes `{ "operation", "input", "expected_revision"?, "dry_run"?, "idempotency_key"? }`; its description lists, per operation, the description, side effects, duration, access needed, whether Studio must be open and the cost, all from the operation's descriptor. A `studio_id` an operation requires, and `sync.check`'s, `sync.read_script`'s and `sync.write_script`'s optional one, is filled from `.betterstudio/studio.json` as the CLI fills it. The result's `structuredContent` is the same envelope `op run --json` prints, its text the CLI's summary, and `isError` is true exactly when the status is `failed`. An operation a family doesn't hold is a protocol error naming the ones it does.

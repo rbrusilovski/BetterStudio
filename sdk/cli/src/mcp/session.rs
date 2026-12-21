@@ -365,8 +365,14 @@ impl Daemon {
         let operation = invocation.operation.as_str();
         let read = match readback::settling_read(operation, &invocation.input) {
             Some(("studio.read", _)) => "scene_read (studio.read)",
+            Some(("studio.probe", _)) => "scene_read (studio.probe: each Studio's mode)",
             Some(_) => "project's sync.check",
             None => "a read",
+        };
+        let may = if operation == "studio.run_tests" {
+            "The playtest may still be running"
+        } else {
+            "The change may have applied"
         };
         let attached = if readback.is_some() {
             " What is there now is attached as details.readback."
@@ -376,9 +382,8 @@ impl Daemon {
         FrontDoorError {
             code: ErrorCode::NotConnected,
             message: format!(
-                "the outcome of {operation} is unknown: {why}. The change may have applied. \
-                 Read back with {read} before trying it again.{attached} The next call opens a \
-                 new session."
+                "the outcome of {operation} is unknown: {why}. {may}. Read back with {read} \
+                 before trying it again.{attached} The next call opens a new session."
             ),
             exit: exit::NEEDS_READBACK,
             details: readback,
@@ -867,6 +872,40 @@ mod tests {
             assert_eq!(readback["status"], "succeeded", "{readback}");
             assert_eq!(readback["output"]["properties"]["Transparency"], 0.5);
         }
+    }
+
+    /// Decision 0013: a test run whose daemon restarted is never run again; what is attached says
+    /// whether a playtest is still going.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn change_a_test_run_after_a_restart_gets_a_probe() {
+        const TESTS: &str = "studio.run_tests";
+        let fake = Fake::start(&[Some(RUN_A), Some(RUN_B)], |seen, _| {
+            match seen.operation.as_str() {
+                TESTS => Reply::Close,
+                _ => succeeded(json!({ "instances": { "value": [{ "mode": "Play" }] } })),
+            }
+        })
+        .await;
+        let mut daemon = fake.daemon(Duration::from_secs(10));
+        let list = OperationList {
+            operations: Registry::builtin().list(),
+        };
+        let descriptor = find(&list, TESTS, None).expect("a built-in").clone();
+        let invocation = Invocation::new(TESTS, 1, json!({ "studio_id": "s1" })).unwrap();
+        let err = daemon.call(&invocation, &descriptor).await.unwrap_err();
+        assert_eq!(err.exit, exit::NEEDS_READBACK);
+        assert!(
+            err.message.contains("The playtest may still be running")
+                && err.message.contains("scene_read (studio.probe"),
+            "{}",
+            err.message
+        );
+        assert_eq!(fake.seen(TESTS).len(), 1, "never run again");
+        let probes = fake.seen("studio.probe");
+        assert_eq!(probes.len(), 1);
+        assert_eq!(probes[0].input, json!({}), "no undo waypoint");
+        let readback = &err.details.as_ref().expect("details")["readback"];
+        assert_eq!(readback["output"]["instances"]["value"][0]["mode"], "Play");
     }
 
     /// (e) Another run answers, and the readback fails too: the change is never sent again, and

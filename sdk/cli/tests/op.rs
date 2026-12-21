@@ -755,3 +755,40 @@ fn op_a_read_whose_daemon_dies_mid_request_exits_3() {
     assert_eq!(run.json()["error"]["code"], "not_connected", "{run:?}");
     assert!(!env.answers(), "the killed daemon still answers");
 }
+
+/// Roadmap 1.9 (decision 0013 rule 7): what a script sees when it runs the place's tests.
+#[test]
+fn op_run_tests_exits_9_unless_the_tests_passed() {
+    let run = |scenario: &str, extra: &[&str]| {
+        let env = Env::with_scenario(scenario);
+        let daemon = Foreground::start(&env);
+        let project = connected_project();
+        let folder = arg(project.path());
+        let mut args = vec!["op", "run", "studio.run_tests", "--project", &folder];
+        args.extend(extra);
+        // studio_id is left out: filled from studio.json, as for every operation that needs one.
+        let run = env.cli(&args);
+        daemon.stop();
+        run
+    };
+    let pass = run("normal", &["--write", "--json"]);
+    assert_eq!(pass.code, 0, "{pass:?}");
+    assert_eq!(pass.json()["output"]["outcome"], "pass");
+    let none = run("normal,playtest=none", &["--write", "--json"]);
+    assert_eq!(none.code, 9, "{none:?}");
+    assert_eq!(none.json()["output"]["outcome"], "not_run");
+    let dry = run("normal", &["--write", "--dry-run", "--json"]);
+    assert_eq!(dry.code, 0, "{dry:?}");
+    // Refused: without --write (5), in a real game (5), and while someone is playing (7).
+    assert_eq!(run("normal", &["--json"]).code, 5);
+    assert_eq!(run("not_fixture", &["--write", "--json"]).code, 5);
+    let busy = run("normal,playtest=already", &["--write", "--json"]);
+    assert_eq!(busy.code, 7, "{busy:?}");
+    assert_eq!(
+        busy.json()["errors"][0]["details"]["reason"],
+        "playtest_running"
+    );
+    // A runner that broke is neither a pass nor a fail.
+    let broken = run("normal,playtest=runner_errors", &["--write", "--json"]);
+    assert_eq!(broken.code, 7, "{broken:?}");
+}
