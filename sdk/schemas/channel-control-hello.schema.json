@@ -32,11 +32,11 @@
       "type": "object",
       "properties": {
         "name": {
-          "description": "The client's name, such as `betterstudio-cli`, or for a session `betterstudio mcp` opens, the\nagent client's own, such as `codex-mcp-client`.",
+          "description": "The client's name, such as `betterstudio-cli`, or for a session `betterstudio mcp` opens,\nthe agent client's own, such as `codex-mcp-client`. People are shown only its letters,\ndigits, printable ASCII and spaces, 64 characters at most.",
           "type": "string"
         },
         "version": {
-          "description": "The client's version.",
+          "description": "The client's version, shown the same way.",
           "type": "string"
         }
       },
