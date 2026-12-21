@@ -742,6 +742,12 @@ pub fn normalize_envelope(operation: &str, mut envelope: Value) -> Value {
     }
     if let Some(output) = top.get_mut("output").and_then(Value::as_object_mut) {
         output.remove("revision");
+        // The time of the look differs between two calls (decision 0012 rule 14).
+        if operation.starts_with("evidence.")
+            && let Some(freshness) = output.get_mut("freshness").and_then(Value::as_object_mut)
+        {
+            freshness.remove("checked_at");
+        }
         match operation {
             "daemon.status" => {
                 output.remove("uptime_seconds");

@@ -16,10 +16,17 @@ use serde_json::{Value, json};
 use crate::op::effects_name;
 
 /// The family tools, in the order the tool list gives them, with each one's opening line.
-pub const FAMILIES: [(&str, &str); 4] = [
+pub const FAMILIES: [(&str, &str); 5] = [
     (
         "project",
         "What BetterStudio knows about this project, its daemon and its sync. Changes nothing.",
+    ),
+    (
+        "evidence",
+        "Reads BetterStudio's saved evidence of the changes it made. evidence.list shows the \
+         records and which are known to be stale, never which are current; evidence.inspect \
+         looks at the file and Studio again before it calls a record current, stale or \
+         unconfirmed. It changes nothing in the project or the place.",
     ),
     (
         "scene_read",
@@ -61,8 +68,9 @@ pub const FAMILIES: [(&str, &str); 4] = [
 pub const DESCRIBE: &str = "describe_operation";
 
 /// Every tool name, families first.
-pub const TOOL_NAMES: [&str; 5] = [
+pub const TOOL_NAMES: [&str; 6] = [
     "project",
+    "evidence",
     "scene_read",
     "scene_change",
     "script_change",
@@ -247,6 +255,7 @@ pub fn tools(list: &[OperationDescriptor]) -> Vec<Tool> {
 fn title(name: &str) -> &'static str {
     match name {
         "project" => "BetterStudio project",
+        "evidence" => "BetterStudio evidence",
         "scene_read" => "Read Roblox Studio",
         "scene_change" => "Change Roblox Studio",
         "script_change" => "Change script files",

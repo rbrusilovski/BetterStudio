@@ -8,12 +8,15 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 
 `sync status` prints the project's script sync (the sync tool, each mapped script file with its revision, Git state and the state last seen while the file is unchanged), the Studio instances the daemon tracks, and what it isn't sure about: instances in doubt (with the `studio.read` that settles each) and lost writes, for the running daemon only; it never calls Studio. `sync map` declares a folder Roblox Studio's Script Sync keeps in step with a Studio instance: it checks the folder with core's path check, warns when the folder isn't named after the instance (Script Sync creates that folder inside the one you pick), refuses a mapping the loader would refuse (overlapping folders, or a Studio path already mapped, compared without case) and a `sync.json` that names Rojo, and asks before writing. `sync.check`, `sync.read_script` and `sync.write_script` are run with `op run` (`--write` for the write; `op run` speaks the newest version the daemon lists unless `--version` says otherwise; a timeout waiting for the sync tool is `partially_applied`, exit 4; a conflict exits 6, its `details` a conflict report whose `next` names `sync.read_script`). See [`docs/setup.md`](../../docs/setup.md) for setting up script sync.
 
+`evidence list [--file PATH] [--result RESULT] [--limit N]` prints the project's saved evidence records, newest first, one line each, with `stale` where a record is marked; it reads only the store and never says a record is current. `evidence inspect --id ID` prints one record (result, kind, time, operation, each check, each tested revision) and then looks at the file and Studio again: `Now: CURRENT`, `Now: STALE (reason)` or `Now: UNCONFIRMED (reason)`. Both call the daemon's `evidence.list` and `evidence.inspect` (decision 0012 rule 14), never start the daemon, and change nothing in the project or the place; an unknown ID exits 2, no daemon 3, an unusable store 1. The MCP server has the same operations in a read-only tool, `evidence`, after `project`.
+
 `betterstudio --help` lists every command under "Read-only" or "Changes something", with the exit codes. In short:
 
 | Command | Kind | Starts the daemon? |
 |---|---|---|
 | `doctor` | read-only | never |
 | `sync status` | read-only | never |
+| `evidence list`, `evidence inspect --id ID` | read-only | never |
 | `daemon status` | read-only | never |
 | `op list`, `op describe <name>` | read-only | never |
 | `op run <name>` | read-only; changing with `--write` (a `daemon.*` operation only if read-only: stop the daemon with `daemon stop`) | never |
@@ -22,7 +25,7 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 | `daemon start`, `daemon stop`, `daemon run` | changing | `start` and `run` do |
 | `mcp` | changing: its client may change Studio (unless `--read-only`) | if none is running |
 
-Every command takes `--json` and then prints exactly one JSON value on stdout: the daemon's result envelope for `op run` and `sync status`, otherwise an object whose schema is in [`sdk/schemas/`](../schemas/).
+Every command takes `--json` and then prints exactly one JSON value on stdout: the daemon's result envelope for `op run`, `sync status` and `evidence`, otherwise an object whose schema is in [`sdk/schemas/`](../schemas/).
 
 ## Exit codes
 

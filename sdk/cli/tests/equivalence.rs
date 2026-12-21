@@ -477,6 +477,49 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             assert_eq!(entry, &got, "daemon.operations' entry for {name}");
             println!("compared describe_operation {name} with op describe and daemon.operations");
         }
+        // Roadmap 1.8 (decision 0012 rule 14): evidence.list and evidence.inspect, both ways.
+        // The writes above left records; each side reads the same store, and `checked_at` is
+        // the one field that differs.
+        let listed = sides
+            .compare(
+                &Case::new("evidence.list", json!({})),
+                false,
+                "list",
+                &mut compared,
+            )
+            .await;
+        let entries = listed["output"]["entries"].as_array().unwrap();
+        assert!(!entries.is_empty(), "{listed}");
+        sides
+            .compare(
+                &Case::new("evidence.list", json!({ "result": "pass", "limit": 1 })),
+                false,
+                "list filtered",
+                &mut compared,
+            )
+            .await;
+        // The newest record is stale or current, never changing between the two looks.
+        let id = entries[0]["record"]["id"].as_str().unwrap();
+        let got = sides
+            .compare(
+                &Case::new("evidence.inspect", json!({ "id": id })),
+                false,
+                "inspect",
+                &mut compared,
+            )
+            .await;
+        assert_eq!(got["status"], "succeeded", "{got}");
+        let unknown = json!({ "id": "ev-0123456789abcdef0123456789abcdef" });
+        let got = sides
+            .compare(
+                &Case::new("evidence.inspect", unknown),
+                false,
+                "unknown id",
+                &mut compared,
+            )
+            .await;
+        assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
+
         compared.insert("daemon.operations".to_string());
         compared.insert("studio.set_properties".to_string());
 

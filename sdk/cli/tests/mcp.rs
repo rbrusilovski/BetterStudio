@@ -14,8 +14,9 @@ use betterstudio_sdk::frontdoor::mcp_family;
 use serde_json::{Value, json};
 use support::*;
 
-const FAMILY_TOOLS: [&str; 5] = [
+const FAMILY_TOOLS: [&str; 6] = [
     "project",
+    "evidence",
     "scene_read",
     "scene_change",
     "script_change",
