@@ -531,7 +531,11 @@ fn a_test_run_takes_its_turn_and_then_has_studio_to_itself() {
         in_line(&h, 2);
         let last = s.spawn(|| c.edit(json!({ "Reflectance": 0.5 }), None).0);
         in_line(&h, 3);
-        assert_eq!(h.log.count("tools/call list_roblox_studios"), 0);
+        assert_eq!(
+            h.log.count(LUAU),
+            1,
+            "the run has sent nothing that runs there"
+        );
         h.log.cue();
         logged(&h, "asked to start", 1);
         let seen = d.read_output();
@@ -569,6 +573,28 @@ fn two_test_runs_at_once_go_one_after_the_other() {
         }
     });
     alone(&h, 2);
+    h.finish();
+}
+
+/// Rule 4: where no tests can run, a run hears so before it waits for its turn, so it holds nobody
+/// up either: in a place that is no fixture copy, and in a Studio that isn't open.
+#[test]
+fn a_test_run_that_can_only_be_refused_doesnt_wait() {
+    let h = Harness::new("not_fixture,answer_late=1:execute_luau:cue", &[]);
+    let (a, b) = (Agent::new(&h), Agent::new(&h));
+    a.read();
+    std::thread::scope(|s| {
+        let first = hold(s, &a, json!({ "Transparency": 0.5 }), None);
+        let refused = b.test(false);
+        assert_eq!(refused.errors[0].code, ErrorCode::PermissionDenied);
+        let gone = json!({ "input": { "studio_id": "no-such-studio" } });
+        let gone = b.run("studio.run_tests", gone).0;
+        assert_eq!(gone.errors[0].code, ErrorCode::NotConnected, "{gone:#?}");
+        assert_eq!(h.log.count(ANSWERED), 0, "the edit still has its turn");
+        h.log.cue();
+        landed(&first.join().unwrap());
+    });
+    alone(&h, 0);
     h.finish();
 }
 

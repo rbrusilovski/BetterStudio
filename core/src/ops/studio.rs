@@ -308,7 +308,7 @@ impl Handler for StudioRunTests {
             cost: "Takes over that Studio for a few seconds: one playtest started and stopped, and \
                    two execute_luau calls, the first of which adds one undo waypoint. Waits its \
                    turn behind the live edits and test runs there, at most 17 s; other operations \
-                   wait for it meanwhile. A dry run calls nothing.",
+                   in that Studio wait for it meanwhile. A dry run calls nothing.",
             needs_editor: true,
             deadline_seconds: Some(50),
         }
@@ -332,15 +332,20 @@ impl Handler for StudioRunTests {
             });
         }
         let host = ctx.daemon().studio();
-        let stopping = ctx.daemon().shutdown();
+        let adapter = host.adapter();
+        let mut turn = None;
         // A playtest takes the whole Studio over, so it takes its turn like an edit (decision 0014
-        // rule 4). A dry run calls nothing, so it waits for nobody.
-        let turn = (!ctx.dry_run()).then(|| ctx.edit_turn(&input.studio_id));
-        let turn = match turn.transpose() {
-            Err(_) if stopping.is_requested() => return Err(tests_cut_short(&input.studio_id)),
-            turn => turn?,
-        };
-        let done = host.run(host.adapter().run_tests(&input, ctx.dry_run()))??;
+        // rule 4), unless waiting can't help it. A dry run calls nothing, so it waits for nobody.
+        if !ctx.dry_run() {
+            host.run(adapter.refuse_tests_early(&input))??;
+            turn = match ctx.edit_turn(&input.studio_id) {
+                Err(_) if ctx.daemon().shutdown().is_requested() => {
+                    return Err(tests_cut_short(&input.studio_id));
+                }
+                turn => Some(turn?),
+            };
+        }
+        let done = host.run(adapter.run_tests(&input, ctx.dry_run()))??;
         let mut warnings = done.warnings;
         warnings.extend(turn.and_then(|turn| turn.warning()));
         Ok(Outcome {

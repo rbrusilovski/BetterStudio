@@ -195,12 +195,12 @@ Several agents can work on one open Studio through one daemon ([decision 0014](d
 
 | What the agents do | What happens |
 |---|---|
-| Read | Reads run side by side. None waits for another agent, or for an edit. Only a test run holds them up (last row) |
+| Read | Reads run side by side. None waits for another agent, or for an edit. Only a test run in the same Studio holds them up (last row) |
 | Edit one Studio | One edit at a time, in the order they came. An edit waits at most 20 seconds for its turn. If it doesn't come, the edit fails with `timeout`, `details.reason` `edit_turn` (exit 1): nothing was sent, so send it again. One that waited a second or more says so in a warning. `studio.probe` with a `studio_id`, which `betterstudio connect` runs too, takes a turn to read that Studio's build and place name: it waits at most 10 seconds, then reports the rest without them |
 | Set the **same** property | One lands. The other stops with `stale_revision` (exit 6) and names the property, what that agent last saw and what is there now, even if it passed no `expected_revision`: BetterStudio remembers which revision it last gave each agent |
 | Set **different** properties of one instance | Both land. The second agent gets a warning naming what the first one changed |
 | Write the **same** script file | One lands. The other stops with `stale_revision`, `file_changed` (exit 6): a write to an existing file must name the revision it read, and that isn't the file's any more. Writes to different files don't wait for each other. A write that can't start within 10 seconds, because others to its file are running, fails with `timeout`, `details.reason` `file_turn` (exit 1), and nothing is written: send it again. One whose file is changed again before Studio got its text says so: `partially_applied` with `file_changed` (exit 4) |
-| Run the tests (`studio.run_tests`, in a fixture copy) | The run waits its turn like an edit, at most about 17 seconds, and then has Studio to itself: every other agent's call waits until the playtest is over, which usually takes a few seconds. A call that can't wait that long fails with `timeout`, `details.reason` `deadline`, and a script write with `studio_busy`. Nothing was sent or written, so send it again. Two agents' runs go one after the other |
+| Run the tests (`studio.run_tests`, in a fixture copy) | The run waits its turn like an edit, at most about 17 seconds, and then up to 5 seconds for calls to that Studio that are still out. Then it has that Studio to itself: every other agent's call to it waits until the playtest is over, which usually takes a few seconds. A call that can't wait that long fails with `timeout`, `details.reason` `deadline`, and a script write with `studio_busy`. Nothing was sent or written, so send it again. Two agents' runs go one after the other |
 
 Four things to know:
 

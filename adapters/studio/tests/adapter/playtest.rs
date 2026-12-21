@@ -255,6 +255,11 @@ async fn a_studio_that_never_answers_is_said_to_be_busy() {
     assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
     assert_eq!(reason(&err), "studio_busy");
     assert!(err.retriable);
+    // That is no reason not to wait for one's turn: another run may just be starting there.
+    let request = RunTestsRequest {
+        studio_id: STUDIO.into(),
+    };
+    assert_eq!(a.refuse_tests_early(&request).await, Ok(()));
     let report = a.probe(Some(STUDIO)).await;
     let tests = report.operations.last().unwrap();
     assert_eq!(tests.reason, Some(UnavailableReason::Busy));
@@ -651,29 +656,26 @@ async fn a_run_waits_for_the_calls_that_are_out() {
     log.assert_all_gone();
 }
 
-/// A run whose time is over before it has Studio to itself starts nothing, and those that came
-/// after it go on at once: the call it waited for is still out.
+/// It waits 5 s for them at most: a call that takes longer hangs. Then nothing is started, and those
+/// that came after the run go on at once, although that call is still out.
 #[tokio::test]
 async fn a_run_that_gives_up_waiting_holds_nobody_up() {
     let log = LogDir::new();
-    let mut config = world_config(
-        "normal,answer_late=1:inspect_instance:cue",
-        &log,
-        Duration::from_secs(20),
-    );
-    config.min_call_time = Duration::from_millis(100);
-    let a = StudioAdapter::new(config);
+    let scenario = "normal,answer_late=1:inspect_instance:cue";
+    let a = StudioAdapter::new(world_config(scenario, &log, Duration::from_secs(20)));
     let others = async {
         logged(&log, "tools/call inspect_instance", 1).await;
-        let soon = Instant::now() + Duration::from_millis(600);
+        let asked = Instant::now();
         let later = async {
             tokio::time::sleep(Duration::from_millis(200)).await;
             read(&a, "Workspace.Baseplate").await
         };
-        let (cut, later) = tokio::join!(deadline::within(soon, run(&a)), later);
+        let (busy, later) = tokio::join!(run(&a), later);
         assert!(later.is_ok(), "{later:?}");
-        let err = cut.unwrap_err();
-        assert_eq!((err.code, reason(&err)), (ErrorCode::Timeout, "deadline"));
+        assert!(asked.elapsed() < Duration::from_secs(9), "{asked:?}");
+        let err = busy.unwrap_err();
+        assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
+        assert_eq!(reason(&err), "studio_busy");
         assert!(err.retriable, "nothing was started");
         assert_eq!(log.count("answered late inspect_instance"), 0);
         log.cue();
@@ -681,6 +683,45 @@ async fn a_run_that_gives_up_waiting_holds_nobody_up() {
     let (first, ()) = tokio::join!(read(&a, ROUND_TRIP), others);
     assert!(first.is_ok(), "{first:?}");
     assert_eq!(log.count("asked to start"), 0);
+    a.shutdown().await;
+}
+
+/// Only its own Studio is the run's. It doesn't wait for a call to another one, however long that
+/// takes, and while it plays, a read there and a list of the open Studios are answered.
+#[tokio::test]
+async fn a_run_leaves_the_other_studios_alone() {
+    let log = LogDir::new();
+    // The first read hangs until the first cue, and the tests run until the second.
+    let scenario = "normal,two_studios,answer_late=1:inspect_instance:cue,\
+                    answer_late=2:execute_luau:cue";
+    let a = StudioAdapter::new(world_config(scenario, &log, Duration::from_secs(20)));
+    let elsewhere = |path: &'static str| {
+        let request = ReadRequest {
+            since_revision: None,
+            studio_id: "<studio-id-2>".into(),
+            path: path.into(),
+            properties: None,
+        };
+        let a = &a;
+        async move { a.read(&request).await }
+    };
+    let others = async {
+        logged(&log, "tools/call inspect_instance", 1).await;
+        let meanwhile = async {
+            logged(&log, "luau run_tests", 1).await;
+            let read = elsewhere("Workspace.Baseplate").await;
+            let listed = a.probe(None).await.instances.value.unwrap();
+            log.cue();
+            log.cue();
+            (read, listed)
+        };
+        tokio::join!(run(&a), meanwhile)
+    };
+    let (hung, (done, (read, listed))) = tokio::join!(elsewhere(ROUND_TRIP), others);
+    assert_eq!(done.unwrap().output.outcome, TestsOutcome::Pass);
+    assert!(hung.is_ok() && read.is_ok(), "{hung:?} {read:?}");
+    let own = listed.iter().find(|s| s.studio_id == STUDIO).unwrap();
+    assert_eq!(own.mode.as_deref(), Some("Play"), "asked while it played");
     a.shutdown().await;
 }
 
@@ -708,7 +749,7 @@ async fn a_run_cut_short_during_its_checks_starts_nothing() {
 async fn a_run_waiting_for_its_turn_is_cut_short_at_once() {
     let log = LogDir::new();
     let a = adapter_in_a_world("hang", &log);
-    let probe = a.probe(Some(STUDIO));
+    let hung = read(&a, ROUND_TRIP);
     let cut = async {
         while !log.lines().iter().any(|l| l.starts_with("tools/call")) {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -722,7 +763,7 @@ async fn a_run_waiting_for_its_turn_is_cut_short_at_once() {
         assert_eq!(reason(&err.unwrap_err()), "daemon_stopping");
         assert!(asked.elapsed() < Duration::from_secs(2));
     };
-    tokio::join!(probe, cut);
+    let _ = tokio::join!(hung, cut);
     assert_eq!(log.count("asked to start"), 0);
     a.shutdown().await;
 }

@@ -285,7 +285,7 @@ impl StudioAdapter {
         };
 
         let instances = if contract.allows(Feature::ProbeInstances) {
-            self.list_instances(None, studio_id).await
+            self.list_instances(studio_id).await
         } else {
             ProbePart::err(errors::feature_off(Feature::ProbeInstances, &contract))
         };
@@ -381,23 +381,21 @@ impl StudioAdapter {
     /// The open Studios, from `list_roblox_studios`. Asked about one Studio (`wanted`), it waits
     /// for a server process that has just started to see it (decision 0010 rule 11): until then,
     /// the list is empty or leaves it out. It waits as long again for a Studio that is listed but
-    /// doesn't answer, as while a playtest starts: until it does, its mode isn't known. A test run
-    /// asks through the connection it `held`; everyone else beside each other.
+    /// doesn't answer, as while a playtest starts: until it does, its mode isn't known.
     pub(crate) async fn list_instances(
         &self,
-        held: Option<&Held<'_>>,
         wanted: Option<&str>,
     ) -> ProbePart<Vec<StudioInstance>> {
         let Some(studio_id) = wanted else {
-            return self.list_once(held).await;
+            return self.list_once().await;
         };
-        if let Err(e) = self.connection().attach(held, studio_id).await {
+        if let Err(e) = self.connection().attach(studio_id).await {
             return ProbePart::err(errors::from_call_error(&e));
         }
         let config = self.connection().config();
         let until = Instant::now() + config.attach_wait;
         loop {
-            let listed = self.list_once(held).await;
+            let listed = self.list_once().await;
             let silent = listed
                 .value
                 .iter()
@@ -416,9 +414,9 @@ impl StudioAdapter {
     /// rule 6), unless the list may only have missed it: a list can be older than another agent's
     /// read (decision 0014 rule 3), or older than Studio's attaching to a new server (decision 0010
     /// rule 11).
-    async fn list_once(&self, held: Option<&Held<'_>>) -> ProbePart<Vec<StudioInstance>> {
+    async fn list_once(&self) -> ProbePart<Vec<StudioInstance>> {
         let tool = StudioTool::ListRobloxStudios;
-        let answer = match self.connection().call_as(held, tool, Map::new()).await {
+        let answer = match self.connection().call(tool, Map::new()).await {
             Ok(answer) => answer,
             Err(e) => return ProbePart::err(errors::from_call_error(&e)),
         };
@@ -433,7 +431,7 @@ impl StudioAdapter {
             list.iter().any(|s| s.studio_id == sid) || answer.may_have_missed(sid)
         });
         for studio in list.iter().filter(|s| s.mode.as_deref() == Some("Edit")) {
-            self.forget_left_running(&studio.studio_id);
+            self.forget_left_running(&studio.studio_id, answer.asked);
         }
         ProbePart::ok(list)
     }
@@ -443,7 +441,7 @@ impl StudioAdapter {
         self.details_as(None, studio_id).await
     }
 
-    /// [`Self::studio_details`], as [`Self::list_instances`] takes `held`.
+    /// [`Self::studio_details`], for whoever `held` that Studio, or else beside everyone's calls.
     pub(crate) async fn details_as(
         &self,
         held: Option<&Held<'_>>,
