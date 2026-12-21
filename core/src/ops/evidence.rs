@@ -149,11 +149,8 @@ impl Handler for EvidenceList {
             None => None,
         };
         // Changes another daemon run left without an outcome become records first, so they are
-        // listed (decision 0012 rule 12). If that fails the list still answers, with a warning.
-        let mut warnings = Vec::new();
-        if let Err(err) = crate::evidence::settle_cut_off(ctx.daemon(), session.project()) {
-            warnings.push(crate::evidence::settle_warning(&err));
-        }
+        // listed (decision 0012 rule 12). If some can't, the list still answers, with a warning.
+        let unsettled = crate::evidence::settle_cut_off(ctx.daemon(), session.project()).err();
         let page = ctx
             .daemon()
             .evidence(session.project())
@@ -174,7 +171,9 @@ impl Handler for EvidenceList {
                 .collect(),
             total: page.total,
         });
-        outcome.warnings = warnings;
+        outcome
+            .warnings
+            .extend(unsettled.map(|unsettled| unsettled.warning()));
         Ok(outcome)
     }
 }

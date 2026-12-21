@@ -231,11 +231,19 @@ impl Dispatcher {
         };
         // A real run of a changing operation leaves a running note first, so a change cut off by
         // a crash still leaves a record (decision 0012 rule 12); if it can't be saved, the change
-        // goes ahead. Saved here, before the handler starts, so its time isn't part of the
-        // deadline. A panic there (a bug) is caught, so the key is still finished below.
+        // goes ahead. Before that, the notes other daemon runs left become records: none of them
+        // is listed on this change's result, and what can't be done now waits for `sync.status`
+        // or `evidence.list`, which say so. Both happen before the handler starts, so their time
+        // isn't part of the deadline. A panic in either (a bug) is caught, each on its own: the
+        // key is still finished below, and this change keeps its note's ID.
         let begun = if operation.descriptor().side_effects == SideEffects::ChangesProject
             && !request.dry_run
         {
+            if let Some(project) = ctx.project() {
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    crate::evidence::settle_cut_off(ctx.daemon(), project)
+                }));
+            }
             catch_unwind(AssertUnwindSafe(|| crate::evidence::begin(&ctx)))
                 .ok()
                 .flatten()
@@ -282,7 +290,7 @@ impl Dispatcher {
             // The key is kept (its error isn't retriable): the handler may have changed something
             // before it, or recording its evidence, stopped, so a retry with the key gets this
             // answer, not a second run. Its running note becomes an `inconclusive` record at once
-            // (decision 0012 rule 12), listed here.
+            // (decision 0012 rule 12), listed here, even if the note couldn't be saved before.
             Err(_) | Ok(Ok(Err(_))) => {
                 let mut failed = fail(error(
                     ErrorCode::Internal,
@@ -1108,6 +1116,24 @@ mod tests {
         }
     }
 
+    /// `test.free_and_panic`: lets go of the connection a test locked the evidence store with,
+    /// then panics, as if it had changed `path` first.
+    struct FreeAndPanic(Arc<Mutex<Option<rusqlite::Connection>>>);
+
+    impl Handler for FreeAndPanic {
+        type Input = PathInput;
+        type Output = ();
+
+        fn info(&self) -> OperationInfo {
+            info("test.free_and_panic", SideEffects::ChangesProject)
+        }
+
+        fn run(&self, _: &Context<'_>, _: PathInput) -> Result<Outcome<()>, OperationError> {
+            drop(self.0.lock().unwrap().take());
+            panic!("test.free_and_panic was asked to panic");
+        }
+    }
+
     /// `test.upload`: needs a person's approval; counts calls, which must stay 0.
     struct Upload(Arc<AtomicUsize>);
 
@@ -1134,7 +1160,8 @@ mod tests {
         panics: Arc<AtomicUsize>,
         flaky: Arc<AtomicUsize>,
         gate: Arc<Gate>,
-        /// The connection `test.hold` left the store locked by.
+        /// The connection the store is locked by: `test.hold` leaves one here, and
+        /// `test.free_and_panic` drops the one a test put here.
         hold: Arc<Mutex<Option<rusqlite::Connection>>>,
     }
 
@@ -1155,6 +1182,7 @@ mod tests {
         registry.add(Block(Arc::clone(&gate)));
         registry.add(Scripted);
         registry.add(Hold(Arc::clone(&hold)));
+        registry.add(FreeAndPanic(Arc::clone(&hold)));
         let sessions = Arc::new(SessionTable::new());
         let session = sessions.open(project, access, vec![], client()).unwrap();
         Harness {
@@ -2389,12 +2417,12 @@ mod tests {
             message.ends_with("The change itself was made."),
             "{message}"
         );
-        // Two uses of the store, each waiting 2 s for its lock: the running note before the
-        // handler (decision 0012 rule 12), which isn't saved and doesn't stop the change, and the
-        // records after it.
+        // Three uses of the store, each waiting 2 s for its lock: other runs' notes and the
+        // change's own running note before the handler (decision 0012 rule 12), neither of which
+        // stops the change, and the records after it. The front doors add 10 s.
         assert!(
-            took < Duration::from_secs(5),
-            "the store waits 2 s for its lock, twice; the answer took {took:?}"
+            took < Duration::from_secs(7),
+            "the store waits 2 s for its lock, three times; the answer took {took:?}"
         );
         assert_eq!(h.records().len(), 1, "only the first change's record");
     }
@@ -2441,7 +2469,7 @@ mod tests {
 
     /// Every running note in the project's store, whichever run saved it.
     fn notes(h: &Harness) -> Vec<(i64, RunningNote)> {
-        h.store().cut_off("no-run-is-named-this").unwrap()
+        h.store().cut_off("no-run-is-named-this").unwrap().notes
     }
 
     /// A note an earlier daemon run left for a `test.write` of `path` it never finished.
@@ -2507,7 +2535,7 @@ mod tests {
             h.gate.release();
             (during, listed, still, running.join().unwrap())
         });
-        let during = during.unwrap();
+        let during = during.unwrap().notes;
         assert_eq!(during.len(), 1, "{during:?}");
         let note = &during[0].1;
         assert_eq!(note.operation.name.as_str(), "test.block");
@@ -2516,7 +2544,7 @@ mod tests {
             (None, None)
         );
         assert_eq!(listed.output.unwrap()["total"], 0, "no record made of it");
-        assert_eq!(still.unwrap().len(), 1);
+        assert_eq!(still.unwrap().notes.len(), 1);
         assert_eq!(finished.status, Status::Succeeded);
         assert!(notes(&h).is_empty(), "nothing changed, so it was deleted");
     }
@@ -2702,25 +2730,161 @@ mod tests {
         assert!(notes(&h).is_empty());
     }
 
-    #[test]
-    fn evidence_list_still_answers_when_a_note_cant_become_a_record() {
-        let h = harness();
-        leave_note(&h, "src/a.luau");
-        // A damaged note: listing the notes fails, the records still list.
+    /// Adds a row to `running` by hand, as the note an earlier daemon run left.
+    fn plant_note(h: &Harness, note: &str) {
         let raw = rusqlite::Connection::open(h.evidence_file()).unwrap();
         raw.execute(
-            "INSERT INTO running (daemon_run, note) VALUES ('an-earlier-run', 'not json')",
-            [],
+            "INSERT INTO running (daemon_run, note) VALUES ('an-earlier-run', ?1)",
+            [note],
         )
         .unwrap();
-        drop(raw);
-        let listed = h.send(h.request("evidence.list", json!({})));
-        assert_eq!(listed.status, Status::Succeeded, "{listed:#?}");
-        assert_eq!(listed.output.unwrap()["total"], 0);
-        assert_eq!(listed.warnings.len(), 1, "{:?}", listed.warnings);
-        let message = &listed.warnings[0].message;
+    }
+
+    /// Takes the evidence store's write lock on another connection: reading still works, saving
+    /// gives up after its 2 s wait.
+    fn lock_store(h: &Harness) -> rusqlite::Connection {
+        let holder = rusqlite::Connection::open(h.evidence_file()).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        holder
+    }
+
+    /// The file each saved record names, oldest first.
+    fn files_recorded(h: &Harness) -> Vec<String> {
+        h.records()
+            .iter()
+            .map(|stored| stored.record.tested[0].resource.id.as_str().to_string())
+            .collect()
+    }
+
+    /// The one warning in `result`, which must name the store's file and never the folder.
+    fn store_warning(h: &Harness, result: &OperationResult) -> String {
+        assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+        let message = result.warnings[0].message.clone();
         assert!(message.contains(".betterstudio/evidence.db"), "{message}");
         let folder = h.session.project().folder().to_string_lossy().into_owned();
         assert!(!message.contains(&folder), "{message}");
+        message
+    }
+
+    #[test]
+    fn one_unreadable_note_doesnt_stop_the_others_becoming_records() {
+        let h = harness();
+        let older = h.send(h.request("test.write", json!({ "input": { "path": "src/b.luau" } })));
+        leave_note(&h, "src/a.luau");
+        plant_note(&h, "not json");
+        leave_note(&h, "src/b.luau");
+        // A later build's note, with a field this one doesn't know, still names its change.
+        plant_note(
+            &h,
+            &json!({
+                "operation": { "name": "test.write", "version": 1 },
+                "started_at": "2026-12-20T09:00:00.000Z",
+                "path": "src/c.luau",
+                "from_a_later_build": true
+            })
+            .to_string(),
+        );
+        for _ in 0..2 {
+            let listed = h.send(h.request("evidence.list", json!({})));
+            assert_eq!(listed.status, Status::Succeeded, "{listed:#?}");
+            assert_eq!(listed.output.as_ref().unwrap()["total"], 4, "{listed:#?}");
+            // It says what is wrong each time, and doesn't suggest that trying again helps.
+            let message = store_warning(&h, &listed);
+            assert!(message.contains("couldn't be read"), "{message}");
+            assert!(!message.contains("again"), "{message}");
+        }
+        assert_eq!(
+            files_recorded(&h),
+            ["src/b.luau", "src/a.luau", "src/b.luau", "src/c.luau"]
+        );
+        let mark = h.record(&older.evidence_ids[0]).stale.unwrap();
+        assert_eq!(mark.reason, StaleReason::MayHaveChanged);
+        // A change isn't stopped by the bad note either, and converts what it can.
+        leave_note(&h, "src/d.luau");
+        let written = h.send(h.request("test.write", json!({ "input": { "path": "src/e.luau" } })));
+        assert_eq!(written.status, Status::Succeeded, "{written:#?}");
+        assert_eq!(files_recorded(&h)[4..], ["src/d.luau", "src/e.luau"]);
+    }
+
+    #[test]
+    fn converting_notes_stops_when_its_time_is_up_and_goes_on_next_time() {
+        use crate::evidence::{Unsettled, settle_within};
+        let h = harness();
+        for path in ["src/a.luau", "src/b.luau", "src/c.luau"] {
+            leave_note(&h, path);
+        }
+        plant_note(&h, "not json");
+        // With no time at all, each use still converts one.
+        let settle = || settle_within(h.dispatcher.state(), h.session.project(), Duration::ZERO);
+        assert_eq!(settle(), Err(Unsettled::OutOfTime));
+        assert_eq!(files_recorded(&h), ["src/a.luau"]);
+        assert_eq!(settle(), Err(Unsettled::OutOfTime));
+        assert_eq!(files_recorded(&h), ["src/a.luau", "src/b.luau"]);
+        // The last one, and then only the note nobody can read is left.
+        assert_eq!(settle(), Err(Unsettled::Unreadable(1)));
+        assert_eq!(
+            files_recorded(&h),
+            ["src/a.luau", "src/b.luau", "src/c.luau"]
+        );
+        assert_eq!(settle(), Err(Unsettled::Unreadable(1)));
+        assert_eq!(h.records().len(), 3);
+        let message = Unsettled::OutOfTime.to_string();
+        assert!(message.contains(".betterstudio/evidence.db"), "{message}");
+    }
+
+    #[test]
+    fn evidence_list_still_answers_when_a_record_cant_be_saved() {
+        let h = harness();
+        leave_note(&h, "src/a.luau");
+        let holder = lock_store(&h);
+        let listed = h.send(h.request("evidence.list", json!({})));
+        drop(holder);
+        assert_eq!(listed.status, Status::Succeeded, "{listed:#?}");
+        assert_eq!(listed.output.as_ref().unwrap()["total"], 0);
+        let message = store_warning(&h, &listed);
+        assert!(message.contains("busy"), "{message}");
+        assert_eq!(notes(&h).len(), 1, "it waits for the next use");
+        let listed = h.send(h.request("evidence.list", json!({})));
+        assert!(listed.warnings.is_empty(), "{:?}", listed.warnings);
+        assert_eq!(files_recorded(&h), ["src/a.luau"]);
+    }
+
+    #[test]
+    fn a_panic_while_converting_notes_doesnt_lose_the_changes_own_note() {
+        let h = harness();
+        leave_note(&h, "src/a.luau");
+        crate::evidence::PANIC_WHILE_SETTLING.set(true);
+        let written = h.send(h.request("test.write", json!({ "input": { "path": "src/b.luau" } })));
+        assert!(
+            !crate::evidence::PANIC_WHILE_SETTLING.get(),
+            "the conversion was tried"
+        );
+        assert_eq!(written.status, Status::Succeeded, "{written:#?}");
+        assert_eq!(written.evidence_ids.len(), 1, "{written:#?}");
+        let left = notes(&h);
+        assert_eq!(left.len(), 1, "its own note went with its record: {left:?}");
+        assert_eq!(left[0].1.path.as_deref(), Some("src/a.luau"));
+    }
+
+    #[test]
+    fn a_panic_whose_note_couldnt_be_saved_still_leaves_a_record() {
+        let h = harness();
+        // Make the file, then lock it: saving the running note gives up, and the handler lets go
+        // of the lock before it panics.
+        h.scripted(json!({ "changes": [{ "path": "src/b.luau", "state": "synced" }] }));
+        *h.hold.lock().unwrap() = Some(lock_store(&h));
+        let result = h.send(h.request(
+            "test.free_and_panic",
+            json!({ "input": { "path": "src/a.luau" } }),
+        ));
+        assert_eq!(only_error(&result).code, ErrorCode::Internal);
+        assert_eq!(result.evidence_ids.len(), 1, "{result:#?}");
+        assert_eq!(h.records().len(), 2);
+        assert_cut_off(
+            &h.record(&result.evidence_ids[0]).record,
+            "test.free_and_panic",
+            &bare_tested(file_ref("src/a.luau")),
+        );
+        assert!(notes(&h).is_empty());
     }
 }

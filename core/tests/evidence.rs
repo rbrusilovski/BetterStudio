@@ -625,3 +625,52 @@ fn sync_status_with_an_unreadable_store_leaves_out_unknown_outcomes_and_says_why
     assert_eq!(std::fs::read(&file).unwrap(), before, "left as it was");
     h.finish();
 }
+
+#[test]
+fn sync_status_leaves_out_unknown_outcomes_while_a_note_cant_become_a_record() {
+    let h = Harness::new("normal", &[]);
+    left_by_an_earlier_run(&h, "sync.write_script", SCRIPT);
+    let raw = rusqlite::Connection::open(h.folder().join(".betterstudio/evidence.db")).unwrap();
+
+    // The record can't be saved: another connection holds the write lock. The store can still be
+    // read, and a count of 0 would say there is no unknown change.
+    raw.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let status = sync_status(&h);
+    raw.execute_batch("ROLLBACK").unwrap();
+    let left_out = |status: &OperationResult| {
+        let output = status.output.as_ref().unwrap();
+        assert!(output.get("unknown_outcomes").is_none(), "{output:#}");
+        let warnings = store_warnings(status);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains(".betterstudio/evidence.db")
+                && warnings[0].ends_with("So unknown_outcomes is left out."),
+            "{}",
+            warnings[0]
+        );
+        warnings[0].clone()
+    };
+    assert!(left_out(&status).contains("busy"));
+
+    // A note that can't be read: the readable one becomes a record, and the count is still left
+    // out, because the other change may be unknown too.
+    raw.execute(
+        "INSERT INTO running (daemon_run, note) VALUES ('an-earlier-run', 'not json')",
+        [],
+    )
+    .unwrap();
+    let message = left_out(&sync_status(&h));
+    assert!(message.contains("couldn't be read"), "{message}");
+    let (listed, _) = h.run("evidence.list", json!({}));
+    assert_eq!(listed.output.unwrap()["total"], 1);
+
+    // With the bad note gone, everything is known again.
+    raw.execute("DELETE FROM running", []).unwrap();
+    let status = sync_status(&h);
+    assert_eq!(
+        status.output.as_ref().unwrap()["unknown_outcomes"]["count"],
+        1
+    );
+    assert_eq!(store_warnings(&status), Vec::<String>::new());
+    h.finish();
+}

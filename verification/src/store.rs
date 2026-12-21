@@ -161,6 +161,16 @@ pub struct RunningNote {
     pub studio_id: Option<String>,
 }
 
+/// What [`EvidenceStore::cut_off`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CutOff {
+    /// The notes, oldest first, each with its ID.
+    pub notes: Vec<(i64, RunningNote)>,
+    /// How many more there are that can't be read, such as one something else wrote or damaged.
+    /// Nothing says what they changed, and BetterStudio leaves them there.
+    pub unreadable: u64,
+}
+
 /// What [`EvidenceStore::unknown_outcomes`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unconfirmed {
@@ -277,9 +287,9 @@ impl EvidenceStore {
         }
     }
 
-    /// Saves one change's batch in one `IMMEDIATE` transaction: marks every unmarked record
-    /// the change touched, then inserts its records, then deletes its running note. Creates the
-    /// file when it doesn't exist.
+    /// Saves one change's batch in one `IMMEDIATE` transaction: deletes its running note, marks
+    /// every unmarked record the change touched, then inserts its records. Creates the file when
+    /// it doesn't exist.
     pub fn record(&self, batch: &Batch) -> Result<(), StoreError> {
         let (mut conn, file) = self.open_or_create()?;
         let tx = conn
@@ -363,30 +373,35 @@ impl EvidenceStore {
     }
 
     /// Every running note another daemon run than `daemon_run` left, oldest first, with its ID:
-    /// changes whose outcome was never saved, because that run stopped or couldn't save it.
-    /// Reads only, and never creates the file.
-    pub fn cut_off(&self, daemon_run: &str) -> Result<Vec<(i64, RunningNote)>, StoreError> {
+    /// changes whose outcome was never saved, because that run stopped or couldn't save it. A
+    /// note that can't be read is counted and doesn't hide the others. Reads only, and never
+    /// creates the file.
+    pub fn cut_off(&self, daemon_run: &str) -> Result<CutOff, StoreError> {
+        let mut found = CutOff::default();
         let Some((mut conn, file)) = self.open_existing()? else {
-            return Ok(Vec::new());
+            return Ok(found);
         };
         let tx = conn.transaction().map_err(sqlite_error)?;
         if self.check(&tx, &file)? == Found::Empty {
-            return Ok(Vec::new());
+            return Ok(found);
         }
         let mut statement = tx
             .prepare("SELECT id, note FROM running WHERE daemon_run <> ?1 ORDER BY id")
             .map_err(sqlite_error)?;
         let rows = statement
             .query_map([daemon_run], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                // `None` for text that isn't UTF-8, too: that note alone is unreadable.
+                let note = row.get_ref(1)?.as_str().ok().and_then(parse_note);
+                Ok((row.get::<_, i64>(0)?, note))
             })
             .map_err(sqlite_error)?;
-        let mut notes = Vec::new();
         for row in rows {
-            let (id, note) = row.map_err(sqlite_error)?;
-            notes.push((id, parse_note(&note)?));
+            match row.map_err(sqlite_error)? {
+                (id, Some(note)) => found.notes.push((id, note)),
+                (_, None) => found.unreadable += 1,
+            }
         }
-        Ok(notes)
+        Ok(found)
     }
 
     /// The unmarked records recorded at or after `since` (RFC 3339, UTC) whose change's outcome
@@ -920,32 +935,26 @@ fn note_json(note: &RunningNote) -> Result<String, StoreError> {
     serde_json::to_string(&Value::Object(fields)).map_err(unwritable)
 }
 
-/// A running note read back from [`note_json`]'s JSON.
-fn parse_note(text: &str) -> Result<RunningNote, StoreError> {
-    let damaged = || StoreError::Damaged("a stored running note can't be read".to_string());
+/// A running note read back from [`note_json`]'s JSON, or `None` when it isn't one. A field this
+/// build doesn't know is ignored: a later build's note still names its change.
+fn parse_note(text: &str) -> Option<RunningNote> {
     let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(text) else {
-        return Err(damaged());
+        return None;
     };
-    let operation = fields
-        .remove("operation")
-        .and_then(|value| serde_json::from_value(value).ok())
-        .ok_or_else(damaged)?;
-    let mut text_field = |name: &str| match fields.remove(name) {
-        None => Ok(None),
-        Some(Value::String(text)) => Ok(Some(text)),
-        Some(_) => Err(damaged()),
+    let operation = serde_json::from_value(fields.remove("operation")?).ok()?;
+    let Some(Value::String(started_at)) = fields.remove("started_at") else {
+        return None;
     };
-    let started_at = text_field("started_at")?.ok_or_else(damaged)?;
-    let path = text_field("path")?;
-    let studio_id = text_field("studio_id")?;
-    if !fields.is_empty() {
-        return Err(damaged());
-    }
-    Ok(RunningNote {
+    let mut when_known = |name: &str| match fields.remove(name) {
+        None => Some(None),
+        Some(Value::String(text)) => Some(Some(text)),
+        Some(_) => None,
+    };
+    Some(RunningNote {
         operation,
         started_at,
-        path,
-        studio_id,
+        path: when_known("path")?,
+        studio_id: when_known("studio_id")?,
     })
 }
 
@@ -1598,7 +1607,7 @@ mod tests {
         );
         store.mark_stale(&id, &mark(StaleReason::Gone, AT)).unwrap();
         store.finish(1).unwrap();
-        assert_eq!(store.cut_off("run-1").unwrap(), []);
+        assert_eq!(store.cut_off("run-1").unwrap(), CutOff::default());
         assert_eq!(
             store.unknown_outcomes(AT, 5).unwrap(),
             Unconfirmed {
@@ -1617,7 +1626,7 @@ mod tests {
         let store = EvidenceStore::at(&config, &project("proj-a"));
         assert_eq!(store.get(&id).unwrap(), None);
         assert_eq!(store.list(&all()).unwrap().total, 0);
-        assert_eq!(store.cut_off("run-1").unwrap(), []);
+        assert_eq!(store.cut_off("run-1").unwrap(), CutOff::default());
         assert_eq!(store.unknown_outcomes(AT, 5).unwrap().count, 0);
         store.finish(1).unwrap();
         assert!(
@@ -1628,6 +1637,13 @@ mod tests {
 
     // Decision 0012 rule 12: running notes, and the records of changes whose outcome was never
     // saved.
+
+    /// The notes other runs than `run` left, all of which can be read.
+    fn left(store: &EvidenceStore, run: &str) -> Vec<(i64, RunningNote)> {
+        let found = store.cut_off(run).unwrap();
+        assert_eq!(found.unreadable, 0);
+        found.notes
+    }
 
     /// Every running note in the file, read without the store: `(id, daemon_run, note)`.
     fn raw_notes(f: &Fixture) -> Vec<(i64, String, String)> {
@@ -1664,8 +1680,8 @@ mod tests {
 
         // A new store value on the same folder, as after a restart: the note is another run's.
         let store = f.store();
-        assert_eq!(store.cut_off("run-1").unwrap(), [], "its own run's notes");
-        assert_eq!(store.cut_off("run-2").unwrap(), [(id, saved.clone())]);
+        assert_eq!(left(&store, "run-1"), [], "its own run's notes");
+        assert_eq!(left(&store, "run-2"), [(id, saved.clone())]);
 
         // Two uses read it; the first saves its record, the second saves nothing.
         let first = record_of(vec![file("src/a.luau")], EvidenceResult::Inconclusive);
@@ -1678,7 +1694,7 @@ mod tests {
             store.record_cut_off(&instead_of(id, vec![second.clone()])),
             Ok(false)
         );
-        assert_eq!(store.cut_off("run-2").unwrap(), []);
+        assert_eq!(left(&store, "run-2"), []);
         assert!(raw_notes(&f).is_empty());
         let page = store.list(&all()).unwrap();
         assert_eq!(page.total, 1);
@@ -1702,7 +1718,7 @@ mod tests {
             fields,
             json!({ "operation": { "name": "test.write", "version": 1 }, "started_at": AT })
         );
-        assert_eq!(store.cut_off("run-2").unwrap(), [(id, bare)]);
+        assert_eq!(left(&store, "run-2"), [(id, bare)]);
     }
 
     #[test]
@@ -1719,10 +1735,7 @@ mod tests {
         let mut done = batch(vec![], vec![pass(vec![file("src/c.luau")])]);
         done.finished = Some(c);
         store.record(&done).unwrap();
-        assert_eq!(
-            store.cut_off("run-2").unwrap(),
-            [(b, note(Some("src/b.luau")))]
-        );
+        assert_eq!(left(&store, "run-2"), [(b, note(Some("src/b.luau")))]);
     }
 
     #[test]
@@ -1732,35 +1745,59 @@ mod tests {
         let one = store.begin("run-1", &note(Some("src/a.luau"))).unwrap();
         let two = store.begin("run-2", &note(Some("src/b.luau"))).unwrap();
         let three = store.begin("run-1", &note(Some("src/c.luau"))).unwrap();
-        let ids = |run: &str| -> Vec<i64> {
-            store
-                .cut_off(run)
-                .unwrap()
-                .into_iter()
-                .map(|(id, _)| id)
-                .collect()
-        };
+        let ids =
+            |run: &str| -> Vec<i64> { left(&store, run).into_iter().map(|(id, _)| id).collect() };
         assert_eq!(ids("run-3"), [one, two, three]);
         assert_eq!(ids("run-1"), [two]);
         assert_eq!(ids("run-2"), [one, three]);
     }
 
     #[test]
-    fn a_damaged_note_is_refused() {
+    fn a_note_that_cant_be_read_is_counted_and_hides_no_other() {
         let f = Fixture::new();
-        f.store().begin("run-1", &note(Some("src/a.luau"))).unwrap();
+        let store = f.store();
+        let first = store.begin("run-1", &note(Some("src/a.luau"))).unwrap();
         let raw = Connection::open(f.file()).unwrap();
+        for bad in [
+            "'not json'",
+            "'[]'",
+            "'{}'",
+            // Text that isn't UTF-8.
+            "CAST(x'7bff7d' AS TEXT)",
+            // No operation, no time, and a path that isn't text.
+            r#"'{"started_at":"2026-12-20T10:00:00.000Z"}'"#,
+            r#"'{"operation":{"name":"test.write","version":1}}'"#,
+            r#"'{"operation":{"name":"test.write","version":1},"started_at":"x","path":7}'"#,
+        ] {
+            raw.execute(
+                &format!("INSERT INTO running (daemon_run, note) VALUES ('run-1', {bad})"),
+                [],
+            )
+            .unwrap();
+        }
+        // A later build's note, with a field this one doesn't know.
         raw.execute(
-            "INSERT INTO running (daemon_run, note) VALUES ('run-1', 'not json')",
-            [],
+            "INSERT INTO running (daemon_run, note) SELECT daemon_run, \
+             json_set(note, '$.later', 1) FROM running WHERE id = ?1",
+            [first],
         )
         .unwrap();
+        let later = raw.last_insert_rowid();
         drop(raw);
-        assert!(
-            matches!(f.store().cut_off("run-2"), Err(StoreError::Damaged(_))),
-            "{:?}",
-            f.store().cut_off("run-2")
+        let last = store.begin("run-1", &note(Some("src/b.luau"))).unwrap();
+        assert_eq!(
+            store.cut_off("run-2").unwrap(),
+            CutOff {
+                notes: vec![
+                    (first, note(Some("src/a.luau"))),
+                    (later, note(Some("src/a.luau"))),
+                    (last, note(Some("src/b.luau"))),
+                ],
+                unreadable: 7,
+            }
         );
+        // Its own run's notes aren't cut off, readable or not.
+        assert_eq!(store.cut_off("run-1").unwrap(), CutOff::default());
     }
 
     /// A record of a change in `state`, recorded at `at`.
@@ -1831,6 +1868,18 @@ mod tests {
         fs::remove_file(&journal).unwrap();
         assert_eq!(refuse_super_journal(&journal), Ok(()));
         drop(holder);
+    }
+
+    #[test]
+    fn only_windows_errors_for_a_file_being_deleted_mean_no_journal() {
+        // ERROR_ACCESS_DENIED and ERROR_DELETE_PENDING; elsewhere these numbers mean other things.
+        for code in [5, 303] {
+            let err = io::Error::from_raw_os_error(code);
+            assert_eq!(pending_deletion(&err), cfg!(windows), "{code}: {err}");
+        }
+        // ERROR_SHARING_VIOLATION: someone holds it, and it stays.
+        assert!(!pending_deletion(&io::Error::from_raw_os_error(32)));
+        assert!(!pending_deletion(&io::Error::other("no code")));
     }
 
     #[test]

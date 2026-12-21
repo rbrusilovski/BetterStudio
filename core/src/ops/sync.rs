@@ -102,7 +102,9 @@ pub struct SyncStatusOutput {
     /// Changes never confirmed, which outlive a restart (decision 0012 rule 12): from the
     /// evidence store, the unmarked records of the last 7 days whose change's outcome is
     /// `unknown`, a write cut off by the daemon stopping included. `evidence.list` with result
-    /// `inconclusive` shows them. Left out, with a warning, when the store can't be read.
+    /// `inconclusive` shows them. Left out, with a warning, when the count would be incomplete:
+    /// the store can't be read, or a change an earlier daemon run never confirmed couldn't
+    /// become a record. So a count of 0 means there are none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unknown_outcomes: Option<UnknownOutcomes>,
 }
@@ -345,14 +347,26 @@ impl Handler for SyncStatus {
 }
 
 /// The changes never confirmed in `project`'s evidence store (decision 0012 rule 12), once the
-/// running notes another daemon run left are records too. When the store can't be read, none
-/// and a warning; when it reads but a note couldn't become a record, the count and a warning.
-/// Each warning names `.betterstudio/evidence.db`, never an absolute path.
+/// running notes another daemon run left are records too. `None` and a warning when some of them
+/// aren't, or the store can't be read: a count known to be incomplete could say 0 while an unknown
+/// change sits in the file. The warning names `.betterstudio/evidence.db`, never an absolute path.
 fn unknown_outcomes(
     ctx: &Context<'_>,
     project: &Project,
 ) -> (Option<UnknownOutcomes>, Option<Warning>) {
-    let settled = crate::evidence::settle_cut_off(ctx.daemon(), project);
+    let left_out = |why: String| {
+        let message = format!("{why} So unknown_outcomes is left out.");
+        (
+            None,
+            Some(Warning {
+                message,
+                resource: None,
+            }),
+        )
+    };
+    if let Err(unsettled) = crate::evidence::settle_cut_off(ctx.daemon(), project) {
+        return left_out(unsettled.to_string());
+    }
     let window = Duration::from_secs(UNKNOWN_OUTCOMES_DAYS * 24 * 60 * 60);
     let since = rfc3339(
         SystemTime::now()
@@ -369,20 +383,9 @@ fn unknown_outcomes(
                 count: found.count,
                 newest: found.newest,
             }),
-            settled
-                .err()
-                .map(|err| crate::evidence::settle_warning(&err)),
-        ),
-        Err(err) => (
             None,
-            Some(Warning {
-                message: format!(
-                    "The evidence store couldn't be read ({err}), so the changes never \
-                     confirmed aren't counted: unknown_outcomes is left out."
-                ),
-                resource: None,
-            }),
         ),
+        Err(err) => left_out(format!("The evidence store couldn't be read ({err}).")),
     }
 }
 

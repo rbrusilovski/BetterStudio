@@ -37,7 +37,8 @@
 //! file, or the instance as `<studio_id>:path=<path>`, and marking older evidence
 //! `may_have_changed`. A handler that panics leaves the same record at once ([`panicked`]).
 
-use std::time::SystemTime;
+use std::fmt;
+use std::time::{Duration, Instant, SystemTime};
 
 use betterstudio_adapter_studio::diff::digest_long_value;
 use betterstudio_protocol::time::rfc3339;
@@ -194,7 +195,7 @@ pub(crate) fn attach(
     // The note goes with the records. With no record to save (a replaced result that kept no
     // change, which today's rules never make) it stays: the change's outcome was never saved.
     batch.finished = begun
-        .map(|begun| begun.id)
+        .and_then(|begun| begun.id)
         .filter(|_| !batch.records.is_empty());
     match store.record(&batch) {
         Ok(()) => checked,
@@ -322,21 +323,25 @@ fn environment(daemon: &DaemonState) -> EvidenceEnvironment {
     }
 }
 
-/// A change's running note (decision 0012 rule 12), saved just before its handler ran.
+/// How long one use of the store keeps turning other runs' notes into records before it leaves
+/// the rest for the next use. A change does it before its handler starts, so with the 2 s each
+/// use may wait for a lock (one more conversion, then the change's note, then its records) its
+/// answer still fits in the 10 s the front doors add to its deadline (decision 0010 rule 18).
+const SETTLE_TIME: Duration = Duration::from_secs(2);
+
+/// A change's running note (decision 0012 rule 12), made just before its handler ran.
 #[derive(Debug)]
 pub(crate) struct Begun {
-    /// Its ID in the store.
-    id: i64,
+    /// Its ID in the store, or `None` when it couldn't be saved.
+    id: Option<i64>,
     /// What it says.
     note: RunningNote,
 }
 
 /// Saves the running note of a real run of a `changes_project` operation in its project's store,
-/// just before the handler starts (decision 0012 rule 12). The store having answered, it then turns
-/// the notes other daemon runs left into records ([`settle_cut_off`]): none of them is listed on
-/// this change's result, and one that fails waits for the next use. `None` on a control
-/// connection, in a dry run, or when the note couldn't be saved: the change goes ahead all the
-/// same.
+/// just before the handler starts (decision 0012 rule 12). If it can't be saved the change goes
+/// ahead all the same, and the note is kept here, so a panic can still leave a record
+/// ([`panicked`]). `None` on a control connection or in a dry run.
 pub(crate) fn begin(ctx: &Context<'_>) -> Option<Begun> {
     let Caller::Session(session) = ctx.caller() else {
         return None;
@@ -346,8 +351,7 @@ pub(crate) fn begin(ctx: &Context<'_>) -> Option<Begun> {
     }
     let note = running_note(ctx);
     let store = ctx.daemon().evidence(session.project());
-    let id = store.begin(ctx.daemon().daemon_run(), &note).ok()?;
-    let _ = settle_cut_off(ctx.daemon(), session.project());
+    let id = store.begin(ctx.daemon().daemon_run(), &note).ok();
     Some(Begun { id, note })
 }
 
@@ -355,51 +359,117 @@ pub(crate) fn begin(ctx: &Context<'_>) -> Option<Begun> {
 /// stays, and after a restart it becomes the record of a change whose outcome was never saved,
 /// which errs on the safe side.
 pub(crate) fn finish(ctx: &Context<'_>, begun: Option<&Begun>) {
-    if let (Some(begun), Some(project)) = (begun, ctx.project()) {
-        let _ = ctx.daemon().evidence(project).finish(begun.id);
+    if let (Some(id), Some(project)) = (begun.and_then(|begun| begun.id), ctx.project()) {
+        let _ = ctx.daemon().evidence(project).finish(id);
     }
 }
 
 /// `begun`'s note as a record at once, for a change whose handler, or the recording of its
-/// evidence, panicked (decision 0012 rule 12). Its ID; `None` when it couldn't be saved (the note
-/// then stays, for a later run) or the change's own records were saved before the panic.
+/// evidence, panicked (decision 0012 rule 12), also when the note itself couldn't be saved: the
+/// store may be free again by now. [`attach`] never panics once it has saved a change's records,
+/// so this makes no second one. Its ID; `None` when it couldn't be saved (a saved note then stays,
+/// for a later run).
 pub(crate) fn panicked(ctx: &Context<'_>, begun: &Begun) -> Option<EvidenceId> {
     let project = ctx.project()?;
     let (id, batch) = cut_off_batch(ctx.daemon(), project, begun.id, &begun.note);
     let store = ctx.daemon().evidence(project);
-    matches!(store.record_cut_off(&batch), Ok(true)).then_some(id)
+    let saved = match begun.id {
+        Some(_) => store.record_cut_off(&batch),
+        None => store.record(&batch).map(|()| true),
+    };
+    matches!(saved, Ok(true)).then_some(id)
+}
+
+/// Why some changes an earlier daemon run never confirmed aren't records yet, so what the store
+/// says about unknown outcomes is incomplete. Its text names `.betterstudio/evidence.db`, never an
+/// absolute path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unsettled {
+    /// The store couldn't be used, and why. The next use tries again.
+    Store(StoreError),
+    /// [`SETTLE_TIME`] ran out. The next use goes on with the rest.
+    OutOfTime,
+    /// All but this many notes became records; these can't be read, now or later.
+    Unreadable(u64),
+}
+
+impl fmt::Display for Unsettled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unsettled::Store(err) => write!(
+                f,
+                "Changes an earlier daemon run never confirmed may be missing from the evidence \
+                 ({err})."
+            ),
+            Unsettled::OutOfTime => write!(
+                f,
+                "Not every change an earlier daemon run never confirmed is in \
+                 .betterstudio/evidence.db as evidence yet; the next change, evidence.list or \
+                 sync.status goes on with the rest."
+            ),
+            Unsettled::Unreadable(notes) => write!(
+                f,
+                "{notes} saved note(s) of unfinished changes in .betterstudio/evidence.db \
+                 couldn't be read, so what those changes did, and to what, isn't known."
+            ),
+        }
+    }
+}
+
+impl Unsettled {
+    /// The warning `evidence.list` adds, which still answers (decision 0012 rule 10).
+    pub(crate) fn warning(&self) -> Warning {
+        Warning {
+            message: self.to_string(),
+            resource: None,
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to make this thread's next conversion panic, as a bug in it would.
+    pub(crate) static PANIC_WHILE_SETTLING: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 /// Turns each running note another daemon run left in `project`'s store into the record of a
 /// change whose outcome was never saved (decision 0012 rule 12), oldest first, each in its own
-/// transaction with the marks it causes. A note another use turned into a record meanwhile is
-/// skipped, so each note becomes one record. Returns the IDs it saved, or the first failure: the
-/// notes left wait for the next use.
-pub(crate) fn settle_cut_off(
-    daemon: &DaemonState,
-    project: &Project,
-) -> Result<Vec<EvidenceId>, StoreError> {
-    let store = daemon.evidence(project);
-    let mut saved = Vec::new();
-    for (note_id, note) in store.cut_off(daemon.daemon_run())? {
-        let (id, batch) = cut_off_batch(daemon, project, note_id, &note);
-        if store.record_cut_off(&batch)? {
-            saved.push(id);
-        }
-    }
-    Ok(saved)
+/// transaction with the marks it causes, for at most about [`SETTLE_TIME`]. A note another use
+/// turned into a record meanwhile is skipped, so each note becomes one record. `Err` when some
+/// aren't records yet; the ones that could be are.
+pub(crate) fn settle_cut_off(daemon: &DaemonState, project: &Project) -> Result<(), Unsettled> {
+    settle_within(daemon, project, SETTLE_TIME)
 }
 
-/// The warning `evidence.list` and `sync.status` add when [`settle_cut_off`] fails: they still
-/// answer (decision 0012 rule 10). The store's own text names `.betterstudio/evidence.db`, never
-/// an absolute path.
-pub(crate) fn settle_warning(err: &StoreError) -> Warning {
-    Warning {
-        message: format!(
-            "Changes an earlier daemon run started and never confirmed couldn't all be saved as \
-             evidence ({err}); the next change, evidence.list or sync.status tries again."
-        ),
-        resource: None,
+/// [`settle_cut_off`], stopping once `time` has passed. It always tries one note, so every use
+/// gets further.
+pub(crate) fn settle_within(
+    daemon: &DaemonState,
+    project: &Project,
+    time: Duration,
+) -> Result<(), Unsettled> {
+    #[cfg(test)]
+    assert!(
+        !PANIC_WHILE_SETTLING.take(),
+        "asked to panic while converting"
+    );
+    let started = Instant::now();
+    let store = daemon.evidence(project);
+    let left = store
+        .cut_off(daemon.daemon_run())
+        .map_err(Unsettled::Store)?;
+    let mut notes = left.notes.into_iter().peekable();
+    while let Some((note_id, note)) = notes.next() {
+        let (_, batch) = cut_off_batch(daemon, project, Some(note_id), &note);
+        store.record_cut_off(&batch).map_err(Unsettled::Store)?;
+        if notes.peek().is_some() && started.elapsed() >= time {
+            return Err(Unsettled::OutOfTime);
+        }
+    }
+    match left.unreadable {
+        0 => Ok(()),
+        notes => Err(Unsettled::Unreadable(notes)),
     }
 }
 
@@ -478,14 +548,14 @@ fn noted(project: &Project, note: &RunningNote) -> Tested {
 }
 
 /// The record of a change whose outcome was never saved, in place of its running note `note_id`
-/// (decision 0012 rule 12), and the batch that saves it: change state `unknown` (kind `modified`:
+/// if that was saved (decision 0012 rule 12), and the batch that saves it: change state `unknown` (kind `modified`:
 /// whether it would have created the file isn't known), one check `readback`, `inconclusive`, with
 /// [`CUT_OFF_NOTE`], naming what [`noted`] says. Touching that marks older evidence of it
 /// `may_have_changed`, evidence saved after the change too, which errs on the safe side (rule 16).
 fn cut_off_batch(
     daemon: &DaemonState,
     project: &Project,
-    note_id: i64,
+    note_id: Option<i64>,
     note: &RunningNote,
 ) -> (EvidenceId, Batch) {
     let at = rfc3339(SystemTime::now());
@@ -523,7 +593,7 @@ fn cut_off_batch(
             certain: false,
         }],
         records: vec![record],
-        finished: Some(note_id),
+        finished: note_id,
     };
     (id, batch)
 }

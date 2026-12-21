@@ -16,6 +16,6 @@ compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/s
 pub mod store;
 
 pub use store::{
-    Batch, EVIDENCE_FILE, EvidenceStore, Filter, Page, RunningNote, StoreError, Stored, Touched,
-    Unconfirmed, fold_file,
+    Batch, CutOff, EVIDENCE_FILE, EvidenceStore, Filter, Page, RunningNote, StoreError, Stored,
+    Touched, Unconfirmed, fold_file,
 };

@@ -312,12 +312,13 @@ pub struct Welcome {
     /// who can see where agents may reach (decision 0006 rule 6).
     pub roots_outside_project: Vec<String>,
     /// The daemon's run: a v4 UUID as 32 lowercase hex digits, made when the daemon starts and
-    /// never persisted. It is also the `<run>` of every Studio revision the daemon issues
-    /// (`studio:<run>:<n>`). A client compares it across reconnects to tell a broken
-    /// connection (the same run, whose idempotency keys still hold) from a restarted daemon (a
-    /// new run, which knows nothing from before), decision 0010 rules 17 and 19. Left out by a
-    /// daemon older than 1.7; a client that reads a `welcome` without it treats every
-    /// reconnect as a new run.
+    /// never reused. It is also the `<run>` of every Studio revision the daemon issues
+    /// (`studio:<run>:<n>`), and evidence records and running notes keep it, to say which run
+    /// made them (decision 0012 rules 2 and 12). A client compares it across reconnects to tell a
+    /// broken connection (the same run, whose idempotency keys still hold) from a restarted
+    /// daemon (a new run, which knows nothing from before except the project's saved evidence),
+    /// decision 0010 rules 17 and 19. Left out by a daemon older than 1.7; a client that reads a
+    /// `welcome` without it treats every reconnect as a new run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_run: Option<String>,
 }
