@@ -111,15 +111,16 @@ Several agents can work on one open Studio through one daemon ([decision 0014](d
 | What the agents do | What happens |
 |---|---|
 | Read | Reads run side by side. None waits for another agent, or for an edit |
-| Edit one Studio | One edit at a time, in the order they came. An edit waits at most 20 seconds for its turn (`studio.probe` with a `studio_id`, at most 10). If its turn doesn't come, it fails with `timeout`, `details.reason` `edit_turn` (exit 1): nothing was sent, so send it again. One that waited a second or more says so in a warning |
+| Edit one Studio | One edit at a time, in the order they came. An edit waits at most 20 seconds for its turn. If it doesn't come, the edit fails with `timeout`, `details.reason` `edit_turn` (exit 1): nothing was sent, so send it again. One that waited a second or more says so in a warning. `studio.probe` with a `studio_id`, which `betterstudio connect` runs too, takes a turn to read that Studio's build and place name: it waits at most 10 seconds, then reports the rest without them |
 | Set the **same** property | One lands. The other stops with `stale_revision` (exit 6) and names the property, what that agent last saw and what is there now, even if it passed no `expected_revision`: BetterStudio remembers which revision it last gave each agent |
 | Set **different** properties of one instance | Both land. The second agent gets a warning naming what the first one changed |
 | Write the **same** script file | One lands. The other stops with `stale_revision`, `file_changed` (exit 6): a write to an existing file must name the revision it read, and that isn't the file's any more. Writes to different files don't wait for each other. A write that can't start within 10 seconds, because others to its file are running, fails with `timeout`, `details.reason` `file_turn` (exit 1), and nothing is written: send it again. One whose file is changed again before Studio got its text says so: `partially_applied` with `file_changed` (exit 4) |
 
-Three things to know:
+Four things to know:
 
 - **Agents that share one `betterstudio mcp` count as one**, such as the subagents of one Claude Code session. Tell each to pass the revision from its own read as `expected_revision`, so that they notice each other's edits too.
 - **A CLI command remembers nothing from the one before.** Pass `--expected-revision` with the revision your last read printed.
+- **Reading some of an instance's properties counts as reading them all.** An agent that asked only for `Transparency` isn't stopped from replacing a `Material` that somebody set before that read. Let it read what it is about to set.
 - **If a server's connection to the daemon breaks**, it opens a new one by itself, but what its agent had read no longer counts. The agent's next edit of an instance stops with `stale_revision`, `no_baseline`, until it has read the instance again.
 
 **Agents that want different versions of the same thing need separate copies.** BetterStudio never merges two versions. Give each agent:
