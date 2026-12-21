@@ -385,6 +385,22 @@ fn a_probe_that_runs_luau_waits_its_turn() {
     assert!(answered < luau.unwrap(), "{lines:#?}");
     h.finish();
 
+    // It takes the turn for that one call only: while it still waits for the list of Studios, an
+    // edit goes ahead.
+    let h = Harness::new("normal,answer_late=1:list_roblox_studios:cue", &[]);
+    let (a, b) = (Agent::new(&h), Agent::new(&h));
+    a.read();
+    let report = std::thread::scope(|s| {
+        let probe = s.spawn(|| probe(&b, json!({ "studio_id": STUDIO })));
+        logged(&h, "tools/call list_roblox_studios", 1);
+        landed(&a.edit(json!({ "Transparency": 0.5 }), None).0);
+        h.log.cue();
+        probe.join().unwrap()
+    });
+    let studio = &report.output.as_ref().unwrap()["studio"]["value"];
+    assert_eq!(studio["fixture_version"], "fixture-place/1", "{report:#?}");
+    h.finish();
+
     let deadlines = [
         ("studio.probe", Duration::from_secs(3)),
         ("studio.set_properties", Duration::from_secs(6)),
@@ -627,6 +643,32 @@ fn a_script_write_whose_check_is_cut_off_checks_again() {
     h.finish();
 }
 
+/// Rule 2: so do the two reads of a script. One lost server doesn't leave an agent without Studio's
+/// side of it, or a check without all the files after it.
+#[test]
+fn a_read_or_a_check_of_a_script_whose_server_goes_away_looks_again() {
+    let run = |name: &str, input: Value| {
+        // The server dies of the look's second call.
+        let h = synced("normal,die_on_call=2", &[]);
+        let result = Agent::new(&h).run(name, json!({ "input": input })).0;
+        assert_eq!(h.log.count("died"), 1);
+        let unread = |w: &betterstudio_protocol::Warning| w.message.contains("Studio couldn't");
+        assert!(!result.warnings.iter().any(unread), "{result:#?}");
+        h.finish();
+        result.output.unwrap()
+    };
+    let read = run(
+        "sync.read_script",
+        json!({ "studio_id": STUDIO, "path": SCRIPT }),
+    );
+    assert_eq!(read["studio"]["state"], "read", "{read:#}");
+    let check = run(
+        "sync.check",
+        json!({ "studio_id": STUDIO, "paths": [SCRIPT] }),
+    );
+    assert_eq!(check["files"][0]["state"], "integrated", "{check:#}");
+}
+
 /// `sync.check` beside a write (0009 rules 8 and 11): agent B's check has read the file, and waits
 /// for Studio, when agent A's write replaces it. What Studio then shows matches what B had read,
 /// not what A wrote, so the check must not count A's text as delivered: agent C's write, made from
@@ -663,8 +705,8 @@ fn a_script_write_replaced_while_it_waits_says_the_file_moved_on() {
         format!("-- A\n{LOGIC_SOURCE}"),
         format!("-- B\n{LOGIC_SOURCE}"),
     );
-    let (replaced, last) = std::thread::scope(|s| {
-        let replaced = s.spawn(|| a.write_script(SCRIPT, &mine, Some(LOGIC_SOURCE), 20).0);
+    let ((replaced, took), last) = std::thread::scope(|s| {
+        let replaced = s.spawn(|| a.write_script(SCRIPT, &mine, Some(LOGIC_SOURCE), 20));
         wait_until(&h, "written", || on_disk(&h, SCRIPT) == mine);
         let last = s.spawn(|| b.write_script(SCRIPT, &theirs, Some(&mine), 20).0);
         // A's answer comes while Studio still has the text from before both: there is no use in
@@ -674,6 +716,10 @@ fn a_script_write_replaced_while_it_waits_says_the_file_moved_on() {
         (replaced, last.join().unwrap())
     });
     assert_eq!(last.changes[0].state, ChangeState::Integrated, "{last:#?}");
+    assert!(
+        took < Duration::from_secs(15),
+        "not after its 20 s: {took:?}"
+    );
     assert_eq!(replaced.status, Status::PartiallyApplied, "{replaced:#?}");
     assert_eq!(replaced.changes[0].state, ChangeState::Written);
     let report = ConflictReport::of_error(&replaced.errors[0]).unwrap();

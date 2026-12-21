@@ -588,6 +588,30 @@ fn mcp_tools_results_carry_the_envelope_and_is_error_follows_failed() {
     daemon.stop();
 }
 
+/// Decision 0008 rule 8, as in the CLI: the text says to choose a Studio again when the remembered
+/// one isn't there, not when the call to it broke off.
+#[test]
+fn mcp_tools_say_to_choose_a_studio_again_only_when_it_is_gone() {
+    for (scenario, gone) in [("no_studios", true), ("normal,die_on_call=1", false)] {
+        let env = Env::with_scenario(scenario);
+        let daemon = Foreground::start(&env);
+        let project = connected_project();
+        runtime().block_on(async {
+            let mcp = env.mcp(project.path(), &[]).await;
+            let read = mcp.call("scene_read", read_args()).await;
+            assert_eq!(read.is_error, Some(true), "{read:?}");
+            assert_eq!(structured(&read)["errors"][0]["code"], "not_connected");
+            let shown = |part: &rmcp::model::ContentBlock| {
+                let text = part.as_text().map(|t| t.text.as_str()).unwrap_or_default();
+                text.contains("betterstudio connect")
+            };
+            assert_eq!(read.content.iter().any(shown), gone, "{read:?}");
+            mcp.close().await;
+        });
+        daemon.stop();
+    }
+}
+
 #[test]
 fn mcp_tools_a_partially_applied_change_is_not_an_error_result() {
     // Decision 0008 rule 14: isError follows `failed` only; a partial change is a result the
