@@ -91,10 +91,10 @@ fn is_opaque_excluded(c: char) -> bool {
         .any(|&(first, last)| (first..=last).contains(&c))
 }
 
-/// `text` with every character an opaque ID must not contain (`OPAQUE_EXCLUDED`: control characters,
-/// line breaks among them, and invisible formatting characters) written as `\u{…}`, for showing
-/// text that may come from anyone on one line: it can't move the cursor, hide itself or reorder
-/// what is around it.
+/// `text` with every character an opaque ID must not contain (`OPAQUE_EXCLUDED`: control
+/// characters, line breaks among them, and invisible formatting characters) written as
+/// `\u{…}`, for showing text that may come from anyone on one line: it can't move the cursor,
+/// hide itself or reorder what is around it.
 pub fn escape_invisible(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {

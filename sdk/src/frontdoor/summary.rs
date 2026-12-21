@@ -7,8 +7,8 @@ use betterstudio_protocol::{EvidenceId, OperationResult, Status};
 use serde_json::Value;
 
 /// A few lines saying how `result` ended: the operation and status, revisions, each change with
-/// its evidence IDs, the output as indented JSON, warnings and errors. It says only what the result says, so it
-/// never calls anything synced or verified that the result doesn't (spec §23).
+/// its evidence IDs, the output as indented JSON, warnings and errors. It says only what the
+/// result says, so it never calls anything synced or verified that the result doesn't (spec §23).
 pub fn summarize(result: &OperationResult) -> String {
     let mut text = String::new();
     let status = name_of(&result.status);

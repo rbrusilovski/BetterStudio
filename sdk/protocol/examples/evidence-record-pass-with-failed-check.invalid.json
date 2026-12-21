@@ -20,7 +20,7 @@
   ],
   "checks": [
     {
-      "name": "studio_text_matches_file",
+      "name": "studio_text",
       "result": "pass",
       "expected": "studio:sha256:0f1e2d3c",
       "measured": "studio:sha256:0f1e2d3c"

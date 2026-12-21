@@ -30,8 +30,8 @@
 //!   deleted with its records or once it ended without changing anything. Another daemon run's
 //!   note is a change whose outcome was never saved ([`EvidenceStore::cut_off`]): the daemon
 //!   saves a record in its place, once ([`EvidenceStore::record_cut_off`], rule 12).
-//! - **Reading:** a record this build can't read (another format, one that breaks a rule every saved
-//!   record keeps, or a damaged one) is counted and left out, so it hides no other; asked for by
+//! - **Reading:** a record this build can't read (another format, one that breaks a rule every
+//!   saved record keeps, or a damaged one) is counted and left out, so it hides no other; asked for by
 //!   its ID it is [`StoreError::Unreadable`]. It can still be marked stale. The file travels with
 //!   the project folder, so what a record says is data: a forged row can't be told from a real one
 //!   (rule 16).

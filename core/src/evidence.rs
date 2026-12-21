@@ -33,7 +33,7 @@
 //! ended without changing anything. If the records can't be saved (rule 7) it stays on purpose.
 //! A note another daemon run left is a change whose outcome was never saved: the next change,
 //! `evidence.list` or `sync.status` on the project turns it into one record ([`settle_cut_off`]):
-//! change state `unknown`, one check `readback`, `inconclusive`, with [`CUT_OFF_NOTE`], naming the
+//! change state `unknown`, one check `readback`, `inconclusive`, with [`cut_off_note`], naming the
 //! file, or the instance as `<studio_id>:path=<path>`, and marking older evidence
 //! `may_have_changed`. A handler that panics leaves the same record at once ([`panicked`]).
 
