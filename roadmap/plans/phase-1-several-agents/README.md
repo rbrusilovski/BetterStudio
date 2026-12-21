@@ -1,0 +1,7 @@
+# Several agents at once (1.10): evidence
+
+What real Studio did, for [decision 0014](../../../docs/decisions/0014-several-agents-at-once.md). Tay's agents plan in the PR description, so there is no `PLAN.md` here.
+
+- [`evidence/windows-2026-12-20/studio-mcp-overlap.md`](evidence/windows-2026-12-20/studio-mcp-overlap.md): how Studio's MCP server treats calls that overlap, measured before the design.
+
+The by-hand checks are in [`core/LIVE.md`](../../../core/LIVE.md#110-several-agents-at-once) and [`adapters/studio/tests/LIVE.md`](../../../adapters/studio/tests/LIVE.md).

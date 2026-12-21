@@ -56,15 +56,25 @@ The "only session" check and the stop happen under the session table's lock, and
 | `project.info` | read-only | The session's project ID, its roots, the session's access and the project's `max_access` |
 | `daemon.operations` | read-only, also from a control connection | Every registered operation's descriptor, sorted by name then version, with its input and output schemas; both front doors build their lists from it ([decision 0008](../docs/decisions/0008-cli-and-mcp-server.md) rule 11) |
 | `daemon.shutdown` | a control connection, or the only `read_write` session open | Stops the daemon after in-flight requests finish (at most 10 s), ending every session of every project |
-| `studio.probe` | read-only | Studio's MCP server, the contract check, the open Studios and which `studio.*` operations are ready; with a `studio_id`, that Studio's build, place and fixture marker ([decision 0007](../docs/decisions/0007-studio-adapter.md) rule 12) |
-| `studio.read` v2 | read-only | One instance's properties by dot path in a named Studio, with its revision; records the baseline writes are checked against. Lists each property that changed since the last read with its value before and after (`changed_properties`), or since a named `since_revision` (`since_revision_unknown` when this daemon run no longer holds it) ([decision 0011](../docs/decisions/0011-property-level-conflicts.md) rule 11). v1 is gone |
-| `studio.set_properties` v2 | `read_write` | Sets properties of one instance read in this run; `stale_revision` if anyone changed a property it sets since `expected_revision`, otherwise written on the current revision with `rebased_from` and a warning naming what else changed (`conflict_scope` `"instance"` stops on any change; decision 0011 rules 5–10); per-property `synced` or `verified`; a script's `Source` or `LinkedSource` is refused (`permission_denied`): `sync.write_script` changes a script through its file. v1 is gone |
+| `studio.probe` | read-only | Studio's MCP server, the contract check, the open Studios and which `studio.*` operations are ready; with a `studio_id`, that Studio's build, place and fixture marker ([decision 0007](../docs/decisions/0007-studio-adapter.md) rule 12), read in that Studio's edit turn, since it runs Luau ([decision 0014](../docs/decisions/0014-several-agents-at-once.md) rule 4) |
+| `studio.read` v2 | read-only | One instance's properties by dot path in a named Studio, with its revision; records the baseline writes are checked against. Lists each property that changed since this session last read or edited the instance (0014 rule 8), with its value before and after (`changed_properties`), or since a named `since_revision` (`since_revision_unknown` when this daemon run no longer holds it) ([decision 0011](../docs/decisions/0011-property-level-conflicts.md) rule 11). v1 is gone |
+| `studio.set_properties` v2 | `read_write` | Sets properties of one instance read in this run; `stale_revision` if anyone, another agent included, changed a property it sets since `expected_revision` (left out: since this session last read or edited the instance, 0014 rule 7), otherwise written on the current revision with `rebased_from` and a warning naming what else changed (`conflict_scope` `"instance"` stops on any change; decision 0011 rules 5–10); per-property `synced` or `verified`; a script's `Source` or `LinkedSource` is refused (`permission_denied`): `sync.write_script` changes a script through its file. Waits its turn behind the other live edits in that Studio, at most 20 s (0014 rules 4 and 5). v1 is gone |
 | `sync.status` v2 | read-only, project session only | The Studio instances the adapter tracks in this daemon run (for one `studio_id`, or all), each with its current revision and the properties its baseline holds; and the scripts section: the sync tool and mapping source, Git `HEAD`, and each mapped script file (at most 500) with its revision, Git state and the state `sync.check` or `sync.write_script` last saw while the file is unchanged (`changed_since_last_check` once it isn't). Never calls Studio and never reports anything as verified ([decision 0009](../docs/decisions/0009-script-sync.md) rule 11). Also the instances in doubt and the lost writes, with the daemon's run and start time: this daemon run only ([decision 0010](../docs/decisions/0010-conflict-and-reconnect.md) rule 21). v1 is gone |
 | `sync.check` | read-only | Each mapped script file's state against the named Studio: `integrated`, `synced` (with `disabled`, `wrong_class` or `wrong_run_context`), `written`, `studio_differs`, `missing_in_studio`, `unmapped` or `not_checked`, with revisions and Git state; per script one `script_read`, one `inspect_instance` and one `search_game_tree`, no `execute_luau` (rules 7, 8, 11) |
 | `sync.read_script` | `read_only` | Both sides of one mapped script: the file's text and revision, Studio's text and text revision (`studio:sha256:…`), and whether they are equal, behind, differ or one is missing; no `execute_luau` ([decision 0010](../docs/decisions/0010-conflict-and-reconnect.md) rule 7) |
-| `sync.write_script` v2 | `read_write` | Writes one script file inside the roots (atomic, checked against `expected_revision` and against Studio first, or against `expected_studio_revision` to write past a Studio edit the agent has read, decision 0010 rule 8), then waits up to `wait_seconds` (default 10, at most 30) for the sync tool to carry it into Studio: `synced` with an acknowledgement readback, then the integration check; a timeout is `partially_applied`. Never writes Studio itself and never reports `verified` (rule 9) |
+| `sync.write_script` v2 | `read_write` | Writes one script file inside the roots (atomic, checked against `expected_revision` and against Studio first, or against `expected_studio_revision` to write past a Studio edit the agent has read, decision 0010 rule 8), then waits up to `wait_seconds` (default 10, at most 30) for the sync tool to carry it into Studio: `synced` with an acknowledgement readback, then the integration check; a timeout is `partially_applied`. One write at a time per file; writes to other files don't wait (0014 rule 9). Never writes Studio itself and never reports `verified` (rule 9) |
 
 The `studio.*` operations go through the daemon's one Studio adapter (`adapters/studio/`). Studio's MCP server starts on the first `studio.*` request, never at daemon start, and stops with the daemon, which confirms it exited before removing its socket. `BETTERSTUDIO_STUDIO_MCP` replaces the server's launch command (tests point it at a fake server).
+
+### Several agents at once
+
+Each session counts as one agent ([decision 0014](../docs/decisions/0014-several-agents-at-once.md)):
+
+- **Reads run side by side.** None waits for another call, a live edit included.
+- **Live edits in one Studio take turns**, first come first served (`src/turns.rs`). An operation that runs Luau in a place, or takes a Studio over, starts with `ctx.edit_turn(studio_id)?`, keeps what it gets until it has read its result back, and adds that turn's `warning()` to its own. The call returns the error to report when the turn doesn't come: nothing was sent.
+- **Each session has its own baseline** (`Session::revisions`): the revision it was last given for each instance. An edit is matched to it with `StudioAdapter::arrive` **before** it waits for its turn, so what lands during the wait counts as a change.
+
+[`docs/setup.md`](../docs/setup.md) says what people and agents see of this.
 
 ## Clients
 
@@ -78,11 +88,14 @@ cargo test -p betterstudio-core --locked channel::             # the channel, in
 cargo test -p betterstudio-core --locked --test daemon lifecycle_   # the real binary: start, stop, refusals
 cargo test -p betterstudio-core --locked --test daemon e2e_         # two clients on one daemon
 cargo test -p betterstudio-core --locked --test studio              # studio.* through the daemon, on a fake Studio server
+cargo test --workspace --locked --test several_agents               # several agents at once: turns, baselines, a storm of four agents (decision 0014)
 cargo test --workspace --locked --test conflict_reconnect           # Phase 1's disconnect and conflict tests, C1–C6 and R1–R10 (decision 0010 rule 23)
 ```
 
 `--features test-support` (on for this crate's own tests and the CLI's) also builds a test-only hook that cuts a session's connection around one request (`BETTERSTUDIO_TEST_CUT=<operation>:after|during`), for the front doors' resend tests; no shipped daemon has it.
 
-A real Studio, a killed `StudioMCP`, a reopened place, Rojo and Claude Code are checked by hand with [`LIVE.md`](LIVE.md).
+`BETTERSTUDIO_STORM_SEED=<n>` runs the storm in `several_agents` with one seed of your own.
+
+A real Studio, a killed `StudioMCP`, a reopened place, Rojo, Claude Code and two agents at once are checked by hand with [`LIVE.md`](LIVE.md).
 
 `channel::windows::` tests run only on Windows and `channel::unix::` tests only on macOS and Linux; CI runs both.

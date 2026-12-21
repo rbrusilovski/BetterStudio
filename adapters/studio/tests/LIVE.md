@@ -7,7 +7,8 @@ R28). The tests refuse any other place.
 
 What the tests do in Studio: they read and write properties of `Workspace.FixtureLab.RoundTrip`
 (Transparency, Anchored, and in `live_typed_values` its Size, Color, CFrame and Material) and put
-them back, read `Workspace.FixtureLab.Twins.Twin`, and start and stop one playtest. They never
+them back, read `Workspace.FixtureLab.Twins.Twin` and, in `live_reads_side_by_side`, three more
+parts of `FixtureLab`, and start and stop one playtest. They never
 save, open or close a place, insert or upload anything, or publish. Each write and each probe adds an
 "Assistant" step to Studio's undo history: close the copy without saving when you're done.
 
@@ -104,11 +105,11 @@ The tests take a few minutes. Watch the terminal for lines starting `[live]`:
   stops the playtest. Don't touch Studio while it runs. If it fails and the playtest is still
   running, stop it with Studio's Stop button.
 
-Expected: `test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out`: every
+Expected: `test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out`: every
 `live_*` test but `live_offline`, which step 5 runs (the two guard tests, which run without Studio,
 and `live_offline` are the 3 filtered out).
 
-Two tests need nothing from you but are new since the macOS runs of 2026-12-14:
+Three tests need nothing from you but are new since the macOS runs of 2026-12-14:
 
 - **`live_template_conflict`**: changes RoundTrip's Transparency through a second connection after
   the adapter's read, then writes with the adapter's own check before sending switched off (a
@@ -119,6 +120,10 @@ Two tests need nothing from you but are new since the macOS runs of 2026-12-14:
   checks each reads back as written, writes them again using the revision the first write returned
   (which must not be reported as a conflict), and puts the originals back. You'll see the part move
   and change colour.
+- **`live_reads_side_by_side`** (roadmap 1.10): reads four parts of `FixtureLab` twice each, one
+  after another and then all at once on the one connection, five rounds of both. Passes when every
+  answer is the right part's and at once is faster. It writes nothing; the evidence file has the
+  times.
 
 The evidence folder then holds one JSON file per test.
 
@@ -156,7 +161,7 @@ hangs or reports a call as `internal`. Note whether Studio showed any sign-in or
 1. Stop any playtest, then close the copy **without saving** (File > Close, then "Don't Save").
 2. Look through the evidence folder: every file should be there (`live_smoke.json`,
    `live_contract.json`, `live_error_texts.json`, `live_twins.json`, `live_partial_and_conflict.json`,
-   `live_template_conflict.json`, `live_typed_values.json`, `live_atomicity.json`, `live_undo_cost.json`, `live_offline.json`, `live_player_input_probe.json`,
+   `live_template_conflict.json`, `live_typed_values.json`, `live_reads_side_by_side.json`, `live_atomicity.json`, `live_undo_cost.json`, `live_offline.json`, `live_player_input_probe.json`,
    and `live_contract-snapshot.json` only if the contract changed). Studio ids are already replaced
    with `<studio-id>`; check that no file holds your user name or a home folder path.
 3. Send back to whoever is running the boss loop:
