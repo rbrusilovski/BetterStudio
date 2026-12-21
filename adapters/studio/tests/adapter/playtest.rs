@@ -194,7 +194,6 @@ async fn a_person_whose_playtest_is_still_starting_keeps_it() {
     a.shutdown().await;
 }
 
-/// The checks used the time up, so no start was sent: a playtest that runs there now is a person's.
 /// Late in a start Studio doesn't answer, and is listed by its name alone: no mode, and nothing that
 /// says it is a local file. A run asks again until it answers, and so does a probe, which is what a
 /// lost test run's answer attaches.
@@ -243,6 +242,7 @@ async fn a_studio_that_never_answers_is_said_to_be_busy() {
     a.shutdown().await;
 }
 
+/// The checks used the time up, so no start was sent: a playtest that runs there now is a person's.
 #[tokio::test]
 async fn a_start_that_was_never_sent_is_never_followed_by_a_stop() {
     let log = LogDir::new();
@@ -300,7 +300,7 @@ async fn a_studio_that_isnt_open_is_not_connected() {
 #[tokio::test]
 async fn the_first_run_waits_for_studio_to_attach() {
     let log = LogDir::new();
-    let a = adapter("normal,attach_after_ms=1000", &log);
+    let a = adapter("normal,attach_after_ms=2500", &log);
     let done = run(&a).await.unwrap();
     assert_eq!(done.output.outcome, TestsOutcome::Pass);
     assert!(log.count("not attached list_roblox_studios") > 0);
@@ -452,6 +452,18 @@ async fn a_playtest_that_wont_stop_is_reported() {
         assert!(a.may_have_left_a_playtest());
         a.shutdown().await;
     }
+    // Once a person has pressed Stop, any look at Studio settles it.
+    let log = LogDir::new();
+    let a = giving_up_soon(
+        "normal,playtest=stop_fails,playtest=person_stops_later",
+        &log,
+    );
+    let done = run(&a).await.unwrap();
+    assert_eq!(done.output.playtest, PlaytestEnd::LeftRunning);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    a.probe(None).await;
+    assert!(!a.may_have_left_a_playtest());
+    a.shutdown().await;
     // The same when the run itself failed: the error says so too.
     let log = LogDir::new();
     let a = giving_up_soon("normal,playtest=runner_errors,playtest=stop_fails", &log);
@@ -532,6 +544,8 @@ async fn two_runs_at_once_start_one_playtest() {
     };
     assert_eq!(done.output.outcome, TestsOutcome::Pass);
     assert_eq!(reason(&refused), "playtest_running");
+    // It is BetterStudio's own, so nobody is told to press Stop on it.
+    assert!(!refused.message.contains("Stop"), "{}", refused.message);
     assert_eq!(log.count("play started"), 1);
     // Once the first is done, the next runs.
     assert!(run(&a).await.is_ok());
@@ -584,6 +598,58 @@ async fn a_run_cut_short_during_its_checks_starts_nothing() {
     assert_eq!(log.count("asked to start"), 0);
     assert_eq!(log.count("asked to stop"), 0);
     a.shutdown().await;
+}
+
+/// The daemon is asked to stop while another agent's call has Studio: the run waiting for its turn
+/// ends at once instead of starting a playtest later.
+#[tokio::test]
+async fn a_run_waiting_for_its_turn_is_cut_short_at_once() {
+    let log = LogDir::new();
+    let a = adapter_in_a_world("hang", &log);
+    let probe = a.probe(Some(STUDIO));
+    let cut = async {
+        while !log.lines().iter().any(|l| l.starts_with("tools/call")) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let asked = Instant::now();
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            a.wind_down_handle()();
+        };
+        let (err, ()) = tokio::join!(run(&a), stop);
+        assert_eq!(reason(&err.unwrap_err()), "daemon_stopping");
+        assert!(asked.elapsed() < Duration::from_secs(2));
+    };
+    tokio::join!(probe, cut);
+    assert_eq!(log.count("asked to start"), 0);
+    a.shutdown().await;
+}
+
+/// A start Studio's server never answers can outlast the time a stopping daemon waits for a run.
+/// Then the connection is closed under it, no stop can be sent any more, and nothing goes on trying.
+#[tokio::test]
+async fn a_daemon_that_closes_the_connection_under_a_run_isnt_held_up() {
+    let log = LogDir::new();
+    let mut config = world_config("normal,playtest=start_hangs", &log, Duration::from_secs(30));
+    config.playtest_stop_budget = Duration::from_secs(5);
+    let a = StudioAdapter::new(config);
+    let stop = async {
+        while log.count("asked to start") == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let asked = Instant::now();
+        a.shutdown().await;
+        asked.elapsed()
+    };
+    let (run, took) = tokio::join!(run(&a), stop);
+    // The 5 s it waits for the run, and not another 4 s of stops that can't be sent.
+    assert!(took < Duration::from_secs(7), "{took:?}");
+    let err = run.unwrap_err();
+    assert_eq!(err.details.as_ref().unwrap()["playtest"], "left_running");
+    assert!(
+        a.may_have_left_a_playtest(),
+        "what the daemon's log goes by"
+    );
 }
 
 /// The daemon is asked to stop while the tests run: they end there, the playtest is stopped, and

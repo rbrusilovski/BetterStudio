@@ -399,7 +399,13 @@ impl StudioAdapter {
         if let Some(e) = errors::from_reply(tool, &reply, ReplyContext::default()) {
             return ProbePart::err(e);
         }
-        match parse_studios(&reply.text) {
+        let studios = parse_studios(&reply.text);
+        for studio in studios.iter().flatten() {
+            if studio.mode.as_deref() == Some("Edit") {
+                self.forget_left_running(&studio.studio_id);
+            }
+        }
+        match studios {
             Some(list) => ProbePart::ok(list),
             None => ProbePart::err(errors::unexpected_reply(tool, &reply, "a list of Studios")),
         }

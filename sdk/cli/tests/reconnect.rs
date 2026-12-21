@@ -33,11 +33,11 @@ fn set_args(transparency: f64) -> Value {
     })
 }
 
-/// RoundTrip's Transparency in a `studio.read` envelope's output.
 fn tests_args() -> Value {
     json!({ "operation": "studio.run_tests" })
 }
 
+/// RoundTrip's Transparency in a `studio.read` envelope's output.
 fn transparency_in(read: &Value) -> f64 {
     read["output"]["properties"]["Transparency"]
         .as_f64()

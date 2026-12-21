@@ -133,7 +133,7 @@ impl StudioAdapter {
         self.left_running().insert(studio_id.to_string());
     }
 
-    /// Notes that `studio_id` was seen in Edit mode.
+    /// Notes that `studio_id` was seen in Edit mode, so nothing of BetterStudio's plays there.
     pub(crate) fn forget_left_running(&self, studio_id: &str) {
         self.left_running().remove(studio_id);
     }

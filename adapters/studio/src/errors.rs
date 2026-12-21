@@ -350,6 +350,16 @@ pub fn playtest_running(studio_id: &str, mode: Option<&str>) -> OperationError {
     )
 }
 
+/// `studio.run_tests` while this daemon already runs tests in that Studio, for this agent or another.
+pub fn tests_running(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "BetterStudio is already running tests in that Studio. Try again when they are done.",
+        json!({ "reason": "playtest_running", "studio_id": studio_id, "playtest": "betterstudio" }),
+        true,
+    )
+}
+
 /// As [`playtest_running`], when the playtest may be one BetterStudio started and couldn't confirm
 /// it stopped: it can't tell, so it leaves it, and a person has to end it.
 pub fn playtest_still_running(studio_id: &str) -> OperationError {
@@ -712,6 +722,26 @@ pub fn connection_broke(e: &OperationError) -> bool {
         && e.details.as_ref().is_some_and(|d| {
             d.get("stage").is_some() && d.get("reply").is_none() && d["reason"] != "deadline"
         })
+}
+
+/// Whether an operation ran out of time before it could ask Studio: its line to Studio was taken,
+/// by another operation or by its own earlier calls. Studio wasn't found to be out of reach.
+pub fn never_asked(e: &OperationError) -> bool {
+    e.code == ErrorCode::Timeout
+        && e.details
+            .as_ref()
+            .is_some_and(|d| d["reason"] == "deadline")
+}
+
+/// A script write whose look at Studio never got a turn ([`never_asked`]). Writing anyway could
+/// replace an edit a person made there, so it isn't treated as a Studio that can't be reached.
+pub fn no_turn_to_check() -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "BetterStudio was busy with Studio all the time this write had to look at the script there, for example with a test run. Nothing was written, because someone may have edited it in Studio. Try again in a moment.",
+        json!({ "reason": "studio_busy" }),
+        true,
+    )
 }
 
 /// Whether a reply says the Studio it named is gone, so its baselines are dropped and its

@@ -128,7 +128,8 @@
 //! that does nothing and never answers), these five only in the first process, `person_stops`
 //! (Stop is pressed while the tests run), `no_runner`, `runner_errors`, `none` (no test in the
 //! place), `bad_counts`, `unmarked` (the log lost the run's mark), `stop_fails` (an error, still
-//! playing) and `stop_ignored` ("Game Stopped", still playing).
+//! playing), `stop_ignored` ("Game Stopped", still playing) and `person_stops_later` (Stop is
+//! pressed once nobody has asked for a stop for 600 ms).
 //!
 //! Without a write scenario, the write template is emulated: a step whose baseline differs from
 //! the fake's world is a conflict (as the template's step 2; a `Vector3`, `Color3` or `CFrame`
@@ -287,6 +288,8 @@ struct Fake {
     /// A start (`true`) or a stop Studio is still at, and when it is done, in milliseconds since
     /// 1970: it goes on when this process doesn't.
     changing: Option<(bool, u64)>,
+    /// When a stop was last asked for, for `person_stops_later`.
+    last_stop: Option<std::time::Instant>,
 }
 
 impl Fake {
@@ -313,6 +316,7 @@ impl Fake {
             started: std::time::Instant::now(),
             playing: false,
             changing: None,
+            last_stop: None,
         };
         fake.playing = fake.playtest("already");
         if fake.playtest("starting") {
@@ -914,6 +918,12 @@ impl Fake {
             };
         }
         if tool == "list_roblox_studios" {
+            let quiet = std::time::Duration::from_millis(600);
+            if self.playtest("person_stops_later")
+                && self.last_stop.is_some_and(|at| at.elapsed() >= quiet)
+            {
+                self.playing = false;
+            }
             self.list_calls += 1;
             if !self.studio_listed() {
                 return (false, r#"{"studios":[]}"#.into());
@@ -1339,6 +1349,9 @@ impl Fake {
     }
 
     fn start_stop_play(&mut self, start: bool) -> (bool, String) {
+        if !start {
+            self.last_stop = Some(std::time::Instant::now());
+        }
         if start && self.playtest("person_starting") {
             self.log("a person pressed Play");
             self.playing = true;

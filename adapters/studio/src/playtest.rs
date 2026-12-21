@@ -219,11 +219,12 @@ impl StudioAdapter {
         // Held until this returns, so a second run can't start, or stop, this one's playtest.
         let _claim = self.claim_playtest(studio_id)?;
         let stage = Stage::Call(StudioTool::ListRobloxStudios);
-        let mut held = self
-            .connection()
-            .hold(stage)
-            .await
-            .map_err(|e| errors::from_call_error(&e))?;
+        let mut held = tokio::select! {
+            held = self.connection().hold(stage) => {
+                held.map_err(|e| errors::from_call_error(&e))?
+            }
+            () = self.winding_down() => return Err(errors::tests_cut_short(studio_id)),
+        };
 
         // The checks, the start and the tests get the deadline less the time kept for stopping.
         let budget = self.connection().config().playtest_stop_budget;
@@ -253,7 +254,7 @@ impl StudioAdapter {
             return Err(errors::tests_cut_short(studio_id));
         }
         if !self.hold_playtest(studio_id) {
-            return Err(errors::playtest_running(studio_id, None));
+            return Err(errors::tests_running(studio_id));
         }
         Ok(Claim {
             adapter: self,
@@ -327,7 +328,6 @@ impl StudioAdapter {
             return Err(errors::not_a_fixture(studio_id));
         }
         if studio.mode.as_deref() == Some("Edit") {
-            self.forget_left_running(studio_id);
             return Ok(());
         }
         if self.was_left_running(studio_id) {
@@ -424,7 +424,8 @@ impl StudioAdapter {
 
     /// Tells the playtest to stop until Studio says it has and lists Edit again, for at most
     /// `budget` and never past the deadline. A stop Studio refuses ("Start play hasn't finished
-    /// yet"), or one a hung server never answers, is sent again.
+    /// yet"), or one a hung server never answers, is sent again. Once the connection is closed for
+    /// good, none can be.
     async fn stop_playtest(
         &self,
         held: &mut Held<'_>,
@@ -432,7 +433,7 @@ impl StudioAdapter {
         budget: Duration,
     ) -> PlaytestEnd {
         let stopped = deadline::within(Instant::now() + budget, async {
-            loop {
+            while !self.connection().is_stopping() {
                 let stop = self.start_stop_play(held, studio_id, false);
                 let answer = deadline::within(Instant::now() + STOP_CALL, stop).await;
                 let done = answer.is_ok_and(|r| !r.is_error && r.text.trim() == "Game Stopped");
@@ -450,6 +451,7 @@ impl StudioAdapter {
                     return false;
                 }
             }
+            false
         })
         .await;
         if stopped {
@@ -599,7 +601,7 @@ fn read_answer(studio_id: &str, reply: &ToolReply) -> Result<Counted, Cut> {
         // Studio's texts, recorded live on 2026-12-20 (playtest-windows.json): a playtest stopped
         // while the chunk ran, one that was already over, and a chunk past its timeout.
         if text.starts_with("Target is closed")
-            || text.starts_with("Server datamodel is not available")
+            || text.starts_with("Server datamodel is not available in Edit mode")
         {
             return Err(Cut::Over(errors::playtest_ended(studio_id, text)));
         }
@@ -777,6 +779,12 @@ mod tests {
             // Studio said that playtest is over, so a stop could only hit someone else's.
             assert_eq!(stop, reason != "playtest_ended", "{field}");
         }
+        // Any other word about that data model, a playtest still loading perhaps, isn't that.
+        let loading = ToolReply {
+            is_error: true,
+            text: "Server datamodel is not available yet".into(),
+        };
+        assert!(cut_of(read_answer("s", &loading)).1, "it is stopped");
     }
 
     #[test]
