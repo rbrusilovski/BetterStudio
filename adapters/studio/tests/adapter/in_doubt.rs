@@ -584,22 +584,23 @@ async fn in_doubt_a_second_write_that_finds_the_first_ones_value_is_refused_and_
     // the net under that.
     let log = LogDir::new();
     let a = adapter(
-        "write_applies_then_hangs,restart_same_id,work_late=3:inspect_instance:600",
+        "write_applies_then_hangs,restart_same_id,work_late=3:inspect_instance:cue",
         &log,
         Duration::from_secs(30),
     );
     let (first, _) = read(&a).await;
     let half = transparency(0.5);
     let quarter = transparency(0.25);
-    let (one, two) = tokio::join!(
+    let applied = async {
+        while log.count(LUAU_WRITE) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        log.cue();
+    };
+    let (one, two, ()) = tokio::join!(
         a.set_properties(&half, Some(&first.revision), false),
         a.set_properties(&quarter, Some(&first.revision), false),
-    );
-    let lines = log.lines();
-    let at = |line: &str| lines.iter().position(|l| l == line).expect(line);
-    assert!(
-        at(LUAU_WRITE) < at("worked late inspect_instance"),
-        "B's inspect saw what A's template did: {lines:?}"
+        applied,
     );
     let one = checked(one, false);
     assert_eq!(one.status, Status::PartiallyApplied, "{one:#?}");

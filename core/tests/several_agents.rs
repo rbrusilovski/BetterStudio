@@ -452,6 +452,26 @@ fn an_edit_that_can_only_be_refused_doesnt_wait() {
     h.finish();
 }
 
+/// Rule 4: turns are taken per Studio, so an edit in another one doesn't wait.
+#[test]
+fn an_edit_in_another_studio_doesnt_wait() {
+    let h = Harness::new("normal,two_studios,answer_late=1:execute_luau:cue", &[]);
+    let (a, b) = (Agent::new(&h), Agent::new(&h));
+    a.read();
+    let mut input = json!({ "studio_id": "<studio-id-2>", "path": "Workspace.Baseplate" });
+    let read = b.run("studio.read", json!({ "input": input })).0;
+    assert_eq!(read.status, Status::Succeeded, "{read:#?}");
+    input["properties"] = json!({ "Transparency": 0.25 });
+    std::thread::scope(|s| {
+        let first = hold(s, &a, json!({ "Transparency": 0.5 }), None);
+        landed(&b.run("studio.set_properties", json!({ "input": input })).0);
+        assert_eq!(h.log.count(ANSWERED), 0, "the first still ran");
+        h.log.cue();
+        landed(&first.join().unwrap());
+    });
+    h.finish();
+}
+
 // ----- Script files (rules 9 and 10) -----
 
 /// A script file's revision for this text.

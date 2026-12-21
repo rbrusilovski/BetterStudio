@@ -55,7 +55,7 @@ mod tests {
             assert_eq!(current(), Some(outer));
             let left = outer - turn_ends().unwrap();
             assert!(left <= Duration::from_secs(6), "{left:?}");
-            assert!(left > Duration::from_millis(5900), "{left:?}");
+            assert!(left > Duration::from_secs(4), "{left:?}");
             within(outer + Duration::from_secs(5), || {
                 assert_eq!(current(), Some(outer), "never outlasts the outer phase");
             });

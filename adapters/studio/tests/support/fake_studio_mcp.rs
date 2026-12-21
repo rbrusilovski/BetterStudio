@@ -62,10 +62,12 @@
 //!   `*` for `<n>`. `answer_unreadable=<n>:<tool>` answers that call with a kind of content no MCP
 //!   client knows.
 //!   `work_late=<n>:<tool>:<ms>` (repeatable) is a call Studio only gets to `ms` after it arrived:
-//!   it is worked out then, on the world as it is then, and logs `worked late <tool>`; meanwhile
-//!   the fake goes on. For both, `cue` in place of `<ms>` waits for the test instead of the clock:
+//!   it is worked out then, on the world as it is then (so what counts a path's calls, such as
+//!   `person_edit_at`, counts it then too), and logs `worked late <tool>`; meanwhile the fake goes
+//!   on. For both, `cue` in place of `<ms>` waits for the test instead of the clock:
 //!   the first such call goes on once the file `<log>.cue` holds one byte, the second at two, and
-//!   so on. `slow_start_ms=<n>` waits before it answers `initialize`. A scenario may
+//!   so on. `slow_start_ms=<n>` waits before it answers `initialize`, and `two_studios` lists a
+//!   second Studio, `<studio-id-2>`, that answers from the same world. A scenario may
 //!   add sync options after commas (roadmap 1.6, see below):
 //!   `sync_delay_ms=<n>`, `sync_on_cue`, `sync_never`, `studio_edit=<path>` (repeatable),
 //!   `studio_edit_at=<n>:<path>` (repeatable), `script_read_fail_from=<n>`,
@@ -1021,10 +1023,18 @@ impl Fake {
             if self.scenario == "not_fixture" {
                 return (false, text.replace("\"Place1\"", "\"MyGame\""));
             }
+            if self.options.two_studios {
+                let mut list: Value = serde_json::from_str(&text).unwrap();
+                let studios = list["studios"].as_array_mut().unwrap();
+                studios.push(studios[0].clone());
+                studios[1]["studio_id"] = json!(STUDIO_ID_2);
+                return (false, list.to_string());
+            }
             return (false, text);
         }
         let sid = args["studio_id"].as_str().unwrap_or("");
-        if sid != self.studio_id() || self.scenario == "no_studios" {
+        let open = sid == self.studio_id() || (self.options.two_studios && sid == STUDIO_ID_2);
+        if !open || self.scenario == "no_studios" {
             return (true, Self::unknown_id_text());
         }
         if matches!(
@@ -1437,6 +1447,8 @@ struct Options {
     attach_after: Option<std::time::Duration>,
     /// `attach_on_cue` (roadmap 1.10).
     attach_on_cue: bool,
+    /// `two_studios` (roadmap 1.10).
+    two_studios: bool,
     /// `person_edit_at=<n>:<path>:<property>=<value>` (roadmap 1.11): (n, path, property, value).
     person_edits_at: Vec<(usize, String, String, Value)>,
     /// `answer_late` and `never_answer` (roadmap 1.10): (n, what to do with that answer).
@@ -1477,6 +1489,8 @@ impl Options {
                 options.delay = Some(std::time::Duration::from_millis(ms));
             } else if part == "attach_on_cue" {
                 options.attach_on_cue = true;
+            } else if part == "two_studios" {
+                options.two_studios = true;
             } else if part == "sync_on_cue" {
                 options.sync_on_cue = true;
             } else if part == "sync_never" {
