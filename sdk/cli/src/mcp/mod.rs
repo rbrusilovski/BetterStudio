@@ -58,18 +58,19 @@ pub fn instructions(read_only: bool) -> String {
         "BetterStudio runs typed operations on this game project and its open Roblox Studio \
          place, through the BetterStudio daemon. Tools: `project` (the project, the daemon and \
          what is tracked for sync; read-only), `evidence` (BetterStudio's saved evidence of its \
-         changes, and whether each record still holds; read-only), `scene_read` (probe and read the open Studio \
-         place; read-only), `scene_change` (change the open Studio place), `script_change` \
-         (write a script file and wait for the project's sync tool to carry it into Studio) \
+         changes, and whether each record still holds; read-only), `scene_read` (probe and read \
+         the open Studio place; read-only), `scene_change` (change the open Studio place), \
+         `script_change` (write a script file and wait for the project's sync tool to carry it \
+         into Studio) \
          and `describe_operation` (one operation's exact input and output schemas). Each family \
          tool takes `operation` and that operation's `input`; each description lists, per \
          operation, its side effects, duration, cost, the access it needs and whether Studio \
          must be open. Read an instance with scene_read before changing it, and pass the \
          revision it returned as `expected_revision`; check a script file with project's \
-         sync.check before writing it with script_change. structuredContent is BetterStudio's result \
-         envelope; isError is true when its status is `failed`, and the text then names each \
-         error's code, a conflict's properties (baseline, live, sent) and the read that settles \
-         it, and any details.readback. A result whose status is \
+         sync.check before writing it with script_change. structuredContent is BetterStudio's \
+         result envelope; isError is true when its status is `failed`, and the text then names \
+         each error's code, a conflict's properties (baseline, live, sent) and the read that \
+         settles it, and any details.readback. A result whose status is \
          `partially_applied`, or with a change whose state is `unknown`, needs a read before \
          you build on it. A `stale_revision` error's details is a conflict report whose `next` \
          names the read that shows what is there now. If the daemon connection breaks, this \
@@ -78,9 +79,9 @@ pub fn instructions(read_only: bool) -> String {
          that key, but it never sends a change to a restarted daemon: then the call reports \
          `not_connected`, the outcome is unknown, and details.readback holds a read of what is \
          there now (studio.read after scene_change, sync.check after script_change). Only \
-         read-only tools (`project`, `evidence`, `scene_read`, `describe_operation`) may simply be called \
-         again. After a broken scene_change, call scene_read to see what happened before trying \
-         the change again, and after a broken script_change, call sync.check.",
+         read-only tools (`project`, `evidence`, `scene_read`, `describe_operation`) may simply \
+         be called again. After a broken scene_change, call scene_read to see what happened \
+         before trying the change again, and after a broken script_change, call sync.check.",
     );
     if read_only {
         text.push_str(

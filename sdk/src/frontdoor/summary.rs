@@ -3,11 +3,11 @@
 
 use std::fmt::Write;
 
-use betterstudio_protocol::{OperationResult, Status};
+use betterstudio_protocol::{EvidenceId, OperationResult, Status};
 use serde_json::Value;
 
-/// A few lines saying how `result` ended: the operation and status, revisions, each change,
-/// the output as indented JSON, warnings and errors. It says only what the result says, so it
+/// A few lines saying how `result` ended: the operation and status, revisions, each change with
+/// its evidence IDs, the output as indented JSON, warnings and errors. It says only what the result says, so it
 /// never calls anything synced or verified that the result doesn't (spec §23).
 pub fn summarize(result: &OperationResult) -> String {
     let mut text = String::new();
@@ -29,7 +29,7 @@ pub fn summarize(result: &OperationResult) -> String {
         let _ = writeln!(text, "revision after: {}", after.as_str());
     }
     for change in &result.changes {
-        let _ = writeln!(
+        let _ = write!(
             text,
             "change: {} {} {}: {}",
             name_of(&change.kind),
@@ -37,6 +37,19 @@ pub fn summarize(result: &OperationResult) -> String {
             change.resource.id.as_str(),
             name_of(&change.state)
         );
+        if !change.evidence_ids.is_empty() {
+            let _ = write!(text, " (evidence {})", ids(&change.evidence_ids));
+        }
+        text.push('\n');
+    }
+    // Evidence no change names, such as the record of an operation that stopped unexpectedly.
+    let others: Vec<&EvidenceId> = result
+        .evidence_ids
+        .iter()
+        .filter(|id| !result.changes.iter().any(|c| c.evidence_ids.contains(id)))
+        .collect();
+    if !others.is_empty() {
+        let _ = writeln!(text, "evidence: {}", ids(others));
     }
     if let Some(output) = &result.output {
         let pretty = serde_json::to_string_pretty(output).unwrap_or_else(|_| output.to_string());
@@ -65,6 +78,12 @@ pub fn summarize(result: &OperationResult) -> String {
         text.push_str("read the current state back before retrying or building on this\n");
     }
     text
+}
+
+/// Evidence IDs, as `betterstudio evidence inspect --id` takes them.
+fn ids<'a>(ids: impl IntoIterator<Item = &'a EvidenceId>) -> String {
+    let ids: Vec<&str> = ids.into_iter().map(EvidenceId::as_str).collect();
+    ids.join(", ")
 }
 
 /// The `snake_case` name a value serializes as.
@@ -102,5 +121,32 @@ mod tests {
             "{summary}"
         );
         assert!(summary.contains("read the current state back"), "{summary}");
+        assert!(!summary.contains("evidence"), "{summary}");
+    }
+
+    #[test]
+    fn a_summary_names_the_evidence_of_each_change() {
+        let text = r#"{"envelope_version":1,"operation":{"name":"studio.set_properties","version":2},
+            "status":"succeeded","revision_after":"r2","acknowledgement":"readback",
+            "changes":[{"resource":{"kind":"studio_property","id":"a#X"},"kind":"modified","state":"verified",
+                        "evidence_ids":["ev-1"]},
+                       {"resource":{"kind":"studio_property","id":"a#Y"},"kind":"modified","state":"synced",
+                        "evidence_ids":["ev-2"]}],
+            "evidence_ids":["ev-1","ev-2"]}"#;
+        let summary = summarize(&OperationResult::from_json(text).unwrap());
+        for line in [
+            "change: modified studio_property a#X: verified (evidence ev-1)",
+            "change: modified studio_property a#Y: synced (evidence ev-2)",
+        ] {
+            assert!(summary.lines().any(|l| l == line), "{line}: {summary}");
+        }
+        assert!(!summary.contains("evidence:"), "{summary}");
+
+        // An operation that stopped unexpectedly lists its record on the result alone.
+        let text = r#"{"envelope_version":1,"operation":{"name":"sync.write_script","version":2},
+            "status":"failed","acknowledgement":"none","evidence_ids":["ev-3"],
+            "errors":[{"code":"internal","message":"stopped unexpectedly"}]}"#;
+        let summary = summarize(&OperationResult::from_json(text).unwrap());
+        assert!(summary.lines().any(|l| l == "evidence: ev-3"), "{summary}");
     }
 }

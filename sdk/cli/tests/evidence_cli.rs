@@ -173,6 +173,40 @@ fn evidence_inspect_human_text_for_a_pass_and_then_a_stale_record() {
 }
 
 #[test]
+fn a_changes_text_names_the_evidence_to_inspect() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let p = arg(project.path());
+    write_one(&env, &p, 0.5);
+    let run = env.cli(&[
+        "op",
+        "run",
+        "--write",
+        "studio.set_properties",
+        "--input",
+        &transparency(0.25),
+        "--project",
+        &p,
+    ]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let id = run
+        .stdout
+        .lines()
+        .find(|line| line.starts_with("change: "))
+        .and_then(|line| line.split_once("(evidence "))
+        .and_then(|(_, rest)| rest.strip_suffix(')'))
+        .unwrap_or_else(|| panic!("no evidence ID on the change's line: {run:?}"));
+    let inspect = env.cli(&["evidence", "inspect", "--id", id, "--project", &p]);
+    assert_eq!(inspect.code, 0, "{inspect:?}");
+    assert!(
+        inspect.stdout.contains(&format!("Record: {id}")),
+        "{inspect:?}"
+    );
+    daemon.stop();
+}
+
+#[test]
 fn evidence_list_human_text_is_one_line_per_record_newest_first_with_a_last_line() {
     let env = Env::new();
     let daemon = Foreground::start(&env);
@@ -190,6 +224,13 @@ fn evidence_list_human_text_is_one_line_per_record_newest_first_with_a_last_line
         "{run:?}"
     );
     assert!(!lines[0].contains("stale"), "{run:?}");
+    // Each says what it is about: the change's resource.
+    for line in &lines[..2] {
+        assert!(
+            line.contains("  studio_property ") && line.contains("#Transparency"),
+            "{run:?}"
+        );
+    }
     let last = lines.last().unwrap();
     assert!(
         last.contains("never says which records are current")
