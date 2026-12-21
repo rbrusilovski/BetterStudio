@@ -28,11 +28,11 @@
   ],
   "$defs": {
     "ClientName": {
-      "description": "Who is connecting, as the client says.",
+      "description": "Who is connecting, as the client says. Only for people to read: anything can call itself\nanything, so it must never decide what a client may do (decision 0013 rule 8).",
       "type": "object",
       "properties": {
         "name": {
-          "description": "The client's name, such as `betterstudio-cli`.",
+          "description": "The client's name, such as `betterstudio-cli`, or for a session `betterstudio mcp` opens, the\nagent client's own, such as `codex-mcp-client`.",
           "type": "string"
         },
         "version": {
