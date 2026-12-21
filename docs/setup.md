@@ -40,6 +40,8 @@ This builds the `betterstudio` command and puts it in Cargo's bin folder (`~/.ca
 
 Then set up a game folder with `betterstudio connect` in it (it asks before writing `.betterstudio/` and asks which Studio to use).
 
+**After an update**, run `betterstudio daemon stop` once. A daemon that is still running is the old version, and it goes on until it is stopped, so agents would miss what is new.
+
 ## Register the MCP server in Claude Code
 
 Claude Code starts `betterstudio mcp` itself, as a local stdio server. Register it once per game folder, from that folder, with Claude Code's documented `claude mcp add` command (source: Claude Code's MCP documentation, `https://code.claude.com/docs/en/mcp`, "Option 3: Add a local stdio server", read on 2026-12-16):
@@ -64,22 +66,23 @@ Codex starts `betterstudio mcp` the same way. Put it in the **game's own** Codex
 command = "betterstudio"
 args = ["mcp", "--project", '<absolute path to the game folder>']
 required = true
-startup_timeout_sec = 20
-tool_timeout_sec = 150
+startup_timeout_sec = 30
+tool_timeout_sec = 300
 ```
 
 - Keep the single quotes around the path: inside them, a Windows path's backslashes stay as they are.
 - Codex reads this file only in a folder you trust; it asks the first time you start it there. The file holds your path, so keep it out of Git.
 - `required = true` makes Codex stop with BetterStudio's reason when the server can't start. Without it, Codex waits one second and may begin without BetterStudio's tools.
-- `tool_timeout_sec`: by default Codex gives up on a call after 60 seconds, and the longest BetterStudio answer takes about two minutes.
+- The two time limits are what current versions of Codex use by themselves (read in its source at `rust-v0.179.0`). Older ones give a server 10 seconds to start and a call 60 or 120, and the longest BetterStudio answer takes a little over two minutes.
 - `codex mcp add betterstudio -- betterstudio mcp --project <absolute path>` works too, but it writes to `~/.codex/config.toml`, which Codex uses in **every** folder: an agent working on something else could then change this game's Studio.
 - If `betterstudio` isn't on `PATH`, give its full path, as for Claude Code. Add `"--read-only"` to `args` for a server that can only read.
 
-Check it with `codex mcp list` in the game folder, and inside Codex with `/mcp`. Codex asks you before `scene_change` and `script_change`, and runs the other tools without asking; that includes `test_run`, which plays a fixture copy for a few seconds. To be asked before that one too, add `default_tools_approval_mode = "writes"`. `codex exec` has nobody to ask, so it refuses what needs a yes. For an unattended run **in a fixture copy only**, allow the tool by name:
+Check it with `codex mcp list` in the game folder, and inside Codex with `/mcp`. Codex asks you before `scene_change` and `script_change`, and runs the other tools without asking. **That includes `test_run`, which takes over your Studio for a few seconds**, though only in a copy of BetterStudio's fixture place. To be asked before that one too, add `default_tools_approval_mode = "writes"` to the entry.
 
-```toml
-[mcp_servers.betterstudio.tools.script_change]
-approval_mode = "approve"
+`codex exec` has nobody to ask, so it refuses what needs a yes. For an unattended run, use **a new empty folder connected to a fixture copy, never a real game's folder**: `script_change` writes the files of whatever folder it runs in. Allow the tool on the command line, for that one run, not in the file, where the permission would stay:
+
+```sh
+codex exec -c mcp_servers.betterstudio.tools.script_change.approval_mode=approve "…"
 ```
 
 BetterStudio's tests start its server as Codex would, but a real Codex hasn't run it yet: [`sdk/cli/LIVE-LOOP.md`](../sdk/cli/LIVE-LOOP.md) is that check.
@@ -105,24 +108,30 @@ Put it in the file `.mcp.json` in the game folder (source: Copilot CLI's documen
 - On **macOS**, add `"env": { "TMPDIR": "${TMPDIR}" }` to the server. Copilot CLI passes a server only `PATH` and a few other variables, and BetterStudio finds its daemon through `TMPDIR`: without it, a second daemon would start that your terminal's `betterstudio daemon status` doesn't show.
 - `copilot mcp add betterstudio -- betterstudio mcp --project <absolute path>` writes to `~/.copilot/mcp-config.json` instead, which applies in **every** folder.
 
-Copilot CLI asks before each tool call. For an unattended run **in a fixture copy only**, `copilot -p "…" --allow-tool=betterstudio` allows BetterStudio's tools. A real Copilot CLI session hasn't run BetterStudio yet either.
+Copilot CLI asks before each tool call. For an unattended run, use **a new empty folder connected to a fixture copy, never a real game's folder**, and allow the tools that run needs by name. These rules last for that run:
+
+```sh
+copilot -p "…" --allow-tool='betterstudio(project)' --allow-tool='betterstudio(script_change)' --allow-tool='betterstudio(test_run)' --allow-tool='betterstudio(describe_operation)'
+```
+
+`--allow-tool=betterstudio` alone would allow `scene_change` as well. A real Copilot CLI session hasn't run BetterStudio yet either.
 
 ## Any other agent
 
-**One that supports MCP** can use the same server if it starts local (stdio) servers: the command `betterstudio`, with the arguments `mcp`, `--project` and the game folder's absolute path. The server needs `PATH`, and `LOCALAPPDATA` on Windows or `TMPDIR` on macOS; some clients pass on only the variables you name. If the client limits how long one call may take, give it at least 150 seconds.
+**One that supports MCP** can use the same server if it starts local (stdio) servers: the command `betterstudio`, with the arguments `mcp`, `--project` and the game folder's absolute path. The server needs `PATH`, and `LOCALAPPDATA` on Windows or `TMPDIR` on macOS; some clients pass on only the variables you name. If the client limits how long a server may take to start, or one call, give it at least 15 and 150 seconds.
 
 **One that only has a terminal** uses the CLI. Paste this into the game's `AGENTS.md`:
 
 ```markdown
 ## Roblox Studio
 
-Read, change and test this game's Studio place with the `betterstudio` command, and nothing else. `--json` prints one JSON object. Put an operation's input in a file and pass it with `--input "@input.json"`.
+Read, change and test this game's Studio place with the `betterstudio` command, and nothing else. `--json` prints one JSON object. Put an operation's input in a UTF-8 file and pass it with `--input "@input.json"`.
 
 - What it can do: `betterstudio op list`; `betterstudio op describe <operation>` shows one operation's input and output.
 - Read a script: `betterstudio op run sync.read_script --json --input "@input.json"`, with `path` in the input. Keep `output.file.revision`.
 - Change it: `betterstudio op run sync.write_script --write --json --expected-revision <that revision> --input "@input.json"`, with `path` and the whole new text as `content`. Studio runs it once the state is `integrated`.
 - Test it, only in a copy of BetterStudio's fixture place: `betterstudio op run studio.run_tests --write --json`.
-- Exit codes: **0** done. **9** the tests ran and didn't all pass. **6** someone changed it since you read it: run the read that `errors[0].details.next` names, then decide again. **4** partly done, or unknown: read before you try again. **3** no daemon runs: `betterstudio daemon start`. **5** not allowed, or **7** no Studio: ask the person.
+- Exit codes: **0** done. **9** the tests didn't pass: some failed, or none ran. **6** someone changed it since you read it: run the read that `errors[0].details.next` names, then decide again. **4** partly done, or unknown: run the read the message names before you try again. **2** your request is wrong: the message says how. **3** no daemon runs: `betterstudio daemon start`. **5** not allowed: ask the person. **7** Studio can't do it now: it is closed, its tools changed, or a playtest is running or was stopped. Read the message, and ask the person when it needs them. **1** something else went wrong, such as tests that ran out of time: read the message.
 - Only the person picks a Studio, with `betterstudio connect`. Never pick one yourself.
 ```
 
@@ -169,8 +178,9 @@ BetterStudio never applies a change twice and never guesses whether one landed (
 |---|---|---|---|
 | Someone changed the instance or file since you read it (a person in Studio, another agent, a daemon restart) | `failed`, `stale_revision`; `details` is a conflict report: `reason` (`values_changed`, `revision_moved`, `no_baseline`, `daemon_restarted`, `in_doubt`, `instance_replaced`, `studio_differs`, `studio_has_script`, `file_changed`), what was expected and what is there now, and `next` | **6** | The read in `next` (the CLI's summary prints it as a command: `studio.read` for an instance, `sync.read_script` for a script), then write again with the revision it gives |
 | Studio's MCP server stopped or hung during a property write | The write reconnects and reads the instance back once, on its own: `verified` if the value is there, otherwise `unknown` with `details.recovery` saying why, and the instance **in doubt** | **4** | `betterstudio op run studio.read` of the instance: the read says whether the write `landed`, `not_landed` or was `changed_by_someone_else`, and clears the doubt. A write to an instance in doubt is refused until then |
-| The connection to the daemon broke after a change was sent (the CLI) | `not_connected`: the outcome is unknown, the change was not sent again, and the message names the read with your request's own input | **4** | The command it names: `betterstudio op run studio.read --input '{"studio_id":…,"path":…}'` for a property write, `betterstudio op run sync.check --input '{"paths":[…]}'` for a script write |
-| The same, through `betterstudio mcp` | If the same daemon still runs, the server asks it for the change's result by its idempotency key and returns that result. If the daemon restarted, the change is never sent again: `not_connected`, outcome unknown, with a read of what is there now in `details.readback` | — | Read back (`scene_read`, or `project`'s `sync.check`) before trying the change again |
+| The connection to the daemon broke after a change was sent (the CLI) | `not_connected`: the outcome is unknown, the change was not sent again, and the message names the read with your request's own input | **4** | The command it names: `betterstudio op run studio.read --input '{"studio_id":…,"path":…}'` for a property write, `betterstudio op run sync.check --input '{"paths":[…]}'` for a script write, `betterstudio op run studio.probe --input '{"studio_id":…}'` after a test run (its `mode` is `Play` while the playtest is still going: press Stop in Studio) |
+| The same, through `betterstudio mcp` | If the same daemon still runs, the server asks it for the change's result by its idempotency key and returns that result. If the daemon restarted, the change is never sent again: `not_connected`, outcome unknown, with a read of what is there now in `details.readback` | — | Read back (`scene_read`, or `project`'s `sync.check`) before trying the change again. After `test_run`, the attached read is a `studio.probe`, which shows whether the playtest is still going |
+| BetterStudio couldn't confirm that a playtest it started has stopped | `playtest` is `left_running`, with a warning; the next test run is refused (`playtest_running`) and says so again | 0, 1, 7 or 9 | Press Stop in Studio |
 | A Studio closed or reopened (a new `studio_id`) while a write was in doubt | The write moves to the **lost** list: nobody can tell whether it landed | 4 or 7 | Check the place by hand; `betterstudio connect` to choose the reopened place |
 
 **A property write checks each property, not the whole instance** ([decision 0011](decisions/0011-property-level-conflicts.md)). `studio.set_properties` (version 2) given an `expected_revision` older than the instance's current one looks at what changed since: if someone changed a property the write sets, it stops with `stale_revision`, `reason` `revision_moved`, `cause` `properties_changed`, and the report's `properties` gives each such property with `baseline` (its value at your revision) and `live` (its value now), and `other_changed` names the other properties that changed; the CLI's summary prints both lists. If only other properties changed, the write goes ahead on the current revision, says so in `output.rebased_from`, and names those properties in a warning; an edit nobody had read yet is found by the write's own check before sending and named the same way. Pass `"conflict_scope": "instance"` in the input to stop on any change to the instance instead (`cause` `revision_mismatch`). A revision too old for the daemon to compare (it keeps the last 16 per instance, this daemon run only) is `cause` `history_gone`: read again. `studio.read` (version 2) lists what changed since your last read in `changed_properties`, each property with its value `before` and `after`; give it `since_revision` to compare with an older revision instead, and it answers `since_revision_unknown: true` (not an error) when that revision is gone. A value longer than 1 KiB appears in both as `{"sha256", "bytes"}`, never in full. Two writes to the **same** property are never merged: the second is always a conflict.
