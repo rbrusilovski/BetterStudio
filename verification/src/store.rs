@@ -2282,7 +2282,14 @@ mod tests {
                         (0..100)
                             .map(|_| {
                                 let one = pass(vec![file("src/a.luau")]);
-                                store.record(&batch(vec![], vec![one.clone()])).unwrap();
+                                let batch = batch(vec![], vec![one.clone()]);
+                                // On a slow disk the other thread can win the lock for the whole
+                                // 2 s, over and over. `Busy` must have saved nothing: were the
+                                // record there, saving it again would fail on its ID.
+                                let saved = (0..20)
+                                    .map(|_| store.record(&batch))
+                                    .find(|saved| *saved != Err(StoreError::Busy));
+                                assert_eq!(saved, Some(Ok(())));
                                 one.id
                             })
                             .collect::<Vec<_>>()
