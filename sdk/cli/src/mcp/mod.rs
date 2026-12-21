@@ -149,11 +149,8 @@ impl Server {
         // same daemon run with the same idempotency key (decision 0010 rule 19).
         match daemon.call(&invocation, &descriptor).await {
             Ok(raw) => {
-                let choose_again =
-                    matches!(filled, Filled::FromChoice(_))
-                        && raw.result.errors.first().is_some_and(|e| {
-                            e.code == betterstudio_protocol::ErrorCode::NotConnected
-                        });
+                let choose_again = matches!(filled, Filled::FromChoice(_))
+                    && raw.result.errors.first().is_some_and(studio::is_gone);
                 Ok(envelope_result(&raw, choose_again))
             }
             Err(err) => Ok(front_door_error(&err)),

@@ -583,9 +583,11 @@ fn handshake(dispatcher: &Dispatcher, frame: &[u8]) -> Result<Opened, OperationE
         version: hello.client.version,
     };
     // The session table refuses once the daemon is stopping.
-    sessions
-        .open(Arc::new(project), hello.access, hello.scope, client)
-        .map(Opened::Session)
+    let session = sessions.open(Arc::new(project), hello.access, hello.scope, client)?;
+    if hello.reopened {
+        session.revisions().start_over();
+    }
+    Ok(Opened::Session(session))
 }
 
 fn refused(error: OperationError) -> HelloReply {

@@ -442,6 +442,29 @@ fn op_studio_not_connected_exits_7_and_says_to_choose_again() {
     daemon.stop();
 }
 
+/// The Studio is there, but the call to it broke off: choosing again wouldn't help.
+#[test]
+fn op_a_broken_call_doesnt_say_to_choose_a_studio_again() {
+    let env = Env::with_scenario("normal,die_on_call=1");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let p = arg(project.path());
+    let input = read_input();
+    let run = env.cli(&[
+        "op",
+        "run",
+        "studio.read",
+        "--input",
+        &input,
+        "--project",
+        &p,
+    ]);
+    assert_eq!(run.code, 7, "{run:?}");
+    assert!(run.stdout.contains("not_connected"), "{run:?}");
+    assert!(!run.stderr.contains("betterstudio connect"), "{run:?}");
+    daemon.stop();
+}
+
 #[test]
 fn op_a_partial_write_exits_4() {
     let env = Env::with_scenario("write_partial");

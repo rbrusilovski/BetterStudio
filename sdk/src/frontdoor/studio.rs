@@ -13,7 +13,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use betterstudio_protocol::{
-    OperationDescriptor, STUDIO_CHOICE_FILE, STUDIO_CHOICE_FORMAT_VERSION, StudioChoice,
+    ErrorCode, OperationDescriptor, OperationError, STUDIO_CHOICE_FILE,
+    STUDIO_CHOICE_FORMAT_VERSION, StudioChoice,
 };
 use serde_json::Value;
 
@@ -196,9 +197,20 @@ pub fn fill_studio_id(
     Filled::FromChoice(choice.studio_id.clone())
 }
 
-/// The hint a front door adds when a request whose `studio_id` came from `studio.json` got
-/// `not_connected` (decision 0008 rule 8).
+/// The hint a front door adds when a request whose `studio_id` came from `studio.json` fails
+/// because that Studio [`is_gone`] (decision 0008 rule 8).
 pub const CHOOSE_AGAIN: &str = "run `betterstudio connect` to choose a Studio again";
+
+/// Whether `error` says that the Studio it was sent to isn't there: `not_connected`, as Studio's
+/// MCP server answered. When BetterStudio's own connection broke or its daemon is stopping, that is
+/// `not_connected` too, but choosing a Studio again wouldn't help.
+pub fn is_gone(error: &OperationError) -> bool {
+    error.code == ErrorCode::NotConnected
+        && error
+            .details
+            .as_ref()
+            .is_some_and(|details| details.get("reply").is_some())
+}
 
 /// The hint when an operation needs a Studio and none has been chosen.
 pub const CHOOSE_FIRST: &str = "no Studio is chosen for this project: run `betterstudio connect`, or give studio_id in the input";
@@ -206,9 +218,7 @@ pub const CHOOSE_FIRST: &str = "no Studio is chosen for this project: run `bette
 #[cfg(test)]
 mod tests {
     use super::*;
-    use betterstudio_protocol::{
-        DurationClass, ErrorCode, OperationName, OperationVersion, SideEffects,
-    };
+    use betterstudio_protocol::{DurationClass, OperationName, OperationVersion, SideEffects};
     use serde_json::json;
 
     fn descriptor(name: &str, required: &[&str]) -> OperationDescriptor {
@@ -242,6 +252,40 @@ mod tests {
             std::env::temp_dir().join(format!("bs-frontdoor-{}-{}", std::process::id(), nanos()));
         fs::create_dir_all(dir.join(CONFIG_DIR)).unwrap();
         dir
+    }
+
+    /// Decision 0008 rule 8: the hint is for a Studio that isn't there any more, not for every
+    /// `not_connected`.
+    #[test]
+    fn frontdoor_says_to_choose_again_only_when_the_chosen_studio_is_gone() {
+        let error = |code, details: Value| OperationError {
+            code,
+            message: String::new(),
+            resource: None,
+            details: Some(details),
+            retriable: true,
+        };
+        let not_connected = |details| error(ErrorCode::NotConnected, details);
+        for reply in [
+            "studio_id_not_connected",
+            "place_not_open",
+            "no_studio_connected",
+        ] {
+            assert!(
+                is_gone(&not_connected(json!({ "reply": reply }))),
+                "{reply}"
+            );
+        }
+        // Studio's server broke off, or the daemon is stopping: the choice still holds.
+        for details in [
+            json!({ "stage": "tools/call inspect_instance" }),
+            json!({ "reason": "edit_turn", "studio_id": "<studio-id-1>" }),
+            json!({ "reason": "file_turn" }),
+        ] {
+            assert!(!is_gone(&not_connected(details.clone())), "{details}");
+        }
+        let missing = json!({ "reply": "instance_not_found" });
+        assert!(!is_gone(&error(ErrorCode::InvalidRequest, missing)));
     }
 
     #[test]

@@ -313,11 +313,7 @@ async fn run_inner(out: Output, args: RunArgs) -> Result<u8, FrontDoorError> {
             FrontDoorError::after_sending(&err, &args.name, &invocation.input, changing)
         })?;
     let hint = matches!(filled, Filled::FromChoice(_))
-        && raw
-            .result
-            .errors
-            .first()
-            .is_some_and(|e| e.code == ErrorCode::NotConnected);
+        && raw.result.errors.first().is_some_and(studio::is_gone);
     print_result(out, &raw, Some(granted), hint);
     Ok(exit::exit_code(&raw.result))
 }

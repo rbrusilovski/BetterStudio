@@ -80,3 +80,38 @@ fn two_agents_that_set_one_property_at_once_hear_of_each_other() {
     });
     drop(daemon);
 }
+
+/// Rule 11: what an agent has read is kept with its session. Here the connection is cut just after
+/// an edit ran: the agent still gets that edit's result, by its key, but on a new session. Another
+/// agent then changes the same property. The first one's next edit, which names no revision, is
+/// refused until it has read again, instead of overwriting that unseen.
+#[test]
+fn an_agent_whose_connection_was_replaced_reads_again_before_it_edits() {
+    let mut env = Env::new();
+    env.set("BETTERSTUDIO_TEST_CUT", "studio.set_properties:after");
+    let daemon = Foreground::start(&env);
+    let (one, two) = (connected_project(), connected_project());
+    runtime().block_on(async {
+        let a = env.mcp(one.path(), &[]).await;
+        let b = env.mcp(two.path(), &[]).await;
+        for (agent, transparency) in [(&a, 0.25), (&b, 0.75)] {
+            agent.call("scene_read", read()).await;
+            let result = agent.call("scene_change", set(transparency)).await;
+            assert_eq!(result.is_error, Some(false), "{result:?}");
+        }
+        let refused = a.call("scene_change", set(0.5)).await;
+        assert_eq!(refused.is_error, Some(true), "{refused:?}");
+        let error = &structured(&refused)["errors"][0];
+        assert_eq!(error["details"]["reason"], "no_baseline", "{refused:?}");
+        assert_eq!(env.fake.count("luau set_properties"), 2, "not sent");
+
+        let seen = a.call("scene_read", read()).await;
+        let output = &structured(&seen)["output"];
+        assert_eq!(output["properties"]["Transparency"], 0.75, "{seen:?}");
+        let again = a.call("scene_change", set(0.5)).await;
+        assert_eq!(again.is_error, Some(false), "{again:?}");
+        a.close().await;
+        b.close().await;
+    });
+    drop(daemon);
+}

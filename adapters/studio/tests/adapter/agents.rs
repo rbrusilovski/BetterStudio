@@ -101,6 +101,24 @@ fn history(a: &StudioAdapter) -> Vec<Revision> {
 }
 
 #[tokio::test]
+async fn agents_one_that_starts_over_reads_first() {
+    // Rule 11: an agent whose session was replaced had read things that this session doesn't know
+    // of. An edit that names no revision, of an instance it hasn't read since, is refused, even
+    // though another agent has read it. One that names a revision is checked from that, as ever.
+    let log = LogDir::new();
+    let a = adapter("normal", &log);
+    let current = read(&a, &AgentRevisions::new()).await.revision;
+    let one = AgentRevisions::new();
+    one.start_over();
+    let refused = write(&a, &one, &transparency(0.5), None).await;
+    assert_eq!(conflict(&refused).reason, ConflictReason::NoBaseline);
+    landed(&write(&a, &one, &transparency(0.5), Some(&current)).await);
+    // That edit told it the instance's revision.
+    landed(&write(&a, &one, &transparency(0.75), None).await);
+    a.shutdown().await;
+}
+
+#[tokio::test]
 async fn agents_a_read_overtaken_by_a_write_looks_again() {
     // Rule 3: agent A's inspect sees Transparency 0, and its answer is late. Meanwhile agent B sets
     // it to 0.5, and that is recorded. What A saw is now older than what is recorded: taken as it

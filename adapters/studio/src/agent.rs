@@ -11,6 +11,7 @@
 //! history (decision 0011), like a revision the agent names itself.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use betterstudio_protocol::Revision;
@@ -32,12 +33,20 @@ pub struct Told {
 #[derive(Debug, Default)]
 pub struct AgentRevisions {
     told: Mutex<HashMap<(String, String), Told>>,
+    started_over: AtomicBool,
 }
 
 impl AgentRevisions {
     /// An agent that was told nothing yet.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The agent had another session before this one, and what it read there is gone with it: until
+    /// it has read an instance here, its edits of that instance must name a revision (decision 0014
+    /// rule 11).
+    pub fn start_over(&self) {
+        self.started_over.store(true, Ordering::Relaxed);
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<(String, String), Told>> {
@@ -66,15 +75,15 @@ fn slot(studio_id: &str, path: &str) -> (String, String) {
 #[derive(Debug)]
 pub struct Arrival<'a> {
     pub(crate) agent: &'a AgentRevisions,
-    /// `None` if nobody had read the instance: then the edit must name a revision, even if
-    /// somebody reads the instance before its turn comes.
+    /// `None` if nobody had read the instance, or the agent has started over and hasn't: then the
+    /// edit must name a revision, even if somebody reads the instance before its turn comes.
     pub(crate) from: Option<Told>,
 }
 
 impl StudioAdapter {
     /// Notes that `agent`'s edit of the instance at `path` has arrived. It is checked from what
-    /// the agent was last told; an agent that was told nothing, from the instance's current
-    /// revision. Calls nothing.
+    /// the agent was last told; for an agent that was told nothing, from the instance's current
+    /// revision, unless it has started over ([`AgentRevisions::start_over`]). Calls nothing.
     pub fn arrive<'a>(
         &self,
         studio_id: &str,
@@ -82,6 +91,9 @@ impl StudioAdapter {
         agent: &'a AgentRevisions,
     ) -> Arrival<'a> {
         let from = agent.told(studio_id, path).or_else(|| {
+            if agent.started_over.load(Ordering::Relaxed) {
+                return None;
+            }
             let (key, tracked) = self.revisions().find_path(studio_id, path)?;
             let revision = tracked.revision;
             Some(Told { key, revision })

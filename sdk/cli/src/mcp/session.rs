@@ -45,6 +45,8 @@ pub struct Daemon {
     folder: PathBuf,
     access: AccessLevel,
     client: Option<Client>,
+    /// Whether a session was open before: the next one replaces it.
+    opened: bool,
     operations: Vec<OperationDescriptor>,
     /// Tests only: a scripted daemon's address, used instead of the user's.
     #[cfg(test)]
@@ -61,6 +63,7 @@ impl Daemon {
             folder,
             access,
             client: None,
+            opened: false,
             operations: Vec::new(),
             #[cfg(test)]
             address: None,
@@ -76,8 +79,8 @@ impl Daemon {
     }
 
     /// The open session, opening one if there is none or the old one's connection broke: starts
-    /// the daemon if nothing answers (decision 0008 rules 7 and 12), sends the `hello` and lists
-    /// the operations.
+    /// the daemon if nothing answers (decision 0008 rules 7 and 12), sends the `hello` (which says
+    /// so when the session replaces one, decision 0014 rule 11) and lists the operations.
     pub async fn connect(&mut self) -> Result<&mut Client, FrontDoorError> {
         if self
             .client
@@ -88,8 +91,10 @@ impl Daemon {
         }
         if self.client.is_none() {
             let address = self.address().await?;
+            let (folder, name) = (&self.folder, client_name());
             let (mut client, started) =
-                ensure_session(&address, &self.folder, self.access, client_name()).await?;
+                ensure_session(&address, folder, self.access, name, self.opened).await?;
+            self.opened = true;
             if started.is_some() {
                 note("started the BetterStudio daemon; stop it with `betterstudio daemon stop`");
             }
@@ -440,7 +445,7 @@ mod tests {
 
     use betterstudio_core::registry::Registry;
     use betterstudio_protocol::channel::{
-        HelloReply, MAX_FRAME_BYTES, PROTOCOL_VERSION, Welcome, encode_frame,
+        Hello, HelloReply, MAX_FRAME_BYTES, PROTOCOL_VERSION, Welcome, encode_frame,
     };
     use betterstudio_protocol::{ENVELOPE_VERSION, ProjectId, SessionId};
     use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -477,6 +482,8 @@ mod tests {
         /// The `daemon_run` of each session's `welcome`, by session; the last one for the rest.
         runs: Vec<Option<&'static str>>,
         sessions: Mutex<usize>,
+        /// Whether each session's `hello` said that it replaces a broken one.
+        reopened: Mutex<Vec<bool>>,
         seen: Mutex<Vec<Seen>>,
         script: Box<Script>,
     }
@@ -517,6 +524,7 @@ mod tests {
             let shared = Arc::new(Shared {
                 runs: runs.to_vec(),
                 sessions: Mutex::new(0),
+                reopened: Mutex::default(),
                 seen: Mutex::new(Vec::new()),
                 script: Box::new(script),
             });
@@ -575,8 +583,8 @@ mod tests {
         let Ok(Some(hello)) = lines.next_line().await else {
             return;
         };
-        let hello: Value = serde_json::from_str(&hello).unwrap();
-        assert_eq!(hello["type"], "hello", "{hello}");
+        let hello = Hello::from_json(&hello).unwrap();
+        shared.reopened.lock().unwrap().push(hello.reopened);
         let session = {
             let mut sessions = shared.sessions.lock().unwrap();
             *sessions += 1;
@@ -728,6 +736,8 @@ mod tests {
             (0, 1),
             "on a new session"
         );
+        // Which says that it replaces one (decision 0014 rule 11).
+        assert_eq!(*fake.shared.reopened.lock().unwrap(), [false, true]);
         one_key_made_here(&sent);
         assert!(fake.seen(READ).is_empty(), "no readback: the result came");
     }
