@@ -23,7 +23,7 @@
       ]
     },
     "expected_revision": {
-      "description": "The revision the operation was checked from: the request's `expected_revision`, or the file\nrevision the file check expected. For an edit that named none (decision 0014 rule 7), the one\nits session was last given for the instance, or, if it was given none, the one the instance\nhad when the edit arrived.",
+      "description": "The revision the operation was checked from: the request's `expected_revision`, or the file\nrevision the file check expected. For an edit that named none (decision 0014 rule 7), the\none its session was last given for the instance, or, if it was given none, the one the\ninstance had when the edit arrived.",
       "anyOf": [
         {
           "$ref": "#/$defs/Revision"

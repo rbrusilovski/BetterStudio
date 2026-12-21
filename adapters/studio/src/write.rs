@@ -692,9 +692,9 @@ impl StudioAdapter {
         draft.outcome
     }
 
-    /// A write that can only be refused, whatever Studio holds: its request is malformed, or it sets
-    /// a script's source. The daemon asks before the write waits for its turn (decision 0014 rule
-    /// 4), so that nobody waits to hear what waiting can't change.
+    /// A write that can only be refused, whatever Studio holds: its request is malformed, or it
+    /// sets a script's source. The daemon asks before the write waits for its turn (decision 0014
+    /// rule 4), so that nobody waits to hear what waiting can't change.
     pub fn refused_unseen(&self, request: &SetPropertiesRequest) -> Option<WriteOutcome> {
         let mut draft = Draft::new(request);
         if let Err(e) = check_request(request) {

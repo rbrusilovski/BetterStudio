@@ -281,9 +281,9 @@ pub enum Readback {
 }
 
 impl Readback {
-    /// [`Self::read`], and once more, on a new server, if the server went away under it. Calls share
-    /// it (decision 0014 rule 1), so another agent's call may have taken it down, which says nothing
-    /// about this script.
+    /// [`Self::read`], and once more, on a new server, if the server went away under it. Calls
+    /// share it (decision 0014 rule 1), so another agent's call may have taken it down, which says
+    /// nothing about this script.
     pub fn read_through(host: &StudioHost, studio_id: &str, studio_path: &str) -> Self {
         match Self::read(host, studio_id, studio_path) {
             Self::Failed(err)

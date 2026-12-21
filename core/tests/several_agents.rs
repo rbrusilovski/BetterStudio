@@ -305,7 +305,8 @@ fn edits_run_in_the_order_they_came() {
 /// uncertain. The others give up after a third of their time, on time, with nothing sent.
 #[test]
 fn a_hung_studio_leaves_one_edit_uncertain_and_the_rest_unsent() {
-    // Long enough that the others are in line well before the first is cut off, on a slow machine too.
+    // Long enough that the others are in line well before the first is cut off, on a slow machine
+    // too.
     let deadline = Duration::from_secs(6);
     let h = Harness::new("write_hang", &[("studio.set_properties", deadline)]);
     let agents = [Agent::new(&h), Agent::new(&h), Agent::new(&h)];
@@ -627,9 +628,9 @@ fn a_script_write_whose_check_is_cut_off_checks_again() {
 }
 
 /// `sync.check` beside a write (0009 rules 8 and 11): agent B's check has read the file, and waits
-/// for Studio, when agent A's write replaces it. What Studio then shows matches what B had read, not
-/// what A wrote, so the check must not count A's text as delivered: agent C's write, made from A's
-/// revision before the sync tool has caught up, would hear that a person edited the script.
+/// for Studio, when agent A's write replaces it. What Studio then shows matches what B had read,
+/// not what A wrote, so the check must not count A's text as delivered: agent C's write, made from
+/// A's revision before the sync tool has caught up, would hear that a person edited the script.
 #[test]
 fn a_check_beside_a_write_doesnt_count_it_as_delivered() {
     let h = synced("normal,sync_never,answer_late=1:script_read:cue", &[]);

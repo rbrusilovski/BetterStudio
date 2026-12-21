@@ -10,13 +10,13 @@
 //! 1. [`ConflictReport::reason`] says why the operation stopped (one of [`ConflictReason`]'s
 //!    closed list), and `cause`, when present, the finer reason the path gave before 1.7.
 //! 2. `expected_revision` is the revision the operation was checked from (the request's, or what
-//!    stood in for it when it named none), `current_revision` what is there now (each when known). For a Studio instance, `properties` lists each property the write named
-//!    with its `baseline` (the last read) and `live` (what Studio has now) values; for
-//!    `revision_moved` with `cause` `properties_changed`, each written property that changed
-//!    between the two revisions, with its value at each (decision 0011 rule 10), and
-//!    `other_changed` names the properties that changed but weren't written. For a script,
-//!    `script` names the file, the Studio script it maps to and Studio's text revision
-//!    (`studio:sha256:<hex>`), never any text.
+//!    stood in for it when it named none), `current_revision` what is there now (each when known).
+//!    For a Studio instance, `properties` lists each property the write named with its `baseline`
+//!    (the last read) and `live` (what Studio has now) values; for `revision_moved` with `cause`
+//!    `properties_changed`, each written property that changed between the two revisions, with its
+//!    value at each (decision 0011 rule 10), and `other_changed` names the properties that changed
+//!    but weren't written. For a script, `script` names the file, the Studio script it maps to and
+//!    Studio's text revision (`studio:sha256:<hex>`), never any text.
 //! 3. [`ConflictReport::next`] is the read-only operation that settles it, with its input: run
 //!    it, decide, and send the change again with the revisions that read returned
 //!    (`expected_revision`, and for a script `expected_studio_revision`).
@@ -211,9 +211,9 @@ pub struct ConflictReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// The revision the operation was checked from: the request's `expected_revision`, or the file
-    /// revision the file check expected. For an edit that named none (decision 0014 rule 7), the one
-    /// its session was last given for the instance, or, if it was given none, the one the instance
-    /// had when the edit arrived.
+    /// revision the file check expected. For an edit that named none (decision 0014 rule 7), the
+    /// one its session was last given for the instance, or, if it was given none, the one the
+    /// instance had when the edit arrived.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<Revision>,
     /// The instance's or file's revision now, when known.

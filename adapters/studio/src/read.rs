@@ -9,9 +9,9 @@
 //! the write whose outcome was unknown: each property it sent `landed`, `not_landed` or was
 //! `changed_by_someone_else` (`settled`), and the mark is cleared. A sent value still at its
 //! baseline settles only when the read starts at least `settle_after` (5 s) after the cut-off, and
-//! after the server the write was sent to has gone (decision 0014 rule 2), since a cut-off write can
-//! land a moment after an early read (D4); sooner, the read settles nothing and warns. A read of the same `uniqueId` in the same Studio settles a lost entry the
-//! same way.
+//! after the server the write was sent to has gone (decision 0014 rule 2), since a cut-off write
+//! can land a moment after an early read (D4); sooner, the read settles nothing and warns. A read
+//! of the same `uniqueId` in the same Studio settles a lost entry the same way.
 //!
 //! `studio.read` v2 (decision 0011 rule 11) also says **what** changed: `changed_properties`
 //! lists, through the one diff helper ([`crate::diff`]), each property that changed since the
@@ -269,7 +269,8 @@ impl Patience {
         self.quiet_since.map(|quiet| quiet.max(record.cut_off))
     }
 
-    /// Whether a look that began at `started` was too early to say that `record`'s write didn't land.
+    /// Whether a look that began at `started` was too early to say that `record`'s write didn't
+    /// land.
     fn early(&self, record: &InDoubt, started: Instant) -> bool {
         self.from(record)
             .is_none_or(|from| started.saturating_duration_since(from) < self.after)

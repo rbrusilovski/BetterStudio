@@ -245,8 +245,8 @@ async fn agents_a_read_says_so_when_it_cant_tell_what_changed() {
 
 #[tokio::test]
 async fn agents_a_read_after_a_conflict_says_that_something_changed() {
-    // Rule 8: agents A and B read Transparency 0, then a person sets it to 0.5. A's edit meets that,
-    // and the conflict drops the baseline (0007 rule 9), and the history with it. So neither
+    // Rule 8: agents A and B read Transparency 0, then a person sets it to 0.5. A's edit meets
+    // that, and the conflict drops the baseline (0007 rule 9), and the history with it. So neither
     // agent's next read can say what changed, but both say that something did.
     let log = LogDir::new();
     let scenario = format!("normal,person_edit_at=3:{ROUND_TRIP}:Transparency=0.5");
@@ -545,9 +545,9 @@ async fn agents_an_edits_readback_that_a_read_overtook_is_made_again() {
 
 #[tokio::test]
 async fn agents_an_edit_whose_readbacks_are_all_overtaken_records_only_what_it_wrote() {
-    // Rule 3, for an edit: each of its three readbacks is overtaken by a read of agent B's that finds
-    // another Color. The edit looks no further. It landed and gets its revision, and the Color
-    // recorded stays the one B saw last.
+    // Rule 3, for an edit: each of its three readbacks is overtaken by a read of agent B's that
+    // finds another Color. The edit looks no further. It landed and gets its revision, and the
+    // Color recorded stays the one B saw last.
     let log = LogDir::new();
     let late = [4, 6, 8].map(|n| format!("answer_late={n}:inspect_instance:cue"));
     let colours = [(5, "1;0;0"), (7, "0;1;0"), (9, "0;0;1")]
@@ -647,15 +647,15 @@ async fn agents_a_conflict_the_template_finds_keeps_what_a_read_recorded_since()
 
 #[tokio::test]
 async fn agents_a_look_from_before_an_edit_doesnt_say_what_became_of_it() {
-    // Rule 3, for settling (0010 rule 10): a person sets Transparency to 0.5 for a moment, and agent
-    // B's read sees that. Its second call is answered late. Meanwhile A sends the same 0.5, which
-    // Studio doesn't get to before A runs out of time. B's look began before A's edit was cut off,
-    // so that it saw 0.5 doesn't mean A's edit landed. B looks again, on a new server, and finds the
-    // old value, too soon after to settle anything.
+    // Rule 3, for settling (0010 rule 10): a person sets Transparency to 0.5 for a moment, and
+    // agent B's read sees that. Its second call is answered late. Meanwhile A sends the same 0.5,
+    // which Studio doesn't get to before A runs out of time. B's look began before A's edit was cut
+    // off, so that it saw 0.5 doesn't mean A's edit landed. B looks again, on a new server, and
+    // finds the old value, too soon after to settle anything.
     //
-    // The same when everything known of the Studio was dropped meanwhile (the 15th call says that no
-    // Studio is connected): then nothing tells B's look that it was overtaken, and A's edit waits on
-    // the lost list for a read to settle it.
+    // The same when everything known of the Studio was dropped meanwhile (the 15th call says that
+    // no Studio is connected): then nothing tells B's look that it was overtaken, and A's edit
+    // waits on the lost list for a read to settle it.
     for dropped in [false, true] {
         a_look_from_before_an_edit(dropped).await;
     }

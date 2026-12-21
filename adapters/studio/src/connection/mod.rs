@@ -640,8 +640,8 @@ impl Connection {
         }
         let asked = Instant::now();
         let answer = tokio::select! {
-            // First, so nothing is sent once the daemon is stopping. What a call already sent did is
-            // unknown, and `shutdown` ends the server without waiting for it.
+            // First, so nothing is sent once the daemon is stopping. What a call already sent did
+            // is unknown, and `shutdown` ends the server without waiting for it.
             biased;
             _ = self.stopped() => {
                 process.give_up();
@@ -687,10 +687,10 @@ impl Connection {
         }
     }
 
-    /// Takes a server that was given up on out of `slot`, and has it stopped as soon as no call waits
-    /// on it: each of them ends by itself, within its own time. If none does, returns once it is
-    /// gone. A task of its own stops it, so that it goes, and is counted as gone, even if whoever
-    /// called this is dropped meanwhile.
+    /// Takes a server that was given up on out of `slot`, and has it stopped as soon as no call
+    /// waits on it: each of them ends by itself, within its own time. If none does, returns once it
+    /// is gone. A task of its own stops it, so that it goes, and is counted as gone, even if
+    /// whoever called this is dropped meanwhile.
     async fn let_go(&self, slot: &mut Option<Live>) {
         let live = slot.take().expect("the caller has looked");
         let mut calls = live.process.calls.subscribe();

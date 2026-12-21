@@ -1,10 +1,10 @@
-//! The recovery readback inside `studio.set_properties` (decision 0010 rules 12–14): after a
-//! write whose template was sent and whose answer didn't come (or raised an error, or didn't
-//! parse), the same operation makes the next call (which starts a new server if the old one is
-//! gone, with the contract check), reads the instance back with one `inspect_instance`, and, if
-//! a sent value still holds its baseline, once more `second_readback_after` (3 s) later. A look
-//! whose server goes away under it is made again (decision 0014 rule 2: another agent's call may
-//! have taken it down). All of it within the recovery budget (20 s), every call capped by the time left.
+//! The recovery readback inside `studio.set_properties` (decision 0010 rules 12–14): after a write
+//! whose template was sent and whose answer didn't come (or raised an error, or didn't parse), the
+//! same operation makes the next call (which starts a new server if the old one is gone, with the
+//! contract check), reads the instance back with one `inspect_instance`, and, if a sent value still
+//! holds its baseline, once more `second_readback_after` (3 s) later. A look whose server goes away
+//! under it is made again (decision 0014 rule 2: another agent's call may have taken it down). All
+//! of it within the recovery budget (20 s), every call capped by the time left.
 //!
 //! It never calls `execute_luau` (so it adds no undo waypoint), never a tool outside 0007 rule
 //! 4's allowlist, and never sends the write again. It only looks; `write.rs` decides what the
@@ -74,8 +74,8 @@ pub(crate) struct Seen {
     pub(crate) sent: Vec<Found>,
     /// Every property it returned.
     pub(crate) properties: Map<String, Value>,
-    /// [`crate::revisions::Revisions::mark`] from before it: what it saw is only recorded if nothing
-    /// newer was meanwhile (decision 0014 rule 3).
+    /// [`crate::revisions::Revisions::mark`] from before it: what it saw is only recorded if
+    /// nothing newer was meanwhile (decision 0014 rule 3).
     pub(crate) mark: u64,
 }
 

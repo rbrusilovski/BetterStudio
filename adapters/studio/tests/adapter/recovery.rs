@@ -390,8 +390,8 @@ async fn recovery_with_no_budget_is_not_attempted() {
 async fn recovery_isnt_held_up_or_ended_by_another_agents_call() {
     // Decision 0014 rule 2: A's write lands and is never answered, and agent B's read hangs on the
     // same server. A's timeout gives the server up, so A's recovery reads on a new one, while B is
-    // still waiting on the old. There the server dies under the recovery's own read, as when another
-    // agent's call takes it down: with time left, it reads once more.
+    // still waiting on the old. There the server dies under the recovery's own read, as when
+    // another agent's call takes it down: with time left, it reads once more.
     use betterstudio_adapter_studio::connection::deadline;
     let log = LogDir::new();
     // tools/call 1-2: the first read; 3: B's; 4: A's check; 5: its template; 6: its readback.

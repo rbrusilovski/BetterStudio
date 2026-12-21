@@ -24,10 +24,10 @@
 //! baseline is, on every drop path, and lives in memory only. Maps are compared with the one diff
 //! helper ([`crate::diff::diff`]).
 //!
-//! **Overtaken looks** (decision 0014 rule 3): every change to a baseline is counted, and every write
-//! left in doubt, so a read (or an edit's readback) that took a [`Revisions::mark`] before it called
-//! Studio can tell whether something about the same instance was recorded meanwhile. What it saw may
-//! then be the older of the two.
+//! **Overtaken looks** (decision 0014 rule 3): every change to a baseline is counted, and every
+//! write left in doubt, so a read (or an edit's readback) that took a [`Revisions::mark`] before it
+//! called Studio can tell whether something about the same instance was recorded meanwhile. What it
+//! saw may then be the older of the two.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
@@ -852,10 +852,10 @@ impl Revisions {
         }
     }
 
-    /// Notes that a read found `key` at `path`. That is where it is now, and any other instance last
-    /// found at exactly that path was replaced or has moved away, so it is forgotten, its history
-    /// too (decision 0011 rule 3): kept, it could be what [`Revisions::find_path`] finds there.
-    /// `true` if one of those was in doubt.
+    /// Notes that a read found `key` at `path`. That is where it is now, and any other instance
+    /// last found at exactly that path was replaced or has moved away, so it is forgotten, its
+    /// history too (decision 0011 rule 3): kept, it could be what [`Revisions::find_path`] finds
+    /// there. `true` if one of those was in doubt.
     pub fn found_at(&mut self, studio_id: &str, key: &InstanceKey, path: &str) -> bool {
         if let Some(t) = self.tracked.get_mut(&(studio_id.to_string(), key.clone())) {
             t.path = path.to_string();

@@ -52,8 +52,8 @@
 //!   the instance at `path` in the world just before the server answers that path's `n`th
 //!   `inspect_instance` in this process, counted from 1, and the fake logs `person edited <path>
 //!   <property>`. A value that parses as a number is one; anything else is a string, with each
-//!   `;` written for `, ` (so `Size=4;1;2` is `"4, 1, 2"`). For roadmap 1.10 (calls that overlap), a
-//!   scenario may add `answer_late=<n>:<tool>:<ms>` (repeatable): the `n`th `tools/call` of that
+//!   `;` written for `, ` (so `Size=4;1;2` is `"4, 1, 2"`). For roadmap 1.10 (calls that overlap),
+//!   a scenario may add `answer_late=<n>:<tool>:<ms>` (repeatable): the `n`th `tools/call` of that
 //!   tool in this process, counted from 1, is worked out at once and answered `ms` later, while
 //!   the fake goes on answering other calls, as Studio's own server does (`*` for `<n>` is every
 //!   call of it); it logs `answered late <tool>` just before that answer goes out. And
@@ -110,8 +110,8 @@
 //! instance already at the path keeps its class. It reads only files inside `project`
 //! (relative names, no `..`, links followed and checked), and logs `sync refused <file>` for any
 //! other. Options: `sync_delay_ms=<n>` (after the start, a change reaches Studio only `n` ms
-//! after the file's modification time), `sync_on_cue` (after the start, nothing reaches Studio until
-//! the test has given its first cue), `sync_never` (after the start, nothing reaches Studio),
+//! after the file's modification time), `sync_on_cue` (after the start, nothing reaches Studio
+//! until the test has given its first cue), `sync_never` (after the start, nothing reaches Studio),
 //! `studio_edit=<path>` (a person typed `-- edited in Studio by a person` at the top of that
 //! script once it first synced; it no longer follows its file), `studio_edit_at=<n>:<path>` (the
 //! same person types the same line at the top of whatever that script holds in Studio just
