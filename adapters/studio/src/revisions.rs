@@ -846,10 +846,31 @@ impl Revisions {
         }
     }
 
-    /// A read found another instance at the path of `key`: the old one is forgotten, and its
-    /// in-doubt record, if any, moves to the lost list as `instance_replaced` (decision 0010
-    /// rule 10). `true` if a record moved.
-    pub fn replaced(&mut self, studio_id: &str, key: &InstanceKey) -> bool {
+    /// Notes that a read found `key` at `path`. That is where it is now, and any other instance last
+    /// found at exactly that path was replaced or has moved away, so it is forgotten, its history
+    /// too (decision 0011 rule 3): kept, it could be what [`Revisions::find_path`] finds there.
+    /// `true` if one of those was in doubt.
+    pub fn found_at(&mut self, studio_id: &str, key: &InstanceKey, path: &str) -> bool {
+        if let Some(t) = self.tracked.get_mut(&(studio_id.to_string(), key.clone())) {
+            t.path = path.to_string();
+        }
+        let others: Vec<InstanceKey> = self
+            .tracked
+            .iter()
+            .filter(|((sid, other), t)| sid == studio_id && other != key && t.path == path)
+            .map(|((_, other), _)| other.clone())
+            .collect();
+        let mut in_doubt = false;
+        for other in others {
+            in_doubt |= self.replaced(studio_id, &other);
+        }
+        in_doubt
+    }
+
+    /// Another instance is at the path of `key` now: the old one is forgotten, and its in-doubt
+    /// record, if any, moves to the lost list as `instance_replaced` (decision 0010 rule 10).
+    /// `true` if a record moved.
+    fn replaced(&mut self, studio_id: &str, key: &InstanceKey) -> bool {
         let Some(t) = self.untrack(&(studio_id.to_string(), key.clone())) else {
             return false;
         };
@@ -1031,6 +1052,29 @@ mod tests {
             json!(0.75)
         );
         assert!(!r.set_baseline("s9", &uid("a"), props(0.0)));
+    }
+
+    // Decision 0011 rule 3: a path names one instance, and an instance is where it was last found.
+    #[test]
+    fn an_instance_found_at_a_path_takes_the_place_of_any_other() {
+        let mut r = Revisions::new();
+        r.observe("s1", uid("a"), "Workspace.A", "Part", props(0.0));
+        r.observe("s1", uid("b"), "Workspace.B", "Part", props(0.0));
+        r.observe("s1", uid("c"), "Workspace.a", "Part", props(0.0));
+        r.observe("s2", uid("a"), "Workspace.A", "Part", props(0.0));
+        // `b` moved to where `a` was.
+        assert!(!r.found_at("s1", &uid("b"), "Workspace.A"));
+        assert_eq!(r.find_path("s1", "Workspace.A").unwrap().0, uid("b"));
+        assert!(r.find_path("s1", "Workspace.B").is_none());
+        assert!(r.current("s1", &uid("a")).is_none());
+        assert!(r.history("s1", &uid("a")).is_empty());
+        // A path that differs in case is another one, and so is the same path in another Studio.
+        assert!(r.current("s1", &uid("c")).is_some());
+        assert!(r.current("s2", &uid("a")).is_some());
+        // Nobody can settle the write of one in doubt any more.
+        assert!(r.mark_in_doubt("s1", &uid("b"), record()));
+        assert!(r.found_at("s1", &uid("d"), "Workspace.A"));
+        assert_eq!(r.lost().count(), 1);
     }
 
     #[test]

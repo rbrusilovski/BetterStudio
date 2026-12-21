@@ -41,7 +41,7 @@
 //! **A write that names no `expected_revision`** is checked as if it had named the revision its
 //! agent was last given, or, when it was given none, the one the instance had when the write
 //! arrived ([`Arrival`], decision 0014 rule 7). So another agent's change to a property it sets
-//! stops it, as a person's does.
+//! stops it, as a person's does. If nobody had read the instance by then, it is refused.
 
 use std::collections::BTreeMap;
 
@@ -521,6 +521,16 @@ fn rebased_warning(
     ))
 }
 
+/// What a write that names no `expected_revision` is checked from.
+#[derive(Clone, Copy)]
+enum Unnamed<'a> {
+    /// The instance's current revision: the caller isn't one of several agents.
+    Current,
+    /// What there was when the write arrived ([`Arrival`]); `None` if nobody had read the
+    /// instance by then.
+    Arrival(Option<&'a Told>),
+}
+
 /// A write's claim on its instance ([`crate::revisions::Revisions::begin_write`]), released
 /// when dropped: whether the write succeeds, fails, is cut off (marked in doubt before the
 /// claim ends) or its future is dropped, the next write never finds a stale claim. Dropping it
@@ -672,7 +682,7 @@ impl StudioAdapter {
         expected_revision: Option<&Revision>,
         dry_run: bool,
     ) -> WriteOutcome {
-        self.set_properties_from(request, expected_revision, None, dry_run)
+        self.set_properties_from(request, expected_revision, Unnamed::Current, dry_run)
             .await
     }
 
@@ -686,15 +696,15 @@ impl StudioAdapter {
         arrival: &Arrival<'_>,
         dry_run: bool,
     ) -> WriteOutcome {
-        let from = arrival.from.as_ref();
+        let unnamed = Unnamed::Arrival(arrival.from.as_ref());
         let outcome = self
-            .set_properties_from(request, expected_revision, from, dry_run)
+            .set_properties_from(request, expected_revision, unnamed, dry_run)
             .await;
-        if let Some(agent) = arrival.agent
-            && let Some(revision) = outcome.revision_after.clone()
+        if let Some(revision) = outcome.revision_after.clone()
             && let Some(uid) = outcome.output.unique_id.clone()
         {
             let key = InstanceKey::UniqueId(uid);
+            let agent = arrival.agent;
             agent.tell(&request.studio_id, &request.path, key, revision);
         }
         outcome
@@ -704,7 +714,7 @@ impl StudioAdapter {
         &self,
         request: &SetPropertiesRequest,
         expected_revision: Option<&Revision>,
-        from: Option<&Told>,
+        unnamed: Unnamed<'_>,
         dry_run: bool,
     ) -> WriteOutcome {
         let mut draft = Draft::new(request);
@@ -795,8 +805,10 @@ impl StudioAdapter {
             return draft.fail(errors::daemon_restarted(&subject));
         }
 
-        // The baseline from this run's read (0007 rule 9). Nothing is sent without one.
-        let Some((key, tracked)) = found else {
+        // The baseline from this run's read (0007 rule 9). Nothing is sent without one, nor when
+        // the write names no revision and nobody had read the instance when it arrived.
+        let unread = expected_revision.is_none() && matches!(unnamed, Unnamed::Arrival(None));
+        let Some((key, tracked)) = found.filter(|_| !unread) else {
             return match draft.subject(request, expected_revision, None) {
                 Ok(subject) => draft.fail(errors::no_baseline(&subject)),
                 Err(e) => draft.fail(e),
@@ -810,6 +822,10 @@ impl StudioAdapter {
         }
         // What this write is based on: the revision it names, or the one its agent was last given
         // (decision 0014 rule 7).
+        let from = match unnamed {
+            Unnamed::Arrival(from) => from,
+            Unnamed::Current => None,
+        };
         let basis = expected_revision.or(from.map(|told| &told.revision));
         // What every conflict from here on names (decision 0010 rule 2).
         let subject = errors::Conflicted {

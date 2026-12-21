@@ -15,7 +15,7 @@ use betterstudio_adapter_studio::{
 use betterstudio_protocol::{ConflictReason, ConflictReport, ErrorCode, Revision, Status};
 use serde_json::{Value, json};
 
-use crate::support::{LogDir, STUDIO, adapter};
+use crate::support::{LogDir, STUDIO, adapter, world_config};
 
 const ROUND_TRIP: &str = "Workspace.FixtureLab.RoundTrip";
 const ROUND_TRIP_ID: &str = "54312ab6-a00e-6fc0-0b30-90f9000008e3";
@@ -27,9 +27,13 @@ fn key() -> InstanceKey {
 }
 
 async fn read(a: &StudioAdapter, agent: &AgentRevisions) -> ReadOutput {
+    read_at(a, agent, ROUND_TRIP).await
+}
+
+async fn read_at(a: &StudioAdapter, agent: &AgentRevisions, path: &str) -> ReadOutput {
     let request = ReadRequest {
         studio_id: STUDIO.into(),
-        path: ROUND_TRIP.into(),
+        path: path.into(),
         properties: None,
         since_revision: None,
     };
@@ -212,6 +216,45 @@ async fn agents_a_read_says_so_when_it_cant_tell_what_changed() {
 }
 
 #[tokio::test]
+async fn agents_a_read_after_a_conflict_says_that_something_changed() {
+    // Rule 8: agents A and B read Transparency 0, then a person sets it to 0.5. A's edit meets that,
+    // and the conflict drops the baseline (0007 rule 9), and the history with it. So neither
+    // agent's next read can say what changed, but both say that something did.
+    let log = LogDir::new();
+    let scenario = format!("normal,person_edit_at=3:{ROUND_TRIP}:Transparency=0.5");
+    let a = adapter(&scenario, &log);
+    let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
+    read(&a, &one).await;
+    read(&a, &two).await;
+    let report = conflict(&write(&a, &one, &transparency(0.75), None).await);
+    assert_eq!(report.reason, ConflictReason::ValuesChanged);
+    for agent in [&one, &two] {
+        let seen = read(&a, agent).await;
+        assert_eq!(seen.properties["Transparency"], json!(0.5));
+        assert!(seen.changed_since_last_read);
+        assert!(seen.since_revision_unknown);
+        assert_eq!(seen.changed_properties, None);
+        let again = read(&a, agent).await;
+        assert!(!again.changed_since_last_read && !again.since_revision_unknown);
+    }
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn agents_a_new_agents_first_read_compares_with_what_is_recorded() {
+    // Rule 8, last sentence: an agent that was given nothing hears what changed since anybody's
+    // last read, as 0011 rule 11 says: here a person's new Color.
+    let log = LogDir::new();
+    let scenario = format!("normal,person_edit_at=2:{ROUND_TRIP}:Color=1;0;0");
+    let a = adapter(&scenario, &log);
+    read(&a, &AgentRevisions::new()).await;
+    let first = read(&a, &AgentRevisions::new()).await;
+    assert!(first.changed_since_last_read);
+    assert_eq!(changed(&first)[0].0, "Color");
+    a.shutdown().await;
+}
+
+#[tokio::test]
 async fn agents_a_write_without_expected_revision_stops_at_another_agents_change() {
     // Rule 7: agents A and B read Transparency 0; B sets it to 0.25; A, which never heard, sets it
     // to 0.75 and names no revision. Checked against the daemon's baseline this overwrote B's
@@ -360,5 +403,77 @@ async fn agents_a_write_to_an_instance_someone_replaced_is_refused() {
     let seen = read(&a, &one).await;
     assert_eq!(seen.unique_id, new.unique_id);
     assert!(!seen.changed_since_last_read);
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn agents_an_instance_that_was_made_again_can_be_edited() {
+    // Decision 0011 rule 3: a part is deleted and made again between one agent's two reads. The
+    // agent has read the new one, so its edits go there, with and without a revision. The old one,
+    // read at the same path, is forgotten: while it was kept, it was found instead in about every
+    // other run, and the agent's edits were refused for good. Hence the repeats.
+    for _ in 0..12 {
+        let log = LogDir::new();
+        let a = adapter("write_recreated", &log);
+        let one = AgentRevisions::new();
+        let old = read(&a, &one).await;
+        let new = read(&a, &one).await;
+        assert_ne!(old.unique_id, new.unique_id);
+        assert!(!new.changed_since_last_read, "another instance");
+        let after = landed(&write(&a, &one, &transparency(0.25), None).await);
+        landed(&write(&a, &one, &transparency(0.5), Some(&after)).await);
+        assert_eq!(a.revisions().len(), 1, "the old one is forgotten");
+        a.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn agents_an_instance_that_moved_can_be_edited_where_it_is_now() {
+    // A part is renamed and nothing else about it changes. A read at its new path finds the same
+    // instance (0007 rule 8) with the same values, so its revision stays, and edits there go
+    // through: BetterStudio knows an instance by where it was last found.
+    const RENAMED: &str = "Workspace.FixtureLab.Renamed";
+    let log = LogDir::new();
+    let a = StudioAdapter::new(world_config("normal", &log, Duration::from_secs(5)));
+    let one = AgentRevisions::new();
+    let before = read(&a, &one).await;
+    // The fake keeps its world in a file, so the rename is made there while no server runs.
+    betterstudio_adapter_studio::test_support::kill_server(&a).await;
+    let saved = std::fs::read_to_string(log.state()).unwrap();
+    let mut saved: Value = serde_json::from_str(&saved).unwrap();
+    let world = saved["world"].as_object_mut().unwrap();
+    let part = world.remove(ROUND_TRIP).unwrap();
+    world.insert(RENAMED.into(), part);
+    std::fs::write(log.state(), saved.to_string()).unwrap();
+
+    let now = read_at(&a, &one, RENAMED).await;
+    assert_eq!(now.unique_id, before.unique_id);
+    assert_eq!(now.revision, before.revision);
+    let request = SetPropertiesRequest {
+        path: RENAMED.into(),
+        ..transparency(0.25)
+    };
+    let arrival = a.arrive(STUDIO, RENAMED, &one);
+    let edited = a.set_properties_for(&request, None, &arrival, false).await;
+    landed(&edited);
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn agents_an_edit_of_an_instance_nobody_had_read_is_refused_at_its_turn() {
+    // Rule 7: agent A's edit arrives before anybody has read the part, so nothing says what A
+    // expects there. While it waits in line, agent B reads the part. A knows no more than before:
+    // `no_baseline`, as without the wait. An edit that names a revision says what it expects.
+    let log = LogDir::new();
+    let a = adapter("normal", &log);
+    let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
+    let arrival = a.arrive(STUDIO, ROUND_TRIP, &one);
+    let theirs = read(&a, &two).await.revision;
+    let edit = transparency(0.75);
+    let report = conflict(&a.set_properties_for(&edit, None, &arrival, false).await);
+    assert_eq!(report.reason, ConflictReason::NoBaseline);
+    assert_eq!(log.count(LUAU_WRITE), 0);
+    let named = a.set_properties_for(&edit, Some(&theirs), &arrival, false);
+    landed(&named.await);
     a.shutdown().await;
 }

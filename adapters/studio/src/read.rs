@@ -136,8 +136,8 @@ pub struct ReadOutput {
     pub changed_properties: Option<Vec<PropertyChange>>,
     /// Present, as `true`, only when the request's `since_revision` isn't in this instance's
     /// history (aged out, from before a dropped baseline, another instance's or another daemon
-    /// run's), or the request named none and the revision this session was last given has aged
-    /// out of it: nothing can be compared with it, so there is no `changed_properties`.
+    /// run's), or the request named none and that goes for the revision this session was last
+    /// given: nothing can be compared with it, so there is no `changed_properties`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub since_revision_unknown: bool,
     /// The instance as a resource: kind `studio_instance`.
@@ -516,13 +516,9 @@ impl StudioAdapter {
         let settle_after = self.connection().config().settle_after;
         let mut warnings = Vec::new();
         let mut settled = None;
-        // An in-doubt instance tracked at this path isn't the one found: it was replaced, so its
-        // write can't be settled and goes to the lost list (decision 0010 rule 10).
-        if let Some((old, tracked)) = revisions.find_path(studio_id, &instance.path)
-            && old != key
-            && tracked.in_doubt.is_some()
-            && revisions.replaced(studio_id, &old)
-        {
+        // Another instance tracked at this path was replaced. If it was in doubt, its write can't
+        // be settled and goes to the lost list (decision 0010 rule 10).
+        if revisions.found_at(studio_id, &key, &instance.path) {
             warnings.push(Warning {
                 message: format!(
                     "An earlier write to the instance that was at {} has an unknown outcome, and another instance is there now, so that write can't be settled: it is on the lost list.",
@@ -539,12 +535,13 @@ impl StudioAdapter {
                 .map(|m| diff::diff(m, &instance.properties))
         });
         // Since this agent was last given the instance's revision (decision 0014 rule 8): what
-        // changed, or `None` when the history no longer holds that revision. An agent that was
-        // given none, or none of this instance, compares with the previous baseline, if any.
+        // changed, or `None` when the history no longer holds that revision, because it has aged
+        // out or the baseline was dropped. An agent that was given none, or none of this
+        // instance, compares with the previous baseline, if any.
         let tracked = revisions.current(studio_id, &key);
         let told = agent
             .and_then(|agent| agent.told(studio_id, &instance.path))
-            .filter(|told| told.key == key && tracked.is_some())
+            .filter(|told| told.key == key)
             .map(|told| revisions.map_at(studio_id, &key, &told.revision));
         let since_last = match told {
             Some(then) => then.map(|then| diff::diff(then, &instance.properties)),
