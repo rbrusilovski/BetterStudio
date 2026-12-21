@@ -1,6 +1,7 @@
-//! The MCP server's one daemon session (decision 0008 rule 12, as decision 0010 rule 19 amends
-//! it): opened at start, starting the daemon if none answers, and opened again on the next call
-//! after the connection broke. A new session has a new session ID and baseline.
+//! The MCP server's one daemon session (decision 0008 rule 12, as decisions 0010 rule 19 and 0013
+//! rules 8 and 10 amend it): opened once `initialize` is answered, in the agent client's name,
+//! starting the daemon if none answers, and opened again on the next call after the connection
+//! broke. A new session has a new session ID and baseline.
 //!
 //! **Sending again.** A read-only call or a dry run whose connection broke before any answer is
 //! sent once more on a new session. A changing call is sent with an idempotency key (the
@@ -15,18 +16,18 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use betterstudio_protocol::channel::{Address, KEY_STILL_RUNNING};
+use betterstudio_protocol::channel::{Address, ClientName, KEY_STILL_RUNNING};
 use betterstudio_protocol::{
     AccessLevel, ErrorCode, IdempotencyKey, OperationDescriptor, OperationList, SideEffects, Status,
 };
 use betterstudio_sdk::client::{Client, ClientError, RawResult};
 use betterstudio_sdk::frontdoor::{FrontDoorError, Invocation, exit, read_timeout, readback};
+use rmcp::model::Implementation;
 use serde_json::{Value, json};
 
 use super::note;
 use crate::daemon::{address, ensure_session};
 use crate::op::{find, list_in_session};
-use crate::output::client_name;
 
 /// The most new sessions one changing call opens to find out what happened to it (decision
 /// 0010 rule 19).
@@ -44,6 +45,8 @@ const STILL_RUNNING_WAIT: Duration = Duration::from_secs(1);
 pub struct Daemon {
     folder: PathBuf,
     access: AccessLevel,
+    /// Who the session's `hello` says is connecting: the agent client (decision 0013 rule 8).
+    agent: ClientName,
     client: Option<Client>,
     operations: Vec<OperationDescriptor>,
     /// Tests only: a scripted daemon's address, used instead of the user's.
@@ -60,6 +63,7 @@ impl Daemon {
         Self {
             folder,
             access,
+            agent: agent_name(None),
             client: None,
             operations: Vec::new(),
             #[cfg(test)]
@@ -67,6 +71,11 @@ impl Daemon {
             #[cfg(test)]
             wait: None,
         }
+    }
+
+    /// Names the agent client for the next session's `hello`. An open session keeps its name.
+    pub fn set_agent(&mut self, agent: ClientName) {
+        self.agent = agent;
     }
 
     /// The operations `daemon.operations` listed when the session last opened (or was
@@ -89,7 +98,7 @@ impl Daemon {
         if self.client.is_none() {
             let address = self.address().await?;
             let (mut client, started) =
-                ensure_session(&address, &self.folder, self.access, client_name()).await?;
+                ensure_session(&address, &self.folder, self.access, self.agent.clone()).await?;
             if started.is_some() {
                 note("started the BetterStudio daemon; stop it with `betterstudio daemon stop`");
             }
@@ -406,6 +415,25 @@ impl Daemon {
     pub fn close(&mut self) {
         self.client = None;
     }
+}
+
+/// Who a session is opened for (decision 0013 rule 8): the name and version the MCP client gives
+/// (in `initialize`, or with each request since protocol 2026-07-28), cleaned for people to read, or
+/// `betterstudio-mcp` when it gives none that is left.
+pub fn agent_name(given: Option<Implementation>) -> ClientName {
+    let named = given.map(|client| {
+        let given = ClientName {
+            name: client.name,
+            version: client.version,
+        };
+        given.cleaned()
+    });
+    named
+        .filter(|client| !client.name.is_empty())
+        .unwrap_or_else(|| ClientName {
+            name: "betterstudio-mcp".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+        })
 }
 
 /// Whether the daemon answered that a request with this key is still running (decision 0006

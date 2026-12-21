@@ -23,7 +23,9 @@ pub const FAMILIES: [(&str, &str); 5] = [
     ),
     (
         "scene_read",
-        "Probes and reads the open Roblox Studio place. Changes nothing in the place.",
+        "Probes and reads the open Roblox Studio place. Changes nothing in the place. Only the \
+         person picks which Studio BetterStudio works in: if the chosen one is gone, ask them to run \
+         `betterstudio connect`, and don't pass another studio_id on your own.",
     ),
     (
         "scene_change",
@@ -57,9 +59,9 @@ pub const FAMILIES: [(&str, &str); 5] = [
     ),
     (
         "test_run",
-        "Runs the open place's own unit tests in a short playtest, then stops it. Use it after \
-         every change to find out whether the place still works, and again after a fix. Only in a \
-         copy of BetterStudio's fixture place. The answer's outcome is pass, fail or not_run: only \
+        "Runs the open place's own unit tests in a short playtest, then stops it. Works only in a \
+         copy of BetterStudio's fixture place: there, use it after every change, and again after a \
+         fix. The answer's outcome is pass, fail or not_run: only \
          pass means the tests passed, and a failed test is not an error, so read outcome, not \
          isError. cases names each test, with why it failed. A script you just wrote must be \
          integrated (script_change says so) before its tests mean anything. It takes over the \
@@ -187,6 +189,7 @@ fn family_schema(ops: &[&OperationDescriptor]) -> Arc<JsonObject> {
             "input": {
                 "type": "object",
                 "description": "The operation's input. describe_operation gives its schema.",
+                "additionalProperties": true,
                 "default": {}
             },
             "expected_revision": {

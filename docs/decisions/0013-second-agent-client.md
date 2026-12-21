@@ -80,23 +80,26 @@ An agent building on this follows these rules. Each is a default Rik or Tay can 
 
 ### Fitting more than one client
 
-8. **The daemon knows which agent is connected.** `betterstudio mcp` puts the MCP client's own `clientInfo` name and version in its `hello` (0006 rule 4's `client`), instead of `betterstudio-cli` for every agent. The name is what the client says it is, for people to read, and grants nothing: control characters are dropped, it is cut to 64 characters, and an empty one becomes `betterstudio-mcp`. `daemon.status` gains `clients`: the name, version and access of each open session, which `betterstudio daemon status` prints.
+8. **The daemon knows which agent is connected.** `betterstudio mcp` puts the MCP client's own `clientInfo` name and version in its `hello` (0006 rule 4's `client`), instead of `betterstudio-cli` for every agent. They come from `initialize`, or from each request for a client on MCP 2026-07-28, which has no `initialize`. The name is what the client says it is, for people to read, and grants nothing: control characters are dropped, it is cut to 64 characters, and an empty one becomes `betterstudio-mcp`. `daemon.status` gains `clients`: the name, version and access of each open session, which `betterstudio daemon status` prints.
 
-9. **Nothing an agent needs may live in only one place.** Clients drop different halves of the same answer. Facts below were read on 2026-12-20; Codex's source on its `main` branch, through Context7:
+9. **Nothing an agent needs may live in only one place.** Clients drop different halves of the same answer. Facts below were read on 2026-12-20: Codex's source on its `main` branch, through Context7; Claude Code's from its documentation ([variables][claude-env], [servers][claude-mcp]):
 
    | What | Codex | Claude Code | GitHub Copilot CLI 1.0.112 | What BetterStudio does |
    |---|---|---|---|---|
    | A result the model sees | `structuredContent` only, when there is any ([`models.rs`]) | the text only, for an error (0008's 1.7 live run) | not checked | Both halves carry each error's code and message, and a conflict's report (0008 rule 14, unchanged) |
    | The server's instructions | used; "keep the first 512 characters self-contained" ([docs][codex-mcp]) | used | left out unless `--allow-all-mcp-server-instructions` (`copilot --help`) | The rules an agent must follow come first, in 512 characters, and the tool descriptions repeat them |
+   | How much of a text | that first part is promised; more isn't said | 4,096 characters of the instructions and of each description (2,048 before 2.1.296), the rest cut without a word ([docs][claude-mcp]) | not checked | Each description opens with what matters most, and a test holds every one, and the instructions, to 4,096 |
    | Changing tools, with no person to ask | refused unless allowed in the config: a tool that is destructive or open-world needs approval, and `codex exec` can't ask ([`mcp_tool_call.rs`]) | refused unless allowed (`--allowedTools`) | refused unless allowed (`copilot --help`) | Honest hints (rule 6); setup says exactly what to allow |
-   | Time to start | 10 s for `initialize`, 10 s for the first tool list ([`rmcp_client.rs`]); an optional server not ready in 1 s misses the first turn ([docs][codex-mcp]) | 30 s | not checked | Rule 10; setup marks the server required |
-   | Time for one call | 60 s by default ([docs][codex-mcp]) | longer | set with `--timeout` | Setup raises it to 150 s, past the longest answer (0010 rules 16 and 19) |
-   | Environment passed to the server | a short fixed list ([`utils.rs`]) | everything | `PATH` and a few more ([docs][copilot-mcp]) | Needs nothing outside those lists on Windows or macOS (tested) |
+   | Time to start | 10 s for `initialize`, 10 s for the first tool list ([`rmcp_client.rs`]); an optional server not ready in 1 s misses the first turn ([docs][codex-mcp]) | 30 s ([docs][claude-env]) | not checked | Rule 10; setup marks the server required |
+   | Time for one call | 60 s by default ([docs][codex-mcp]) | about 28 hours ([docs][claude-env]) | set with `--timeout` | Setup raises it to 150 s, past the longest answer (0010 rules 16 and 19) |
+   | Environment passed to the server | a short fixed list ([`utils.rs`]) | everything ([docs][claude-env]) | `PATH` and "a small set of platform-specific" ones ([docs][copilot-mcp]) | Besides the system's own (`PATH`, `SYSTEMROOT`), it needs `LOCALAPPDATA` on Windows and `TMPDIR` on macOS. Codex passes both, and `agent_loop.rs` runs with Codex's list alone |
    | Folder the server starts in | the folder Codex works in ([`stdio_server_launcher.rs`]) | the project folder | not checked | Setup passes `--project` and keeps the entry in the game's own config |
+
+   **A client that doesn't pass `TMPDIR` on macOS gets a daemon of its own.** The daemon's address there is under `TMPDIR` (0006 rule 2), so without it `betterstudio mcp` would start a second daemon in `/tmp`, and `daemon status` in a terminal wouldn't show that agent. Setup passes `TMPDIR` by hand for Copilot CLI and unknown clients. Asking macOS itself for the folder would close this for good; it needs a Mac to prove, so it is left to a change of its own.
 
    **Only the person picks a Studio** (0008 rule 8). When the remembered Studio is gone, the hint to run `betterstudio connect` was in the text half only, so Codex's model would see just "run studio.probe for the open Studios" and could pick one itself. The rule is now in the instructions' first 512 characters and in `scene_read`'s description.
 
-10. **`initialize` is answered at once.** `betterstudio mcp` used to open its daemon session first, starting the daemon if needed, which can take 10 seconds when the daemon can't start: exactly when Codex gives up and shows its own timeout instead of BetterStudio's reason. Now it answers `initialize`, then opens the session in the background, knowing the client's name (rule 8). The tool list waits for that session for at most **8 seconds**, then fails with the reason. Calls behave as before.
+10. **`initialize` is answered at once.** `betterstudio mcp` used to open its daemon session first, starting the daemon if needed, which can take 10 seconds when the daemon can't start: exactly when Codex gives up and shows its own timeout instead of BetterStudio's reason. Now it answers `initialize`, then opens the session in the background, knowing the client's name (rule 8). The tool list waits for that session for at most **8 seconds**, then fails with the reason; the start itself goes on, so a slow daemon is there for the next call. A client that gives up and closes stdin isn't kept waiting for it. Calls behave as before.
 
 11. **Registration follows each client's own documentation** (§13.2) and is written down in [`docs/setup.md`](../setup.md): Claude Code (1.5), Codex and Copilot CLI. BetterStudio never edits a client's configuration itself (7.1 may, with permission). Codex keeps one configuration for every folder by default, so setup puts BetterStudio's entry in the game's own `.codex/config.toml`: an entry naming one game in the shared file would let an agent working anywhere change that game's Studio.
 
@@ -142,7 +145,7 @@ An agent building on this follows these rules. Each is a default Rik or Tay can 
   - **A. `succeeded`, with `outcome` `fail`, a warning and exit 9. Chosen.** No envelope change.
   - **B. A new error code.** `failed` would say the operation didn't work when it did, and 0005 would need a new version.
 - **How the daemon learns the agent's name**
-  - **A. From MCP's `initialize`. Chosen.** Every MCP client sends it.
+  - **A. From MCP itself. Chosen** (rule 8). Every MCP client names itself.
   - **B. A flag on `betterstudio mcp`.** One more thing to set up, and to get wrong.
 - **Where Codex's entry goes**
   - **A. The game's own `.codex/config.toml`. Chosen** (rule 11).
@@ -163,7 +166,7 @@ Write a superseding record if any of these happen:
 
 - 4.1 lands: it decides whether `studio.run_tests` becomes a scenario, or goes.
 - Tests are wanted outside fixture places.
-- A client that matters shows its model neither the structured content nor the text, or stops passing `initialize`'s client name.
+- A client that matters shows its model neither the structured content nor the text, or stops naming itself.
 - Studio's `start_stop_play` starts saying whether it started anything, which would close rule 4's gap.
 
 ## Amendments to apply on acceptance
@@ -180,6 +183,8 @@ Applied in place by a person, or at their request, with the original text kept, 
 - **0010 rule 16**, the deadlines: `studio.run_tests` | 50 | The last 12 s are kept for stopping the playtest.
 - **0010 rule 19**, the read attached after a restarted daemon: `studio.probe` for `studio.run_tests`, since what matters then is whether a playtest is still running.
 
+[claude-env]: https://code.claude.com/docs/en/env-vars
+[claude-mcp]: https://code.claude.com/docs/en/mcp#tool-search-for-mcp-server-authors
 [codex-mcp]: https://learn.chatgpt.com/docs/extend/mcp.md?surface=cli
 [copilot-mcp]: https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers
 [`models.rs`]: https://github.com/openai/codex/blob/main/codex-rs/protocol/src/models.rs

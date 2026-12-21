@@ -70,7 +70,8 @@ fn mcp_session_initialize_then_one_session_while_it_runs_and_none_after() {
             "{instructions}"
         );
         assert!(info.capabilities.tools.is_some());
-        assert_eq!(env.sessions(), 1, "one session while the server runs");
+        // The session opens right after initialize is answered (decision 0013 rule 10).
+        assert_eq!(env.wait_sessions(1), 1, "one session while the server runs");
         let result = mcp
             .call("project", json!({ "operation": "project.info" }))
             .await;
@@ -135,10 +136,10 @@ fn mcp_session_starts_the_daemon_when_none_answers() {
     assert!(!env.answers());
     runtime().block_on(async {
         let mcp = env.mcp(project.path(), &[]).await;
-        assert!(env.answers(), "the server started the daemon");
-        assert_eq!(env.sessions(), 1);
         let result = mcp.call("scene_read", read_args()).await;
         assert_eq!(result.is_error, Some(false), "{result:?}");
+        assert!(env.answers(), "the server started the daemon");
+        assert_eq!(env.sessions(), 1);
         mcp.close().await;
     });
     // The daemon outlives the server, like one `connect` started; the person stops it.
@@ -292,6 +293,182 @@ fn mcp_session_stdout_carries_only_mcp_messages_and_stdin_close_exits_0() {
     daemon.stop();
 }
 
+/// Decision 0013 rule 8: the daemon learns which agent is connected from the MCP client's own
+/// `clientInfo`, and a person can see it. A client that gives no usable name is still told apart from
+/// the CLI.
+#[test]
+fn mcp_session_is_named_for_the_agent_client() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let names = |env: &Env| -> Vec<String> {
+        let status = env.cli(&["daemon", "status", "--json"]).json()["status"].clone();
+        let clients = status["clients"].as_array().unwrap().clone();
+        clients
+            .iter()
+            .map(|c| {
+                let part = |field: &str| c[field].as_str().unwrap().to_string();
+                format!("{} {}", part("name"), part("version"))
+            })
+            .collect()
+    };
+    runtime().block_on(async {
+        let codex = env.mcp_as(&Agent::codex(), project.path(), &[]).await;
+        let claude = Agent::claude_code();
+        let claude = env.mcp_as(&claude, project.path(), &["--read-only"]).await;
+        let nameless = Agent::named("\u{1b}\n", "9");
+        let nameless = env.mcp_as(&nameless, project.path(), &[]).await;
+        // MCP's newest protocol has no initialize: such a client is named on its first request.
+        let newest = Agent {
+            skips_initialize: true,
+            ..Agent::named("newest-client", "1.2")
+        };
+        let newest = env.mcp_as(&newest, project.path(), &[]).await;
+        assert_eq!(newest.tools().await.len(), FAMILY_TOOLS.len());
+        assert_eq!(env.wait_sessions(4), 4);
+        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(
+            names(&env),
+            [
+                format!("betterstudio-mcp {version}"),
+                "claude-code 2.1.334".into(),
+                "codex-mcp-client 0.98.0".into(),
+                "newest-client 1.2".into(),
+            ]
+        );
+        let shown = env.cli(&["daemon", "status"]).stdout;
+        assert!(shown.contains("4 session(s) open"), "{shown}");
+        assert!(
+            shown.contains("codex-mcp-client 0.98.0 (read_write)"),
+            "{shown}"
+        );
+        assert!(shown.contains("claude-code 2.1.334 (read_only)"), "{shown}");
+        newest.close().await;
+        nameless.close().await;
+        claude.close().await;
+        codex.close().await;
+    });
+    daemon.stop();
+}
+
+/// Decision 0013 rule 10: a client that gives a server 10 s to start (Codex) hears from it at once,
+/// even when the daemon can't start, and then gets BetterStudio's own reason instead of its own
+/// timeout. Here another starter holds the start lock, so the wait for it would take 15 s.
+#[test]
+fn mcp_session_answers_initialize_at_once_when_the_daemon_cant_start() {
+    let env = Env::new();
+    let project = connected_project();
+    let lock = hold_start_lock(&env);
+    runtime().block_on(async {
+        let started = Instant::now();
+        let mcp = env.mcp_as(&Agent::codex(), project.path(), &[]).await;
+        let answered = started.elapsed();
+        assert!(answered < Duration::from_secs(3), "after {answered:?}");
+        assert!(mcp.server_info().instructions.is_some());
+        let started = Instant::now();
+        let err = mcp.try_tools().await.expect_err("no daemon, no tools");
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_millis(9500), "after {waited:?}");
+        let message = err.to_string();
+        assert!(message.contains("betterstudio daemon start"), "{message}");
+        // Once the daemon can start, the same server works.
+        drop(lock);
+        let result = mcp
+            .call("project", json!({ "operation": "project.info" }))
+            .await;
+        assert_eq!(result.is_error, Some(false), "{result:?}");
+        assert_eq!(mcp.tools().await.len(), FAMILY_TOOLS.len());
+        mcp.close().await;
+    });
+    env.stop_and_check();
+}
+
+/// A client that gives up while the daemon is still starting isn't kept waiting: closing stdin
+/// ends the server at once. (A raw child, because `rmcp`'s client kills a server after 3 s.)
+#[test]
+fn mcp_session_stops_at_once_while_the_daemon_is_still_starting() {
+    let env = Env::new();
+    let project = connected_project();
+    let _lock = hold_start_lock(&env);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_betterstudio"))
+        .args(["mcp", "--project", &arg(project.path())])
+        .envs(env.vars())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": { "name": "raw-test", "version": "0" } } });
+    writeln!(stdin, "{hello}").unwrap();
+    stdin.flush().unwrap();
+    let mut answer = String::new();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    std::io::BufRead::read_line(&mut stdout, &mut answer).unwrap();
+    assert!(answer.contains("instructions"), "{answer}");
+    drop(stdin);
+    let closed = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if closed.elapsed() > Duration::from_secs(8) {
+            let _ = child.kill();
+            panic!("still running {:?} after stdin closed", closed.elapsed());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(0));
+}
+
+/// Holds the lock of a daemon start, as another program starting the daemon does, so a server that
+/// needs the daemon waits (15 s at most) for as long as the returned file is open.
+fn hold_start_lock(env: &Env) -> std::fs::File {
+    std::fs::create_dir_all(env.log_folder()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(env.log_folder(), private).unwrap();
+    }
+    let lock = std::fs::File::create(env.log_folder().join("daemon-start.lock")).unwrap();
+    lock.lock().unwrap();
+    lock
+}
+
+/// Decision 0013 rule 9: Codex promises to read only the first 512 characters of a server's
+/// instructions, and Copilot CLI none by default. What an agent must not get wrong comes first.
+#[test]
+fn mcp_session_instructions_put_the_rules_in_the_first_512_characters() {
+    for read_only in [false, true] {
+        let text = betterstudio_cli::mcp::instructions(read_only);
+        let first: String = text.chars().take(512).collect();
+        for rule in [
+            "Read first",
+            "expected_revision",
+            "test_run",
+            "stale_revision",
+            "unknown",
+            "Only the person picks a Studio",
+            "`betterstudio connect`",
+        ] {
+            assert!(first.contains(rule), "{rule:?} comes too late: {first}");
+        }
+        // Self-contained: the rules end at a sentence, not in the middle of one.
+        let rules = text.split_once("\n\n").unwrap().0;
+        assert!(rules.chars().count() <= 512, "{}", rules.chars().count());
+        assert!(rules.ends_with('.'));
+        assert!(text.chars().count() <= CLAUDE_CODE_TEXT_LIMIT);
+    }
+}
+
+/// How many characters of a server's instructions, and of a tool's description, Claude Code shows
+/// its model; a longer text loses its end without a word (code.claude.com/docs/en/mcp, "Tool search
+/// for MCP server authors", read 2026-12-20).
+const CLAUDE_CODE_TEXT_LIMIT: usize = 4096;
+
 // ----- Stage 5.3: the tool families and their descriptions -----
 
 #[test]
@@ -318,6 +495,12 @@ fn mcp_tools_lists_exactly_the_six_tools_with_honest_hints() {
                 assert_eq!(hints.read_only_hint, Some(true), "{}", tool.name);
             }
             let description = tool.description.clone().unwrap();
+            let length = description.chars().count();
+            assert!(
+                length <= CLAUDE_CODE_TEXT_LIMIT,
+                "Claude Code would cut {}'s description ({length} characters)",
+                tool.name
+            );
             let schema = serde_json::Value::Object((*tool.input_schema).clone());
             let listed: Vec<String> =
                 serde_json::from_value(schema["properties"]["operation"]["enum"].clone()).unwrap();
@@ -351,6 +534,9 @@ fn mcp_tools_lists_exactly_the_six_tools_with_honest_hints() {
                 for key in ["input", "expected_revision", "dry_run", "idempotency_key"] {
                     assert!(schema["properties"].get(key).is_some(), "{key}");
                 }
+                // `input` differs per operation, so its schema says any fields may be in it: a
+                // client that turns the schema into its own form must not read it as empty.
+                assert_eq!(schema["properties"]["input"]["additionalProperties"], true);
             }
             assert!(!family.is_empty(), "{}", tool.name);
             for d in family {
