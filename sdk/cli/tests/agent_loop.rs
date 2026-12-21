@@ -4,8 +4,10 @@
 //! its model (rule 9):
 //!
 //! - **Codex** reads only `structuredContent`. Its MCP server gets only the environment variables
-//!   Codex passes on, and starts the daemon with them.
-//! - **Claude Code** reads only the text, the half it shows for an error, here for every answer.
+//!   Codex passes on, and the test's own (a throwaway daemon address, the fake Studio), and starts
+//!   the daemon with them.
+//! - **Claude Code** reads only the text. That is all it shows for an error; for a success it shows
+//!   `structuredContent`, so this client works with less than the real one gets.
 //! - **A shell agent** has no MCP: `betterstudio op run --json` and exit codes.
 //!
 //! This proves BetterStudio's side of the loop. Whether a real agent finds its way through it is
@@ -180,7 +182,8 @@ fn agent_loop_three_clients_each_fix_the_door_on_one_daemon() {
         plant();
         fix_the_door(&Client::Shell { env: &env, folder }).await;
         judge(3);
-        assert_eq!(env.sessions(), 2, "one session for each connected agent");
+        // The shell's last session may still be closing.
+        assert_eq!(env.wait_sessions(2), 2, "one for each connected agent");
         codex.close().await;
         claude.close().await;
     });
@@ -189,6 +192,37 @@ fn agent_loop_three_clients_each_fix_the_door_on_one_daemon() {
         "the daemon outlives the client that started it"
     );
     env.stop_and_check();
+}
+
+/// The loop above gives every client the test's own daemon address. Without one, the address comes
+/// from the user and a variable or two (decision 0006 rule 2), and Codex passes those on where
+/// Studio runs: its server finds the daemon that a person's terminal started. Nothing is contacted.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn agent_loop_codex_resolves_the_same_daemon_address_as_a_terminal() {
+    use betterstudio_protocol::channel::{AddressEnv, AddressOs, AddressUser, resolve_address};
+    let terminal = AddressEnv {
+        override_address: None,
+        ..AddressEnv::from_process()
+    };
+    let passed = Agent::codex().passes_only.unwrap();
+    let only = |name: &str, value: &Option<std::ffi::OsString>| {
+        value.clone().filter(|_| passed.contains(&name))
+    };
+    let codex = AddressEnv {
+        override_address: None,
+        xdg_runtime_dir: only("XDG_RUNTIME_DIR", &terminal.xdg_runtime_dir),
+        tmpdir: only("TMPDIR", &terminal.tmpdir),
+    };
+    let user = if cfg!(windows) {
+        AddressUser::Sid("S-1-5-21-1-2-3-1001")
+    } else {
+        AddressUser::Uid(501)
+    };
+    let resolve = |env: &AddressEnv| resolve_address(AddressOs::current(), env, user).unwrap();
+    assert_eq!(resolve(&codex), resolve(&terminal));
+    // On Windows the daemon's log needs this one (decision 0008 rule 7), as does finding Studio.
+    assert!(!cfg!(windows) || passed.contains(&"LOCALAPPDATA"));
 }
 
 /// Codex's `auto` approval mode asks a person before such a tool, and `codex exec`, with no one to

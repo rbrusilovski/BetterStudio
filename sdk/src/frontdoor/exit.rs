@@ -7,9 +7,11 @@
 
 use betterstudio_protocol::{ChangeState, ErrorCode, OperationResult, Status};
 
+use super::readback::is_test_run;
 use crate::client::ClientError;
 
-/// `0`: success: `succeeded`, or `doctor` with nothing not ready.
+/// `0`: success: `succeeded`, unless it is a test run that didn't pass ([`TESTS_NOT_PASSED`]), or
+/// `doctor` with nothing not ready.
 pub const SUCCESS: u8 = 0;
 /// `1`: failed for another reason: `timeout` with no change `unknown`, `internal`, or a local
 /// failure such as a file the CLI couldn't write.
@@ -63,9 +65,7 @@ pub fn exit_code(result: &OperationResult) -> u8 {
 /// anything else, an outcome this build doesn't know included, counts as not passed.
 fn tests_not_passed(result: &OperationResult) -> bool {
     let outcome = || result.output.as_ref()?.get("outcome")?.as_str();
-    result.operation.name.as_str() == "studio.run_tests"
-        && !result.dry_run
-        && outcome() != Some("pass")
+    is_test_run(result.operation.name.as_str()) && !result.dry_run && outcome() != Some("pass")
 }
 
 /// The exit code a failed result's first error gives.

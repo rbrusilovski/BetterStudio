@@ -24,8 +24,9 @@ use betterstudio_sdk::client::{Client, ClientError, RawResult};
 use betterstudio_sdk::frontdoor::{FrontDoorError, Invocation, exit, read_timeout, readback};
 use rmcp::model::Implementation;
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
-use super::note;
+use super::{note, tools};
 use crate::daemon::{address, ensure_session};
 use crate::op::{find, list_in_session};
 
@@ -49,6 +50,8 @@ pub struct Daemon {
     agent: ClientName,
     client: Option<Client>,
     operations: Vec<OperationDescriptor>,
+    /// The same, for whoever must not wait for a call to end ([`Daemon::listed`]).
+    listed: watch::Sender<Vec<OperationDescriptor>>,
     /// Tests only: a scripted daemon's address, used instead of the user's.
     #[cfg(test)]
     address: Option<Address>,
@@ -66,6 +69,7 @@ impl Daemon {
             agent: agent_name(None),
             client: None,
             operations: Vec::new(),
+            listed: watch::Sender::new(Vec::new()),
             #[cfg(test)]
             address: None,
             #[cfg(test)]
@@ -82,6 +86,16 @@ impl Daemon {
     /// refreshed); empty before any session opened.
     pub fn operations(&self) -> &[OperationDescriptor] {
         &self.operations
+    }
+
+    /// [`Self::operations`], to read without holding this session.
+    pub fn listed(&self) -> watch::Receiver<Vec<OperationDescriptor>> {
+        self.listed.subscribe()
+    }
+
+    fn keep(&mut self, operations: Vec<OperationDescriptor>) {
+        self.listed.send_replace(operations.clone());
+        self.operations = operations;
     }
 
     /// The open session, opening one if there is none or the old one's connection broke: starts
@@ -109,7 +123,10 @@ impl Daemon {
                 access_name(granted),
                 list.operations.len()
             ));
-            self.operations = list.operations;
+            for family in tools::missing(&list.operations) {
+                note(&tools::older_daemon(family));
+            }
+            self.keep(list.operations);
             self.client = Some(client);
         }
         Ok(self.client.as_mut().expect("just opened"))
@@ -152,7 +169,7 @@ impl Daemon {
         let client = self.connect().await?;
         match list_in_session(client).await {
             Ok(list) => {
-                self.operations = list.operations.clone();
+                self.keep(list.operations.clone());
                 Ok(list)
             }
             Err(err) => {
@@ -307,11 +324,12 @@ impl Daemon {
             // Another run (or one that doesn't say): the keys are gone, so the request is never
             // sent again. Read what is there now instead, on the new session.
             let readback = self.readback(&invocation).await;
-            return Err(self.unknown(
-                &invocation,
-                "the daemon restarted while this change was running; it was not sent again",
-                readback,
-            ));
+            let why = if readback::is_test_run(&operation) {
+                "the daemon restarted while the tests were running; they were not started again"
+            } else {
+                "the daemon restarted while this change was running; it was not sent again"
+            };
+            return Err(self.unknown(&invocation, why, readback));
         }
     }
 
@@ -378,11 +396,6 @@ impl Daemon {
             Some(_) => "project's sync.check",
             None => "a read",
         };
-        let may = if operation == "studio.run_tests" {
-            "The playtest may still be running"
-        } else {
-            "The change may have applied"
-        };
         let attached = if readback.is_some() {
             " What is there now is attached as details.readback."
         } else {
@@ -391,8 +404,9 @@ impl Daemon {
         FrontDoorError {
             code: ErrorCode::NotConnected,
             message: format!(
-                "the outcome of {operation} is unknown: {why}. {may}. Read back with {read} \
-                 before trying it again.{attached} The next call opens a new session."
+                "the outcome of {operation} is unknown, and {}: {why}. Read back with {read} \
+                 before trying it again.{attached} The next call opens a new session.",
+                readback::what_may_be(operation)
             ),
             exit: exit::NEEDS_READBACK,
             details: readback,
@@ -418,8 +432,8 @@ impl Daemon {
 }
 
 /// Who a session is opened for (decision 0013 rule 8): the name and version the MCP client gives
-/// (in `initialize`, or with each request since protocol 2026-07-28), cleaned for people to read, or
-/// `betterstudio-mcp` when it gives none that is left.
+/// (in `initialize`, or with each request since protocol 2026-07-28), cleaned for people to read,
+/// or `betterstudio-mcp` when it gives none that is left.
 pub fn agent_name(given: Option<Implementation>) -> ClientName {
     let named = given.map(|client| {
         let given = ClientName {
@@ -923,7 +937,9 @@ mod tests {
         let err = daemon.call(&invocation, &descriptor).await.unwrap_err();
         assert_eq!(err.exit, exit::NEEDS_READBACK);
         assert!(
-            err.message.contains("The playtest may still be running")
+            err.message.contains("the playtest may still be running")
+                && err.message.contains("they were not started again")
+                && !err.message.contains("change")
                 && err.message.contains("scene_read (studio.probe"),
             "{}",
             err.message
@@ -931,7 +947,7 @@ mod tests {
         assert_eq!(fake.seen(TESTS).len(), 1, "never run again");
         let probes = fake.seen("studio.probe");
         assert_eq!(probes.len(), 1);
-        assert_eq!(probes[0].input, json!({}), "no undo waypoint");
+        assert_eq!(probes[0].input, json!({ "studio_id": "s1" }));
         let readback = &err.details.as_ref().expect("details")["readback"];
         assert_eq!(readback["output"]["instances"]["value"][0]["mode"], "Play");
     }

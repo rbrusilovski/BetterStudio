@@ -34,7 +34,7 @@ pub const TOP_TEMPLATE: &str = "\
 Read-only commands (they change nothing and never start the daemon):
   doctor                 Check what's ready, what isn't and what to do next
   sync status            Show the project's script sync and what the daemon tracks
-  daemon status          Show whether the daemon is running, and its version
+  daemon status          Show whether the daemon runs, its version and who is connected
   op list                List every operation the daemon offers
   op describe <name>     Show one operation and its input and output schemas
   op run <name>          Run an operation in a read-only session

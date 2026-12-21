@@ -100,8 +100,9 @@ impl FrontDoorError {
     /// A client failure after `operation`'s request, with `input`, was sent. A changing request
     /// (`changing`) whose connection broke or timed out may have applied: that is
     /// `not_connected` with exit 4 (needs a readback, Rik's call 2026-12-16) and a message
-    /// saying the outcome is unknown, that it wasn't sent again, and which read settles it, built
-    /// from the request's own input (decision 0010 rule 20). Anything else is [`Self::client`].
+    /// saying the outcome is unknown and what may be so ([`readback::what_may_be`]), that it wasn't
+    /// sent again, and which read settles it, built from the request's own input (decision 0010
+    /// rule 20). Anything else is [`Self::client`].
     pub fn after_sending(
         err: &ClientError,
         operation: &str,
@@ -113,8 +114,9 @@ impl FrontDoorError {
             front.exit = exit::exit_code_after_sending(err, changing);
             front.message = format!(
                 "the connection to the BetterStudio daemon broke after {operation} was sent \
-                 ({err}); its outcome is unknown: the change may have applied, and it was not \
-                 sent again. Before trying it again, {}.",
+                 ({err}); its outcome is unknown: {}, and it was not sent again. Before trying it \
+                 again, {}.",
+                readback::what_may_be(operation),
                 readback::unknown_outcome_hint(operation, input)
             );
         }
@@ -192,11 +194,18 @@ impl Invocation {
         })
     }
 
-    /// Sets `expected_revision` from text, checking it is a valid revision.
+    /// Sets `expected_revision` from text, checking it is a valid revision. A test run takes none:
+    /// it has nothing to compare it with (decision 0013 rule 5).
     pub fn with_expected_revision(
         mut self,
         revision: Option<&str>,
     ) -> Result<Self, FrontDoorError> {
+        if revision.is_some() && self.runs_tests() {
+            return Err(FrontDoorError::invalid(
+                "studio.run_tests takes no expected revision: it tests what Studio holds now. Look \
+                 at a script's state with sync.check first",
+            ));
+        }
         self.expected_revision = revision
             .map(|text| {
                 Revision::parse(text)
@@ -206,8 +215,21 @@ impl Invocation {
         Ok(self)
     }
 
-    /// Sets `idempotency_key` from text, checking it is a valid key.
+    /// Whether this is a test run.
+    fn runs_tests(&self) -> bool {
+        readback::is_test_run(self.operation.as_str())
+    }
+
+    /// Sets `idempotency_key` from text, checking it is a valid key. A test run takes none: its
+    /// request is the same every time, so a key used again would answer with an earlier run's
+    /// result, even after the script changed (decision 0013 rule 5).
     pub fn with_idempotency_key(mut self, key: Option<&str>) -> Result<Self, FrontDoorError> {
+        if key.is_some() && self.runs_tests() {
+            return Err(FrontDoorError::invalid(
+                "studio.run_tests takes no idempotency key: a repeat would give an earlier run's \
+                 result without running the tests",
+            ));
+        }
         self.idempotency_key = key
             .map(|text| {
                 IdempotencyKey::parse(text)

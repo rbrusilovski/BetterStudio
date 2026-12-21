@@ -351,18 +351,21 @@ fn op_input_from_a_file_works() {
     let daemon = Foreground::start(&env);
     let project = connected_project();
     let file = project.path().join("input.json");
-    std::fs::write(&file, read_input()).unwrap();
-    let run = env.cli(&[
-        "op",
-        "run",
-        "studio.read",
-        "--json",
-        "--input",
-        &format!("@{}", arg(&file)),
-        "--project",
-        &arg(project.path()),
-    ]);
-    assert_eq!(run.code, 0, "{run:?}");
+    // The second as Windows PowerShell 5.1 writes UTF-8: with a byte-order mark.
+    for text in [read_input(), format!("\u{feff}{}", read_input())] {
+        std::fs::write(&file, text).unwrap();
+        let run = env.cli(&[
+            "op",
+            "run",
+            "studio.read",
+            "--json",
+            "--input",
+            &format!("@{}", arg(&file)),
+            "--project",
+            &arg(project.path()),
+        ]);
+        assert_eq!(run.code, 0, "{run:?}");
+    }
     daemon.stop();
 }
 
@@ -791,4 +794,18 @@ fn op_run_tests_exits_9_unless_the_tests_passed() {
     // A runner that broke is neither a pass nor a fail.
     let broken = run("normal,playtest=runner_errors", &["--write", "--json"]);
     assert_eq!(broken.code, 7, "{broken:?}");
+    // In a terminal, a warning says why that isn't a pass.
+    let failed = run("normal,playtest=none", &["--write"]);
+    assert_eq!(failed.code, 9, "{failed:?}");
+    assert!(failed.stdout.contains("No test ran"), "{failed:?}");
+    // Rule 5: neither option means anything here, so neither is taken and left unread.
+    for (option, value) in [
+        ("--idempotency-key", "again"),
+        ("--expected-revision", "file:sha256:0"),
+    ] {
+        let refused = run("normal", &["--write", "--json", option, value]);
+        assert_eq!(refused.code, 2, "{refused:?}");
+        let said = refused.json()["error"]["message"].to_string();
+        assert!(said.contains("studio.run_tests takes no"), "{said}");
+    }
 }

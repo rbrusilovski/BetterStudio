@@ -294,8 +294,8 @@ fn mcp_session_stdout_carries_only_mcp_messages_and_stdin_close_exits_0() {
 }
 
 /// Decision 0013 rule 8: the daemon learns which agent is connected from the MCP client's own
-/// `clientInfo`, and a person can see it. A client that gives no usable name is still told apart from
-/// the CLI.
+/// `clientInfo`, and a person can see it. A client that gives no usable name is still told apart
+/// from the CLI.
 #[test]
 fn mcp_session_is_named_for_the_agent_client() {
     let env = Env::new();
@@ -351,12 +351,13 @@ fn mcp_session_is_named_for_the_agent_client() {
     daemon.stop();
 }
 
-/// Decision 0013 rule 10: a client that gives a server 10 s to start (Codex) hears from it at once,
-/// even when the daemon can't start, and then gets BetterStudio's own reason instead of its own
-/// timeout. Here another starter holds the start lock, so the wait for it would take 15 s.
+/// Decision 0013 rule 10: a client hears from the server at once, even when the daemon doesn't
+/// answer, and then gets BetterStudio's own words instead of its own timeout. Here another starter
+/// holds the start lock, so the wait for it would take 15 s.
 #[test]
-fn mcp_session_answers_initialize_at_once_when_the_daemon_cant_start() {
+fn mcp_session_answers_initialize_at_once_when_the_daemon_doesnt() {
     let env = Env::new();
+    let _started = Started::new(&env);
     let project = connected_project();
     let lock = hold_start_lock(&env);
     runtime().block_on(async {
@@ -367,9 +368,12 @@ fn mcp_session_answers_initialize_at_once_when_the_daemon_cant_start() {
         assert!(mcp.server_info().instructions.is_some());
         let started = Instant::now();
         let err = mcp.try_tools().await.expect_err("no daemon, no tools");
+        // Longer than the 10 s a daemon gets to start, shorter than the 30 s clients wait.
         let waited = started.elapsed();
-        assert!(waited < Duration::from_millis(9500), "after {waited:?}");
+        assert!(waited > Duration::from_millis(10_500), "after {waited:?}");
+        assert!(waited < Duration::from_secs(18), "after {waited:?}");
         let message = err.to_string();
+        assert!(message.contains("hasn't answered after 12"), "{message}");
         assert!(message.contains("betterstudio daemon start"), "{message}");
         // Once the daemon can start, the same server works.
         drop(lock);
@@ -383,10 +387,38 @@ fn mcp_session_answers_initialize_at_once_when_the_daemon_cant_start() {
     env.stop_and_check();
 }
 
-/// A client that gives up while the daemon is still starting isn't kept waiting: closing stdin
-/// ends the server at once. (A raw child, because `rmcp`'s client kills a server after 3 s.)
+/// As above, with a daemon that can't be started at all: the reason comes at once, as it is.
 #[test]
-fn mcp_session_stops_at_once_while_the_daemon_is_still_starting() {
+fn mcp_tools_list_says_why_the_daemon_cant_start() {
+    let mut env = Env::new();
+    env.address = "not an address".into();
+    let project = connected_project();
+    runtime().block_on(async {
+        let mcp = env.mcp_as(&Agent::codex(), project.path(), &[]).await;
+        for _ in 0..2 {
+            let started = Instant::now();
+            let err = mcp.try_tools().await.expect_err("no daemon, no tools");
+            assert!(started.elapsed() < Duration::from_secs(5));
+            let message = err.to_string();
+            assert!(message.contains("BETTERSTUDIO_DAEMON_ADDR"), "{message}");
+        }
+        mcp.close().await;
+    });
+}
+
+/// A client that gives up while the daemon is still starting isn't kept waiting: closing stdin
+/// ends the server, at once when nothing waits for an answer, and otherwise after the few seconds
+/// `rmcp` gives that request. (A raw child, because `rmcp`'s client kills a server after 3 s.)
+#[test]
+fn mcp_session_stops_soon_while_the_daemon_is_still_starting() {
+    stops_within(&[], Duration::from_secs(4));
+    let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+    stops_within(&[list], Duration::from_secs(9));
+}
+
+/// Starts a server whose daemon can't start, sends it `initialize` and `messages`, closes its stdin
+/// and checks that it exits 0 within `time`.
+fn stops_within(messages: &[Value], time: Duration) {
     let env = Env::new();
     let project = connected_project();
     let _lock = hold_start_lock(&env);
@@ -408,13 +440,18 @@ fn mcp_session_stops_at_once_while_the_daemon_is_still_starting() {
     let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
     std::io::BufRead::read_line(&mut stdout, &mut answer).unwrap();
     assert!(answer.contains("instructions"), "{answer}");
+    let ready = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    for message in std::iter::once(&ready).chain(messages) {
+        writeln!(stdin, "{message}").unwrap();
+    }
+    stdin.flush().unwrap();
     drop(stdin);
     let closed = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        if closed.elapsed() > Duration::from_secs(8) {
+        if closed.elapsed() > time {
             let _ = child.kill();
             panic!("still running {:?} after stdin closed", closed.elapsed());
         }
@@ -469,7 +506,108 @@ fn mcp_session_instructions_put_the_rules_in_the_first_512_characters() {
 /// for MCP server authors", read 2026-12-20).
 const CLAUDE_CODE_TEXT_LIMIT: usize = 4096;
 
+/// A call holds the daemon session until it is answered, up to a minute for a test run. The tool
+/// list doesn't wait for it: a client may ask at any time, for a subagent for example.
+#[test]
+fn mcp_tools_are_listed_while_a_call_runs() {
+    let env = Env::with_scenario("normal,slow_reply_ms=1500");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    runtime().block_on(async {
+        let mcp = env.mcp(project.path(), &[]).await;
+        let call = async {
+            let read = mcp.call("scene_read", read_args()).await;
+            assert_eq!(read.is_error, Some(false), "{read:?}");
+            Instant::now()
+        };
+        let list = async {
+            let deadline = Instant::now() + TIMEOUT;
+            while !env.fake.lines().iter().any(|l| l.starts_with("tools/call")) {
+                assert!(Instant::now() < deadline, "the read never reached Studio");
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            assert_eq!(mcp.tools().await.len(), FAMILY_TOOLS.len());
+            Instant::now()
+        };
+        let (read, listed) = tokio::join!(call, list);
+        assert!(listed < read, "the list came first");
+        mcp.close().await;
+    });
+    daemon.stop();
+}
+
 // ----- Stage 5.3: the tool families and their descriptions -----
+
+/// Decision 0013 rule 9: Copilot CLI shows its model no server instructions by default, so the
+/// tools' descriptions repeat the rules an agent must follow.
+#[test]
+fn mcp_tools_repeat_the_rules_in_their_descriptions() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let tools = runtime().block_on(async {
+        let mcp = env.mcp(project.path(), &[]).await;
+        let tools = mcp.tools().await;
+        mcp.close().await;
+        tools
+    });
+    let change = [
+        "first and pass",
+        "expected_revision",
+        "stale_revision",
+        "details.next",
+        "comes back unknown",
+    ];
+    for (tool, rules) in [
+        (
+            "scene_read",
+            ["Only the person picks", "betterstudio connect"].as_slice(),
+        ),
+        ("scene_change", &change),
+        ("script_change", &change),
+        (
+            "test_run",
+            &["fixture place", "after every change", "only pass means"],
+        ),
+    ] {
+        let listed = tools.iter().find(|t| t.name == tool).unwrap();
+        let description = listed.description.as_ref().unwrap();
+        for rule in rules {
+            assert!(description.contains(rule), "{tool} lacks {rule:?}");
+        }
+    }
+    daemon.stop();
+}
+
+/// Decision 0013 rule 5: a test run takes neither an idempotency key, which would give an earlier
+/// run's result back without testing anything, nor a revision, which it has nothing to compare
+/// with. `test_run` doesn't offer them, and one sent anyway is refused.
+#[test]
+fn mcp_tools_test_run_takes_no_key_and_no_revision() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    runtime().block_on(async {
+        let mcp = env.mcp(project.path(), &[]).await;
+        for (field, value, said) in [
+            ("idempotency_key", "again", "takes no idempotency key"),
+            (
+                "expected_revision",
+                "file:sha256:0",
+                "takes no expected revision",
+            ),
+        ] {
+            let mut call = json!({ "operation": "studio.run_tests" });
+            call[field] = json!(value);
+            let refused = mcp.call("test_run", call).await;
+            assert_eq!(refused.is_error, Some(true), "{refused:?}");
+            assert!(text(&refused).contains(said), "{refused:?}");
+        }
+        mcp.close().await;
+    });
+    assert_eq!(env.fake.count("play started"), 0);
+    daemon.stop();
+}
 
 #[test]
 fn mcp_tools_lists_exactly_the_six_tools_with_honest_hints() {
@@ -532,7 +670,10 @@ fn mcp_tools_lists_exactly_the_six_tools_with_honest_hints() {
                 let required = schema["required"].as_array().unwrap();
                 assert_eq!(required, &[json!("operation")]);
                 for key in ["input", "expected_revision", "dry_run", "idempotency_key"] {
-                    assert!(schema["properties"].get(key).is_some(), "{key}");
+                    let given_back = ["expected_revision", "idempotency_key"].contains(&key);
+                    let offered = !(tool.name == "test_run" && given_back);
+                    let listed = schema["properties"].get(key).is_some();
+                    assert_eq!(listed, offered, "{}: {key}", tool.name);
                 }
                 // `input` differs per operation, so its schema says any fields may be in it: a
                 // client that turns the schema into its own form must not read it as empty.

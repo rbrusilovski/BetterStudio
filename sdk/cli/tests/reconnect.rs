@@ -34,6 +34,10 @@ fn set_args(transparency: f64) -> Value {
 }
 
 /// RoundTrip's Transparency in a `studio.read` envelope's output.
+fn tests_args() -> Value {
+    json!({ "operation": "studio.run_tests" })
+}
+
 fn transparency_in(read: &Value) -> f64 {
     read["output"]["properties"]["Transparency"]
         .as_f64()
@@ -126,7 +130,88 @@ fn f1_never_applies_twice_mcp_resends_to_the_same_daemon_run_with_the_same_key()
     daemon.stop();
 }
 
+/// F1 for a test run (decision 0013 rule 5): the connection breaks once the tests ran. The MCP
+/// server asks the same daemon by the run's own key and gets the first answer, also when that is a
+/// failure: a playtest a person stopped doesn't come back.
+#[test]
+fn f1_never_runs_the_tests_twice_mcp_asks_the_same_daemon_for_the_first_answer() {
+    for (scenario, reason) in [
+        ("normal", None),
+        ("normal,playtest=person_stops", Some("playtest_ended")),
+    ] {
+        let mut env = Env::with_scenario(scenario);
+        env.set("BETTERSTUDIO_TEST_CUT", "studio.run_tests:after");
+        let daemon = Foreground::start(&env);
+        let project = connected_project();
+        runtime().block_on(async {
+            let mcp = env.mcp(project.path(), &[]).await;
+            let result = mcp.call("test_run", tests_args()).await;
+            let envelope = structured(&result);
+            match reason {
+                None => assert_eq!(envelope["output"]["outcome"], "pass", "{envelope}"),
+                Some(reason) => {
+                    let details = &envelope["errors"][0]["details"];
+                    assert_eq!(details["reason"], reason, "{envelope}");
+                }
+            }
+            mcp.close().await;
+        });
+        assert_eq!(env.fake.count("play started"), 1, "{scenario}");
+        assert_eq!(env.fake.count("luau run_tests"), 1, "{scenario}");
+        daemon.stop();
+    }
+}
+
 // ----- F2: a restarted daemon is never sent the change; a readback is attached -----
+
+/// F2 for a test run (decision 0013 rule 5): the daemon is killed while the tests hang. The MCP
+/// server starts a new one, never runs the tests again, and attaches a `studio.probe` of that
+/// Studio, which shows the playtest still going. Studio attaches late to the new daemon's server,
+/// as to a restarted one in the macOS live run (decision 0010 rule 11), and the probe waits for it.
+#[test]
+fn f2_never_runs_the_tests_twice_mcp_daemon_killed_mid_run_gets_a_probe() {
+    let holder = tempfile::tempdir().unwrap();
+    let mut env = Env::with_scenario("normal,playtest=hang,attach_after_ms=1500");
+    world(&mut env, holder.path());
+    let _started = Started::new(&env);
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    runtime().block_on(async {
+        let mcp = env.mcp(project.path(), &[]).await;
+        let kill = async {
+            let deadline = Instant::now() + TIMEOUT;
+            while env.fake.count("luau run_tests") == 0 {
+                assert!(Instant::now() < deadline, "the tests never started");
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            daemon.kill();
+        };
+        let (result, ()) = tokio::join!(
+            mcp.try_call_within(LONG_TIMEOUT, "test_run", tests_args()),
+            kill
+        );
+        let result = result.unwrap();
+        assert_eq!(result.is_error, Some(true), "{result:?}");
+        let error = &structured(&result)["error"];
+        assert_eq!(error["code"], "not_connected", "{result:?}");
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains("the playtest may still be running in Studio"),
+            "{message}"
+        );
+        assert!(message.contains("not started again"), "{message}");
+        let readback = &error["details"]["readback"];
+        assert_eq!(readback["operation"]["name"], "studio.probe", "{readback}");
+        let studios = &readback["output"]["instances"]["value"];
+        assert_eq!(studios[0]["studio_id"], STUDIO, "{readback}");
+        assert_eq!(studios[0]["mode"], "Play", "{readback}");
+        assert!(text(&result).contains("\"mode\":\"Play\""), "{result:?}");
+        mcp.close().await;
+    });
+    assert_eq!(env.fake.count("play started"), 1, "never started again");
+    assert_eq!(env.fake.count("luau run_tests"), 1, "never run again");
+    env.stop_and_check();
+}
 
 /// F2 (decision 0010 rule 19, another `daemon_run`): the daemon is killed while a write it sent
 /// hangs in Studio (after Studio applied it). The MCP server opens a new session (starting a
@@ -297,8 +382,9 @@ fn f3_a_read_only_call_whose_connection_broke_is_sent_once_more() {
 
 /// F4 (decision 0010 rule 20): a changing `op run` whose connection broke after it was sent
 /// exits 4, says its outcome is unknown, and names the read that settles it with the request's
-/// own input: `studio.read` for a property write, `sync.check` for a script write. It is never
-/// sent again: one write in the log, the file written once.
+/// own input: `studio.read` for a property write, `sync.check` for a script write, `studio.probe`
+/// for a test run (decision 0013 rule 5). It is never sent again: one write in the log, the file
+/// written once, one playtest.
 #[test]
 fn f4_never_applies_twice_cli_broken_change_exits_4_and_names_the_read() {
     // A property write.
@@ -417,6 +503,38 @@ fn f4_never_applies_twice_cli_broken_change_exits_4_and_names_the_read() {
         written,
         "written once"
     );
+    daemon.stop();
+
+    // A test run: nothing changed, but a playtest may be left, and the read shows the mode.
+    let mut env = Env::new();
+    env.set("BETTERSTUDIO_TEST_CUT", "studio.run_tests:after");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let p = arg(project.path());
+    let run = env.cli(&[
+        "op",
+        "run",
+        "studio.run_tests",
+        "--write",
+        "--json",
+        "--project",
+        &p,
+    ]);
+    assert_eq!(run.code, 4, "{run:?}");
+    let message = run.json()["error"]["message"].as_str().unwrap().to_string();
+    assert!(
+        message.contains("the playtest may still be running in Studio"),
+        "{message}"
+    );
+    assert!(!message.contains("change may have applied"), "{message}");
+    let settle = json!({ "studio_id": STUDIO });
+    assert!(
+        message.contains(&format!(
+            "betterstudio op run studio.probe --input '{settle}'"
+        )),
+        "{message}"
+    );
+    assert_eq!(env.fake.count("play started"), 1, "never started again");
     daemon.stop();
 }
 

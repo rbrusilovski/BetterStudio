@@ -117,7 +117,7 @@ Undo in Studio (Ctrl+Z / Cmd+Z) puts RoundTrip back if you want to keep using th
 
 ### Step 8: Claude Code starts the daemon, and the daemon outlives it
 
-This checks the case [`docs/setup.md`](../../docs/setup.md) doesn't yet prove on Windows: a daemon that `betterstudio mcp` started itself keeps running after Claude Code exits. Nothing in this step changes Studio. Stay in the throwaway folder, with the fixture copy still the only Studio open.
+A daemon that `betterstudio mcp` started itself must keep running after Claude Code exits. It did on Windows on 2026-12-20 ([`docs/setup.md`](../../docs/setup.md)); this step checks it again, on either system. Nothing in this step changes Studio. Stay in the throwaway folder, with the fixture copy still the only Studio open.
 
 | # | Do | Exit | Expect |
 |---|---|---|---|

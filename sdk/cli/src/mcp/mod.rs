@@ -6,11 +6,12 @@
 //! - **One daemon session at a time**, `read_write` unless `--read-only` (never above the
 //!   project's `max_access`), opened as soon as `initialize` is answered, named for the agent
 //!   client that sent it (decision 0013 rules 8 and 10), and again on the next call after the
-//!   connection broke ([`session`]). The daemon is started if none answers, asking with the session's own
-//!   `hello`: this server **never opens a control connection** (decision 0006 rule 4), so it
-//!   can't reach `daemon.shutdown`, which is in no family either.
+//!   connection broke ([`session`]). The daemon is started if none answers, asking with the
+//!   session's own `hello`: this server **never opens a control connection** (decision 0006 rule
+//!   4), so it can't reach `daemon.shutdown`, which is in no family either.
 //! - **Tools** ([`tools`]): one per family and side-effect class, plus `describe_operation`,
-//!   built from `daemon.operations`.
+//!   built from `daemon.operations`. Once listed, they are given again at any time, also while a
+//!   call holds the session.
 //! - **Results** are those of `betterstudio op run --json`: `structuredContent` is the daemon's
 //!   result envelope, unchanged; the text is the CLI's summary; `isError` is true exactly when
 //!   the status is `failed` (rule 14). Some clients (Claude Code) show only the text of an
@@ -27,20 +28,20 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterstudio_protocol::{AccessLevel, OperationResult, Status};
+use betterstudio_protocol::channel::ClientName;
+use betterstudio_protocol::{AccessLevel, OperationDescriptor, OperationResult, Status};
 use betterstudio_sdk::client::RawResult;
 use betterstudio_sdk::frontdoor::studio::{self, Filled};
 use betterstudio_sdk::frontdoor::{FrontDoorError, Invocation, project_folder, summarize};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     InitializeRequestParams, InitializeResult, ListToolsResult, PaginatedRequestParams,
-    ServerCapabilities, ServerConfig, Tool,
+    ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
-use tokio::task::JoinHandle;
+use tokio::sync::{Mutex, watch};
 
 use crate::args::McpArgs;
 use crate::op::{describe_text, find};
@@ -55,23 +56,25 @@ pub fn note(text: &str) {
     eprintln!("betterstudio mcp: {text}");
 }
 
-/// How long the tool list waits for the daemon session (decision 0013 rule 10): inside the 10 s Codex
-/// gives a server for it, so a daemon that can't start is told by BetterStudio, not by a timeout.
-const LIST_WAIT: Duration = Duration::from_secs(8);
+/// How long the first tool list waits for the daemon session (decision 0013 rule 10): longer than
+/// the 10 s a daemon gets to start, so its own reason gets through, and less than the 30 s that
+/// Claude Code and Codex wait, so they hear it before their own time runs out.
+const LIST_WAIT: Duration = Duration::from_secs(12);
 
-/// How long stopping waits for a call or a daemon start that still runs. Exiting ends the session
-/// just as closing it does, and the daemon finishes a change it started on its own.
+/// How long stopping waits for a call or a daemon start that still runs, after the 5 s `rmcp` gives
+/// requests that wait for their answer. Exiting ends the session just as closing it does, and the
+/// daemon finishes a change it started on its own.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
 
 /// What an agent must not get wrong, first and alone: Codex promises to read only the first 512
 /// characters of a server's instructions (decision 0013 rule 9). A test holds this to that length.
 const RULES: &str = "\
-BetterStudio reads, changes and tests this Roblox game project and its open Studio place. Read first \
-(`scene_read`, or `project` sync.read_script for a script) and pass that revision as \
+BetterStudio reads, changes and tests this Roblox game project and its open Studio place. Read \
+first (`scene_read`, or `project` sync.read_script for a script) and pass that revision as \
 `expected_revision` when you change it. In a fixture place, run `test_run` after a change: only \
 outcome `pass` is a pass. `stale_revision`: someone changed it; run the read in details.next. \
-State `unknown`: read before you try again. Only the person picks a Studio: if it is gone, ask them \
-to run `betterstudio connect`.";
+State `unknown`: read before you try again. Only the person picks a Studio: if it is gone, ask \
+them to run `betterstudio connect`.";
 
 /// BetterStudio's own instructions for the client, sent in `initialize`: [`RULES`], then the rest.
 pub fn instructions(read_only: bool) -> String {
@@ -97,9 +100,9 @@ pub fn instructions(read_only: bool) -> String {
          daemon: then the call reports `not_connected`, the outcome is unknown, and \
          details.readback holds a read of what is there now (studio.read after scene_change, \
          sync.check after script_change, studio.probe after test_run). Only read-only tools \
-         (`project`, `scene_read`, `describe_operation`) may simply be called again. After a broken \
-         scene_change, call scene_read to see what happened before trying the change again, and \
-         after a broken script_change, call sync.check.",
+         (`project`, `scene_read`, `describe_operation`) may simply be called again. After a \
+         broken scene_change, call scene_read to see what happened before trying the change again, \
+         and after a broken script_change, call sync.check.",
     );
     if read_only {
         text.push_str(
@@ -110,11 +113,26 @@ pub fn instructions(read_only: bool) -> String {
     text
 }
 
+/// How the last attempt to open the daemon session went.
+#[derive(Debug, Clone)]
+enum Attempt {
+    /// None was needed yet, or it worked.
+    Fine,
+    /// It is still going. Whoever needs the session waits for this one.
+    Going,
+    /// It failed, for this reason.
+    Failed(String),
+}
+
 /// The MCP server's handler: the daemon session behind a lock, so calls run one at a time on
 /// the one connection.
 #[derive(Clone)]
 pub struct Server {
     daemon: Arc<Mutex<Daemon>>,
+    /// What the daemon last listed, outside the lock: a call can hold that for a minute, and the
+    /// tools are the same meanwhile.
+    listed: watch::Receiver<Vec<OperationDescriptor>>,
+    attempt: watch::Sender<Attempt>,
     folder: PathBuf,
     read_only: bool,
 }
@@ -126,42 +144,99 @@ impl Server {
         } else {
             AccessLevel::ReadWrite
         };
+        let daemon = Daemon::new(folder.clone(), access);
         Self {
-            daemon: Arc::new(Mutex::new(Daemon::new(folder.clone(), access))),
+            listed: daemon.listed(),
+            daemon: Arc::new(Mutex::new(daemon)),
+            attempt: watch::Sender::new(Attempt::Fine),
             folder,
             read_only,
         }
     }
 
-    /// Opens the daemon session if there is none, named for the client that sent `context`'s
-    /// request, and returns the tools. It is a task of its own, so it runs to its end even when
-    /// nobody waits for it any longer: a daemon that starts slowly is there for the next call.
-    fn open(
-        &self,
-        context: &RequestContext<RoleServer>,
-    ) -> JoinHandle<Result<Vec<Tool>, FrontDoorError>> {
-        let daemon = Arc::clone(&self.daemon);
+    /// Opens the daemon session in the background, named for the client that sent `context`'s
+    /// request, unless an attempt is already going: one serves everybody who waits. It is a task
+    /// of its own, so a client that stops waiting doesn't cut a daemon's start in half. A session
+    /// that opens late is there for a client that asks again, and its daemon for the next server.
+    fn open(&self, context: &RequestContext<RoleServer>) {
+        let begun = self.attempt.send_if_modified(|attempt| {
+            let free = !matches!(attempt, Attempt::Going);
+            if free {
+                *attempt = Attempt::Going;
+            }
+            free
+        });
+        if !begun {
+            return;
+        }
+        let (daemon, attempt) = (Arc::clone(&self.daemon), self.attempt.clone());
         let agent = agent_name(context.client_info());
         tokio::spawn(async move {
             let mut daemon = daemon.lock().await;
             daemon.set_agent(agent);
-            if daemon.operations().is_empty()
-                && let Err(err) = daemon.connect().await
-            {
-                note(&format!("no daemon session yet: {}", err.message));
-                return Err(err);
-            }
-            Ok(tools::tools(daemon.operations()))
-        })
+            attempt.send_replace(match daemon.connect().await {
+                Ok(_) => Attempt::Fine,
+                Err(err) => {
+                    note(&format!("no daemon session yet: {}", err.message));
+                    Attempt::Failed(err.message)
+                }
+            });
+        });
     }
 
-    /// Runs a family tool's operation.
-    async fn run_family(&self, family: &str, call: FamilyCall) -> Result<CallToolResult, McpError> {
+    /// The operations to list tools from: as last listed, or once a session is open for the first
+    /// time, waiting [`LIST_WAIT`] at most. Otherwise why there are none.
+    async fn operations(
+        &self,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Vec<OperationDescriptor>, String> {
+        let mut listed = self.listed.clone();
+        if listed.borrow().is_empty() {
+            self.open(context);
+        }
+        let mut attempt = self.attempt.subscribe();
+        let answer = async {
+            // Whoever opens the session fills the list: this attempt, or a call that came first.
+            tokio::select! {
+                biased;
+                Ok(list) = listed.wait_for(|list| !list.is_empty()) => Ok(list.clone()),
+                Ok(failed) = attempt.wait_for(|a| matches!(a, Attempt::Failed(_))) => {
+                    match &*failed {
+                        Attempt::Failed(why) => Err(why.clone()),
+                        _ => unreachable!("waited for a failure"),
+                    }
+                }
+                else => Err("BetterStudio's MCP server is stopping".into()),
+            }
+        };
+        tokio::time::timeout(LIST_WAIT, answer)
+            .await
+            .unwrap_or_else(|_| {
+                Err(format!(
+                    "the BetterStudio daemon hasn't answered after {} seconds, so its tools can't \
+                     be listed: run `betterstudio daemon start` in a terminal to see why, then \
+                     start this server again",
+                    LIST_WAIT.as_secs()
+                ))
+            })
+    }
+
+    /// Runs a family tool's operation, for the client called `agent`.
+    async fn run_family(
+        &self,
+        agent: ClientName,
+        family: &str,
+        call: FamilyCall,
+    ) -> Result<CallToolResult, McpError> {
         let mut daemon = self.daemon.lock().await;
+        daemon.set_agent(agent);
         if let Err(err) = daemon.connect().await {
             return Ok(front_door_error(&err));
         }
         let ops = exposed(daemon.operations(), Some(family));
+        if ops.is_empty() {
+            return Err(McpError::invalid_params(tools::older_daemon(family), None));
+        }
         let Some(descriptor) = ops
             .iter()
             .find(|d| d.name.as_str() == call.operation)
@@ -229,8 +304,13 @@ impl Server {
     }
 
     /// `describe_operation`: `daemon.operations`, then the one entry.
-    async fn describe(&self, call: DescribeCall) -> Result<CallToolResult, McpError> {
+    async fn describe(
+        &self,
+        agent: ClientName,
+        call: DescribeCall,
+    ) -> Result<CallToolResult, McpError> {
         let mut daemon = self.daemon.lock().await;
+        daemon.set_agent(agent);
         if let Err(err) = daemon.connect().await {
             return Ok(front_door_error(&err));
         }
@@ -304,7 +384,7 @@ const READBACK_TEXT_LIMIT: usize = 4096;
 /// What a client that shows only an error's text (Claude Code does) needs from a front door's
 /// error: `error (<code>): <message>`, then `details.readback` (decision 0010 rule 19): its JSON
 /// when short, else the CLI's summary of it, cut to the same length. A readback is a
-/// `studio.read` or a `sync.check`, so it holds no script text.
+/// `studio.read`, a `sync.check` or a `studio.probe`, so it holds no script text.
 pub fn error_text(err: &FrontDoorError) -> String {
     let code = serde_json::to_value(err.code)
         .ok()
@@ -358,7 +438,7 @@ impl ServerHandler for Server {
     ) -> Result<InitializeResult, McpError> {
         context.peer.set_peer_info(request.clone());
         let answer = self.negotiate_initialize(&request)?;
-        drop(self.open(&context));
+        self.open(&context);
         Ok(answer)
     }
 
@@ -367,18 +447,9 @@ impl ServerHandler for Server {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        let why = match tokio::time::timeout(LIST_WAIT, self.open(&context)).await {
-            Ok(Ok(Ok(tools))) => return Ok(ListToolsResult::with_all_items(tools)),
-            Ok(Ok(Err(err))) => err.message,
-            Ok(Err(stopped)) => format!("listing the tools stopped: {stopped}"),
-            Err(_) => format!(
-                "the BetterStudio daemon hasn't answered after {} seconds, so its tools can't be \
-                 listed: run `betterstudio daemon start` in a terminal to see why, then start \
-                 this server again",
-                LIST_WAIT.as_secs()
-            ),
-        };
-        Err(McpError::internal_error(why, None))
+        let operations = self.operations(&context).await;
+        let operations = operations.map_err(|why| McpError::internal_error(why, None))?;
+        Ok(ListToolsResult::with_all_items(tools::tools(&operations)))
     }
 
     async fn call_tool(
@@ -387,16 +458,15 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let agent = agent_name(context.client_info());
-        self.daemon.lock().await.set_agent(agent);
         let name = request.name.as_ref();
         let result = if name == DESCRIBE {
             let call =
                 arguments(request.arguments).map_err(|m| McpError::invalid_params(m, None))?;
-            self.describe(call).await?
+            self.describe(agent, call).await?
         } else if tools::FAMILIES.iter().any(|(family, _)| *family == name) {
             let call =
                 arguments(request.arguments).map_err(|m| McpError::invalid_params(m, None))?;
-            self.run_family(name, call).await?
+            self.run_family(agent, name, call).await?
         } else {
             return Err(McpError::invalid_params(
                 format!(

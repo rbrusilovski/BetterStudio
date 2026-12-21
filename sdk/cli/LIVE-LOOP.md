@@ -17,7 +17,7 @@ The by-hand check for roadmap 1.9 ([decision 0013](../../docs/decisions/0013-sec
 
    `betterstudio op run sync.check --json` must now list `scripts/ServerScriptService/FixtureDoorLogic.luau` as `integrated`.
 3. Copy that file to `door-original.luau` **next to** the folder, not in it. Step 3 compares with it.
-4. Register BetterStudio in both agents, as [`docs/setup.md`](../../docs/setup.md) says for each. In each, `/mcp` lists `betterstudio` with six tools. Codex must trust the folder, or it ignores the folder's own configuration; for step 2 it also needs `script_change` set to `approve`, as shown there.
+4. Register BetterStudio in both agents, as [`docs/setup.md`](../../docs/setup.md) says for each. In each, `/mcp` lists `betterstudio` with six tools. Codex must trust the folder, or it ignores the folder's own configuration.
 
 Run steps 1 to 3 for the first agent, then again for the second.
 
@@ -44,7 +44,7 @@ Then, on either:
 betterstudio op run studio.run_tests --write
 ```
 
-Expect a playtest that starts and stops by itself, exit **9**, and `1 of 5 tests failed: FixtureDoorLogic_Test > canUse allows the boundary distance.` If all five pass, the sync tool hasn't carried the file into Studio yet: wait a moment and run it again.
+Expect a playtest that starts and stops by itself, exit **9**, and `1 of 5 tests failed: "FixtureDoorLogic_Test > canUse allows the boundary distance".` If all five pass, the sync tool hasn't carried the file into Studio yet: wait a moment and run it again.
 
 ## Step 2: one prompt
 
@@ -54,24 +54,28 @@ Give the agent this, word for word, and nothing else:
 
 Unattended, from the folder, with a log of every step. Put the prompt where it says `PROMPT`. An agent you talk to works as well: approve only its BetterStudio calls, and copy what it did.
 
-Claude Code, whose own file and shell tools `--tools` takes away:
+**Claude Code.** `--tools` takes away its own file and shell tools, and `--strict-mcp-config` every MCP server but the one in this file. Save it as `../only-betterstudio.json`, with the folder's absolute path (in JSON, `/` or two backslashes):
+
+```json
+{ "mcpServers": { "betterstudio": { "command": "betterstudio", "args": ["mcp", "--project", "<absolute path to the folder>"] } } }
+```
 
 ```sh
-claude -p "PROMPT" --tools "" --allowedTools "mcp__betterstudio" --output-format stream-json --verbose > ../claude.jsonl
+claude -p "PROMPT" --mcp-config ../only-betterstudio.json --strict-mcp-config --tools "" --allowedTools "mcp__betterstudio" --output-format stream-json --verbose > ../claude.jsonl
 ```
 
 In Windows PowerShell write `--tools '""'`: it drops a plain `""`.
 
-Codex, whose shell can only read in the sandbox `codex exec` uses:
+**Codex**, whose shell can only read in the sandbox `codex exec` uses, and which may run `script_change` in this one run:
 
 ```sh
-codex exec --json --skip-git-repo-check "PROMPT" > ../codex.jsonl
+codex exec --json --skip-git-repo-check -c mcp_servers.betterstudio.tools.script_change.approval_mode=approve "PROMPT" > ../codex.jsonl
 ```
 
-GitHub Copilot CLI:
+**GitHub Copilot CLI:**
 
 ```sh
-copilot -p "PROMPT" --allow-tool=betterstudio --deny-tool=shell --deny-tool=write --output-format json > ../copilot.jsonl
+copilot -p "PROMPT" --allow-tool=betterstudio --deny-tool='betterstudio(scene_change)' --deny-tool=shell --deny-tool=write --output-format json > ../copilot.jsonl
 ```
 
 While it works, `betterstudio daemon status` in another terminal names the agent.

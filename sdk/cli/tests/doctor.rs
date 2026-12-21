@@ -38,6 +38,7 @@ fn every_problem_names_a_next_step(report: &Value) {
                     || reason.contains("pass --")
                     || reason.contains("update ")
                     || reason.contains("fix ")
+                    || reason.contains("stop ")
                     || reason.contains("use "),
                 "{} has no next step: {reason}",
                 c["name"]
@@ -157,6 +158,41 @@ fn doctor_changed_contract_exits_8_with_operations_unavailable_for_contract() {
     assert_eq!(check(&report, "operations")["state"], "not_ready");
     every_problem_names_a_next_step(&report);
     assert_eq!(env.fake.count("tools/call execute_luau"), 0);
+    daemon.stop();
+}
+
+/// Decision 0013 rule 3: tests run only in a copy of the fixture place. In a real game that is how
+/// it should be, so it is shown, and everything still counts as ready.
+#[test]
+fn doctor_in_a_real_game_shows_that_tests_cant_run_and_is_ready() {
+    let env = Env::with_scenario("not_fixture");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let report = run.json();
+    let tests = operation(&report, "studio.run_tests");
+    assert_eq!(tests["status"], "unavailable", "{report:#}");
+    assert_eq!(tests["reason"], "not_a_fixture");
+    let ready = check(&report, "operations");
+    assert_eq!(ready["state"], "ok");
+    let said = ready["reason"].as_str().unwrap();
+    assert!(said.contains("except studio.run_tests"), "{said}");
+    daemon.stop();
+}
+
+#[test]
+fn doctor_during_a_playtest_says_to_stop_it() {
+    let env = Env::with_scenario("normal,playtest=already");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+    assert_eq!(run.code, 8, "{run:?}");
+    let report = run.json();
+    assert_eq!(operation(&report, "studio.run_tests")["reason"], "playing");
+    let said = check(&report, "operations")["reason"].as_str().unwrap();
+    assert!(said.contains("stop the playtest in Studio"), "{said}");
+    every_problem_names_a_next_step(&report);
     daemon.stop();
 }
 
