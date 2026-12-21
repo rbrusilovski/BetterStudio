@@ -35,7 +35,13 @@
 //! Studio call when the claim is already held, else at the claim. A write that looked before the
 //! claim was taken and whose own check then finds the instance changed (by the first write) drops
 //! nothing while the instance is claimed or in doubt: it is refused the same way, or with plain
-//! `in_doubt` once the first write is in doubt.
+//! `in_doubt` once the first write is in doubt. The daemon doesn't let it come to that: live edits
+//! in one Studio take turns (decision 0014 rule 4).
+//!
+//! **A write that names no `expected_revision`** is checked as if it had named the revision its
+//! agent was last given, or, when it was given none, the one the instance had when the write
+//! arrived ([`Arrival`], decision 0014 rule 7). So another agent's change to a property it sets
+//! stops it, as a person's does.
 
 use std::collections::BTreeMap;
 
@@ -49,6 +55,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::StudioAdapter;
+use crate::agent::{Arrival, Told};
 use crate::connection::{CallError, Stage, deadline};
 use crate::contract::Feature;
 use crate::diff::{self, Changed};
@@ -491,17 +498,27 @@ fn check_moved(
 }
 
 /// The warning of a write that went ahead on `current` though it was based on the older `base`
-/// (decision 0011 rule 8): the properties that changed between them, names only.
-fn rebased_warning(path: &str, base: &Revision, current: &Revision, changed: &Changed) -> String {
+/// (decision 0011 rule 8): the properties that changed between them, names only. None when the
+/// request didn't name `base` and nothing differs any more: then there is nothing to tell.
+fn rebased_warning(
+    path: &str,
+    base: &Revision,
+    current: &Revision,
+    changed: &Changed,
+    named: bool,
+) -> Option<String> {
     let names = changed.names();
+    if names.is_empty() && !named {
+        return None;
+    }
     let what = if names.is_empty() {
         "no property's value differs now".to_string()
     } else {
         format!("{} changed", diff::list_names(&names))
     };
-    format!(
+    Some(format!(
         "{path} moved from revision {base} to {current} ({what}), and no property this write sets changed, so it was written on revision {current}. studio.read with since_revision shows the values."
-    )
+    ))
 }
 
 /// A write's claim on its instance ([`crate::revisions::Revisions::begin_write`]), released
@@ -655,6 +672,41 @@ impl StudioAdapter {
         expected_revision: Option<&Revision>,
         dry_run: bool,
     ) -> WriteOutcome {
+        self.set_properties_from(request, expected_revision, None, dry_run)
+            .await
+    }
+
+    /// [`Self::set_properties`] for one of several agents (decision 0014 rule 7): a write that
+    /// names no `expected_revision` is checked from `arrival`, and the agent is given the revision
+    /// it leaves.
+    pub async fn set_properties_for(
+        &self,
+        request: &SetPropertiesRequest,
+        expected_revision: Option<&Revision>,
+        arrival: &Arrival<'_>,
+        dry_run: bool,
+    ) -> WriteOutcome {
+        let from = arrival.from.as_ref();
+        let outcome = self
+            .set_properties_from(request, expected_revision, from, dry_run)
+            .await;
+        if let Some(agent) = arrival.agent
+            && let Some(revision) = outcome.revision_after.clone()
+            && let Some(uid) = outcome.output.unique_id.clone()
+        {
+            let key = InstanceKey::UniqueId(uid);
+            agent.tell(&request.studio_id, &request.path, key, revision);
+        }
+        outcome
+    }
+
+    async fn set_properties_from(
+        &self,
+        request: &SetPropertiesRequest,
+        expected_revision: Option<&Revision>,
+        from: Option<&Told>,
+        dry_run: bool,
+    ) -> WriteOutcome {
         let mut draft = Draft::new(request);
         if let Err(e) = check_request(request) {
             return draft.fail(e);
@@ -756,6 +808,9 @@ impl StudioAdapter {
         if let Err(e) = draft.instance(request, &key, uid, tracked.revision.clone()) {
             return draft.fail(e);
         }
+        // What this write is based on: the revision it names, or the one its agent was last given
+        // (decision 0014 rule 7).
+        let basis = expected_revision.or(from.map(|told| &told.revision));
         // What every conflict from here on names (decision 0010 rule 2).
         let subject = errors::Conflicted {
             studio_id: sid.to_string(),
@@ -766,29 +821,36 @@ impl StudioAdapter {
                 .resource
                 .clone()
                 .expect("the instance is known"),
-            expected: expected_revision.cloned(),
+            expected: basis.cloned(),
             current: Some(tracked.revision.clone()),
         };
+        if expected_revision.is_none() && from.is_some_and(|told| told.key != key) {
+            // The agent was given another instance's revision at this path: that one was replaced,
+            // and someone else has read what is there now.
+            return draft.fail(errors::instance_changed(&subject, "unique_id_changed"));
+        }
         let scope = request.conflict_scope.unwrap_or_default();
         // The revision this write looked at: its baseline is what the check before sending
         // compares with.
         let looked = tracked.revision.clone();
         let mut rebased_from = None;
         // Decision 0011 rule 6, before any Studio call (so a dry run decides the same): an older
-        // `expected_revision` is refused only if a property this write sets changed since it
-        // (or, with `conflict_scope` `instance`, if anything did); otherwise the write goes ahead
-        // on the current revision and says so (rule 8).
-        if let Some(expected) = expected_revision
-            && *expected != looked
+        // basis is refused only if a property this write sets changed since it (or, with
+        // `conflict_scope` `instance`, if anything did); otherwise the write goes ahead on the
+        // current revision and says so (rule 8), echoing the revision if the request named it.
+        if let Some(base) = basis
+            && *base != looked
         {
-            let checked = check_moved(&self.revisions(), request, scope, &key, expected, &subject);
+            let checked = check_moved(&self.revisions(), request, scope, &key, base, &subject);
             match checked {
                 Ok(changed) => {
-                    rebased_from = Some(expected.clone());
-                    draft.warn(
-                        None,
-                        rebased_warning(&tracked.path, expected, &looked, &changed),
-                    );
+                    rebased_from = expected_revision.cloned();
+                    let named = expected_revision.is_some();
+                    if let Some(message) =
+                        rebased_warning(&tracked.path, base, &looked, &changed, named)
+                    {
+                        draft.warn(None, message);
+                    }
                 }
                 Err(e) => return draft.fail(e),
             }
@@ -840,7 +902,7 @@ impl StudioAdapter {
                         current: Some(revision),
                         ..subject.clone()
                     };
-                    let base = expected_revision.unwrap_or(&looked);
+                    let base = basis.unwrap_or(&looked);
                     match check_moved(&revisions, request, scope, &key, base, &subject) {
                         Ok(_) => found(&subject),
                         Err(e) => e,
@@ -949,12 +1011,16 @@ impl StudioAdapter {
             } else {
                 // Moved since this write looked: the live map may be older than the current
                 // revision, so it isn't recorded; rule 6's check runs against the current one.
-                let base = expected_revision.unwrap_or(&looked);
+                let base = basis.unwrap_or(&looked);
                 match check_moved(&revisions, request, scope, &key, base, &at(&current)) {
-                    Ok(changed) => draft.warn(
-                        None,
-                        rebased_warning(&tracked.path, base, &current, &changed),
-                    ),
+                    Ok(changed) => {
+                        let named = expected_revision.is_some();
+                        if let Some(message) =
+                            rebased_warning(&tracked.path, base, &current, &changed, named)
+                        {
+                            draft.warn(None, message);
+                        }
+                    }
                     Err(e) => return draft.fail(e),
                 }
             }

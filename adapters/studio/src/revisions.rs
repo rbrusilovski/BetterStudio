@@ -23,6 +23,10 @@
 //! instance's baseline (one [`Arc`], not two copies). A history is dropped exactly when its
 //! baseline is, on every drop path, and lives in memory only. Maps are compared with the one diff
 //! helper ([`crate::diff::diff`]).
+//!
+//! **Overtaken reads** (decision 0014 rule 3): every change to a baseline is counted, so a read that
+//! took a [`Revisions::mark`] before it called Studio can tell whether another agent's read or edit
+//! of the same instance was recorded meanwhile. What it saw may then be the older of the two.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
@@ -149,6 +153,8 @@ pub struct Tracked {
     pub class: String,
     /// Set while a write to it has an unknown outcome that no read has settled.
     pub in_doubt: Option<InDoubt>,
+    /// The count of baseline changes when its baseline last changed.
+    changed_at: u64,
 }
 
 /// One tracked instance as [`Revisions::tracked`] summarises it, for reporting (`sync.status`,
@@ -238,6 +244,8 @@ pub struct Revisions {
     history_bytes: usize,
     /// The cap on `history_bytes` ([`HISTORY_BYTES`]; smaller in tests).
     history_cap: usize,
+    /// How many times any instance's baseline has changed.
+    changes: u64,
 }
 
 impl Default for Revisions {
@@ -260,7 +268,26 @@ impl Revisions {
             order: BTreeMap::new(),
             history_bytes: 0,
             history_cap: HISTORY_BYTES,
+            changes: 0,
         }
+    }
+
+    /// Where the count of baseline changes stands: take it before calling Studio, and
+    /// [`Self::overtaken`] tells whether what the call saw may be out of date.
+    pub fn mark(&self) -> u64 {
+        self.changes
+    }
+
+    /// Whether the baseline of `key` in `studio_id` changed since `mark` was taken.
+    pub fn overtaken(&self, studio_id: &str, key: &InstanceKey, mark: u64) -> bool {
+        self.current(studio_id, key)
+            .is_some_and(|t| t.changed_at > mark)
+    }
+
+    /// Counts one more baseline change, and returns the count.
+    fn count_change(&mut self) -> u64 {
+        self.changes += 1;
+        self.changes
     }
 
     /// This run's ID, the middle part of every revision it issues.
@@ -429,6 +456,7 @@ impl Revisions {
             self.drop_history(&slot);
         }
         let (revision, seq) = self.issue();
+        let changed_at = self.count_change();
         let baseline = Arc::new(properties);
         self.push_history(&slot, revision.clone(), seq, Arc::clone(&baseline));
         self.tracked.insert(
@@ -439,6 +467,7 @@ impl Revisions {
                 path: path.to_string(),
                 class: class.to_string(),
                 in_doubt: None,
+                changed_at,
             },
         );
         Observation {
@@ -462,10 +491,12 @@ impl Revisions {
             return None;
         }
         let (revision, seq) = self.issue();
+        let changed_at = self.count_change();
         let t = self.tracked.get_mut(&slot).expect("checked above");
         let mut map = Map::clone(&t.baseline);
         map.extend(written);
         let map = Arc::new(map);
+        t.changed_at = changed_at;
         t.baseline = Arc::clone(&map);
         t.revision = revision.clone();
         self.push_history(&slot, revision.clone(), seq, map);
@@ -491,9 +522,11 @@ impl Revisions {
             return None;
         }
         let (revision, seq) = self.issue();
+        let changed_at = self.count_change();
         let live = Arc::new(live);
         self.push_history(&slot, revision.clone(), seq, Arc::clone(&live));
         let t = self.tracked.get_mut(&slot).expect("checked above");
+        t.changed_at = changed_at;
         t.baseline = live;
         t.revision = revision.clone();
         Some(revision)
@@ -651,9 +684,11 @@ impl Revisions {
         properties: Map<String, Value>,
     ) -> bool {
         let slot = (studio_id.to_string(), key.clone());
+        let changed_at = self.count_change();
         match self.tracked.get_mut(&slot) {
             Some(t) => {
                 let map = Arc::new(properties);
+                t.changed_at = changed_at;
                 t.baseline = Arc::clone(&map);
                 self.replace_newest(&slot, map);
                 true
@@ -1490,5 +1525,40 @@ mod tests {
         assert_eq!(r.drop_if_still_at("s1", &uid("a"), &moved), Ok(true));
         assert!(r.history("s1", &uid("a")).is_empty());
         assert_eq!(r.drop_if_still_at("s1", &uid("a"), &moved), Ok(false));
+    }
+
+    // Decision 0014 rule 3: every way a baseline changes counts as overtaking a look that began
+    // before it, for that instance only; a read that finds the same values changes nothing.
+    #[test]
+    fn a_look_is_overtaken_by_any_change_to_its_own_instances_baseline() {
+        let (a, b) = (uid("a"), uid("b"));
+        type Change = fn(&mut Revisions, &InstanceKey, Map<String, Value>);
+        let changes: [(&str, Change); 4] = [
+            ("a read", |r, k, m| {
+                r.observe("s1", k.clone(), "W.A", "Part", m);
+            }),
+            ("an edit", |r, k, m| {
+                r.record_write("s1", k, m).unwrap();
+            }),
+            ("an edit's readback", |r, k, m| {
+                assert!(r.set_baseline("s1", k, m));
+            }),
+            ("an edit's check", |r, k, m| {
+                let looked = r.current("s1", k).unwrap().revision.clone();
+                r.observe_for_write("s1", k, &looked, m).unwrap();
+            }),
+        ];
+        for (what, change) in changes {
+            let mut r = Revisions::new();
+            r.observe("s1", a.clone(), "W.A", "Part", props(0.0));
+            r.observe("s1", b.clone(), "W.B", "Part", props(0.0));
+            let mark = r.mark();
+            r.observe("s1", a.clone(), "W.A", "Part", props(0.0));
+            assert!(!r.overtaken("s1", &a, mark), "the same values");
+            change(&mut r, &a, props(0.5));
+            assert!(r.overtaken("s1", &a, mark), "{what}");
+            assert!(!r.overtaken("s1", &b, mark), "{what}: another instance");
+            assert!(!r.overtaken("s1", &a, r.mark()), "{what}: before the look");
+        }
     }
 }

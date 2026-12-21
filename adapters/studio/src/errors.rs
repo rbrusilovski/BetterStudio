@@ -399,7 +399,8 @@ pub struct Conflicted {
     pub path: String,
     /// The instance as a resource: `studio_instance`.
     pub resource: ResourceRef,
-    /// The request's `expected_revision`, if any.
+    /// The revision the write was based on: the request's `expected_revision`, or what stands in
+    /// for it (decision 0014 rule 7), if any.
     pub expected: Option<Revision>,
     /// The instance's current revision, when this run tracks it.
     pub current: Option<Revision>,
@@ -480,7 +481,7 @@ fn other_changed(names: &[&str]) -> (Vec<String>, String) {
 pub fn revision_mismatch(subject: &Conflicted, others: &[&str]) -> OperationError {
     let (names, more) = other_changed(others);
     let what = if subject.expected.is_some() {
-        "is at another revision than the request expected"
+        "is at another revision than this write was based on"
     } else {
         "changed since BetterStudio last read it"
     };
@@ -502,7 +503,7 @@ pub fn history_gone(subject: &Conflicted) -> OperationError {
         .report(ConflictReason::RevisionMoved)
         .with_cause("history_gone")
         .into_error(format!(
-            "{} is at another revision than the request expected, and BetterStudio no longer keeps that revision's values, so it can't tell which properties changed since. Nothing was written. Read it again with studio.read.",
+            "{} is at another revision than this write was based on, and BetterStudio no longer keeps that revision's values, so it can't tell which properties changed since. Nothing was written. Read it again with studio.read.",
             subject.path
         ))
 }
@@ -519,7 +520,7 @@ pub fn properties_changed(
     let names: Vec<&str> = properties.iter().map(|p| p.property.as_str()).collect();
     let (others, more) = other_changed(others);
     let message = format!(
-        "{} changed on {} since the revision the request expected, so nothing was written. Read it again with studio.read.{more}",
+        "{} changed on {} since the revision this write was based on, so nothing was written. Read it again with studio.read.{more}",
         names.join(", "),
         subject.path
     );
@@ -783,7 +784,7 @@ mod tests {
         let with = revision_mismatch(&subject(), &["Color"]);
         assert!(
             with.message
-                .starts_with("Workspace.Part is at another revision than the request expected"),
+                .starts_with("Workspace.Part is at another revision than this write was based on"),
             "{}",
             with.message
         );
@@ -802,7 +803,7 @@ mod tests {
             without.message
         );
         assert!(
-            !without.message.contains("the request expected"),
+            !without.message.contains("this write was based on"),
             "{}",
             without.message
         );

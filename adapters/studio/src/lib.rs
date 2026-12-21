@@ -13,6 +13,7 @@
 //!   rule 9, decision 0011 rules 1–3).
 //! - [`diff`]: the one diff helper for property maps (decision 0011 rule 4).
 //! - [`probe`]: `studio.probe` (0007 rule 12).
+//! - [`agent`]: what each agent was last told, its own baseline (0014 rules 6–8).
 //! - [`read`]: `studio.read` (0007 rules 8 and 12).
 //! - [`write`]: `studio.set_properties` (0007 rules 9–11).
 //! - [`scripts`]: script readback for script sync (0009 rule 7).
@@ -26,6 +27,7 @@
 #[cfg(all(windows, not(target_env = "msvc")))]
 compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
 
+pub mod agent;
 pub mod connection;
 pub mod contract;
 pub mod diff;
@@ -44,6 +46,7 @@ pub mod write;
 
 use std::sync::{Mutex, MutexGuard};
 
+pub use agent::{AgentRevisions, Arrival};
 pub use connection::{CallError, Connection, ConnectionConfig, ShutdownReport, ToolReply};
 pub use probe::ProbeReport;
 pub use read::{ReadOutput, ReadRequest};

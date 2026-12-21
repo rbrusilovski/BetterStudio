@@ -21,7 +21,14 @@
 //! daemon run's) is a normal answer, `since_revision_unknown: true`, never an error. Every value
 //! in the list goes through the 1 KiB digest rule ([`crate::diff::digest_long_value`]). The read
 //! compares and records under one hold of the revisions lock.
+//!
+//! With several agents at work (decision 0014 rules 3 and 8), "last read" is the agent's own:
+//! [`StudioAdapter::read_for`] compares with the revision that agent was last given, whoever
+//! recorded what is there now. And since reads and edits overlap, another agent's edit may be
+//! recorded between a read's look at the instance and its own record: a read overtaken that way
+//! looks again ([`LOOKS`]), so an old value is never recorded as a new change.
 
+use std::sync::MutexGuard;
 use std::time::Instant;
 
 use betterstudio_protocol::{
@@ -32,12 +39,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::StudioAdapter;
+use crate::agent::AgentRevisions;
 use crate::contract::Feature;
 use crate::diff::{self, Changed};
 use crate::errors::{self, ReplyContext, ReplyKind};
 use crate::luau;
-use crate::revisions::{InDoubt, InstanceKey, SentProperty};
+use crate::revisions::{InDoubt, InstanceKey, Revisions, SentProperty};
 use crate::tools::StudioTool;
+
+/// The most times one read looks at its instance when other agents' edits overtake it (decision
+/// 0014 rule 3).
+const LOOKS: usize = 3;
 
 /// What `studio.read` takes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -111,18 +123,21 @@ pub struct ReadOutput {
     pub properties: Map<String, Value>,
     /// The instance's revision after this read (0007 rule 9).
     pub revision: Revision,
-    /// Whether this run had read it before and found other values this time.
+    /// Whether it changed since this session was last given its revision, by a read or by its own
+    /// edit; for a session that never was, whether this daemon run had read it before and found
+    /// other values this time (decision 0014 rule 8).
     pub changed_since_last_read: bool,
     /// The properties that changed, sorted by name, each with its value before and after
-    /// (decision 0011 rule 11). Without `since_revision`: since the previous baseline, present
-    /// exactly when `changed_since_last_read` is true, covering the whole instance even when
-    /// `properties` names only some. With `since_revision`: since that revision, present when
-    /// anything changed since it. Values longer than 1 KiB are a SHA-256 digest (rule 12).
+    /// (decision 0011 rule 11). Without `since_revision`: what `changed_since_last_read` is about,
+    /// covering the whole instance even when `properties` names only some. With `since_revision`:
+    /// since that revision, present when anything changed since it. Values longer than 1 KiB are a
+    /// SHA-256 digest (rule 12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_properties: Option<Vec<PropertyChange>>,
     /// Present, as `true`, only when the request's `since_revision` isn't in this instance's
     /// history (aged out, from before a dropped baseline, another instance's or another daemon
-    /// run's): nothing can be compared with it, so there is no `changed_properties`.
+    /// run's), or the request named none and the revision this session was last given has aged
+    /// out of it: nothing can be compared with it, so there is no `changed_properties`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub since_revision_unknown: bool,
     /// The instance as a resource: kind `studio_instance`.
@@ -265,6 +280,18 @@ pub fn instance_resource(
     })
 }
 
+/// How the adapter names an instance read with this `uniqueId` (or none), path and class (0007
+/// rule 8).
+fn key_of(unique_id: Option<&str>, path: &str, class: &str) -> InstanceKey {
+    match unique_id {
+        Some(uid) => InstanceKey::UniqueId(uid.to_string()),
+        None => InstanceKey::PathClass {
+            path: path.to_string(),
+            class: class.to_string(),
+        },
+    }
+}
+
 /// One instance as `inspect_instance` describes it.
 pub(crate) struct Inspected {
     pub(crate) path: String,
@@ -362,6 +389,16 @@ pub(crate) fn check_text(field: &str, value: &str, max: usize) -> Result<(), Ope
     Ok(())
 }
 
+/// What a read saw, with the revisions lock still held, so nothing can be recorded between the
+/// check that it wasn't overtaken and its own record.
+struct Look<'a> {
+    instance: Inspected,
+    key: InstanceKey,
+    /// When this look started.
+    started: Instant,
+    revisions: MutexGuard<'a, Revisions>,
+}
+
 impl StudioAdapter {
     /// Reads one instance (`studio.read`).
     pub async fn read(&self, request: &ReadRequest) -> Result<ReadOutput, OperationError> {
@@ -374,7 +411,66 @@ impl StudioAdapter {
         &self,
         request: &ReadRequest,
     ) -> Result<(ReadOutput, Vec<Warning>), OperationError> {
-        let started = Instant::now();
+        self.read_as(request, None).await
+    }
+
+    /// [`Self::read_reporting`] for one of several agents (decision 0014 rule 8): it says what
+    /// changed since `agent` was last given the instance's revision, and gives it this one.
+    pub async fn read_for(
+        &self,
+        request: &ReadRequest,
+        agent: &AgentRevisions,
+    ) -> Result<(ReadOutput, Vec<Warning>), OperationError> {
+        let (output, warnings) = self.read_as(request, Some(agent)).await?;
+        let key = key_of(
+            output.unique_id.as_deref(),
+            &output.path,
+            &output.class_name,
+        );
+        let revision = output.revision.clone();
+        agent.tell(&output.studio_id, &output.path, key, revision);
+        Ok((output, warnings))
+    }
+
+    /// Looks at the instance at `path`, again if another agent's read or edit of it was recorded
+    /// meanwhile, since what this look saw may be older than that (decision 0014 rule 3). One
+    /// overtaken [`LOOKS`] times answers with what was recorded last: it was recorded while this
+    /// read ran, so it is as good an answer as another look.
+    async fn look(&self, studio_id: &str, path: &str) -> Result<Look<'_>, OperationError> {
+        let mut looks = 0;
+        loop {
+            looks += 1;
+            let started = Instant::now();
+            let mark = self.revisions().mark();
+            let mut instance = self.inspect(studio_id, path).await?;
+            self.confirm_unique(studio_id, &instance).await?;
+            let key = key_of(
+                instance.unique_id.as_deref(),
+                &instance.path,
+                &instance.class,
+            );
+            let revisions = self.revisions();
+            if revisions.overtaken(studio_id, &key, mark) {
+                if looks < LOOKS {
+                    continue;
+                }
+                let recorded = revisions.current(studio_id, &key).expect("overtaken");
+                instance.properties = Map::clone(&recorded.baseline);
+            }
+            return Ok(Look {
+                instance,
+                key,
+                started,
+                revisions,
+            });
+        }
+    }
+
+    async fn read_as(
+        &self,
+        request: &ReadRequest,
+        agent: Option<&AgentRevisions>,
+    ) -> Result<(ReadOutput, Vec<Warning>), OperationError> {
         check_text("studio_id", &request.studio_id, 256)?;
         check_text("path", &request.path, 1024)?;
         for p in request.properties.iter().flatten() {
@@ -391,8 +487,15 @@ impl StudioAdapter {
             return Err(errors::feature_off(Feature::Read, &contract));
         }
 
-        let instance = self.inspect(studio_id, &request.path).await?;
-        self.confirm_unique(studio_id, &instance).await?;
+        // The read compares and records under one hold of the revisions lock (decision 0011
+        // rule 11), so an in-doubt mark set between its check and its `observe` can't be cleared
+        // unsettled. Nothing below awaits.
+        let Look {
+            instance,
+            key,
+            started,
+            mut revisions,
+        } = self.look(studio_id, &request.path).await?;
 
         let properties = match &request.properties {
             None => instance.properties.clone(),
@@ -409,21 +512,10 @@ impl StudioAdapter {
             }
         };
 
-        let key = match &instance.unique_id {
-            Some(uid) => InstanceKey::UniqueId(uid.clone()),
-            None => InstanceKey::PathClass {
-                path: instance.path.clone(),
-                class: instance.class.clone(),
-            },
-        };
         let resource = instance_resource(studio_id, &key)?;
         let settle_after = self.connection().config().settle_after;
         let mut warnings = Vec::new();
         let mut settled = None;
-        // The read compares and records under one hold of the revisions lock (decision 0011
-        // rule 11), so an in-doubt mark set between its check and its `observe` can't be cleared
-        // unsettled. Nothing below awaits.
-        let mut revisions = self.revisions();
         // An in-doubt instance tracked at this path isn't the one found: it was replaced, so its
         // write can't be settled and goes to the lost list (decision 0010 rule 10).
         if let Some((old, tracked)) = revisions.find_path(studio_id, &instance.path)
@@ -446,15 +538,24 @@ impl StudioAdapter {
                 .map_at(studio_id, &key, r)
                 .map(|m| diff::diff(m, &instance.properties))
         });
-        let since_revision_unknown = matches!(since, Some(None));
-        // Since the previous baseline, when there is one.
-        let since_baseline = revisions
-            .current(studio_id, &key)
-            .map(|t| diff::diff(&t.baseline, &instance.properties));
-        let changed_properties = |since_baseline: Option<Changed>| match since.clone() {
-            Some(since) => since.and_then(listed),
-            None => since_baseline.and_then(listed),
+        // Since this agent was last given the instance's revision (decision 0014 rule 8): what
+        // changed, or `None` when the history no longer holds that revision. An agent that was
+        // given none, or none of this instance, compares with the previous baseline, if any.
+        let tracked = revisions.current(studio_id, &key);
+        let told = agent
+            .and_then(|agent| agent.told(studio_id, &instance.path))
+            .filter(|told| told.key == key && tracked.is_some())
+            .map(|told| revisions.map_at(studio_id, &key, &told.revision));
+        let since_last = match told {
+            Some(then) => then.map(|then| diff::diff(then, &instance.properties)),
+            None => Some(tracked.map_or_else(Changed::default, |t| {
+                diff::diff(&t.baseline, &instance.properties)
+            })),
         };
+        let changed_since_last_read = since_last.as_ref().is_none_or(|c| !c.is_empty());
+        let since = since.unwrap_or(since_last);
+        let since_revision_unknown = since.is_none();
+        let changed_properties = since.and_then(listed);
         let record = revisions
             .current(studio_id, &key)
             .and_then(|t| t.in_doubt.clone());
@@ -473,10 +574,8 @@ impl StudioAdapter {
                     drop(revisions);
                     let output = ReadOutput {
                         studio_id: studio_id.to_string(),
-                        changed_since_last_read: since_baseline
-                            .as_ref()
-                            .is_some_and(|c| !c.is_empty()),
-                        changed_properties: changed_properties(since_baseline),
+                        changed_since_last_read,
+                        changed_properties,
                         since_revision_unknown,
                         revision,
                         path: instance.path,
@@ -518,11 +617,8 @@ impl StudioAdapter {
             unique_id: instance.unique_id,
             properties,
             revision: observed.revision,
-            changed_since_last_read: observed.changed_since_last_read,
-            // `observe` found a change exactly when the diff since the baseline isn't empty.
-            changed_properties: changed_properties(
-                since_baseline.filter(|_| observed.changed_since_last_read),
-            ),
+            changed_since_last_read,
+            changed_properties,
             since_revision_unknown,
             resource,
             settled,
