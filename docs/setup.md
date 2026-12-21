@@ -38,9 +38,9 @@ cargo install --path sdk/cli --locked
 
 This builds the `betterstudio` command and puts it in Cargo's bin folder (`~/.cargo/bin` on macOS, `%USERPROFILE%\.cargo\bin` on Windows), which rustup adds to `PATH`. `betterstudio --help` lists its commands; [`sdk/cli/README.md`](../sdk/cli/README.md) says what each does. To use a build without installing it, run `cargo build -p betterstudio-cli --locked` and use `target/debug/betterstudio` (`target\debug\betterstudio.exe` on Windows) wherever these steps say `betterstudio`.
 
-Then set up a game folder with `betterstudio connect` in it (it asks before writing `.betterstudio/` and asks which Studio to use).
-
 **After an update**, run `betterstudio daemon stop` once. A daemon that is still running is the old version, and it goes on until it is stopped, so agents would miss what is new.
+
+Then set up a game folder with `betterstudio connect` in it (it asks before writing `.betterstudio/` and asks which Studio to use).
 
 ## Register the MCP server in Claude Code
 
