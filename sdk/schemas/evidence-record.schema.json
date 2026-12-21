@@ -60,7 +60,6 @@
       }
     }
   },
-  "additionalProperties": false,
   "required": [
     "format_version",
     "id",
@@ -174,7 +173,7 @@
           "description": "What was measured, when it can be shown."
         },
         "name": {
-          "description": "The check's name, such as `text_matches`.",
+          "description": "The check's name, such as `studio_text`.",
           "type": "string"
         },
         "note": {
@@ -189,7 +188,6 @@
           "$ref": "#/$defs/EvidenceResult"
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "result"
@@ -212,7 +210,6 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "daemon_run",
         "betterstudio_version",
@@ -349,7 +346,7 @@
       "type": "object",
       "properties": {
         "path": {
-          "description": "The project-relative path with `/`, when it is a file. Never an absolute path.",
+          "description": "Its path: a file's, relative to the project folder with `/`, never absolute; or a Studio\ninstance's dot path, such as `ServerScriptService.Door`.",
           "type": [
             "string",
             "null"
@@ -378,7 +375,6 @@
           ]
         }
       },
-      "additionalProperties": false,
       "required": [
         "resource"
       ]
