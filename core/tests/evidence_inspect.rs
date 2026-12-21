@@ -462,6 +462,23 @@ fn with_studio_gone_it_is_unconfirmed_never_current() {
 /// A record saved straight into the store, as a write's would be, testing RoundTrip at
 /// `revision`. No change touches anything, so nothing is marked.
 fn saved_by_hand(h: &Harness, before: &OperationResult, revision: &Revision) -> EvidenceId {
+    let tested = Tested {
+        resource: instance(before),
+        revision: Some(revision.clone()),
+        studio_id: Some(STUDIO.to_string()),
+        path: Some(ROUND_TRIP.to_string()),
+    };
+    let change = Change {
+        resource: instance(before),
+        kind: ChangeKind::Modified,
+        state: ChangeState::Verified,
+        evidence_ids: Vec::new(),
+    };
+    save_by_hand(h, Some(change), vec![tested])
+}
+
+/// A record of `change`, testing `tested` with one passing check, saved straight into the store.
+fn save_by_hand(h: &Harness, change: Option<Change>, tested: Vec<Tested>) -> EvidenceId {
     let id = EvidenceId::parse(format!("ev-{}", uuid::Uuid::new_v4().simple())).unwrap();
     let record = EvidenceRecord {
         format_version: EVIDENCE_FORMAT_VERSION,
@@ -471,18 +488,8 @@ fn saved_by_hand(h: &Harness, before: &OperationResult, revision: &Revision) -> 
         result: EvidenceResult::Pass,
         operation: serde_json::from_value(json!({ "name": "studio.set_properties", "version": 2 }))
             .unwrap(),
-        change: Some(Change {
-            resource: instance(before),
-            kind: ChangeKind::Modified,
-            state: ChangeState::Verified,
-            evidence_ids: Vec::new(),
-        }),
-        tested: vec![Tested {
-            resource: instance(before),
-            revision: Some(revision.clone()),
-            studio_id: Some(STUDIO.to_string()),
-            path: Some(ROUND_TRIP.to_string()),
-        }],
+        change,
+        tested,
         checks: vec![EvidenceCheck {
             name: "Transparency".to_string(),
             result: EvidenceResult::Pass,
@@ -696,5 +703,217 @@ fn an_unusable_store_is_internal_evidence_store() {
         assert!(!error.message.contains(&folder), "{}", error.message);
     }
     assert_eq!(std::fs::read(&file).unwrap(), before, "left as it was");
+    h.finish();
+}
+
+/// A tested file: `path`, relative to the project folder, at `revision`.
+fn tested_file(path: &str, revision: Revision) -> Tested {
+    Tested {
+        resource: file(path),
+        revision: Some(revision),
+        studio_id: None,
+        path: Some(path.to_string()),
+    }
+}
+
+/// The revision of the file at `path` now.
+fn file_revision_of(h: &Harness, path: &str) -> Revision {
+    betterstudio_adapter_filesystem::file_revision(&std::fs::read(h.folder().join(path)).unwrap())
+}
+
+/// The reasons `inspect` gave.
+fn reasons(output: &Value) -> &Value {
+    &output["freshness"]["reasons"]
+}
+
+#[test]
+fn a_file_in_a_nested_extra_root_is_never_read_as_a_project_folder_file() {
+    // An extra root inside the project folder, holding a file named like one in the folder.
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir(project.path().join("vendor")).unwrap();
+    let options = betterstudio_core::project::InitOptions {
+        roots: vec!["vendor".to_string()],
+        max_access: betterstudio_protocol::AccessLevel::ReadWrite,
+    };
+    betterstudio_core::project::Project::init(project.path(), options).unwrap();
+    std::fs::write(project.path().join("x.luau"), "return 'project folder'\n").unwrap();
+    std::fs::write(
+        project.path().join("vendor/x.luau"),
+        "return 'extra root'\n",
+    )
+    .unwrap();
+    let h = Harness::with(Options {
+        project: Some(project),
+        ..Options::default()
+    });
+    // Records name files from the project folder, and one there is read.
+    let revision = file_revision_of(&h, "x.luau");
+    let ours = save_by_hand(&h, None, vec![tested_file("x.luau", revision)]);
+    assert_eq!(state(&inspect(&h, &ours)), "current");
+    // One that resolves into the extra root isn't, even at that file's own revision.
+    let revision = file_revision_of(&h, "vendor/x.luau");
+    let nested = save_by_hand(&h, None, vec![tested_file("vendor/x.luau", revision)]);
+    let output = inspect(&h, &nested);
+    assert_eq!(state(&output), "unconfirmed", "{output:#}");
+    assert_eq!(
+        reasons(&output),
+        &json!([reason(&file("vendor/x.luau"), "out_of_scope")])
+    );
+    h.finish();
+}
+
+#[test]
+fn a_file_outside_the_scope_or_unreadable_is_unconfirmed() {
+    let h = scripts("normal");
+    let id = script_evidence(&h, SCRIPT, "return 'kept'\n");
+    // A request scope that leaves the script file out: it isn't read. Studio's copy still is.
+    let (result, _) = h.run_with(
+        "evidence.inspect",
+        json!({ "input": { "id": id }, "scope": [{ "kind": "file", "id": "elsewhere" }] }),
+    );
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    let output = result.output.unwrap();
+    assert_eq!(state(&output), "unconfirmed", "{output:#}");
+    assert_eq!(
+        reasons(&output),
+        &json!([reason(&file(SCRIPT), "out_of_scope")])
+    );
+    // A folder where the file was: it can't be read as a file.
+    std::fs::remove_file(h.folder().join(SCRIPT)).unwrap();
+    std::fs::create_dir(h.folder().join(SCRIPT)).unwrap();
+    let output = inspect(&h, &id);
+    assert_eq!(state(&output), "unconfirmed", "{output:#}");
+    assert_eq!(
+        reasons(&output),
+        &json!([reason(&file(SCRIPT), "file_unreadable")])
+    );
+    assert_eq!(mark(&h, &id), None);
+    h.finish();
+}
+
+#[test]
+fn an_instance_studio_dropped_is_not_tracked_and_one_deleted_is_gone() {
+    // From the second server process on, Studio is turned off; a read then drops the lost
+    // Studio's baselines.
+    let h = Harness::with(Options {
+        scenario: "normal,no_studio_connected_in=2",
+        world: true,
+        configure: |config| {
+            config.call_timeout = Duration::from_secs(5);
+            config.attach_wait = Duration::from_millis(200);
+        },
+        ..Options::default()
+    });
+    let (id, before) = property_evidence(&h);
+    h.kill_server();
+    let (lost, _) = h.run(
+        "studio.read",
+        json!({ "studio_id": STUDIO, "path": ROUND_TRIP }),
+    );
+    assert_eq!(lost.status, Status::Failed, "{lost:#?}");
+    assert_eq!(tracked(&h), None, "the read dropped RoundTrip's baseline");
+    let output = inspect(&h, &id);
+    assert_eq!(state(&output), "unconfirmed", "{output:#}");
+    assert_eq!(
+        reasons(&output),
+        &json!([reason(&instance(&before), "not_tracked")])
+    );
+    h.finish();
+
+    // A person deletes RoundTrip in Studio.
+    let h = world("normal");
+    let (id, before) = property_evidence(&h);
+    h.edit_world(|world: &mut Map<String, Value>| {
+        world.remove(ROUND_TRIP);
+    });
+    let output = inspect(&h, &id);
+    assert_eq!(state(&output), "stale", "{output:#}");
+    assert_eq!(
+        reasons(&output),
+        &json!([reason(&instance(&before), "gone")])
+    );
+    assert_eq!(mark(&h, &id), Some(StaleReason::Gone));
+    h.finish();
+}
+
+#[test]
+fn an_unknown_change_has_no_revision_to_look_at() {
+    let h = world("write_dies_before_apply,restart_same_id");
+    let before = read(&h, ROUND_TRIP);
+    let result = set(
+        &h,
+        ROUND_TRIP,
+        json!({ "Transparency": 0.5 }),
+        Some(&revision_of(&before)),
+    );
+    assert_eq!(result.changes[0].state, ChangeState::Unknown, "{result:#?}");
+    let id = only_id(&result);
+    let looked = h.log.count(INSPECT);
+    let output = inspect(&h, &id);
+    assert_eq!(state(&output), "unconfirmed", "{output:#}");
+    assert_eq!(
+        reasons(&output),
+        &json!([reason(&instance(&before), "no_revision")])
+    );
+    assert_eq!(h.log.count(INSPECT), looked, "nothing to look at");
+    h.finish();
+}
+
+#[test]
+fn a_non_script_at_a_scripts_path_is_gone_and_two_scripts_there_are_ambiguous() {
+    let h = Harness::with(Options {
+        world: true,
+        sync: true,
+        door: true,
+        ..Options::default()
+    });
+    let logic = script_evidence(&h, SCRIPT, "return 'kept'\n");
+    let door = script_evidence(&h, DOOR, "local door = script.Parent\nprint('open')\n");
+    // A person replaces the module script with a Part, and duplicates the door script.
+    h.edit_world(|world: &mut Map<String, Value>| {
+        world[SCRIPT_STUDIO][0]["class"] = json!("Part");
+        let mut twin = world[DOOR_STUDIO][0].clone();
+        twin["unique_id"] = json!("54312ab6-a00e-6fc0-0b30-90f900000fff");
+        world[DOOR_STUDIO].as_array_mut().unwrap().push(twin);
+    });
+    let output = inspect(&h, &logic);
+    assert_eq!(state(&output), "stale", "{output:#}");
+    assert_eq!(
+        reasons(&output),
+        &json!([reason(&studio_copy(SCRIPT_STUDIO), "gone")])
+    );
+    assert_eq!(mark(&h, &logic), Some(StaleReason::Gone));
+    let output = inspect(&h, &door);
+    assert_eq!(state(&output), "unconfirmed", "{output:#}");
+    assert_eq!(
+        reasons(&output),
+        &json!([reason(&studio_copy(DOOR_STUDIO), "studio_ambiguous")])
+    );
+    assert_eq!(mark(&h, &door), None);
+    h.finish();
+}
+
+#[test]
+fn a_script_whose_enabled_state_cant_be_read_is_unconfirmed() {
+    let h = Harness::with(Options {
+        world: true,
+        sync: true,
+        door: true,
+        ..Options::default()
+    });
+    let door = script_evidence(&h, DOOR, "local door = script.Parent\nprint('open')\n");
+    // Its integration passed; now Studio reports neither Enabled nor Disabled.
+    h.edit_world(|world: &mut Map<String, Value>| {
+        let properties = world[DOOR_STUDIO][0]["properties"].as_object_mut().unwrap();
+        properties.remove("Enabled");
+        properties.remove("Disabled");
+    });
+    let output = inspect(&h, &door);
+    assert_eq!(state(&output), "unconfirmed", "{output:#}");
+    assert_eq!(
+        reasons(&output),
+        &json!([reason(&studio_copy(DOOR_STUDIO), "studio_unavailable")])
+    );
+    assert_eq!(mark(&h, &door), None);
     h.finish();
 }

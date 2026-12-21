@@ -383,7 +383,13 @@ impl SyncWriteScript {
                 },
             );
         };
-        // What the change's evidence names (decision 0012 rule 5).
+        // What the change's evidence names (decision 0012 rule 5). Its file is named relative to
+        // the project folder, which `evidence.inspect` resolves names from: only files there map
+        // to scripts (`Mapping::lookup_resolved`), so a write never gets here for another root.
+        debug_assert!(
+            resolved.in_project_folder(),
+            "a mapped script file is in the project folder"
+        );
         let evidence = Evidence {
             file: Tested {
                 resource: resource.clone(),

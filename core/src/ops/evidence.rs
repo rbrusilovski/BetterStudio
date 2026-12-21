@@ -32,7 +32,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::sync::scripts::{Readback, read_file};
+use super::sync::scripts::{Readback, details_str, read_file};
 use crate::permissions::FILE_KIND;
 use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
 
@@ -247,6 +247,9 @@ pub enum Reason {
     InDoubt,
     /// Unconfirmed: Studio couldn't be read.
     StudioUnavailable,
+    /// Unconfirmed: the script's Studio path names several instances, so which one the record
+    /// tested can't be told.
+    StudioAmbiguous,
     /// Unconfirmed: it was saved without a revision, or without what it takes to look again.
     NoRevision,
 }
@@ -299,8 +302,8 @@ impl Handler for EvidenceInspect {
                    not yet stale, reads each file it tested, and calls Studio's MCP server once \
                    (inspect_instance) per tested instance and three times (inspect_instance, \
                    search_game_tree, script_read) per tested script; no execute_luau, so no undo \
-                   waypoint. Starts Studio's MCP server if a script must be read and it isn't \
-                   running.",
+                   waypoint. Starts Studio's MCP server if it isn't running and an instance or a \
+                   script must be read.",
             needs_editor: false,
             deadline_seconds: Some(30),
         }
@@ -451,12 +454,17 @@ fn look_at(ctx: &Context<'_>, record: &EvidenceRecord, item: &Tested) -> Look {
 }
 
 /// A file at `revision`: hashed now, through the session's scope.
+///
+/// Records name files relative to the project folder (only its files map to scripts, and
+/// `sync.write_script` asserts so). A path that resolves into another root, such as an extra root
+/// nested in the project folder, can't be told from a file named the same relative to that root,
+/// so it is never read: `out_of_scope`.
 fn file(ctx: &Context<'_>, path: &str, revision: &Revision) -> Look {
     let Ok(scoped) = ctx.resolve_path(path) else {
         return Look::Unconfirmed(Reason::OutOfScope);
     };
-    // The file the record names: the same path, as this OS compares paths.
-    if fold_file(&scoped.relative_string()) != fold_file(path) {
+    // The file the record names: in the project folder, the same path as this OS compares paths.
+    if scoped.root_index() != 0 || fold_file(&scoped.relative_string()) != fold_file(path) {
         return Look::Unconfirmed(Reason::OutOfScope);
     }
     match read_file(scoped.path()) {
@@ -500,7 +508,8 @@ fn instance(ctx: &Context<'_>, item: &Tested, revision: &Revision) -> Look {
 }
 
 /// Studio's copy of a script at a text revision: read back now, and, when the record's
-/// `integration` check passed, whether it is still integrated as that check expected.
+/// `integration` check passed, whether it is still integrated as that check expected. Something
+/// that isn't a script at its path is `gone`; several instances there are `studio_ambiguous`.
 fn script_copy(
     ctx: &Context<'_>,
     record: &EvidenceRecord,
@@ -513,7 +522,13 @@ fn script_copy(
     let source = match Readback::read(ctx.daemon().studio(), studio_id, path) {
         Readback::Script(source) => source,
         Readback::Missing => return Look::Stale(StaleReason::Gone),
-        Readback::Failed(_) => return Look::Unconfirmed(Reason::StudioUnavailable),
+        Readback::Failed(err) => {
+            return match details_str(&err, "reply").or(details_str(&err, "reason")) {
+                Some("not_a_script") => Look::Stale(StaleReason::Gone),
+                Some("ambiguous_path") => Look::Unconfirmed(Reason::StudioAmbiguous),
+                _ => Look::Unconfirmed(Reason::StudioUnavailable),
+            };
+        }
     };
     if studio_text_revision(&source.source) != *revision {
         return Look::Stale(StaleReason::ChangedOutside);
