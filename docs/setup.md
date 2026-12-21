@@ -121,7 +121,7 @@ Four things to know:
 - **Agents that share one `betterstudio mcp` count as one**, such as the subagents of one Claude Code session. Tell each to pass the revision from its own read as `expected_revision`, so that they notice each other's edits too.
 - **A CLI command remembers nothing from the one before.** Pass `--expected-revision` with the revision your last read printed.
 - **Reading some of an instance's properties counts as reading them all.** An agent that asked only for `Transparency` isn't stopped from replacing a `Material` that somebody set before that read. Let it read what it is about to set.
-- **If a server's connection to the daemon breaks**, it opens a new one by itself, but what its agent had read no longer counts. The agent's next edit of an instance stops with `stale_revision`, `no_baseline`, until it has read the instance again.
+- **If a server's connection to the daemon breaks**, it opens a new one by itself, but what its agent had read no longer counts. An edit that names no revision then stops with `stale_revision`, `no_baseline`, until the agent has read the instance again. That read says `since_revision_unknown`: BetterStudio can't tell what changed meanwhile.
 
 **Agents that want different versions of the same thing need separate copies.** BetterStudio never merges two versions. Give each agent:
 

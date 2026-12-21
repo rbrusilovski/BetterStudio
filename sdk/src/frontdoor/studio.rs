@@ -202,14 +202,15 @@ pub fn fill_studio_id(
 pub const CHOOSE_AGAIN: &str = "run `betterstudio connect` to choose a Studio again";
 
 /// Whether `error` says that the Studio it was sent to isn't there: `not_connected`, as Studio's
-/// MCP server answered. When BetterStudio's own connection broke or its daemon is stopping, that is
-/// `not_connected` too, but choosing a Studio again wouldn't help.
+/// MCP server answered, or a write that was cut off and whose readback was answered so. When
+/// BetterStudio's own connection broke or its daemon is stopping, that is `not_connected` too, but
+/// choosing a Studio again wouldn't help.
 pub fn is_gone(error: &OperationError) -> bool {
-    error.code == ErrorCode::NotConnected
-        && error
-            .details
-            .as_ref()
-            .is_some_and(|details| details.get("reply").is_some())
+    let details = error.details.as_ref();
+    let answered = details.is_some_and(|details| details.get("reply").is_some());
+    let recovery = details.and_then(|details| details.pointer("/recovery/reason"));
+    (error.code == ErrorCode::NotConnected && answered)
+        || recovery.is_some_and(|reason| reason == "studio_gone")
 }
 
 /// The hint when an operation needs a Studio and none has been chosen.
@@ -276,6 +277,12 @@ mod tests {
                 "{reply}"
             );
         }
+        // A write that was cut off, whose readback then found the Studio gone.
+        let recovery = json!({ "state": "not_attempted", "reason": "studio_gone" });
+        let stage = "tools/call execute_luau";
+        assert!(is_gone(&not_connected(
+            json!({ "stage": stage, "recovery": recovery })
+        )));
         // Studio's server broke off, or the daemon is stopping: the choice still holds.
         for details in [
             json!({ "stage": "tools/call inspect_instance" }),

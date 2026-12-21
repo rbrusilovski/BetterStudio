@@ -105,9 +105,13 @@ fn an_agent_whose_connection_was_replaced_reads_again_before_it_edits() {
         assert_eq!(error["details"]["reason"], "no_baseline", "{refused:?}");
         assert_eq!(env.fake.count("luau set_properties"), 2, "not sent");
 
-        let seen = a.call("scene_read", read()).await;
+        // Reading anything of it will do, so that read has to say that more may have changed.
+        let mut other = read();
+        other["input"]["properties"] = json!(["Reflectance"]);
+        let seen = a.call("scene_read", other).await;
         let output = &structured(&seen)["output"];
-        assert_eq!(output["properties"]["Transparency"], 0.75, "{seen:?}");
+        assert_eq!(output["changed_since_last_read"], true, "{seen:?}");
+        assert_eq!(output["since_revision_unknown"], true, "{seen:?}");
         let again = a.call("scene_change", set(0.5)).await;
         assert_eq!(again.is_error, Some(false), "{again:?}");
         a.close().await;

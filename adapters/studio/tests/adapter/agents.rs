@@ -115,6 +115,27 @@ async fn agents_one_that_starts_over_reads_first() {
     landed(&write(&a, &one, &transparency(0.5), Some(&current)).await);
     // That edit told it the instance's revision.
     landed(&write(&a, &one, &transparency(0.75), None).await);
+
+    // Its first read says that it can't tell what changed, whatever properties it asks for: the
+    // agent may have seen others before. That is said once.
+    let three = AgentRevisions::new();
+    three.start_over();
+    let request = ReadRequest {
+        studio_id: STUDIO.into(),
+        path: ROUND_TRIP.into(),
+        properties: Some(vec!["Reflectance".into()]),
+        since_revision: None,
+    };
+    for unknown in [true, false] {
+        let seen = a
+            .read_for(&request, &three)
+            .await
+            .expect("the read works")
+            .0;
+        assert_eq!(seen.changed_since_last_read, unknown, "{seen:?}");
+        assert_eq!(seen.since_revision_unknown, unknown);
+        assert!(changed(&seen).is_empty());
+    }
     a.shutdown().await;
 }
 

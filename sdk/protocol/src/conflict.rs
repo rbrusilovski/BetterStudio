@@ -39,15 +39,14 @@ pub enum ConflictReason {
     /// `revision_moved`: the revision the operation was checked from (the report's
     /// `expected_revision`) is from this daemon run but isn't the instance's current revision, and
     /// the operation can't go ahead on the current one: for `studio.set_properties` v2 (decision
-    /// 0011 rule 6), a property it sets changed since
-    /// (`cause` `properties_changed`), the revision is no longer kept (`history_gone`), or the
-    /// request asked for `conflict_scope` `instance` (`revision_mismatch`). Settled by
-    /// `studio.read`.
+    /// 0011 rule 6), a property it sets changed since (`cause` `properties_changed`), the revision
+    /// is no longer kept (`history_gone`), or the request asked for `conflict_scope` `instance`
+    /// (`revision_mismatch`). Settled by `studio.read`.
     RevisionMoved,
     /// `no_baseline`: this daemon run has never read the instance (or its baseline was dropped),
-    /// or the request names no revision and its session, which replaced one whose connection broke,
-    /// hasn't read it (decision 0014 rule 11), so nothing can be compared. Settled by
-    /// `studio.read`.
+    /// or the request names no revision and either nobody had read the instance when it arrived, or
+    /// its session replaced one whose connection broke and hasn't read it (decision 0014 rules 7
+    /// and 11). So nothing can be compared. Settled by `studio.read`.
     NoBaseline,
     /// `daemon_restarted`: the `expected_revision` names another daemon run; nothing from then
     /// is known. Settled by `studio.read`.
@@ -213,7 +212,8 @@ pub struct ConflictReport {
     /// The revision the operation was checked from: the request's `expected_revision`, or the file
     /// revision the file check expected. For an edit that named none (decision 0014 rule 7), the
     /// one its session was last given for the instance, or, if it was given none, the one the
-    /// instance had when the edit arrived.
+    /// instance had when the edit arrived. For `file_changed` with `cause` `while_waiting`, the
+    /// revision the write itself left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<Revision>,
     /// The instance's or file's revision now, when known.

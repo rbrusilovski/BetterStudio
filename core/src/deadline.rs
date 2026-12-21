@@ -7,7 +7,7 @@
 //! each future it runs. A handler may narrow it for one part of its work with [`within`].
 
 use std::cell::Cell;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 thread_local! {
     static END: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -23,6 +23,12 @@ pub fn current() -> Option<Instant> {
 pub fn turn_ends() -> Option<Instant> {
     let now = Instant::now();
     current().map(|end| now + end.saturating_duration_since(now) / 3)
+}
+
+/// [`turn_ends`], and no more than `most` from now.
+pub fn turn_ends_within(most: Duration) -> Instant {
+    let latest = Instant::now() + most;
+    turn_ends().map_or(latest, |end| end.min(latest))
 }
 
 /// Runs `f` with its phase ending at `end`, or at the current phase's end if that is sooner,
@@ -44,7 +50,6 @@ pub fn within<R>(end: Instant, f: impl FnOnce() -> R) -> R {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn phases_nest_and_are_restored() {
@@ -59,6 +64,10 @@ mod tests {
             within(outer + Duration::from_secs(5), || {
                 assert_eq!(current(), Some(outer), "never outlasts the outer phase");
             });
+            // A third of what is left, but no more than asked.
+            let most = |secs| turn_ends_within(Duration::from_secs(secs)) - Instant::now();
+            assert!(most(60) <= Duration::from_secs(3), "{:?}", most(60));
+            assert!(most(1) <= Duration::from_secs(1), "{:?}", most(1));
             let inner = outer - Duration::from_secs(5);
             within(inner, || assert_eq!(current(), Some(inner)));
             assert_eq!(current(), Some(outer));

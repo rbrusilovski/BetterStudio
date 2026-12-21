@@ -79,7 +79,7 @@ pub fn instructions(read_only: bool) -> String {
          there now (studio.read after scene_change, sync.check after script_change). Only \
          read-only tools (`project`, `scene_read`, `describe_operation`) may simply be called \
          again. After a break, what you had read no longer counts: read an instance again before \
-         you change it. After a broken scene_change, call scene_read to see what happened before trying \
+         a change that names no `expected_revision`. After a broken scene_change, call scene_read to see what happened before trying \
          the change again, and after a broken script_change, call sync.check.",
     );
     if read_only {

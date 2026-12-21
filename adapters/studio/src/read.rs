@@ -137,7 +137,8 @@ pub struct ReadOutput {
     /// Present, as `true`, only when the request's `since_revision` isn't in this instance's
     /// history (aged out, from before a dropped baseline, another instance's or another daemon
     /// run's), or the request named none and that goes for the revision this session was last
-    /// given: nothing can be compared with it, so there is no `changed_properties`.
+    /// given, or what its agent saw went with a session that this one replaced (decision 0014 rule
+    /// 11): nothing can be compared with it, so there is no `changed_properties`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub since_revision_unknown: bool,
     /// The instance as a resource: kind `studio_instance`.
@@ -566,19 +567,24 @@ impl StudioAdapter {
                 .map(|m| diff::diff(m, &instance.properties))
         });
         // Since this agent was last given the instance's revision (decision 0014 rule 8): what
-        // changed, or `None` when the history no longer holds that revision, because it has aged
-        // out or the baseline was dropped. An agent that was given none, or none of this
+        // changed, or `None` when nobody can say, because the history no longer holds that revision
+        // (it has aged out, or the baseline was dropped), or because what the agent was given went
+        // with an earlier session (rule 11). An agent that was given none, or none of this
         // instance, compares with the previous baseline, if any.
-        let tracked = revisions.current(studio_id, &key);
         let told = agent
             .and_then(|agent| agent.told(studio_id, &instance.path))
-            .filter(|told| told.key == key)
-            .map(|told| revisions.map_at(studio_id, &key, &told.revision));
-        let since_last = match told {
-            Some(then) => then.map(|then| diff::diff(then, &instance.properties)),
-            None => Some(tracked.map_or_else(Changed::default, |t| {
+            .filter(|told| told.key == key);
+        let since_last = if let Some(told) = told {
+            revisions
+                .map_at(studio_id, &key, &told.revision)
+                .map(|then| diff::diff(then, &instance.properties))
+        } else if agent.is_some_and(AgentRevisions::has_started_over) {
+            None
+        } else {
+            let previous = revisions.current(studio_id, &key);
+            Some(previous.map_or_else(Changed::default, |t| {
                 diff::diff(&t.baseline, &instance.properties)
-            })),
+            }))
         };
         let changed_since_last_read = since_last.as_ref().is_none_or(|c| !c.is_empty());
         let since = since.unwrap_or(since_last);

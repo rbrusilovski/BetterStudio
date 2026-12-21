@@ -98,6 +98,7 @@ impl<K: Eq + Hash> Turns<K> {
     }
 
     /// How many are in `key`'s line, the one whose turn it is included.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn in_line(&self, key: &K) -> usize {
         self.lock().lines.get(key).map_or(0, VecDeque::len)
     }

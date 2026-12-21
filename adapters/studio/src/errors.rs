@@ -450,13 +450,13 @@ pub fn daemon_restarted(subject: &Conflicted) -> OperationError {
     ))
 }
 
-/// A write to an instance this run has no baseline for (0007 rule 9): nothing was sent. The
-/// message covers every way to get here: never read in this daemon run, not read since the agent's
-/// session was replaced (decision 0014 rule 11), or read and its baseline dropped since (a
-/// conflict, a lost Studio; Rik's macOS live run, step 1 note).
+/// A write to an instance this run has no baseline for (0007 rule 9): nothing was sent. The message
+/// covers every way to get here: not read in this daemon run when the write came (decision 0014
+/// rule 7), not read since the agent's session was replaced (rule 11), or read and its baseline
+/// dropped since (a conflict, a lost Studio; Rik's macOS live run, step 1 note).
 pub fn no_baseline(subject: &Conflicted) -> OperationError {
     subject.report(ConflictReason::NoBaseline).into_error(format!(
-        "BetterStudio has no current read of {} in this Studio to compare with: it hasn't read it in this daemon run, your connection was replaced since you read it, or it dropped that read after a conflict or after losing the Studio. So it can't tell whether a write would overwrite someone else's change, and nothing was written. Read it again with studio.read, then write with the revision that read gives.",
+        "BetterStudio has no read of {} in this Studio to compare with: it hasn't read it in this daemon run, or hadn't when this write came; your connection was replaced since you read it; or it dropped that read after a conflict or after losing the Studio. So it can't tell whether a write would overwrite someone else's change, and nothing was written. Read it again with studio.read, then write with the revision that read gives.",
         subject.path
     ))
 }

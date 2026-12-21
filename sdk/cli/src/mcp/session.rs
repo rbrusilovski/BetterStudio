@@ -91,9 +91,16 @@ impl Daemon {
         }
         if self.client.is_none() {
             let address = self.address().await?;
-            let (folder, name) = (&self.folder, client_name());
-            let (mut client, started) =
-                ensure_session(&address, folder, self.access, name, self.opened).await?;
+            let open = |reopened| {
+                ensure_session(&address, &self.folder, self.access, client_name(), reopened)
+            };
+            let opened = match open(self.opened).await {
+                // A daemon from before decision 0014 doesn't know the word. It keeps nothing for
+                // each agent either, so nothing is lost by not saying it.
+                Err(err) if self.opened && err.message.contains("`reopened`") => open(false).await,
+                opened => opened,
+            };
+            let (mut client, started) = opened?;
             self.opened = true;
             if started.is_some() {
                 note("started the BetterStudio daemon; stop it with `betterstudio daemon stop`");
@@ -445,7 +452,7 @@ mod tests {
 
     use betterstudio_core::registry::Registry;
     use betterstudio_protocol::channel::{
-        Hello, HelloReply, MAX_FRAME_BYTES, PROTOCOL_VERSION, Welcome, encode_frame,
+        Hello, HelloReply, MAX_FRAME_BYTES, PROTOCOL_VERSION, Refusal, Welcome, encode_frame,
     };
     use betterstudio_protocol::{ENVELOPE_VERSION, ProjectId, SessionId};
     use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -482,8 +489,10 @@ mod tests {
         /// The `daemon_run` of each session's `welcome`, by session; the last one for the rest.
         runs: Vec<Option<&'static str>>,
         sessions: Mutex<usize>,
-        /// Whether each session's `hello` said that it replaces a broken one.
+        /// Whether each `hello` said that its session replaces a broken one.
         reopened: Mutex<Vec<bool>>,
+        /// This daemon is from before decision 0014: it refuses a `hello` that says so.
+        old: bool,
         seen: Mutex<Vec<Seen>>,
         script: Box<Script>,
     }
@@ -498,6 +507,14 @@ mod tests {
 
     impl Fake {
         async fn start(
+            runs: &[Option<&'static str>],
+            script: impl Fn(&Seen, &[Seen]) -> Reply + Send + Sync + 'static,
+        ) -> Self {
+            Self::start_with(false, runs, script).await
+        }
+
+        async fn start_with(
+            old: bool,
             runs: &[Option<&'static str>],
             script: impl Fn(&Seen, &[Seen]) -> Reply + Send + Sync + 'static,
         ) -> Self {
@@ -525,6 +542,7 @@ mod tests {
                 runs: runs.to_vec(),
                 sessions: Mutex::new(0),
                 reopened: Mutex::default(),
+                old,
                 seen: Mutex::new(Vec::new()),
                 script: Box::new(script),
             });
@@ -585,6 +603,22 @@ mod tests {
         };
         let hello = Hello::from_json(&hello).unwrap();
         shared.reopened.lock().unwrap().push(hello.reopened);
+        if shared.old && hello.reopened {
+            // What `main`'s daemon answered before 1.10.
+            let error = betterstudio_protocol::OperationError {
+                code: ErrorCode::InvalidRequest,
+                message:
+                    "the hello is malformed: unknown field `reopened`, expected one of `type`, \
+                          `protocol_version`, `client`, `project_root`, `access`, `scope`"
+                        .into(),
+                resource: None,
+                details: None,
+                retriable: false,
+            };
+            let refused = HelloReply::Refused(Refusal { error });
+            let _ = write.write_all(&encode_frame(&refused).unwrap()).await;
+            return;
+        }
         let session = {
             let mut sessions = shared.sessions.lock().unwrap();
             *sessions += 1;
@@ -740,6 +774,24 @@ mod tests {
         assert_eq!(*fake.shared.reopened.lock().unwrap(), [false, true]);
         one_key_made_here(&sent);
         assert!(fake.seen(READ).is_empty(), "no readback: the result came");
+    }
+
+    /// The same with a daemon from before decision 0014, which doesn't know `reopened` and refuses
+    /// the `hello`: it keeps nothing for each agent, so the session is opened without saying so.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn change_reopens_on_a_daemon_from_before_reopened() {
+        let fake = Fake::start_with(true, &[Some(RUN_A)], |_, earlier| {
+            match first(earlier, SET) {
+                None => Reply::Hang,
+                Some(_) => succeeded(json!({ "ran": "first" })),
+            }
+        })
+        .await;
+        let mut daemon = fake.daemon(Duration::from_millis(300));
+        let (invocation, descriptor) = set_transparency();
+        let raw = daemon.call(&invocation, &descriptor).await.unwrap();
+        assert_eq!(raw.result.output, Some(json!({ "ran": "first" })));
+        assert_eq!(*fake.shared.reopened.lock().unwrap(), [false, true, false]);
     }
 
     /// (b) The same run keeps saying the key is still running: asked again every second until

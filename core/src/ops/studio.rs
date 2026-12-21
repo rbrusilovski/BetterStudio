@@ -171,8 +171,8 @@ impl Handler for StudioRead {
                           revision. When anything changed since you last read or edited it in \
                           this session, lists each changed property with its value before and \
                           after (changed_properties), whoever changed it; with since_revision, \
-                          lists what changed since that revision instead, or says \
-                          since_revision_unknown when this daemon run no longer holds it. Each \
+                          lists what changed since that revision instead. When BetterStudio no \
+                          longer knows what it was then, it says since_revision_unknown. Each \
                           CLI command is a session of its own: pass since_revision there. A path \
                           that names more than one instance is refused. On an instance whose last \
                           write was cut off, also says per property whether that write landed \

@@ -128,6 +128,7 @@ impl ScriptMemory {
     }
 
     /// How many are in line to write `path`, the one whose turn it is included.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn in_line(&self, project: &ProjectId, path: &str) -> usize {
         self.file_turns.in_line(&(project.clone(), key(path)))
     }

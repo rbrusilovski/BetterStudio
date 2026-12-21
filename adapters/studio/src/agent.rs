@@ -42,11 +42,15 @@ impl AgentRevisions {
         Self::default()
     }
 
-    /// The agent had another session before this one, and what it read there is gone with it: until
-    /// it has read an instance here, its edits of that instance must name a revision (decision 0014
-    /// rule 11).
+    /// The agent had another session before this one, and what it read there is gone with it
+    /// (decision 0014 rule 11). Until it has read an instance here, its edits of that instance must
+    /// name a revision, and its first read says that it can't tell what changed.
     pub fn start_over(&self) {
         self.started_over.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn has_started_over(&self) -> bool {
+        self.started_over.load(Ordering::Relaxed)
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<(String, String), Told>> {
@@ -91,7 +95,7 @@ impl StudioAdapter {
         agent: &'a AgentRevisions,
     ) -> Arrival<'a> {
         let from = agent.told(studio_id, path).or_else(|| {
-            if agent.started_over.load(Ordering::Relaxed) {
+            if agent.has_started_over() {
                 return None;
             }
             let (key, tracked) = self.revisions().find_path(studio_id, path)?;

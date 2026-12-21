@@ -130,10 +130,10 @@ impl Handler for SyncWriteScript {
                           The change reports how far it got: written (on disk; Studio hasn't got \
                           it: partially_applied with timeout, run sync.check later), synced \
                           (Studio's source matches, read back) or integrated (synced, in place, \
-                          right class, enabled). A conflict is stale_revision and writes \
-                          nothing (except file_changed with partially_applied: the file was \
-                          written, and changed again before Studio got this text); its details \
-                          say why and name the read that settles it. Writes to one file go one \
+                          right class, enabled). A conflict is stale_revision: with failed, \
+                          nothing was written; with partially_applied, the file was written, and \
+                          then someone changed it or Studio's copy. Its details say why and name \
+                          the read that settles it. Writes to one file go one \
                           at a time: this waits its turn, at most 10 s, then is failed with \
                           timeout (reason file_turn), nothing written: send it again. Get \
                           the revision from sync.check first; leave it out only to create a new \
@@ -214,8 +214,7 @@ impl SyncWriteScript {
         let host = ctx.daemon().studio();
         let memory = ctx.daemon().scripts();
         let arrived = Instant::now();
-        let latest = arrived + FILE_TURN_TIME;
-        let until = crate::deadline::turn_ends().map_or(latest, |end| end.min(latest));
+        let until = crate::deadline::turn_ends_within(FILE_TURN_TIME);
         let turn = memory
             .file_turn(project_id, &resolved.relative, until)
             .map_err(|why| no_file_turn(why, &resource, arrived.elapsed()))?;
@@ -437,7 +436,12 @@ impl SyncWriteScript {
                         );
                     }
                 }
-                Readback::Missing => {}
+                // Studio doesn't have a new file's script until the sync tool delivers it.
+                Readback::Missing => {
+                    if let Some(err) = replaced_since(roots, &report, &after) {
+                        break Waited::Replaced(err);
+                    }
+                }
                 // The server timed out or its connection broke: the next poll starts a new one
                 // and the wait goes on (decision 0010 rule 15). A Studio reply, such as its
                 // `studio_id` answering "not connected" (the place closed), ends it.

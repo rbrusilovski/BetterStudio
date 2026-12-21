@@ -4,9 +4,8 @@
 //! fake Studio MCP server, which keeps an edit running until the test gives its cue
 //! (`answer_late=1:execute_luau:cue`): by then the test has seen who is in line.
 //!
-//! The tests of edits prove from the fake's log how many write templates were sent and that no
-//! two overlapped ([`one_at_a_time`]). Every fake a test started is gone when it ends
-//! ([`Harness::finish`]).
+//! [`one_at_a_time`] proves from the fake's log how many write templates were sent and that no two
+//! overlapped. Every fake a test started is gone when it ends ([`Harness::finish`]).
 //!
 //! Run them with `cargo test -p betterstudio-core --locked --test several_agents`.
 
@@ -551,6 +550,34 @@ fn script_writes_to_different_files_dont_wait_for_each_other() {
     h.finish();
 }
 
+/// Rule 9: two agents write one file at the same moment, from the same text. The second waits for
+/// the first, and is then checked on what that one left: it is refused, and nothing is lost.
+#[test]
+fn a_script_write_in_line_is_checked_on_what_the_first_one_left() {
+    let h = synced("normal,answer_late=1:script_read:cue", &[]);
+    let (a, b) = (Agent::new(&h), Agent::new(&h));
+    let mine = format!("-- A\n{LOGIC_SOURCE}");
+    let (first, second) = std::thread::scope(|s| {
+        let first = s.spawn(|| a.write_script(SCRIPT, &mine, Some(LOGIC_SOURCE), 0).0);
+        logged(&h, "tools/call script_read", 1);
+        let second = s.spawn(|| b.write_script(SCRIPT, "-- B\n", Some(LOGIC_SOURCE), 0).0);
+        let scripts = h.dispatcher.state().scripts();
+        let project = b.session.project_id();
+        wait_until(&h, "in line", || scripts.in_line(project, SCRIPT) == 2);
+        // It has seconds to wait, not moments.
+        std::thread::sleep(Duration::from_millis(700));
+        h.log.cue();
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    assert_eq!(first.status, Status::Succeeded, "{first:#?}");
+    assert_eq!(second.status, Status::Failed, "{second:#?}");
+    let report = ConflictReport::of_error(&second.errors[0]).expect("not a timeout");
+    assert_eq!(report.reason, ConflictReason::FileChanged, "{report:#?}");
+    assert_eq!(report.current_revision, Some(revision_of(&mine)));
+    assert_eq!(on_disk(&h, SCRIPT), mine);
+    h.finish();
+}
+
 /// Rule 9: the same file, by either spelling. The write that has the turn hangs on Studio; the
 /// other gives up on time with nothing written, and may be sent again.
 #[test]
@@ -741,6 +768,29 @@ fn a_script_write_replaced_while_it_waits_says_the_file_moved_on() {
         .iter()
         .find(|f| f["path"] == SCRIPT);
     assert_eq!(script.unwrap()["last_state"], "integrated", "{status:#?}");
+    h.finish();
+}
+
+/// Rule 10, for a script that Studio doesn't have yet: agent A creates it, and agent B replaces it
+/// before the sync tool has delivered anything. A hears at once, too.
+#[test]
+fn a_new_script_replaced_while_it_waits_says_so_at_once() {
+    const NEW: &str = "scripts/ServerScriptService/New.luau";
+    let h = synced("normal,sync_never", &[]);
+    let (a, b) = (Agent::new(&h), Agent::new(&h));
+    let ((replaced, took), theirs) = std::thread::scope(|s| {
+        let replaced = s.spawn(|| a.write_script(NEW, "return 1\n", None, 20));
+        wait_until(&h, "written", || h.folder().join(NEW).exists());
+        let theirs = b.write_script(NEW, "return 2\n", Some("return 1\n"), 0).0;
+        (replaced.join().unwrap(), theirs)
+    });
+    assert_eq!(theirs.changes[0].state, ChangeState::Written, "{theirs:#?}");
+    let report = ConflictReport::of_error(&replaced.errors[0]).unwrap();
+    assert_eq!(report.reason, ConflictReason::FileChanged, "{report:#?}");
+    assert!(
+        took < Duration::from_secs(15),
+        "not after its 20 s: {took:?}"
+    );
     h.finish();
 }
 
