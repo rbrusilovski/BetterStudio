@@ -428,3 +428,122 @@ async fn attach_a_list_answered_late_forgets_no_studio_that_answered_since() {
     assert!(baseline_kept(&a));
     finish(a, &log, 0).await;
 }
+
+/// The second review round, 1: a server that dies whenever it is asked for the open Studios is
+/// started again twice at most for a call that has to wait for its Studio, and nothing it couldn't
+/// send is taken for sent.
+#[tokio::test]
+async fn attach_a_server_that_dies_of_being_asked_isnt_started_for_ever() {
+    let log = LogDir::new();
+    let a = adapter("normal,die_on=list_roblox_studios", &log);
+    let report = a.probe(Some(STUDIO)).await;
+    let error = report.studio.expect("it was asked for").error;
+    assert_eq!(error.expect("unknown").code, ErrorCode::NotConnected);
+    // Waiting for it to attach, its list, and twice for its details.
+    assert_eq!(a.server_starts(), 4);
+    a.shutdown().await;
+    log.assert_all_gone();
+
+    // An edit whose server is given up on between its check and its template: agent B's read never
+    // gets an answer there. The template then has to wait on a new server, and is never sent.
+    let log = LogDir::new();
+    let scenario = "normal,die_on=list_roblox_studios,answer_late=2:inspect_instance:cue,\
+                    never_answer=3:inspect_instance";
+    let mut config = world_config(scenario, &log, Duration::from_secs(20));
+    config.min_call_time = Duration::from_millis(100);
+    let a = StudioAdapter::new(config);
+    let first = read(&a).await;
+    let others = async {
+        use betterstudio_adapter_studio::connection::deadline;
+        logged(&log, "tools/call inspect_instance", 2).await;
+        let soon = Instant::now() + Duration::from_secs(1);
+        let request = read_request();
+        let hung = deadline::within(soon, a.read(&request)).await;
+        assert_eq!(hung.unwrap_err().code, ErrorCode::Timeout);
+        log.cue();
+    };
+    let (r, ()) = tokio::join!(write(&a, &first.revision), others);
+    assert_eq!(states(&r), [ChangeState::Planned], "{r:#?}");
+    assert_eq!(r.errors[0].code, ErrorCode::NotConnected, "{r:#?}");
+    assert!(r.errors[0].retriable && r.errors.len() == 1, "{r:#?}");
+    assert_eq!(log.count("tools/call execute_luau"), 0);
+    assert!(baseline_kept(&a));
+    assert_eq!(a.server_starts(), 3);
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+/// 0014 rule 2, "old answers don't pass for new ones": agent B's read is told that no Studio is
+/// connected, and hears it only after agent A's later read got its answer. B's read fails, and
+/// nothing is forgotten of a Studio that has been heard from since.
+#[tokio::test]
+async fn attach_an_old_answer_forgets_no_studio_heard_from_since() {
+    let log = LogDir::new();
+    let scenario = "normal,no_studio_connected_on_call=3,answer_late=2:inspect_instance:cue";
+    let a = adapter(scenario, &log);
+    let first = read(&a).await;
+    let request = read_request();
+    let later = async {
+        logged(&log, "tools/call inspect_instance", 2).await;
+        let seen = read(&a).await;
+        log.cue();
+        seen
+    };
+    let (old, later) = tokio::join!(a.read(&request), later);
+    let error = old.unwrap_err();
+    assert_eq!(error.details.unwrap()["reply"], "no_studio_connected");
+    assert_eq!(later.revision, first.revision);
+    assert!(baseline_kept(&a), "it answered since");
+    finish(a, &log, 0).await;
+}
+
+/// The same when the Studio was heard from through another server: a probe's list, without any
+/// Studio in it, comes from a server that was given up on, after a read through the next one.
+#[tokio::test]
+async fn attach_an_old_list_forgets_no_studio_heard_from_through_a_new_server() {
+    use betterstudio_adapter_studio::connection::deadline;
+    let log = LogDir::new();
+    let scenario = "normal,no_studio_connected_on_call=3,answer_late=1:list_roblox_studios:cue,\
+                    never_answer=2:inspect_instance";
+    let mut config = world_config(scenario, &log, Duration::from_secs(20));
+    config.min_call_time = Duration::from_millis(100);
+    let a = StudioAdapter::new(config);
+    let first = read(&a).await;
+    let others = async {
+        logged(&log, "tools/call list_roblox_studios", 1).await;
+        let soon = Instant::now() + Duration::from_secs(1);
+        let request = read_request();
+        deadline::within(soon, a.read(&request)).await.unwrap_err();
+        let seen = read(&a).await;
+        assert_eq!(a.server_starts(), 2);
+        log.cue();
+        seen
+    };
+    let (report, seen) = tokio::join!(a.probe(None), others);
+    assert_eq!(report.instances.value, Some(vec![]));
+    assert_eq!(seen.revision, first.revision);
+    assert!(baseline_kept(&a), "it answered since");
+    finish(a, &log, 0).await;
+}
+
+/// A server that goes away while a read waits for Studio to attach to it, perhaps of another
+/// agent's call: the read waits for the next one, instead of taking the first answer for final.
+#[tokio::test]
+async fn attach_a_wait_that_loses_its_server_goes_on_with_the_next() {
+    let log = LogDir::new();
+    // Calls 1 and 2: the first read. 3: the read on the second server, which dies of the 4th, the
+    // list that the read waits on.
+    let a = adapter("normal,attach_on_cue,die_on_call=4", &log);
+    let first = read(&a).await;
+    kill_server(&a).await;
+    let attach = async {
+        logged(&log, "started", 3).await;
+        log.cue();
+    };
+    let (again, ()) = tokio::join!(read(&a), attach);
+    assert_eq!(again.revision, first.revision);
+    assert!(baseline_kept(&a));
+    assert_eq!(a.server_starts(), 3);
+    a.shutdown().await;
+    log.assert_all_gone();
+}

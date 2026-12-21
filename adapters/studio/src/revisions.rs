@@ -24,10 +24,9 @@
 //! baseline is, on every drop path, and lives in memory only. Maps are compared with the one diff
 //! helper ([`crate::diff::diff`]).
 //!
-//! **Overtaken looks** (decision 0014 rule 3): every change to a baseline is counted, and every
-//! write left in doubt, so a read (or an edit's readback) that took a [`Revisions::mark`] before it
-//! called Studio can tell whether something about the same instance was recorded meanwhile. What it
-//! saw may then be the older of the two.
+//! **Overtaken looks** (decision 0014 rule 3): everything that is recorded is counted, so a read
+//! (or an edit's readback) that took a [`Revisions::mark`] before it called Studio can tell whether
+//! something newer than what it saw was recorded meanwhile ([`Revisions::newer`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
@@ -154,8 +153,17 @@ pub struct Tracked {
     pub class: String,
     /// Set while a write to it has an unknown outcome that no read has settled.
     pub in_doubt: Option<InDoubt>,
-    /// The count of changes when its baseline last changed or it was last left in doubt.
+    /// The count of recordings when its baseline or its path last changed, or it was last left in
+    /// doubt.
     changed_at: u64,
+    /// The count of recordings when a look last found exactly what is recorded.
+    confirmed_at: u64,
+}
+
+impl Tracked {
+    fn recorded_at(&self) -> u64 {
+        self.changed_at.max(self.confirmed_at)
+    }
 }
 
 /// One tracked instance as [`Revisions::tracked`] summarises it, for reporting (`sync.status`,
@@ -245,8 +253,9 @@ pub struct Revisions {
     history_bytes: usize,
     /// The cap on `history_bytes` ([`HISTORY_BYTES`]; smaller in tests).
     history_cap: usize,
-    /// How many times any instance's baseline has changed or a write has left one in doubt.
-    changes: u64,
+    /// How many times anything about any instance was recorded: other values, another path, a look
+    /// that found what was recorded already, or a write left in doubt.
+    recordings: u64,
 }
 
 impl Default for Revisions {
@@ -269,27 +278,51 @@ impl Revisions {
             order: BTreeMap::new(),
             history_bytes: 0,
             history_cap: HISTORY_BYTES,
-            changes: 0,
+            recordings: 0,
         }
     }
 
-    /// Where the count of changes stands: take it before calling Studio, and [`Self::overtaken`]
+    /// Where the count of recordings stands: take it before calling Studio, and [`Self::newer`]
     /// tells whether what the call saw may be out of date.
     pub fn mark(&self) -> u64 {
-        self.changes
+        self.recordings
     }
 
-    /// Whether the baseline of `key` in `studio_id` changed, or a write left it in doubt, since
-    /// `mark` was taken.
-    pub fn overtaken(&self, studio_id: &str, key: &InstanceKey, mark: u64) -> bool {
+    /// What was recorded since `mark` that makes a look from then the older one. The look found
+    /// `key` at `path` in `studio_id`, with `properties`. Newer is a change to that instance;
+    /// another instance at that path; and a look that found what was recorded already, if this one
+    /// found something else. The last of them, with what is recorded of it now.
+    pub fn newer(
+        &self,
+        studio_id: &str,
+        key: &InstanceKey,
+        path: &str,
+        properties: &Map<String, Value>,
+        mark: u64,
+    ) -> Option<(InstanceKey, Tracked)> {
+        let newer = |other: &InstanceKey, t: &Tracked| {
+            if other != key {
+                return t.path == path && t.recorded_at() > mark;
+            }
+            let differs = || !diff::diff(&t.baseline, properties).is_empty();
+            t.changed_at > mark || t.confirmed_at > mark && differs()
+        };
+        let all = self.tracked.iter();
+        all.filter(|((sid, other), t)| sid == studio_id && newer(other, t))
+            .max_by_key(|(_, t)| t.recorded_at())
+            .map(|((_, other), t)| (other.clone(), t.clone()))
+    }
+
+    /// Whether anything about `key` in `studio_id` was recorded since `mark`.
+    pub fn recorded_since(&self, studio_id: &str, key: &InstanceKey, mark: u64) -> bool {
         self.current(studio_id, key)
-            .is_some_and(|t| t.changed_at > mark)
+            .is_some_and(|t| t.recorded_at() > mark)
     }
 
-    /// Counts one more change, and returns the count.
-    fn count_change(&mut self) -> u64 {
-        self.changes += 1;
-        self.changes
+    /// Counts one more recording, and returns the count.
+    fn count(&mut self) -> u64 {
+        self.recordings += 1;
+        self.recordings
     }
 
     /// This run's ID, the middle part of every revision it issues.
@@ -442,10 +475,12 @@ impl Revisions {
         properties: Map<String, Value>,
     ) -> Observation {
         let slot = (studio_id.to_string(), key);
+        let recorded = self.count();
         if let Some(t) = self.tracked.get_mut(&slot)
             && diff::diff(&t.baseline, &properties).is_empty()
         {
             // The same values (by the diff helper's comparison): the revision and its map stay.
+            t.confirmed_at = recorded;
             t.in_doubt = None;
             return Observation {
                 revision: t.revision.clone(),
@@ -458,7 +493,6 @@ impl Revisions {
             self.drop_history(&slot);
         }
         let (revision, seq) = self.issue();
-        let changed_at = self.count_change();
         let baseline = Arc::new(properties);
         self.push_history(&slot, revision.clone(), seq, Arc::clone(&baseline));
         self.tracked.insert(
@@ -469,7 +503,8 @@ impl Revisions {
                 path: path.to_string(),
                 class: class.to_string(),
                 in_doubt: None,
-                changed_at,
+                changed_at: recorded,
+                confirmed_at: recorded,
             },
         );
         Observation {
@@ -493,7 +528,7 @@ impl Revisions {
             return None;
         }
         let (revision, seq) = self.issue();
-        let changed_at = self.count_change();
+        let changed_at = self.count();
         let t = self.tracked.get_mut(&slot).expect("checked above");
         let mut map = Map::clone(&t.baseline);
         map.extend(written);
@@ -524,7 +559,7 @@ impl Revisions {
             return None;
         }
         let (revision, seq) = self.issue();
-        let changed_at = self.count_change();
+        let changed_at = self.count();
         let live = Arc::new(live);
         self.push_history(&slot, revision.clone(), seq, Arc::clone(&live));
         let t = self.tracked.get_mut(&slot).expect("checked above");
@@ -686,7 +721,7 @@ impl Revisions {
         properties: Map<String, Value>,
     ) -> bool {
         let slot = (studio_id.to_string(), key.clone());
-        let changed_at = self.count_change();
+        let changed_at = self.count();
         match self.tracked.get_mut(&slot) {
             Some(t) => {
                 let map = Arc::new(properties);
@@ -798,7 +833,7 @@ impl Revisions {
     /// kept, and no write may build on them until a read settles the record. `false` if it has
     /// no baseline.
     pub fn mark_in_doubt(&mut self, studio_id: &str, key: &InstanceKey, record: InDoubt) -> bool {
-        let changed_at = self.count_change();
+        let changed_at = self.count();
         match self.tracked.get_mut(&(studio_id.to_string(), key.clone())) {
             Some(t) => {
                 t.in_doubt = Some(record);
@@ -823,7 +858,7 @@ impl Revisions {
         record: InDoubt,
     ) -> Option<LostReason> {
         let slot = (studio_id.to_string(), key.clone());
-        let changed_at = self.count_change();
+        let changed_at = self.count();
         if let Some(t) = self.tracked.get_mut(&slot) {
             t.in_doubt = Some(record);
             t.changed_at = changed_at;
@@ -857,8 +892,12 @@ impl Revisions {
     /// history too (decision 0011 rule 3): kept, it could be what [`Revisions::find_path`] finds
     /// there. `true` if one of those was in doubt.
     pub fn found_at(&mut self, studio_id: &str, key: &InstanceKey, path: &str) -> bool {
-        if let Some(t) = self.tracked.get_mut(&(studio_id.to_string(), key.clone())) {
+        let recorded = self.count();
+        if let Some(t) = self.tracked.get_mut(&(studio_id.to_string(), key.clone()))
+            && t.path != path
+        {
             t.path = path.to_string();
+            t.changed_at = recorded;
         }
         let others: Vec<InstanceKey> = self
             .tracked
@@ -1580,7 +1619,7 @@ mod tests {
     // Decision 0014 rule 3: every way a baseline changes counts as overtaking a look that began
     // before it, for that instance only; a read that finds the same values changes nothing.
     #[test]
-    fn a_look_is_overtaken_by_any_change_to_its_own_instances_baseline() {
+    fn a_look_is_the_older_one_once_its_own_instance_has_changed() {
         let (a, b) = (uid("a"), uid("b"));
         type Change = fn(&mut Revisions, &InstanceKey, Map<String, Value>);
         let changes: [(&str, Change); 5] = [
@@ -1601,17 +1640,52 @@ mod tests {
                 assert_eq!(r.mark_in_doubt_or_lose("s1", k, "W.A", record()), None);
             }),
         ];
+        // A look that found `key` at `path` with Transparency `t`.
+        let newer = |r: &Revisions, key, path, t, mark| {
+            r.newer("s1", key, path, &props(t), mark)
+                .map(|(key, _)| key)
+        };
         for (what, change) in changes {
             let mut r = Revisions::new();
             r.observe("s1", a.clone(), "W.A", "Part", props(0.0));
             r.observe("s1", b.clone(), "W.B", "Part", props(0.0));
             let mark = r.mark();
-            r.observe("s1", a.clone(), "W.A", "Part", props(0.0));
-            assert!(!r.overtaken("s1", &a, mark), "the same values");
             change(&mut r, &a, props(0.5));
-            assert!(r.overtaken("s1", &a, mark), "{what}");
-            assert!(!r.overtaken("s1", &b, mark), "{what}: another instance");
-            assert!(!r.overtaken("s1", &a, r.mark()), "{what}: before the look");
+            assert_eq!(newer(&r, &a, "W.A", 0.0, mark), Some(a.clone()), "{what}");
+            assert_eq!(newer(&r, &b, "W.B", 0.0, mark), None, "{what}: another");
+            let after = r.mark();
+            assert_eq!(newer(&r, &a, "W.A", 0.0, after), None, "{what}: before");
         }
+    }
+
+    #[test]
+    fn a_look_is_the_older_one_when_a_later_look_found_something_else() {
+        let (a, b) = (uid("a"), uid("b"));
+        let newer = |r: &Revisions, key, path, t, mark| {
+            r.newer("s1", key, path, &props(t), mark)
+                .map(|(key, t)| (key, t.path))
+        };
+        let mut r = Revisions::new();
+        r.observe("s1", a.clone(), "W.A", "Part", props(0.0));
+        // A later look finds what is recorded already. One that found the same agrees with it; one
+        // that found another value, which someone has taken back since, is the older of the two.
+        let mark = r.mark();
+        r.observe("s1", a.clone(), "W.A", "Part", props(0.0));
+        assert_eq!(newer(&r, &a, "W.A", 0.0, mark), None);
+        let (key, path) = newer(&r, &a, "W.A", 0.5, mark).expect("the later look");
+        assert_eq!((key, path.as_str()), (a.clone(), "W.A"));
+        // A later look finds the instance at another path, and nothing else about it changed.
+        let mark = r.mark();
+        assert!(!r.found_at("s1", &a, "W.Moved"));
+        let (key, path) = newer(&r, &a, "W.A", 0.0, mark).expect("where it is now");
+        assert_eq!((key, path.as_str()), (a.clone(), "W.Moved"));
+        // A later look finds another instance there.
+        let mark = r.mark();
+        r.found_at("s1", &b, "W.Moved");
+        r.observe("s1", b.clone(), "W.Moved", "Part", props(0.0));
+        let (key, _) = newer(&r, &a, "W.Moved", 0.0, mark).expect("the new one");
+        assert_eq!(key, b);
+        assert_eq!(newer(&r, &a, "W.Elsewhere", 0.0, mark), None);
+        assert!(r.recorded_since("s1", &b, mark) && !r.recorded_since("s1", &b, r.mark()));
     }
 }

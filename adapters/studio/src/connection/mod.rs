@@ -14,6 +14,10 @@
 //! next request starts another one. The calls still waiting on it keep it until the last of them
 //! has ended, so nobody is cut off by somebody else's timeout ([`Process`], [`GivenUp`]).
 //!
+//! **Answers are judged by when they were asked for.** One can be handled after a later one, or
+//! come from a server that a Studio hadn't attached to yet, so it takes [`Answer::may_have_missed`]
+//! to say whether a Studio that it doesn't know is gone.
+//!
 //! [`Connection::call`] is the only place in the adapter that sends `tools/call`, and it takes a
 //! [`StudioTool`], so only allowlisted tools can be named (0007 rule 4).
 
@@ -42,6 +46,11 @@ use crate::contract::{self, ContractReport, ToolEntry};
 use crate::errors::ReplyKind;
 use crate::tools::StudioTool;
 pub use launch::{LaunchCommand, LaunchPlan, TargetOs};
+
+/// How often one call waits for its Studio to attach to a new server, at most: when the first one
+/// is lost or replaced meanwhile, the next may do better. A server that dies whenever it is asked
+/// would otherwise be started for as long as the operation has time.
+const ATTACH_WAITS: usize = 2;
 
 /// Timeouts and the launch plan (0007 rules 2 and 3).
 #[derive(Debug, Clone)]
@@ -248,10 +257,11 @@ struct Live {
 struct Process {
     /// When the process finished starting, for decision 0010 rule 11's attach wait.
     started: Instant,
-    /// The Studios this process has listed or answered for, by `studio_id`.
-    studios: std::sync::Mutex<HashMap<String, Attached>>,
+    /// Since when this process has been seen attached to each Studio, by `studio_id`. From then
+    /// on, a "No Roblox Studio instances are connected" reply means that Studio is really gone.
+    attached: std::sync::Mutex<HashMap<String, Instant>>,
     calls: watch::Sender<Calls>,
-    given_up: Arc<GivenUp>,
+    shared: Arc<Shared>,
 }
 
 #[derive(Debug, Default)]
@@ -264,58 +274,37 @@ struct Calls {
     ended: bool,
 }
 
-/// What a process has shown about being attached to one Studio.
-#[derive(Debug, Clone, Copy)]
-struct Attached {
-    /// When it first answered for it, or listed it. From then on, a "No Roblox Studio instances are
-    /// connected" reply means that Studio is really gone.
-    since: Instant,
-    /// When an answer last came from the Studio itself.
-    answered: Option<Instant>,
-}
-
 impl Process {
-    fn new(given_up: &Arc<GivenUp>) -> Self {
+    fn new(shared: &Arc<Shared>) -> Self {
         Self {
             started: Instant::now(),
-            studios: std::sync::Mutex::default(),
+            attached: std::sync::Mutex::default(),
             calls: watch::Sender::default(),
-            given_up: Arc::clone(given_up),
+            shared: Arc::clone(shared),
         }
     }
 
-    fn attached_to(&self, studio_id: &str) -> Option<Attached> {
-        let studios = self.studios.lock().unwrap_or_else(|e| e.into_inner());
-        studios.get(studio_id).copied()
+    /// Notes that the process is attached to `studio_id`.
+    fn attached(&self, studio_id: &str) {
+        let mut attached = self.attached.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        attached.entry(studio_id.to_string()).or_insert(now);
     }
 
     /// Whether `studio_id` may not have been attached to this process yet when a call was `asked`,
-    /// so that an answer without it doesn't mean it is gone (decision 0010 rule 11): less than
-    /// `window` after the process started, and before it was first seen attached to that Studio.
-    /// Answers can come late (decision 0014 rule 1), so what is known by now doesn't count.
-    fn may_not_be_attached(&self, studio_id: &str, asked: Instant, window: Duration) -> bool {
-        let known = |attached: Attached| attached.since <= asked;
-        asked.saturating_duration_since(self.started) < window
-            && !self.attached_to(studio_id).is_some_and(known)
-    }
-
-    /// Notes that the process is attached to `studio_id`; `answered` if the Studio itself answered.
-    fn attached(&self, studio_id: &str, answered: bool) {
-        let now = Instant::now();
-        let mut studios = self.studios.lock().unwrap_or_else(|e| e.into_inner());
-        let attached = studios.entry(studio_id.to_string()).or_insert(Attached {
-            since: now,
-            answered: None,
-        });
-        if answered {
-            attached.answered = Some(now);
-        }
+    /// so that an answer without it doesn't mean it is gone (decision 0010 rule 11): within the
+    /// time that may take after the process started, and before it was first seen attached to that
+    /// Studio. Answers can come late (decision 0014 rule 1), so what is known by now doesn't count.
+    fn may_not_be_attached(&self, studio_id: &str, asked: Instant) -> bool {
+        let attached = self.attached.lock().unwrap_or_else(|e| e.into_inner());
+        let known = attached.get(studio_id).is_some_and(|since| *since <= asked);
+        !known && asked.saturating_duration_since(self.started) < self.shared.attach_wait
     }
 
     /// Gives up on this process: nothing new is sent to it.
     fn give_up(&self) {
         // Counted under the same lock as `ended` takes it off again, and never once it has ended.
-        let mut given_up = self.given_up.lock();
+        let mut given_up = self.shared.given_up();
         let news = self.calls.send_if_modified(|calls| {
             let news = !calls.given_up && !calls.ended;
             calls.given_up = true;
@@ -330,7 +319,7 @@ impl Process {
 
     /// Notes that the process has exited.
     fn ended(&self) {
-        let mut given_up = self.given_up.lock();
+        let mut given_up = self.shared.given_up();
         if self.is_given_up() {
             given_up.running -= 1;
             given_up.quiet_since = Instant::now();
@@ -361,12 +350,19 @@ impl Drop for Waiting {
     }
 }
 
+/// What the connection knows apart from the server it uses now; every [`Process`] has a share.
+#[derive(Debug)]
+struct Shared {
+    /// [`ConnectionConfig::attach_wait`].
+    attach_wait: Duration,
+    /// When each Studio was last heard from, by `studio_id`, through whichever server.
+    heard: std::sync::Mutex<HashMap<String, Instant>>,
+    given_up: std::sync::Mutex<GivenUp>,
+}
+
 /// The servers given up on, for as long as they run (decision 0014 rule 2).
 #[derive(Debug)]
-struct GivenUp(std::sync::Mutex<GivenUpServers>);
-
-#[derive(Debug)]
-struct GivenUpServers {
+struct GivenUp {
     /// How many are still running.
     running: usize,
     /// When the last of them ended; when the connection was made, if there never was one.
@@ -375,17 +371,32 @@ struct GivenUpServers {
     endings: Vec<JoinHandle<()>>,
 }
 
-impl GivenUp {
-    fn new() -> Self {
-        Self(std::sync::Mutex::new(GivenUpServers {
-            running: 0,
-            quiet_since: Instant::now(),
-            endings: Vec::new(),
-        }))
+impl Shared {
+    fn new(attach_wait: Duration) -> Self {
+        Self {
+            attach_wait,
+            heard: std::sync::Mutex::default(),
+            given_up: std::sync::Mutex::new(GivenUp {
+                running: 0,
+                quiet_since: Instant::now(),
+                endings: Vec::new(),
+            }),
+        }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, GivenUpServers> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    fn given_up(&self) -> std::sync::MutexGuard<'_, GivenUp> {
+        self.given_up.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Notes that `studio_id` has just been heard from: it answered, or a server listed it.
+    fn heard_from(&self, studio_id: &str) {
+        let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
+        heard.insert(studio_id.to_string(), Instant::now());
+    }
+
+    fn heard_since(&self, studio_id: &str, then: Instant) -> bool {
+        let heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
+        heard.get(studio_id).is_some_and(|at| *at > then)
     }
 }
 
@@ -397,14 +408,23 @@ pub(crate) struct Answer {
 }
 
 impl Answer {
-    /// Whether this answer may be without `studio_id` though that Studio is open: it may not have
-    /// been attached yet (within `window` of the server's start), or it has answered since this
-    /// was asked.
-    pub(crate) fn may_have_missed(&self, studio_id: &str, window: Duration) -> bool {
-        let answered = self.process.attached_to(studio_id).and_then(|a| a.answered);
-        self.process
-            .may_not_be_attached(studio_id, self.asked, window)
-            || answered.is_some_and(|at| at > self.asked)
+    /// Whether this is a list of the open Studios with `studio_id` in it.
+    fn lists(&self, studio_id: &str) -> bool {
+        crate::probe::parse_studios(&self.reply.text)
+            .is_some_and(|list| list.iter().any(|s| s.studio_id == studio_id))
+    }
+
+    /// Whether this answer, which says that `studio_id` isn't there or leaves it out of a list,
+    /// may be so although that Studio is open: it has been heard from since this was asked, or the
+    /// server may not have attached to it by then. (One that says that it doesn't know that Studio
+    /// has attached to Studio.) Then what is known of it stays (decision 0014 rule 2).
+    pub(crate) fn may_have_missed(&self, studio_id: &str) -> bool {
+        let knows_studio = matches!(
+            crate::errors::reply_kind(&self.reply),
+            ReplyKind::StudioIdNotConnected | ReplyKind::PlaceNotOpen
+        );
+        self.process.shared.heard_since(studio_id, self.asked)
+            || !knows_studio && self.process.may_not_be_attached(studio_id, self.asked)
     }
 }
 
@@ -423,7 +443,7 @@ pub struct Connection {
     /// `true` once [`Connection::shutdown`] is called: no new server starts, and every call in
     /// flight is cut short.
     stopping: watch::Sender<bool>,
-    given_up: Arc<GivenUp>,
+    shared: Arc<Shared>,
     /// The allowlisted tools' descriptions at the last check, across restarts, so a changed
     /// description can be listed (0007 rule 5).
     descriptions: std::sync::Mutex<BTreeMap<String, String>>,
@@ -436,11 +456,11 @@ impl Connection {
     /// A connection that starts nothing until the first request.
     pub fn new(config: ConnectionConfig) -> Self {
         Self {
+            shared: Arc::new(Shared::new(config.attach_wait)),
             config,
             live: Mutex::new(None),
             counters: Counters::default(),
             stopping: watch::Sender::new(false),
-            given_up: Arc::new(GivenUp::new()),
             descriptions: std::sync::Mutex::new(BTreeMap::new()),
             #[cfg(feature = "test-support")]
             hooks: test_hooks::Hooks::default(),
@@ -481,23 +501,16 @@ impl Connection {
     /// only the adapter's own operations (and the Luau they send, 0007 rule 10) reach Studio;
     /// the adapter's tests use the hidden `test_support::call`.
     ///
-    /// For a server process it has just started, a "No Roblox Studio instances are connected"
-    /// reply means "not attached yet" (decision 0010 rule 11): it asks `list_roblox_studios`
-    /// every `attach_poll`, up to `attach_wait` and never past the time left in the phase,
-    /// until the call's `studio_id` is listed, then makes the call. A read is made again after
-    /// that reply; `execute_luau` is never sent twice, so before it goes to a process not yet
-    /// seen attached to its Studio the wait runs first. If the Studio isn't listed by then, the
-    /// reply is returned as it came, and the caller handles it as rule 11 says.
+    /// For a server process that has just started, a "No Roblox Studio instances are connected"
+    /// reply means "not attached yet" (decision 0010 rule 11): it waits for the call's `studio_id`
+    /// to be listed ([`Self::wait_for_attach`]), then makes the call. A read is made again after
+    /// that reply; `execute_luau` is never sent twice, so before it goes to a process not yet seen
+    /// attached to its Studio the wait runs first. If the Studio isn't listed by then, a read gets
+    /// the reply as it came, and Luau goes out.
+    ///
+    /// Another call can have the server replaced meanwhile, and a server can die of being asked for
+    /// its Studios. A new one is waited for again, but no more than [`ATTACH_WAITS`] times in all.
     pub(crate) async fn call(
-        &self,
-        tool: StudioTool,
-        arguments: Map<String, Value>,
-    ) -> Result<ToolReply, CallError> {
-        self.ask(tool, arguments).await.map(|answer| answer.reply)
-    }
-
-    /// [`Self::call`], with which server answered and when it was asked.
-    pub(crate) async fn ask(
         &self,
         tool: StudioTool,
         arguments: Map<String, Value>,
@@ -507,30 +520,44 @@ impl Connection {
             .and_then(Value::as_str)
             .map(str::to_string);
         let sid = studio_id.as_deref();
-        let mut waited_on = None;
+        let mut waited_on: Option<Arc<Process>> = None;
+        let mut waits = 0;
         loop {
             let sent = self.send(tool, &arguments, sid, waited_on.as_ref()).await?;
             let sid = sid.unwrap_or_default();
-            match sent {
-                Sent::NotAttached(process) => {
-                    self.wait_for_attach(sid).await;
-                    waited_on = Some(process);
-                }
+            let (process, answer) = match sent {
+                Sent::NotAttached(process) => (process, None),
                 Sent::Answered(answer) => {
-                    let early = waited_on.is_none()
-                        && tool != StudioTool::ExecuteLuau
+                    let waited = |on: &Arc<Process>| Arc::ptr_eq(on, &answer.process);
+                    let early = tool != StudioTool::ExecuteLuau
                         && crate::errors::reply_kind(&answer.reply) == ReplyKind::NoStudioConnected
-                        && answer.process.may_not_be_attached(
-                            sid,
-                            answer.asked,
-                            self.config.attach_wait,
-                        );
-                    if early && self.wait_for_attach(sid).await {
-                        waited_on = Some(answer.process);
-                        continue;
+                        && !waited_on.as_ref().is_some_and(waited)
+                        && answer.process.may_not_be_attached(sid, answer.asked);
+                    if !early || waits == ATTACH_WAITS {
+                        return Ok(answer);
                     }
-                    return Ok(answer);
+                    (Arc::clone(&answer.process), Some(answer))
                 }
+            };
+            if waits == ATTACH_WAITS {
+                return Err(CallError::Disconnected {
+                    stage: Stage::Initialize,
+                    detail: "it was replaced again while Studio was attaching to it".into(),
+                });
+            }
+            waits += 1;
+            match (self.wait_for_attach(sid).await, answer) {
+                // The list says what the answer said, and says it later.
+                (Ok(Some(last)), Some(answer)) if !last.lists(sid) => {
+                    let reply = answer.reply;
+                    return Ok(Answer { reply, ..last });
+                }
+                (Ok(Some(last)), _) => waited_on = Some(last.process),
+                (Ok(None), Some(answer)) => return Ok(answer),
+                (Ok(None), None) => waited_on = Some(process),
+                // It went away while it was asked, perhaps of another agent's call.
+                (Err(e), _) if waits == ATTACH_WAITS => return Err(e),
+                (Err(_), _) => {}
             }
         }
     }
@@ -542,42 +569,44 @@ impl Connection {
             let mut slot = self.lock_live(Stage::Initialize).await?;
             Arc::clone(&self.ensure(&mut slot).await?.process)
         };
-        if process.may_not_be_attached(studio_id, Instant::now(), self.config.attach_wait) {
-            self.wait_for_attach(studio_id).await;
+        if process.may_not_be_attached(studio_id, Instant::now()) {
+            // What is asked next says what is wrong, if anything is.
+            let _ = self.wait_for_attach(studio_id).await;
         }
         Ok(())
     }
 
     /// Asks `list_roblox_studios` every `attach_poll` until `studio_id` is listed, for at most
     /// `attach_wait` and never past the time left in the phase (keeping `min_call_time` for the
-    /// call that follows). Returns whether it was listed. Any failure ends the wait.
-    async fn wait_for_attach(&self, studio_id: &str) -> bool {
-        let mut end = Instant::now() + self.config.attach_wait;
-        if let Some(phase_end) = deadline::phase_end() {
-            end = end.min(
-                phase_end
-                    .checked_sub(self.config.min_call_time)
-                    .unwrap_or(phase_end),
-            );
-        }
+    /// call that follows). Returns the last list: it has the Studio, or the Studio has had its time.
+    /// `None` if the wait was cut short, because the phase ends, the list can't be read or
+    /// BetterStudio is stopping. An error if the server went away while it was asked.
+    async fn wait_for_attach(&self, studio_id: &str) -> Result<Option<Answer>, CallError> {
+        let its_time = Instant::now() + self.config.attach_wait;
+        let latest = deadline::phase_end()
+            .map(|end| end.checked_sub(self.config.min_call_time).unwrap_or(end));
         loop {
             let tool = StudioTool::ListRobloxStudios;
-            let Ok(Sent::Answered(answer)) = self.send(tool, &Map::new(), None, None).await else {
-                return false;
+            let answer = match self.send(tool, &Map::new(), None, None).await {
+                Ok(Sent::Answered(answer)) => answer,
+                Err(e) if given_up_for(&e) => return Err(e),
+                Ok(Sent::NotAttached(_)) | Err(_) => return Ok(None),
             };
-            let listed = crate::probe::parse_studios(&answer.reply.text)
-                .is_some_and(|list| list.iter().any(|s| s.studio_id == studio_id));
-            if listed {
-                answer.process.attached(studio_id, false);
-                return true;
+            if answer.lists(studio_id) {
+                answer.process.attached(studio_id);
+                self.shared.heard_from(studio_id);
+                return Ok(Some(answer));
             }
-            let poll = self.config.attach_poll;
-            if Instant::now() + poll >= end {
-                return false;
+            if answer.asked >= its_time {
+                return Ok(Some(answer));
+            }
+            let next = its_time.min(Instant::now() + self.config.attach_poll);
+            if latest.is_some_and(|latest| next >= latest) {
+                return Ok(None);
             }
             tokio::select! {
-                _ = tokio::time::sleep(poll) => {}
-                _ = self.stopped() => return false,
+                _ = tokio::time::sleep_until(next.into()) => {}
+                _ = self.stopped() => return Ok(None),
             }
         }
     }
@@ -599,16 +628,13 @@ impl Connection {
     ) -> Result<Sent, CallError> {
         let stage = Stage::Call(tool);
         let params = CallToolRequestParams::new(tool.name()).with_arguments(arguments.clone());
-        let window = self.config.attach_wait;
         let mut slot = self.lock_live(stage).await?;
         let (peer, process, waiting) = loop {
             let live = self.ensure(&mut slot).await?;
             if tool == StudioTool::ExecuteLuau
                 && let Some(sid) = studio_id
                 && !waited_on.is_some_and(|waited_on| Arc::ptr_eq(waited_on, &live.process))
-                && live
-                    .process
-                    .may_not_be_attached(sid, Instant::now(), window)
+                && live.process.may_not_be_attached(sid, Instant::now())
             {
                 return Ok(Sent::NotAttached(Arc::clone(&live.process)));
             }
@@ -656,7 +682,10 @@ impl Connection {
                 if let Some(sid) = studio_id
                     && kind != ReplyKind::NoStudioConnected
                 {
-                    process.attached(sid, !crate::errors::studio_gone(kind));
+                    process.attached(sid);
+                    if !crate::errors::studio_gone(kind) {
+                        self.shared.heard_from(sid);
+                    }
                 }
                 return Ok(Sent::Answered(Answer {
                     reply,
@@ -705,7 +734,7 @@ impl Connection {
             Self::stop(Some(live), Duration::ZERO).await;
         });
         {
-            let mut given_up = self.given_up.lock();
+            let mut given_up = self.shared.given_up();
             given_up.endings.retain(|ending| !ending.is_finished());
             given_up.endings.push(ending);
         }
@@ -718,7 +747,7 @@ impl Connection {
     /// Since when no server that was given up on has been running; `None` while one is. Until then
     /// a call that ran out of time there may still be on its way to Studio.
     pub(crate) fn quiet_since(&self) -> Option<Instant> {
-        let given_up = self.given_up.lock();
+        let given_up = self.shared.given_up();
         (given_up.running == 0).then_some(given_up.quiet_since)
     }
 
@@ -738,7 +767,7 @@ impl Connection {
             self.config.shutdown_grace
         };
         let report = Self::stop(live, grace).await;
-        let endings = std::mem::take(&mut self.given_up.lock().endings);
+        let endings = std::mem::take(&mut self.shared.given_up().endings);
         for ending in endings {
             let _ = ending.await;
         }
@@ -935,7 +964,7 @@ impl Connection {
             server,
             contract: self.check(&tools),
             list_changed,
-            process: Arc::new(Process::new(&self.given_up)),
+            process: Arc::new(Process::new(&self.shared)),
         })
     }
 
@@ -1115,9 +1144,9 @@ mod tests {
 
     #[test]
     fn a_server_given_up_on_takes_no_more_calls_and_counts_until_it_has_gone() {
-        let given_up = Arc::new(GivenUp::new());
-        let running = || given_up.lock().running;
-        let process = Arc::new(Process::new(&given_up));
+        let shared = Arc::new(Shared::new(Duration::ZERO));
+        let running = || shared.given_up().running;
+        let process = Arc::new(Process::new(&shared));
         let waiting = Waiting::on(&process).expect("a call goes out");
         // Two calls can run out of time together.
         process.give_up();
@@ -1129,7 +1158,7 @@ mod tests {
         process.ended();
         assert_eq!(running(), 0);
         // A call can hear that its server has gone after another one has cleared it away.
-        let gone = Process::new(&given_up);
+        let gone = Process::new(&shared);
         gone.ended();
         gone.give_up();
         assert_eq!(running(), 0);
@@ -1137,19 +1166,49 @@ mod tests {
 
     #[test]
     fn an_answer_is_judged_by_when_it_was_asked() {
-        let window = Duration::from_secs(5);
-        let process = Process::new(&Arc::new(GivenUp::new()));
+        let shared = Arc::new(Shared::new(Duration::from_secs(5)));
+        let process = Arc::new(Process::new(&shared));
         let before = Instant::now();
-        assert!(process.may_not_be_attached("s", before, window));
+        assert!(process.may_not_be_attached("s", before));
         std::thread::sleep(Duration::from_millis(2));
-        process.attached("s", false);
+        process.attached("s");
         // Asked before the Studio was first seen: it may not have been there yet. Not so later.
-        assert!(process.may_not_be_attached("s", before, window));
-        assert!(!process.may_not_be_attached("s", Instant::now(), window));
-        assert!(process.may_not_be_attached("other", Instant::now(), window));
-        // Past the window, a Studio that isn't there is gone.
-        let later = process.started + window;
-        assert!(!process.may_not_be_attached("other", later, window));
+        assert!(process.may_not_be_attached("s", before));
+        assert!(!process.may_not_be_attached("s", Instant::now()));
+        assert!(process.may_not_be_attached("other", Instant::now()));
+        // Past its time to attach, a Studio that isn't there is gone.
+        let later = process.started + shared.attach_wait;
+        assert!(!process.may_not_be_attached("other", later));
+    }
+
+    #[test]
+    fn a_studio_heard_from_since_an_answer_was_asked_isnt_gone_for_it() {
+        let shared = Arc::new(Shared::new(Duration::ZERO));
+        let answer = |text: &str, asked| Answer {
+            reply: ToolReply {
+                is_error: true,
+                text: text.into(),
+            },
+            process: Arc::new(Process::new(&shared)),
+            asked,
+        };
+        let texts = [
+            "No Roblox Studio instances are connected.",
+            "The requested `studio_id` is not connected.",
+        ];
+        let before = Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        for text in texts {
+            assert!(!answer(text, before).may_have_missed("s"), "{text}");
+        }
+        // Through whichever server.
+        shared.heard_from("s");
+        std::thread::sleep(Duration::from_millis(2));
+        for text in texts {
+            assert!(answer(text, before).may_have_missed("s"), "{text}");
+            assert!(!answer(text, Instant::now()).may_have_missed("s"), "{text}");
+            assert!(!answer(text, before).may_have_missed("other"), "{text}");
+        }
     }
 
     #[test]

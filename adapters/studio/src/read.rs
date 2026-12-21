@@ -40,6 +40,7 @@ use serde_json::{Map, Value, json};
 
 use crate::StudioAdapter;
 use crate::agent::AgentRevisions;
+use crate::connection::{Answer, deadline};
 use crate::contract::Feature;
 use crate::diff::{self, Changed};
 use crate::errors::{self, ReplyContext, ReplyKind};
@@ -461,10 +462,10 @@ impl StudioAdapter {
         Ok((output, warnings))
     }
 
-    /// Looks at the instance at `path`, again if another agent's read or edit of it was recorded
-    /// meanwhile, since what this look saw may be older than that (decision 0014 rule 3). One
-    /// overtaken [`LOOKS`] times answers with what was recorded last: it was recorded while this
-    /// read ran, so it is as good an answer as another look.
+    /// Looks at the instance at `path`, again if something newer than what this look saw was
+    /// recorded meanwhile (decision 0014 rule 3). One overtaken [`LOOKS`] times answers with what
+    /// was recorded last: it was recorded while this read ran, so it is as good an answer as
+    /// another look.
     async fn look(&self, studio_id: &str, path: &str) -> Result<Look<'_>, OperationError> {
         let mut looks = 0;
         loop {
@@ -473,18 +474,27 @@ impl StudioAdapter {
             let mark = self.revisions().mark();
             let mut instance = self.inspect(studio_id, path).await?;
             self.confirm_unique(studio_id, &instance).await?;
-            let key = key_of(
+            let mut key = key_of(
                 instance.unique_id.as_deref(),
                 &instance.path,
                 &instance.class,
             );
             let revisions = self.revisions();
-            if revisions.overtaken(studio_id, &key, mark) {
+            let (at, seen) = (&instance.path, &instance.properties);
+            if let Some((newer, recorded)) = revisions.newer(studio_id, &key, at, seen, mark) {
                 if looks < LOOKS {
                     continue;
                 }
-                let recorded = revisions.current(studio_id, &key).expect("overtaken");
-                instance.properties = Map::clone(&recorded.baseline);
+                key = newer;
+                instance = Inspected {
+                    unique_id: match &key {
+                        InstanceKey::UniqueId(uid) => Some(uid.clone()),
+                        InstanceKey::PathClass { .. } => None,
+                    },
+                    path: recorded.path,
+                    class: recorded.class,
+                    properties: Map::clone(&recorded.baseline),
+                };
             }
             return Ok(Look {
                 instance,
@@ -669,12 +679,12 @@ impl StudioAdapter {
         path: &str,
         args: Map<String, Value>,
     ) -> Result<String, OperationError> {
-        let reply = self
+        let answer = self
             .connection()
             .call(tool, args)
             .await
             .map_err(|e| errors::from_call_error(&e))?;
-        self.reply_text(tool, studio_id, path, reply)
+        self.reply_text(tool, studio_id, path, answer)
     }
 
     /// A read tool's reply as text, or the error it stands for, dropping the Studio's baselines
@@ -684,19 +694,29 @@ impl StudioAdapter {
         tool: StudioTool,
         studio_id: &str,
         path: &str,
-        reply: crate::ToolReply,
+        answer: Answer,
     ) -> Result<String, OperationError> {
         let cx = ReplyContext {
             studio_id: Some(studio_id),
             path: Some(path),
         };
-        if let Some(e) = errors::from_reply(tool, &reply, cx) {
-            if errors::studio_gone(errors::reply_kind(&reply)) {
-                self.revisions().drop_studio(studio_id);
-            }
+        if let Some(e) = errors::from_reply(tool, &answer.reply, cx) {
+            self.drop_if_gone(&answer, studio_id);
             return Err(e);
         }
-        Ok(reply.text)
+        Ok(answer.reply.text)
+    }
+
+    /// Drops the Studio's baselines when `answer` says that it isn't there (0007 rule 6), unless
+    /// the answer may only have missed it (decision 0014 rule 2). Asked and dropped under one hold
+    /// of the revisions lock: whoever hears from the Studio records it after that.
+    pub(crate) fn drop_if_gone(&self, answer: &Answer, studio_id: &str) {
+        if errors::studio_gone(errors::reply_kind(&answer.reply)) {
+            let mut revisions = self.revisions();
+            if !answer.may_have_missed(studio_id) {
+                revisions.drop_studio(studio_id);
+            }
+        }
     }
 
     pub(crate) async fn inspect(
@@ -718,16 +738,34 @@ impl StudioAdapter {
         path: &str,
     ) -> Result<Option<Inspected>, OperationError> {
         let tool = StudioTool::InspectInstance;
-        let reply = self
+        let answer = self
             .connection()
             .call(tool, inspect_args(studio_id, path))
             .await
             .map_err(|e| errors::from_call_error(&e))?;
-        if errors::reply_kind(&reply) == ReplyKind::InstanceNotFound {
+        if errors::reply_kind(&answer.reply) == ReplyKind::InstanceNotFound {
             return Ok(None);
         }
-        let text = self.reply_text(tool, studio_id, path, reply)?;
+        let text = self.reply_text(tool, studio_id, path, answer)?;
         parse_inspect(&text, studio_id, path).map(Some)
+    }
+
+    /// [`Self::inspect`], and once more, on a new server, if the server went away under it. Calls
+    /// share it, so another agent's call may have taken it down (decision 0014 rule 2).
+    pub(crate) async fn inspect_through(
+        &self,
+        studio_id: &str,
+        path: &str,
+    ) -> Result<Inspected, OperationError> {
+        let seen = self.inspect(studio_id, path).await;
+        let least = self.connection().config().min_call_time;
+        let again = seen.as_ref().is_err_and(errors::connection_broke)
+            && !self.connection().is_stopping()
+            && deadline::time_left().is_none_or(|left| left >= least);
+        if again {
+            return self.inspect(studio_id, path).await;
+        }
+        seen
     }
 
     /// Confirms with `search_game_tree` that the instance's path names exactly one instance

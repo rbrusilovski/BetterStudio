@@ -300,7 +300,7 @@ impl StudioAdapter {
     /// rule 3), or older than Studio's attaching to a new server (decision 0010 rule 11).
     async fn list_instances(&self) -> ProbePart<Vec<StudioInstance>> {
         let tool = StudioTool::ListRobloxStudios;
-        let answer = match self.connection().ask(tool, Map::new()).await {
+        let answer = match self.connection().call(tool, Map::new()).await {
             Ok(answer) => answer,
             Err(e) => return ProbePart::err(errors::from_call_error(&e)),
         };
@@ -311,9 +311,8 @@ impl StudioAdapter {
         let Some(list) = parse_studios(&reply.text) else {
             return ProbePart::err(errors::unexpected_reply(tool, reply, "a list of Studios"));
         };
-        let window = self.connection().config().attach_wait;
         self.revisions().retain_studios(|sid| {
-            list.iter().any(|s| s.studio_id == sid) || answer.may_have_missed(sid, window)
+            list.iter().any(|s| s.studio_id == sid) || answer.may_have_missed(sid)
         });
         ProbePart::ok(list)
     }
@@ -326,25 +325,24 @@ impl StudioAdapter {
             ("datamodel_type".to_string(), json!("Edit")),
             ("code".to_string(), json!(PROBE_LUAU)),
         ]);
-        let reply = match self.connection().call(tool, args).await {
-            Ok(r) => r,
+        let answer = match self.connection().call(tool, args).await {
+            Ok(answer) => answer,
             Err(e) => return ProbePart::err(errors::from_call_error(&e)),
         };
+        let reply = &answer.reply;
         let cx = ReplyContext {
             studio_id: Some(studio_id),
             path: None,
         };
-        if let Some(e) = errors::from_reply(tool, &reply, cx) {
-            if errors::studio_gone(errors::reply_kind(&reply)) {
-                self.revisions().drop_studio(studio_id);
-            }
+        if let Some(e) = errors::from_reply(tool, reply, cx) {
+            self.drop_if_gone(&answer, studio_id);
             return ProbePart::err(e);
         }
         let parsed: Option<Map<String, Value>> = serde_json::from_str(&reply.text).ok();
         let Some(v) = parsed.filter(|v| v.get("template") == Some(&json!("probe/1"))) else {
             return ProbePart::err(errors::unexpected_reply(
                 tool,
-                &reply,
+                reply,
                 "the probe template's answer",
             ));
         };

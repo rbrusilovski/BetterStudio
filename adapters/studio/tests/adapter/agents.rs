@@ -550,6 +550,7 @@ async fn agents_an_edits_readback_that_a_read_overtook_is_made_again() {
     };
     let (edited, seen) = tokio::join!(write(&a, &one, &edit, None), beside);
     assert_eq!(changed(&seen)[0].0, "Color");
+    assert_eq!(log.count(INSPECT), 6, "A looked again");
     let after = landed(&edited);
     let kept = a.revisions().current(STUDIO, &key()).unwrap().clone();
     assert_eq!(kept.revision, after);
@@ -731,5 +732,138 @@ async fn a_look_from_before_an_edit(dropped: bool) {
         assert_eq!(seen.properties["Transparency"].as_f64(), Some(0.0));
     }
     assert_eq!(warnings.len(), 1, "still in doubt: {warnings:?}");
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn agents_a_look_at_a_part_that_was_made_again_doesnt_bring_the_old_one_back() {
+    // Rule 3: agent A's look finds a part and is answered late. Meanwhile the part is deleted and
+    // made again, and agent B reads the new one at that path. A's look is the older of the two:
+    // recorded, it would make BetterStudio forget the part that is there.
+    let log = LogDir::new();
+    let a = adapter("write_recreated,answer_late=1:inspect_instance:cue", &log);
+    let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
+    let beside = async {
+        inspects(&log, 1).await;
+        let new = read(&a, &two).await;
+        log.cue();
+        new
+    };
+    let (seen, new) = tokio::join!(read(&a, &one), beside);
+    assert_eq!(seen.unique_id, new.unique_id, "A looked again");
+    assert_eq!(seen.revision, new.revision);
+    landed(&write(&a, &two, &transparency(0.5), None).await);
+    assert_eq!(a.revisions().len(), 1);
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn agents_a_look_that_saw_a_value_taken_back_since_looks_again() {
+    // Rule 3: a person tries another Transparency while agent A looks, and takes it back. Agent B's
+    // later look finds what is recorded already. A's is the older one all the same: recorded, it
+    // would be a change that isn't there any more, and B's next edit would be refused for it.
+    let log = LogDir::new();
+    let scenario = format!(
+        "normal,answer_late=2:inspect_instance:cue,person_edit_at=2:{ROUND_TRIP}:Transparency=0.7,\
+         person_edit_at=3:{ROUND_TRIP}:Transparency=0"
+    );
+    let a = adapter(&scenario, &log);
+    let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
+    let first = read(&a, &two).await.revision;
+    let beside = async {
+        inspects(&log, 2).await;
+        read(&a, &two).await;
+        log.cue();
+    };
+    let (seen, ()) = tokio::join!(read(&a, &one), beside);
+    assert_eq!(seen.properties["Transparency"].as_f64(), Some(0.0));
+    assert_eq!(history(&a), [first], "no revision for the other value");
+    assert_eq!(log.count(INSPECT), 4, "A looked again");
+    landed(&write(&a, &two, &transparency(0.5), None).await);
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn agents_an_edits_readback_whose_server_goes_away_is_made_again() {
+    // Rule 2: calls share the server, so another agent's call can take it down under an edit's
+    // readback, too. The edit looks once more, on a new one, and is verified after all.
+    let log = LogDir::new();
+    // Calls 1 and 2: the read. 3: the edit's check. 4: its template. 5: its readback.
+    let config = world_config("normal,die_on_call=5", &log, Duration::from_secs(5));
+    let a = StudioAdapter::new(config);
+    let one = AgentRevisions::new();
+    read(&a, &one).await;
+    let edited = write(&a, &one, &transparency(0.5), None).await;
+    landed(&edited);
+    assert_eq!(edited.changes[0].state, ChangeState::Verified);
+    assert_eq!(log.count(LUAU_WRITE), 1);
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn agents_an_edit_whose_readback_is_lost_leaves_what_a_read_found_since() {
+    // Rule 3, for an edit: A's edit lands, and its readback never comes. Meanwhile a person sets the
+    // same property again, and agent B's read records that. What A wrote is older. A's result has no
+    // revision and says to read; recorded, it would be a value that Studio doesn't have.
+    use betterstudio_adapter_studio::connection::deadline;
+    let log = LogDir::new();
+    let scenario = format!(
+        "normal,never_answer=4:inspect_instance,person_edit_at=5:{ROUND_TRIP}:Transparency=0.9"
+    );
+    let mut config = world_config(&scenario, &log, Duration::from_secs(20));
+    config.min_call_time = Duration::from_millis(100);
+    config.recovery_budget = Duration::from_secs(1);
+    let a = StudioAdapter::new(config);
+    let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
+    read(&a, &one).await;
+    read(&a, &two).await;
+    let edit = transparency(0.5);
+    let end = Instant::now() + Duration::from_secs(3);
+    let beside = async {
+        inspects(&log, 4).await;
+        read(&a, &two).await
+    };
+    let (edited, seen) = tokio::join!(deadline::within(end, write(&a, &one, &edit, None)), beside);
+    assert_eq!(seen.properties["Transparency"], json!(0.9));
+    assert_eq!(edited.changes[0].state, ChangeState::Synced, "{edited:#?}");
+    assert_eq!(edited.revision_after, None, "{edited:#?}");
+    let kept = a.revisions().current(STUDIO, &key()).unwrap().clone();
+    assert_eq!(kept.revision, seen.revision);
+    assert_eq!(kept.baseline["Transparency"], json!(0.9), "as B saw it");
+    // A hasn't seen 0.9, so an edit that names no revision stops there.
+    let report = conflict(&write(&a, &one, &transparency(0.25), None).await);
+    assert_eq!(report.properties[0].live, Some(json!(0.9)));
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn agents_an_edit_of_a_part_that_moved_forgets_nothing_that_was_read_since() {
+    // Rule 3, for an edit: a person renames the part while A's template is on its way, and agent B
+    // reads it under its new name. Studio then refuses A's template, since nothing is at the old
+    // path. What B has read is newer than that, so it stays, and B can edit.
+    const RENAMED: &str = "Workspace.FixtureLab.Renamed";
+    let log = LogDir::new();
+    let scenario = format!("normal,work_late=1:execute_luau:cue,renamed={ROUND_TRIP}:{RENAMED}");
+    let a = adapter(&scenario, &log);
+    let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
+    read(&a, &one).await;
+    let edit = transparency(0.5);
+    let beside = async {
+        logged(&log, "tools/call execute_luau", 1).await;
+        let seen = read_at(&a, &two, RENAMED).await;
+        log.cue();
+        seen
+    };
+    let (refused, seen) = tokio::join!(write(&a, &one, &edit, None), beside);
+    let report = conflict(&refused);
+    assert_eq!(report.reason, ConflictReason::InstanceReplaced);
+    assert_eq!(report.cause.as_deref(), Some("not_found"));
+    let request = SetPropertiesRequest {
+        path: RENAMED.into(),
+        ..transparency(0.25)
+    };
+    let arrival = a.arrive(STUDIO, RENAMED, &two);
+    let theirs = a.set_properties_for(&request, Some(&seen.revision), &arrival, false);
+    landed(&theirs.await);
     a.shutdown().await;
 }

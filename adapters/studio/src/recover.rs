@@ -182,16 +182,7 @@ impl StudioAdapter {
             }
             let t0 = Instant::now();
             let mark = self.revisions().mark();
-            let mut read = self.inspect(target.studio_id, target.path).await;
-            if let Err(e) = &read
-                && crate::errors::connection_broke(e)
-                && !self.connection().is_stopping()
-                && deadline::time_left().is_none_or(|left| left >= config.min_call_time)
-            {
-                // The server went away under it, perhaps because of another agent's call. Looking
-                // changes nothing, and the next call starts a new one.
-                read = self.inspect(target.studio_id, target.path).await;
-            }
+            let read = self.inspect_through(target.studio_id, target.path).await;
             let readback_ms = Some(t0.elapsed().as_millis() as u64);
             let now = match read {
                 Ok(now) => now,

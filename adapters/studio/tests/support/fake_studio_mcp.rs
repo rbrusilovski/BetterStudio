@@ -47,7 +47,8 @@
 //!   waits `n` ms before answering) and `attach_after_ms=<n>` (every process answers as with
 //!   `no_studio_connected` for its first `n` ms: Studio attaching late to a new server, as the
 //!   macOS live run's step 3 saw, decision 0010 rule 11), or `attach_on_cue` (every process but the
-//!   first answers so until the test gives its first cue). For roadmap 1.11, a scenario may add
+//!   first answers so until the test gives its first cue), and `die_on=<tool>` (every process
+//!   exits when it is asked for that tool). For roadmap 1.11, a scenario may add
 //!   `person_edit_at=<n>:<path>:<property>=<value>` (repeatable): a person sets that property of
 //!   the instance at `path` in the world just before the server answers that path's `n`th
 //!   `inspect_instance` in this process, counted from 1, and the fake logs `person edited <path>
@@ -67,8 +68,9 @@
 //!   on. For both, `cue` in place of `<ms>` waits for the test instead of the clock:
 //!   the first such call goes on once the file `<log>.cue` holds one byte, the second at two, and
 //!   so on. `slow_start_ms=<n>` waits before it answers `initialize`, and `two_studios` lists a
-//!   second Studio, `<studio-id-2>`, that answers from the same world. A scenario may
-//!   add sync options after commas (roadmap 1.6, see below):
+//!   second Studio, `<studio-id-2>`, that answers from the same world.
+//!   `renamed=<path>:<new path>`: a person renames that instance just before the fake first inspects
+//!   the new path. A scenario may add sync options after commas (roadmap 1.6, see below):
 //!   `sync_delay_ms=<n>`, `sync_on_cue`, `sync_never`, `studio_edit=<path>` (repeatable),
 //!   `studio_edit_at=<n>:<path>` (repeatable), `script_read_fail_from=<n>`,
 //!   `script_read_missing` (the tool is absent from the tool list) and
@@ -839,6 +841,9 @@ impl Fake {
             .map(|t| t.lines().filter(|l| l.starts_with("tools/call ")).count())
             .unwrap_or(0);
         self.off_for_this_call = self.options.no_studio_connected_on_call == Some(calls);
+        if self.options.die_on.as_deref() == Some(tool.as_str()) {
+            return false;
+        }
         if self.options.die_on_call == Some(calls) && !self.logged("died") {
             self.log("died");
             return false;
@@ -1027,7 +1032,7 @@ impl Fake {
                 let mut list: Value = serde_json::from_str(&text).unwrap();
                 let studios = list["studios"].as_array_mut().unwrap();
                 studios.push(studios[0].clone());
-                studios[1]["studio_id"] = json!(STUDIO_ID_2);
+                studios[1]["id"] = json!(STUDIO_ID_2);
                 return (false, list.to_string());
             }
             return (false, text);
@@ -1117,6 +1122,12 @@ impl Fake {
                 format!("Error: Could not find any instances at path '{path}'"),
             )
         };
+        if let Some((from, to)) = &self.options.renamed
+            && path == to
+            && let Some(part) = self.world.remove(from)
+        {
+            self.world.insert(to.clone(), part);
+        }
         let Some((found, _)) = self.find(path) else {
             return not_found();
         };
@@ -1449,6 +1460,10 @@ struct Options {
     attach_on_cue: bool,
     /// `two_studios` (roadmap 1.10).
     two_studios: bool,
+    /// `die_on=<tool>` (roadmap 1.10).
+    die_on: Option<String>,
+    /// `renamed=<path>:<new path>` (roadmap 1.10).
+    renamed: Option<(String, String)>,
     /// `person_edit_at=<n>:<path>:<property>=<value>` (roadmap 1.11): (n, path, property, value).
     person_edits_at: Vec<(usize, String, String, Value)>,
     /// `answer_late` and `never_answer` (roadmap 1.10): (n, what to do with that answer).
@@ -1491,6 +1506,11 @@ impl Options {
                 options.attach_on_cue = true;
             } else if part == "two_studios" {
                 options.two_studios = true;
+            } else if let Some(tool) = part.strip_prefix("die_on=") {
+                options.die_on = Some(tool.into());
+            } else if let Some(paths) = part.strip_prefix("renamed=") {
+                let (from, to) = paths.split_once(':').expect("renamed=<path>:<new path>");
+                options.renamed = Some((from.into(), to.into()));
             } else if part == "sync_on_cue" {
                 options.sync_on_cue = true;
             } else if part == "sync_never" {

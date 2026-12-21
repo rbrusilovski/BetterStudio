@@ -655,17 +655,10 @@ const R_INSPECT_CALL: usize = 5;
 /// Write A (Transparency 0.5 under `write_applies_then_hangs`, so its template applies and
 /// never answers) is cut off after its Studio's baselines were dropped while A held its claim
 /// (re-review should-fix 1, decision 0010 rule 11): A claims the instance (`begin_write`) and
-/// sends its template, and before Studio gets to it a `studio.read` R of the same path gets a
-/// studio-gone reply and drops the Studio. A's `cut_off` then finds no baseline and puts its
-/// record on the lost list as `studio_gone`.
-///
-/// The timing comes from real calls only. The fake works on one call at a time, in the order
-/// they came, and `slow_reply_ms` makes each take 200 ms. A read X of another path, A and R are
-/// polled in that order, so their inspects arrive in that order; the 5th `tools/call` is R's,
-/// answered as with Studio's MCP server off for one call (`no_studio_connected_on_call`). A has
-/// its answer 200 ms before R does, so it claims the instance and sends its template while R's is
-/// being worked out. The log order and R's error are checked, so a change in the order fails
-/// here, not later.
+/// sends its template. Then a `studio.read` R of the same path is answered as with Studio's MCP
+/// server off for one call (`no_studio_connected_on_call`), and drops the Studio: nothing has been
+/// heard from it since R was sent. A's `cut_off` then finds no baseline and puts its record on the
+/// lost list as `studio_gone`.
 ///
 /// `restart` is the restart option for A's recovery readback, in the fake's next process.
 async fn cut_off_after_its_baseline_went(
@@ -673,27 +666,23 @@ async fn cut_off_after_its_baseline_went(
 ) -> (StudioAdapter, LogDir, OperationResult) {
     let log = LogDir::new();
     let a = adapter(
-        &format!(
-            "write_applies_then_hangs,{restart},slow_reply_ms=200,no_studio_connected_on_call={R_INSPECT_CALL}"
-        ),
+        &format!("write_applies_then_hangs,{restart},no_studio_connected_on_call={R_INSPECT_CALL}"),
         &log,
         Duration::from_secs(30),
     );
     let (first, _) = read(&a).await;
-    let other = ReadRequest {
-        since_revision: None,
-        studio_id: STUDIO.into(),
-        path: "Workspace.Baseplate".into(),
-        properties: None,
-    };
     let half = transparency(0.5);
     let same = read_request(STUDIO);
-    let (x, write, r) = tokio::join!(
-        a.read_reporting(&other),
+    let read_r = async {
+        while log.count(LUAU_WRITE) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        a.read_reporting(&same).await
+    };
+    let (write, r) = tokio::join!(
         a.set_properties(&half, Some(&first.revision), false),
-        a.read_reporting(&same),
+        read_r,
     );
-    assert!(x.is_ok(), "{x:?}");
     let gone = r.expect_err("R found the Studio gone");
     assert_eq!(gone.code, ErrorCode::NotConnected, "{gone:?}");
     assert_eq!(
@@ -702,24 +691,15 @@ async fn cut_off_after_its_baseline_went(
         "{gone:?}"
     );
     let lines = log.lines();
-    let sent = lines
-        .iter()
-        .position(|l| l == LUAU_WRITE)
-        .expect("A's template was sent");
-    let calls: Vec<&str> = lines[..sent]
-        .iter()
-        .filter_map(|l| l.strip_prefix("tools/call "))
-        .collect();
+    let calls = lines.iter().filter_map(|l| l.strip_prefix("tools/call "));
     assert_eq!(
-        calls,
+        calls.take(R_INSPECT_CALL).collect::<Vec<_>>(),
         [
             "inspect_instance", // the first read
             "search_game_tree", // its uniqueness check
-            "inspect_instance", // X
             "inspect_instance", // A's check before its claim
-            "inspect_instance", // R: Studio gone, the Studio's baselines dropped
-            "search_game_tree", // X
             "execute_luau",     // A's template, sent while A held its claim
+            "inspect_instance", // R: Studio gone, the Studio's baselines dropped
         ],
         "{lines:?}"
     );
@@ -812,10 +792,11 @@ async fn in_doubt_a_write_isnt_said_not_to_have_landed_while_its_server_still_ru
     // 0010 rule 10 with 0014 rule 2: A's write runs out of time before Studio has got to it. Its
     // server is given up on but stays, because B still waits on it, and may yet hand the write to
     // Studio. So however long ago the write was cut off, a read that finds the old value settles
-    // nothing. Once B has its answer the server goes, and `settle_after` later a read can say it.
+    // nothing. Once B has its answer the server goes, and `settle_after` later, not before, a read
+    // can say it.
     use betterstudio_adapter_studio::connection::deadline;
     let log = LogDir::new();
-    let settle_after = Duration::from_millis(200);
+    let settle_after = Duration::from_secs(1);
     // B's is the 6th inspect, so that the next server, which counts from 1, holds none back.
     let scenario = "normal,answer_late=6:inspect_instance:cue,work_late=1:execute_luau:cue";
     let mut config = world_config(scenario, &log, Duration::from_secs(20));
@@ -849,9 +830,10 @@ async fn in_doubt_a_write_isnt_said_not_to_have_landed_while_its_server_still_ru
     };
     let (b, ()) = tokio::join!(b_waits, rest);
     b.expect("B's answer, from the server given up on");
+    assert!(read(&a).await.0.settled.is_none(), "it has only just gone");
     let until = std::time::Instant::now() + Duration::from_secs(10);
     let settled = loop {
-        tokio::time::sleep(settle_after).await;
+        tokio::time::sleep(settle_after / 4).await;
         if let Some(settled) = read(&a).await.0.settled {
             break settled;
         }
