@@ -50,10 +50,18 @@ impl LogDir {
     /// `cue`, or `sync_on_cue`, holds back in the fake.
     pub fn cue(&self) {
         use std::io::Write as _;
-        let cue = format!("{}.cue", self.path().display());
         let mut cues = std::fs::OpenOptions::new();
-        let mut cues = cues.create(true).append(true).open(cue).unwrap();
+        let mut cues = cues.create(true).append(true).open(self.cues()).unwrap();
         cues.write_all(b"!").unwrap();
+    }
+
+    /// Forgets the cues given so far: a server started later waits for its first one again.
+    pub fn take_cues_back(&self) {
+        std::fs::remove_file(self.cues()).expect("a cue was given");
+    }
+
+    fn cues(&self) -> PathBuf {
+        PathBuf::from(format!("{}.cue", self.path().display()))
     }
 
     /// The world file a fake started with [`fake_args_with_state`] keeps (roadmap 1.7).

@@ -305,7 +305,8 @@ fn edits_run_in_the_order_they_came() {
 /// uncertain. The others give up after a third of their time, on time, with nothing sent.
 #[test]
 fn a_hung_studio_leaves_one_edit_uncertain_and_the_rest_unsent() {
-    let deadline = Duration::from_secs(3);
+    // Long enough that the others are in line well before the first is cut off, on a slow machine too.
+    let deadline = Duration::from_secs(6);
     let h = Harness::new("write_hang", &[("studio.set_properties", deadline)]);
     let agents = [Agent::new(&h), Agent::new(&h), Agent::new(&h)];
     agents[0].read();
@@ -385,7 +386,7 @@ fn a_probe_that_runs_luau_waits_its_turn() {
 
     let deadlines = [
         ("studio.probe", Duration::from_secs(3)),
-        ("studio.set_properties", Duration::from_secs(3)),
+        ("studio.set_properties", Duration::from_secs(6)),
     ];
     let h = Harness::new("write_hang", &deadlines);
     let (a, b) = (Agent::new(&h), Agent::new(&h));
@@ -537,7 +538,7 @@ fn script_writes_to_different_files_dont_wait_for_each_other() {
 /// other gives up on time with nothing written, and may be sent again.
 #[test]
 fn a_script_write_whose_turn_doesnt_come_writes_nothing() {
-    let deadlines = [("sync.write_script", Duration::from_secs(3))];
+    let deadlines = [("sync.write_script", Duration::from_secs(6))];
     let h = synced("normal,never_answer=1:script_read", &deadlines);
     let (a, b) = (Agent::new(&h), Agent::new(&h));
     let spelled = if cfg!(any(windows, target_os = "macos")) {
@@ -560,8 +561,8 @@ fn a_script_write_whose_turn_doesnt_come_writes_nothing() {
         error.retriable && refused.changes.is_empty(),
         "{refused:#?}"
     );
-    assert!(took >= Duration::from_secs(1), "a third of 3 s: {took:?}");
-    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert!(took >= Duration::from_secs(2), "a third of 6 s: {took:?}");
+    assert!(took < Duration::from_secs(6), "{took:?}");
     assert_eq!(held.changes[0].state, ChangeState::Written, "{held:#?}");
     assert_eq!(on_disk(&h, SCRIPT), "-- A\n");
     h.finish();

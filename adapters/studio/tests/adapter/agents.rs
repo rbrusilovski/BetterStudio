@@ -544,6 +544,79 @@ async fn agents_an_edits_readback_that_a_read_overtook_is_made_again() {
 }
 
 #[tokio::test]
+async fn agents_an_edit_whose_readbacks_are_all_overtaken_records_only_what_it_wrote() {
+    // Rule 3, for an edit: each of its three readbacks is overtaken by a read of agent B's that finds
+    // another Color. The edit looks no further. It landed and gets its revision, and the Color
+    // recorded stays the one B saw last.
+    let log = LogDir::new();
+    let late = [4, 6, 8].map(|n| format!("answer_late={n}:inspect_instance:cue"));
+    let colours = [(5, "1;0;0"), (7, "0;1;0"), (9, "0;0;1")]
+        .map(|(n, c)| format!("person_edit_at={n}:{ROUND_TRIP}:Color={c}"));
+    let scenario = format!("normal,{},{}", late.join(","), colours.join(","));
+    let a = adapter(&scenario, &log);
+    let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
+    read(&a, &one).await;
+    read(&a, &two).await;
+    let edit = transparency(0.5);
+    let beside = async {
+        for n in [4, 6, 8] {
+            inspects(&log, n).await;
+            read(&a, &two).await;
+            log.cue();
+        }
+    };
+    let (edited, ()) = tokio::join!(write(&a, &one, &edit, None), beside);
+    let after = landed(&edited);
+    let kept = a.revisions().current(STUDIO, &key()).unwrap().clone();
+    assert_eq!(kept.revision, after);
+    assert_eq!(kept.baseline["Color"], json!("0, 0, 1"), "as B saw it last");
+    assert_eq!(kept.baseline["Transparency"], json!(0.5));
+    assert_eq!(log.count(INSPECT), 9, "never a fourth look");
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn agents_a_cut_off_edits_readback_that_a_read_overtook_isnt_recorded() {
+    // Rule 3, for a recovery (0010 rule 12): A's edit lands, but its answer never comes. A's
+    // readback, on a new server, finds it there, and is answered late. Meanwhile a person changes
+    // Color, and agent B's read records that, which settles A's edit too. A's readback is the older
+    // of the two: A hears that its edit landed, without a revision, and what B saw stays.
+    use betterstudio_adapter_studio::connection::deadline;
+    let log = LogDir::new();
+    // Each server counts from 1: only the new one gets as far as a third inspect.
+    let scenario = format!(
+        "write_applies_then_hangs,restart_same_id,answer_late=1:inspect_instance:cue,\
+         person_edit_at=3:{ROUND_TRIP}:Color=1;0;0"
+    );
+    let mut config = world_config(&scenario, &log, Duration::from_secs(20));
+    config.min_call_time = Duration::from_millis(100);
+    config.recovery_budget = Duration::from_secs(4);
+    let a = StudioAdapter::new(config);
+    let (one, two) = (AgentRevisions::new(), AgentRevisions::new());
+    log.cue();
+    read(&a, &one).await;
+    log.take_cues_back();
+    let edit = transparency(0.5);
+    let end = Instant::now() + Duration::from_secs(6);
+    let beside = async {
+        inspects(&log, 3).await;
+        assert!(read(&a, &two).await.settled.is_some(), "A's edit landed");
+        let seen = read(&a, &two).await;
+        log.cue();
+        seen
+    };
+    let (cut, seen) = tokio::join!(deadline::within(end, write(&a, &one, &edit, None)), beside);
+    assert_eq!(changed(&seen)[0].0, "Color");
+    assert_eq!(cut.changes[0].state, ChangeState::Verified, "{cut:#?}");
+    assert_eq!(cut.revision_after, None, "{cut:#?}");
+    assert_eq!(cut.warnings.len(), 1, "it says to read again: {cut:#?}");
+    let kept = a.revisions().current(STUDIO, &key()).unwrap().clone();
+    assert_eq!(kept.revision, seen.revision);
+    assert_eq!(kept.baseline["Color"], json!("1, 0, 0"), "as B saw it");
+    a.shutdown().await;
+}
+
+#[tokio::test]
 async fn agents_a_conflict_the_template_finds_keeps_what_a_read_recorded_since() {
     // Rule 3, for an edit: A's template is out when a person changes Transparency and agent B's
     // read records it. Then Studio gets to the template, which finds the change: A is refused. What
@@ -579,14 +652,27 @@ async fn agents_a_look_from_before_an_edit_doesnt_say_what_became_of_it() {
     // Studio doesn't get to before A runs out of time. B's look began before A's edit was cut off,
     // so that it saw 0.5 doesn't mean A's edit landed. B looks again, on a new server, and finds the
     // old value, too soon after to settle anything.
+    //
+    // The same when everything known of the Studio was dropped meanwhile (the 15th call says that no
+    // Studio is connected): then nothing tells B's look that it was overtaken, and A's edit waits on
+    // the lost list for a read to settle it.
+    for dropped in [false, true] {
+        a_look_from_before_an_edit(dropped).await;
+    }
+}
+
+async fn a_look_from_before_an_edit(dropped: bool) {
     use betterstudio_adapter_studio::connection::deadline;
     let log = LogDir::new();
     // The 6th and 7th inspect, so that the new server, which counts from 1, never gets there.
-    let scenario = format!(
+    let mut scenario = format!(
         "normal,person_edit_at=6:{ROUND_TRIP}:Transparency=0.5,\
          person_edit_at=7:{ROUND_TRIP}:Transparency=0,\
          answer_late=6:search_game_tree:cue,work_late=1:execute_luau:cue"
     );
+    if dropped {
+        scenario.push_str(",no_studio_connected_on_call=15");
+    }
     let mut config = world_config(&scenario, &log, Duration::from_secs(20));
     config.min_call_time = Duration::from_millis(100);
     config.recovery_budget = Duration::from_secs(1);
@@ -596,24 +682,33 @@ async fn agents_a_look_from_before_an_edit_doesnt_say_what_became_of_it() {
         read(&a, &one).await;
     }
     let edit = transparency(0.5);
-    let beside = async {
-        logged(&log, "tools/call search_game_tree", 6).await;
-        let end = Instant::now() + Duration::from_secs(3);
-        let cut = deadline::within(end, write(&a, &one, &edit, None)).await;
-        log.cue();
-        cut
-    };
     let request = ReadRequest {
         studio_id: STUDIO.into(),
         path: ROUND_TRIP.into(),
         properties: None,
         since_revision: None,
     };
+    let beside = async {
+        logged(&log, "tools/call search_game_tree", 6).await;
+        let end = Instant::now() + Duration::from_secs(3);
+        let gone = async {
+            if dropped {
+                logged(&log, "tools/call execute_luau", 1).await;
+                a.read_for(&request, &one).await.unwrap_err();
+            }
+        };
+        let write = deadline::within(end, write(&a, &one, &edit, None));
+        let (cut, ()) = tokio::join!(write, gone);
+        log.cue();
+        cut
+    };
     let (seen, cut) = tokio::join!(a.read_for(&request, &two), beside);
     assert_eq!(cut.changes[0].state, ChangeState::Unknown, "{cut:#?}");
     let (seen, warnings) = seen.expect("the read works");
     assert!(seen.settled.is_none(), "{:?}", seen.settled);
-    assert_eq!(seen.properties["Transparency"].as_f64(), Some(0.0));
+    if !dropped {
+        assert_eq!(seen.properties["Transparency"].as_f64(), Some(0.0));
+    }
     assert_eq!(warnings.len(), 1, "still in doubt: {warnings:?}");
     a.shutdown().await;
 }
