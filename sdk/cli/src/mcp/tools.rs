@@ -333,7 +333,15 @@ mod tests {
             descriptor("daemon.shutdown", 1, ChangesDaemon),
             descriptor("daemon.operations", 1, ReadOnly),
             descriptor("skills.list", 1, ReadOnly),
+            descriptor("evidence.list", 1, ReadOnly),
+            descriptor("evidence.inspect", 1, ReadOnly),
+            descriptor("evidence.prune", 1, ChangesProject),
         ];
+        let evidence: Vec<&str> = exposed(&list, Some("evidence"))
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(evidence, ["evidence.inspect", "evidence.list"]);
         let read = exposed(&list, Some("scene_read"));
         assert_eq!(read.len(), 1);
         assert_eq!(read[0].version.get(), 2);
@@ -345,6 +353,8 @@ mod tests {
             all,
             [
                 "daemon.operations",
+                "evidence.inspect",
+                "evidence.list",
                 "studio.read",
                 "studio.set_properties",
                 "sync.check",
@@ -357,6 +367,7 @@ mod tests {
             names,
             [
                 "project",
+                "evidence",
                 "scene_read",
                 "scene_change",
                 "script_change",
@@ -364,7 +375,7 @@ mod tests {
             ]
         );
         // script_change: only sync.write_script, with hints for a change nobody can undo here.
-        let script = &tools[3];
+        let script = &tools[4];
         let hints = script.annotations.clone().unwrap();
         assert_eq!(hints.read_only_hint, Some(false));
         assert_eq!(hints.destructive_hint, Some(true));

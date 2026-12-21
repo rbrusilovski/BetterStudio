@@ -57,7 +57,8 @@ pub fn instructions(read_only: bool) -> String {
     let mut text = String::from(
         "BetterStudio runs typed operations on this game project and its open Roblox Studio \
          place, through the BetterStudio daemon. Tools: `project` (the project, the daemon and \
-         what is tracked for sync; read-only), `scene_read` (probe and read the open Studio \
+         what is tracked for sync; read-only), `evidence` (BetterStudio's saved evidence of its \
+         changes, and whether each record still holds; read-only), `scene_read` (probe and read the open Studio \
          place; read-only), `scene_change` (change the open Studio place), `script_change` \
          (write a script file and wait for the project's sync tool to carry it into Studio) \
          and `describe_operation` (one operation's exact input and output schemas). Each family \
@@ -77,7 +78,7 @@ pub fn instructions(read_only: bool) -> String {
          that key, but it never sends a change to a restarted daemon: then the call reports \
          `not_connected`, the outcome is unknown, and details.readback holds a read of what is \
          there now (studio.read after scene_change, sync.check after script_change). Only \
-         read-only tools (`project`, `scene_read`, `describe_operation`) may simply be called \
+         read-only tools (`project`, `evidence`, `scene_read`, `describe_operation`) may simply be called \
          again. After a broken scene_change, call scene_read to see what happened before trying \
          the change again, and after a broken script_change, call sync.check.",
     );

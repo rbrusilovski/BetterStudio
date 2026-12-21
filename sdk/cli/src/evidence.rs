@@ -154,7 +154,13 @@ fn render_inspect(output: &Value) -> String {
             }
         }
         if let Some(note) = check["note"].as_str() {
-            line.push_str(&format!(" ({note})"));
+            let cut: String = note.chars().take(200).collect();
+            let dots = if note.chars().count() > 200 {
+                "\u{2026}"
+            } else {
+                ""
+            };
+            line.push_str(&format!(" ({cut}{dots})"));
         }
         lines.push(line);
     }
@@ -208,6 +214,16 @@ mod tests {
         });
         let text = render_inspect(&output);
         assert!(text.len() < 400, "{text}");
+        let noted = json!({
+            "record": {
+                "id": "ev-1", "result": "pass", "kind": "readback",
+                "recorded_at": "t", "operation": { "name": "op" },
+                "checks": [{ "name": "c", "result": "pass", "note": "y".repeat(500) }],
+                "tested": []
+            },
+            "freshness": { "state": "current", "reasons": [] }
+        });
+        assert!(render_inspect(&noted).len() < 400);
         assert!(text.ends_with("Now: CURRENT"));
     }
 }

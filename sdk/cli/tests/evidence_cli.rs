@@ -211,3 +211,25 @@ fn evidence_list_human_text_is_one_line_per_record_newest_first_with_a_last_line
     assert_eq!(envelope["output"]["total"], 2);
     daemon.stop();
 }
+
+#[test]
+fn evidence_list_with_an_unusable_store_exits_1_naming_the_file_not_the_folder() {
+    let env = Env::new();
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let p = arg(project.path());
+    // A folder where the store file should be.
+    std::fs::create_dir_all(project.path().join(".betterstudio").join("evidence.db")).unwrap();
+    for args in [
+        vec!["evidence", "list", "--project", &p],
+        vec!["evidence", "list", "--json", "--project", &p],
+    ] {
+        let run = env.cli(&args);
+        assert_eq!(run.code, 1, "{run:?}");
+        let all = format!("{}{}", run.stdout, run.stderr);
+        assert!(all.contains(".betterstudio/evidence.db"), "{run:?}");
+        let folder = project.path().to_string_lossy().to_string();
+        assert!(!all.contains(&folder), "no absolute path: {run:?}");
+    }
+    daemon.stop();
+}

@@ -462,6 +462,9 @@ mod tests {
             ("sync.check", ReadOnly, Some("project")),
             ("sync.write_script", ChangesProject, Some("script_change")),
             ("sync.delete_script", ChangesProject, None),
+            ("evidence.list", ReadOnly, Some("evidence")),
+            ("evidence.inspect", ReadOnly, Some("evidence")),
+            ("evidence.prune", ChangesProject, None),
             ("studio.probe", ReadOnly, Some("scene_read")),
             ("studio.read", ReadOnly, Some("scene_read")),
             (
