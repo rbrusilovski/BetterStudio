@@ -90,8 +90,8 @@
 //! writes: `{"project": "<folder>", "scripts": [{"studio_path": "ServerScriptService.X",
 //! "file": "src/X.server.luau", "class_name": "Script", "run_context": "Server",
 //! "enabled": true}]}` (`run_context` and `enabled` optional; a new `Script` without one is
-//! `Legacy`). It syncs once at start, then before every `inspect_instance`, `search_game_tree`
-//! and `script_read`: each mapped file's current bytes become its script's source, creating the
+//! `Legacy`). It syncs once at start, then before every `inspect_instance`, `search_game_tree`,
+//! `script_read` and `start_stop_play`: each mapped file's current bytes become its script's source, creating the
 //! script (and Folders above it) for a new file; a missing file leaves Studio as it was; an
 //! instance already at the path keeps its class. It reads only files inside `project`
 //! (relative names, no `..`, links followed and checked), and logs `sync refused <file>` for any
@@ -896,7 +896,7 @@ impl Fake {
         }
         if matches!(
             tool,
-            "inspect_instance" | "search_game_tree" | "script_read"
+            "inspect_instance" | "search_game_tree" | "script_read" | "start_stop_play"
         ) {
             // The sync tool moves files into Studio before Studio answers.
             self.sync_now(false);

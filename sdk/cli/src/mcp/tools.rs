@@ -19,7 +19,8 @@ use crate::op::effects_name;
 pub const FAMILIES: [(&str, &str); 5] = [
     (
         "project",
-        "What BetterStudio knows about this project, its daemon and its sync. Changes nothing.",
+        "What BetterStudio knows about this project, its daemon and its sync. Changes nothing. \
+         sync.read_script takes the script file's path in input.",
     ),
     (
         "scene_read",
@@ -31,7 +32,7 @@ pub const FAMILIES: [(&str, &str); 5] = [
         "scene_change",
         "Changes the open Roblox Studio place. Studio can undo a change; BetterStudio can't. \
          Read the instance with scene_read's studio.read first and pass the revision it returned \
-         as expected_revision, so a change made by anyone else since to a property the write \
+         as expected_revision (beside input, not in it), so a change made by anyone else since to a property the write \
          sets stops it (stale_revision, naming those properties); a change to other properties \
          doesn't, and the result says so in a warning. dry_run reports what would change and applies nothing. If the \
          daemon connection breaks mid-change, this server asks the same daemon for the result by \
@@ -41,12 +42,13 @@ pub const FAMILIES: [(&str, &str); 5] = [
     ),
     (
         "script_change",
-        "Writes a script file in this project's folder, then waits for the project's sync tool \
+        "Writes a script file in this project's folder (input: its path, and the whole new text \
+         as content), then waits for the project's sync tool \
          (Roblox Studio's Script Sync or Rojo, which the person runs) to carry it into the open \
          Studio place. It never writes Studio itself. Read the file's state with project's \
-         sync.check first and pass its revision as expected_revision; a script a person changed \
-         in Studio since stops the write (stale_revision); to write past it on purpose, read \
-         both sides with project's sync.read_script and pass its studio revision as \
+         sync.check first and pass its revision as expected_revision (beside input, not in it); a \
+         script a person changed in Studio since stops the write (stale_revision); to write past it on purpose, read \
+         both sides with project's sync.read_script and pass its studio revision as input's \
          expected_studio_revision. The result says how far the change \
          got: written (on disk), synced (Studio holds the text) or integrated (and the script \
          can run as mapped); never verified. A timeout is partially_applied: the file stays \
