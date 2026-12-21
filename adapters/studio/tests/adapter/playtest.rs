@@ -195,6 +195,54 @@ async fn a_person_whose_playtest_is_still_starting_keeps_it() {
 }
 
 /// The checks used the time up, so no start was sent: a playtest that runs there now is a person's.
+/// Late in a start Studio doesn't answer, and is listed by its name alone: no mode, and nothing that
+/// says it is a local file. A run asks again until it answers, and so does a probe, which is what a
+/// lost test run's answer attaches.
+#[tokio::test]
+async fn a_studio_that_doesnt_answer_while_a_playtest_starts_is_asked_again() {
+    for runs in [true, false] {
+        let log = LogDir::new();
+        // From the first process's start: 1.5 s in Edit, then 1.5 s without an answer.
+        let a = adapter("normal,playtest=starting,start_ms=3000", &log);
+        a.probe(None).await;
+        tokio::time::sleep(Duration::from_millis(1700)).await;
+        if runs {
+            let err = run(&a).await.unwrap_err();
+            assert_eq!(reason(&err), "playtest_running", "{err:?}");
+            assert_eq!(err.details.as_ref().unwrap()["mode"], "Play");
+        } else {
+            let report = a.probe(Some(STUDIO)).await;
+            let studio = &report.instances.value.as_ref().unwrap()[0];
+            assert_eq!(studio.mode.as_deref(), Some("Play"));
+            let tests = report.operations.last().unwrap();
+            assert_eq!(tests.reason, Some(UnavailableReason::Playing));
+        }
+        assert_eq!(log.count("asked to start"), 0);
+        assert_eq!(log.count("asked to stop"), 0);
+        a.shutdown().await;
+    }
+}
+
+/// One that never answers isn't called a real game, or a playtest: nobody can say.
+#[tokio::test]
+async fn a_studio_that_never_answers_is_said_to_be_busy() {
+    let log = LogDir::new();
+    let mut config = world_config("normal,playtest=silent", &log, Duration::from_secs(5));
+    config.attach_wait = Duration::from_secs(1);
+    let a = StudioAdapter::new(config);
+    let err = run(&a).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
+    assert_eq!(reason(&err), "studio_busy");
+    assert!(err.retriable);
+    let report = a.probe(Some(STUDIO)).await;
+    let tests = report.operations.last().unwrap();
+    assert_eq!(tests.reason, Some(UnavailableReason::Busy));
+    // The other operations go on as before: Studio answers those once it can.
+    assert_eq!(report.operations[1].status, Readiness::Ready);
+    assert_eq!(log.count("asked to start"), 0);
+    a.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_start_that_was_never_sent_is_never_followed_by_a_stop() {
     let log = LogDir::new();

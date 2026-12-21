@@ -344,7 +344,7 @@ pub fn place_not_open(studio_id: &str) -> OperationError {
 pub fn playtest_running(studio_id: &str, mode: Option<&str>) -> OperationError {
     error(
         ErrorCode::CapabilityUnavailable,
-        "That Studio is already in a playtest, so its tests can't start, and BetterStudio doesn't stop a playtest it didn't start. Try again once it is back in Edit mode.",
+        "That Studio is already in a playtest, so its tests can't start, and BetterStudio doesn't stop a playtest it can't tell is its own. Try again once it is back in Edit mode; if nobody is playing, press Stop in Studio.",
         json!({ "reason": "playtest_running", "studio_id": studio_id, "mode": mode }),
         true,
     )
@@ -357,6 +357,17 @@ pub fn playtest_still_running(studio_id: &str) -> OperationError {
         ErrorCode::CapabilityUnavailable,
         format!("That Studio is in a playtest, so its tests can't start. {PLAYTEST_LEFT_RUNNING}"),
         json!({ "reason": "playtest_running", "studio_id": studio_id, "playtest": "left_running" }),
+        true,
+    )
+}
+
+/// Studio lists the window but gets no answer from it, for seconds: nobody can say whether it is in
+/// a playtest, or which place it has open, so nothing was started.
+pub fn studio_busy(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "That Studio isn't answering right now: it may be starting a playtest or loading a place. Nothing was started. Try again in a moment.",
+        json!({ "reason": "studio_busy", "studio_id": studio_id }),
         true,
     )
 }

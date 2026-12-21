@@ -320,6 +320,9 @@ impl StudioAdapter {
         if studio.state == InstanceState::Starting {
             return Err(errors::place_not_open(studio_id));
         }
+        if !studio.answers {
+            return Err(errors::studio_busy(studio_id));
+        }
         if !studio.has_fixture_copy_open() {
             return Err(errors::not_a_fixture(studio_id));
         }

@@ -113,12 +113,14 @@
 //! changed. `list_roblox_studios` and `get_studio_state` give the mode, and `execute_luau` in
 //! `Server` answers only while playing. As recorded, Studio finishes a start or a stop whatever
 //! becomes of the server that asked for it, refuses any other start or stop until it has
-//! ("Start play hasn't finished yet"), and may list `Edit` meanwhile: `start_ms=<n>` and
-//! `stop_ms=<n>` make each take that long (through the world file, across processes).
+//! ("Start play hasn't finished yet"), and lists `Edit` during the first half of a start and no
+//! mode at all (`"responsive": false`) during the second: `start_ms=<n>` and `stop_ms=<n>` make
+//! each take that long (through the world file, across processes).
 //! The run_tests template is recognised by its marker and logged as `luau run_tests`; the fixture's
 //! five tests are judged from the text `ServerScriptService.FixtureDoorLogic` holds, so a script a
 //! sync tool delivered passes or fails as it would in Studio. The mode is saved in the world file.
-//! `playtest=` options: `already` (a person is playing when the first process starts),
+//! `playtest=` options: `already` (a person is playing when the first process starts), `starting`
+//! (they pressed Play just before it), `silent` (Studio never answers for its list),
 //! `person_plays` (a person presses Play right after the probe template answered) and
 //! `person_starting` (a person's own start is still going when the start comes), `never_starts`,
 //! `start_hangs` and `start_dies` (Studio carries the start out, but its answer never comes, or
@@ -313,6 +315,9 @@ impl Fake {
             changing: None,
         };
         fake.playing = fake.playtest("already");
+        if fake.playtest("starting") {
+            fake.change(true);
+        }
         fake.build_world();
         fake
     }
@@ -931,6 +936,15 @@ impl Fake {
             if self.scenario == "not_fixture" {
                 studio["name"] = json!("MyGame");
             }
+            if self.silent() {
+                let recorded: Value =
+                    serde_json::from_str(&recorded_overlap("list_while_starting").1).unwrap();
+                let mut silent = recorded["studios"][0].clone();
+                for field in ["id", "name"] {
+                    silent[field] = studio[field].clone();
+                }
+                *studio = silent;
+            }
             return (false, listed.to_string());
         }
         let sid = args["studio_id"].as_str().unwrap_or("");
@@ -1288,6 +1302,14 @@ impl Fake {
             Some(marker) => json!(marker),
             None => self.world["Workspace.BetterStudioFixture"][0].properties["Value"].clone(),
         }
+    }
+
+    /// Whether Studio doesn't answer for its list now.
+    fn silent(&self) -> bool {
+        let late_in_a_start = self
+            .changing
+            .is_some_and(|(start, until)| start && until <= now_ms() + self.options.start_ms / 2);
+        late_in_a_start || self.playtest("silent")
     }
 
     /// Studio begins a start or a stop, which takes `start_ms` or `stop_ms`.

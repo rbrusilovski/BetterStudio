@@ -1,6 +1,6 @@
 {
   "case": "playtest-overlaps",
-  "what": "start_stop_play while an earlier start or stop is still going: refused, and nothing done",
+  "what": "start_stop_play while an earlier start or stop is still going: refused, and nothing done; and how a Studio is listed late in a start, when it doesn't answer",
   "source": {
     "file": "roadmap/plans/phase-1-second-agent/evidence/windows-2026-12-20/playtest-overlaps.json"
   },
@@ -35,6 +35,13 @@
         "studio_id": "<studio-id-1>",
         "is_start": true
       }
+    },
+    {
+      "tool": "list_roblox_studios",
+      "is_error": false,
+      "text": "{\"studios\":[{\"id\":\"<studio-id-1>\",\"name\":\"fixture-run-19.rbxlx\",\"responsive\":false}]}",
+      "field": "list_while_starting",
+      "arguments": {}
     }
   ]
 }

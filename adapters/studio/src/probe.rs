@@ -8,6 +8,7 @@
 //! even when parts of it fail (§13.6).
 
 use std::collections::BTreeSet;
+use std::time::Instant;
 
 use betterstudio_protocol::OperationError;
 use schemars::JsonSchema;
@@ -15,7 +16,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::StudioAdapter;
-use crate::connection::{CallError, Held, ServerInfo, Stage};
+use crate::connection::{CallError, Held, ServerInfo, Stage, deadline};
 use crate::contract::{ContractReport, Feature};
 use crate::errors::{self, ReplyContext};
 use crate::playtest::{COPY_PREFIX, is_fixture_copy};
@@ -91,6 +92,12 @@ pub struct StudioInstance {
     #[serde(skip)]
     #[schemars(skip)]
     pub on_roblox: Option<bool>,
+    /// Whether the Studio answered for this list. While a playtest starts it doesn't, for a second
+    /// or two, and is listed by its name alone (recorded, `playtest-overlaps-windows.json`). Not in
+    /// the probe's output.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub answers: bool,
 }
 
 impl StudioInstance {
@@ -160,6 +167,9 @@ pub enum UnavailableReason {
     NotAFixture,
     /// A playtest is running there, so `studio.run_tests` can't start one (decision 0013 rule 4).
     Playing,
+    /// The named Studio isn't answering now, as while a playtest starts or a place loads, so nobody
+    /// can say whether `studio.run_tests` could run.
+    Busy,
 }
 
 /// One operation's line in the probe.
@@ -225,6 +235,7 @@ pub fn parse_studios(text: &str) -> Option<Vec<StudioInstance>> {
                 },
                 file: file.map(str::to_string),
                 on_roblox: s.get("persistedToCloud").and_then(Value::as_bool),
+                answers: s.get("responsive").and_then(Value::as_bool) != Some(false),
             })
         })
         .collect()
@@ -292,13 +303,16 @@ impl StudioAdapter {
         let tests_reason = studio_reason(Feature::RunTests).or_else(|| {
             // The Studios a test run could be asked for: the named one, or every one listed.
             let listed = instances.value.as_deref().unwrap_or_default();
+            let asked = |s: &&StudioInstance| studio_id.is_none_or(|id| s.studio_id == id);
             let copies: Vec<&StudioInstance> = listed
                 .iter()
-                .filter(|s| studio_id.is_none_or(|id| s.studio_id == id))
+                .filter(asked)
                 .filter(|s| s.has_fixture_copy_open())
                 .collect();
             let place = studio.as_ref().and_then(|part| part.value.as_ref());
-            if copies.is_empty() || place.is_some_and(|details| !is_fixture_copy(details)) {
+            if studio_id.is_some() && listed.iter().filter(asked).any(|s| !s.answers) {
+                Some(UnavailableReason::Busy)
+            } else if copies.is_empty() || place.is_some_and(|details| !is_fixture_copy(details)) {
                 Some(UnavailableReason::NotAFixture)
             } else if copies.iter().any(|s| s.mode.as_deref() == Some("Edit")) {
                 None
@@ -344,17 +358,39 @@ impl StudioAdapter {
 
     /// The open Studios, from `list_roblox_studios`. Asked about one Studio (`wanted`), it waits
     /// for a server process that has just started to see it (decision 0010 rule 11): until then,
-    /// the list is empty or leaves it out.
+    /// the list is empty or leaves it out. It waits as long again for a Studio that is listed but
+    /// doesn't answer, as while a playtest starts: until it does, its mode isn't known.
     pub(crate) async fn list_instances(
         &self,
         held: &mut Held<'_>,
         wanted: Option<&str>,
     ) -> ProbePart<Vec<StudioInstance>> {
-        if let Some(studio_id) = wanted
-            && let Err(e) = held.attach(studio_id).await
-        {
+        let Some(studio_id) = wanted else {
+            return self.list_once(held).await;
+        };
+        if let Err(e) = held.attach(studio_id).await {
             return ProbePart::err(errors::from_call_error(&e));
         }
+        let config = self.connection().config();
+        let until = Instant::now() + config.attach_wait;
+        loop {
+            let listed = self.list_once(held).await;
+            let silent = listed
+                .value
+                .iter()
+                .flatten()
+                .any(|s| s.studio_id == studio_id && !s.answers);
+            let needed = config.attach_poll + config.min_call_time;
+            let time_left = deadline::time_left().is_none_or(|left| left >= needed);
+            if !silent || !time_left || Instant::now() + config.attach_poll >= until {
+                return listed;
+            }
+            tokio::time::sleep(config.attach_poll).await;
+        }
+    }
+
+    /// One `list_roblox_studios`.
+    async fn list_once(&self, held: &mut Held<'_>) -> ProbePart<Vec<StudioInstance>> {
         let tool = StudioTool::ListRobloxStudios;
         let reply = match held.call(tool, Map::new()).await {
             Ok(r) => r,
@@ -429,6 +465,7 @@ mod tests {
                 state: InstanceState::Ready,
                 file: file.map(str::to_string),
                 on_roblox,
+                answers: true,
             };
             studio.has_fixture_copy_open()
         };
@@ -473,8 +510,16 @@ mod tests {
         let copy = &parse_studios(file).unwrap()[0];
         assert_eq!(copy.file.as_deref(), Some("fixture-run-19.rbxlx"));
         assert_eq!(copy.on_roblox, Some(false));
+        assert!(copy.answers);
         let shown = serde_json::to_value(copy).unwrap();
-        assert!(shown.get("file").is_none() && shown.get("on_roblox").is_none());
+        for internal in ["file", "on_roblox", "answers"] {
+            assert!(shown.get(internal).is_none(), "{shown}");
+        }
+        // The same window while a playtest starts: it may well be a copy, and nothing says so.
+        let silent = r#"{"studios":[{"id":"<studio-id-1>","name":"fixture-run-19.rbxlx","responsive":false}]}"#;
+        let silent = &parse_studios(silent).unwrap()[0];
+        assert!(!silent.answers);
+        assert!(!silent.has_fixture_copy_open());
         assert_eq!(parse_studios("not json"), None);
         assert_eq!(parse_studios(r#"{"studios":[{"name":"x"}]}"#), None);
     }
