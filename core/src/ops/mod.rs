@@ -1,7 +1,8 @@
 //! The built-in operations (decision 0006 rule 9): 1.2's `daemon.status`, `project.info` and
 //! `daemon.shutdown`, 1.3's `studio.*` operations and 1.9's `studio.run_tests` in [`studio`]
-//! (decision 0007 rule 12, decision 0013 rule 2), and 1.4's `daemon.operations` and `sync.status` and 1.6's `sync.check` and `sync.write_script` in
-//! [`sync`] (decision 0008 rule 11, decision 0009 rule 11).
+//! (decision 0007 rule 12, decision 0013 rule 2), and 1.4's `daemon.operations` and `sync.status`
+//! and 1.6's `sync.check` and `sync.write_script` in [`sync`] (decision 0008 rule 11, decision 0009
+//! rule 11).
 
 pub mod studio;
 pub mod sync;
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths::display_path;
 use crate::registry::{Caller, Context, Handler, OperationInfo, Outcome, Registry};
+use crate::session::ClientInfo;
 use crate::state::DAEMON_VERSION;
 
 /// Adds the built-in operations to `registry`.
@@ -45,8 +47,11 @@ pub struct StatusOutput {
     pub envelope_version: u32,
     /// How many sessions are open, for every project.
     pub sessions: usize,
-    /// Who opened each of them, sorted by name (decision 0013 rule 8).
-    pub clients: Vec<ConnectedClient>,
+    /// Who opened each of them, sorted by name (decision 0013 rule 8). Only on a control
+    /// connection, which `betterstudio daemon status` opens for a person: a name is the client's
+    /// own text, so a session's agent isn't given the others'.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clients: Option<Vec<ConnectedClient>>,
     /// Seconds since the daemon started.
     pub uptime_seconds: u64,
     /// The daemon's run (decision 0010 rule 17): the same as the `welcome`'s, and the `<run>`
@@ -74,8 +79,8 @@ impl Handler for DaemonStatus {
         OperationInfo {
             name: "daemon.status",
             version: 1,
-            description: "Reports the daemon's version, which clients have a session open, its \
-                          uptime and its run.",
+            description: "Reports the daemon's version, open session count, uptime and run; to a \
+                          person (betterstudio daemon status), also which clients are connected.",
             side_effects: SideEffects::ReadOnly,
             duration: DurationClass::Instant,
             cost: "None: reads in-memory state.",
@@ -85,21 +90,19 @@ impl Handler for DaemonStatus {
     }
 
     fn run(&self, ctx: &Context<'_>, _: NoInput) -> Result<Outcome<StatusOutput>, OperationError> {
-        let clients: Vec<ConnectedClient> = ctx
-            .daemon()
-            .sessions()
-            .clients()
-            .into_iter()
-            .map(|(client, access)| ConnectedClient {
-                name: client.name,
-                version: client.version,
-                access,
-            })
-            .collect();
+        let open = ctx.daemon().sessions().clients();
+        let sessions = open.len();
+        let named = |(client, access): (ClientInfo, AccessLevel)| ConnectedClient {
+            name: client.name,
+            version: client.version,
+            access,
+        };
+        let clients = matches!(ctx.caller(), Caller::Control(_))
+            .then(|| open.into_iter().map(named).collect());
         Ok(Outcome::output(StatusOutput {
             daemon_version: DAEMON_VERSION.to_string(),
             envelope_version: ENVELOPE_VERSION,
-            sessions: clients.len(),
+            sessions,
             clients,
             uptime_seconds: ctx.daemon().started().elapsed().as_secs(),
             daemon_run: ctx.daemon().daemon_run().to_string(),

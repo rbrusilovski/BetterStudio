@@ -91,6 +91,9 @@ impl DaemonState {
         let shutdown = ShutdownFlag::default();
         let table = Arc::clone(&sessions);
         shutdown.on_request(move || table.stop());
+        // A test run that is going ends its tests now and stops its playtest, well inside the time
+        // requests in flight get (decision 0013 rule 4).
+        shutdown.on_request(studio.adapter().wind_down_handle());
         // The daemon's run is its Studio adapter's run (decision 0010 rule 17): one source of
         // truth, so a revision's `<run>` and the `welcome`'s `daemon_run` can never disagree.
         let daemon_run = studio.adapter().run_id();
