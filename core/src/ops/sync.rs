@@ -6,23 +6,29 @@
 //!   `sync.write_script` of this daemon last saw it in. It never starts Studio's MCP server,
 //!   never calls Studio, and shows no state no check or write in this daemon run saw (spec §23).
 //!   It also lists the instances in doubt and the lost writes, with the daemon's run and start
-//!   time, since nothing from before the start is known (decision 0010 rule 21).
+//!   time, since those cover this daemon run only (decision 0010 rule 21), and counts the changes
+//!   never confirmed, from the evidence store, which outlive a restart (`unknown_outcomes`,
+//!   decision 0012 rule 12).
 //!   The adapter tracks instances per daemon, not per project (decision 0007 rules 8 and 9), so
 //!   the list holds every instance any session of this daemon read or wrote in that Studio.
 //! - `sync.check` ([`check`]), `sync.read_script` ([`read`]) and `sync.write_script` ([`write`]),
 //!   joining the filesystem and Studio adapters ([`scripts`]), with the daemon's memory of script
 //!   states ([`memory`]).
 
+use std::time::{Duration, SystemTime};
+
 use betterstudio_adapter_filesystem::file_revision;
 use betterstudio_adapter_studio::read::instance_resource;
 use betterstudio_adapter_studio::revisions::{InstanceKey, LOST_CAP, Lost, TrackedSummary};
 use betterstudio_protocol::time::rfc3339;
 use betterstudio_protocol::{
-    DurationClass, OperationError, ProjectId, ResourceRef, Revision, SideEffects, Warning,
+    DurationClass, EvidenceId, OperationError, ProjectId, ResourceRef, Revision, SideEffects,
+    Warning,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::project::Project;
 use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
 
 pub mod check;
@@ -36,6 +42,11 @@ pub use read::{ReadScriptInput, ReadScriptOutput, SyncReadScript};
 pub use write::{SyncWriteScript, WriteScriptInput, WriteScriptOutput};
 
 use scripts::{GitAnswer, GitStateName, Loaded, MAX_FILES, MappingNote, ToolName};
+
+/// How far back `sync.status` counts changes never confirmed (decision 0012 rule 12).
+pub const UNKNOWN_OUTCOMES_DAYS: u64 = 7;
+/// How many of their IDs it lists, newest first.
+pub const UNKNOWN_OUTCOMES_NEWEST: usize = 5;
 
 /// Adds the `sync.*` operations to `registry`.
 pub(crate) fn register(registry: &mut Registry) {
@@ -73,7 +84,8 @@ pub struct SyncStatusOutput {
     /// The daemon's run (decision 0010 rule 17). `in_doubt` and `lost` cover this run only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub daemon_run: Option<String>,
-    /// When this daemon run started (RFC 3339, UTC): nothing from before it is known.
+    /// When this daemon run started (RFC 3339, UTC): `in_doubt` and `lost` cover only what
+    /// happened since.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub daemon_started: Option<String>,
     /// Tracked instances (for that Studio, if named) whose last write has an unknown outcome
@@ -87,6 +99,22 @@ pub struct SyncStatusOutput {
     /// restart: this run only.
     #[serde(default)]
     pub lost: Vec<LostWrite>,
+    /// Changes never confirmed, which outlive a restart (decision 0012 rule 12): from the
+    /// evidence store, the unmarked records of the last 7 days whose change's outcome is
+    /// `unknown`, a write cut off by the daemon stopping included. `evidence.list` with result
+    /// `inconclusive` shows them. Left out, with a warning, when the store can't be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown_outcomes: Option<UnknownOutcomes>,
+}
+
+/// Changes whose outcome was never confirmed (decision 0012 rule 12).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct UnknownOutcomes {
+    /// How many: unmarked records of the last 7 days whose change is `unknown`. A later change
+    /// to what one names marks it, and then it isn't counted.
+    pub count: u64,
+    /// The newest 5 of their evidence IDs, newest first.
+    pub newest: Vec<EvidenceId>,
 }
 
 /// An instance in doubt (decision 0010 rule 21).
@@ -243,13 +271,17 @@ impl Handler for SyncStatus {
                           or sync.write_script in this daemon run last saw it in, while the file \
                           is unchanged since. Also lists the instances in doubt (a write whose \
                           outcome is unknown, until a studio.read settles it) and the lost writes \
-                          (in doubt in a Studio that went away), for this daemon run only. Never \
-                          reports a state nothing in this run saw, and never anything as \
+                          (in doubt in a Studio that went away), for this daemon run only, and \
+                          counts the changes never confirmed, before a restart too \
+                          (unknown_outcomes: evidence.list with result inconclusive shows them). \
+                          Never reports a state nothing in this run saw, and never anything as \
                           verified; run sync.check for Studio's current state.",
             side_effects: SideEffects::ReadOnly,
             duration: DurationClass::Instant,
             cost: "Reads the daemon's memory, the mapping and the mapped files from disk, and \
-                   runs one git status; never starts or calls Studio.",
+                   runs one git status; reads .betterstudio/evidence.db, where it may save the \
+                   records of changes an earlier daemon run never confirmed; never starts or \
+                   calls Studio.",
             needs_editor: false,
             deadline_seconds: Some(10),
         }
@@ -285,6 +317,8 @@ impl Handler for SyncStatus {
             .map(instance)
             .collect::<Result<Vec<_>, _>>()?;
         let (scripts, mut warnings) = script_sync(ctx)?;
+        let (unknown_outcomes, warning) = unknown_outcomes(ctx, session.project());
+        warnings.extend(warning);
         if lost_dropped > 0 {
             warnings.push(Warning {
                 message: format!(
@@ -303,9 +337,52 @@ impl Handler for SyncStatus {
             daemon_started: Some(rfc3339(ctx.daemon().started_at())),
             in_doubt,
             lost,
+            unknown_outcomes,
         });
         outcome.warnings = warnings;
         Ok(outcome)
+    }
+}
+
+/// The changes never confirmed in `project`'s evidence store (decision 0012 rule 12), once the
+/// running notes another daemon run left are records too. When the store can't be read, none
+/// and a warning; when it reads but a note couldn't become a record, the count and a warning.
+/// Each warning names `.betterstudio/evidence.db`, never an absolute path.
+fn unknown_outcomes(
+    ctx: &Context<'_>,
+    project: &Project,
+) -> (Option<UnknownOutcomes>, Option<Warning>) {
+    let settled = crate::evidence::settle_cut_off(ctx.daemon(), project);
+    let window = Duration::from_secs(UNKNOWN_OUTCOMES_DAYS * 24 * 60 * 60);
+    let since = rfc3339(
+        SystemTime::now()
+            .checked_sub(window)
+            .unwrap_or(SystemTime::UNIX_EPOCH),
+    );
+    match ctx
+        .daemon()
+        .evidence(project)
+        .unknown_outcomes(&since, UNKNOWN_OUTCOMES_NEWEST)
+    {
+        Ok(found) => (
+            Some(UnknownOutcomes {
+                count: found.count,
+                newest: found.newest,
+            }),
+            settled
+                .err()
+                .map(|err| crate::evidence::settle_warning(&err)),
+        ),
+        Err(err) => (
+            None,
+            Some(Warning {
+                message: format!(
+                    "The evidence store couldn't be read ({err}), so the changes never \
+                     confirmed aren't counted: unknown_outcomes is left out."
+                ),
+                resource: None,
+            }),
+        ),
     }
 }
 

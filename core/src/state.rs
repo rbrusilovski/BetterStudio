@@ -146,8 +146,9 @@ impl DaemonState {
     }
 
     /// The daemon's run (decision 0010 rule 17): a v4 UUID as 32 lowercase hex digits, made
-    /// when it starts, never persisted. It is the Studio adapter's run, so it is also the
-    /// `<run>` of every Studio revision this daemon issues.
+    /// when it starts and never reused. It is the Studio adapter's run, so it is also the
+    /// `<run>` of every Studio revision this daemon issues. Evidence records and running notes
+    /// keep it, so another run can tell which run made them (decision 0012 rules 2 and 12).
     pub fn daemon_run(&self) -> &str {
         &self.daemon_run
     }

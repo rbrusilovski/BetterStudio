@@ -7,8 +7,9 @@
 //! revision and Git state, and the state a check or write last saw while the file is unchanged.
 //! Below that it lists the Studio instances the daemon tracks, then what it isn't sure about:
 //! instances in doubt (with the `studio.read` that settles each) and lost writes (check the
-//! place by hand), for this daemon run only (decision 0010 rule 21). It never calls anything
-//! verified (spec §23).
+//! place by hand), for this daemon run only (decision 0010 rule 21), and how many changes were
+//! never confirmed, a count that outlives a restart, with the command that lists them (decision
+//! 0012 rule 12). It never calls anything verified (spec §23).
 //!
 //! `sync map` is the one command that writes `.betterstudio/sync.json`: it declares a folder
 //! Script Sync keeps in step with a Studio instance. It asks first (`--yes` skips the question),
@@ -134,7 +135,9 @@ fn render(output: &Value, studio_id: Option<&str>, warnings: &[&str]) -> String 
 }
 
 /// The in-doubt and lost lists (decision 0010 rule 21): what BetterStudio isn't sure about, and
-/// what to run. Both cover this daemon run only, and the text says so.
+/// what to run. Both cover this daemon run only, and the text says so. Then the changes never
+/// confirmed, from before a restart too, and the command that lists them (decision 0012 rule 12);
+/// nothing when there are none or the count is left out (a warning then says why).
 fn render_doubt(text: &mut String, output: &Value) {
     let list = |name: &str| output[name].as_array().cloned().unwrap_or_default();
     let (in_doubt, lost) = (list("in_doubt"), list("lost"));
@@ -150,8 +153,7 @@ fn render_doubt(text: &mut String, output: &Value) {
             .unwrap_or_default()
     };
     text.push_str(&format!(
-        "In doubt and lost: this daemon run only (run {}, started {}); nothing from before it \
-         is known\n",
+        "In doubt and lost: this daemon run only (run {}, started {})\n",
         output["daemon_run"].as_str().unwrap_or("unknown"),
         output["daemon_started"].as_str().unwrap_or("unknown"),
     ));
@@ -193,6 +195,15 @@ fn render_doubt(text: &mut String, output: &Value) {
             entry["studio_id"].as_str().unwrap_or("?"),
             entry["since"].as_str().unwrap_or("?"),
             entry["reason"].as_str().unwrap_or("?"),
+        ));
+    }
+    if let Some(count) = output["unknown_outcomes"]["count"]
+        .as_u64()
+        .filter(|&count| count > 0)
+    {
+        text.push_str(&format!(
+            "{count} change(s) never confirmed: run \"betterstudio evidence list --result \
+             inconclusive\"\n"
         ));
     }
 }

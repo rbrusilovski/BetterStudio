@@ -3,10 +3,11 @@
 //!
 //! [`Dispatcher::handle`] runs, in order: parse with `Request::from_json`; look up the operation;
 //! the permission checks; parse the operation's input; the idempotency check; the handler (which
-//! only plans in a dry run); build the result; give each applied or `unknown` change its evidence
-//! record and `validate()` the result, then save the records ([`crate::evidence`], decision 0012
-//! rules 4 to 7). Every result leaves through [`finalize`], which replaces one that fails
-//! `validate()` with an `internal` failure, so no invalid result is ever returned.
+//! only plans in a dry run, and for a real run of a changing operation comes after a running note
+//! is saved, decision 0012 rule 12); build the result; give each applied or `unknown` change its
+//! evidence record and `validate()` the result, then save the records ([`crate::evidence`],
+//! decision 0012 rules 4 to 7). Every result leaves through [`finalize`], which replaces one that
+//! fails `validate()` with an `internal` failure, so no invalid result is ever returned.
 
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 use betterstudio_protocol::{
     Acknowledgement, ChangeState, ConflictReport, ENVELOPE_VERSION, EnvelopeError, ErrorCode,
     IdempotencyKey, Operation, OperationError, OperationName, OperationResult, OperationVersion,
-    ProjectId, Request, RuleViolation, Status,
+    ProjectId, Request, RuleViolation, SideEffects, Status,
 };
 use serde_json::{Value, json};
 
@@ -228,6 +229,19 @@ impl Dispatcher {
             daemon: &self.state,
             registry: &self.registry,
         };
+        // A real run of a changing operation leaves a running note first, so a change cut off by
+        // a crash still leaves a record (decision 0012 rule 12); if it can't be saved, the change
+        // goes ahead. Saved here, before the handler starts, so its time isn't part of the
+        // deadline. A panic there (a bug) is caught, so the key is still finished below.
+        let begun = if operation.descriptor().side_effects == SideEffects::ChangesProject
+            && !request.dry_run
+        {
+            catch_unwind(AssertUnwindSafe(|| crate::evidence::begin(&ctx)))
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         // The operation's deadline runs from here, when its handler starts (decision 0010 rule
         // 16): every Studio call inside is capped by the time left. A handler is never cut off
         // (that would leave a write's outcome unknown with nobody to settle it); one that
@@ -254,21 +268,38 @@ impl Dispatcher {
                 let drafts = std::mem::take(&mut outcome.evidence);
                 let built = build(&request, outcome);
                 catch_unwind(AssertUnwindSafe(|| {
-                    crate::evidence::attach(&ctx, built, drafts)
+                    crate::evidence::attach(&ctx, built, drafts, begun.as_ref())
                 }))
             })
         });
         let result = match attached {
             Ok(Ok(Ok(result))) => result,
-            Ok(Err(err)) => fail(err),
+            Ok(Err(err)) => {
+                // A handler's error is a result with no change (0005): its note goes.
+                crate::evidence::finish(&ctx, begun.as_ref());
+                fail(err)
+            }
             // The key is kept (its error isn't retriable): the handler may have changed something
             // before it, or recording its evidence, stopped, so a retry with the key gets this
-            // answer, not a second run.
-            Err(_) | Ok(Ok(Err(_))) => fail(error(
-                ErrorCode::Internal,
-                "the operation stopped unexpectedly (a bug in BetterStudio); it may have \
-                 made changes before it stopped, so read back before retrying",
-            )),
+            // answer, not a second run. Its running note becomes an `inconclusive` record at once
+            // (decision 0012 rule 12), listed here.
+            Err(_) | Ok(Ok(Err(_))) => {
+                let mut failed = fail(error(
+                    ErrorCode::Internal,
+                    "the operation stopped unexpectedly (a bug in BetterStudio); it may have \
+                     made changes before it stopped, so read back before retrying",
+                ));
+                failed.evidence_ids = begun
+                    .as_ref()
+                    .and_then(|begun| {
+                        catch_unwind(AssertUnwindSafe(|| crate::evidence::panicked(&ctx, begun)))
+                            .ok()
+                            .flatten()
+                    })
+                    .into_iter()
+                    .collect();
+                failed
+            }
         };
         if let (Some(key), Some(fingerprint), Some(session)) = (key, fingerprint, session) {
             self.idempotency
@@ -654,7 +685,7 @@ mod tests {
         EvidenceRecord, EvidenceResult, ResourceId, ResourceKind, ResourceRef, Revision,
         SideEffects, StaleReason, Tested,
     };
-    use betterstudio_verification::{EvidenceStore, Filter, Stored};
+    use betterstudio_verification::{EvidenceStore, Filter, RunningNote, Stored};
     use schemars::JsonSchema;
     use serde::{Deserialize, Serialize};
     use std::sync::Condvar;
@@ -763,18 +794,27 @@ mod tests {
         }
     }
 
-    /// `test.panic`: counts its calls, then panics.
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    struct MaybePath {
+        /// A project file the handler names, if any.
+        #[serde(default)]
+        #[allow(dead_code)]
+        path: Option<String>,
+    }
+
+    /// `test.panic`: counts its calls, then panics, perhaps after changing `path`.
     struct Panics(Arc<AtomicUsize>);
 
     impl Handler for Panics {
-        type Input = Empty;
+        type Input = MaybePath;
         type Output = ();
 
         fn info(&self) -> OperationInfo {
             info("test.panic", SideEffects::ChangesProject)
         }
 
-        fn run(&self, _: &Context<'_>, _: Empty) -> Result<Outcome<()>, OperationError> {
+        fn run(&self, _: &Context<'_>, _: MaybePath) -> Result<Outcome<()>, OperationError> {
             self.0.fetch_add(1, Ordering::SeqCst);
             panic!("test.panic was asked to panic");
         }
@@ -1033,6 +1073,41 @@ mod tests {
         }
     }
 
+    /// `test.hold`: changes `path`, and leaves the project's evidence store locked by another
+    /// connection, as a backup or antivirus might, until the test drops that connection.
+    struct Hold(Arc<Mutex<Option<rusqlite::Connection>>>);
+
+    impl Handler for Hold {
+        type Input = PathInput;
+        type Output = ();
+
+        fn info(&self) -> OperationInfo {
+            info("test.hold", SideEffects::ChangesProject)
+        }
+
+        fn run(&self, ctx: &Context<'_>, input: PathInput) -> Result<Outcome<()>, OperationError> {
+            let path = ctx.resolve_path(&input.path)?;
+            let store = ctx
+                .project()
+                .unwrap()
+                .folder()
+                .join(crate::project::CONFIG_DIR)
+                .join(betterstudio_verification::EVIDENCE_FILE);
+            let holder = rusqlite::Connection::open(store).unwrap();
+            holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+            *self.0.lock().unwrap() = Some(holder);
+            Ok(Outcome {
+                changes: vec![Change {
+                    resource: file_ref(&path.relative_string()),
+                    kind: ChangeKind::Modified,
+                    state: ChangeState::Written,
+                    evidence_ids: Vec::new(),
+                }],
+                ..Outcome::empty()
+            })
+        }
+    }
+
     /// `test.upload`: needs a person's approval; counts calls, which must stay 0.
     struct Upload(Arc<AtomicUsize>);
 
@@ -1059,6 +1134,8 @@ mod tests {
         panics: Arc<AtomicUsize>,
         flaky: Arc<AtomicUsize>,
         gate: Arc<Gate>,
+        /// The connection `test.hold` left the store locked by.
+        hold: Arc<Mutex<Option<rusqlite::Connection>>>,
     }
 
     fn harness_with(access: AccessLevel, cap: usize) -> Harness {
@@ -1068,6 +1145,7 @@ mod tests {
         let panics = Arc::new(AtomicUsize::new(0));
         let flaky = Arc::new(AtomicUsize::new(0));
         let gate = Arc::new(Gate::default());
+        let hold = Arc::new(Mutex::new(None));
         let mut registry = Registry::builtin();
         registry.add(Write(Arc::clone(&writes)));
         registry.add(Inconsistent);
@@ -1076,6 +1154,7 @@ mod tests {
         registry.add(Flaky(Arc::clone(&flaky)));
         registry.add(Block(Arc::clone(&gate)));
         registry.add(Scripted);
+        registry.add(Hold(Arc::clone(&hold)));
         let sessions = Arc::new(SessionTable::new());
         let session = sessions.open(project, access, vec![], client()).unwrap();
         Harness {
@@ -1087,6 +1166,7 @@ mod tests {
             panics,
             flaky,
             gate,
+            hold,
         }
     }
 
@@ -1992,6 +2072,15 @@ mod tests {
         ));
         assert_eq!(dry.status, Status::Succeeded);
         assert!(dry.evidence_ids.is_empty());
+        // Refused before the handler runs.
+        let unapproved = h.send(h.request("test.upload", json!({})));
+        assert_eq!(only_error(&unapproved).code, ErrorCode::ApprovalRequired);
+        assert!(
+            fs_absent(&h.evidence_file()),
+            "a dry run and a refusal before the handler don't create evidence.db"
+        );
+        // Refused by the handler, which runs after its running note is saved (decision 0012 rule
+        // 12): the note goes, and nothing is recorded.
         let refused = h.send(h.request(
             "test.write",
             json!({
@@ -2000,10 +2089,8 @@ mod tests {
             }),
         ));
         assert_eq!(only_error(&refused).code, ErrorCode::PermissionDenied);
-        assert!(
-            fs_absent(&h.evidence_file()),
-            "a dry run and a refusal don't create evidence.db"
-        );
+        assert!(refused.evidence_ids.is_empty());
+        assert!(notes(&h).is_empty());
         let conflict = h.scripted(json!({
             "changes": [{ "path": "src/main.luau", "state": "planned" }],
             "conflict": true
@@ -2302,9 +2389,12 @@ mod tests {
             message.ends_with("The change itself was made."),
             "{message}"
         );
+        // Two uses of the store, each waiting 2 s for its lock: the running note before the
+        // handler (decision 0012 rule 12), which isn't saved and doesn't stop the change, and the
+        // records after it.
         assert!(
-            took < Duration::from_secs(3),
-            "the store waits 2 s for its lock; the answer took {took:?}"
+            took < Duration::from_secs(5),
+            "the store waits 2 s for its lock, twice; the answer took {took:?}"
         );
         assert_eq!(h.records().len(), 1, "only the first change's record");
     }
@@ -2330,5 +2420,307 @@ mod tests {
         assert!(!err.retriable);
         let second = h.send(request);
         assert_eq!(second, first, "the key was finished, not left running");
+        // Its running note became one record at once, of a change of the project: the input
+        // names no path.
+        assert_eq!(first.evidence_ids.len(), 1, "{first:#?}");
+        let records = h.records();
+        assert_eq!(records.len(), 1);
+        let project = ResourceRef {
+            kind: ResourceKind::parse("project").unwrap(),
+            id: ResourceId::parse(h.session.project_id().as_str()).unwrap(),
+        };
+        assert_cut_off(&records[0].record, "test.scripted", &bare_tested(project));
+        assert_eq!(records[0].record.id, first.evidence_ids[0]);
+        assert!(notes(&h).is_empty());
+    }
+
+    // Decision 0012 rule 12: changes cut off by a crash.
+
+    const CUT_OFF_NOTE: &str =
+        "no outcome was saved for this change: the daemon stopped, or couldn't save it";
+
+    /// Every running note in the project's store, whichever run saved it.
+    fn notes(h: &Harness) -> Vec<(i64, RunningNote)> {
+        h.store().cut_off("no-run-is-named-this").unwrap()
+    }
+
+    /// A note an earlier daemon run left for a `test.write` of `path` it never finished.
+    fn leave_note(h: &Harness, path: &str) -> i64 {
+        let note = RunningNote {
+            operation: Operation {
+                name: OperationName::parse("test.write").unwrap(),
+                version: OperationVersion::new(1).unwrap(),
+            },
+            started_at: "2026-12-20T09:00:00.000Z".to_string(),
+            path: Some(path.to_string()),
+            studio_id: None,
+        };
+        h.store().begin("an-earlier-run", &note).unwrap()
+    }
+
+    /// `resource` as a tested item with nothing else known: a file also names its path.
+    fn bare_tested(resource: ResourceRef) -> Tested {
+        let path = (resource.kind.as_str() == "file").then(|| resource.id.as_str().to_string());
+        Tested {
+            resource,
+            revision: None,
+            studio_id: None,
+            path,
+        }
+    }
+
+    /// Checks `record` is a change of `operation` whose outcome was never saved, naming `tested`.
+    fn assert_cut_off(record: &EvidenceRecord, operation: &str, tested: &Tested) {
+        assert_eq!(record.validate(), Ok(()));
+        assert_eq!(record.kind, EvidenceKind::Readback);
+        assert_eq!(record.result, EvidenceResult::Inconclusive);
+        assert_eq!(record.operation.name.as_str(), operation);
+        let change = record.change.as_ref().expect("the change");
+        assert_eq!(change.state, ChangeState::Unknown);
+        assert_eq!(change.resource, tested.resource);
+        assert_eq!(change.evidence_ids, std::slice::from_ref(&record.id));
+        assert_eq!(record.tested, std::slice::from_ref(tested));
+        assert_eq!(
+            record.checks,
+            [EvidenceCheck {
+                name: "readback".to_string(),
+                result: EvidenceResult::Inconclusive,
+                expected: None,
+                measured: None,
+                note: Some(CUT_OFF_NOTE.to_string()),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_running_change_has_a_note_until_it_ends() {
+        let h = harness();
+        // Everything is looked at while the handler waits, and checked once it is released, so a
+        // failed check can't leave it waiting.
+        let (during, listed, still, finished) = std::thread::scope(|scope| {
+            let running = scope.spawn(|| h.send(h.request("test.block", json!({}))));
+            h.gate.wait_entered(1);
+            let during = h.store().cut_off("no-run-is-named-this");
+            // This run's own note is never taken for a change cut off by a crash.
+            let listed = h.send(h.request("evidence.list", json!({})));
+            let still = h.store().cut_off("no-run-is-named-this");
+            h.gate.release();
+            (during, listed, still, running.join().unwrap())
+        });
+        let during = during.unwrap();
+        assert_eq!(during.len(), 1, "{during:?}");
+        let note = &during[0].1;
+        assert_eq!(note.operation.name.as_str(), "test.block");
+        assert_eq!(
+            (note.path.as_deref(), note.studio_id.as_deref()),
+            (None, None)
+        );
+        assert_eq!(listed.output.unwrap()["total"], 0, "no record made of it");
+        assert_eq!(still.unwrap().len(), 1);
+        assert_eq!(finished.status, Status::Succeeded);
+        assert!(notes(&h).is_empty(), "nothing changed, so it was deleted");
+    }
+
+    #[test]
+    fn a_finished_change_leaves_no_note() {
+        let h = harness();
+        // Applied: the note is deleted with its record.
+        let written = h.send(h.request(
+            "test.write",
+            json!({ "input": { "path": "src/main.luau" } }),
+        ));
+        assert_eq!(written.status, Status::Succeeded, "{written:#?}");
+        assert!(notes(&h).is_empty());
+        // Nothing applied: a conflict, and a handler's error.
+        let conflict = h.scripted(json!({
+            "changes": [{ "path": "src/main.luau", "state": "planned" }],
+            "conflict": true
+        }));
+        assert_eq!(only_error(&conflict).code, ErrorCode::StaleRevision);
+        let failed = h.send(h.request("test.flaky", json!({ "input": { "mode": "clean" } })));
+        assert_eq!(only_error(&failed).code, ErrorCode::Timeout);
+        assert!(notes(&h).is_empty());
+        assert_eq!(h.records().len(), 1, "only the write's record");
+    }
+
+    #[test]
+    fn a_dry_run_saves_no_note_and_no_file() {
+        let h = harness();
+        let dry = h.send(h.request(
+            "test.write",
+            json!({ "input": { "path": "src/main.luau" }, "dry_run": true }),
+        ));
+        assert_eq!(dry.status, Status::Succeeded);
+        assert!(fs_absent(&h.evidence_file()));
+    }
+
+    #[test]
+    fn a_panic_leaves_one_inconclusive_record_at_once() {
+        let h = harness();
+        // Spelled another way: the record names it as records name files, relative to the
+        // project folder.
+        let result = h.send(h.request(
+            "test.panic",
+            json!({ "input": { "path": "./src/sub/../a.luau" } }),
+        ));
+        assert_eq!(only_error(&result).code, ErrorCode::Internal);
+        assert_eq!(result.evidence_ids.len(), 1, "{result:#?}");
+        let records = h.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].record.id, result.evidence_ids[0]);
+        assert_cut_off(
+            &records[0].record,
+            "test.panic",
+            &bare_tested(file_ref("src/a.luau")),
+        );
+        assert!(notes(&h).is_empty());
+        // A later use has no note left to turn into another record.
+        h.send(h.request("evidence.list", json!({})));
+        assert_eq!(h.records().len(), 1);
+    }
+
+    #[test]
+    fn a_note_left_by_another_run_becomes_exactly_one_record() {
+        let h = harness();
+        // Evidence from before: this run's record of src/a.luau.
+        let older = h.send(h.request("test.write", json!({ "input": { "path": "src/a.luau" } })));
+        assert_eq!(older.evidence_ids.len(), 1);
+        leave_note(&h, "src/a.luau");
+
+        // evidence.list turns it into a record before it lists, and a second list makes no other.
+        for _ in 0..2 {
+            let listed = h.send(h.request("evidence.list", json!({})));
+            assert_eq!(listed.status, Status::Succeeded, "{listed:#?}");
+            assert!(listed.warnings.is_empty(), "{listed:#?}");
+            assert_eq!(listed.output.unwrap()["total"], 2);
+        }
+        let records = h.records();
+        assert_eq!(records.len(), 2);
+        let made = &records[1].record;
+        assert_cut_off(made, "test.write", &bare_tested(file_ref("src/a.luau")));
+        assert_eq!(
+            made.environment.daemon_run,
+            h.dispatcher.state().daemon_run(),
+            "made by this run"
+        );
+        assert!(records[1].stale.is_none());
+        // It marks the older evidence of what it names.
+        let mark = h.record(&older.evidence_ids[0]).stale.unwrap();
+        assert_eq!(mark.reason, StaleReason::MayHaveChanged);
+        assert_eq!(mark.operation.unwrap().name.as_str(), "test.write");
+        assert!(notes(&h).is_empty());
+    }
+
+    #[test]
+    fn a_cut_off_record_made_during_a_change_isnt_listed_on_its_result() {
+        let h = harness();
+        leave_note(&h, "src/a.luau");
+        let written = h.send(h.request("test.write", json!({ "input": { "path": "src/b.luau" } })));
+        assert_eq!(written.status, Status::Succeeded, "{written:#?}");
+        assert_eq!(written.evidence_ids.len(), 1, "its own record only");
+        let records = h.records();
+        assert_eq!(records.len(), 2, "the change's, and the cut-off one");
+        let cut_off = records
+            .iter()
+            .find(|stored| stored.record.id != written.evidence_ids[0])
+            .unwrap();
+        assert_cut_off(
+            &cut_off.record,
+            "test.write",
+            &bare_tested(file_ref("src/a.luau")),
+        );
+        assert!(notes(&h).is_empty());
+    }
+
+    #[test]
+    fn uses_at_the_same_time_make_one_record_of_a_note() {
+        let h = harness();
+        for path in ["src/a.luau", "src/b.luau", "src/c.luau"] {
+            leave_note(&h, path);
+        }
+        std::thread::scope(|scope| {
+            let lists: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| h.send(h.request("evidence.list", json!({})))))
+                .collect();
+            for list in lists {
+                assert_eq!(list.join().unwrap().status, Status::Succeeded);
+            }
+        });
+        let made: Vec<String> = h
+            .records()
+            .iter()
+            .map(|stored| stored.record.tested[0].resource.id.as_str().to_string())
+            .collect();
+        assert_eq!(made, ["src/a.luau", "src/b.luau", "src/c.luau"]);
+    }
+
+    #[test]
+    fn a_note_whose_records_cant_be_saved_stays_for_the_next_run() {
+        let h = harness();
+        let result = h.send(h.request("test.hold", json!({ "input": { "path": "src/a.luau" } })));
+        let holder = h.hold.lock().unwrap().take().expect("the store's lock");
+        holder.execute_batch("ROLLBACK").unwrap();
+        drop(holder);
+        // Decision 0012 rule 7: the change stands, without evidence.
+        assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+        assert!(result.evidence_ids.is_empty(), "{result:#?}");
+        assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+        let left = notes(&h);
+        assert_eq!(left.len(), 1, "its note stays: {left:?}");
+        assert_eq!(left[0].1.path.as_deref(), Some("src/a.luau"));
+        // In this run it isn't taken for a change cut off by a crash.
+        let listed = h.send(h.request("evidence.list", json!({})));
+        assert_eq!(listed.output.unwrap()["total"], 0);
+
+        // After a restart, it is.
+        let sessions = Arc::new(SessionTable::new());
+        let session = sessions
+            .open(
+                Arc::clone(h.session.project()),
+                AccessLevel::ReadWrite,
+                vec![],
+                client(),
+            )
+            .unwrap();
+        let next = Dispatcher::new(Registry::builtin(), sessions, DEFAULT_IDEMPOTENCY_CAP);
+        assert_ne!(next.state().daemon_run(), h.dispatcher.state().daemon_run());
+        let request = json!({
+            "envelope_version": 1,
+            "project": session.project_id(),
+            "session": session.id(),
+            "operation": { "name": "evidence.list", "version": 1 },
+        });
+        let listed = next.handle(&session, request.to_string().as_bytes());
+        assert_eq!(listed.status, Status::Succeeded, "{listed:#?}");
+        let records = h.records();
+        assert_eq!(records.len(), 1);
+        assert_cut_off(
+            &records[0].record,
+            "test.hold",
+            &bare_tested(file_ref("src/a.luau")),
+        );
+        assert!(notes(&h).is_empty());
+    }
+
+    #[test]
+    fn evidence_list_still_answers_when_a_note_cant_become_a_record() {
+        let h = harness();
+        leave_note(&h, "src/a.luau");
+        // A damaged note: listing the notes fails, the records still list.
+        let raw = rusqlite::Connection::open(h.evidence_file()).unwrap();
+        raw.execute(
+            "INSERT INTO running (daemon_run, note) VALUES ('an-earlier-run', 'not json')",
+            [],
+        )
+        .unwrap();
+        drop(raw);
+        let listed = h.send(h.request("evidence.list", json!({})));
+        assert_eq!(listed.status, Status::Succeeded, "{listed:#?}");
+        assert_eq!(listed.output.unwrap()["total"], 0);
+        assert_eq!(listed.warnings.len(), 1, "{:?}", listed.warnings);
+        let message = &listed.warnings[0].message;
+        assert!(message.contains(".betterstudio/evidence.db"), "{message}");
+        let folder = h.session.project().folder().to_string_lossy().into_owned();
+        assert!(!message.contains(&folder), "{message}");
     }
 }

@@ -25,22 +25,35 @@
 //! The store is used here, outside the handler, so its time isn't part of the operation's
 //! deadline; each use waits at most 2 s for a lock (rule 8). A check value whose JSON is longer
 //! than 1 KiB is stored as 1.11 stores one, `{"sha256", "bytes"}` (rule 2).
+//!
+//! **Changes cut off by a crash** (rule 12). Just before a real run of a `changes_project`
+//! handler the dispatcher saves a running note ([`begin`]): the operation, the time and, when the
+//! input gives them, the `path` and `studio_id`, never content or property values. The note goes
+//! in the transaction that saves the change's records, or with [`finish`] once the operation
+//! ended without changing anything. If the records can't be saved (rule 7) it stays on purpose.
+//! A note another daemon run left is a change whose outcome was never saved: the next change,
+//! `evidence.list` or `sync.status` on the project turns it into one record ([`settle_cut_off`]):
+//! change state `unknown`, one check `readback`, `inconclusive`, with [`CUT_OFF_NOTE`], naming the
+//! file, or the instance as `<studio_id>:path=<path>`, and marking older evidence
+//! `may_have_changed`. A handler that panics leaves the same record at once ([`panicked`]).
 
 use std::time::SystemTime;
 
 use betterstudio_adapter_studio::diff::digest_long_value;
+use betterstudio_protocol::time::rfc3339;
 use betterstudio_protocol::{
-    ChangeState, EVIDENCE_FORMAT_VERSION, EvidenceCheck, EvidenceEnvironment, EvidenceId,
-    EvidenceKind, EvidenceRecord, EvidenceResult, OperationResult, ResourceId, ResourceKind,
-    ResourceRef, Tested, Warning,
+    Change, ChangeKind, ChangeState, EVIDENCE_FORMAT_VERSION, EvidenceCheck, EvidenceEnvironment,
+    EvidenceId, EvidenceKind, EvidenceRecord, EvidenceResult, Operation, OperationResult,
+    ResourceId, ResourceKind, ResourceRef, Tested, Warning,
 };
-use betterstudio_verification::{Batch, StoreError, Touched};
+use betterstudio_verification::{Batch, RunningNote, StoreError, Touched};
 use serde_json::Value;
 
 use crate::dispatch::{finalize, finalize_naming};
 use crate::permissions::FILE_KIND;
+use crate::project::Project;
 use crate::registry::{Caller, Context};
-use crate::state::DAEMON_VERSION;
+use crate::state::{DAEMON_VERSION, DaemonState};
 
 /// The name the dispatcher gives a `verified` change with no passing record of its own (decision
 /// 0012 rule 6), in the `internal` error's `details.violations`.
@@ -51,9 +64,19 @@ const READBACK_CHECK: &str = "readback";
 /// That check's note.
 const NO_READBACK: &str = "no readback was recorded";
 
+/// The note of the record of a change whose outcome was never saved (decision 0012 rule 12): the
+/// daemon stopped before it saved the change's records, or couldn't save them (rule 7).
+pub const CUT_OFF_NOTE: &str =
+    "no outcome was saved for this change: the daemon stopped, or couldn't save it";
+
 /// A `studio_property`'s kind: its instance is the part of its ID before the last `#`.
 const PROPERTY_KIND: &str = "studio_property";
 const INSTANCE_KIND: &str = "studio_instance";
+/// What the record of a change whose outcome was never saved names when its running note names
+/// neither a file nor an instance: the project, by its ID.
+const PROJECT_KIND: &str = "project";
+/// The operations whose input `path` is a Studio dot path in its `studio_id`, not a project file.
+const STUDIO_FAMILY: &str = "studio.";
 
 /// What a handler checked for one change it applied or left `unknown` (decision 0012 rule 5).
 /// The dispatcher turns it into an evidence record; a handler never makes one itself.
@@ -82,12 +105,14 @@ struct Made {
 }
 
 /// Gives each applied or `unknown` change in `result` its evidence record, checks that each
-/// `verified` change has a passing one, runs [`finalize`] and saves the records (module docs).
-/// The returned result always passes `validate()`.
+/// `verified` change has a passing one, runs [`finalize`] and saves the records (module docs),
+/// with the deletion of the change's running note, `begun`, in the same transaction. With nothing
+/// to record, it deletes the note ([`finish`]). The returned result always passes `validate()`.
 pub(crate) fn attach(
     ctx: &Context<'_>,
     mut result: OperationResult,
     drafts: Vec<EvidenceDraft>,
+    begun: Option<&Begun>,
 ) -> OperationResult {
     let project = match ctx.caller() {
         Caller::Session(session) if !result.dry_run => session.project(),
@@ -96,6 +121,7 @@ pub(crate) fn attach(
                 drafts.is_empty(),
                 "drafts with nothing to record: {drafts:?}"
             );
+            finish(ctx, begun);
             return finalize(result);
         }
     };
@@ -108,6 +134,7 @@ pub(crate) fn attach(
             drafts.is_empty(),
             "drafts with nothing to record: {drafts:?}"
         );
+        finish(ctx, begun);
         return finalize(result);
     }
 
@@ -163,7 +190,12 @@ pub(crate) fn attach(
     };
     let (checked, replaced) = finalize_naming(result, also);
     let store = ctx.daemon().evidence(project);
-    let batch = batch(ctx, &checked, &made, !replaced);
+    let mut batch = batch(ctx, &checked, &made, !replaced);
+    // The note goes with the records. With no record to save (a replaced result that kept no
+    // change, which today's rules never make) it stays: the change's outcome was never saved.
+    batch.finished = begun
+        .map(|begun| begun.id)
+        .filter(|_| !batch.records.is_empty());
     match store.record(&batch) {
         Ok(()) => checked,
         Err(err) => unsaved(checked, &made, &err),
@@ -191,12 +223,8 @@ fn new_id() -> EvidenceId {
 /// every record is the `readback` check with no readback recorded. Either way the drafts' tested
 /// items are touched: the change may have happened.
 fn batch(ctx: &Context<'_>, result: &OperationResult, made: &[Made], use_drafts: bool) -> Batch {
-    let at = betterstudio_protocol::time::rfc3339(SystemTime::now());
-    let environment = EvidenceEnvironment {
-        daemon_run: ctx.daemon().daemon_run().to_string(),
-        betterstudio_version: DAEMON_VERSION.to_string(),
-        os: std::env::consts::OS.to_string(),
-    };
+    let at = rfc3339(SystemTime::now());
+    let environment = environment(ctx.daemon());
     let mut touched: Vec<Touched> = Vec::new();
     let mut records = Vec::new();
     for m in made {
@@ -280,9 +308,224 @@ fn batch(ctx: &Context<'_>, result: &OperationResult, made: &[Made], use_drafts:
         at,
         touched,
         records,
-        // Running notes come with roadmap 1.8's crash handling (decision 0012 rule 12).
+        // [`attach`] sets the change's running note (decision 0012 rule 12).
         finished: None,
     }
+}
+
+/// Where a record is made: this daemon run, its version and the OS (decision 0012 rule 2).
+fn environment(daemon: &DaemonState) -> EvidenceEnvironment {
+    EvidenceEnvironment {
+        daemon_run: daemon.daemon_run().to_string(),
+        betterstudio_version: DAEMON_VERSION.to_string(),
+        os: std::env::consts::OS.to_string(),
+    }
+}
+
+/// A change's running note (decision 0012 rule 12), saved just before its handler ran.
+#[derive(Debug)]
+pub(crate) struct Begun {
+    /// Its ID in the store.
+    id: i64,
+    /// What it says.
+    note: RunningNote,
+}
+
+/// Saves the running note of a real run of a `changes_project` operation in its project's store,
+/// just before the handler starts (decision 0012 rule 12). The store having answered, it then turns
+/// the notes other daemon runs left into records ([`settle_cut_off`]): none of them is listed on
+/// this change's result, and one that fails waits for the next use. `None` on a control
+/// connection, in a dry run, or when the note couldn't be saved: the change goes ahead all the
+/// same.
+pub(crate) fn begin(ctx: &Context<'_>) -> Option<Begun> {
+    let Caller::Session(session) = ctx.caller() else {
+        return None;
+    };
+    if ctx.dry_run() {
+        return None;
+    }
+    let note = running_note(ctx);
+    let store = ctx.daemon().evidence(session.project());
+    let id = store.begin(ctx.daemon().daemon_run(), &note).ok()?;
+    let _ = settle_cut_off(ctx.daemon(), session.project());
+    Some(Begun { id, note })
+}
+
+/// Deletes `begun`'s note: its change ended without changing anything. If that fails the note
+/// stays, and after a restart it becomes the record of a change whose outcome was never saved,
+/// which errs on the safe side.
+pub(crate) fn finish(ctx: &Context<'_>, begun: Option<&Begun>) {
+    if let (Some(begun), Some(project)) = (begun, ctx.project()) {
+        let _ = ctx.daemon().evidence(project).finish(begun.id);
+    }
+}
+
+/// `begun`'s note as a record at once, for a change whose handler, or the recording of its
+/// evidence, panicked (decision 0012 rule 12). Its ID; `None` when it couldn't be saved (the note
+/// then stays, for a later run) or the change's own records were saved before the panic.
+pub(crate) fn panicked(ctx: &Context<'_>, begun: &Begun) -> Option<EvidenceId> {
+    let project = ctx.project()?;
+    let (id, batch) = cut_off_batch(ctx.daemon(), project, begun.id, &begun.note);
+    let store = ctx.daemon().evidence(project);
+    matches!(store.record_cut_off(&batch), Ok(true)).then_some(id)
+}
+
+/// Turns each running note another daemon run left in `project`'s store into the record of a
+/// change whose outcome was never saved (decision 0012 rule 12), oldest first, each in its own
+/// transaction with the marks it causes. A note another use turned into a record meanwhile is
+/// skipped, so each note becomes one record. Returns the IDs it saved, or the first failure: the
+/// notes left wait for the next use.
+pub(crate) fn settle_cut_off(
+    daemon: &DaemonState,
+    project: &Project,
+) -> Result<Vec<EvidenceId>, StoreError> {
+    let store = daemon.evidence(project);
+    let mut saved = Vec::new();
+    for (note_id, note) in store.cut_off(daemon.daemon_run())? {
+        let (id, batch) = cut_off_batch(daemon, project, note_id, &note);
+        if store.record_cut_off(&batch)? {
+            saved.push(id);
+        }
+    }
+    Ok(saved)
+}
+
+/// The warning `evidence.list` and `sync.status` add when [`settle_cut_off`] fails: they still
+/// answer (decision 0012 rule 10). The store's own text names `.betterstudio/evidence.db`, never
+/// an absolute path.
+pub(crate) fn settle_warning(err: &StoreError) -> Warning {
+    Warning {
+        message: format!(
+            "Changes an earlier daemon run started and never confirmed couldn't all be saved as \
+             evidence ({err}); the next change, evidence.list or sync.status tries again."
+        ),
+        resource: None,
+    }
+}
+
+/// The running note of the request `ctx` runs: its operation, the time and, when its input gives
+/// them, the `studio_id` and the `path`. For a `studio.*` operation the path is the Studio dot
+/// path as given, kept when it names a resource with the `studio_id`; for any other, the project
+/// file, named relative to the project folder as records name files (never as given, which may
+/// be absolute), kept when it is in the project folder and the session's scope. Never content or
+/// property values.
+fn running_note(ctx: &Context<'_>) -> RunningNote {
+    let request = ctx.request();
+    let operation = request.operation.clone();
+    let field = |name: &str| request.input.get(name).and_then(Value::as_str);
+    let studio_id = field("studio_id").map(str::to_string);
+    let path = field("path").and_then(|path| {
+        if names_instance(&operation) {
+            let studio_id = studio_id.as_deref()?;
+            instance_id(studio_id, path).map(|_| path.to_string())
+        } else {
+            let scoped = ctx.resolve_path(path).ok()?;
+            (scoped.root_index() == 0).then(|| scoped.relative_string())
+        }
+    });
+    RunningNote {
+        operation,
+        started_at: rfc3339(SystemTime::now()),
+        path,
+        studio_id,
+    }
+}
+
+/// Whether `operation`'s input `path` is a Studio dot path in its `studio_id`.
+fn names_instance(operation: &Operation) -> bool {
+    operation.name.as_str().starts_with(STUDIO_FAMILY)
+}
+
+/// The instance at `path` in Studio window `studio_id`, as BetterStudio names one read without
+/// its `uniqueId` (0007 rule 8): `<studio_id>:path=<path>`.
+fn instance_id(studio_id: &str, path: &str) -> Option<ResourceId> {
+    ResourceId::parse(format!("{studio_id}:path={path}")).ok()
+}
+
+/// What `note` names, as a tested item with no revision: for a `studio.*` operation, the instance
+/// at its path in its Studio; for any other, the project file at its path; with neither known, the
+/// project itself.
+fn noted(project: &Project, note: &RunningNote) -> Tested {
+    let kind = |kind: &str| ResourceKind::parse(kind).expect("a valid kind");
+    match (&note.path, &note.studio_id) {
+        (Some(path), Some(studio_id)) if names_instance(&note.operation) => {
+            if let Some(id) = instance_id(studio_id, path) {
+                return Tested {
+                    resource: ResourceRef {
+                        kind: kind(INSTANCE_KIND),
+                        id,
+                    },
+                    revision: None,
+                    studio_id: Some(studio_id.clone()),
+                    path: Some(path.clone()),
+                };
+            }
+        }
+        (Some(path), _) if !names_instance(&note.operation) => {
+            if let Ok(id) = ResourceId::parse(path.as_str()) {
+                return bare(&ResourceRef {
+                    kind: kind(FILE_KIND),
+                    id,
+                });
+            }
+        }
+        _ => {}
+    }
+    bare(&ResourceRef {
+        kind: kind(PROJECT_KIND),
+        id: ResourceId::parse(project.id().as_str()).expect("a project ID is a valid resource ID"),
+    })
+}
+
+/// The record of a change whose outcome was never saved, in place of its running note `note_id`
+/// (decision 0012 rule 12), and the batch that saves it: change state `unknown` (kind `modified`:
+/// whether it would have created the file isn't known), one check `readback`, `inconclusive`, with
+/// [`CUT_OFF_NOTE`], naming what [`noted`] says. Touching that marks older evidence of it
+/// `may_have_changed`, evidence saved after the change too, which errs on the safe side (rule 16).
+fn cut_off_batch(
+    daemon: &DaemonState,
+    project: &Project,
+    note_id: i64,
+    note: &RunningNote,
+) -> (EvidenceId, Batch) {
+    let at = rfc3339(SystemTime::now());
+    let id = new_id();
+    let tested = noted(project, note);
+    let record = EvidenceRecord {
+        format_version: EVIDENCE_FORMAT_VERSION,
+        id: id.clone(),
+        recorded_at: at.clone(),
+        kind: EvidenceKind::Readback,
+        result: EvidenceResult::Inconclusive,
+        operation: note.operation.clone(),
+        change: Some(Change {
+            resource: tested.resource.clone(),
+            kind: ChangeKind::Modified,
+            state: ChangeState::Unknown,
+            evidence_ids: vec![id.clone()],
+        }),
+        tested: vec![tested.clone()],
+        checks: vec![EvidenceCheck {
+            name: READBACK_CHECK.to_string(),
+            result: EvidenceResult::Inconclusive,
+            expected: None,
+            measured: None,
+            note: Some(CUT_OFF_NOTE.to_string()),
+        }],
+        environment: environment(daemon),
+    };
+    debug_assert_eq!(record.validate(), Ok(()), "{record:?}");
+    let batch = Batch {
+        operation: note.operation.clone(),
+        at,
+        touched: vec![Touched {
+            tested,
+            certain: false,
+        }],
+        records: vec![record],
+        finished: Some(note_id),
+    };
+    (id, batch)
 }
 
 /// `resource` as a tested item with nothing else known: a file also names its path.

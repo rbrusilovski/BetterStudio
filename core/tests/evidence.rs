@@ -15,7 +15,7 @@ use betterstudio_protocol::{
     EvidenceId, EvidenceKind, EvidenceRecord, EvidenceResult, OperationResult, ResourceRef,
     Revision, StaleReason, Status, Tested,
 };
-use betterstudio_verification::{Batch, EvidenceStore, Stored};
+use betterstudio_verification::{Batch, EvidenceStore, RunningNote, Stored};
 use serde_json::{Value, json};
 use support::harness::{Harness, LOGIC_SOURCE, Options, ROUND_TRIP, SCRIPT, SCRIPT_STUDIO, STUDIO};
 
@@ -453,5 +453,175 @@ fn a_script_whose_studio_stays_unreachable_is_blocked() {
         EvidenceResult::Blocked
     );
     assert_eq!(record.tested.len(), 1, "Studio was never read: {record:#?}");
+    h.finish();
+}
+
+// Decision 0012 rule 12: a change whose outcome was never saved, because the daemon stopped.
+
+const CUT_OFF_NOTE: &str =
+    "no outcome was saved for this change: the daemon stopped, or couldn't save it";
+
+/// The running note an earlier daemon run left when it stopped during `operation` (at the version
+/// the registry lists) on `path`, in [`STUDIO`].
+fn left_by_an_earlier_run(h: &Harness, operation: &str, path: &str) {
+    let note = RunningNote {
+        operation: serde_json::from_value(
+            json!({ "name": operation, "version": h.version(operation) }),
+        )
+        .unwrap(),
+        started_at: "2026-12-20T09:00:00.000Z".to_string(),
+        path: Some(path.to_string()),
+        studio_id: Some(STUDIO.to_string()),
+    };
+    store(h).begin("an-earlier-run", &note).unwrap();
+}
+
+fn sync_status(h: &Harness) -> OperationResult {
+    let (result, _) = h.run("sync.status", json!({}));
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    result
+}
+
+/// The warnings of `result` that are about the evidence store.
+fn store_warnings(result: &OperationResult) -> Vec<String> {
+    result
+        .warnings
+        .iter()
+        .map(|w| w.message.clone())
+        .filter(|m| m.contains("evidence"))
+        .collect()
+}
+
+/// Checks `record` is the record of a change of `operation` whose outcome was never saved,
+/// naming `tested`.
+fn assert_cut_off(record: &EvidenceRecord, operation: &str, tested: &Tested) {
+    assert_eq!(record.validate(), Ok(()));
+    assert_eq!(record.result, EvidenceResult::Inconclusive);
+    assert_eq!(record.operation.name.as_str(), operation);
+    let change = record.change.as_ref().expect("the change");
+    assert_eq!(change.state, ChangeState::Unknown);
+    assert_eq!(change.resource, tested.resource);
+    assert_eq!(record.tested, std::slice::from_ref(tested));
+    assert_eq!(record.checks.len(), 1, "{record:#?}");
+    assert_eq!(record.checks[0].name, "readback");
+    assert_eq!(record.checks[0].result, EvidenceResult::Inconclusive);
+    assert_eq!(record.checks[0].note.as_deref(), Some(CUT_OFF_NOTE));
+}
+
+#[test]
+fn a_script_write_cut_off_by_a_crash_is_counted_until_the_file_is_written_again() {
+    let h = scripts("normal");
+    let older = write_script(&h, "return 1\n", true, 10);
+    assert_eq!(older.evidence_ids.len(), 1, "{older:#?}");
+    left_by_an_earlier_run(&h, "sync.write_script", SCRIPT);
+
+    // sync.status turns the note into a record and counts it.
+    let status = sync_status(&h);
+    assert_eq!(store_warnings(&status), Vec::<String>::new());
+    let unknown = status.output.as_ref().unwrap()["unknown_outcomes"].clone();
+    assert_eq!(unknown["count"], 1, "{unknown}");
+    let id = EvidenceId::parse(unknown["newest"][0].as_str().unwrap()).unwrap();
+    let file = older.changes[0].resource.clone();
+    assert_cut_off(
+        &record(&h, &id).record,
+        "sync.write_script",
+        &Tested {
+            resource: file,
+            revision: None,
+            studio_id: None,
+            path: Some(SCRIPT.to_string()),
+        },
+    );
+    assert_eq!(
+        record_stale(&h, &older.evidence_ids[0]),
+        Some(StaleReason::MayHaveChanged),
+        "older evidence of the file"
+    );
+    // Asked again: the same one, and nothing more made.
+    let again = sync_status(&h);
+    assert_eq!(
+        again.output.unwrap()["unknown_outcomes"],
+        json!({ "count": 1, "newest": [id] })
+    );
+
+    // Writing the same file again marks it, so it is no longer counted.
+    let rewritten = write_script(&h, "return 3\n", true, 10);
+    assert_eq!(rewritten.status, Status::Succeeded, "{rewritten:#?}");
+    assert_eq!(rewritten.evidence_ids.len(), 1, "its own record only");
+    assert_eq!(record_stale(&h, &id), Some(StaleReason::ChangedByOperation));
+    let cleared = sync_status(&h);
+    assert_eq!(
+        cleared.output.unwrap()["unknown_outcomes"],
+        json!({ "count": 0, "newest": [] })
+    );
+    h.finish();
+}
+
+#[test]
+fn a_property_write_cut_off_by_a_crash_names_the_instance_by_its_path() {
+    let h = Harness::new("normal", &[]);
+    let before = read(&h, ROUND_TRIP);
+    let older = set(
+        &h,
+        json!({ "Transparency": 0.5 }),
+        Some(&revision_of(&before)),
+    );
+    assert_eq!(older.status, Status::Succeeded, "{older:#?}");
+    left_by_an_earlier_run(&h, "studio.set_properties", ROUND_TRIP);
+
+    // evidence.list turns the note into a record before it lists.
+    let (listed, _) = h.run("evidence.list", json!({ "result": "inconclusive" }));
+    assert_eq!(listed.status, Status::Succeeded, "{listed:#?}");
+    assert_eq!(store_warnings(&listed), Vec::<String>::new());
+    let output = listed.output.unwrap();
+    assert_eq!(output["total"], 1, "{output:#}");
+    let made: EvidenceRecord =
+        serde_json::from_value(output["entries"][0]["record"].clone()).unwrap();
+    assert_cut_off(
+        &made,
+        "studio.set_properties",
+        &Tested {
+            resource: serde_json::from_value(json!({
+                "kind": "studio_instance",
+                "id": format!("{STUDIO}:path={ROUND_TRIP}")
+            }))
+            .unwrap(),
+            revision: None,
+            studio_id: Some(STUDIO.to_string()),
+            path: Some(ROUND_TRIP.to_string()),
+        },
+    );
+    // The older records tested the instance by its uniqueId, in the same Studio at the same path.
+    assert_eq!(
+        record_stale(&h, &older.evidence_ids[0]),
+        Some(StaleReason::MayHaveChanged)
+    );
+    h.finish();
+}
+
+#[test]
+fn sync_status_with_an_unreadable_store_leaves_out_unknown_outcomes_and_says_why() {
+    let h = Harness::new("normal", &[]);
+    let file = h.folder().join(".betterstudio/evidence.db");
+    // Not a database, and longer than SQLite's 100-byte header.
+    std::fs::write(&file, "not a database ".repeat(10)).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let status = sync_status(&h);
+    let output = status.output.clone().unwrap();
+    assert!(output.get("unknown_outcomes").is_none(), "{output:#}");
+    assert_eq!(
+        output["scripts"]["state"], "available",
+        "the rest still answers"
+    );
+    let warnings = store_warnings(&status);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains(".betterstudio/evidence.db"),
+        "{}",
+        warnings[0]
+    );
+    let folder = h.folder().to_string_lossy().into_owned();
+    assert!(!warnings[0].contains(&folder), "{}", warnings[0]);
+    assert_eq!(std::fs::read(&file).unwrap(), before, "left as it was");
     h.finish();
 }

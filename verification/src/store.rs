@@ -26,6 +26,10 @@
 //!   check. That is SQLite's crash recovery, and it runs for every file.
 //! - **Marking:** one `IMMEDIATE` transaction marks older evidence stale first and saves the new
 //!   records second, so a change never marks its own evidence (rule 9).
+//! - **Running notes:** a change about to run leaves a note in `running` ([`RunningNote`]),
+//!   deleted with its records or once it ended without changing anything. Another daemon run's
+//!   note is a change whose outcome was never saved ([`EvidenceStore::cut_off`]): the daemon
+//!   saves a record in its place, once ([`EvidenceStore::record_cut_off`], rule 12).
 //!
 //! Errors name `.betterstudio/evidence.db`, never an absolute path.
 
@@ -140,6 +144,31 @@ pub struct Page {
     pub entries: Vec<Stored>,
     /// How many records match the filter, past the limit too.
     pub total: u64,
+}
+
+/// A change about to run (decision 0012 rule 12): saved before its handler starts and deleted
+/// once its records are saved or it ended without changing anything. One left by another daemon
+/// run is a change whose outcome was never saved. Never holds content or property values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningNote {
+    /// The operation that runs the change.
+    pub operation: Operation,
+    /// When it started: RFC 3339, UTC.
+    pub started_at: String,
+    /// What it changes, when known: a project-relative file path, or a Studio dot path.
+    pub path: Option<String>,
+    /// The Studio window it runs in, when known.
+    pub studio_id: Option<String>,
+}
+
+/// What [`EvidenceStore::unknown_outcomes`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unconfirmed {
+    /// How many unmarked records of a change whose outcome is `unknown` were recorded since the
+    /// time asked about.
+    pub count: u64,
+    /// The newest of their IDs, newest first, at most as many as asked for.
+    pub newest: Vec<EvidenceId>,
 }
 
 /// Why the store couldn't be used. Its text names `.betterstudio/evidence.db`, never an absolute
@@ -259,26 +288,152 @@ impl EvidenceStore {
         if self.check(&tx, &file)? == Found::Empty {
             self.create(&tx)?;
         }
-        for touched in &batch.touched {
-            let mark = StaleMark {
-                reason: if touched.certain {
-                    StaleReason::ChangedByOperation
-                } else {
-                    StaleReason::MayHaveChanged
-                },
-                at: batch.at.clone(),
-                operation: Some(batch.operation.clone()),
-            };
-            mark_touched(&tx, &touched.tested, &mark_json(&mark)?)?;
-        }
-        for record in &batch.records {
-            insert(&tx, record)?;
-        }
         if let Some(note) = batch.finished {
             tx.execute("DELETE FROM running WHERE id = ?1", [note])
                 .map_err(sqlite_error)?;
         }
+        save(&tx, batch)?;
         tx.commit().map_err(sqlite_error)
+    }
+
+    /// Saves `batch` in place of its running note, `batch.finished`, only while that note is
+    /// still there: deleting it and saving the batch are one `IMMEDIATE` transaction, so two uses
+    /// that read the same note from [`EvidenceStore::cut_off`] save one record of it between
+    /// them. `false`, with nothing saved, when the note was gone (or `batch` names none). Never
+    /// creates the file.
+    pub fn record_cut_off(&self, batch: &Batch) -> Result<bool, StoreError> {
+        let Some(note) = batch.finished else {
+            return Ok(false);
+        };
+        let Some((mut conn, file)) = self.open_existing()? else {
+            return Ok(false);
+        };
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sqlite_error)?;
+        if self.check(&tx, &file)? == Found::Empty {
+            return Ok(false);
+        }
+        let deleted = tx
+            .execute("DELETE FROM running WHERE id = ?1", [note])
+            .map_err(sqlite_error)?;
+        if deleted == 0 {
+            return Ok(false);
+        }
+        save(&tx, batch)?;
+        tx.commit().map_err(sqlite_error)?;
+        Ok(true)
+    }
+
+    /// Saves a running note for a change of this daemon run, `daemon_run`, about to start, and
+    /// returns its ID (decision 0012 rule 12). Creates the file when it doesn't exist.
+    pub fn begin(&self, daemon_run: &str, note: &RunningNote) -> Result<i64, StoreError> {
+        let (mut conn, file) = self.open_or_create()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sqlite_error)?;
+        if self.check(&tx, &file)? == Found::Empty {
+            self.create(&tx)?;
+        }
+        tx.execute(
+            "INSERT INTO running (daemon_run, note) VALUES (?1, ?2)",
+            params![daemon_run, note_json(note)?],
+        )
+        .map_err(sqlite_error)?;
+        let id = tx.last_insert_rowid();
+        tx.commit().map_err(sqlite_error)?;
+        Ok(id)
+    }
+
+    /// Deletes running note `id`: its change ended without changing anything. A note the store
+    /// doesn't hold deletes nothing. Never creates the file.
+    pub fn finish(&self, id: i64) -> Result<(), StoreError> {
+        let Some((mut conn, file)) = self.open_existing()? else {
+            return Ok(());
+        };
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sqlite_error)?;
+        if self.check(&tx, &file)? == Found::Empty {
+            return Ok(());
+        }
+        tx.execute("DELETE FROM running WHERE id = ?1", [id])
+            .map_err(sqlite_error)?;
+        tx.commit().map_err(sqlite_error)
+    }
+
+    /// Every running note another daemon run than `daemon_run` left, oldest first, with its ID:
+    /// changes whose outcome was never saved, because that run stopped or couldn't save it.
+    /// Reads only, and never creates the file.
+    pub fn cut_off(&self, daemon_run: &str) -> Result<Vec<(i64, RunningNote)>, StoreError> {
+        let Some((mut conn, file)) = self.open_existing()? else {
+            return Ok(Vec::new());
+        };
+        let tx = conn.transaction().map_err(sqlite_error)?;
+        if self.check(&tx, &file)? == Found::Empty {
+            return Ok(Vec::new());
+        }
+        let mut statement = tx
+            .prepare("SELECT id, note FROM running WHERE daemon_run <> ?1 ORDER BY id")
+            .map_err(sqlite_error)?;
+        let rows = statement
+            .query_map([daemon_run], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(sqlite_error)?;
+        let mut notes = Vec::new();
+        for row in rows {
+            let (id, note) = row.map_err(sqlite_error)?;
+            notes.push((id, parse_note(&note)?));
+        }
+        Ok(notes)
+    }
+
+    /// The unmarked records recorded at or after `since` (RFC 3339, UTC) whose change's outcome
+    /// is `unknown`: how many, and the newest `newest` of their IDs, newest first (decision 0012
+    /// rule 12). Never creates the file.
+    pub fn unknown_outcomes(&self, since: &str, newest: usize) -> Result<Unconfirmed, StoreError> {
+        let nothing = Unconfirmed {
+            count: 0,
+            newest: Vec::new(),
+        };
+        let Some((mut conn, file)) = self.open_existing()? else {
+            return Ok(nothing);
+        };
+        let tx = conn.transaction().map_err(sqlite_error)?;
+        if self.check(&tx, &file)? == Found::Empty {
+            return Ok(nothing);
+        }
+        // Both times are written by `betterstudio_protocol::time::rfc3339`, always the same
+        // width, so comparing them as text compares the times. A record whose JSON isn't valid
+        // counts as nothing here; reading it elsewhere reports the damage.
+        let mut statement = tx
+            .prepare(
+                "SELECT e.id FROM evidence e \
+                 WHERE NOT EXISTS (SELECT 1 FROM stale s WHERE s.evidence = e.seq) \
+                 AND CASE WHEN json_valid(e.record) \
+                     THEN json_extract(e.record, '$.change.state') = 'unknown' \
+                      AND json_extract(e.record, '$.recorded_at') >= ?1 \
+                     ELSE 0 END \
+                 ORDER BY e.seq DESC",
+            )
+            .map_err(sqlite_error)?;
+        let ids = statement
+            .query_map([since], |row| row.get::<_, String>(0))
+            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+            .map_err(sqlite_error)?;
+        Ok(Unconfirmed {
+            count: u64::try_from(ids.len()).unwrap_or(u64::MAX),
+            newest: ids
+                .into_iter()
+                .take(newest)
+                .map(|id| {
+                    EvidenceId::parse(id).map_err(|_| {
+                        StoreError::Damaged("a stored record's ID can't be read".to_string())
+                    })
+                })
+                .collect::<Result<_, _>>()?,
+        })
     }
 
     /// The record with `id`, or `None` when the store doesn't hold it. Never creates the file.
@@ -720,6 +875,80 @@ fn resource_key(resource: &ResourceRef) -> (&str, String) {
     }
 }
 
+/// Marks every unmarked record `batch`'s change touched, then inserts its records, inside the
+/// caller's transaction: the marks first, so a change never marks its own evidence (rule 9).
+fn save(tx: &Transaction<'_>, batch: &Batch) -> Result<(), StoreError> {
+    for touched in &batch.touched {
+        let mark = StaleMark {
+            reason: if touched.certain {
+                StaleReason::ChangedByOperation
+            } else {
+                StaleReason::MayHaveChanged
+            },
+            at: batch.at.clone(),
+            operation: Some(batch.operation.clone()),
+        };
+        mark_touched(tx, &touched.tested, &mark_json(&mark)?)?;
+    }
+    for record in &batch.records {
+        insert(tx, record)?;
+    }
+    Ok(())
+}
+
+/// A running note as the `running` table holds it: JSON with `operation` and `started_at`, and
+/// `path` and `studio_id` when known.
+fn note_json(note: &RunningNote) -> Result<String, StoreError> {
+    let unwritable = |err: serde_json::Error| {
+        StoreError::Io(format!("a running note couldn't be written: {err}"))
+    };
+    let mut fields = serde_json::Map::new();
+    fields.insert(
+        "operation".to_string(),
+        serde_json::to_value(&note.operation).map_err(unwritable)?,
+    );
+    fields.insert(
+        "started_at".to_string(),
+        Value::from(note.started_at.as_str()),
+    );
+    if let Some(path) = &note.path {
+        fields.insert("path".to_string(), Value::from(path.as_str()));
+    }
+    if let Some(studio_id) = &note.studio_id {
+        fields.insert("studio_id".to_string(), Value::from(studio_id.as_str()));
+    }
+    serde_json::to_string(&Value::Object(fields)).map_err(unwritable)
+}
+
+/// A running note read back from [`note_json`]'s JSON.
+fn parse_note(text: &str) -> Result<RunningNote, StoreError> {
+    let damaged = || StoreError::Damaged("a stored running note can't be read".to_string());
+    let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(text) else {
+        return Err(damaged());
+    };
+    let operation = fields
+        .remove("operation")
+        .and_then(|value| serde_json::from_value(value).ok())
+        .ok_or_else(damaged)?;
+    let mut text_field = |name: &str| match fields.remove(name) {
+        None => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text)),
+        Some(_) => Err(damaged()),
+    };
+    let started_at = text_field("started_at")?.ok_or_else(damaged)?;
+    let path = text_field("path")?;
+    let studio_id = text_field("studio_id")?;
+    if !fields.is_empty() {
+        return Err(damaged());
+    }
+    Ok(RunningNote {
+        operation,
+        started_at,
+        path,
+        studio_id,
+    })
+}
+
 /// Inserts `mark` for every unmarked record that tested what `touched` names.
 fn mark_touched(tx: &Transaction<'_>, touched: &Tested, mark: &str) -> Result<(), StoreError> {
     let (kind, resource) = resource_key(&touched.resource);
@@ -983,6 +1212,24 @@ mod tests {
         }
     }
 
+    /// A running note of `sync.write_script` for `path`, in Studio window `studio-1`.
+    fn note(path: Option<&str>) -> RunningNote {
+        RunningNote {
+            operation: operation("sync.write_script"),
+            started_at: AT.to_string(),
+            path: path.map(str::to_string),
+            studio_id: Some("studio-1".to_string()),
+        }
+    }
+
+    /// A batch that saves `records` in place of running note `id`.
+    fn instead_of(id: i64, records: Vec<EvidenceRecord>) -> Batch {
+        Batch {
+            finished: Some(id),
+            ..batch(vec![], records)
+        }
+    }
+
     /// Calls every store method that opens the file and checks each refuses with `expected`.
     fn every_call_refuses(store: &EvidenceStore, expected: &StoreError) {
         let one = pass(vec![file("src/a.luau")]);
@@ -1001,6 +1248,25 @@ mod tests {
                 .as_ref(),
             Err(expected),
             "mark_stale"
+        );
+        assert_eq!(
+            store.begin("run-1", &note(Some("src/a.luau"))).as_ref(),
+            Err(expected),
+            "begin"
+        );
+        assert_eq!(store.finish(1).as_ref(), Err(expected), "finish");
+        assert_eq!(store.cut_off("run-2").as_ref(), Err(expected), "cut_off");
+        assert_eq!(
+            store
+                .record_cut_off(&instead_of(1, vec![one.clone()]))
+                .as_ref(),
+            Err(expected),
+            "record_cut_off"
+        );
+        assert_eq!(
+            store.unknown_outcomes(AT, 5).as_ref(),
+            Err(expected),
+            "unknown_outcomes"
         );
         // Its text names the file relative to the project, never by its full path.
         let text = expected.to_string();
@@ -1331,6 +1597,15 @@ mod tests {
             }
         );
         store.mark_stale(&id, &mark(StaleReason::Gone, AT)).unwrap();
+        store.finish(1).unwrap();
+        assert_eq!(store.cut_off("run-1").unwrap(), []);
+        assert_eq!(
+            store.unknown_outcomes(AT, 5).unwrap(),
+            Unconfirmed {
+                count: 0,
+                newest: Vec::new()
+            }
+        );
         assert!(
             fs::symlink_metadata(f.file()).is_err(),
             "evidence.db exists"
@@ -1342,10 +1617,198 @@ mod tests {
         let store = EvidenceStore::at(&config, &project("proj-a"));
         assert_eq!(store.get(&id).unwrap(), None);
         assert_eq!(store.list(&all()).unwrap().total, 0);
+        assert_eq!(store.cut_off("run-1").unwrap(), []);
+        assert_eq!(store.unknown_outcomes(AT, 5).unwrap().count, 0);
+        store.finish(1).unwrap();
         assert!(
             fs::symlink_metadata(&config).is_err(),
             ".betterstudio exists"
         );
+    }
+
+    // Decision 0012 rule 12: running notes, and the records of changes whose outcome was never
+    // saved.
+
+    /// Every running note in the file, read without the store: `(id, daemon_run, note)`.
+    fn raw_notes(f: &Fixture) -> Vec<(i64, String, String)> {
+        let raw = Connection::open(f.file()).unwrap();
+        let mut statement = raw
+            .prepare("SELECT id, daemon_run, note FROM running ORDER BY id")
+            .unwrap();
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_note_survives_and_becomes_exactly_one_record() {
+        let f = Fixture::new();
+        let saved = note(Some("src/a.luau"));
+        // Saving a note makes the file, as saving a record does.
+        let id = f.store().begin("run-1", &saved).unwrap();
+        // It holds the note's fields and nothing else, and names the run that saved it.
+        let raw = raw_notes(&f);
+        assert_eq!(raw.len(), 1);
+        assert_eq!((raw[0].0, raw[0].1.as_str()), (id, "run-1"));
+        let fields: Value = serde_json::from_str(&raw[0].2).unwrap();
+        let mut keys: Vec<&str> = fields
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["operation", "path", "started_at", "studio_id"]);
+
+        // A new store value on the same folder, as after a restart: the note is another run's.
+        let store = f.store();
+        assert_eq!(store.cut_off("run-1").unwrap(), [], "its own run's notes");
+        assert_eq!(store.cut_off("run-2").unwrap(), [(id, saved.clone())]);
+
+        // Two uses read it; the first saves its record, the second saves nothing.
+        let first = record_of(vec![file("src/a.luau")], EvidenceResult::Inconclusive);
+        let second = record_of(vec![file("src/a.luau")], EvidenceResult::Inconclusive);
+        assert_eq!(
+            store.record_cut_off(&instead_of(id, vec![first.clone()])),
+            Ok(true)
+        );
+        assert_eq!(
+            store.record_cut_off(&instead_of(id, vec![second.clone()])),
+            Ok(false)
+        );
+        assert_eq!(store.cut_off("run-2").unwrap(), []);
+        assert!(raw_notes(&f).is_empty());
+        let page = store.list(&all()).unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.entries[0].record, first);
+        assert_eq!(store.get(&second.id).unwrap(), None);
+    }
+
+    #[test]
+    fn a_note_without_a_path_or_studio_comes_back_as_it_was() {
+        let f = Fixture::new();
+        let store = f.store();
+        let bare = RunningNote {
+            operation: operation("test.write"),
+            started_at: AT.to_string(),
+            path: None,
+            studio_id: None,
+        };
+        let id = store.begin("run-1", &bare).unwrap();
+        let fields: Value = serde_json::from_str(&raw_notes(&f)[0].2).unwrap();
+        assert_eq!(
+            fields,
+            json!({ "operation": { "name": "test.write", "version": 1 }, "started_at": AT })
+        );
+        assert_eq!(store.cut_off("run-2").unwrap(), [(id, bare)]);
+    }
+
+    #[test]
+    fn finish_and_a_saved_record_delete_only_their_own_note() {
+        let f = Fixture::new();
+        let store = f.store();
+        let a = store.begin("run-1", &note(Some("src/a.luau"))).unwrap();
+        let b = store.begin("run-1", &note(Some("src/b.luau"))).unwrap();
+        let c = store.begin("run-1", &note(None)).unwrap();
+        assert!(a < b && b < c, "{a} {b} {c}");
+        store.finish(a).unwrap();
+        // A note it doesn't hold: nothing to delete.
+        store.finish(c + 100).unwrap();
+        let mut done = batch(vec![], vec![pass(vec![file("src/c.luau")])]);
+        done.finished = Some(c);
+        store.record(&done).unwrap();
+        assert_eq!(
+            store.cut_off("run-2").unwrap(),
+            [(b, note(Some("src/b.luau")))]
+        );
+    }
+
+    #[test]
+    fn notes_come_back_oldest_first_from_every_other_run() {
+        let f = Fixture::new();
+        let store = f.store();
+        let one = store.begin("run-1", &note(Some("src/a.luau"))).unwrap();
+        let two = store.begin("run-2", &note(Some("src/b.luau"))).unwrap();
+        let three = store.begin("run-1", &note(Some("src/c.luau"))).unwrap();
+        let ids = |run: &str| -> Vec<i64> {
+            store
+                .cut_off(run)
+                .unwrap()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect()
+        };
+        assert_eq!(ids("run-3"), [one, two, three]);
+        assert_eq!(ids("run-1"), [two]);
+        assert_eq!(ids("run-2"), [one, three]);
+    }
+
+    #[test]
+    fn a_damaged_note_is_refused() {
+        let f = Fixture::new();
+        f.store().begin("run-1", &note(Some("src/a.luau"))).unwrap();
+        let raw = Connection::open(f.file()).unwrap();
+        raw.execute(
+            "INSERT INTO running (daemon_run, note) VALUES ('run-1', 'not json')",
+            [],
+        )
+        .unwrap();
+        drop(raw);
+        assert!(
+            matches!(f.store().cut_off("run-2"), Err(StoreError::Damaged(_))),
+            "{:?}",
+            f.store().cut_off("run-2")
+        );
+    }
+
+    /// A record of a change in `state`, recorded at `at`.
+    fn change_record(state: ChangeState, at: &str) -> EvidenceRecord {
+        let mut record = record_of(vec![file("src/a.luau")], EvidenceResult::Inconclusive);
+        record.recorded_at = at.to_string();
+        if let Some(change) = record.change.as_mut() {
+            change.state = state;
+        }
+        record
+    }
+
+    #[test]
+    fn unknown_outcomes_counts_unmarked_unknown_changes_since_a_time() {
+        let f = Fixture::new();
+        let store = f.store();
+        let since = "2026-12-13T10:00:00.000Z";
+        let old = change_record(ChangeState::Unknown, "2026-12-13T09:59:59.999Z");
+        let synced = change_record(ChangeState::Synced, AT);
+        let marked = change_record(ChangeState::Unknown, AT);
+        let at_since = change_record(ChangeState::Unknown, since);
+        let mut unknown: Vec<EvidenceRecord> = (0..6)
+            .map(|_| change_record(ChangeState::Unknown, AT))
+            .collect();
+        let mut records = vec![old, synced, marked.clone(), at_since.clone()];
+        records.append(&mut unknown.clone());
+        for record in records {
+            store.record(&batch(vec![], vec![record])).unwrap();
+        }
+        store
+            .mark_stale(&marked.id, &mark(StaleReason::ChangedByOperation, AT))
+            .unwrap();
+        // A record without a change, as a test record may be, isn't counted either.
+        let mut no_change = change_record(ChangeState::Unknown, AT);
+        no_change.change = None;
+        store.record(&batch(vec![], vec![no_change])).unwrap();
+
+        let found = store.unknown_outcomes(since, 5).unwrap();
+        assert_eq!(
+            found.count, 7,
+            "six, and the one at the start of the window"
+        );
+        unknown.reverse();
+        let newest: Vec<EvidenceId> = unknown.iter().take(5).map(|r| r.id.clone()).collect();
+        assert_eq!(found.newest, newest, "the newest five, newest first");
+        let all = store.unknown_outcomes(since, 100).unwrap();
+        assert_eq!(all.newest.len(), 7);
+        assert_eq!(all.newest.last(), Some(&at_since.id));
     }
 
     // Review fixes carried from Task 3.
@@ -1694,6 +2157,19 @@ mod tests {
                     .mark_stale(&one.id, &mark(StaleReason::Gone, AT))
                     .err(),
             ),
+            (
+                "begin",
+                store.begin("run-1", &note(Some("src/a.luau"))).err(),
+            ),
+            ("finish", store.finish(1).err()),
+            ("cut_off", store.cut_off("run-2").err()),
+            (
+                "record_cut_off",
+                store
+                    .record_cut_off(&instead_of(1, vec![one.clone()]))
+                    .err(),
+            ),
+            ("unknown_outcomes", store.unknown_outcomes(AT, 5).err()),
         ] {
             assert!(
                 matches!(result, Some(StoreError::Damaged(_))),

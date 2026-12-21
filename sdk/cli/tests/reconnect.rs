@@ -46,6 +46,31 @@ fn world(env: &mut Env, holder: &Path) {
     env.set("BETTERSTUDIO_FAKE_STATE", holder.join("world.json"));
 }
 
+/// The note of a record whose change's outcome was never saved (decision 0012 rule 12).
+const CUT_OFF_NOTE: &str =
+    "no outcome was saved for this change: the daemon stopped, or couldn't save it";
+
+/// The one record `evidence list --json` shows for `folder`, which must be the record of a change
+/// of `operation` whose outcome was never saved, naming `resource` (`{kind, id}`).
+fn the_cut_off_record(env: &Env, folder: &Path, operation: &str, resource: Value) -> Value {
+    let run = env.cli(&["evidence", "list", "--json", "--project", &arg(folder)]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let output = run.json()["output"].clone();
+    assert_eq!(output["total"], 1, "exactly one record: {output:#}");
+    let record = output["entries"][0]["record"].clone();
+    assert_eq!(record["result"], "inconclusive", "{record:#}");
+    assert_eq!(record["operation"]["name"], operation, "{record:#}");
+    assert_eq!(record["change"]["state"], "unknown", "{record:#}");
+    assert_eq!(record["change"]["resource"], resource, "{record:#}");
+    assert_eq!(record["tested"][0]["resource"], resource, "{record:#}");
+    assert_eq!(
+        record["checks"],
+        json!([{ "name": "readback", "result": "inconclusive", "note": CUT_OFF_NOTE }]),
+        "{record:#}"
+    );
+    record
+}
+
 /// `daemon status --json`'s `daemon_run`.
 fn cli_daemon_run(env: &Env) -> String {
     let run = env.cli(&["daemon", "status", "--json"]);
@@ -133,6 +158,8 @@ fn f1_never_applies_twice_mcp_resends_to_the_same_daemon_run_with_the_same_key()
 /// daemon, as it does when none answers), finds a new run, never sends the write again, and
 /// answers `not_connected`, outcome unknown, with a `studio.read` of the written property in
 /// `details.readback`. One write in the log. The same for a script write, with a `sync.check`.
+/// Each time, `evidence list` then shows one `inconclusive` record of the write the killed
+/// daemon started, naming the instance or the file (decision 0012 rule 12).
 #[test]
 fn f2_never_applies_twice_mcp_daemon_killed_mid_write_gets_a_readback_not_a_resend() {
     let holder = tempfile::tempdir().unwrap();
@@ -193,6 +220,20 @@ fn f2_never_applies_twice_mcp_daemon_killed_mid_write_gets_a_readback_not_a_rese
     });
     let after = cli_daemon_run(&env);
     assert_ne!(after, before, "the MCP server started a new daemon run");
+    assert_eq!(env.fake.count("luau set_properties"), 1, "never sent again");
+    // The write the killed daemon started is kept as one inconclusive record of the instance.
+    let record = the_cut_off_record(
+        &env,
+        project.path(),
+        "studio.set_properties",
+        json!({ "kind": "studio_instance", "id": format!("{STUDIO}:path={ROUND_TRIP}") }),
+    );
+    assert_eq!(record["tested"][0]["studio_id"], STUDIO, "{record:#}");
+    assert_eq!(record["tested"][0]["path"], ROUND_TRIP, "{record:#}");
+    assert_eq!(
+        record["environment"]["daemon_run"], after,
+        "made by the new run"
+    );
     assert_eq!(env.fake.count("luau set_properties"), 1, "never sent again");
     env.stop_and_check();
     drop(_started);
@@ -264,6 +305,25 @@ fn f2_never_applies_twice_mcp_daemon_killed_mid_write_gets_a_readback_not_a_rese
             "the file was written once"
         );
         mcp.close().await;
+        // The write the killed daemon started is kept as one inconclusive record of the file,
+        // and the file is still the one write.
+        let record = the_cut_off_record(
+            &env,
+            folder,
+            "sync.write_script",
+            json!({ "kind": "file", "id": LOGIC_SCRIPT }),
+        );
+        assert_eq!(record["tested"][0]["path"], LOGIC_SCRIPT, "{record:#}");
+        assert!(
+            !record.to_string().contains("written once"),
+            "no script text in the record"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), content.as_bytes());
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            written,
+            "the file was written once"
+        );
     });
     env.stop_and_check();
 }
@@ -555,7 +615,9 @@ fn f6_a_script_write_at_the_longest_wait_is_the_daemons_partially_applied_timeou
 /// F7 (decision 0010 rule 21): after a write whose outcome stays unknown, `sync status` shows the
 /// instance in doubt; a later write to it is refused `in_doubt`; after a daemon restart nothing
 /// is in doubt or lost, and the text says those lists cover this daemon run only. No Studio
-/// call from `sync status`, and the write was sent once.
+/// call from `sync status`, and the write was sent once. The write's `inconclusive` record
+/// survives the restart: `sync status` counts it in `unknown_outcomes` and its text names
+/// `evidence list`, until the instance is written again (decision 0012 rule 12).
 #[test]
 fn f7_sync_status_shows_in_doubt_and_after_a_restart_neither_and_says_so() {
     let holder = tempfile::tempdir().unwrap();
@@ -597,6 +659,8 @@ fn f7_sync_status_shows_in_doubt_and_after_a_restart_neither_and_says_so() {
     };
     let cut = write();
     assert_eq!(cut.code, 4, "{cut:?}");
+    let cut_evidence = cut.envelope().evidence_ids;
+    assert_eq!(cut_evidence.len(), 1, "{cut:?}");
     let calls = env.fake.lines();
     let before = status(&env);
     assert_eq!(
@@ -604,6 +668,8 @@ fn f7_sync_status_shows_in_doubt_and_after_a_restart_neither_and_says_so() {
         1,
         "{before:#}"
     );
+    let unconfirmed = json!({ "count": 1, "newest": [cut_evidence[0]] });
+    assert_eq!(before["unknown_outcomes"], unconfirmed, "{before:#}");
     assert_eq!(env.fake.lines(), calls, "sync status called Studio");
     // A write to an instance in doubt is refused before anything is sent.
     let refused = write();
@@ -620,15 +686,51 @@ fn f7_sync_status_shows_in_doubt_and_after_a_restart_neither_and_says_so() {
     assert_eq!(after["in_doubt"], json!([]), "{after:#}");
     assert_eq!(after["lost"], json!([]), "{after:#}");
     assert_eq!(after["instances"], json!([]), "{after:#}");
+    // The cut-off write's record outlives the run: still never confirmed.
+    assert_eq!(after["unknown_outcomes"], unconfirmed, "{after:#}");
+    let never_confirmed =
+        "1 change(s) never confirmed: run \"betterstudio evidence list --result inconclusive\"";
     let text = env.cli(&["sync", "status", "--project", &p]);
     assert!(
         text.stdout
-            .contains("In doubt and lost: this daemon run only")
-            && text.stdout.contains("nothing from before it is known"),
+            .contains("In doubt and lost: this daemon run only"),
         "{text:?}"
     );
+    assert!(
+        !text.stdout.contains("nothing from before it is known"),
+        "the record from before is known: {text:?}"
+    );
+    assert!(text.stdout.contains(never_confirmed), "{text:?}");
     assert!(text.stdout.contains("nothing in doubt or lost"), "{text:?}");
     assert_eq!(env.fake.count("luau set_properties"), 1, "never sent again");
+
+    // Writing the instance again marks that record stale, so it is no longer counted.
+    let read = env.cli(&[
+        "op",
+        "run",
+        "studio.read",
+        "--json",
+        "--input",
+        &read_input,
+        "--project",
+        &p,
+    ]);
+    assert_eq!(read.code, 0, "{read:?}");
+    let again = write();
+    assert_eq!(again.code, 0, "{again:?}");
+    assert_eq!(
+        env.fake.count("luau set_properties"),
+        2,
+        "the new write, once"
+    );
+    let cleared = status(&env);
+    assert_eq!(
+        cleared["unknown_outcomes"],
+        json!({ "count": 0, "newest": [] }),
+        "{cleared:#}"
+    );
+    let text = env.cli(&["sync", "status", "--project", &p]);
+    assert!(!text.stdout.contains("never confirmed"), "{text:?}");
     second.stop();
 }
 

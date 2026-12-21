@@ -1,7 +1,9 @@
 //! The `evidence.*` operations (decision 0012 rules 10 and 11):
 //!
 //! - `evidence.list` reads only the store, newest first. It says what is known to be stale and
-//!   never that anything is `current`.
+//!   never that anything is `current`. First it turns the running notes another daemon run left
+//!   into records of changes whose outcome was never saved (decision 0012 rule 12); if that
+//!   fails, it still lists, with a warning.
 //! - `evidence.inspect` looks before it answers. A record already marked stale is `stale`, with
 //!   its mark, and nothing is read. Otherwise each tested item is looked at now: a file is hashed
 //!   (inside the session's scope), an instance at a `studio:<run>:<n>` revision goes through the
@@ -10,10 +12,11 @@
 //!   the record `stale`, and the mark is saved; otherwise anything BetterStudio can't tell makes it
 //!   `unconfirmed`. Only a record whose every item was read just now and is the same is `current`.
 //!
-//! Both are `read_only`: a stale mark is BetterStudio's own note of what it saw. Neither calls
-//! `execute_luau`, changes an adapter baseline or revision, or settles a write in doubt, and
-//! neither needs an editor: without Studio, `inspect` answers `unconfirmed`. A store that can't be
-//! used is `internal`, `details.reason` `evidence_store`, in the store's own words, which name
+//! Both are `read_only`: a stale mark, or the record of a change cut off by a crash, is
+//! BetterStudio's own note of what it saw. Neither calls `execute_luau`, changes an adapter
+//! baseline or revision, or settles a write in doubt, and neither needs an editor: without
+//! Studio, `inspect` answers `unconfirmed`. A store that can't be used is `internal`,
+//! `details.reason` `evidence_store`, in the store's own words, which name
 //! `.betterstudio/evidence.db` and never an absolute path.
 
 use std::time::{Duration, SystemTime};
@@ -111,12 +114,14 @@ impl Handler for EvidenceList {
                           BetterStudio made was tested on, at which revision, and how each check \
                           came out (pass, fail, blocked, inconclusive, not_run), with the mark \
                           that made a record stale when it has one. Filters by file \
-                          (project-relative path) and result; limit 1 to 200, default 20. Reads \
-                          only the store, so it never says a record is current: \
-                          evidence.inspect looks.",
+                          (project-relative path) and result; limit 1 to 200, default 20. A \
+                          change an earlier daemon run started and never confirmed (it stopped \
+                          first) is listed as an inconclusive record. Reads only the store, so it \
+                          never says a record is current: evidence.inspect looks.",
             side_effects: SideEffects::ReadOnly,
             duration: DurationClass::Instant,
-            cost: "Reads .betterstudio/evidence.db; never calls Studio or reads project files.",
+            cost: "Reads .betterstudio/evidence.db, where it may save the records of changes an \
+                   earlier daemon run never confirmed; never calls Studio or reads project files.",
             needs_editor: false,
             deadline_seconds: Some(10),
         }
@@ -143,6 +148,12 @@ impl Handler for EvidenceList {
             Some(path) => Some(ctx.resolve_path(path)?.relative_string()),
             None => None,
         };
+        // Changes another daemon run left without an outcome become records first, so they are
+        // listed (decision 0012 rule 12). If that fails the list still answers, with a warning.
+        let mut warnings = Vec::new();
+        if let Err(err) = crate::evidence::settle_cut_off(ctx.daemon(), session.project()) {
+            warnings.push(crate::evidence::settle_warning(&err));
+        }
         let page = ctx
             .daemon()
             .evidence(session.project())
@@ -152,7 +163,7 @@ impl Handler for EvidenceList {
                 limit,
             })
             .map_err(store_error)?;
-        Ok(Outcome::output(ListOutput {
+        let mut outcome = Outcome::output(ListOutput {
             entries: page
                 .entries
                 .into_iter()
@@ -162,7 +173,9 @@ impl Handler for EvidenceList {
                 })
                 .collect(),
             total: page.total,
-        }))
+        });
+        outcome.warnings = warnings;
+        Ok(outcome)
     }
 }
 
