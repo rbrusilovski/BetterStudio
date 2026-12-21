@@ -687,15 +687,14 @@ impl Connection {
         }
     }
 
-    /// Takes a server that was given up on out of `slot`. It is stopped at once if no call waits on
-    /// it, and otherwise by a task of its own as soon as none does: each of them ends by itself,
-    /// within its own time.
+    /// Takes a server that was given up on out of `slot`, and has it stopped as soon as no call waits
+    /// on it: each of them ends by itself, within its own time. If none does, returns once it is
+    /// gone. A task of its own stops it, so that it goes, and is counted as gone, even if whoever
+    /// called this is dropped meanwhile.
     async fn let_go(&self, slot: &mut Option<Live>) {
         let live = slot.take().expect("the caller has looked");
-        if live.process.calls.borrow().waiting == 0 {
-            Self::stop(Some(live), Duration::ZERO).await;
-            return;
-        }
+        let mut calls = live.process.calls.subscribe();
+        let idle = calls.borrow().waiting == 0;
         let mut stopping = self.stopping.subscribe();
         let ending = tokio::spawn(async move {
             let mut calls = live.process.calls.subscribe();
@@ -705,9 +704,15 @@ impl Connection {
             }
             Self::stop(Some(live), Duration::ZERO).await;
         });
-        let mut given_up = self.given_up.lock();
-        given_up.endings.retain(|ending| !ending.is_finished());
-        given_up.endings.push(ending);
+        {
+            let mut given_up = self.given_up.lock();
+            given_up.endings.retain(|ending| !ending.is_finished());
+            given_up.endings.push(ending);
+        }
+        if idle {
+            // The task holds the sender until the server has gone, so this can't miss it.
+            let _ = calls.wait_for(|calls| calls.ended).await;
+        }
     }
 
     /// Since when no server that was given up on has been running; `None` while one is. Until then
