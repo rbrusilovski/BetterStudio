@@ -75,7 +75,10 @@
 //!   `studio_edit_at=<n>:<path>` (repeatable), `script_read_fail_from=<n>`,
 //!   `script_read_missing` (the tool is absent from the tool list) and
 //!   `script_read_no_content` (an empty script's reply has no content item), as in
-//!   `twins_matches,sync_never`; alone, they run with `normal`.
+//!   `twins_matches,sync_never`; alone, they run with `normal`. For roadmap 1.9 it may add
+//!   `place=<name>` (the open file's name, instead of the recorded copy's), `marker=<text>` (what
+//!   `Workspace.BetterStudioFixture` holds), `cloud` (the place is stored on Roblox) and
+//!   `playtest=<what>`, `start_ms=<n>` and `stop_ms=<n>` (see "Playtests" below).
 //! - `--log <file>`: appends one line per received request (`initialize`, `tools/list`,
 //!   `tools/call <tool>`, and `luau set_properties` for the write template), plus `started` and
 //!   `pid <n>` when the process starts, so tests can count them across restarts and check that
@@ -106,10 +109,10 @@
 //! writes: `{"project": "<folder>", "scripts": [{"studio_path": "ServerScriptService.X",
 //! "file": "src/X.server.luau", "class_name": "Script", "run_context": "Server",
 //! "enabled": true}]}` (`run_context` and `enabled` optional; a new `Script` without one is
-//! `Legacy`). It syncs once at start, then before every `inspect_instance`, `search_game_tree`
-//! and `script_read`: each mapped file's current bytes become its script's source, creating the
-//! script (and Folders above it) for a new file; a missing file leaves Studio as it was; an
-//! instance already at the path keeps its class. It reads only files inside `project`
+//! `Legacy`). It syncs once at start, then before every `inspect_instance`, `search_game_tree`,
+//! `script_read` and `start_stop_play`: each mapped file's current bytes become its script's
+//! source, creating the script (and Folders above it) for a new file; a missing file leaves Studio
+//! as it was; an instance already at the path keeps its class. It reads only files inside `project`
 //! (relative names, no `..`, links followed and checked), and logs `sync refused <file>` for any
 //! other. Options: `sync_delay_ms=<n>` (after the start, a change reaches Studio only `n` ms
 //! after the file's modification time), `sync_on_cue` (after the start, nothing reaches Studio
@@ -122,6 +125,30 @@
 //! `script_read_fail_from=<n>` (from its `n`th `script_read` on, the reply has no line numbers,
 //! a format change the adapter refuses). It logs `sync started`, `sync delivered <studio path>`
 //! and `studio edited <studio path>`, never a source.
+//!
+//! **Playtests** (roadmap 1.9, decision 0013): `start_stop_play` changes the mode, answering as
+//! Studio does ("Game Started" even while playing, "Game Stopped" even in Edit) and logging
+//! `asked to start` or `asked to stop`, then `play started` or `play stopped` when the mode really
+//! changed. `list_roblox_studios` and `get_studio_state` give the mode, and `execute_luau` in
+//! `Server` answers only while playing. As recorded, Studio finishes a start or a stop whatever
+//! becomes of the server that asked for it, refuses any other start or stop until it has
+//! ("Start play hasn't finished yet"), and lists `Edit` during the first half of a start and no
+//! mode at all (`"responsive": false`) during the second: `start_ms=<n>` and `stop_ms=<n>` make
+//! each take that long (through the world file, across processes).
+//! The run_tests template is recognised by its marker and logged as `luau run_tests`; the fixture's
+//! five tests are judged from the text `ServerScriptService.FixtureDoorLogic` holds, so a script a
+//! sync tool delivered passes or fails as it would in Studio. The mode is saved in the world file.
+//! `playtest=` options: `already` (a person is playing when the first process starts), `starting`
+//! (they pressed Play just before it), `silent` (Studio never answers for its list),
+//! `person_plays` (a person presses Play right after the probe template answered) and
+//! `person_starting` (a person's own start is still going when the start comes), `never_starts`,
+//! `start_hangs` and `start_dies` (Studio carries the start out, but its answer never comes, or
+//! the server exits instead), `hang` and `die` (the same for the template), `stop_hangs` (a stop
+//! that does nothing and never answers), these five only in the first process, `person_stops`
+//! (Stop is pressed while the tests run), `no_runner`, `runner_errors`, `none` (no test in the
+//! place), `bad_counts`, `unmarked` (the log lost the run's mark), `stop_fails` (an error, still
+//! playing), `stop_ignored` ("Game Stopped", still playing) and `person_stops_later` (Stop is
+//! pressed once nobody has asked for a stop for 600 ms).
 //!
 //! Without a write scenario, the write template is emulated: a step whose baseline differs from
 //! the fake's world is a conflict (as the template's step 2; a `Vector3`, `Color3` or `CFrame`
@@ -160,6 +187,13 @@ const SCRIPT_READ_ENTIRE: &str = include_str!("../fixtures/replies/script-read-e
 /// `script_read`'s refusal of a line range with the whole-file flag (1.6 diagnostic, D1).
 const SCRIPT_READ_RANGE: &str =
     include_str!("../fixtures/replies/script-read-line-range-macos.json");
+/// A playtest on a fixture copy: the mode, the run_tests template's answers and what Studio says
+/// when one ends early (roadmap 1.9's live recording).
+const PLAYTEST: &str = include_str!("../fixtures/replies/playtest-windows.json");
+/// What Studio answers to a start or a stop while another is still going (the same).
+const OVERLAPS: &str = include_str!("../fixtures/replies/playtest-overlaps-windows.json");
+/// The script the fixture's five unit tests are about.
+const DOOR_LOGIC: &str = "ServerScriptService.FixtureDoorLogic";
 /// What every recorded `script_read` error starts with (1.6 diagnostic, D2).
 const READ_FILE_TOOL: &str =
     "sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Tools.ReadFileTool";
@@ -295,6 +329,13 @@ struct Fake {
     cues: std::cell::Cell<u64>,
     /// Where `work_late` sends a call once its time has come.
     later: std::sync::mpsc::Sender<Event>,
+    /// Whether the one Studio is in a playtest.
+    playing: bool,
+    /// A start (`true`) or a stop Studio is still at, and when it is done, in milliseconds since
+    /// 1970: it goes on when this process doesn't.
+    changing: Option<(bool, u64)>,
+    /// When a stop was last asked for, for `person_stops_later`.
+    last_stop: Option<std::time::Instant>,
 }
 
 /// Every call, where an option counts calls from 1.
@@ -395,7 +436,14 @@ impl Fake {
             held: None,
             cues: Default::default(),
             later,
+            playing: false,
+            changing: None,
+            last_stop: None,
         };
+        fake.playing = fake.playtest("already");
+        if fake.playtest("starting") {
+            fake.change(true);
+        }
         fake.build_world();
         fake
     }
@@ -596,6 +644,11 @@ impl Fake {
             self.generation = saved["generation"].as_u64().unwrap_or(0) + 1;
             self.created = saved["created"].as_u64().unwrap_or(0) as usize;
             self.late = saved["late"].as_str().map(str::to_string);
+            self.playing = saved["playing"].as_bool().unwrap_or(false);
+            self.changing = saved["changing"].as_array().map(|c| {
+                let (start, until) = (c[0].as_bool(), c[1].as_u64());
+                (start.expect("start or stop"), until.expect("a time"))
+            });
             self.world = saved["world"]
                 .as_object()
                 .expect("the --state file's world")
@@ -662,6 +715,8 @@ impl Fake {
             "generation": self.generation,
             "created": self.created,
             "late": self.late,
+            "playing": self.playing,
+            "changing": self.changing,
             "world": world,
         });
         // Written whole, then renamed over the old file, so a process killed mid-save never
@@ -865,6 +920,7 @@ impl Fake {
             ));
         }
         self.calls += 1;
+        self.finish_changing();
         let go_on = self.call(id, &tool, &args);
         self.held = None;
         self.save();
@@ -973,6 +1029,39 @@ impl Fake {
                 _ => {}
             }
         }
+        let is_tests = tool == "execute_luau"
+            && args["code"]
+                .as_str()
+                .is_some_and(|c| c.starts_with("-- betterstudio:run_tests"));
+        if is_tests {
+            self.log("luau run_tests");
+            if self.generation == 1 && self.playtest("hang") {
+                return true;
+            }
+            if self.generation == 1 && self.playtest("die") {
+                return false;
+            }
+        }
+        if tool == "start_stop_play" {
+            let start = args["is_start"].as_bool() == Some(true);
+            self.log(if start {
+                "asked to start"
+            } else {
+                "asked to stop"
+            });
+            if self.generation == 1 && !start && self.playtest("stop_hangs") {
+                return true;
+            }
+            if self.generation == 1 && start {
+                let (hangs, dies) = (self.playtest("start_hangs"), self.playtest("start_dies"));
+                if hangs || dies {
+                    // Studio got it and carries it out; the answer never comes.
+                    self.change(true);
+                    self.save();
+                    return hangs;
+                }
+            }
+        }
         let (is_error, text) = self.answer(tool, args);
         if tool == "script_read"
             && !is_error
@@ -1018,6 +1107,12 @@ impl Fake {
             };
         }
         if tool == "list_roblox_studios" {
+            let quiet = std::time::Duration::from_millis(600);
+            if self.playtest("person_stops_later")
+                && self.last_stop.is_some_and(|at| at.elapsed() >= quiet)
+            {
+                self.playing = false;
+            }
             self.list_calls += 1;
             if !self.studio_listed() {
                 return (false, r#"{"studios":[]}"#.into());
@@ -1025,17 +1120,36 @@ impl Fake {
             let recorded: Value = serde_json::from_str(LIST_STUDIOS).unwrap();
             let text = recorded["replies"][0]["text"].as_str().unwrap();
             let text = text.replace(STUDIO_ID, self.studio_id());
+            let mut listed: Value = serde_json::from_str(&text).unwrap();
+            let studio = &mut listed["studios"][0];
+            // A window opened from a file says which (recorded on both systems).
+            studio["file"] = json!(self.place_name());
+            studio["persistedToCloud"] = json!(self.options.cloud);
+            if self.playing {
+                let recorded: Value =
+                    serde_json::from_str(&recorded_playtest("list_play").1).unwrap();
+                for field in ["mode", "state"] {
+                    studio[field] = recorded["studios"][0][field].clone();
+                }
+            }
             if self.scenario == "not_fixture" {
-                return (false, text.replace("\"Place1\"", "\"MyGame\""));
+                studio["name"] = json!("MyGame");
+            }
+            if self.silent() {
+                let recorded: Value =
+                    serde_json::from_str(&recorded_overlap("list_while_starting").1).unwrap();
+                let mut silent = recorded["studios"][0].clone();
+                for field in ["id", "name"] {
+                    silent[field] = studio[field].clone();
+                }
+                *studio = silent;
             }
             if self.options.two_studios {
-                let mut list: Value = serde_json::from_str(&text).unwrap();
-                let studios = list["studios"].as_array_mut().unwrap();
+                let studios = listed["studios"].as_array_mut().unwrap();
                 studios.push(studios[0].clone());
                 studios[1]["id"] = json!(STUDIO_ID_2);
-                return (false, list.to_string());
             }
-            return (false, text);
+            return (false, listed.to_string());
         }
         let sid = args["studio_id"].as_str().unwrap_or("");
         let open = sid == self.studio_id() || (self.options.two_studios && sid == STUDIO_ID_2);
@@ -1044,7 +1158,7 @@ impl Fake {
         }
         if matches!(
             tool,
-            "inspect_instance" | "search_game_tree" | "script_read"
+            "inspect_instance" | "search_game_tree" | "script_read" | "start_stop_play"
         ) {
             // The sync tool moves files into Studio before Studio answers.
             self.sync_now(false);
@@ -1056,8 +1170,24 @@ impl Fake {
         match tool {
             "inspect_instance" => self.inspect(args["path"].as_str().unwrap_or("")),
             "search_game_tree" => self.search(args),
-            "execute_luau" => self.luau(args["code"].as_str().unwrap_or("")),
+            "execute_luau" => {
+                let code = args["code"].as_str().unwrap_or("");
+                match args["datamodel_type"].as_str() {
+                    Some("Server") if !self.playing => recorded_playtest("server_in_edit"),
+                    Some("Server") => self.server_luau(code),
+                    _ => self.luau(code),
+                }
+            }
+            "start_stop_play" => self.start_stop_play(args["is_start"].as_bool() == Some(true)),
             "script_read" => self.script_read(args),
+            "get_studio_state" if self.playing => {
+                let listed: Value =
+                    serde_json::from_str(&recorded_playtest("list_play").1).unwrap();
+                (
+                    false,
+                    listed["studios"][0]["state"].as_str().unwrap().into(),
+                )
+            }
             "get_studio_state" => (
                 false,
                 "- Current Studio Mode: Edit\n- Available DataModels: Edit".into(),
@@ -1295,12 +1425,16 @@ impl Fake {
             let recorded: Value = serde_json::from_str(PROBE).unwrap();
             let probe: Value =
                 serde_json::from_str(recorded["replies"][0]["text"].as_str().unwrap()).unwrap();
-            let marker = &self.world["Workspace.BetterStudioFixture"][0].properties["Value"];
+            let marker = self.marker();
+            if self.playtest("person_plays") {
+                self.log("a person pressed Play");
+                self.playing = true;
+            }
             if self.scenario == "not_fixture" {
                 let answer = json!({
                     "template": "probe/1",
                     "build": probe["studioVersion"],
-                    "place_name": "MyGame.rbxl",
+                    "place_name": self.place_name(),
                     "is_edit": true,
                 });
                 return (false, answer.to_string());
@@ -1308,7 +1442,7 @@ impl Fake {
             let answer = json!({
                 "template": "probe/1",
                 "build": probe["studioVersion"],
-                "place_name": probe["gameName"],
+                "place_name": self.place_name(),
                 "is_edit": probe["isEditDataModel"],
                 "fixture_marker": marker,
             });
@@ -1322,6 +1456,224 @@ impl Fake {
             "The fake server doesn't run Luau; only the adapter's templates get an answer".into(),
         )
     }
+}
+
+/// Milliseconds since 1970.
+fn now_ms() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.unwrap().as_millis() as u64
+}
+
+/// A reply of roadmap 1.9's playtest recording, by its `field`: `isError` and the text.
+fn recorded_playtest(field: &str) -> (bool, String) {
+    recorded_reply(PLAYTEST, field)
+}
+
+/// A reply of its overlap recording.
+fn recorded_overlap(field: &str) -> (bool, String) {
+    recorded_reply(OVERLAPS, field)
+}
+
+fn recorded_reply(file: &str, field: &str) -> (bool, String) {
+    let recorded: Value = serde_json::from_str(file).unwrap();
+    let reply = recorded["replies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["field"] == field)
+        .unwrap_or_else(|| panic!("no recorded playtest reply {field}"));
+    (
+        reply["is_error"].as_bool().unwrap(),
+        reply["text"].as_str().unwrap().to_string(),
+    )
+}
+
+/// The playtest (roadmap 1.9, decision 0013).
+impl Fake {
+    /// Whether the scenario carries `playtest=<what>`.
+    fn playtest(&self, what: &str) -> bool {
+        self.options.playtest.iter().any(|p| p == what)
+    }
+
+    /// The open file's name.
+    fn place_name(&self) -> String {
+        if self.scenario == "not_fixture" {
+            return "MyGame.rbxl".into();
+        }
+        let recorded: Value = serde_json::from_str(PROBE).unwrap();
+        let probe: Value =
+            serde_json::from_str(recorded["replies"][0]["text"].as_str().unwrap()).unwrap();
+        let copy = probe["gameName"].as_str().unwrap();
+        self.options.place.clone().unwrap_or_else(|| copy.into())
+    }
+
+    /// What `Workspace.BetterStudioFixture` holds.
+    fn marker(&self) -> Value {
+        match &self.options.marker {
+            Some(marker) => json!(marker),
+            None => self.world["Workspace.BetterStudioFixture"][0].properties["Value"].clone(),
+        }
+    }
+
+    /// Whether Studio doesn't answer for its list now.
+    fn silent(&self) -> bool {
+        let late_in_a_start = self
+            .changing
+            .is_some_and(|(start, until)| start && until <= now_ms() + self.options.start_ms / 2);
+        late_in_a_start || self.playtest("silent")
+    }
+
+    /// Studio begins a start or a stop, which takes `start_ms` or `stop_ms`.
+    fn change(&mut self, start: bool) {
+        let takes = match start {
+            true => self.options.start_ms,
+            false => self.options.stop_ms,
+        };
+        self.changing = Some((start, now_ms() + takes));
+        self.finish_changing();
+    }
+
+    /// Ends a start or a stop whose time has come.
+    fn finish_changing(&mut self) {
+        let Some((start, _)) = self.changing.filter(|(_, until)| now_ms() >= *until) else {
+            return;
+        };
+        self.changing = None;
+        if self.playing != start {
+            self.playing = start;
+            self.log(if start {
+                "play started"
+            } else {
+                "play stopped"
+            });
+        }
+    }
+
+    fn start_stop_play(&mut self, start: bool) -> (bool, String) {
+        if !start {
+            self.last_stop = Some(std::time::Instant::now());
+        }
+        if start && self.playtest("person_starting") {
+            self.log("a person pressed Play");
+            self.playing = true;
+            return recorded_overlap("start_while_starting");
+        }
+        match (start, self.changing) {
+            (true, Some((true, _))) => return recorded_overlap("start_while_starting"),
+            (false, Some((true, _))) => return recorded_overlap("stop_while_starting"),
+            (_, Some((false, _))) => return recorded_overlap("start_while_stopping"),
+            (_, None) => {}
+        }
+        if start && self.playtest("never_starts") {
+            return (true, "The fake Studio didn't start the playtest".into());
+        }
+        if !start && self.playing && self.playtest("stop_fails") {
+            return (true, "The fake Studio didn't stop the playtest".into());
+        }
+        if start || !self.playtest("stop_ignored") {
+            self.change(start);
+        }
+        if start {
+            // Studio answers a start once it is done.
+            std::thread::sleep(std::time::Duration::from_millis(self.options.start_ms));
+            self.finish_changing();
+        }
+        recorded_playtest(if start { "start" } else { "stop" })
+    }
+
+    /// A chunk in the Server data model of the running playtest: only the run_tests template.
+    fn server_luau(&mut self, code: &str) -> (bool, String) {
+        if !code.starts_with("-- betterstudio:run_tests") {
+            return (
+                true,
+                "The fake server runs only the run_tests template in Server".into(),
+            );
+        }
+        let answer = |mut v: Value| {
+            v["template"] = json!("run_tests/1");
+            (false, v.to_string())
+        };
+        if self.playtest("person_stops") {
+            self.playing = false;
+            self.log("play stopped by a person");
+            return recorded_playtest("ended");
+        }
+        if !self
+            .marker()
+            .as_str()
+            .is_some_and(|m| m.starts_with("fixture-place/"))
+        {
+            return recorded_playtest("not_a_fixture");
+        }
+        if self.playtest("no_runner") {
+            return recorded_playtest("no_runner");
+        }
+        if self.playtest("runner_errors") {
+            let error = "ServerStorage.UnitTest.RunUnitTest:58: attempt to index nil with 'Name'";
+            return answer(json!({ "ok": false, "error": error }));
+        }
+        let lines = if self.playtest("none") {
+            Vec::new()
+        } else {
+            let source = self.world[DOOR_LOGIC][0].properties["Source"].as_str();
+            door_logic_tests(source.unwrap_or(""))
+        };
+        let run = lines.len();
+        let failed = lines.iter().filter(|l| !l.starts_with("[PASS] ")).count();
+        let passed = run - failed + usize::from(self.playtest("bad_counts"));
+        let marked = !self.playtest("unmarked");
+        let lines = if marked { lines } else { Vec::new() };
+        answer(json!({
+            "ok": true, "run": run, "passed": passed, "failed": failed,
+            "marked": marked, "lines": lines,
+        }))
+    }
+}
+
+/// The lines the fixture's runner prints for `FixtureDoorLogic_Test`'s five tests against
+/// `source`, judged from its text: enough to tell the fixture's own script, the bug the 1.9 loop
+/// plants (`<` for `<=`) and a script that doesn't load apart.
+fn door_logic_tests(source: &str) -> Vec<String> {
+    let case = |name: &str, passes: bool, why: &str| {
+        if passes {
+            format!("[PASS] FixtureDoorLogic_Test > {name}")
+        } else {
+            let at = "ServerStorage.UnitTest.Cases.FixtureDoorLogic_Test";
+            format!("[FAIL] FixtureDoorLogic_Test > {name} | {at}:32: {why}")
+        }
+    };
+    if !source.trim_end().ends_with("return FixtureDoorLogic") {
+        let why = "Requested module experienced an error while loading";
+        return vec![format!("[FAIL] FixtureDoorLogic_Test > (loading) | {why}")];
+    }
+    let within = source.contains("<= maxDistance");
+    vec![
+        case(
+            "openCFrame lifts the door and keeps its rotation",
+            source.contains("closed + Vector3.new(0, liftStuds, 0)"),
+            "expected 12 within 1e-05, got 4",
+        ),
+        case(
+            "openCFrame rejects a non-positive lift",
+            source.contains("liftStuds <= 0"),
+            "expected an error, but none was raised",
+        ),
+        case(
+            "canUse allows the boundary distance",
+            within,
+            "expected a truthy value, got false",
+        ),
+        case(
+            "canUse refuses just outside the distance",
+            within || source.contains("< maxDistance"),
+            "expected a falsy value, got true",
+        ),
+        case(
+            "canUse refuses a missing player position",
+            source.contains("playerPosition == nil"),
+            "attempt to perform arithmetic (sub) on nil and Vector3",
+        ),
+    ]
 }
 
 impl Fake {
@@ -1475,6 +1827,17 @@ struct Options {
     /// `answer_unreadable=<n>:<tool>` (roadmap 1.10).
     unreadable: Vec<(usize, String)>,
     slow_start: Option<std::time::Duration>,
+    /// `playtest=<what>` (roadmap 1.9, see the header).
+    playtest: Vec<String>,
+    /// `place=<name>` (roadmap 1.9).
+    place: Option<String>,
+    /// `marker=<text>` (roadmap 1.9).
+    marker: Option<String>,
+    /// `cloud` (roadmap 1.9).
+    cloud: bool,
+    /// `start_ms=<n>` and `stop_ms=<n>` (roadmap 1.9).
+    start_ms: u64,
+    stop_ms: u64,
 }
 
 impl Options {
@@ -1603,6 +1966,18 @@ impl Options {
             } else if let Some(ms) = part.strip_prefix("attach_after_ms=") {
                 let ms = ms.parse().expect("attach_after_ms=<milliseconds>");
                 options.attach_after = Some(std::time::Duration::from_millis(ms));
+            } else if let Some(what) = part.strip_prefix("playtest=") {
+                options.playtest.push(what.to_string());
+            } else if let Some(name) = part.strip_prefix("place=") {
+                options.place = Some(name.to_string());
+            } else if let Some(text) = part.strip_prefix("marker=") {
+                options.marker = Some(text.to_string());
+            } else if part == "cloud" {
+                options.cloud = true;
+            } else if let Some(ms) = part.strip_prefix("start_ms=") {
+                options.start_ms = ms.parse().expect("start_ms=<milliseconds>");
+            } else if let Some(ms) = part.strip_prefix("stop_ms=") {
+                options.stop_ms = ms.parse().expect("stop_ms=<milliseconds>");
             } else {
                 rest.push(part);
             }

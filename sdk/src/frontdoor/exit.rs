@@ -1,15 +1,17 @@
 //! The exit codes every `betterstudio` command but `daemon run` ends with (decision 0008 rule 6).
-//! A code never changes meaning once 0008 is accepted; new ones are added after
-//! [`NOT_READY`].
+//! A code never changes meaning once 0008 is accepted; new ones are added after the last:
+//! [`TESTS_NOT_PASSED`] (decision 0013 rule 7) came after [`NOT_READY`].
 //!
 //! Each map is one `match` with no wildcard arm, so a status or error code added to decision
 //! 0005 doesn't compile until it is mapped here.
 
 use betterstudio_protocol::{ChangeState, ErrorCode, OperationResult, Status};
 
+use super::readback::is_test_run;
 use crate::client::ClientError;
 
-/// `0`: success: `succeeded`, or `doctor` with nothing not ready.
+/// `0`: success: `succeeded`, unless it is a test run that didn't pass ([`TESTS_NOT_PASSED`]), or
+/// `doctor` with nothing not ready.
 pub const SUCCESS: u8 = 0;
 /// `1`: failed for another reason: `timeout` with no change `unknown`, `internal`, or a local
 /// failure such as a file the CLI couldn't write.
@@ -32,10 +34,13 @@ pub const CONFLICT: u8 = 6;
 pub const STUDIO_UNAVAILABLE: u8 = 7;
 /// `8`: `doctor` found something not ready.
 pub const NOT_READY: u8 = 8;
+/// `9`: `studio.run_tests` did its job and at least one test failed, or none ran (decision 0013
+/// rule 7), so a script that only looks at the exit code never takes a failed test for a pass.
+pub const TESTS_NOT_PASSED: u8 = 9;
 
 /// The exit code for a result (decision 0008 rule 6), in this order: any `unknown` change or
-/// `partially_applied` gives 4; otherwise `succeeded` gives 0; otherwise the first error's code
-/// decides.
+/// `partially_applied` gives 4; otherwise `succeeded` gives 0, or 9 for tests that didn't pass;
+/// otherwise the first error's code decides.
 pub fn exit_code(result: &OperationResult) -> u8 {
     let unknown = result
         .changes
@@ -45,6 +50,7 @@ pub fn exit_code(result: &OperationResult) -> u8 {
         Status::PartiallyApplied => NEEDS_READBACK,
         // 0005 R4 forbids an unknown change in a succeeded result; map it safely anyway.
         Status::Succeeded if unknown => NEEDS_READBACK,
+        Status::Succeeded if tests_not_passed(result) => TESTS_NOT_PASSED,
         Status::Succeeded => SUCCESS,
         Status::Failed if unknown => NEEDS_READBACK,
         // 0005 R2 forbids a failure without errors; it is a failure for another reason.
@@ -53,6 +59,13 @@ pub fn exit_code(result: &OperationResult) -> u8 {
             .first()
             .map_or(FAILED, |error| exit_code_for_error(error.code)),
     }
+}
+
+/// Whether `result` is a `studio.run_tests` that ran, not a dry run, whose `outcome` isn't `pass`:
+/// anything else, an outcome this build doesn't know included, counts as not passed.
+fn tests_not_passed(result: &OperationResult) -> bool {
+    let outcome = || result.output.as_ref()?.get("outcome")?.as_str();
+    is_test_run(result.operation.name.as_str()) && !result.dry_run && outcome() != Some("pass")
 }
 
 /// The exit code a failed result's first error gives.
@@ -282,6 +295,30 @@ mod tests {
             4
         );
         assert_eq!(exit_code(&result(Status::Failed, None, None)), 1);
+    }
+
+    /// Decision 0013 rule 7.
+    #[test]
+    fn tests_that_failed_or_never_ran_exit_9() {
+        let run = |outcome: Option<&str>, dry_run: bool| {
+            let mut r = result(Status::Succeeded, None, None);
+            r.operation.name = OperationName::parse("studio.run_tests").unwrap();
+            r.output = outcome.map(|o| serde_json::json!({ "outcome": o }));
+            r.dry_run = dry_run;
+            exit_code(&r)
+        };
+        assert_eq!(run(Some("pass"), false), 0);
+        assert_eq!(run(Some("fail"), false), 9);
+        assert_eq!(run(Some("not_run"), false), 9);
+        assert_eq!(run(None, false), 9, "no outcome is no pass");
+        assert_eq!(run(Some("not_run"), true), 0, "a dry run ran as asked");
+        // Another operation's `outcome` means nothing here, and an error keeps its own code.
+        let mut other = result(Status::Succeeded, None, None);
+        other.output = Some(serde_json::json!({ "outcome": "fail" }));
+        assert_eq!(exit_code(&other), 0);
+        let mut busy = result(Status::Failed, Some(ErrorCode::CapabilityUnavailable), None);
+        busy.operation.name = OperationName::parse("studio.run_tests").unwrap();
+        assert_eq!(exit_code(&busy), 7);
     }
 
     #[test]

@@ -23,6 +23,7 @@ use serde_json::Value;
 use crate::envelope::{OperationError, ResourceRef};
 use crate::ids::{ProjectId, SessionId};
 use crate::service::AccessLevel;
+use crate::text::shown;
 
 /// The channel protocol version this crate speaks: the handshake and the frame format. Separate
 /// from `envelope_version` (decision 0006 rule 4).
@@ -261,14 +262,31 @@ impl fmt::Display for HelloError {
 
 impl std::error::Error for HelloError {}
 
-/// Who is connecting, as the client says.
+/// Who is connecting, as the client says. Only for people to read: anything can call itself
+/// anything, so it must never decide what a client may do (decision 0013 rule 8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClientName {
-    /// The client's name, such as `betterstudio-cli`.
+    /// The client's name, such as `betterstudio-cli`, or for a session `betterstudio mcp` opens,
+    /// the agent client's own, such as `codex-mcp-client`. People are shown only its letters,
+    /// digits, printable ASCII and spaces, 64 characters at most.
     pub name: String,
-    /// The client's version.
+    /// The client's version, shown the same way.
     pub version: String,
+}
+
+/// The most characters of a client's name, and of its version, that [`ClientName::cleaned`] keeps.
+pub const MAX_CLIENT_TEXT: usize = 64;
+
+impl ClientName {
+    /// This name and version as a person may be shown them ([`shown`]), cut to
+    /// [`MAX_CLIENT_TEXT`] characters each.
+    pub fn cleaned(&self) -> Self {
+        Self {
+            name: shown(&self.name, MAX_CLIENT_TEXT),
+            version: shown(&self.version, MAX_CLIENT_TEXT),
+        }
+    }
 }
 
 /// The daemon's answer to a first frame (decision 0006 rule 4): `welcome` to a [`Hello`],
@@ -680,6 +698,18 @@ mod tests {
             name: "test".into(),
             version: "0.0.0".into(),
         }
+    }
+
+    #[test]
+    fn a_client_name_and_version_are_cleaned_for_people_to_read() {
+        let raw = ClientName {
+            name: format!("codex\u{1b}[31m\n{}", "x".repeat(300)),
+            version: "\u{202e}1.0\r".into(),
+        };
+        let cleaned = raw.cleaned();
+        assert!(cleaned.name.starts_with("codex[31mxxx"));
+        assert_eq!(cleaned.name.chars().count(), MAX_CLIENT_TEXT);
+        assert_eq!(cleaned.version, "1.0");
     }
 
     #[test]

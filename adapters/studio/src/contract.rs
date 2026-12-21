@@ -72,16 +72,20 @@ pub enum Feature {
     /// (decision 0009 rule 7's row in 0007 rule 5's table).
     #[serde(rename = "sync/script_readback")]
     ScriptReadback,
+    /// `studio.run_tests` (decision 0013 rule 2's row in 0007 rule 5's table).
+    #[serde(rename = "studio.run_tests")]
+    RunTests,
 }
 
 impl Feature {
     /// Every feature.
-    pub const ALL: [Feature; 5] = [
+    pub const ALL: [Feature; 6] = [
         Feature::ProbeInstances,
         Feature::ProbeBuild,
         Feature::Read,
         Feature::SetProperties,
         Feature::ScriptReadback,
+        Feature::RunTests,
     ];
 
     /// The tools this feature calls.
@@ -100,6 +104,11 @@ impl Feature {
                 StudioTool::InspectInstance,
                 StudioTool::SearchGameTree,
             ],
+            Feature::RunTests => &[
+                StudioTool::ListRobloxStudios,
+                StudioTool::ExecuteLuau,
+                StudioTool::StartStopPlay,
+            ],
         }
     }
 
@@ -111,6 +120,7 @@ impl Feature {
             Feature::Read => "studio.read",
             Feature::SetProperties => "studio.set_properties",
             Feature::ScriptReadback => "sync/script_readback",
+            Feature::RunTests => "studio.run_tests",
         }
     }
 }
@@ -355,7 +365,11 @@ mod tests {
         let report = ContractReport::check(&live, &BTreeMap::new());
         assert_eq!(
             report.disabled,
-            [Feature::ProbeBuild, Feature::SetProperties]
+            [
+                Feature::ProbeBuild,
+                Feature::SetProperties,
+                Feature::RunTests
+            ]
         );
         assert!(report.allows(Feature::Read));
         assert!(report.allows(Feature::ProbeInstances));

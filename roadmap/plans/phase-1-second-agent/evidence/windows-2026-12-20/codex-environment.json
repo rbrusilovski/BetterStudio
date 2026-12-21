@@ -1,0 +1,384 @@
+{
+ "what": "BetterStudio on a real Studio as Codex would start it: `betterstudio mcp` got only the environment variables Codex passes to an MCP server, and spoke to a scripted client that calls itself codex-mcp-client. No Codex ran. A private daemon address, and a private LOCALAPPDATA holding a copy of Roblox's mcp.bat, kept it apart from this PC's own BetterStudio.",
+ "built_from": "d841806",
+ "studio": "0.751.0.7511598, Windows 10, a fixture-run copy of fixture-place/1",
+ "date": "2026-12-20",
+ "betterstudio": "built from this branch",
+ "environment_passed": [
+  "APPDATA",
+  "COMSPEC",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "LOCALAPPDATA",
+  "PATH",
+  "PATHEXT",
+  "PROGRAMDATA",
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+  "PROGRAMW6432",
+  "SHELL",
+  "SYSTEMDRIVE",
+  "SYSTEMROOT",
+  "TEMP",
+  "TMP",
+  "USERDOMAIN",
+  "USERNAME",
+  "USERPROFILE",
+  "WINDIR"
+ ],
+ "steps": [
+  {
+   "cli": "connect --init --studio <studio-id-1> --json",
+   "exit": 0,
+   "seconds": 1.0,
+   "stdout": {
+    "project": "<removed>",
+    "side_effects": "changes_project",
+    "initialised": true,
+    "started_daemon": true,
+    "access": "read_only",
+    "max_access": "read_write",
+    "roots_outside_project": [],
+    "studios": [
+     {
+      "studio_id": "<studio-id-1>",
+      "name": "fixture-run-19.rbxlx",
+      "mode": "Edit",
+      "state": "ready"
+     }
+    ],
+    "studio": {
+     "format_version": 1,
+     "studio_id": "<studio-id-1>",
+     "studio_name": "fixture-run-19.rbxlx",
+     "place_name": "fixture-run-19.rbxlx"
+    },
+    "operations": [
+     {
+      "operation": "studio.probe",
+      "status": "ready"
+     },
+     {
+      "operation": "studio.read",
+      "status": "unavailable",
+      "reason": "contract"
+     },
+     {
+      "operation": "studio.set_properties",
+      "status": "unavailable",
+      "reason": "contract"
+     },
+     {
+      "operation": "studio.run_tests",
+      "status": "ready"
+     }
+    ]
+   }
+  },
+  {
+   "cli": "daemon stop --json",
+   "exit": 0,
+   "seconds": 0.0,
+   "stdout": {
+    "command": "stop",
+    "side_effects": "changes_daemon",
+    "outcome": "stopped",
+    "daemon_version": "0.0.0"
+   }
+  },
+  {
+   "mcp": "scene_read",
+   "operation": "studio.probe",
+   "seconds": 0.19,
+   "isError": false,
+   "structuredContent": {
+    "acknowledgement": "none",
+    "changes": [],
+    "dry_run": false,
+    "envelope_version": 1,
+    "errors": [],
+    "evidence_ids": [],
+    "operation": {
+     "name": "studio.probe",
+     "version": 1
+    },
+    "output": {
+     "contract": {
+      "value": {
+       "disabled": [
+        "studio.read",
+        "studio.set_properties",
+        "sync/script_readback"
+       ],
+       "tools": [
+        {
+         "description_changed": false,
+         "status": "matches",
+         "tool": "list_roblox_studios"
+        },
+        {
+         "description_changed": false,
+         "status": "matches",
+         "tool": "get_studio_state"
+        },
+        {
+         "description_changed": false,
+         "status": "matches",
+         "tool": "search_game_tree"
+        },
+        {
+         "description_changed": false,
+         "status": "schema_changed",
+         "tool": "inspect_instance"
+        },
+        {
+         "description_changed": false,
+         "status": "matches",
+         "tool": "execute_luau"
+        },
+        {
+         "description_changed": false,
+         "status": "schema_changed",
+         "tool": "script_read"
+        },
+        {
+         "description_changed": false,
+         "status": "matches",
+         "tool": "start_stop_play"
+        },
+        {
+         "description_changed": false,
+         "status": "matches",
+         "tool": "get_console_output"
+        },
+        {
+         "description_changed": false,
+         "status": "matches",
+         "tool": "screen_capture"
+        }
+       ]
+      }
+     },
+     "instances": {
+      "value": [
+       {
+        "mode": "Edit",
+        "name": "fixture-run-19.rbxlx",
+        "state": "ready",
+        "studio_id": "<studio-id-1>"
+       }
+      ]
+     },
+     "operations": [
+      {
+       "operation": "studio.probe",
+       "status": "ready"
+      },
+      {
+       "operation": "studio.read",
+       "reason": "contract",
+       "status": "unavailable"
+      },
+      {
+       "operation": "studio.set_properties",
+       "reason": "contract",
+       "status": "unavailable"
+      },
+      {
+       "operation": "studio.run_tests",
+       "status": "ready"
+      }
+     ],
+     "server": {
+      "value": {
+       "name": "RobloxStudio",
+       "version": "1.0.0"
+      }
+     },
+     "studio": {
+      "value": {
+       "build": "0.751.0.7511598",
+       "fixture_version": "fixture-place/1",
+       "is_edit": true,
+       "place_name": "fixture-run-19.rbxlx",
+       "studio_id": "<studio-id-1>"
+      }
+     }
+    },
+    "status": "succeeded",
+    "warnings": []
+   },
+   "text": "studio.probe v1: succeeded\noutput:\n  {\n    \"contract\": {\n      \"value\": {\n        \"disabled\": [\n          \"studio.read\",\n          \"studio.set_properties\",\n          \"sync/script_readback\"\n        ],\n        \"tools\": [\n          {\n            \"description_changed\": false,\n            \"status\": \"matches\",\n            \"tool\": \"list_roblox_studios\"\n          },\n          {\n            \"description_changed\": false,\n            \"status\": \"matches\",\n            \"tool\": \"get_studio_state\"\n          },\n          {\n            \"description_changed\": false,\n            \"status\": \"matches\",\n            \"tool\": \"search_game_tree\"\n          },\n          {\n            \"description_changed\": false,\n            \"status\": \"schema_changed\",\n            \"tool\": \"inspect_instance\"\n          },\n          {\n            \"description_changed\": false,\n            \"status\": \"matches\",\n            \"tool\": \"execute_luau\"\n          },\n          {\n            \"description_changed\": false,\n            \"status\": \"schema_changed\",\n            \"tool\": \"script_read\"\n          },\n          {\n            \"description_changed\": false,\n            \"status\": \"matches\",\n            \"tool\": \"start_stop_play\"\n          },\n          {\n            \"description_changed\": false,\n            \"status\": \"matches\",\n            \"tool\": \"get_console_output\"\n          },\n          {\n            \"description_changed\": false,\n            \"status\": \"matches\",\n            \"tool\": \"screen_capture\"\n          }\n        ]\n      }\n    },\n    \"instances\": {\n      \"value\": [\n        {\n          \"mode\": \"Edit\",\n          \"name\": \"fixture-run-19.rbxlx\",\n          \"state\": \"ready\",\n          \"studio_id\": \"<studio-id-1>\"\n        }\n      ]\n    },\n    \"operations\": [\n      {\n        \"operation\": \"studio.probe\",\n        \"status\": \"ready\"\n      },\n      {\n        \"operation\": \"studio.read\",\n        \"reason\": \"contract\",\n        \"status\": \"unavailable\"\n      },\n      {\n        \"operation\": \"studio.set_properties\",\n        \"reason\": \"contract\",\n        \"status\": \"unavailable\"\n      },\n      {\n        \"operation\": \"studio.run_tests\",\n        \"status\": \"ready\"\n      }\n    ],\n    \"server\": {\n      \"value\": {\n        \"name\": \"RobloxStudio\",\n        \"version\": \"1.0.0\"\n      }\n    },\n    \"studio\": {\n      \"value\": {\n        \"build\": \"0.751.0.7511598\",\n        \"fixture_version\": \"fixture-place/1\",\n        \"is_edit\": true,\n        \"place_name\": \"fixture-run-19.rbxlx\",\n        \"studio_id\": \"<studio-id-1>\"\n      }\n    }\n  }\n"
+  },
+  {
+   "mcp": "test_run",
+   "operation": "studio.run_tests",
+   "seconds": 3.74,
+   "isError": false,
+   "structuredContent": {
+    "acknowledgement": "none",
+    "changes": [],
+    "dry_run": false,
+    "envelope_version": 1,
+    "errors": [],
+    "evidence_ids": [],
+    "operation": {
+     "name": "studio.run_tests",
+     "version": 1
+    },
+    "output": {
+     "cases": [
+      {
+       "name": "FixtureDoorLogic_Test > openCFrame lifts the door and keeps its rotation",
+       "outcome": "pass"
+      },
+      {
+       "name": "FixtureDoorLogic_Test > openCFrame rejects a non-positive lift",
+       "outcome": "pass"
+      },
+      {
+       "name": "FixtureDoorLogic_Test > canUse allows the boundary distance",
+       "outcome": "pass"
+      },
+      {
+       "name": "FixtureDoorLogic_Test > canUse refuses just outside the distance",
+       "outcome": "pass"
+      },
+      {
+       "name": "FixtureDoorLogic_Test > canUse refuses a missing player position",
+       "outcome": "pass"
+      }
+     ],
+     "failed": 0,
+     "fixture_version": "fixture-place/1",
+     "outcome": "pass",
+     "passed": 5,
+     "place_name": "fixture-run-19.rbxlx",
+     "playtest": "stopped",
+     "run": 5,
+     "studio_id": "<studio-id-1>"
+    },
+    "status": "succeeded",
+    "warnings": []
+   },
+   "text": "studio.run_tests v1: succeeded\noutput:\n  {\n    \"cases\": [\n      {\n        \"name\": \"FixtureDoorLogic_Test > openCFrame lifts the door and keeps its rotation\",\n        \"outcome\": \"pass\"\n      },\n      {\n        \"name\": \"FixtureDoorLogic_Test > openCFrame rejects a non-positive lift\",\n        \"outcome\": \"pass\"\n      },\n      {\n        \"name\": \"FixtureDoorLogic_Test > canUse allows the boundary distance\",\n        \"outcome\": \"pass\"\n      },\n      {\n        \"name\": \"FixtureDoorLogic_Test > canUse refuses just outside the distance\",\n        \"outcome\": \"pass\"\n      },\n      {\n        \"name\": \"FixtureDoorLogic_Test > canUse refuses a missing player position\",\n        \"outcome\": \"pass\"\n      }\n    ],\n    \"failed\": 0,\n    \"fixture_version\": \"fixture-place/1\",\n    \"outcome\": \"pass\",\n    \"passed\": 5,\n    \"place_name\": \"fixture-run-19.rbxlx\",\n    \"playtest\": \"stopped\",\n    \"run\": 5,\n    \"studio_id\": \"<studio-id-1>\"\n  }\n"
+  },
+  {
+   "cli": "daemon status --json",
+   "exit": 0,
+   "seconds": 0.0,
+   "stdout": {
+    "command": "status",
+    "side_effects": "read_only",
+    "outcome": "running",
+    "daemon_version": "0.0.0",
+    "status": {
+     "clients": [
+      {
+       "access": "read_write",
+       "name": "codex-mcp-client",
+       "version": "0.98.0"
+      }
+     ],
+     "daemon_run": "<removed>",
+     "daemon_version": "0.0.0",
+     "envelope_version": 1,
+     "sessions": 1,
+     "uptime_seconds": "<removed>"
+    }
+   }
+  },
+  {
+   "cli": "op run studio.run_tests --write --json",
+   "exit": 0,
+   "seconds": 3.8,
+   "stdout": {
+    "envelope_version": 1,
+    "operation": {
+     "name": "studio.run_tests",
+     "version": 1
+    },
+    "status": "succeeded",
+    "dry_run": false,
+    "acknowledgement": "none",
+    "changes": [],
+    "output": {
+     "cases": [
+      {
+       "name": "FixtureDoorLogic_Test > openCFrame lifts the door and keeps its rotation",
+       "outcome": "pass"
+      },
+      {
+       "name": "FixtureDoorLogic_Test > openCFrame rejects a non-positive lift",
+       "outcome": "pass"
+      },
+      {
+       "name": "FixtureDoorLogic_Test > canUse allows the boundary distance",
+       "outcome": "pass"
+      },
+      {
+       "name": "FixtureDoorLogic_Test > canUse refuses just outside the distance",
+       "outcome": "pass"
+      },
+      {
+       "name": "FixtureDoorLogic_Test > canUse refuses a missing player position",
+       "outcome": "pass"
+      }
+     ],
+     "failed": 0,
+     "fixture_version": "fixture-place/1",
+     "outcome": "pass",
+     "passed": 5,
+     "place_name": "fixture-run-19.rbxlx",
+     "playtest": "stopped",
+     "run": 5,
+     "studio_id": "<studio-id-1>"
+    },
+    "warnings": [],
+    "evidence_ids": [],
+    "errors": []
+   }
+  },
+  {
+   "cli": "daemon status --json",
+   "exit": 0,
+   "seconds": 0.0,
+   "stdout": {
+    "command": "status",
+    "side_effects": "read_only",
+    "outcome": "running",
+    "daemon_version": "0.0.0",
+    "status": {
+     "clients": [],
+     "daemon_run": "<removed>",
+     "daemon_version": "0.0.0",
+     "envelope_version": 1,
+     "sessions": 0,
+     "uptime_seconds": "<removed>"
+    }
+   }
+  },
+  {
+   "cli": "daemon stop --json",
+   "exit": 0,
+   "seconds": 0.0,
+   "stdout": {
+    "command": "stop",
+    "side_effects": "changes_daemon",
+    "outcome": "stopped",
+    "daemon_version": "0.0.0"
+   }
+  }
+ ],
+ "initialize_seconds": 0.0,
+ "tools_list_seconds": 0.08,
+ "tools": [
+  "project",
+  "scene_read",
+  "scene_change",
+  "script_change",
+  "test_run",
+  "describe_operation"
+ ],
+ "mcp_exit": 0
+}

@@ -238,6 +238,19 @@ impl SessionTable {
         self.lock().sessions.len()
     }
 
+    /// Who opened each open session and the access it was granted, sorted by name, version and
+    /// access. The names are the clients' own words (decision 0013 rule 8).
+    pub fn clients(&self) -> Vec<(ClientInfo, AccessLevel)> {
+        let mut clients: Vec<_> = self
+            .lock()
+            .sessions
+            .values()
+            .map(|session| (session.client.clone(), session.access))
+            .collect();
+        clients.sort_by(|(a, x), (b, y)| (&a.name, &a.version, x).cmp(&(&b.name, &b.version, y)));
+        clients
+    }
+
     /// Whether no session is open.
     pub fn is_empty(&self) -> bool {
         self.lock().sessions.is_empty()

@@ -32,6 +32,7 @@ pub mod ids;
 pub mod rules;
 pub mod schema;
 pub mod service;
+pub mod text;
 pub mod time;
 
 pub use conflict::{

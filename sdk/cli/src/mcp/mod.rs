@@ -4,12 +4,14 @@
 //! - **stdout carries only MCP messages.** Nothing in this module prints; notes go to stderr
 //!   through [`note`], without request inputs, Studio's text or full paths.
 //! - **One daemon session at a time**, `read_write` unless `--read-only` (never above the
-//!   project's `max_access`), opened at start and again on the next call after the connection
-//!   broke ([`session`]). The daemon is started if none answers, asking with the session's own
-//!   `hello`: this server **never opens a control connection** (decision 0006 rule 4), so it
-//!   can't reach `daemon.shutdown`, which is in no family either.
+//!   project's `max_access`), opened as soon as `initialize` is answered, named for the agent
+//!   client that sent it (decision 0013 rules 8 and 10), and again on the next call after the
+//!   connection broke ([`session`]). The daemon is started if none answers, asking with the
+//!   session's own `hello`: this server **never opens a control connection** (decision 0006 rule
+//!   4), so it can't reach `daemon.shutdown`, which is in no family either.
 //! - **Tools** ([`tools`]): one per family and side-effect class, plus `describe_operation`,
-//!   built from `daemon.operations`.
+//!   built from `daemon.operations`. Once listed, they are given again at any time, also while a
+//!   call holds the session.
 //! - **Results** are those of `betterstudio op run --json`: `structuredContent` is the daemon's
 //!   result envelope, unchanged; the text is the CLI's summary; `isError` is true exactly when
 //!   the status is `failed` (rule 14). Some clients (Claude Code) show only the text of an
@@ -26,22 +28,24 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterstudio_protocol::{AccessLevel, OperationResult, Status};
+use betterstudio_protocol::channel::ClientName;
+use betterstudio_protocol::{AccessLevel, OperationDescriptor, OperationResult, Status};
 use betterstudio_sdk::client::RawResult;
 use betterstudio_sdk::frontdoor::studio::{self, Filled};
 use betterstudio_sdk::frontdoor::{FrontDoorError, Invocation, project_folder, summarize};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
+    InitializeRequestParams, InitializeResult, ListToolsResult, PaginatedRequestParams,
+    ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 use crate::args::McpArgs;
 use crate::op::{describe_text, find};
-use session::Daemon;
+use session::{Daemon, agent_name};
 use tools::{DESCRIBE, DescribeCall, FamilyCall, arguments, exposed};
 
 /// The name the server gives in `initialize`.
@@ -52,43 +56,74 @@ pub fn note(text: &str) {
     eprintln!("betterstudio mcp: {text}");
 }
 
-/// BetterStudio's own instructions for the client, sent in `initialize`.
+/// How long the first tool list waits for the daemon session (decision 0013 rule 10): longer than
+/// the 10 s a daemon gets to start, so its own reason gets through, and less than the 30 s that
+/// Claude Code and Codex wait, so they hear it before their own time runs out.
+const LIST_WAIT: Duration = Duration::from_secs(12);
+
+/// How long stopping waits for a call or a daemon start that still runs, after the 5 s `rmcp` gives
+/// requests that wait for their answer. Exiting ends the session just as closing it does, and the
+/// daemon finishes a change it started on its own.
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
+
+/// What an agent must not get wrong, first and alone: Codex promises to read only the first 512
+/// characters of a server's instructions (decision 0013 rule 9). A test holds this to that length.
+const RULES: &str = "\
+BetterStudio reads, changes and tests this Roblox game project and its open Studio place. Read \
+first (`scene_read`, or `project` sync.read_script for a script) and pass that revision as \
+`expected_revision` when you change it. In a fixture place, run `test_run` after a change: only \
+outcome `pass` is a pass. `stale_revision`: someone changed it; run the read in details.next. \
+State `unknown`: read before you try again. Only the person picks a Studio: if it is gone, ask \
+them to run `betterstudio connect`.";
+
+/// BetterStudio's own instructions for the client, sent in `initialize`: [`RULES`], then the rest.
 pub fn instructions(read_only: bool) -> String {
-    let mut text = String::from(
-        "BetterStudio runs typed operations on this game project and its open Roblox Studio \
-         place, through the BetterStudio daemon. Tools: `project` (the project, the daemon and \
-         what is tracked for sync; read-only), `scene_read` (probe and read the open Studio \
-         place; read-only), `scene_change` (change the open Studio place), `script_change` \
-         (write a script file and wait for the project's sync tool to carry it into Studio) \
-         and `describe_operation` (one operation's exact input and output schemas). Each family \
-         tool takes `operation` and that operation's `input`; each description lists, per \
-         operation, its side effects, duration, cost, the access it needs and whether Studio \
-         must be open. Read an instance with scene_read before changing it, and pass the \
-         revision it returned as `expected_revision`; check a script file with project's \
-         sync.check before writing it with script_change. structuredContent is BetterStudio's result \
-         envelope; isError is true when its status is `failed`, and the text then names each \
-         error's code, a conflict's properties (baseline, live, sent) and the read that settles \
-         it, and any details.readback. A result whose status is \
-         `partially_applied`, or with a change whose state is `unknown`, needs a read before \
-         you build on it. A `stale_revision` error's details is a conflict report whose `next` \
-         names the read that shows what is there now. If the daemon connection breaks, this \
-         server sends a read-only call once more on a new session; a change it sends with an \
-         idempotency key (yours, or one it makes) and asks the same daemon for its result by \
-         that key, but it never sends a change to a restarted daemon: then the call reports \
-         `not_connected`, the outcome is unknown, and details.readback holds a read of what is \
-         there now (studio.read after scene_change, sync.check after script_change). Only \
-         read-only tools (`project`, `scene_read`, `describe_operation`) may simply be called \
-         again. After a break, what you had read no longer counts: read an instance again before \
-         a change that names no `expected_revision`. After a broken scene_change, call scene_read to see what happened before trying \
-         the change again, and after a broken script_change, call sync.check.",
+    let mut text = String::from(RULES);
+    text.push_str(
+        "\n\nTools: `project` (the project, the daemon and what is tracked for sync; read-only), \
+         `scene_read` (probe and read the open Studio place; read-only), `scene_change` (change \
+         the open Studio place), `script_change` (write a script file and wait for the project's \
+         sync tool to carry it into Studio), `test_run` (run a fixture place's own unit tests in a \
+         short playtest) and `describe_operation` (one operation's exact input and output \
+         schemas). Each family tool takes `operation` and that operation's `input`; each \
+         description lists, per operation, its side effects, duration, cost, the access it needs \
+         and whether Studio must be open. Check a script file with project's sync.check before \
+         writing it with script_change. structuredContent is BetterStudio's result envelope; \
+         isError is true when its status is `failed`, and the text then names each error's code, a \
+         conflict's properties (baseline, live, sent) and the read that settles it, and any \
+         details.readback. A result whose status is `partially_applied`, or with a change whose \
+         state is `unknown`, needs a read before you build on it. A `stale_revision` error's \
+         details is a conflict report whose `next` names the read that shows what is there now. If \
+         the daemon connection breaks, this server sends a read-only call once more on a new \
+         session; a change it sends with an idempotency key (yours, or one it makes) and asks the \
+         same daemon for its result by that key, but it never sends a change to a restarted \
+         daemon: then the call reports `not_connected`, the outcome is unknown, and \
+         details.readback holds a read of what is there now (studio.read after scene_change, \
+         sync.check after script_change, studio.probe after test_run). Only read-only tools \
+         (`project`, `scene_read`, `describe_operation`) may simply be called again. After a \
+         break, what you had read no longer counts: read an instance again before a change that \
+         names no `expected_revision`. After a broken scene_change, call scene_read to see what \
+         happened before trying the change again, and after a broken script_change, call \
+         sync.check.",
     );
     if read_only {
         text.push_str(
-            " This server was started with --read-only: scene_change and script_change are \
-             refused (permission_denied).",
+            " This server was started with --read-only: scene_change, script_change and test_run \
+             are refused (permission_denied).",
         );
     }
     text
+}
+
+/// How the last attempt to open the daemon session went.
+#[derive(Debug, Clone)]
+enum Attempt {
+    /// None was needed yet, or it worked.
+    Fine,
+    /// It is still going. Whoever needs the session waits for this one.
+    Going,
+    /// It failed, for this reason.
+    Failed(String),
 }
 
 /// The MCP server's handler: the daemon session behind a lock, so calls run one at a time on
@@ -96,6 +131,10 @@ pub fn instructions(read_only: bool) -> String {
 #[derive(Clone)]
 pub struct Server {
     daemon: Arc<Mutex<Daemon>>,
+    /// What the daemon last listed, outside the lock: a call can hold that for a minute, and the
+    /// tools are the same meanwhile.
+    listed: watch::Receiver<Vec<OperationDescriptor>>,
+    attempt: watch::Sender<Attempt>,
     folder: PathBuf,
     read_only: bool,
 }
@@ -107,20 +146,99 @@ impl Server {
         } else {
             AccessLevel::ReadWrite
         };
+        let daemon = Daemon::new(folder.clone(), access);
         Self {
-            daemon: Arc::new(Mutex::new(Daemon::new(folder.clone(), access))),
+            listed: daemon.listed(),
+            daemon: Arc::new(Mutex::new(daemon)),
+            attempt: watch::Sender::new(Attempt::Fine),
             folder,
             read_only,
         }
     }
 
-    /// Runs a family tool's operation.
-    async fn run_family(&self, family: &str, call: FamilyCall) -> Result<CallToolResult, McpError> {
+    /// Opens the daemon session in the background, named for the client that sent `context`'s
+    /// request, unless an attempt is already going: one serves everybody who waits. It is a task
+    /// of its own, so a client that stops waiting doesn't cut a daemon's start in half. A session
+    /// that opens late is there for a client that asks again, and its daemon for the next server.
+    fn open(&self, context: &RequestContext<RoleServer>) {
+        let begun = self.attempt.send_if_modified(|attempt| {
+            let free = !matches!(attempt, Attempt::Going);
+            if free {
+                *attempt = Attempt::Going;
+            }
+            free
+        });
+        if !begun {
+            return;
+        }
+        let (daemon, attempt) = (Arc::clone(&self.daemon), self.attempt.clone());
+        let agent = agent_name(context.client_info());
+        tokio::spawn(async move {
+            let mut daemon = daemon.lock().await;
+            daemon.set_agent(agent);
+            attempt.send_replace(match daemon.connect().await {
+                Ok(_) => Attempt::Fine,
+                Err(err) => {
+                    note(&format!("no daemon session yet: {}", err.message));
+                    Attempt::Failed(err.message)
+                }
+            });
+        });
+    }
+
+    /// The operations to list tools from: as last listed, or once a session is open for the first
+    /// time, waiting [`LIST_WAIT`] at most. Otherwise why there are none.
+    async fn operations(
+        &self,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Vec<OperationDescriptor>, String> {
+        let mut listed = self.listed.clone();
+        if listed.borrow().is_empty() {
+            self.open(context);
+        }
+        let mut attempt = self.attempt.subscribe();
+        let answer = async {
+            // Whoever opens the session fills the list: this attempt, or a call that came first.
+            tokio::select! {
+                biased;
+                Ok(list) = listed.wait_for(|list| !list.is_empty()) => Ok(list.clone()),
+                Ok(failed) = attempt.wait_for(|a| matches!(a, Attempt::Failed(_))) => {
+                    match &*failed {
+                        Attempt::Failed(why) => Err(why.clone()),
+                        _ => unreachable!("waited for a failure"),
+                    }
+                }
+                else => Err("BetterStudio's MCP server is stopping".into()),
+            }
+        };
+        tokio::time::timeout(LIST_WAIT, answer)
+            .await
+            .unwrap_or_else(|_| {
+                Err(format!(
+                    "the BetterStudio daemon hasn't answered after {} seconds, so its tools can't \
+                     be listed: run `betterstudio daemon start` in a terminal to see why, then \
+                     start this server again",
+                    LIST_WAIT.as_secs()
+                ))
+            })
+    }
+
+    /// Runs a family tool's operation, for the client called `agent`.
+    async fn run_family(
+        &self,
+        agent: ClientName,
+        family: &str,
+        call: FamilyCall,
+    ) -> Result<CallToolResult, McpError> {
         let mut daemon = self.daemon.lock().await;
+        daemon.set_agent(agent);
         if let Err(err) = daemon.connect().await {
             return Ok(front_door_error(&err));
         }
         let ops = exposed(daemon.operations(), Some(family));
+        if ops.is_empty() {
+            return Err(McpError::invalid_params(tools::older_daemon(family), None));
+        }
         let Some(descriptor) = ops
             .iter()
             .find(|d| d.name.as_str() == call.operation)
@@ -185,8 +303,13 @@ impl Server {
     }
 
     /// `describe_operation`: `daemon.operations`, then the one entry.
-    async fn describe(&self, call: DescribeCall) -> Result<CallToolResult, McpError> {
+    async fn describe(
+        &self,
+        agent: ClientName,
+        call: DescribeCall,
+    ) -> Result<CallToolResult, McpError> {
         let mut daemon = self.daemon.lock().await;
+        daemon.set_agent(agent);
         if let Err(err) = daemon.connect().await {
             return Ok(front_door_error(&err));
         }
@@ -260,7 +383,7 @@ const READBACK_TEXT_LIMIT: usize = 4096;
 /// What a client that shows only an error's text (Claude Code does) needs from a front door's
 /// error: `error (<code>): <message>`, then `details.readback` (decision 0010 rule 19): its JSON
 /// when short, else the CLI's summary of it, cut to the same length. A readback is a
-/// `studio.read` or a `sync.check`, so it holds no script text.
+/// `studio.read`, a `sync.check` or a `studio.probe`, so it holds no script text.
 pub fn error_text(err: &FrontDoorError) -> String {
     let code = serde_json::to_value(err.code)
         .ok()
@@ -304,36 +427,45 @@ impl ServerHandler for Server {
             .with_instructions(instructions(self.read_only))
     }
 
+    /// Answers at once, then opens the daemon session in the background, named for this client
+    /// (decision 0013 rules 8 and 10). Starting the daemon first could take longer than the client
+    /// waits for this answer. If the session can't open, each later call says why and tries again.
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, McpError> {
+        context.peer.set_peer_info(request.clone());
+        let answer = self.negotiate_initialize(&request)?;
+        self.open(&context);
+        Ok(answer)
+    }
+
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        let mut daemon = self.daemon.lock().await;
-        if daemon.operations().is_empty()
-            && let Err(err) = daemon.connect().await
-        {
-            return Err(McpError::internal_error(err.message, None));
-        }
-        Ok(ListToolsResult::with_all_items(tools::tools(
-            daemon.operations(),
-        )))
+        let operations = self.operations(&context).await;
+        let operations = operations.map_err(|why| McpError::internal_error(why, None))?;
+        Ok(ListToolsResult::with_all_items(tools::tools(&operations)))
     }
 
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        let agent = agent_name(context.client_info());
         let name = request.name.as_ref();
         let result = if name == DESCRIBE {
             let call =
                 arguments(request.arguments).map_err(|m| McpError::invalid_params(m, None))?;
-            self.describe(call).await?
+            self.describe(agent, call).await?
         } else if tools::FAMILIES.iter().any(|(family, _)| *family == name) {
             let call =
                 arguments(request.arguments).map_err(|m| McpError::invalid_params(m, None))?;
-            self.run_family(name, call).await?
+            self.run_family(agent, name, call).await?
         } else {
             return Err(McpError::invalid_params(
                 format!(
@@ -376,22 +508,17 @@ pub fn main(args: McpArgs) -> ExitCode {
 
 async fn serve(folder: PathBuf, read_only: bool) -> ExitCode {
     let server = Server::new(folder, read_only);
-    // Open the session before answering `initialize`, so the first tool list is ready. If it
-    // can't open, the server still starts, and each call says why and tries again.
-    if let Err(err) = server.daemon.lock().await.connect().await {
-        note(&format!("no daemon session yet: {}", err.message));
-    }
     let daemon = server.daemon.clone();
     let running = match server.serve(rmcp::transport::stdio()).await {
         Ok(running) => running,
         Err(err) => {
             note(&format!("the MCP session didn't start: {err}"));
-            daemon.lock().await.close();
+            close(&daemon).await;
             return ExitCode::FAILURE;
         }
     };
     let reason = running.waiting().await;
-    daemon.lock().await.close();
+    close(&daemon).await;
     match reason {
         Ok(_) => {
             note("the client closed the connection; stopping");
@@ -401,6 +528,13 @@ async fn serve(folder: PathBuf, read_only: bool) -> ExitCode {
             note(&format!("the MCP session ended with an error: {err}"));
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Ends the daemon session, waiting at most [`CLOSE_WAIT`] for whatever still uses it.
+async fn close(daemon: &Mutex<Daemon>) {
+    if let Ok(mut daemon) = tokio::time::timeout(CLOSE_WAIT, daemon.lock()).await {
+        daemon.close();
     }
 }
 

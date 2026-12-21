@@ -8,7 +8,8 @@
 //!
 //! **Calls overlap.** The lock on the live server is held only while the server is started,
 //! checked or replaced, never while a call waits for its answer, so one agent's slow call holds up
-//! nobody else's; `rmcp` matches each answer to its call.
+//! nobody else's; `rmcp` matches each answer to its call. Only a test run is alone with Studio
+//! ([`Held`]): it starts once every call that is out has ended, and later ones wait for its end.
 //!
 //! **A server that let a call run out of time is given up on:** nothing new is sent to it, and the
 //! next request starts another one. The calls still waiting on it keep it until the last of them
@@ -39,7 +40,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tokio::process::{Child, Command};
-use tokio::sync::{Mutex, MutexGuard, watch};
+use tokio::sync::{Mutex, MutexGuard, RwLock, RwLockWriteGuard, watch};
 use tokio::task::JoinHandle;
 
 use crate::contract::{self, ContractReport, ToolEntry};
@@ -83,14 +84,17 @@ pub struct ConnectionConfig {
     /// How often `list_roblox_studios` is asked while waiting for that attach (decision 0010
     /// rule 11: 250 ms).
     pub attach_poll: Duration,
+    /// The time `studio.run_tests` keeps back to stop the playtest it started (decision 0013 rule
+    /// 4: 12 s).
+    pub playtest_stop_budget: Duration,
 }
 
 impl ConnectionConfig {
     /// 0007's and 0010's defaults: 10 s for `initialize` and `tools/list`, 30 s per call, 5 s to
     /// exit, 1 s left to send a call, a 20 s recovery budget, a second readback 3 s after the
     /// first, `not_landed` only from 5 s after a cut-off, and up to 5 s, asking every 250 ms,
-    /// for a Studio to attach to a new server. Tests shorten them; nothing in a
-    /// shipped build reads them from the environment.
+    /// for a Studio to attach to a new server; and 0013's 12 s to stop a playtest. Tests shorten
+    /// them; nothing in a shipped build reads them from the environment.
     pub fn new(launch: LaunchPlan) -> Self {
         Self {
             launch,
@@ -103,6 +107,7 @@ impl ConnectionConfig {
             settle_after: Duration::from_secs(5),
             attach_wait: Duration::from_secs(5),
             attach_poll: Duration::from_millis(250),
+            playtest_stop_budget: Duration::from_secs(12),
         }
     }
 }
@@ -435,9 +440,32 @@ enum Sent {
     NotAttached(Arc<Process>),
 }
 
+/// The connection, taken for several calls in a row: no other operation's call is out, and until
+/// this is dropped none reaches any Studio. A test run holds it for as long as its playtest may be
+/// on (decision 0013 rule 4).
+pub(crate) struct Held<'a> {
+    connection: &'a Connection,
+    _whole: RwLockWriteGuard<'a, ()>,
+}
+
+impl Held<'_> {
+    /// As [`Connection::call`], for whoever needs only the reply.
+    pub(crate) async fn call(
+        &self,
+        tool: StudioTool,
+        arguments: Map<String, Value>,
+    ) -> Result<ToolReply, CallError> {
+        let answer = self.connection.call_as(Some(self), tool, arguments).await?;
+        Ok(answer.reply)
+    }
+}
+
 /// The connection to Studio's MCP server. One per adapter; cheap to share behind an `Arc`.
 pub struct Connection {
     config: ConnectionConfig,
+    /// Every call has a share of this until it is answered or fails; [`Held`] has it whole. First
+    /// come, first served, so new calls can't keep a waiting test run out.
+    gate: RwLock<()>,
     live: Mutex<Option<Live>>,
     counters: Counters,
     /// `true` once [`Connection::shutdown`] is called: no new server starts, and every call in
@@ -458,6 +486,7 @@ impl Connection {
         Self {
             shared: Arc::new(Shared::new(config.attach_wait)),
             config,
+            gate: RwLock::new(()),
             live: Mutex::new(None),
             counters: Counters::default(),
             stopping: watch::Sender::new(false),
@@ -497,9 +526,28 @@ impl Connection {
         Ok(live.contract.clone())
     }
 
+    /// Takes the connection for several calls in a row ([`Held`]), waiting as long as a call at
+    /// `stage` would: for the calls that are out, each of which ends within its own time, and for
+    /// anyone else who holds it.
+    pub(crate) async fn hold(&self, stage: Stage) -> Result<Held<'_>, CallError> {
+        Ok(Held {
+            connection: self,
+            _whole: self.in_time(stage, self.gate.write()).await?,
+        })
+    }
+
     /// Calls an allowlisted tool. The only `tools/call` site in the adapter. Crate-private, so
     /// only the adapter's own operations (and the Luau they send, 0007 rule 10) reach Studio;
     /// the adapter's tests use the hidden `test_support::call`.
+    pub(crate) async fn call(
+        &self,
+        tool: StudioTool,
+        arguments: Map<String, Value>,
+    ) -> Result<Answer, CallError> {
+        self.call_as(None, tool, arguments).await
+    }
+
+    /// [`Self::call`], for whoever `held` the connection, or else beside everyone's calls.
     ///
     /// For a server process that has just started, a "No Roblox Studio instances are connected"
     /// reply means "not attached yet" (decision 0010 rule 11): it waits for the call's `studio_id`
@@ -510,8 +558,9 @@ impl Connection {
     ///
     /// Another call can have the server replaced meanwhile, and a server can die of being asked for
     /// its Studios. A new one is waited for again, but no more than [`ATTACH_WAITS`] times in all.
-    pub(crate) async fn call(
+    pub(crate) async fn call_as(
         &self,
+        held: Option<&Held<'_>>,
         tool: StudioTool,
         arguments: Map<String, Value>,
     ) -> Result<Answer, CallError> {
@@ -523,7 +572,9 @@ impl Connection {
         let mut waited_on: Option<Arc<Process>> = None;
         let mut waits = 0;
         loop {
-            let sent = self.send(tool, &arguments, sid, waited_on.as_ref()).await?;
+            let sent = self
+                .send(held, tool, &arguments, sid, waited_on.as_ref())
+                .await?;
             let sid = sid.unwrap_or_default();
             let (process, answer) = match sent {
                 Sent::NotAttached(process) => (process, None),
@@ -546,7 +597,7 @@ impl Connection {
                 });
             }
             waits += 1;
-            match (self.wait_for_attach(sid).await, answer) {
+            match (self.wait_for_attach(held, sid).await, answer) {
                 // The list says what the answer said, and says it later.
                 (Ok(Some(last)), Some(answer)) if !last.lists(sid) => {
                     let reply = answer.reply;
@@ -563,15 +614,20 @@ impl Connection {
     }
 
     /// Waits for `studio_id` to attach to a server that has just started, as a call that names it
-    /// does (decision 0010 rule 11). Starts the server if needed.
-    pub(crate) async fn attach(&self, studio_id: &str) -> Result<(), CallError> {
+    /// does (decision 0010 rule 11): before a `list_roblox_studios` that is asked about one Studio.
+    /// Starts the server if needed.
+    pub(crate) async fn attach(
+        &self,
+        held: Option<&Held<'_>>,
+        studio_id: &str,
+    ) -> Result<(), CallError> {
         let process = {
             let mut slot = self.lock_live(Stage::Initialize).await?;
             Arc::clone(&self.ensure(&mut slot).await?.process)
         };
         if process.may_not_be_attached(studio_id, Instant::now()) {
             // What is asked next says what is wrong, if anything is.
-            let _ = self.wait_for_attach(studio_id).await;
+            let _ = self.wait_for_attach(held, studio_id).await;
         }
         Ok(())
     }
@@ -581,13 +637,17 @@ impl Connection {
     /// call that follows). Returns the last list: it has the Studio, or the Studio has had its time.
     /// `None` if the wait was cut short, because the phase ends, the list can't be read or
     /// BetterStudio is stopping. An error if the server went away while it was asked.
-    async fn wait_for_attach(&self, studio_id: &str) -> Result<Option<Answer>, CallError> {
+    async fn wait_for_attach(
+        &self,
+        held: Option<&Held<'_>>,
+        studio_id: &str,
+    ) -> Result<Option<Answer>, CallError> {
         let its_time = Instant::now() + self.config.attach_wait;
         let latest = deadline::phase_end()
             .map(|end| end.checked_sub(self.config.min_call_time).unwrap_or(end));
         loop {
             let tool = StudioTool::ListRobloxStudios;
-            let answer = match self.send(tool, &Map::new(), None, None).await {
+            let answer = match self.send(held, tool, &Map::new(), None, None).await {
                 Ok(Sent::Answered(answer)) => answer,
                 Err(e) if given_up_for(&e) => return Err(e),
                 Ok(Sent::NotAttached(_)) | Err(_) => return Ok(None),
@@ -614,13 +674,14 @@ impl Connection {
     /// Sends one `tools/call` on the live server, starting one if needed, and notes the
     /// `studio_id` as attached when the reply isn't "No Roblox Studio instances are connected".
     /// Holds the lock only to get the server; waits for the answer without it (decision 0014 rule
-    /// 1).
+    /// 1). Unless its operation `held` the connection, it has a share of the gate all that time.
     ///
     /// `execute_luau` is never sent twice, so it isn't sent at all to a server that its Studio may
     /// not have attached to yet, unless that has been waited for on that very server (`waited_on`):
     /// between the wait and this call, another agent's may have had it replaced.
     async fn send(
         &self,
+        held: Option<&Held<'_>>,
         tool: StudioTool,
         arguments: &Map<String, Value>,
         studio_id: Option<&str>,
@@ -628,6 +689,11 @@ impl Connection {
     ) -> Result<Sent, CallError> {
         let stage = Stage::Call(tool);
         let params = CallToolRequestParams::new(tool.name()).with_arguments(arguments.clone());
+        // Waits here while a test run holds the connection.
+        let _share = match held {
+            Some(_) => None,
+            None => Some(self.in_time(stage, self.gate.read()).await?),
+        };
         let mut slot = self.lock_live(stage).await?;
         let (peer, process, waiting) = loop {
             let live = self.ensure(&mut slot).await?;
@@ -808,19 +874,27 @@ impl Connection {
         let _ = self.stopping.subscribe().wait_for(|stop| *stop).await;
     }
 
-    /// The live slot, waited for only while the operation's phase leaves time for a request
-    /// after it (decision 0010 rules 16 and 18): another operation can hold the slot while it
-    /// starts a server, up to 20 s, and a request queued behind it must not answer after the
-    /// front door gave up. `NoTimeLeft` (nothing sent) when less than `min_call_time` would be
-    /// left once the slot is free. Outside any phase it waits as long as it takes.
+    /// The live slot, which another operation can hold while it starts a server, up to 20 s.
     async fn lock_live(&self, stage: Stage) -> Result<MutexGuard<'_, Option<Live>>, CallError> {
+        self.in_time(stage, self.live.lock()).await
+    }
+
+    /// Waits for `place` in a line only while the operation's phase leaves time for a request after
+    /// it (decision 0010 rules 16 and 18), so that nothing queued answers after the front door gave
+    /// up. `NoTimeLeft` (nothing sent) when less than `min_call_time` would be left by then. Outside
+    /// any phase it waits as long as it takes.
+    async fn in_time<T>(
+        &self,
+        stage: Stage,
+        place: impl Future<Output = T>,
+    ) -> Result<T, CallError> {
         let Some(left) = deadline::time_left() else {
-            return Ok(self.live.lock().await);
+            return Ok(place.await);
         };
         let wait = left
             .checked_sub(self.config.min_call_time)
             .ok_or(CallError::NoTimeLeft { stage })?;
-        tokio::time::timeout(wait, self.live.lock())
+        tokio::time::timeout(wait, place)
             .await
             .map_err(|_| CallError::NoTimeLeft { stage })
     }

@@ -566,6 +566,16 @@ pub async fn status(out: Output) -> u8 {
             output["uptime_seconds"],
             output["daemon_run"].as_str().unwrap_or("unknown")
         ));
+        // Which agents are connected (decision 0013 rule 8). A daemon older than 1.9 lists none.
+        for client in output["clients"].as_array().into_iter().flatten() {
+            let part = |field: &str| client[field].as_str().unwrap_or("unknown");
+            out.line(&format!(
+                "  {} {} ({})",
+                part("name"),
+                part("version"),
+                part("access")
+            ));
+        }
     }
     exit::SUCCESS
 }

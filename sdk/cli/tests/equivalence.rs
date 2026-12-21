@@ -451,6 +451,20 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             "script writes send no execute_luau"
         );
 
+        // studio.run_tests (decision 0013). The project's script isn't the fixture's, so its
+        // tests don't load: a fail, which is a result and not an error on both sides.
+        let tests = Case::new("studio.run_tests", json!({}));
+        let got = sides.compare(&tests, true, "a failed test", c).await;
+        assert_eq!(got["status"], "succeeded", "{got}");
+        assert_eq!(got["output"]["outcome"], "fail", "{got}");
+        assert_eq!(env.fake.count("play started"), 2);
+        assert_eq!(env.fake.count("play stopped"), 2);
+        let mut dry = tests.clone();
+        dry.dry_run = true;
+        let got = sides.compare(&dry, true, "dry run", c).await;
+        assert_eq!(got["output"]["outcome"], "not_run", "{got}");
+        assert_eq!(env.fake.count("play started"), 2, "a dry run plays nothing");
+
         // describe_operation against `op describe --json` and `op run daemon.operations`.
         let listing = env.cli(&["op", "run", "daemon.operations", "--json"]);
         assert_eq!(listing.code, 0, "{listing:?}");

@@ -337,23 +337,26 @@ fn check_request(request: &SetPropertiesRequest) -> Result<(), OperationError> {
 }
 
 /// Runs `f` in the phase ending at `end`, if there is one.
-async fn in_phase<F: std::future::Future>(end: Option<std::time::Instant>, f: F) -> F::Output {
+pub(crate) async fn in_phase<F: std::future::Future>(
+    end: Option<std::time::Instant>,
+    f: F,
+) -> F::Output {
     match end {
         Some(end) => deadline::within(end, f).await,
         None => f.await,
     }
 }
 
-/// Whether a failed `execute_luau` may have reached Studio: a timeout, a lost connection or an
+/// Whether a failed call of `tool` may have reached Studio: a timeout, a lost connection or an
 /// answer nobody can read, during that `tools/call` itself. A failure to start or initialize the
 /// server, or to hear from it that Studio has attached, never sent it.
-fn maybe_sent(e: &CallError) -> bool {
-    const LUAU: Stage = Stage::Call(StudioTool::ExecuteLuau);
+pub(crate) fn maybe_sent(tool: StudioTool, e: &CallError) -> bool {
     matches!(
         e,
-        CallError::Timeout { stage: LUAU, .. }
-            | CallError::Disconnected { stage: LUAU, .. }
-            | CallError::Unreadable { stage: LUAU, .. }
+        CallError::Timeout { stage, .. }
+            | CallError::Disconnected { stage, .. }
+            | CallError::Unreadable { stage, .. }
+            if *stage == Stage::Call(tool)
     )
 }
 
@@ -1144,7 +1147,7 @@ impl StudioAdapter {
             Ok(answer) => answer,
             Err(e) => {
                 let error = errors::from_call_error(&e);
-                if maybe_sent(&e) {
+                if maybe_sent(tool, &e) {
                     return self.cut_off(draft, &target, &key, &subject, error).await;
                 }
                 return draft.fail(error);

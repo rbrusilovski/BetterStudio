@@ -8,7 +8,7 @@ R28). The tests refuse any other place.
 What the tests do in Studio: they read and write properties of `Workspace.FixtureLab.RoundTrip`
 (Transparency, Anchored, and in `live_typed_values` its Size, Color, CFrame and Material) and put
 them back, read `Workspace.FixtureLab.Twins.Twin` and, in `live_reads_side_by_side`, three more
-parts of `FixtureLab`, and start and stop one playtest. They never
+parts of `FixtureLab`, and start and stop three short playtests. They never
 save, open or close a place, insert or upload anything, or publish. Each write and each probe adds an
 "Assistant" step to Studio's undo history: close the copy without saving when you're done.
 
@@ -105,6 +105,12 @@ The tests take a few minutes. Watch the terminal for lines starting `[live]`:
   stops the playtest. Don't touch Studio while it runs. If it fails and the playtest is still
   running, stop it with Studio's Stop button.
 
+- **`live_run_tests`** (roadmap 1.9): runs the fixture's five unit tests in a playtest and stops it,
+  then starts a second playtest itself, checks BetterStudio refuses to test during it, and stops it.
+  It needs nothing from you. It reads and writes no instance, so it also passes on a Studio whose
+  other tools changed: run it alone with
+  `cargo test -p betterstudio-adapter-studio --locked --test live -- --ignored --nocapture live_run_tests`.
+
 Expected: `test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out`: every
 `live_*` test but `live_offline`, which step 5 runs (the two guard tests, which run without Studio,
 and `live_offline` are the 3 filtered out).
@@ -162,6 +168,7 @@ hangs or reports a call as `internal`. Note whether Studio showed any sign-in or
 2. Look through the evidence folder: every file should be there (`live_smoke.json`,
    `live_contract.json`, `live_error_texts.json`, `live_twins.json`, `live_partial_and_conflict.json`,
    `live_template_conflict.json`, `live_typed_values.json`, `live_reads_side_by_side.json`, `live_atomicity.json`, `live_undo_cost.json`, `live_offline.json`, `live_player_input_probe.json`,
+   `live_run_tests.json`,
    and `live_contract-snapshot.json` only if the contract changed). Studio ids are already replaced
    with `<studio-id>`; check that no file holds your user name or a home folder path.
 3. Send back to whoever is running the boss loop:
