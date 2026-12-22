@@ -579,8 +579,7 @@ async fn two_runs_at_once_start_one_playtest() {
     a.shutdown().await;
 }
 
-/// A read that names no data model is answered by the running game (recorded), so another agent's
-/// waits until the playtest is over.
+/// Another agent's read waits until the playtest is over (decision 0014 rule 4).
 #[tokio::test]
 async fn nothing_else_reaches_studio_during_a_run() {
     let log = LogDir::new();

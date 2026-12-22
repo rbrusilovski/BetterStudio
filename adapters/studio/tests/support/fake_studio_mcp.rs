@@ -168,8 +168,8 @@ use std::io::{BufRead, Write};
 
 use serde_json::{Map, Value, json};
 
-/// The 0.751 macOS tool list, the 50 tools the adapter is built against.
-const TOOLS: &str = include_str!("../fixtures/tools/0.751-macos.json");
+/// The 0.751 tool list the adapter is built against (50 tools).
+const TOOLS: &str = include_str!("../fixtures/tools/0.751-windows-derived.json");
 /// The 0.2 macOS first-launch list (44 tools), for the `fake::` self-test's other mode.
 const TOOLS_FIRST: &str = include_str!("../fixtures/tools/0.2-macos-first-launch.json");
 /// `inspect_instance` of Workspace.Baseplate on a fixture copy.
@@ -958,7 +958,7 @@ impl Fake {
                 if altered && t["name"] == "inspect_instance" {
                     let schema = t.get_mut("inputSchema").unwrap();
                     schema["properties"]["depth"] = json!({ "type": "integer" });
-                    schema["required"] = json!(["path", "studio_id", "depth"]);
+                    schema["required"] = json!(["path", "studio_id", "datamodel_type", "depth"]);
                 }
                 Value::Object(t)
             })
@@ -1162,6 +1162,18 @@ impl Fake {
         ) {
             // The sync tool moves files into Studio before Studio answers.
             self.sync_now(false);
+        }
+        // BetterStudio's reads must name the place itself. This text is the fake's own: what Studio
+        // says to a read without its required `datamodel_type` in Edit mode isn't recorded.
+        if matches!(
+            tool,
+            "inspect_instance" | "search_game_tree" | "script_read"
+        ) && args["datamodel_type"] != "Edit"
+        {
+            return (
+                true,
+                format!("The fake server got no datamodel_type Edit for {tool}"),
+            );
         }
         if tool == "script_read" {
             self.script_reads += 1;

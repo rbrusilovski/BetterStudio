@@ -50,7 +50,7 @@ fn tool_names(file: &str) -> Vec<String> {
 async fn serves_the_recorded_tool_lists() {
     for (scenario, file, count) in [
         ("first_launch", "0.2-macos-first-launch.json", 44),
-        ("normal", "0.751-macos.json", 50),
+        ("normal", "0.751-windows-derived.json", 50),
     ] {
         let log = LogDir::new();
         let (client, mut child) = rmcp_client(scenario, &log).await;
@@ -102,7 +102,9 @@ fn every_fixture_parses_and_names_its_source() {
                 file.starts_with("roadmap/plans/phase-1-studio-adapter/evidence/")
                     || file.starts_with("roadmap/plans/phase-1-script-sync/evidence/")
                     || file.starts_with("roadmap/plans/phase-1-conflict-reconnect/evidence/")
-                    || file.starts_with("roadmap/plans/phase-1-second-agent/evidence/"),
+                    || file.starts_with("roadmap/plans/phase-1-second-agent/evidence/")
+                    // A list made from another one here, until it is recorded.
+                    || file.starts_with("adapters/studio/tests/fixtures/tools/"),
             );
             assert!(spike || live, "{} names no source file", path.display());
             // The spike was deleted, so its files are pinned to a commit. A live run's evidence
@@ -142,7 +144,7 @@ fn every_fixture_parses_and_names_its_source() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 32);
+    assert_eq!(seen, 33);
 }
 
 #[tokio::test]
@@ -210,7 +212,8 @@ async fn late_answers_and_late_work_overlap_with_other_calls() {
         let (client, mut child) = rmcp_client(&format!("normal,{option},{edit}"), &log).await;
         let inspect = || {
             let arguments = serde_json::json!({
-                "studio_id": "<studio-id-1>", "path": "Workspace.Baseplate"
+                "studio_id": "<studio-id-1>", "datamodel_type": "Edit",
+                "path": "Workspace.Baseplate"
             });
             let arguments = arguments.as_object().unwrap().clone();
             let call = CallToolRequestParams::new("inspect_instance").with_arguments(arguments);

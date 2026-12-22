@@ -403,9 +403,12 @@ pub(crate) fn parse_inspect(
     }
 }
 
+/// `inspect_instance`'s arguments. `Edit` is the place itself: during a playtest, a read that
+/// names no data model is answered by the running game (decision 0013's recordings).
 fn inspect_args(studio_id: &str, path: &str) -> Map<String, Value> {
     Map::from_iter([
         ("studio_id".to_string(), json!(studio_id)),
+        ("datamodel_type".to_string(), json!("Edit")),
         ("path".to_string(), json!(path)),
     ])
 }

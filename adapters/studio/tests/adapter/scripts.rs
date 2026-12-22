@@ -18,7 +18,7 @@ const DOOR: &str = "ServerScriptService.FixtureDoor";
 /// The arguments line the fake logs for a `script_read` the adapter sends: exactly three
 /// arguments, the whole-file flag true, and never a line range (D1).
 const READ_ARGS: &str =
-    "script_read args should_read_entire_file,studio_id,target_file entire=true";
+    "script_read args datamodel_type,should_read_entire_file,studio_id,target_file entire=true";
 
 /// A recorded reply's text, by file and field.
 fn recorded(file: &str, field: &str) -> String {

@@ -356,7 +356,9 @@ fn next_steps(operations: &[OperationReadiness]) -> String {
     let mut steps: Vec<&str> = Vec::new();
     for o in operations.iter().filter(|o| needs_something(o)) {
         let step = match o.reason.as_deref() {
-            Some("contract") => "update BetterStudio for this Studio build",
+            Some("contract") => {
+                "update Studio and restart it once; if it is up to date, update BetterStudio"
+            }
             Some("no_studio") => "open a place in Roblox Studio with its MCP server on",
             Some("os") => "use BetterStudio's Studio operations on Windows or macOS",
             Some("not_checked") => "fix the checks above (not checked yet)",
@@ -512,8 +514,8 @@ fn studio_checks(
             check(
                 "studio_contract",
                 CheckState::NotReady,
-                "Studio's tools changed, so some features are off: update BetterStudio for this \
-                 Studio build",
+                "Studio's tools changed, so some features are off: update Studio and \
+                 restart it once, or, if it is up to date, update BetterStudio",
             ),
             json!(contract.disabled),
         ),
