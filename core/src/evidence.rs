@@ -30,7 +30,8 @@
 //! handler that can report a change (`Handler::reports_changes`) the dispatcher saves a running
 //! note ([`begin`]): the operation, the time and, when the input gives them, the `path` and
 //! `studio_id`, never content or property values. The note goes in the transaction that saves the
-//! change's records, or with [`finish`] once the operation ended without changing anything. If the records can't be saved (rule 7) it stays on purpose.
+//! change's records, or with [`finish`] once the operation ended without changing anything. If the
+//! records can't be saved (rule 7) it stays on purpose.
 //! A note another daemon run left is a change whose outcome was never saved: the next change,
 //! `evidence.list` or `sync.status` on the project turns it into one record ([`settle_cut_off`]):
 //! change state `unknown`, one check `readback`, `inconclusive`, with [`cut_off_note`], naming the
@@ -350,9 +351,9 @@ pub(crate) struct Begun {
 }
 
 /// Saves the running note of a real run of a `changes_project` operation that can report a change
-/// in its project's store, just before the handler starts (decision 0012 rule 12). If it can't be saved the change goes
-/// ahead all the same, and the note is kept here, so a panic can still leave a record
-/// ([`panicked`]). `None` on a control connection or in a dry run.
+/// in its project's store, just before the handler starts (decision 0012 rule 12). If it can't be
+/// saved the change goes ahead all the same, and the note is kept here, so a panic can still leave
+/// a record ([`panicked`]). `None` on a control connection or in a dry run.
 pub(crate) fn begin(ctx: &Context<'_>) -> Option<Begun> {
     let Caller::Session(session) = ctx.caller() else {
         return None;

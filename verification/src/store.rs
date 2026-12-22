@@ -33,10 +33,10 @@
 //!   note is a change whose outcome was never saved ([`EvidenceStore::cut_off`]): the daemon
 //!   saves a record in its place, once ([`EvidenceStore::record_cut_off`], rule 12).
 //! - **Reading:** a record this build can't read (another format, one that breaks a rule every
-//!   saved record keeps, or a damaged one) is counted and left out, so it hides no other; asked for by
-//!   its ID it is [`StoreError::Unreadable`]. It can still be marked stale. The file travels with
-//!   the project folder, so what a record says is data: a forged row can't be told from a real one
-//!   (rule 16).
+//!   saved record keeps, or a damaged one) is counted and left out, so it hides no other; asked
+//!   for by its ID it is [`StoreError::Unreadable`]. It can still be marked stale. The file travels
+//!   with the project folder, so what a record says is data: a forged row can't be told from a real
+//!   one (rule 16).
 //!
 //! Errors name `.betterstudio/evidence.db`, never an absolute path.
 
@@ -78,8 +78,8 @@ const APPLICATION_ID: i64 = 0x4253_4556;
 const FORMAT: i64 = 1;
 /// The tables, indexes and triggers of format [`FORMAT`].
 const SCHEMA: &str = include_str!("schema.sql");
-/// How long one use of the store waits for its turn and for other connections' locks, in all and in real time,
-/// before it gives up with [`StoreError::Busy`] (the busy timeout).
+/// How long one use of the store waits for its turn and for other connections' locks, in all and in
+/// real time, before it gives up with [`StoreError::Busy`] (the busy timeout).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 /// Who uses each evidence file in this process, by ticket, and who waits for it, in order: the
 /// first has its turn. And the signal that a turn ended. See [`Turn`].
@@ -934,11 +934,11 @@ fn open(turn: Turn, create: bool) -> Result<Opened, StoreError> {
     })
 }
 
-/// The busy handler for one connection, and so for one use of the store: it waits
-/// `left` of real time in all, what waiting for its [`Turn`] left of [`BUSY_TIMEOUT`], over every lock the use waits for (the schema read,
-/// `BEGIN IMMEDIATE`, the commit). SQLite's own busy timeout counts only the sleeps it asks for,
-/// which last longer on Windows, as do its lock retries: there a 2 s busy timeout took 3.2 s for
-/// one lock.
+/// The busy handler for one connection, and so for one use of the store: it waits `left` of real
+/// time in all, what waiting for its [`Turn`] left of [`BUSY_TIMEOUT`], over every lock the use
+/// waits for (the schema read, `BEGIN IMMEDIATE`, the commit). SQLite's own busy timeout counts
+/// only the sleeps it asks for, which last longer on Windows, as do its lock retries: there a 2 s
+/// busy timeout took 3.2 s for one lock.
 fn wait_for_lock(mut left: Duration) -> impl FnMut(i32) -> bool + Send + 'static {
     let mut previous = Instant::now();
     move |earlier_calls| {

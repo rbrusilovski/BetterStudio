@@ -229,13 +229,13 @@ impl Dispatcher {
             daemon: &self.state,
             registry: &self.registry,
         };
-        // A real run of a changing operation that can report a change leaves a running note first, so
-        // a change cut off by a crash still leaves a record (decision 0012 rule 12); if it can't be saved, the change
-        // goes ahead. Before that, the notes other daemon runs left become records: none of them
-        // is listed on this change's result, and what can't be done now waits for `sync.status`
-        // or `evidence.list`, which say so. Both happen before the handler starts, so their time
-        // isn't part of the deadline. A panic in either (a bug) is caught, each on its own: the
-        // key is still finished below, and this change keeps its note's ID.
+        // A real run of a changing operation that can report a change leaves a running note first,
+        // so a change cut off by a crash still leaves a record (decision 0012 rule 12); if it can't
+        // be saved, the change goes ahead. Before that, the notes other daemon runs left become
+        // records: none of them is listed on this change's result, and what can't be done now waits
+        // for `sync.status` or `evidence.list`, which say so. Both happen before the handler
+        // starts, so their time isn't part of the deadline. A panic in either (a bug) is caught,
+        // each on its own: the key is still finished below, and this change keeps its note's ID.
         let begun = if operation.descriptor().side_effects == SideEffects::ChangesProject
             && operation.reports_changes()
             && !request.dry_run
