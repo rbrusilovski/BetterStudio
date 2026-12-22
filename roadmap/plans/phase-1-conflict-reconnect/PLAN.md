@@ -111,12 +111,12 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 5.4 | The disconnect and conflict test suite, equivalence, docs | [x] | gate suite: `conflict_reconnect` 16 + `reconnect` 8 = 24 cases, equivalence 2 (32da9b1). Windows/macOS: CI on PR 17 |
 | 6.1 | Live checklist written (`core/LIVE.md`) | [x] | `core/LIVE.md` (373a5d7); its Studio-free table re-run on Linux, exit codes match |
 | 6.2 | Live run on macOS (Rik) | [x] | `evidence/macos-2026-12-17/` and `rerun-c022f04/`: all steps PASS after the fix round (stage6.md Notes) |
-| 6.3 | Live run on Windows | [ ] | |
+| 6.3 | Live run on Windows | [!] | NOT RUN: BLOCKED since 2026-12-20 on Studio's tool contract (stage6.md) |
 | 7.1 | Full local check and push | [x] | 801 passed, 0 failed, 13 ignored; pushed at 15fa8f2 |
 | 7.2 | Open the PR (or finish the draft) | [x] | PR 17 ready for review; CI green on Windows, macOS, fixtures |
 | 7.3 | Boss review and deep PR review (standard) | [x] | ad90a1a changes required → 4c3eb70 and f1c7d2f merge after small fixes; all fixed by 15fa8f2 (`pr-reviews/pr-review_BetterStudio_17_f1c7d2f.md`) |
 | 7.4 | Update the progress sheet | [x] | Row 1.7: Agent committed (waiting for review), Owner Rik, PR #17 |
-| 7.5 | Hand off to Tay and close out | [~] | Handoff sent to Rik; waiting on Tay's Windows run (6.3) and Tay's review/merge |
+| 7.5 | Hand off to Tay and close out | [~] | Handoff sent to Rik; PR 17 merged by Rik 2026-12-18; Tay's Windows run (6.3) is blocked |
 
 ## Human checkpoints
 
@@ -169,3 +169,4 @@ Stated defaults, not yet settled by a person. Decision 0010 records each one, an
 | 2026-12-17 | 0010 rule 11: Studio's "No Roblox Studio instances are connected" reply is recognised (`no_studio_connected`, `not_connected`), handled like a `studio_id` missing from a probe | Diagnostic D2 (`run1/D2-mcp-server-toggled.json`): with the MCP server off, a read came back `capability_unavailable`/`unrecognised`; the same `studio_id` and `uniqueId` returned when it was turned on |
 | 2026-12-17 | 0010 rule 11: right after a new `StudioMCP` starts, "no Studio connected" means "not attached yet": poll `list_roblox_studios` up to 5 s before treating the Studio as gone | macOS live run step 3 (`evidence/macos-2026-12-17/bs-live-conflict/s3c-first-try.json`): a read ~1 s after `pkill StudioMCP` got `no_studio_connected`, which dropped the baselines and moved the revision |
 | 2026-12-17 | 0010 rule 9: at most one write per instance at a time; a second is refused, reason `in_doubt`, cause `write_in_flight`. Rule 16's table lists the read-only deadlines; the amendment list names 0007 rules 6, 8, 12, 0008 rules 3, 8 and 0009 rule 11 | Deep review of PR 17 at ad90a1a (`pr-review_BetterStudio_17_ad90a1a.md`): an in-doubt race and an incomplete amendment list |
+| 2026-12-21 | 6.3 (Windows live run) is BLOCKED: Tay prepared it on 2026-12-20 and could not start it | Studio 0.751.0.7511598 requires `datamodel_type` in `inspect_instance` and `script_read`, which BetterStudio doesn't send, so `studio.read`, `studio.set_properties` and script readback are off ([PR #20](https://github.com/rbrusilovski/BetterStudio/pull/20), which also has a preflight script for the next try). It can run once 1.3's tool contract is recorded again and the adapter sends the new input |

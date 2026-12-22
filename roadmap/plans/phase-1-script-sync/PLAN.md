@@ -110,7 +110,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 5.4 | MCP `script_change` family, equivalence, docs | [x] | 2379356; Linux pass; CI 49766903484 green Win+mac |
 | 6.1 | Live checklist written (`adapters/filesystem/LIVE.md`) | [x] | 02037a8; adapters/filesystem/LIVE.md, Studio-free CLI steps run on Linux, exit codes match |
 | 6.2 | Live run on macOS (Rik) | [x] | 2026-12-16 at 7e89b39, evidence/macos-2026-12-16/: A and B PASS; Q2 FAIL fixed 03c56db, live re-run PASS (q2-rerun/: exit 0 integrated, q2c integrated); r0 INCONCLUSIVE (page order, fixed 36068f5) |
-| 6.3 | Live run on Windows | [~] | NOT RUN: Rik's call 2026-12-16 to go ahead without it; Tay's results to follow (Rik) |
+| 6.3 | Live run on Windows | [!] | NOT RUN: Rik's call 2026-12-16 to go ahead without it. BLOCKED since 2026-12-20 on Studio's tool contract (stage6.md) |
 | 7.1 | Full local check and push | [x] | CHAIN-OK after review fixes (be34809): 661 passed; preserve_order 49 passed; schemas up to date |
 | 7.2 | Open the PR (or finish the draft) | [x] | PR #16, body final, completes 1.6 (Windows run 6.3 not run: Rik's call 2026-12-16 "go ahead, i will get you tays results later") |
 | 7.3 | Boss review and deep PR review (standard) | [x] | 06318b7: changes required, all 8 fixed; re-review at cbc0e47: Ready to merge (pr-review_BetterStudio_16_cbc0e47.md); CI green |
@@ -184,3 +184,4 @@ Stated defaults, not yet settled by a person. Decision 0009 records each one, an
 | 2026-12-16 | Rik's call: go ahead without the Windows run (6.3); Tay's results follow later | Rik |
 | 2026-12-16 | Deep review fixes: lagging second write no longer stale (58e6a84), front doors wait 30 s + wait_seconds for a script write (32ca19a), `sync map` uses the loader's mapping check (b971ca5, b08ffe3), `git status --untracked-files=all` (fe906b5), new tests; 0009 rules 8, 9, 10, 11, 13 follow | PR 16 review |
 | 2026-12-17 | Optional test polish from the re-review (394c651..9cef4c7), at Rik's ask; no re-review (Rik) | Rik |
+| 2026-12-21 | 6.3 (Windows live run) is BLOCKED, not only waiting for Tay | Studio 0.751.0.7511598 requires `datamodel_type` in `inspect_instance` and `script_read`, which BetterStudio doesn't send, so script readback from Studio is off ([PR #20](https://github.com/rbrusilovski/BetterStudio/pull/20)). It can run once 1.3's tool contract is recorded again and the adapter sends the new input |
