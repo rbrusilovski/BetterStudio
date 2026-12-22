@@ -311,6 +311,11 @@ impl StudioAdapter {
         let read = self.details_as(Some(held), studio_id).await;
         let place = match (read.value, read.error) {
             (Some(details), _) if is_fixture_copy(&details) => details,
+            // The file is a copy's (just checked) and so is the marker: only the name is not.
+            (Some(details), _) if details.fixture_version.is_some() => {
+                let name = details.place_name.as_deref();
+                return Err(errors::renamed_fixture(studio_id, name));
+            }
             (Some(_), _) | (None, None) => return Err(errors::not_a_fixture(studio_id)),
             (None, Some(error)) => return Err(error),
         };

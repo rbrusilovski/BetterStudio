@@ -484,9 +484,10 @@ fn mcp_session_instructions_put_the_rules_in_the_first_512_characters() {
         let first: String = text.chars().take(512).collect();
         for rule in [
             "Read first",
-            "expected_revision",
+            "`expected_revision`, beside `input`,",
             "test_run",
             "stale_revision",
+            "ask the person before you replace",
             "unknown",
             "Only the person picks a Studio",
             "`betterstudio connect`",
@@ -556,6 +557,7 @@ fn mcp_tools_repeat_the_rules_in_their_descriptions() {
         "expected_revision",
         "stale_revision",
         "details.next",
+        "ask the person before you replace",
         "comes back unknown",
     ];
     for (tool, rules) in [

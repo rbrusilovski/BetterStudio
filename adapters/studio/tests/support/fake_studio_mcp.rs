@@ -76,7 +76,8 @@
 //!   `script_read_missing` (the tool is absent from the tool list) and
 //!   `script_read_no_content` (an empty script's reply has no content item), as in
 //!   `twins_matches,sync_never`; alone, they run with `normal`. For roadmap 1.9 it may add
-//!   `place=<name>` (the open file's name, instead of the recorded copy's), `marker=<text>` (what
+//!   `place=<name>` (the open file's name, instead of the recorded copy's), `title=<name>` (the
+//!   place's own name, `game.Name`, when a sync tool changed it), `marker=<text>` (what
 //!   `Workspace.BetterStudioFixture` holds), `cloud` (the place is stored on Roblox) and
 //!   `playtest=<what>`, `start_ms=<n>` and `stop_ms=<n>` (see "Playtests" below).
 //! - `--log <file>`: appends one line per received request (`initialize`, `tools/list`,
@@ -1454,7 +1455,7 @@ impl Fake {
             let answer = json!({
                 "template": "probe/1",
                 "build": probe["studioVersion"],
-                "place_name": self.place_name(),
+                "place_name": self.options.title.clone().unwrap_or_else(|| self.place_name()),
                 "is_edit": probe["isEditDataModel"],
                 "fixture_marker": marker,
             });
@@ -1843,6 +1844,8 @@ struct Options {
     playtest: Vec<String>,
     /// `place=<name>` (roadmap 1.9).
     place: Option<String>,
+    /// `title=<name>` (roadmap 1.9).
+    title: Option<String>,
     /// `marker=<text>` (roadmap 1.9).
     marker: Option<String>,
     /// `cloud` (roadmap 1.9).
@@ -1982,6 +1985,8 @@ impl Options {
                 options.playtest.push(what.to_string());
             } else if let Some(name) = part.strip_prefix("place=") {
                 options.place = Some(name.to_string());
+            } else if let Some(name) = part.strip_prefix("title=") {
+                options.title = Some(name.to_string());
             } else if let Some(text) = part.strip_prefix("marker=") {
                 options.marker = Some(text.to_string());
             } else if part == "cloud" {

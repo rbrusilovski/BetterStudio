@@ -36,9 +36,10 @@ pub const FAMILIES: [(&str, &str); 5] = [
          Read the instance with scene_read's studio.read first and pass the revision it returned \
          as expected_revision (beside input, not in it), so a change made by anyone else since to \
          a property the write sets stops it (stale_revision, naming those properties: run the \
-         read in details.next); a change to other properties doesn't, and the result says so in \
-         a warning. If a change comes back unknown, read the instance before you try it again. \
-         dry_run reports what would change and applies nothing. If the daemon connection breaks \
+         read in details.next, and ask the person before you replace what someone else set); a \
+         change to other properties doesn't, and the result says so in a warning. If a change \
+         comes back unknown, read the instance before you try it again. dry_run reports what \
+         would change and applies nothing. If the daemon connection breaks \
          mid-change, this server asks the same daemon for the result by the change's idempotency \
          key and never sends it to a restarted daemon: that answer is not_connected, outcome \
          unknown, with a studio.read of the instance in details.readback.",
@@ -50,11 +51,12 @@ pub const FAMILIES: [(&str, &str); 5] = [
          Rojo, which the person runs) to carry it into the open Studio place. It never writes \
          Studio itself. Read the file's state with project's sync.check first and pass its \
          revision as expected_revision (beside input, not in it); a script a person changed in \
-         Studio since stops the write (stale_revision: run the read in details.next); to write \
-         past it on purpose, read both sides with project's sync.read_script and pass its studio \
-         revision as input's expected_studio_revision. The result says how far the change got: \
-         written (on disk), synced (Studio holds the text) or integrated (and the script can run \
-         as mapped); never verified. If it comes back unknown, check the file before you write \
+         Studio since stops the write (stale_revision: run the read in details.next, and keep \
+         their text in yours or ask the person before you replace it); to write past it on \
+         purpose, read both sides with project's sync.read_script and pass its studio revision as \
+         input's expected_studio_revision. The result says how far the change got: written (on \
+         disk), synced (Studio holds the text) or integrated (and the script can run as mapped); \
+         never verified. If it comes back unknown, check the file before you write \
          again. A timeout that is partially_applied means the file is written and Studio hasn't \
          got it yet: check again before writing more. One that is failed (reason file_turn) means \
          other writes to that file held this one up and nothing was written: send it again. Git, \

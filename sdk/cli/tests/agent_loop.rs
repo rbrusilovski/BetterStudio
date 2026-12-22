@@ -10,8 +10,9 @@
 //!   `structuredContent`, so this client works with less than the real one gets.
 //! - **A shell agent** has no MCP: `betterstudio op run --json` and exit codes.
 //!
-//! This proves BetterStudio's side of the loop. Whether a real agent finds its way through it is
-//! checked by hand with [`LIVE-LOOP.md`](../LIVE-LOOP.md).
+//! This proves BetterStudio's side of the loop. `live_three_clients_each_fix_the_door` runs the same
+//! clients on a real Studio. Whether a real agent finds its way through it is checked by hand. Both
+//! are in [`LIVE-LOOP.md`](../LIVE-LOOP.md).
 
 mod support;
 
@@ -20,6 +21,7 @@ use std::path::Path;
 
 use rmcp::model::{Tool, ToolAnnotations};
 use serde_json::{Value, json};
+use support::live::Live;
 use support::*;
 
 /// The door script's rule, and the bug planted in it: a player standing exactly at the longest
@@ -194,7 +196,43 @@ fn agent_loop_three_clients_each_fix_the_door_on_one_daemon() {
     env.stop_and_check();
 }
 
-/// The loop above gives every client the test's own daemon address. Without one, the address comes
+/// The same three clients on a real Studio, in a fixture copy whose door script a real sync tool
+/// carries over from the folder `BETTERSTUDIO_LIVE_PROJECT` names.
+#[test]
+#[ignore = "needs live Studio"]
+fn live_three_clients_each_fix_the_door() {
+    let env = Env::live();
+    let live = Live::start(&env);
+    let synced = live.synced();
+    assert_eq!(synced.own.matches(RULE).count(), 1, "the fixture's own");
+    let folder = synced.folder.as_path();
+    let plant = || {
+        synced.save(&synced.own.replace(RULE, BUG));
+        live.wait_for_sync(&synced);
+    };
+    let judge = |who: &str| {
+        assert_eq!(synced.text(), synced.own, "{who}");
+        live.wait_for_sync(&synced);
+        println!("{who} fixed the door: the file is the fixture's own again, and so is Studio's");
+    };
+    runtime().block_on(async {
+        let codex = env.mcp_as(&Agent::codex(), folder, &[]).await;
+        plant();
+        fix_the_door(&Client::Codex(&codex)).await;
+        judge("the client shaped like Codex");
+        let claude = env.mcp_as(&Agent::claude_code(), folder, &[]).await;
+        plant();
+        fix_the_door(&Client::ClaudeCode(&claude)).await;
+        judge("the client shaped like Claude Code");
+        plant();
+        fix_the_door(&Client::Shell { env: &env, folder }).await;
+        judge("the shell");
+        codex.close().await;
+        claude.close().await;
+    });
+}
+
+/// The loop on the fake Studio gives every client the test's own daemon address. Without one, the address comes
 /// from the user and a variable or two (decision 0006 rule 2), and Codex passes those on where
 /// Studio runs: its server finds the daemon that a person's terminal started. Nothing is contacted.
 #[cfg(any(windows, target_os = "macos"))]
