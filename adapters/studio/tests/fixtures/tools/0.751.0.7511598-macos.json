@@ -5,7 +5,7 @@
     "fields": "initialize.serverInfo, initialize.capabilities, tools"
   },
   "copied": "Copied for roadmap 1.3's contract (decision 0007 rule 5). tools/list holds no Studio ids; nothing else changed unless 'note' says so.",
-  "note": "Tool descriptions are left out: they are Roblox's agent-facing text (R27), the contract check ignores them (decision 0007 rule 5), and they hold example home paths. description_sha256 is the SHA-256 of each original description's UTF-8 text, so a test can still tell when one changed.",
+  "note": "Tool descriptions are left out: they are Roblox's agent-facing text (R27), the contract check ignores them (decision 0007 rule 5), and they hold example home paths. description_sha256 is the SHA-256 of each original description's UTF-8 text, so a test can still tell when one changed. Each tool's top-level title, and _meta where a tool has one, are left out too.",
   "server_info": {
     "name": "RobloxStudio",
     "version": "1.0.0"
