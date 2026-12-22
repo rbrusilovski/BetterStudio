@@ -1,10 +1,10 @@
 # 0012. Evidence store: a saved record behind every change
 
-- **Status:** proposed
+- **Status:** accepted (by Rik, 2026-12-21)
 - **Date:** 2026-12-18
 - **Proposed by:** Tay's agent
 - **Roadmap IDs:** 1.8 (shapes 1.9, 2.8, 3.5, 4.1 to 4.5)
-- **Supersedes:** none. Amends [0003](0003-core-service-stack.md) rule 8, [0005](0005-operation-envelope.md) rules 3 and 4 (R7, and a new R13) and its list of what the schema files don't check, [0006](0006-core-daemon-and-channel.md) rule 6, [0007](0007-studio-adapter.md) rules 8 and 11, [0008](0008-cli-and-mcp-server.md) rules 3, 5, 13 and 14, [0009](0009-script-sync.md) rules 11 and 16 and three later lines, [0010](0010-conflict-and-reconnect.md) rules 3, 16, 17, 21 and 24 and one consequence, [0011](0011-property-level-conflicts.md) rules 3 and 17, and [0013](0013-second-agent-client.md) rules 5 and 13. None of these has taken effect. Each is written out under "Amendments to apply on acceptance".
+- **Supersedes:** none. Amends [0003](0003-core-service-stack.md) rule 8, [0005](0005-operation-envelope.md) rules 3 and 4 (R7, and a new R13) and its list of what the schema files don't check, [0006](0006-core-daemon-and-channel.md) rule 6, [0007](0007-studio-adapter.md) rules 8 and 11, [0008](0008-cli-and-mcp-server.md) rules 3, 5, 13 and 14, [0009](0009-script-sync.md) rules 11 and 16 and three later lines, [0010](0010-conflict-and-reconnect.md) rules 3, 16, 17, 21 and 24 and one consequence, and [0011](0011-property-level-conflicts.md) rules 3 and 17. Each is written out under "Amendments to apply on acceptance". All of them took effect when Rik accepted this record on 2026-12-21, and each older record was updated in place the same day, with an "Amended" header line and each edited sentence marked, keeping the original text.
 
 ## Context
 
@@ -73,7 +73,7 @@ Tay answered five calls on 2026-12-18. They are marked *(Tay's call)*, and the a
    - The daemon gives each change its evidence ID before it checks the result against 0005's rules, so R7 sees the evidence the change really has. If the result fails them and is replaced with an `internal` failure, none of its drafts is saved, so no record vouches for a result BetterStudio refused to send. Each change, now `unknown`, keeps the ID it was given, which then names its `inconclusive` record above. If that save fails too, rule 7 applies and no IDs remain.
    - A dry run, a control connection, and a result with no applied or `unknown` change (a refusal or a conflict) leave no record.
    - A repeat answered from an idempotency key returns the first result with the same evidence IDs, and saves nothing.
-   - 1.8 writes only `readback` records. Phase 4's scenario runner will write `test` records through the same store. The results of `studio.run_tests` (0013) aren't saved by 1.8 either: that is left to Phase 4 (0013 rule 13 names 4.4). **This moves work that 0013 rules 5 and 13 give to 1.8,** so Rik and Tay confirm it, or pick another ID, when they accept this record.
+   - 1.8 writes only `readback` records. Phase 4's scenario runner will write `test` records through the same store. The results of `studio.run_tests` (0013) aren't saved by 1.8 either: that is left to Phase 4 (Rik's call, 2026-12-21; 0013 rules 5 and 13 say the same).
 
 5. **What each operation records.**
 
@@ -253,9 +253,6 @@ Each older record gets a header line, and each changed sentence is replaced in p
 - **[0011](0011-property-level-conflicts.md).** Header: "- **Amended \<date> by [0012](0012-evidence-store.md) rules 13 and 15 (accepted by \<name>, \<date>):** the adapter's revisions, baselines and revision histories stay in memory; 1.8 keeps a changed object's latest revision only as data in its evidence record, and nothing loads it back. The stable ID mapping gets its own roadmap ID instead of 1.8. The edited sentences in rules 3 and 17 are marked."
   - **Rule 3**, the last sentence: "History lives in memory only and is gone when the daemon stops; 1.8 keeps it that way (decision 0012 rule 13). *[Updated \<date> by decision 0012 rule 13, accepted by \<name>. The original text was: "History lives in memory only and is gone when the daemon stops; persisting it is 1.8's (0003 rule 8)."]*"
   - **Rule 17:** "Persisting revisions, baselines and histories across a daemon restart (nobody yet: they stay in memory, and 1.8 keeps a changed object's latest revision only as data in its evidence record, decision 0012 rule 13; so after a restart every revision is from another run, `daemon_restarted` as 0010 rule 4 (b) says, and nothing older is known); a stable ID mapping across places, renames and moves (its own roadmap ID, which Rik and Tay pick, decision 0012 rule 15); *[Updated \<date> by decision 0012 rules 13 and 15, accepted by \<name>. The original text was: "Persisting revisions, baselines and histories across a daemon restart (**1.8**: after a restart every revision is from another run, `daemon_restarted` as 0010 rule 4 (b) says, and nothing older is known); a stable ID mapping across places, renames and moves (1.8);"]*"
-- **[0013](0013-second-agent-client.md).** Header: "- **Amended \<date> by [0012](0012-evidence-store.md) rule 4 (accepted by \<name>, \<date>):** saving a test run as evidence is left to Phase 4 instead of 1.8. The edited sentences in rules 5 and 13 are marked."
-  - **Rule 5**, saving a run: "Saving a run as `test` evidence is left to Phase 4 (4.4), through 1.8's store (decision 0012 rule 4). *[Updated \<date> by decision 0012 rule 4, accepted by \<name>. The original text was: "Saving a run as `test` evidence is for 1.8's store, once both are merged."]*"
-  - **Rule 13**: "saving test runs as evidence, and marking them stale (4.4, decision 0012 rule 4) *[Updated \<date> by decision 0012 rule 4, accepted by \<name>. The original text was: "saving test runs as evidence, and marking them stale (1.8, 4.4)"]*"
 
 These still read true and need no edit: 0005 rule 10 and its "Not yet checked" line, 0006 rule 11, 0007 rules 9 and 13, 0008 rules 10 and 15, and 0009 rule 11's last sentence say that 1.8 decides or adds something, and this record does; the revisit lines in 0010 and 0011 that begin "1.8 persists revisions" name something this record doesn't do.
 
