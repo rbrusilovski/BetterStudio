@@ -40,11 +40,12 @@
 //!
 //! Errors name `.betterstudio/evidence.db`, never an absolute path.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -80,9 +81,11 @@ const SCHEMA: &str = include_str!("schema.sql");
 /// How long one use of the store waits for its turn and for other connections' locks, in all and in real time,
 /// before it gives up with [`StoreError::Busy`] (the busy timeout).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
-/// The evidence files in use in this process, and the signal that one is free again: see [`Turn`].
-static IN_USE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
-static FREED: Condvar = Condvar::new();
+/// Who uses each evidence file in this process, by ticket, and who waits for it, in order: the
+/// first has its turn. And the signal that a turn ended. See [`Turn`].
+static QUEUES: Mutex<BTreeMap<PathBuf, VecDeque<u64>>> = Mutex::new(BTreeMap::new());
+static TURN_ENDED: Condvar = Condvar::new();
+static NEXT_TICKET: AtomicU64 = AtomicU64::new(0);
 /// How often a waiting call tries the lock again.
 const BUSY_RETRY: Duration = Duration::from_millis(10);
 /// The most notes one [`EvidenceStore::cut_off`] gives, so a file full of them isn't loaded whole
@@ -311,6 +314,9 @@ fn sqlite_error(err: rusqlite::Error) -> StoreError {
 /// [`check_header`] opens and closes it beside SQLite: on macOS and Linux, closing any descriptor
 /// of a file drops every lock the process holds on it, so a check beside another use would drop
 /// that use's SQLite locks, and another process could then write in the middle of it.
+///
+/// First come, first served: with several agents editing at once, a use that anyone could overtake
+/// waited many times as long as those before it took, and on a slow disk ran out of time.
 struct Turn {
     file: PathBuf,
     /// How long this use may still wait for SQLite's locks.
@@ -322,14 +328,24 @@ impl Turn {
     /// locks.
     fn take(file: &Path) -> Result<Self, StoreError> {
         let started = Instant::now();
-        let in_use = IN_USE.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut in_use, waited) = FREED
-            .wait_timeout_while(in_use, BUSY_TIMEOUT, |in_use| in_use.contains(file))
+        let ticket = NEXT_TICKET.fetch_add(1, Ordering::Relaxed);
+        let mut queues = QUEUES.lock().unwrap_or_else(PoisonError::into_inner);
+        queues
+            .entry(file.to_path_buf())
+            .or_default()
+            .push_back(ticket);
+        let (mut queues, waited) = TURN_ENDED
+            .wait_timeout_while(queues, BUSY_TIMEOUT, |queues| {
+                queues[file].front() != Some(&ticket)
+            })
             .unwrap_or_else(PoisonError::into_inner);
         if waited.timed_out() {
+            // Someone else is first, so the queue stays and nobody's turn has come.
+            if let Some(queue) = queues.get_mut(file) {
+                queue.retain(|waiting| *waiting != ticket);
+            }
             return Err(StoreError::Busy);
         }
-        in_use.insert(file.to_path_buf());
         Ok(Self {
             file: file.to_path_buf(),
             left: BUSY_TIMEOUT.saturating_sub(started.elapsed()),
@@ -339,11 +355,14 @@ impl Turn {
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        IN_USE
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.file);
-        FREED.notify_all();
+        let mut queues = QUEUES.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(queue) = queues.get_mut(&self.file) {
+            queue.pop_front();
+            if queue.is_empty() {
+                queues.remove(&self.file);
+            }
+        }
+        TURN_ENDED.notify_all();
     }
 }
 
@@ -1185,7 +1204,7 @@ mod tests {
 
     use std::collections::HashSet;
     use std::fs;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
     use betterstudio_protocol::{
@@ -2366,6 +2385,31 @@ mod tests {
         holder.execute_batch("ROLLBACK").unwrap();
         drop(holder);
         store.record(&second).unwrap();
+    }
+
+    /// A use that wants the file again as soon as it is done waits behind the ones already waiting.
+    #[test]
+    fn turns_are_taken_in_order() {
+        let f = Fixture::new();
+        let file = f.file();
+        let waiting = || QUEUES.lock().unwrap().get(&file).map_or(0, VecDeque::len);
+        let had_it = AtomicBool::new(false);
+        let turn = Turn::take(&file).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let _turn = Turn::take(&file).unwrap();
+                had_it.store(true, Ordering::SeqCst);
+            });
+            let until = Instant::now() + Duration::from_secs(1);
+            while waiting() < 2 {
+                assert!(Instant::now() < until, "the other use never got in line");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            drop(turn);
+            let _again = Turn::take(&file).unwrap();
+            assert!(had_it.load(Ordering::SeqCst), "it was overtaken");
+        });
+        assert_eq!(waiting(), 0, "nothing is left in line");
     }
 
     /// Names the database for [`another_process_tries_the_lock`], which does nothing without it.
