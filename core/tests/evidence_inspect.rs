@@ -282,6 +282,37 @@ fn an_all_zero_unique_id_is_unconfirmed_and_marks_nothing() {
     h.finish();
 }
 
+/// The same for a script: the running game's copy, disabled there, isn't the place's.
+#[test]
+fn a_script_with_an_all_zero_unique_id_is_unconfirmed_and_marks_nothing() {
+    let h = Harness::with(Options {
+        world: true,
+        sync: true,
+        door: true,
+        ..Options::default()
+    });
+    let id = script_evidence(&h, DOOR, "print('from the agent')\n");
+    assert_eq!(state(&inspect(&h, &id)), "current");
+
+    let mut original = Value::Null;
+    h.edit_world(|world| {
+        let door = &mut world[DOOR_STUDIO][0];
+        original = door.clone();
+        door["unique_id"] = json!("00000000-0000-0000-0000-000000000000");
+        door["properties"]["Enabled"] = json!(false);
+    });
+    let output = inspect(&h, &id);
+    assert_eq!(state(&output), "unconfirmed", "{output:#}");
+    assert_eq!(
+        output["freshness"]["reasons"],
+        json!([reason(&studio_copy(DOOR_STUDIO), "studio_unavailable")])
+    );
+    assert_eq!(mark(&h, &id), None);
+    h.edit_world(|world| world[DOOR_STUDIO][0] = original);
+    assert_eq!(state(&inspect(&h, &id)), "current");
+    h.finish();
+}
+
 /// A change that marks the record while `evidence.inspect` waits for Studio: the look found it the
 /// same, but the mark counts.
 #[test]

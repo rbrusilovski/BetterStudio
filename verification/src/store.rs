@@ -2336,6 +2336,38 @@ mod tests {
         assert_eq!(store.list(&all()).unwrap().total, 2);
     }
 
+    /// Waiting for the turn and then for SQLite's lock is one 2 s wait, not two.
+    #[test]
+    fn the_wait_for_a_turn_counts_in_the_two_seconds() {
+        let f = Fixture::new();
+        let store = f.store();
+        store
+            .record(&batch(vec![], vec![pass(vec![file("src/a.luau")])]))
+            .unwrap();
+        let second = batch(vec![], vec![pass(vec![file("src/b.luau")])]);
+
+        let (turn, _) = store.locate().unwrap().unwrap();
+        let holder = Connection::open(f.file()).unwrap();
+        holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let (result, waited) = std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                let started = Instant::now();
+                (store.record(&second), started.elapsed())
+            });
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(turn);
+            waiting.join().unwrap()
+        });
+        assert_eq!(result, Err(StoreError::Busy));
+        assert!(
+            waited >= Duration::from_secs(1) && waited < Duration::from_secs(3),
+            "waited {waited:?}"
+        );
+        holder.execute_batch("ROLLBACK").unwrap();
+        drop(holder);
+        store.record(&second).unwrap();
+    }
+
     /// Names the database for [`another_process_tries_the_lock`], which does nothing without it.
     const TRY_LOCK: &str = "BETTERSTUDIO_TEST_TRY_LOCK";
 

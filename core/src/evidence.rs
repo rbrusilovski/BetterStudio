@@ -27,10 +27,10 @@
 //! than 1 KiB is stored as 1.11 stores one, `{"sha256", "bytes"}` (rule 2).
 //!
 //! **Changes cut off by a crash** (rule 12). Just before a real run of a `changes_project`
-//! handler the dispatcher saves a running note ([`begin`]): the operation, the time and, when the
-//! input gives them, the `path` and `studio_id`, never content or property values. The note goes
-//! in the transaction that saves the change's records, or with [`finish`] once the operation
-//! ended without changing anything. If the records can't be saved (rule 7) it stays on purpose.
+//! handler that can report a change (`Handler::reports_changes`) the dispatcher saves a running
+//! note ([`begin`]): the operation, the time and, when the input gives them, the `path` and
+//! `studio_id`, never content or property values. The note goes in the transaction that saves the
+//! change's records, or with [`finish`] once the operation ended without changing anything. If the records can't be saved (rule 7) it stays on purpose.
 //! A note another daemon run left is a change whose outcome was never saved: the next change,
 //! `evidence.list` or `sync.status` on the project turns it into one record ([`settle_cut_off`]):
 //! change state `unknown`, one check `readback`, `inconclusive`, with [`cut_off_note`], naming the

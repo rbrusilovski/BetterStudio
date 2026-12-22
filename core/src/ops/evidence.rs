@@ -29,6 +29,7 @@ use std::time::{Duration, SystemTime};
 use betterstudio_adapter_filesystem::revision::STUDIO_TEXT_REVISION_PREFIX;
 use betterstudio_adapter_filesystem::{file_revision, studio_text_revision};
 use betterstudio_adapter_studio::StillAt;
+use betterstudio_adapter_studio::read::is_zero_id;
 use betterstudio_adapter_studio::scripts::Integration;
 use betterstudio_protocol::time::rfc3339;
 use betterstudio_protocol::{
@@ -575,6 +576,10 @@ fn script_copy(
             };
         }
     };
+    // Before anything is compared: the running game's copy says nothing about the place's.
+    if source.unique_id.as_deref().is_some_and(is_zero_id) {
+        return Look::Unconfirmed(Reason::StudioUnavailable);
+    }
     if studio_text_revision(&source.source) != *revision {
         return Look::Stale(StaleReason::ChangedOutside);
     }

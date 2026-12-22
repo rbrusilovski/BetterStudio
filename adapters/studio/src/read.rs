@@ -300,6 +300,12 @@ impl Patience {
     }
 }
 
+/// Whether `unique_id` is all zeros, as Studio gives for the running game's instances during a
+/// playtest. It names no instance, so nothing can be told from it about the one in the place.
+pub fn is_zero_id(unique_id: &str) -> bool {
+    unique_id.chars().all(|c| matches!(c, '0' | '-'))
+}
+
 /// Whether an instance is still as it was at a revision ([`StudioAdapter::still_at`], decision
 /// 0012 rule 11).
 #[derive(Debug, Clone, PartialEq)]
@@ -764,9 +770,7 @@ impl StudioAdapter {
             Err(e) => return StillAt::Unreadable(e),
         };
         match now.unique_id.as_deref() {
-            // The running game's instances have an ID of zeros during a playtest. It names none,
-            // so it can't tell whether this is another instance.
-            Some(found) if found.chars().all(|c| matches!(c, '0' | '-')) => {
+            Some(found) if is_zero_id(found) => {
                 return StillAt::Unreadable(errors::unexpected_reply(
                     tool,
                     &reply,
