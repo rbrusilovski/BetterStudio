@@ -582,7 +582,8 @@ impl McpClient {
 
 impl Drop for McpClient {
     fn drop(&mut self) {
-        if process_exists(self.pid) {
+        // Once closed, the server has exited and its ID may already be another process's.
+        if self.service.is_some() && process_exists(self.pid) {
             kill(self.pid);
         }
     }
@@ -615,7 +616,7 @@ pub fn text(result: &rmcp::model::CallToolResult) -> String {
 }
 
 /// A daemon started by the CLI itself (`daemon start`, `connect`): not this test's child. On
-/// drop, `daemon stop`, then the recorded process IDs are killed if they still run.
+/// drop, `daemon stop`; only if that fails are the recorded process IDs killed if they still run.
 pub struct Started<'a> {
     env: &'a Env,
     pub pids: Vec<u32>,
@@ -632,7 +633,10 @@ impl<'a> Started<'a> {
 
 impl Drop for Started<'_> {
     fn drop(&mut self) {
-        let _ = self.env.cli(&["daemon", "stop"]);
+        // 0 is stopped and 3 is not running: the recorded IDs may already be other processes'.
+        if matches!(self.env.cli(&["daemon", "stop"]).code, 0 | 3) {
+            return;
+        }
         for pid in &self.pids {
             if process_exists(*pid) {
                 kill(*pid);
@@ -676,12 +680,25 @@ impl FakeLog {
             .filter_map(|l| l.strip_prefix("pid ")?.parse().ok())
             .collect()
     }
+
+    /// Whether the fake with this ID from [`Self::pids`] still runs: it locks its `.alive` file
+    /// until it exits. Its ID alone can't tell, because Windows soon gives a finished process's
+    /// ID to a new one, such as another test's `betterstudio`.
+    pub fn runs(&self, pid: u32) -> bool {
+        let alive = format!("{}.{pid}.alive", self.path().display());
+        let alive = std::fs::File::open(alive).expect("the fake made its .alive file");
+        match alive.try_lock() {
+            Ok(()) => false,
+            Err(std::fs::TryLockError::WouldBlock) => true,
+            Err(std::fs::TryLockError::Error(err)) => panic!("check the .alive file: {err}"),
+        }
+    }
 }
 
 impl Drop for FakeLog {
     fn drop(&mut self) {
         for pid in self.pids() {
-            if process_exists(pid) {
+            if self.runs(pid) {
                 kill(pid);
             }
         }

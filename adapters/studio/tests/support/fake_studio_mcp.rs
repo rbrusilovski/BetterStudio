@@ -93,6 +93,9 @@
 //!   (`generation`, 1 for the first), which the 1.7 scenarios and restart options go by. Without
 //!   it every process is the first.
 //!
+//! With a log, each fake also locks `<log>.<pid>.alive` until it exits, however it exits, so a
+//! test can tell its own fake from another process that was given the same ID since.
+//!
 //! The daemon starts its server with no arguments (`BETTERSTUDIO_STUDIO_MCP`), so the scenario,
 //! the log, the sync mapping and the world file can also come from
 //! `BETTERSTUDIO_FAKE_SCENARIO`, `BETTERSTUDIO_FAKE_LOG`, `FAKE_STUDIO_SYNC` and
@@ -213,6 +216,15 @@ const PERSON_TRANSPARENCY: f64 = 0.875;
 /// What every tool call answers while Studio's MCP server is turned off (1.7 diagnostic, D2).
 const NO_STUDIO_TEXT: &str = "No Roblox Studio instances are connected. Ask the user to confirm that Studio is running with a place open and the MCP server enabled in Assistant settings.";
 
+/// Locks this process's `.alive` file beside `log`. The OS lets go of the lock when the process
+/// ends, so it is held exactly while this fake runs.
+fn hold_alive(log: &str) -> std::fs::File {
+    let path = format!("{log}.{}.alive", std::process::id());
+    let file = std::fs::File::create(path).expect("create the .alive file");
+    file.lock().expect("lock the .alive file");
+    file
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let arg = |flag: &str| {
@@ -233,6 +245,7 @@ fn main() {
         serde_json::from_str::<Value>(&text).expect("parse the --replay file")
     });
     let (later, events) = std::sync::mpsc::channel();
+    let _alive = log.as_deref().map(hold_alive);
     let mut fake = Fake::new(scenario, log, replay, later.clone());
     fake.log("started");
     fake.log(&format!("pid {}", std::process::id()));

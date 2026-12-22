@@ -336,12 +336,25 @@ impl FakeLog {
             .filter_map(|l| l.strip_prefix("pid ")?.parse().ok())
             .collect()
     }
+
+    /// Whether the fake with this ID from [`Self::pids`] still runs: it locks its `.alive` file
+    /// until it exits. Its ID alone can't tell, because Windows soon gives a finished process's
+    /// ID to a new one, such as another test's `betterstudio`.
+    pub fn runs(&self, pid: u32) -> bool {
+        let alive = format!("{}.{pid}.alive", self.path().display());
+        let alive = std::fs::File::open(alive).expect("the fake made its .alive file");
+        match alive.try_lock() {
+            Ok(()) => false,
+            Err(std::fs::TryLockError::WouldBlock) => true,
+            Err(std::fs::TryLockError::Error(err)) => panic!("check the .alive file: {err}"),
+        }
+    }
 }
 
 impl Drop for FakeLog {
     fn drop(&mut self) {
         for pid in self.pids() {
-            if process_exists(pid) {
+            if self.runs(pid) {
                 kill(pid);
             }
         }
@@ -382,11 +395,7 @@ pub fn kill(pid: u32) {
 pub async fn all_fakes_gone(log: &FakeLog) {
     let deadline = Instant::now() + TIMEOUT;
     loop {
-        let running: Vec<u32> = log
-            .pids()
-            .into_iter()
-            .filter(|p| process_exists(*p))
-            .collect();
+        let running: Vec<u32> = log.pids().into_iter().filter(|p| log.runs(*p)).collect();
         if running.is_empty() {
             return;
         }
