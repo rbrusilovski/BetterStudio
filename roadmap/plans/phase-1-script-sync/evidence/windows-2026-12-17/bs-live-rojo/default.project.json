@@ -1,0 +1,9 @@
+{
+  "name": "bs-live-rojo",
+  "tree": {
+    "$className": "DataModel",
+    "ServerScriptService": {
+      "LiveRojo": { "$path": "src/server" }
+    }
+  }
+}
