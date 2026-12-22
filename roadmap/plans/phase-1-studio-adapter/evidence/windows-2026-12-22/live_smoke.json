@@ -1,0 +1,222 @@
+{
+  "completed": true,
+  "cycles": [
+    {
+      "acknowledgement": "readback",
+      "changed_since_last_read": false,
+      "cycle": 0,
+      "read_ms": 23,
+      "restore_ms": 45,
+      "write_ms": 46,
+      "write_states": [
+        "verified"
+      ]
+    },
+    {
+      "acknowledgement": "readback",
+      "changed_since_last_read": false,
+      "cycle": 1,
+      "read_ms": 24,
+      "restore_ms": 46,
+      "write_ms": 42,
+      "write_states": [
+        "verified"
+      ]
+    },
+    {
+      "acknowledgement": "readback",
+      "changed_since_last_read": false,
+      "cycle": 2,
+      "read_ms": 24,
+      "restore_ms": 45,
+      "write_ms": 45,
+      "write_states": [
+        "verified"
+      ]
+    },
+    {
+      "acknowledgement": "readback",
+      "changed_since_last_read": false,
+      "cycle": 3,
+      "read_ms": 24,
+      "restore_ms": 40,
+      "write_ms": 46,
+      "write_states": [
+        "verified"
+      ]
+    },
+    {
+      "acknowledgement": "readback",
+      "changed_since_last_read": false,
+      "cycle": 4,
+      "read_ms": 27,
+      "restore_ms": 47,
+      "write_ms": 46,
+      "write_states": [
+        "verified"
+      ]
+    },
+    {
+      "acknowledgement": "readback",
+      "changed_since_last_read": false,
+      "cycle": 5,
+      "read_ms": 22,
+      "restore_ms": 45,
+      "write_ms": 63,
+      "write_states": [
+        "verified"
+      ]
+    },
+    {
+      "acknowledgement": "readback",
+      "changed_since_last_read": false,
+      "cycle": 6,
+      "read_ms": 21,
+      "restore_ms": 45,
+      "write_ms": 46,
+      "write_states": [
+        "verified"
+      ]
+    },
+    {
+      "acknowledgement": "readback",
+      "changed_since_last_read": false,
+      "cycle": 7,
+      "read_ms": 24,
+      "restore_ms": 45,
+      "write_ms": 46,
+      "write_states": [
+        "verified"
+      ]
+    },
+    {
+      "acknowledgement": "readback",
+      "changed_since_last_read": false,
+      "cycle": 8,
+      "read_ms": 24,
+      "restore_ms": 45,
+      "write_ms": 47,
+      "write_states": [
+        "verified"
+      ]
+    },
+    {
+      "acknowledgement": "readback",
+      "changed_since_last_read": false,
+      "cycle": 9,
+      "read_ms": 25,
+      "restore_ms": 48,
+      "write_ms": 44,
+      "write_states": [
+        "verified"
+      ]
+    }
+  ],
+  "launch": "default: cmd.exe /c <LOCALAPPDATA>\\Roblox\\mcp.bat",
+  "original_transparency": 0.125,
+  "os": "windows",
+  "probe": {
+    "contract": {
+      "value": {
+        "disabled": [],
+        "tools": [
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "list_roblox_studios"
+          },
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "get_studio_state"
+          },
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "search_game_tree"
+          },
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "inspect_instance"
+          },
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "execute_luau"
+          },
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "script_read"
+          },
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "start_stop_play"
+          },
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "get_console_output"
+          },
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "screen_capture"
+          }
+        ]
+      }
+    },
+    "instances": {
+      "value": [
+        {
+          "mode": "Edit",
+          "name": "<another-place>",
+          "state": "ready",
+          "studio_id": "<studio-id-1>"
+        },
+        {
+          "mode": "Edit",
+          "name": "fixture-run-live.rbxlx",
+          "state": "ready",
+          "studio_id": "<studio-id-2>"
+        }
+      ]
+    },
+    "operations": [
+      {
+        "operation": "studio.probe",
+        "status": "ready"
+      },
+      {
+        "operation": "studio.read",
+        "status": "ready"
+      },
+      {
+        "operation": "studio.set_properties",
+        "status": "ready"
+      },
+      {
+        "operation": "studio.run_tests",
+        "status": "ready"
+      }
+    ],
+    "server": {
+      "value": {
+        "name": "RobloxStudio",
+        "version": "1.0.0"
+      }
+    },
+    "studio": {
+      "value": {
+        "build": "0.751.0.7511598",
+        "fixture_version": "fixture-place/1",
+        "is_edit": true,
+        "place_name": "fixture-run-live.rbxlx",
+        "studio_id": "<studio-id-2>"
+      }
+    }
+  },
+  "test": "live_smoke"
+}

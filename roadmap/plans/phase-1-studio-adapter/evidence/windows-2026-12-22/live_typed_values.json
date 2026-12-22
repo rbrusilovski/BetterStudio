@@ -1,0 +1,257 @@
+{
+  "completed": true,
+  "first": {
+    "acknowledgement": "readback",
+    "changes": [
+      {
+        "kind": "modified",
+        "resource": {
+          "id": "<studio-id-2>:<unique-id>#CFrame",
+          "kind": "studio_property"
+        },
+        "state": "verified"
+      },
+      {
+        "kind": "modified",
+        "resource": {
+          "id": "<studio-id-2>:<unique-id>#Color",
+          "kind": "studio_property"
+        },
+        "state": "verified"
+      },
+      {
+        "kind": "modified",
+        "resource": {
+          "id": "<studio-id-2>:<unique-id>#Material",
+          "kind": "studio_property"
+        },
+        "state": "verified"
+      },
+      {
+        "kind": "modified",
+        "resource": {
+          "id": "<studio-id-2>:<unique-id>#Size",
+          "kind": "studio_property"
+        },
+        "state": "verified"
+      }
+    ],
+    "errors": [],
+    "has_revision_after": true,
+    "has_revision_before": true,
+    "output": {
+      "path": "Workspace.FixtureLab.RoundTrip",
+      "properties": [
+        {
+          "property": "CFrame",
+          "readback": {
+            "position": [
+              1.5,
+              6.0,
+              -3.25
+            ],
+            "rotation": [
+              0.0,
+              0.0,
+              1.0,
+              0.0,
+              1.0,
+              0.0,
+              -1.0,
+              0.0,
+              0.0
+            ],
+            "type": "CFrame"
+          },
+          "state": "verified",
+          "step": "applied"
+        },
+        {
+          "property": "Color",
+          "readback": {
+            "b": 0.800000011920929,
+            "g": 0.4000000059604645,
+            "r": 0.20000000298023224,
+            "type": "Color3"
+          },
+          "state": "verified",
+          "step": "applied"
+        },
+        {
+          "property": "Material",
+          "readback": "Enum.Material.Neon",
+          "state": "verified",
+          "step": "applied"
+        },
+        {
+          "property": "Size",
+          "readback": {
+            "type": "Vector3",
+            "x": 4.0,
+            "y": 1.5,
+            "z": 2.25
+          },
+          "state": "verified",
+          "step": "applied"
+        }
+      ],
+      "resource": {
+        "id": "<studio-id-2>:<unique-id>",
+        "kind": "studio_instance"
+      },
+      "studio_id": "<studio-id-2>",
+      "unique_id": "<unique-id>"
+    },
+    "status": "succeeded",
+    "warnings": []
+  },
+  "first_problems": [],
+  "launch": "default: cmd.exe /c <LOCALAPPDATA>\\Roblox\\mcp.bat",
+  "originals": {
+    "CFrame": {
+      "position": [
+        0.0,
+        0.5,
+        -20.0
+      ],
+      "rotation": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "type": "CFrame"
+    },
+    "Color": {
+      "b": 1.0,
+      "g": 1.0,
+      "r": 1.0,
+      "type": "Color3"
+    },
+    "Material": "Plastic",
+    "Size": {
+      "type": "Vector3",
+      "x": 4.0,
+      "y": 1.0,
+      "z": 4.0
+    }
+  },
+  "os": "windows",
+  "restore": {
+    "errors": [],
+    "status": "succeeded"
+  },
+  "second": {
+    "acknowledgement": "readback",
+    "changes": [
+      {
+        "kind": "modified",
+        "resource": {
+          "id": "<studio-id-2>:<unique-id>#CFrame",
+          "kind": "studio_property"
+        },
+        "state": "verified"
+      },
+      {
+        "kind": "modified",
+        "resource": {
+          "id": "<studio-id-2>:<unique-id>#Color",
+          "kind": "studio_property"
+        },
+        "state": "verified"
+      },
+      {
+        "kind": "modified",
+        "resource": {
+          "id": "<studio-id-2>:<unique-id>#Material",
+          "kind": "studio_property"
+        },
+        "state": "verified"
+      },
+      {
+        "kind": "modified",
+        "resource": {
+          "id": "<studio-id-2>:<unique-id>#Size",
+          "kind": "studio_property"
+        },
+        "state": "verified"
+      }
+    ],
+    "errors": [],
+    "has_revision_after": true,
+    "has_revision_before": true,
+    "output": {
+      "path": "Workspace.FixtureLab.RoundTrip",
+      "properties": [
+        {
+          "property": "CFrame",
+          "readback": {
+            "position": [
+              -2.0,
+              5.0,
+              4.5
+            ],
+            "rotation": [
+              1.0,
+              0.0,
+              0.0,
+              0.0,
+              0.0,
+              -1.0,
+              0.0,
+              1.0,
+              0.0
+            ],
+            "type": "CFrame"
+          },
+          "state": "verified",
+          "step": "applied"
+        },
+        {
+          "property": "Color",
+          "readback": {
+            "b": 0.6000000238418579,
+            "g": 0.0,
+            "r": 1.0,
+            "type": "Color3"
+          },
+          "state": "verified",
+          "step": "applied"
+        },
+        {
+          "property": "Material",
+          "readback": "Enum.Material.SmoothPlastic",
+          "state": "verified",
+          "step": "applied"
+        },
+        {
+          "property": "Size",
+          "readback": {
+            "type": "Vector3",
+            "x": 3.0,
+            "y": 2.0,
+            "z": 1.0
+          },
+          "state": "verified",
+          "step": "applied"
+        }
+      ],
+      "resource": {
+        "id": "<studio-id-2>:<unique-id>",
+        "kind": "studio_instance"
+      },
+      "studio_id": "<studio-id-2>",
+      "unique_id": "<unique-id>"
+    },
+    "status": "succeeded",
+    "warnings": []
+  },
+  "second_problems": [],
+  "test": "live_typed_values",
+  "unrestored": []
+}

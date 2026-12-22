@@ -1,0 +1,22 @@
+{
+  "at_once_ms": [
+    94,
+    95,
+    94,
+    80,
+    108
+  ],
+  "completed": true,
+  "in_turn_ms": [
+    259,
+    263,
+    257,
+    220,
+    240
+  ],
+  "launch": "default: cmd.exe /c <LOCALAPPDATA>\\Roblox\\mcp.bat",
+  "os": "windows",
+  "reads_per_round": 8,
+  "server_starts": 1,
+  "test": "live_reads_side_by_side"
+}
