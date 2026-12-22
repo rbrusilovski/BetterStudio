@@ -4,6 +4,8 @@ Windows 10, in the night of 2026-12-20, Studio 0.751.0.7511598, at commit `f715c
 
 **This isn't BetterStudio as it ships.** This Studio requires `datamodel_type` in `inspect_instance` and `script_read`, which BetterStudio doesn't send yet, so it turns `studio.read` and `studio.set_properties` off. For these runs only, a scratch checkout was patched to send `"Edit"` and to expect that input in the tool contract. Nothing else was changed. The check as shipped is still to be done, by hand ([`core/LIVE.md`](../../../../../core/LIVE.md#110-several-agents-at-once)).
 
+**Update, 2026-12-22:** [PR 24](https://github.com/rbrusilovski/BetterStudio/pull/24) has since made the change that the local patch made: reads send `"Edit"`, and the tool contract expects it. The rest of what it changed in BetterStudio's code is messages and comments, so this run isn't repeated by hand. `live_reads_side_by_side` and `live_run_tests` have since passed without a patch on macOS ([evidence](../../../phase-1-studio-adapter/evidence/macos-2026-12-21/README.md)). Still not covered: two real Claude Code sessions, whose place a script took here.
+
 ## The check in `core/LIVE.md`
 
 A script followed its steps. Two `betterstudio mcp` servers, each in a folder of its own, stood in for the two Claude Code sessions; both edits of a pair were sent at the same moment.
