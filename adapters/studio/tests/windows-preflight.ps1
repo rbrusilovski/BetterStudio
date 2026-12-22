@@ -3,9 +3,10 @@
 Windows preflight for BetterStudio's live runs against Roblox Studio.
 
 .DESCRIPTION
-Checks what a live run (core/LIVE.md, sdk/cli/LIVE.md, adapters/filesystem/LIVE.md,
-adapters/studio/tests/LIVE.md) needs from the Windows account that runs it, and says what to do
-when a check fails. Every path comes from that account's environment; nothing names a user.
+Checks what a live run (core/LIVE.md, sdk/cli/LIVE.md, sdk/cli/LIVE-LOOP.md,
+adapters/filesystem/LIVE.md, adapters/studio/tests/LIVE.md) needs from the Windows account that
+runs it, and says what to do when a check fails. Every path comes from that account's environment;
+nothing names a user.
 
   studio-version    The Studio build installed for this account, Roblox's latest Windows build
                     (one request to Roblox's public version service; -Offline skips it), and any
@@ -77,6 +78,7 @@ $FeatureTools = [ordered]@{
     'studio.read'            = @('inspect_instance', 'search_game_tree')
     'studio.set_properties'  = @('execute_luau', 'inspect_instance', 'search_game_tree')
     'sync/script_readback'   = @('script_read', 'inspect_instance', 'search_game_tree')
+    'studio.run_tests'       = @('list_roblox_studios', 'execute_luau', 'start_stop_play')
 }
 
 $script:Results = New-Object System.Collections.Generic.List[object]
