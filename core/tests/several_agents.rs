@@ -134,6 +134,21 @@ fn landed(result: &OperationResult) -> Revision {
     result.revision_after.clone().expect("a new revision")
 }
 
+/// [`landed`], but the edit's evidence may not have been saved, which leaves it `synced`: on a slow
+/// disk a use of `evidence.db` can wait over 2 s for its turn, and the change still stands
+/// (decision 0012 rules 7 and 8). For the storm, which is about lost and overwritten edits.
+fn landed_maybe_unsaved(result: &OperationResult) -> Revision {
+    if warned(result, "The evidence for this change couldn't be saved").is_empty() {
+        return landed(result);
+    }
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    let synced = |c: &betterstudio_protocol::Change| c.state == ChangeState::Synced;
+    assert!(!result.changes.is_empty(), "{result:#?}");
+    assert!(result.changes.iter().all(synced), "{result:#?}");
+    assert!(result.evidence_ids.is_empty(), "{result:#?}");
+    result.revision_after.clone().expect("a new revision")
+}
+
 /// The conflict report of an edit refused because a property it sets changed.
 fn stopped(result: &OperationResult) -> ConflictReport {
     assert_eq!(result.status, Status::Failed, "{result:#?}");
@@ -988,6 +1003,28 @@ fn a_new_script_replaced_while_it_waits_says_so_at_once() {
 
 // ----- The storm -----
 
+#[test]
+fn an_edit_whose_evidence_cant_be_saved_still_counts_as_landed_in_the_storm() {
+    let h = Harness::new("normal", &[]);
+    let agent = Agent::new(&h);
+    agent.read_output();
+    let first = landed(&agent.edit(json!({ "Transparency": 0.25 }), None).0);
+    // Another connection holds the store's write lock for longer than the 2 s a use waits.
+    let holder = rusqlite::Connection::open(h.folder().join(".betterstudio/evidence.db")).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (unsaved, _) = agent.edit(json!({ "Transparency": 0.5 }), None);
+    holder.execute_batch("ROLLBACK").unwrap();
+    drop(holder);
+    assert_eq!(
+        unsaved.changes[0].state,
+        ChangeState::Synced,
+        "{unsaved:#?}"
+    );
+    let second = landed_maybe_unsaved(&unsaved);
+    assert!(number(&json!(second)) > number(&json!(first)));
+    h.finish();
+}
+
 /// What one agent did that counts, in the storm: a read, or an edit that landed.
 enum Event {
     Read {
@@ -1053,7 +1090,7 @@ fn rampage(agent: &Agent<'_>, steps: usize, seed: u64, first: usize) -> (Vec<Eve
             events.push(look(&mut known));
             continue;
         }
-        let revision = number(&json!(landed(&result)));
+        let revision = number(&json!(landed_maybe_unsaved(&result)));
         let believed = known.insert(property, Some(value.clone())).unwrap();
         for other in PROPERTIES {
             if other != property && !warned(&result, other).is_empty() {
