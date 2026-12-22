@@ -1,0 +1,31 @@
+{
+  "envelope_version": 1,
+  "operation": {
+    "name": "sync.read_script",
+    "version": 1
+  },
+  "status": "succeeded",
+  "dry_run": false,
+  "acknowledgement": "none",
+  "changes": [],
+  "output": {
+    "class_name": "ModuleScript",
+    "comparison": "equal",
+    "file": {
+      "exists": true,
+      "revision": "file:sha256:b39b6bde529f6c8caa96341da160b33dd3310298a974cbddf2e97a8a3946b1fb",
+      "text": "--!strict\n-- The fixture door's rules as pure functions, so ServerStorage.UnitTest can test them without a playtest\n-- (BetterStudio fixture-place/1).\nlocal FixtureDoorLogic = {}\n\n-- The door's open position: closed, raised by liftStuds along world Y, with the same rotation.\nfunction FixtureDoorLogic.openCFrame(closed: CFrame, liftStuds: number): CFrame\n\tif liftStuds <= 0 then\n\t\terror(`liftStuds must be positive, got {liftStuds}`)\n\tend\n\treturn closed + Vector3.new(0, liftStuds, 0)\nend\n\n-- Whether a player standing at playerPosition may use the door. No position (no character) never may.\nfunction FixtureDoorLogic.canUse(doorPosition: Vector3, playerPosition: Vector3?, maxDistance: number): boolean\n\tif playerPosition == nil then\n\t\treturn false\n\tend\n\treturn (playerPosition - doorPosition).Magnitude <= maxDistance\nend\n\nreturn FixtureDoorLogic\n"
+    },
+    "path": "scripts/ServerScriptService/FixtureDoorLogic.luau",
+    "studio": {
+      "revision": "studio:sha256:a30424c2fe174003a203e0c7f1f0991394962be58219015f56ac22870cace592",
+      "state": "read",
+      "text": "--!strict\n-- The fixture door's rules as pure functions, so ServerStorage.UnitTest can test them without a playtest\n-- (BetterStudio fixture-place/1).\nlocal FixtureDoorLogic = {}\n\n-- The door's open position: closed, raised by liftStuds along world Y, with the same rotation.\nfunction FixtureDoorLogic.openCFrame(closed: CFrame, liftStuds: number): CFrame\n\tif liftStuds <= 0 then\n\t\terror(`liftStuds must be positive, got {liftStuds}`)\n\tend\n\treturn closed + Vector3.new(0, liftStuds, 0)\nend\n\n-- Whether a player standing at playerPosition may use the door. No position (no character) never may.\nfunction FixtureDoorLogic.canUse(doorPosition: Vector3, playerPosition: Vector3?, maxDistance: number): boolean\n\tif playerPosition == nil then\n\t\treturn false\n\tend\n\treturn (playerPosition - doorPosition).Magnitude <= maxDistance\nend\n\nreturn FixtureDoorLogic\n"
+    },
+    "studio_id": "<studio-id>",
+    "studio_path": "ServerScriptService.FixtureDoorLogic"
+  },
+  "warnings": [],
+  "evidence_ids": [],
+  "errors": []
+}

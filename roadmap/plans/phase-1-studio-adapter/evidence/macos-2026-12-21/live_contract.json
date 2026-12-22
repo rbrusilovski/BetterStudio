@@ -1,0 +1,109 @@
+{
+  "completed": true,
+  "launch": "default: StudioMCP",
+  "os": "macos",
+  "report": {
+    "disabled": [],
+    "tools": [
+      {
+        "description_changed": false,
+        "status": "matches",
+        "tool": "list_roblox_studios"
+      },
+      {
+        "description_changed": false,
+        "status": "matches",
+        "tool": "get_studio_state"
+      },
+      {
+        "description_changed": false,
+        "status": "matches",
+        "tool": "search_game_tree"
+      },
+      {
+        "description_changed": false,
+        "status": "matches",
+        "tool": "inspect_instance"
+      },
+      {
+        "description_changed": false,
+        "status": "matches",
+        "tool": "execute_luau"
+      },
+      {
+        "description_changed": false,
+        "status": "matches",
+        "tool": "script_read"
+      },
+      {
+        "description_changed": false,
+        "status": "matches",
+        "tool": "start_stop_play"
+      },
+      {
+        "description_changed": false,
+        "status": "matches",
+        "tool": "get_console_output"
+      },
+      {
+        "description_changed": false,
+        "status": "matches",
+        "tool": "screen_capture"
+      }
+    ]
+  },
+  "test": "live_contract",
+  "tool_count": 50,
+  "tool_names": [
+    "upload_image",
+    "capture_plugin_gui",
+    "search_game_tree",
+    "script_search",
+    "request_permission_change",
+    "get_roblox_skill",
+    "multi_edit",
+    "close_place",
+    "submit_feedback",
+    "get_console_output",
+    "user_mouse_input",
+    "auto_setup_avatar",
+    "screen_capture",
+    "execute_luau",
+    "inspect_instance",
+    "list_place",
+    "store_image",
+    "open_place",
+    "get_best_practices",
+    "http_get",
+    "character_navigation",
+    "list_plugin_actions",
+    "list_roblox_studios",
+    "list_plugin_guis",
+    "save_place",
+    "script_read",
+    "generate_animation_from_video",
+    "start_stop_play",
+    "create_skill",
+    "subagent",
+    "list_roblox_skills",
+    "get_studio_state",
+    "generate_texture",
+    "generate_scene",
+    "open_plugin",
+    "script_grep",
+    "wait_job_finished",
+    "generate_procedural_model",
+    "generate_animation",
+    "segment_mesh",
+    "get_permissions",
+    "generate_material",
+    "generate_avatar",
+    "open_cloud_invoke",
+    "user_keyboard_input",
+    "video_capture",
+    "generate_mesh",
+    "search_asset",
+    "edit_skill",
+    "insert_asset"
+  ]
+}

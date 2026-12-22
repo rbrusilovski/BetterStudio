@@ -1,23 +1,21 @@
 {
-  "source": {
-    "file": "adapters/studio/tests/fixtures/tools/0.751-macos.json",
-    "what": "DERIVED, not a recording: the 0.751.0.7511587 macOS list with the change Tay saw on Windows on 2026-12-20 (Studio 0.751.0.7511598, 50 tools of the same names)",
-    "fields": "server_info, capabilities, tools"
-  },
-  "copied": "Made for roadmap 1.3's contract from PR 20's description: inspect_instance, script_read, insert_asset, script_grep and script_search now take datamodel_type (Edit, Client or Server) and require it. Its schema is search_game_tree's own datamodel_type. Nothing else changed. Replace this file with Tay's recording of that list.",
-  "note": "Tool descriptions are left out: they are Roblox's agent-facing text (R27), the contract check ignores them (decision 0007 rule 5), and they hold example home paths. description_sha256 is the SHA-256 of each original description's UTF-8 text, so a test can still tell when one changed. The hashes are the macOS list's.",
-  "server_info": {
-    "name": "RobloxStudio",
-    "version": "1.0.0"
-  },
-  "capabilities": {
-    "tools": {
-      "listChanged": true
+  "what": "Studio's MCP server's initialize result (without its instructions text) and tools/list, read directly from StudioMCP on 2026-12-21 with a fixture-run copy open. Studio 0.751.0.7511598, macOS 27.2.1. Each tool's description is replaced by description_sha256, the SHA-256 of its UTF-8 text (Roblox's agent-facing text, R27).",
+  "initialize": {
+    "protocolVersion": "2025-06-18",
+    "capabilities": {
+      "tools": {
+        "listChanged": true
+      }
+    },
+    "serverInfo": {
+      "name": "RobloxStudio",
+      "version": "1.0.0"
     }
   },
   "tools": [
     {
       "name": "upload_image",
+      "title": "Upload Image",
       "inputSchema": {
         "properties": {
           "imagePaths": {
@@ -49,6 +47,7 @@
     },
     {
       "name": "capture_plugin_gui",
+      "title": "Capture Plugin GUI",
       "inputSchema": {
         "properties": {
           "plugin_gui_id": {
@@ -77,10 +76,11 @@
     },
     {
       "name": "search_game_tree",
+      "title": "Game Tree",
       "inputSchema": {
         "properties": {
           "datamodel_type": {
-            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument. During a playtest, Edit is also available: changes made there are kept after the playtest stops, but the running playtest doesn't see them until the next one starts. Changes made in Client or Server are lost when the playtest stops.",
             "enum": [
               "Edit",
               "Client",
@@ -126,14 +126,15 @@
         "idempotentHint": true,
         "openWorldHint": false
       },
-      "description_sha256": "357bf998102e9c8731ee2300bff7c91601db1e3b1427d537d132a015f1e305fa"
+      "description_sha256": "332f304f55c828eda4674fdbcde171e07f0fe9dbf22a7676acc6994323f98a72"
     },
     {
       "name": "script_search",
+      "title": "File Search",
       "inputSchema": {
         "properties": {
           "datamodel_type": {
-            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument. During a playtest, Edit is also available: changes made there are kept after the playtest stops, but the running playtest doesn't see them until the next one starts. Changes made in Client or Server are lost when the playtest stops.",
             "enum": [
               "Edit",
               "Client",
@@ -151,8 +152,8 @@
           }
         },
         "required": [
-          "datamodel_type",
           "keywords",
+          "datamodel_type",
           "studio_id"
         ],
         "type": "object"
@@ -164,10 +165,11 @@
         "idempotentHint": true,
         "openWorldHint": false
       },
-      "description_sha256": "94b5bce483cac4fdbe99eea61601ade94540a857fd7ba20e052ed0f2fbaff553"
+      "description_sha256": "226f0849fd41d44b5c8a5c474024358027afd39b2618fa384bf87ee2cc42ad31"
     },
     {
       "name": "request_permission_change",
+      "title": "Request Permission Change",
       "inputSchema": {
         "properties": {
           "allowed": {
@@ -236,6 +238,7 @@
     },
     {
       "name": "get_roblox_skill",
+      "title": "Skill",
       "inputSchema": {
         "properties": {
           "skill_name": {
@@ -260,10 +263,14 @@
         "idempotentHint": false,
         "openWorldHint": false
       },
+      "_meta": {
+        "anthropic/alwaysLoad": true
+      },
       "description_sha256": "2cb5335ae6cd081cae74d03c596abec6b05fdfd78acfbf0637fa9a250476f8ab"
     },
     {
       "name": "multi_edit",
+      "title": "Multi-Edit",
       "inputSchema": {
         "properties": {
           "className": {
@@ -271,7 +278,7 @@
             "type": "string"
           },
           "datamodel_type": {
-            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument. During a playtest, Edit is also available: changes made there are kept after the playtest stops, but the running playtest doesn't see them until the next one starts. Changes made in Client or Server are lost when the playtest stops.",
             "enum": [
               "Edit"
             ],
@@ -326,10 +333,11 @@
         "idempotentHint": false,
         "openWorldHint": false
       },
-      "description_sha256": "e94209d078302995550675d7d39eeef9c93477d0e271dd70607d8b6ee7cea748"
+      "description_sha256": "4b59fd6f98e49d48e160d93a0521c65fabc7bf5f9f72d29939896cc813ac2ce1"
     },
     {
       "name": "close_place",
+      "title": "Close Place",
       "inputSchema": {
         "properties": {
           "studio_id": {
@@ -353,6 +361,7 @@
     },
     {
       "name": "submit_feedback",
+      "title": "Submit Feedback",
       "inputSchema": {
         "properties": {
           "feedback": {
@@ -381,6 +390,7 @@
     },
     {
       "name": "get_console_output",
+      "title": "Get Console Output",
       "inputSchema": {
         "properties": {
           "studio_id": {
@@ -404,6 +414,7 @@
     },
     {
       "name": "user_mouse_input",
+      "title": "User Mouse Input",
       "inputSchema": {
         "properties": {
           "actions": {
@@ -490,6 +501,7 @@
     },
     {
       "name": "auto_setup_avatar",
+      "title": "Auto Setup Avatar",
       "inputSchema": {
         "properties": {
           "align_front_angle": {
@@ -585,6 +597,7 @@
     },
     {
       "name": "screen_capture",
+      "title": "Screen Capture",
       "inputSchema": {
         "properties": {
           "camera_position": {
@@ -638,6 +651,7 @@
     },
     {
       "name": "execute_luau",
+      "title": "Execute Luau",
       "inputSchema": {
         "properties": {
           "code": {
@@ -645,7 +659,7 @@
             "type": "string"
           },
           "datamodel_type": {
-            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument. During a playtest, Edit is also available: changes made there are kept after the playtest stops, but the running playtest doesn't see them until the next one starts. Changes made in Client or Server are lost when the playtest stops.",
             "enum": [
               "Edit",
               "Client",
@@ -676,14 +690,15 @@
         "idempotentHint": false,
         "openWorldHint": true
       },
-      "description_sha256": "d36bdf463e7f171b94093574687a6b2140355086753674528d3e615ebe0388d1"
+      "description_sha256": "f5b0d732b221181bab0f0fc42ed7299f37c0c806eea03b3129191efc8d127ebb"
     },
     {
       "name": "inspect_instance",
+      "title": "Inspect Instance",
       "inputSchema": {
         "properties": {
           "datamodel_type": {
-            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument. During a playtest, Edit is also available: changes made there are kept after the playtest stops, but the running playtest doesn't see them until the next one starts. Changes made in Client or Server are lost when the playtest stops.",
             "enum": [
               "Edit",
               "Client",
@@ -701,8 +716,8 @@
           }
         },
         "required": [
-          "datamodel_type",
           "path",
+          "datamodel_type",
           "studio_id"
         ],
         "type": "object"
@@ -714,10 +729,11 @@
         "idempotentHint": true,
         "openWorldHint": false
       },
-      "description_sha256": "86ee64ba47560353e367b66ef81be9370980cc0458ff2668eb06c0ac850260fa"
+      "description_sha256": "c89b0b1ad2431c1805af925bb4b25dd62bd52ac9637dc635f51f9515270422cf"
     },
     {
       "name": "list_place",
+      "title": "List Places",
       "inputSchema": {
         "properties": {
           "group_id": {
@@ -776,6 +792,7 @@
     },
     {
       "name": "store_image",
+      "title": "Store Image",
       "inputSchema": {
         "properties": {
           "filePath": {
@@ -804,6 +821,7 @@
     },
     {
       "name": "open_place",
+      "title": "Open Place",
       "inputSchema": {
         "properties": {
           "file_path": {
@@ -839,6 +857,7 @@
     },
     {
       "name": "get_best_practices",
+      "title": "Best Practices",
       "inputSchema": {
         "properties": {
           "area": {
@@ -866,10 +885,14 @@
         "idempotentHint": true,
         "openWorldHint": true
       },
+      "_meta": {
+        "anthropic/alwaysLoad": true
+      },
       "description_sha256": "6d8fbe4c4b0c97a5d3b35ed5dfa30165356a7afa19f2a8df2fb4450d3179254b"
     },
     {
       "name": "http_get",
+      "title": "HTTP GET",
       "inputSchema": {
         "properties": {
           "context_lines": {
@@ -910,6 +933,7 @@
     },
     {
       "name": "character_navigation",
+      "title": "Character Navigation",
       "inputSchema": {
         "properties": {
           "datamodel_type": {
@@ -961,6 +985,7 @@
     },
     {
       "name": "list_plugin_actions",
+      "title": "List Plugin Actions",
       "inputSchema": {
         "properties": {
           "studio_id": {
@@ -984,6 +1009,7 @@
     },
     {
       "name": "list_roblox_studios",
+      "title": "List Roblox Studios",
       "inputSchema": {
         "properties": {},
         "required": [],
@@ -996,10 +1022,14 @@
         "idempotentHint": true,
         "openWorldHint": false
       },
+      "_meta": {
+        "anthropic/alwaysLoad": true
+      },
       "description_sha256": "40cc01eecb152f6281dc1db0b91d80696c083b465c53960633c1f1dd05cd7beb"
     },
     {
       "name": "list_plugin_guis",
+      "title": "List Plugin GUIs",
       "inputSchema": {
         "properties": {
           "studio_id": {
@@ -1023,6 +1053,7 @@
     },
     {
       "name": "save_place",
+      "title": "Save Place",
       "inputSchema": {
         "properties": {
           "notes": {
@@ -1050,10 +1081,11 @@
     },
     {
       "name": "script_read",
+      "title": "Read File",
       "inputSchema": {
         "properties": {
           "datamodel_type": {
-            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument. During a playtest, Edit is also available: changes made there are kept after the playtest stops, but the running playtest doesn't see them until the next one starts. Changes made in Client or Server are lost when the playtest stops.",
             "enum": [
               "Edit",
               "Client",
@@ -1083,8 +1115,8 @@
           }
         },
         "required": [
-          "datamodel_type",
           "target_file",
+          "datamodel_type",
           "studio_id"
         ],
         "type": "object"
@@ -1096,10 +1128,11 @@
         "idempotentHint": false,
         "openWorldHint": false
       },
-      "description_sha256": "280edad5fc1ebb8a46b2ef9177368d05fefc443b3ba1be9837614915593b8634"
+      "description_sha256": "7e475a2bc4531c133569354db3645058e9ca80c048c8e1c9071680b09c6c1f70"
     },
     {
       "name": "generate_animation_from_video",
+      "title": "Generate Animation From Video",
       "inputSchema": {
         "properties": {
           "datamodel_type": {
@@ -1140,6 +1173,7 @@
     },
     {
       "name": "start_stop_play",
+      "title": "Start/Stop Play",
       "inputSchema": {
         "properties": {
           "is_start": {
@@ -1164,10 +1198,11 @@
         "idempotentHint": false,
         "openWorldHint": false
       },
-      "description_sha256": "498937a65b2799d5bf21f38d0f83628bf09ea6ce1698355ac79387e988f5c739"
+      "description_sha256": "7e42121cf8f2bd56a713eb939c31191c73639b3175ae6e4e3783ac552058896d"
     },
     {
       "name": "create_skill",
+      "title": "Create Skill",
       "inputSchema": {
         "properties": {
           "skill_body": {
@@ -1206,6 +1241,7 @@
     },
     {
       "name": "subagent",
+      "title": "Subagent",
       "inputSchema": {
         "properties": {
           "description": {
@@ -1244,6 +1280,7 @@
     },
     {
       "name": "list_roblox_skills",
+      "title": "List Skills",
       "inputSchema": {
         "properties": {
           "studio_id": {
@@ -1263,10 +1300,14 @@
         "idempotentHint": true,
         "openWorldHint": false
       },
+      "_meta": {
+        "anthropic/alwaysLoad": true
+      },
       "description_sha256": "a455b0d0032e797f87eec8ca7e35f5cd881d3443aa9758701853ae4c406817a2"
     },
     {
       "name": "get_studio_state",
+      "title": "Get Studio State",
       "inputSchema": {
         "properties": {
           "studio_id": {
@@ -1290,6 +1331,7 @@
     },
     {
       "name": "generate_texture",
+      "title": "Texture Generation",
       "inputSchema": {
         "properties": {
           "async": {
@@ -1341,6 +1383,7 @@
     },
     {
       "name": "generate_scene",
+      "title": "Generate Scene",
       "inputSchema": {
         "properties": {
           "async": {
@@ -1423,6 +1466,7 @@
     },
     {
       "name": "open_plugin",
+      "title": "Open Plugin",
       "inputSchema": {
         "properties": {
           "data_model": {
@@ -1468,10 +1512,11 @@
     },
     {
       "name": "script_grep",
+      "title": "Grep Search",
       "inputSchema": {
         "properties": {
           "datamodel_type": {
-            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument. During a playtest, Edit is also available: changes made there are kept after the playtest stops, but the running playtest doesn't see them until the next one starts. Changes made in Client or Server are lost when the playtest stops.",
             "enum": [
               "Edit",
               "Client",
@@ -1489,8 +1534,8 @@
           }
         },
         "required": [
-          "datamodel_type",
           "query",
+          "datamodel_type",
           "studio_id"
         ],
         "type": "object"
@@ -1502,10 +1547,11 @@
         "idempotentHint": true,
         "openWorldHint": false
       },
-      "description_sha256": "36f1758234fee1fa5e5bc7a784020681716de566f19b51815ea80e733a4907dc"
+      "description_sha256": "7583a4cf2f8a61742540242882058d253e0b612cae937676fd3bb277b5f8a870"
     },
     {
       "name": "wait_job_finished",
+      "title": "Wait Job Finished",
       "inputSchema": {
         "properties": {
           "jobId": {
@@ -1538,6 +1584,7 @@
     },
     {
       "name": "generate_procedural_model",
+      "title": "Primitive Generation",
       "inputSchema": {
         "properties": {
           "async": {
@@ -1587,6 +1634,7 @@
     },
     {
       "name": "generate_animation",
+      "title": "Animation Generation",
       "inputSchema": {
         "properties": {
           "datamodel_type": {
@@ -1634,6 +1682,7 @@
     },
     {
       "name": "segment_mesh",
+      "title": "Mesh Segmentation",
       "inputSchema": {
         "properties": {
           "instance_path": {
@@ -1669,6 +1718,7 @@
     },
     {
       "name": "get_permissions",
+      "title": "Get Permissions",
       "inputSchema": {
         "properties": {
           "experience_id": {
@@ -1696,6 +1746,7 @@
     },
     {
       "name": "generate_material",
+      "title": "Material Generation",
       "inputSchema": {
         "properties": {
           "async": {
@@ -1785,6 +1836,7 @@
     },
     {
       "name": "generate_avatar",
+      "title": "Generate Avatar",
       "inputSchema": {
         "properties": {
           "async": {
@@ -1842,6 +1894,7 @@
     },
     {
       "name": "open_cloud_invoke",
+      "title": "Open Cloud Request",
       "inputSchema": {
         "properties": {
           "body": {
@@ -1922,10 +1975,11 @@
         "idempotentHint": false,
         "openWorldHint": true
       },
-      "description_sha256": "463f91b1f99a489a18b7f03d0db2e09a0f495f2bc3ab0dd01744f0f318e3d0cc"
+      "description_sha256": "68858cb1eba565fd381db6839846ec15372387e38e78d7d6eeb000cd726f14ac"
     },
     {
       "name": "user_keyboard_input",
+      "title": "User Keyboard Input",
       "inputSchema": {
         "properties": {
           "actions": {
@@ -2296,6 +2350,7 @@
     },
     {
       "name": "video_capture",
+      "title": "Start/Stop Video Capture",
       "inputSchema": {
         "properties": {
           "datamodel_type": {
@@ -2332,6 +2387,7 @@
     },
     {
       "name": "generate_mesh",
+      "title": "Mesh Generation",
       "inputSchema": {
         "properties": {
           "async": {
@@ -2407,6 +2463,7 @@
     },
     {
       "name": "search_asset",
+      "title": "Search Asset",
       "inputSchema": {
         "properties": {
           "assetType": {
@@ -2540,6 +2597,7 @@
     },
     {
       "name": "edit_skill",
+      "title": "Edit Skill",
       "inputSchema": {
         "properties": {
           "new_description": {
@@ -2580,6 +2638,7 @@
     },
     {
       "name": "insert_asset",
+      "title": "Insert Asset",
       "inputSchema": {
         "properties": {
           "assetId": {
@@ -2606,11 +2665,9 @@
             "type": "string"
           },
           "datamodel_type": {
-            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument. During a playtest, Edit is also available: changes made there are kept after the playtest stops, but the running playtest doesn't see them until the next one starts. Changes made in Client or Server are lost when the playtest stops.",
             "enum": [
-              "Edit",
-              "Client",
-              "Server"
+              "Edit"
             ],
             "type": "string"
           },
@@ -2624,8 +2681,8 @@
           }
         },
         "required": [
-          "datamodel_type",
           "assetId",
+          "datamodel_type",
           "studio_id"
         ],
         "type": "object"
@@ -2637,7 +2694,7 @@
         "idempotentHint": false,
         "openWorldHint": true
       },
-      "description_sha256": "8867ccf367bb204f1edf9c037c7cd80c66a860cd38390fccb8dc8d5fa4d14470"
+      "description_sha256": "545c001aeed113af6193be882bbc1d16fc9cb63122c97f32df6674b3b19a6300"
     }
   ]
 }

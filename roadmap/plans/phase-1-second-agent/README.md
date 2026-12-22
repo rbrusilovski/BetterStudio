@@ -13,6 +13,7 @@ The plan is in the pull request's description. This folder holds the evidence of
 | A real Claude Code runs the whole loop, on the **fake** Studio | **PASS** | [`claude-code.md`](evidence/windows-2026-12-20/claude-code.md) |
 | The whole loop on a real Studio, any agent | **NOT RUN** | Blocked when this was written, because Studio 0.751.0.7511598 changed two MCP tools; PR 24 follows that change |
 | A second real agent (Codex, or another) | **NOT RUN** | Codex isn't installed on this PC, and Copilot CLI isn't signed in |
-| macOS | **NOT RUN** | CI runs the tests there |
+| `studio.run_tests` on macOS, on a real Studio (`live_run_tests`) | **PASS** (2026-12-21) | [`live_run_tests.json`](../phase-1-studio-adapter/evidence/macos-2026-12-21/live_run_tests.json) |
+| The rest of this table on macOS | **NOT RUN** | CI runs the tests there |
 
 The gate check itself, two agent clients on a real Studio, is written down in [`sdk/cli/LIVE-LOOP.md`](../../../sdk/cli/LIVE-LOOP.md). It hasn't been run yet, which is why this work `progresses` 1.9 and doesn't complete it.

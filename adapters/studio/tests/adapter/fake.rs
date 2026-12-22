@@ -50,7 +50,7 @@ fn tool_names(file: &str) -> Vec<String> {
 async fn serves_the_recorded_tool_lists() {
     for (scenario, file, count) in [
         ("first_launch", "0.2-macos-first-launch.json", 44),
-        ("normal", "0.751-windows-derived.json", 50),
+        ("normal", "0.751.0.7511598-macos.json", 50),
     ] {
         let log = LogDir::new();
         let (client, mut child) = rmcp_client(scenario, &log).await;
@@ -102,11 +102,7 @@ fn every_fixture_parses_and_names_its_source() {
                 file.starts_with("roadmap/plans/phase-1-studio-adapter/evidence/")
                     || file.starts_with("roadmap/plans/phase-1-script-sync/evidence/")
                     || file.starts_with("roadmap/plans/phase-1-conflict-reconnect/evidence/")
-                    || file.starts_with("roadmap/plans/phase-1-second-agent/evidence/")
-                    // The one list made from another one here. Remove this when Tay's recording
-                    // replaces it.
-                    || (path.ends_with("tools/0.751-windows-derived.json")
-                        && file == "adapters/studio/tests/fixtures/tools/0.751-macos.json"),
+                    || file.starts_with("roadmap/plans/phase-1-second-agent/evidence/"),
             );
             assert!(spike || live, "{} names no source file", path.display());
             // The spike was deleted, so its files are pinned to a commit. A live run's evidence

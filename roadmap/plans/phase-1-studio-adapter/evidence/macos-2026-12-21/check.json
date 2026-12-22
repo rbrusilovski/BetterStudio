@@ -1,0 +1,31 @@
+{
+  "envelope_version": 1,
+  "operation": {
+    "name": "sync.check",
+    "version": 1
+  },
+  "status": "succeeded",
+  "dry_run": false,
+  "acknowledgement": "none",
+  "changes": [],
+  "output": {
+    "files": [
+      {
+        "class_name": "ModuleScript",
+        "git_state": "untracked",
+        "path": "scripts/ServerScriptService/FixtureDoorLogic.luau",
+        "revision": "file:sha256:b39b6bde529f6c8caa96341da160b33dd3310298a974cbddf2e97a8a3946b1fb",
+        "state": "integrated",
+        "studio_path": "ServerScriptService.FixtureDoorLogic",
+        "studio_revision": "studio:sha256:a30424c2fe174003a203e0c7f1f0991394962be58219015f56ac22870cace592"
+      }
+    ],
+    "mapping_source": ".betterstudio/sync.json",
+    "studio_id": "<studio-id>",
+    "tool": "script_sync",
+    "warnings": []
+  },
+  "warnings": [],
+  "evidence_ids": [],
+  "errors": []
+}

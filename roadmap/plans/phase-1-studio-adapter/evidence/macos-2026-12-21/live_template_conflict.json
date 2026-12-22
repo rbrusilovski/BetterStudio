@@ -1,0 +1,88 @@
+{
+  "after": {
+    "is_attempted": false,
+    "is_other_writers": true,
+    "transparency": 0.8999999761581421
+  },
+  "completed": true,
+  "launch": "default: StudioMCP",
+  "os": "macos",
+  "other_writer": {
+    "is_error": false,
+    "text": "ok"
+  },
+  "restore": {
+    "errors": [],
+    "status": "succeeded"
+  },
+  "test": "live_template_conflict",
+  "write": {
+    "acknowledgement": "none",
+    "changes": [
+      {
+        "kind": "modified",
+        "resource": {
+          "id": "<studio-id>:<unique-id>#Transparency",
+          "kind": "studio_property"
+        },
+        "state": "planned"
+      }
+    ],
+    "errors": [
+      {
+        "code": "stale_revision",
+        "details": {
+          "cause": "template",
+          "current_revision": "studio:31d0808bd25c46f4b61de9bc660f8d75:1",
+          "expected_revision": "studio:31d0808bd25c46f4b61de9bc660f8d75:1",
+          "next": {
+            "input": {
+              "path": "Workspace.FixtureLab.RoundTrip",
+              "studio_id": "<studio-id>"
+            },
+            "operation": "studio.read"
+          },
+          "path": "Workspace.FixtureLab.RoundTrip",
+          "properties": [
+            {
+              "baseline": 0,
+              "live": 0.8999999761581421,
+              "property": "Transparency"
+            }
+          ],
+          "reason": "values_changed",
+          "resource": {
+            "id": "<studio-id>:<unique-id>",
+            "kind": "studio_instance"
+          },
+          "studio_id": "<studio-id>"
+        },
+        "message": "Someone else changed Transparency on Workspace.FixtureLab.RoundTrip since BetterStudio read it, so nothing was written. Read it again with studio.read.",
+        "resource": {
+          "id": "<studio-id>:<unique-id>",
+          "kind": "studio_instance"
+        },
+        "retriable": false
+      }
+    ],
+    "has_revision_after": false,
+    "has_revision_before": true,
+    "output": {
+      "path": "Workspace.FixtureLab.RoundTrip",
+      "properties": [
+        {
+          "property": "Transparency",
+          "state": "planned"
+        }
+      ],
+      "resource": {
+        "id": "<studio-id>:<unique-id>",
+        "kind": "studio_instance"
+      },
+      "studio_id": "<studio-id>",
+      "unique_id": "<unique-id>"
+    },
+    "status": "failed",
+    "warnings": []
+  }
+}

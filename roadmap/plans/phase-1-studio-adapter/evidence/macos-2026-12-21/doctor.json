@@ -1,0 +1,143 @@
+{
+  "betterstudio_version": "0.0.0",
+  "project": "/private/tmp/bs-live-24",
+  "side_effects": "read_only",
+  "checks": [
+    {
+      "name": "cli_version",
+      "state": "ok",
+      "reason": "betterstudio 0.0.0"
+    },
+    {
+      "name": "daemon",
+      "state": "ok",
+      "reason": "the daemon 0.0.0 is running"
+    },
+    {
+      "name": "versions",
+      "state": "ok",
+      "reason": "protocol and envelope versions match this build",
+      "details": {
+        "daemon_version": "0.0.0",
+        "envelope_version": 1,
+        "protocol_version": 1
+      }
+    },
+    {
+      "name": "project",
+      "state": "ok",
+      "reason": "a BetterStudio project; this session's access is read_only",
+      "details": {
+        "access": "read_only",
+        "project": "<unique-id>"
+      }
+    },
+    {
+      "name": "roots_outside_project",
+      "state": "ok",
+      "reason": "agents reach only the project folder",
+      "details": []
+    },
+    {
+      "name": "studio_choice",
+      "state": "ok",
+      "reason": "the remembered Studio <studio-id> is open",
+      "details": {
+        "format_version": 1,
+        "place_name": "fixture-run-d.rbxlx",
+        "studio_id": "<studio-id>",
+        "studio_name": "fixture-run-d.rbxlx"
+      }
+    },
+    {
+      "name": "studio_server",
+      "state": "ok",
+      "reason": "Studio's MCP server answers",
+      "details": {
+        "name": "RobloxStudio",
+        "version": "1.0.0"
+      }
+    },
+    {
+      "name": "studio_contract",
+      "state": "ok",
+      "reason": "Studio's tools match what BetterStudio was built against"
+    },
+    {
+      "name": "studio_instances",
+      "state": "ok",
+      "reason": "1 Studio(s) open",
+      "details": [
+        {
+          "mode": "Edit",
+          "name": "fixture-run-d.rbxlx",
+          "state": "ready",
+          "studio_id": "<studio-id>"
+        }
+      ]
+    },
+    {
+      "name": "operations",
+      "state": "ok",
+      "reason": "every operation is ready"
+    },
+    {
+      "name": "operations_outside_mcp",
+      "state": "ok",
+      "reason": "not offered to MCP clients (CLI only): daemon.shutdown",
+      "details": [
+        "daemon.shutdown"
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "operation": "daemon.operations",
+      "status": "ready"
+    },
+    {
+      "operation": "daemon.shutdown",
+      "status": "ready"
+    },
+    {
+      "operation": "daemon.status",
+      "status": "ready"
+    },
+    {
+      "operation": "project.info",
+      "status": "ready"
+    },
+    {
+      "operation": "studio.probe",
+      "status": "ready"
+    },
+    {
+      "operation": "studio.read",
+      "status": "ready"
+    },
+    {
+      "operation": "studio.run_tests",
+      "status": "ready"
+    },
+    {
+      "operation": "studio.set_properties",
+      "status": "ready"
+    },
+    {
+      "operation": "sync.check",
+      "status": "ready"
+    },
+    {
+      "operation": "sync.read_script",
+      "status": "ready"
+    },
+    {
+      "operation": "sync.status",
+      "status": "ready"
+    },
+    {
+      "operation": "sync.write_script",
+      "status": "ready"
+    }
+  ]
+}

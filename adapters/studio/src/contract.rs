@@ -287,7 +287,7 @@ mod tests {
 
     /// The snapshot's `sources`, newest first.
     const SNAPSHOT_SOURCES: &[&str] = &[
-        "adapters/studio/tests/fixtures/tools/0.751-windows-derived.json (0.751.0.7511598, Windows, 2026-12-20; derived from the next one and PR 20, not a recording)",
+        "adapters/studio/tests/fixtures/tools/0.751.0.7511598-macos.json (0.751.0.7511598, macOS, 2026-12-21)",
         "adapters/studio/tests/fixtures/tools/0.751-macos.json (0.751, macOS, 2026-12-16)",
         "spikes/studio-bridge/evidence/fixture-0.6-windows/preflight.json at f0281a1 (0.6, Windows)",
         "spikes/studio-bridge/evidence/failures/AB-recovery-preflight.json at bbb6a23 (0.2, macOS, after restart)",
@@ -295,7 +295,7 @@ mod tests {
     ];
 
     /// The list the snapshot is made from.
-    const LATEST: &str = "0.751-windows-derived.json";
+    const LATEST: &str = "0.751.0.7511598-macos.json";
 
     fn recorded(file: &str) -> Vec<ToolEntry> {
         let path = format!("{}/tests/fixtures/tools/{file}", env!("CARGO_MANIFEST_DIR"));

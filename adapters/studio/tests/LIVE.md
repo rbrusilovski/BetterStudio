@@ -112,7 +112,7 @@ The tests take a few minutes. Watch the terminal for lines starting `[live]`:
   other tools changed: run it alone with
   `cargo test -p betterstudio-adapter-studio --locked --test live -- --ignored --nocapture live_run_tests`.
 
-Expected: `test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out`: every
+Expected: `test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out`: every
 `live_*` test but `live_offline`, which step 5 runs (the two guard tests, which run without Studio,
 and `live_offline` are the 3 filtered out).
 
