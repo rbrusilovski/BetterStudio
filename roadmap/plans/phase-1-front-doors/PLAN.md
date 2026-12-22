@@ -104,7 +104,7 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 5.4 | CLI and MCP equivalence, client registration docs | [x] | eda9904; Linux PASS (`equivalence` 2); CI run 49694077598 (035ea79) Windows + macOS PASS |
 | 6.1 | Live checklist written (`sdk/cli/LIVE.md`) | [x] | sdk/cli/LIVE.md at 6439222; boss reviewed |
 | 6.2 | Live run on macOS (Rik) | [x] | evidence/macos-2026-12-15/RESULTS.md; Rik, macOS 27.2.1 arm64, Studio 0.750.0.7502041, at 035ea79: all steps PASS |
-| 6.3 | Live run on Windows | [x] | evidence/windows-2026-12-16/RESULTS.md; Tay, Windows 10 19045, Studio 0.750.0.7502041, at 1b3caf2: all steps PASS |
+| 6.3 | Live run on Windows | [x] | evidence/windows-2026-12-16/RESULTS.md; Tay, Windows 10 19045, Studio 0.750.0.7502041, at 1b3caf2: all steps PASS. That run predates LIVE.md step 8; its question was answered on 2026-12-20 (Revision log) |
 | 7.1 | Full local check and push | [x] | CHAIN-OK at ea4eb1a (Linux); pushed |
 | 7.2 | Open the PR | [x] | PR 15, title and base main; bot lists completes 1.4, 1.5; CI green at 3e83b02 (Windows, macOS, fixtures) |
 | 7.3 | Boss review and deep PR review (standard) | [~] | Checklist 12/12 PASS at 3e83b02; deep review (standard) requested |
@@ -172,3 +172,4 @@ Stated defaults, not yet settled by a person. Decision 0008 records each one and
 | 2026-12-16 | Decision 0008 accepted by Rik (amends 0006 rule 4 and 0007 rule 6); Tay's Windows `mcp`-started daemon check stays unproven | Rik: "accept decision 0008, keep Tays windows check as unproven" |
 | 2026-12-16 | Rik chose Tay for the Windows run (6.3) | Rik's answer on the decision card |
 | 2026-12-16 | PR 15 also carries 1.3's Windows live-run fixes (test-only, `adapters/studio/tests/`) and its record (1.3 stage 6.3) | Rik asked that the changes from Tay's 1.3 run go on PR 15 |
+| 2026-12-21 | Review C12 answered, no longer unproven: on Windows, a daemon that `betterstudio mcp` started keeps running after Claude Code exits | Tay's 1.9 runs of 2026-12-20 ([PR #22](https://github.com/rbrusilovski/BetterStudio/pull/22), [`claude-code.md`](../phase-1-second-agent/evidence/windows-2026-12-20/claude-code.md)): in 2 of 2 recorded runs no daemon was running before, and the one Claude Code 2.1.334 started outlived it. Those runs were headless (`claude -p`) and on the fake Studio; step 8 as written, an interactive session closed with `/exit`, is NOT RUN on Windows |

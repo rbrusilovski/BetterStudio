@@ -232,10 +232,11 @@ impl StudioAdapter {
         self.confirm_unique(studio_id, &instance).await?;
 
         let tool = StudioTool::ScriptRead;
-        // Exactly these three arguments: a line range is refused while the whole-file flag is
+        // Exactly these four arguments (0009 rule 7): a line range is refused while the whole-file flag is
         // true (D1), and the adapter never reads part of a script.
         let args = Map::from_iter([
             ("studio_id".to_string(), json!(studio_id)),
+            ("datamodel_type".to_string(), json!("Edit")),
             ("target_file".to_string(), json!(instance.path)),
             ("should_read_entire_file".to_string(), json!(true)),
         ]);

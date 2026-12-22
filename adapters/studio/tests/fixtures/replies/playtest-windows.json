@@ -1,0 +1,153 @@
+{
+  "case": "playtest",
+  "what": "A playtest on a fixture copy: start_stop_play, the listed mode, and the run_tests template in the Server data model",
+  "source": {
+    "file": "roadmap/plans/phase-1-second-agent/evidence/windows-2026-12-20/playtest-replies.json"
+  },
+  "copied": "Copied for roadmap 1.9 (decision 0013) from Tay's live recording on Windows, Studio 0.751.0.7511598, 2026-12-20. Nothing changed but the field names.",
+  "replies": [
+    {
+      "tool": "list_roblox_studios",
+      "is_error": false,
+      "text": "{\"studios\":[{\"file\":\"fixture-run-19.rbxlx\",\"id\":\"<studio-id-1>\",\"mode\":\"Edit\",\"name\":\"fixture-run-19.rbxlx\",\"persistedToCloud\":false,\"state\":\"- Current Studio Mode: Edit\\n- Available DataModels: Edit\\n- Focused DataModel in the viewport: Edit\"}]}",
+      "field": "list_edit",
+      "arguments": {}
+    },
+    {
+      "tool": "start_stop_play",
+      "is_error": false,
+      "text": "Game Stopped",
+      "field": "stop_in_edit",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "is_start": false
+      }
+    },
+    {
+      "tool": "execute_luau",
+      "is_error": true,
+      "text": "Server datamodel is not available in Edit mode",
+      "field": "server_in_edit",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "datamodel_type": "Server",
+        "code": "return 1"
+      }
+    },
+    {
+      "tool": "start_stop_play",
+      "is_error": false,
+      "text": "Game Started",
+      "field": "start",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "is_start": true
+      }
+    },
+    {
+      "tool": "list_roblox_studios",
+      "is_error": false,
+      "text": "{\"studios\":[{\"file\":\"fixture-run-19.rbxlx\",\"id\":\"<studio-id-1>\",\"mode\":\"Play\",\"name\":\"fixture-run-19.rbxlx\",\"persistedToCloud\":false,\"state\":\"- Current Studio Mode: Play\\n- Available DataModels: Client, Server\\n- Focused DataModel in the viewport: Client\\n- Edit is also available during this playtest to tools whose description says so\"}]}",
+      "field": "list_play",
+      "arguments": {}
+    },
+    {
+      "tool": "start_stop_play",
+      "is_error": false,
+      "text": "Game Started",
+      "field": "start_while_playing",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "is_start": true
+      }
+    },
+    {
+      "tool": "execute_luau",
+      "is_error": false,
+      "text": "{\"ok\":true,\"lines\":[\"[PASS] FixtureDoorLogic_Test > openCFrame lifts the door and keeps its rotation\",\"[PASS] FixtureDoorLogic_Test > openCFrame rejects a non-positive lift\",\"[PASS] FixtureDoorLogic_Test > canUse allows the boundary distance\",\"[PASS] FixtureDoorLogic_Test > canUse refuses just outside the distance\",\"[PASS] FixtureDoorLogic_Test > canUse refuses a missing player position\"],\"template\":\"run_tests/1\",\"marked\":true,\"failed\":0,\"run\":5,\"passed\":5}",
+      "field": "pass",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "datamodel_type": "Server",
+        "timeout": 25,
+        "code": "<run_tests.luau, with its mark>"
+      }
+    },
+    {
+      "tool": "execute_luau",
+      "is_error": false,
+      "text": "{\"ok\":true,\"lines\":[\"[PASS] FixtureDoorLogic_Test > openCFrame lifts the door and keeps its rotation\",\"[PASS] FixtureDoorLogic_Test > openCFrame rejects a non-positive lift\",\"[FAIL] FixtureDoorLogic_Test > canUse allows the boundary distance | ServerStorage.UnitTest.Cases.FixtureDoorLogic_Test:32: expected a truthy value, got false\",\"[PASS] FixtureDoorLogic_Test > canUse refuses just outside the distance\",\"[PASS] FixtureDoorLogic_Test > canUse refuses a missing player position\"],\"template\":\"run_tests/1\",\"marked\":true,\"failed\":1,\"run\":5,\"passed\":4}",
+      "field": "fail",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "datamodel_type": "Server",
+        "timeout": 25,
+        "code": "<run_tests.luau, with its mark>"
+      }
+    },
+    {
+      "tool": "execute_luau",
+      "is_error": false,
+      "text": "{\"refused\":\"no_test_runner\",\"template\":\"run_tests/1\"}",
+      "field": "no_runner",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "datamodel_type": "Server",
+        "timeout": 25,
+        "code": "ServerStorage.UnitTest.RunUnitTest.Name = 'Gone' (this playtest only), then <run_tests.luau, with its mark>"
+      }
+    },
+    {
+      "tool": "execute_luau",
+      "is_error": false,
+      "text": "{\"refused\":\"not_a_fixture\",\"template\":\"run_tests/1\"}",
+      "field": "not_a_fixture",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "datamodel_type": "Server",
+        "timeout": 25,
+        "code": "Workspace.BetterStudioFixture.Value = 'x' (this playtest only), then <run_tests.luau, with its mark>"
+      }
+    },
+    {
+      "tool": "execute_luau",
+      "is_error": true,
+      "text": "sabuiltin_Assistant.rbxm.Assistant.Packages._Index.AssistantUI.AssistantUI.Tools.ExecuteLuauTool:285: Script execution timed out after 2 seconds",
+      "field": "timed_out",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "datamodel_type": "Server",
+        "timeout": 2,
+        "code": "task.wait(6)"
+      }
+    },
+    {
+      "tool": "execute_luau",
+      "is_error": true,
+      "text": "Target is closed (INVOKE_ExecuteLuau.runCode_ToRequester, DMN_ID_PLAYSERVER)",
+      "field": "ended",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "datamodel_type": "Server",
+        "code": "task.wait(6)"
+      }
+    },
+    {
+      "tool": "start_stop_play",
+      "is_error": false,
+      "text": "Game Stopped",
+      "field": "stop",
+      "arguments": {
+        "studio_id": "<studio-id-1>",
+        "is_start": false
+      }
+    },
+    {
+      "tool": "list_roblox_studios",
+      "is_error": false,
+      "text": "{\"studios\":[{\"file\":\"fixture-run-19.rbxlx\",\"id\":\"<studio-id-1>\",\"mode\":\"Edit\",\"name\":\"fixture-run-19.rbxlx\",\"persistedToCloud\":false,\"state\":\"- Current Studio Mode: Edit\\n- Available DataModels: Edit\\n- Focused DataModel in the viewport: Edit\"}]}",
+      "field": "list_after_stop",
+      "arguments": {}
+    }
+  ]
+}

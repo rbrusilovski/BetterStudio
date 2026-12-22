@@ -11,14 +11,36 @@
 use betterstudio_protocol::{ErrorCode, OperationResult};
 use serde_json::{Map, Value, json};
 
+/// Whether `operation` is a test run: the one changing operation that changes nothing in the
+/// place, so a lost answer to it leaves another question (decision 0013 rule 5).
+pub fn is_test_run(operation: &str) -> bool {
+    operation == "studio.run_tests"
+}
+
+/// What may be so once `operation` was sent and no answer came: for both front doors' messages.
+pub fn what_may_be(operation: &str) -> &'static str {
+    if is_test_run(operation) {
+        "the playtest may still be running in Studio"
+    } else {
+        "the change may have applied"
+    }
+}
+
 /// The read-only operation and input that show what a change to `operation` with `input`
 /// left behind (decision 0010 rule 19): `studio.read` of the same `studio_id` and `path`, with
 /// the names of the properties written, for `studio.set_properties`; `sync.check` of the file
-/// (with the same `studio_id`, if any) for `sync.write_script`. `None` for any other operation,
-/// or an input without a `path`.
+/// (with the same `studio_id`, if any) for `sync.write_script`. After a cut-off `studio.run_tests`
+/// what matters is whether a playtest is still going, so it is `studio.probe` of the same
+/// `studio_id`, which lists that Studio's `mode` (decision 0013); named, it waits for Studio to
+/// attach to a daemon that has just started. `None` for any other operation, or a write without a
+/// `path`.
 pub fn settling_read(operation: &str, input: &Value) -> Option<(&'static str, Value)> {
-    let path = input.get("path")?.as_str()?;
     let studio_id = input.get("studio_id").and_then(Value::as_str);
+    if is_test_run(operation) {
+        let probe = studio_id.map_or_else(|| json!({}), |id| json!({ "studio_id": id }));
+        return Some(("studio.probe", probe));
+    }
+    let path = input.get("path")?.as_str()?;
     match operation {
         "studio.set_properties" => {
             let mut read = Map::new();
@@ -53,8 +75,8 @@ pub fn op_run_command(operation: &str, input: &Value) -> String {
 
 /// What the CLI's exit 4 says to run (decision 0010 rule 20): `studio.read` of the instance's
 /// `studio_id` and `path` for `studio.set_properties`, `sync.check` of the file (`{"paths":
-/// [...]}`; the CLI fills the remembered Studio) for `sync.write_script`, and "read the resource
-/// back" for any other.
+/// [...]}`; the CLI fills the remembered Studio) for `sync.write_script`, `studio.probe` of the
+/// Studio for `studio.run_tests` (decision 0013), and "read the resource back" for any other.
 pub fn unknown_outcome_hint(operation: &str, input: &Value) -> String {
     match settling_read(operation, input) {
         Some(("studio.read", mut read)) => {
@@ -63,6 +85,11 @@ pub fn unknown_outcome_hint(operation: &str, input: &Value) -> String {
             }
             format!("run `{}`", op_run_command("studio.read", &read))
         }
+        Some(("studio.probe", probe)) => format!(
+            "run `{}` and look at that Studio's mode; if it is Play, a person should press Stop \
+             in Studio",
+            op_run_command("studio.probe", &probe)
+        ),
         Some((read, mut check)) => {
             if let Value::Object(fields) = &mut check {
                 fields.remove("studio_id");
@@ -113,7 +140,7 @@ pub fn conflict_hints(result: &OperationResult) -> Vec<String> {
                 .collect();
             if !names.is_empty() {
                 lines.push(format!(
-                    "  changed since your revision, and set by this write: {}",
+                    "  changed meanwhile, and set by this write: {}",
                     names.join(", ")
                 ));
             }
@@ -127,7 +154,7 @@ pub fn conflict_hints(result: &OperationResult) -> Vec<String> {
             .collect();
         if !others.is_empty() {
             lines.push(format!(
-                "  also changed since your revision, not set by this write: {}",
+                "  also changed meanwhile, not set by this write: {}",
                 others.join(", ")
             ));
         }
@@ -223,13 +250,10 @@ mod tests {
         let lines = conflict_hints(&result);
         assert_eq!(lines.len(), 4, "{lines:?}");
         assert!(lines[0].starts_with("conflict (revision_moved): to see what is there now"));
-        assert_eq!(
-            lines[1],
-            "  changed since your revision, and set by this write: Size"
-        );
+        assert_eq!(lines[1], "  changed meanwhile, and set by this write: Size");
         assert_eq!(
             lines[2],
-            "  also changed since your revision, not set by this write: Color"
+            "  also changed meanwhile, not set by this write: Color"
         );
         assert_eq!(lines[3], r#"  Size: baseline "4, 1, 2", live "8, 1, 2""#);
     }
@@ -262,6 +286,15 @@ mod tests {
             !input.to_string().contains("secret"),
             "never the script's text"
         );
+        let tests = json!({ "studio_id": "s1" });
+        assert_eq!(
+            settling_read("studio.run_tests", &tests),
+            Some(("studio.probe", json!({ "studio_id": "s1" })))
+        );
+        assert_eq!(
+            settling_read("studio.run_tests", &json!({})),
+            Some(("studio.probe", json!({})))
+        );
         assert_eq!(settling_read("sync.delete_script", &script), None);
         assert_eq!(settling_read("studio.set_properties", &json!({})), None);
     }
@@ -279,6 +312,11 @@ mod tests {
         assert_eq!(
             unknown_outcome_hint("sync.write_script", &script),
             r#"run `betterstudio op run sync.check --input '{"paths":["src/it'\''s.luau"]}'`"#
+        );
+        assert_eq!(
+            unknown_outcome_hint("studio.run_tests", &json!({ "studio_id": "s1" })),
+            "run `betterstudio op run studio.probe --input '{\"studio_id\":\"s1\"}'` and look at \
+             that Studio's mode; if it is Play, a person should press Stop in Studio"
         );
         assert_eq!(
             unknown_outcome_hint("other.change", &script),

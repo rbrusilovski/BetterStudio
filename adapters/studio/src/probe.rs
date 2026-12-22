@@ -8,6 +8,7 @@
 //! even when parts of it fail (§13.6).
 
 use std::collections::BTreeSet;
+use std::time::Instant;
 
 use betterstudio_protocol::OperationError;
 use schemars::JsonSchema;
@@ -15,16 +16,23 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::StudioAdapter;
-use crate::connection::{CallError, ServerInfo};
+use crate::connection::{CallError, Held, ServerInfo, deadline};
 use crate::contract::{ContractReport, Feature};
 use crate::errors::{self, ReplyContext};
+use crate::playtest::{COPY_PREFIX, is_fixture_copy};
 use crate::tools::StudioTool;
 
 /// The probe's Luau, compiled in (0007 rule 10: templates are versioned with the adapter).
 pub const PROBE_LUAU: &str = include_str!("../luau/probe.luau");
 
-/// The operations 1.3 offers, in the order the probe lists them.
-pub const OPERATIONS: [&str; 3] = ["studio.probe", "studio.read", "studio.set_properties"];
+/// The `studio.*` operations, in the order the probe lists them: 1.3's, then 1.9's
+/// `studio.run_tests` (decision 0013).
+pub const OPERATIONS: [&str; 4] = [
+    "studio.probe",
+    "studio.read",
+    "studio.set_properties",
+    "studio.run_tests",
+];
 
 /// One part of the probe: its value, or the error that stopped it.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -45,7 +53,8 @@ impl<T> ProbePart<T> {
         }
     }
 
-    fn err(error: OperationError) -> Self {
+    /// A part that couldn't be read, and why.
+    pub fn err(error: OperationError) -> Self {
         Self {
             value: None,
             error: Some(error),
@@ -76,6 +85,37 @@ pub struct StudioInstance {
     pub mode: Option<String>,
     /// Ready, or still starting.
     pub state: InstanceState,
+    /// The open file's name, without its folder, when Studio gives one. Not in the probe's output.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub file: Option<String>,
+    /// Whether the place is stored on Roblox, when Studio says. Not in the probe's output.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub on_roblox: Option<bool>,
+    /// Whether the Studio answered for this list. While a playtest starts it doesn't, for a second
+    /// or two, and is listed by its name alone (recorded, `playtest-overlaps-windows.json`). Not in
+    /// the probe's output.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub answers: bool,
+}
+
+impl StudioInstance {
+    /// Whether the open place is a file on this computer named like a fixture copy,
+    /// `fixture-run-<x>.rbxl` or `.rbxlx` (decision 0013 rule 3). Fails closed: a place stored on
+    /// Roblox isn't one, whatever its name, and neither is one Studio doesn't say that of.
+    pub fn has_fixture_copy_open(&self) -> bool {
+        let named = |name: &str| {
+            let name = name.to_ascii_lowercase();
+            let rest = name.strip_prefix(COPY_PREFIX).unwrap_or("");
+            ["", ".rbxl", ".rbxlx"].iter().all(|end| rest != *end)
+                && (rest.ends_with(".rbxl") || rest.ends_with(".rbxlx"))
+        };
+        // Studio names a window opened from a file after it, so the name does if `file` is gone.
+        let file = self.file.as_deref().or(self.name.as_deref());
+        self.on_roblox == Some(false) && file.is_some_and(named)
+    }
 }
 
 /// What the probe read from one Studio.
@@ -122,6 +162,15 @@ pub enum UnavailableReason {
     NoStudio,
     /// The server couldn't be reached, or the named Studio isn't connected.
     NotConnected,
+    /// No fixture copy is open, the only kind of place `studio.run_tests` plays (decision 0013
+    /// rule 3): in the named Studio, or in any when none was named. In a real game that is how it
+    /// should be, not something to fix.
+    NotAFixture,
+    /// A playtest is running there, so `studio.run_tests` can't start one (decision 0013 rule 4).
+    Playing,
+    /// The named Studio isn't answering now, as while a playtest starts or a place loads, so nobody
+    /// can say whether `studio.run_tests` could run.
+    Busy,
 }
 
 /// One operation's line in the probe.
@@ -164,6 +213,21 @@ fn status(operation: &str, reason: Option<UnavailableReason>) -> OperationStatus
     }
 }
 
+impl ProbeReport {
+    /// Adds what the named Studio's own Luau said of it. Only that shows whether the place has the
+    /// fixture's marker, so tests may turn out not to run there after all.
+    pub fn add_studio(&mut self, studio: ProbePart<StudioDetails>) {
+        let mut operations = self.operations.iter_mut();
+        if let Some(tests) = operations.find(|op| op.operation == OPERATIONS[3])
+            && matches!(tests.reason, None | Some(UnavailableReason::Playing))
+            && studio.value.as_ref().is_some_and(|s| !is_fixture_copy(s))
+        {
+            *tests = status(OPERATIONS[3], Some(UnavailableReason::NotAFixture));
+        }
+        self.studio = Some(studio);
+    }
+}
+
 /// `list_roblox_studios`'s text as instances, if it has the recorded shape.
 pub fn parse_studios(text: &str) -> Option<Vec<StudioInstance>> {
     let v: Value = serde_json::from_str(text).ok()?;
@@ -174,6 +238,8 @@ pub fn parse_studios(text: &str) -> Option<Vec<StudioInstance>> {
             let name = s.get("name").and_then(Value::as_str).map(str::to_string);
             let mode = s.get("mode").and_then(Value::as_str).map(str::to_string);
             let starting = name.is_none() || mode.as_deref() == Some("Unavailable");
+            let file = s.get("file").and_then(Value::as_str);
+            let file = file.and_then(|f| f.rsplit(['/', '\\']).next());
             Some(StudioInstance {
                 studio_id,
                 name,
@@ -183,6 +249,9 @@ pub fn parse_studios(text: &str) -> Option<Vec<StudioInstance>> {
                 } else {
                     InstanceState::Ready
                 },
+                file: file.map(str::to_string),
+                on_roblox: s.get("persistedToCloud").and_then(Value::as_bool),
+                answers: s.get("responsive").and_then(Value::as_bool) != Some(false),
             })
         })
         .collect()
@@ -191,6 +260,20 @@ pub fn parse_studios(text: &str) -> Option<Vec<StudioInstance>> {
 impl StudioAdapter {
     /// Runs the capability probe. Never fails as a whole: each part carries its own error.
     pub async fn probe(&self, studio_id: Option<&str>) -> ProbeReport {
+        let mut report = self.probe_without_luau(studio_id).await;
+        if let Some(id) = studio_id
+            && report.studio.is_none()
+        {
+            report.add_studio(self.studio_details(id).await);
+        }
+        report
+    }
+
+    /// [`Self::probe`] but for the one call that runs Luau, which reads the named Studio's build,
+    /// place and marker, and which the daemon makes in that Studio's turn (decision 0014 rule 4).
+    /// `studio` is left out when that call is still to be made ([`Self::studio_details`], then
+    /// [`ProbeReport::add_studio`]); when there is no use in making it, it says why.
+    pub async fn probe_without_luau(&self, studio_id: Option<&str>) -> ProbeReport {
         let connection = self.connection();
         let server = match connection.server_info().await {
             Ok(info) => info,
@@ -202,7 +285,7 @@ impl StudioAdapter {
         };
 
         let instances = if contract.allows(Feature::ProbeInstances) {
-            self.list_instances().await
+            self.list_instances(studio_id).await
         } else {
             ProbePart::err(errors::feature_off(Feature::ProbeInstances, &contract))
         };
@@ -210,20 +293,16 @@ impl StudioAdapter {
             .value
             .as_ref()
             .map(|list| list.iter().map(|s| s.studio_id.clone()).collect());
-        if let Some(listed) = &listed {
-            self.revisions().retain_studios(listed);
-        }
 
         let studio = match studio_id {
-            None => None,
             Some(id) if listed.as_ref().is_some_and(|l| !l.contains(id)) => {
-                self.revisions().drop_studio(id);
                 Some(ProbePart::err(errors::studio_not_listed(id)))
             }
             Some(_) if !contract.allows(Feature::ProbeBuild) => Some(ProbePart::err(
                 errors::feature_off(Feature::ProbeBuild, &contract),
             )),
-            Some(id) => Some(self.studio_details(id).await),
+            // Nothing was asked about one Studio, or its details are still to be read.
+            _ => None,
         };
 
         let probe_reason =
@@ -244,10 +323,30 @@ impl StudioAdapter {
                 }
             }
         };
+        let tests_reason = studio_reason(Feature::RunTests).or_else(|| {
+            // The Studios a test run could be asked for: the named one, or every one listed.
+            let listed = instances.value.as_deref().unwrap_or_default();
+            let asked = |s: &&StudioInstance| studio_id.is_none_or(|id| s.studio_id == id);
+            let copies: Vec<&StudioInstance> = listed
+                .iter()
+                .filter(asked)
+                .filter(|s| s.has_fixture_copy_open())
+                .collect();
+            if studio_id.is_some() && listed.iter().filter(asked).any(|s| !s.answers) {
+                Some(UnavailableReason::Busy)
+            } else if copies.is_empty() {
+                Some(UnavailableReason::NotAFixture)
+            } else if copies.iter().any(|s| s.mode.as_deref() == Some("Edit")) {
+                None
+            } else {
+                Some(UnavailableReason::Playing)
+            }
+        });
         let operations = vec![
             status(OPERATIONS[0], probe_reason),
             status(OPERATIONS[1], studio_reason(Feature::Read)),
             status(OPERATIONS[2], studio_reason(Feature::SetProperties)),
+            status(OPERATIONS[3], tests_reason),
         ];
 
         ProbeReport {
@@ -279,47 +378,99 @@ impl StudioAdapter {
         }
     }
 
-    async fn list_instances(&self) -> ProbePart<Vec<StudioInstance>> {
-        let tool = StudioTool::ListRobloxStudios;
-        let reply = match self.connection().call(tool, Map::new()).await {
-            Ok(r) => r,
-            Err(e) => return ProbePart::err(errors::from_call_error(&e)),
+    /// The open Studios, from `list_roblox_studios`. Asked about one Studio (`wanted`), it waits
+    /// for a server process that has just started to see it (decision 0010 rule 11): until then,
+    /// the list is empty or leaves it out. It waits as long again for a Studio that is listed but
+    /// doesn't answer, as while a playtest starts: until it does, its mode isn't known.
+    pub(crate) async fn list_instances(
+        &self,
+        wanted: Option<&str>,
+    ) -> ProbePart<Vec<StudioInstance>> {
+        let Some(studio_id) = wanted else {
+            return self.list_once().await;
         };
-        if let Some(e) = errors::from_reply(tool, &reply, ReplyContext::default()) {
-            return ProbePart::err(e);
+        if let Err(e) = self.connection().attach(studio_id).await {
+            return ProbePart::err(errors::from_call_error(&e));
         }
-        match parse_studios(&reply.text) {
-            Some(list) => ProbePart::ok(list),
-            None => ProbePart::err(errors::unexpected_reply(tool, &reply, "a list of Studios")),
+        let config = self.connection().config();
+        let until = Instant::now() + config.attach_wait;
+        loop {
+            let listed = self.list_once().await;
+            let silent = listed
+                .value
+                .iter()
+                .flatten()
+                .any(|s| s.studio_id == studio_id && !s.answers);
+            let needed = config.attach_poll + config.min_call_time;
+            let time_left = deadline::time_left().is_none_or(|left| left >= needed);
+            if !silent || !time_left || Instant::now() + config.attach_poll >= until {
+                return listed;
+            }
+            tokio::time::sleep(config.attach_poll).await;
         }
     }
 
-    async fn studio_details(&self, studio_id: &str) -> ProbePart<StudioDetails> {
+    /// One `list_roblox_studios`. The baselines of every Studio that isn't in it are dropped (0007
+    /// rule 6), unless the list may only have missed it: a list can be older than another agent's
+    /// read (decision 0014 rule 3), or older than Studio's attaching to a new server (decision 0010
+    /// rule 11).
+    async fn list_once(&self) -> ProbePart<Vec<StudioInstance>> {
+        let tool = StudioTool::ListRobloxStudios;
+        let answer = match self.connection().call(tool, Map::new()).await {
+            Ok(answer) => answer,
+            Err(e) => return ProbePart::err(errors::from_call_error(&e)),
+        };
+        let reply = &answer.reply;
+        if let Some(e) = errors::from_reply(tool, reply, ReplyContext::default()) {
+            return ProbePart::err(e);
+        }
+        let Some(list) = parse_studios(&reply.text) else {
+            return ProbePart::err(errors::unexpected_reply(tool, reply, "a list of Studios"));
+        };
+        self.revisions().retain_studios(|sid| {
+            list.iter().any(|s| s.studio_id == sid) || answer.may_have_missed(sid)
+        });
+        for studio in list.iter().filter(|s| s.mode.as_deref() == Some("Edit")) {
+            self.forget_left_running(&studio.studio_id, answer.asked);
+        }
+        ProbePart::ok(list)
+    }
+
+    /// One Studio's build, place and fixture marker, through one `execute_luau` call in Edit.
+    pub async fn studio_details(&self, studio_id: &str) -> ProbePart<StudioDetails> {
+        self.details_as(None, studio_id).await
+    }
+
+    /// [`Self::studio_details`], for whoever `held` that Studio, or else beside everyone's calls.
+    pub(crate) async fn details_as(
+        &self,
+        held: Option<&Held<'_>>,
+        studio_id: &str,
+    ) -> ProbePart<StudioDetails> {
         let tool = StudioTool::ExecuteLuau;
         let args = Map::from_iter([
             ("studio_id".to_string(), json!(studio_id)),
             ("datamodel_type".to_string(), json!("Edit")),
             ("code".to_string(), json!(PROBE_LUAU)),
         ]);
-        let reply = match self.connection().call(tool, args).await {
-            Ok(r) => r,
+        let answer = match self.connection().call_as(held, tool, args).await {
+            Ok(answer) => answer,
             Err(e) => return ProbePart::err(errors::from_call_error(&e)),
         };
+        let reply = &answer.reply;
         let cx = ReplyContext {
             studio_id: Some(studio_id),
             path: None,
         };
-        if let Some(e) = errors::from_reply(tool, &reply, cx) {
-            if errors::studio_gone(errors::reply_kind(&reply)) {
-                self.revisions().drop_studio(studio_id);
-            }
+        if let Some(e) = errors::from_reply(tool, reply, cx) {
+            self.drop_if_gone(&answer, studio_id);
             return ProbePart::err(e);
         }
         let parsed: Option<Map<String, Value>> = serde_json::from_str(&reply.text).ok();
         let Some(v) = parsed.filter(|v| v.get("template") == Some(&json!("probe/1"))) else {
             return ProbePart::err(errors::unexpected_reply(
                 tool,
-                &reply,
+                reply,
                 "the probe template's answer",
             ));
         };
@@ -338,6 +489,44 @@ impl StudioAdapter {
 mod tests {
     use super::*;
 
+    /// Decision 0013 rule 3: which place's code may be played. When in doubt, it isn't.
+    #[test]
+    fn only_a_local_file_named_like_a_copy_is_a_fixture_copy() {
+        let open = |file: Option<&str>, name: Option<&str>, on_roblox: Option<bool>| {
+            let studio = StudioInstance {
+                studio_id: "s".into(),
+                name: name.map(str::to_string),
+                mode: Some("Edit".into()),
+                state: InstanceState::Ready,
+                file: file.map(str::to_string),
+                on_roblox,
+                answers: true,
+            };
+            studio.has_fixture_copy_open()
+        };
+        let local = Some(false);
+        assert!(open(Some("fixture-run-a.rbxlx"), None, local));
+        assert!(open(Some("Fixture-Run-a.RBXL"), None, local));
+        assert!(open(None, Some("fixture-run-a.rbxlx"), local));
+        // Stored on Roblox, or Studio doesn't say.
+        assert!(!open(Some("fixture-run-a.rbxlx"), None, Some(true)));
+        assert!(!open(Some("fixture-run-a.rbxlx"), None, None));
+        // The original, a game, a name that isn't a file's, and a name with nothing in it.
+        for name in [
+            "fixture-place.rbxlx",
+            "MyGame.rbxl",
+            "fixture-run-a",
+            "fixture-run-.rbxlx",
+            "my-fixture-run-a.rbxlx",
+        ] {
+            assert!(
+                !open(Some(name), Some("fixture-run-a.rbxlx"), local),
+                "{name}"
+            );
+        }
+        assert!(!open(None, None, local));
+    }
+
     #[test]
     fn recorded_lists_parse() {
         let one = r#"{"studios":[{"id":"<studio-id-1>","mode":"Edit","name":"Place1","persistedToCloud":false,"state":"- Current Studio Mode: Edit"}]}"#;
@@ -351,6 +540,21 @@ mod tests {
             InstanceState::Starting
         );
         assert_eq!(parse_studios(r#"{"studios":[]}"#).unwrap(), []);
+        // A window opened from a file says so (recorded on both systems).
+        let file = r#"{"studios":[{"file":"C:\\x\\fixture-run-19.rbxlx","id":"<studio-id-1>","mode":"Edit","name":"fixture-run-19.rbxlx","persistedToCloud":false}]}"#;
+        let copy = &parse_studios(file).unwrap()[0];
+        assert_eq!(copy.file.as_deref(), Some("fixture-run-19.rbxlx"));
+        assert_eq!(copy.on_roblox, Some(false));
+        assert!(copy.answers);
+        let shown = serde_json::to_value(copy).unwrap();
+        for internal in ["file", "on_roblox", "answers"] {
+            assert!(shown.get(internal).is_none(), "{shown}");
+        }
+        // The same window while a playtest starts: it may well be a copy, and nothing says so.
+        let silent = r#"{"studios":[{"id":"<studio-id-1>","name":"fixture-run-19.rbxlx","responsive":false}]}"#;
+        let silent = &parse_studios(silent).unwrap()[0];
+        assert!(!silent.answers);
+        assert!(!silent.has_fixture_copy_open());
         assert_eq!(parse_studios("not json"), None);
         assert_eq!(parse_studios(r#"{"studios":[{"name":"x"}]}"#), None);
     }

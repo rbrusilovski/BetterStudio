@@ -3,6 +3,7 @@
 //!
 //! Each module's tests run with `cargo test -p betterstudio-adapter-studio --locked <module>::`.
 
+mod agents;
 mod attach;
 mod connection;
 mod contract;
@@ -10,10 +11,12 @@ mod fake;
 mod fake_restart;
 mod fake_sync;
 mod in_doubt;
+mod playtest;
 mod probe;
 mod read;
 mod recovery;
 mod revisions;
 mod scripts;
+mod side_by_side;
 mod support;
 mod write;

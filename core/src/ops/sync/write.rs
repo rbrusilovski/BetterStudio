@@ -6,8 +6,9 @@
 //! `expected_revision`; check Studio's copy doesn't differ from the file (unless it is merely
 //! behind a write this daemon made); a dry run stops here; write through a temporary file and a
 //! rename; then read Studio back every 250 ms until it has the new text or `wait_seconds` pass,
-//! and check the script is integrated. The file check, the Studio check and the rename run under
-//! the project's write lock; the wait runs outside it. BetterStudio never writes the script's
+//! and check the script is integrated. The file check, the Studio check and the rename run in the
+//! file's turn, one write at a time per file (decision 0014 rule 9); the wait runs outside it, and
+//! ends when another write replaces the file (rule 10). BetterStudio never writes the script's
 //! source into Studio itself, never calls `execute_luau`, and never marks a change `verified`.
 
 use std::time::{Duration, Instant, SystemTime};
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 use betterstudio_adapter_filesystem::revision::{normalise_for_compare, normalised_digest};
 use betterstudio_adapter_filesystem::{
     Comparison, FileMapping, MappedScript, Mapping, RootCheck, WriteError, WriteOutcome, compare,
-    prepare_write, studio_text_revision,
+    file_revision, prepare_write, studio_text_revision,
 };
 use betterstudio_adapter_studio::ScriptSource;
 use betterstudio_adapter_studio::errors;
@@ -30,10 +31,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::memory::{Prior, Seen, Written};
-use super::scripts::{Readback, behind, code_name};
+use super::scripts::{Readback, behind, code_name, read_relative};
 use crate::ops::studio::StudioHost;
 use crate::permissions::FILE_KIND;
 use crate::registry::{Context, Handler, OperationInfo, Outcome};
+use crate::turns::NoTurn;
 
 /// `sync.write_script`'s deadline before its wait (decision 0010 rule 16): its deadline is this
 /// plus `wait_seconds`.
@@ -41,6 +43,10 @@ const BASE_DEADLINE: Duration = Duration::from_secs(25);
 
 /// The most the Studio check before the write may take (decision 0010 rule 16).
 const STUDIO_CHECK_TIME: Duration = Duration::from_secs(10);
+
+/// The most a write waits for its file's turn (decision 0014 rule 9): as long as the one before it
+/// may take to check Studio.
+const FILE_TURN_TIME: Duration = STUDIO_CHECK_TIME;
 
 /// How often Studio is read back while waiting (0009 rule 9).
 pub const POLL: Duration = Duration::from_millis(250);
@@ -97,7 +103,8 @@ pub struct WriteScriptOutput {
     /// How far the change got: `planned`, `written`, `synced`, `integrated` or `unknown`.
     pub state: ChangeState,
     /// Why it stopped there: `disabled`, `wrong_class` or `wrong_run_context` (synced, not
-    /// integrated); `not_synced_yet`, `no_studio_chosen` or an error code (written).
+    /// integrated); `not_synced_yet`, `file_changed` (the file was changed again before Studio got
+    /// this text), `no_studio_chosen` or an error code (written).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Whether Studio's copy was checked before the write.
@@ -123,8 +130,12 @@ impl Handler for SyncWriteScript {
                           The change reports how far it got: written (on disk; Studio hasn't got \
                           it: partially_applied with timeout, run sync.check later), synced \
                           (Studio's source matches, read back) or integrated (synced, in place, \
-                          right class, enabled). A conflict is stale_revision and writes \
-                          nothing; its details say why and name the read that settles it. Get \
+                          right class, enabled). A conflict is stale_revision: with failed, \
+                          nothing was written; with partially_applied, the file was written, and \
+                          then someone changed it or Studio's copy. Its details say why and name \
+                          the read that settles it. Writes to one file go one \
+                          at a time: this waits its turn, at most 10 s, then is failed with \
+                          timeout (reason file_turn), nothing written: send it again. Get \
                           the revision from sync.check first; leave it out only to create a new \
                           file. When Studio's copy differs (someone edited it in Studio), read \
                           both sides with sync.read_script and write the text you choose with \
@@ -202,8 +213,11 @@ impl SyncWriteScript {
 
         let host = ctx.daemon().studio();
         let memory = ctx.daemon().scripts();
-        let lock = memory.write_lock(project_id);
-        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let arrived = Instant::now();
+        let until = crate::deadline::turn_ends_within(FILE_TURN_TIME);
+        let turn = memory
+            .file_turn(project_id, &resolved.relative, until)
+            .map_err(|why| no_file_turn(why, &resource, arrived.elapsed()))?;
 
         // Step 2: the file check.
         let expected = ctx.request().expected_revision.as_ref();
@@ -311,6 +325,15 @@ impl SyncWriteScript {
                         Readback::Missing => {
                             (true, behind(pending.as_ref(), before.as_ref(), None))
                         }
+                        // BetterStudio had Studio for something else all that time, such as a
+                        // test run (decision 0013 rule 4). That isn't a Studio that can't be
+                        // reached, which doesn't stop a write (0009 rule 9).
+                        Readback::Failed(err) if errors::never_asked(&err) => {
+                            return Ok(report.studio_unread(OperationError {
+                                resource: Some(resource.clone()),
+                                ..errors::no_turn_to_check()
+                            }));
+                        }
                         Readback::Failed(err) => {
                             warnings.push(Warning {
                         message: format!(
@@ -341,7 +364,7 @@ impl SyncWriteScript {
             return Ok(outcome);
         }
 
-        // Step 5: the write, still under the lock.
+        // Step 5: the write, still in the file's turn.
         let after = match prepared.commit(roots, &input.content) {
             Err(err) => return Ok(refusal.refused(kind, &err)),
             Ok(WriteOutcome::Unknown { reason, .. }) => {
@@ -363,9 +386,9 @@ impl SyncWriteScript {
         };
         let written = Written::new(after.clone(), carried, replaced);
         memory.record_write(project_id, &path, written.clone());
-        drop(guard);
+        drop(turn);
 
-        // Step 6: wait for Studio, outside the lock.
+        // Step 6: wait for Studio, outside the turn.
         let remember = |state: ChangeState, reason: Option<&str>| {
             memory.observe(
                 project_id,
@@ -402,6 +425,9 @@ impl SyncWriteScript {
                     if compare(input.content.as_bytes(), &source.source) == Comparison::Matches {
                         break Waited::Synced(source);
                     }
+                    if let Some(err) = replaced_since(roots, &report, &after) {
+                        break Waited::Replaced(err);
+                    }
                     if !behind(Some(&written), Some(&after), Some(&source.source)) {
                         break Waited::Failed(
                             report
@@ -419,7 +445,12 @@ impl SyncWriteScript {
                         );
                     }
                 }
-                Readback::Missing => {}
+                // Studio doesn't have a new file's script until the sync tool delivers it.
+                Readback::Missing => {
+                    if let Some(err) = replaced_since(roots, &report, &after) {
+                        break Waited::Replaced(err);
+                    }
+                }
                 // The server timed out or its connection broke: the next poll starts a new one
                 // and the wait goes on (decision 0010 rule 15). A Studio reply, such as its
                 // `studio_id` answering "not connected" (the place closed), ends it.
@@ -427,6 +458,9 @@ impl SyncWriteScript {
                 Readback::Failed(err) => break Waited::Failed(err),
             }
             if started >= deadline {
+                if let Some(err) = replaced_since(roots, &report, &after) {
+                    break Waited::Replaced(err);
+                }
                 break Waited::Failed(OperationError {
                     code: ErrorCode::Timeout,
                     message: format!(
@@ -461,6 +495,12 @@ impl SyncWriteScript {
                 }
                 outcome
             }
+            Waited::Replaced(err) => {
+                // Nothing is remembered: what the file reached since is the later write's to say.
+                let mut outcome = report.written(&after, "file_changed", studio_checked);
+                outcome.errors.push(err);
+                outcome
+            }
             Waited::Failed(err) => {
                 let reason = if err.code == ErrorCode::Timeout {
                     "not_synced_yet".to_string()
@@ -481,14 +521,72 @@ impl SyncWriteScript {
 /// Step 3's read of Studio's copy, given at most [`STUDIO_CHECK_TIME`] (decision 0010 rule 16).
 fn studio_check(host: &StudioHost, studio_id: &str, studio_path: &str) -> Readback {
     crate::deadline::within(Instant::now() + STUDIO_CHECK_TIME, || {
-        Readback::read(host, studio_id, studio_path)
+        Readback::read_through(host, studio_id, studio_path)
     })
 }
 
 /// How the wait ended.
 enum Waited {
     Synced(Box<ScriptSource>),
+    /// Another write replaced the file before Studio got this one (decision 0014 rule 10).
+    Replaced(OperationError),
     Failed(OperationError),
+}
+
+/// The conflict of a write that left the file at `after` when the file has moved on since: another
+/// agent wrote it, or the sync tool saved a person's edit in Studio. This write's text will never
+/// reach Studio, so there is nothing left to wait for (decision 0014 rule 10). `None` while the
+/// file still is what this write left, or can't be read.
+fn replaced_since(
+    roots: &crate::paths::ProjectRoots,
+    report: &Report,
+    after: &Revision,
+) -> Option<OperationError> {
+    let now = read_relative(roots, &report.path).ok()?;
+    let now = now.as_deref().map(file_revision);
+    (now.as_ref() != Some(after)).then(|| {
+        report
+            .script_report(ConflictReason::FileChanged, None)
+            .with_cause("while_waiting")
+            .with_expected(Some(after.clone()))
+            .with_current(now)
+            .into_error(
+                "the file was written, and then changed again before Studio got this text, so \
+                 Studio gets the later one: another agent wrote the file, or the sync tool saved \
+                 an edit made in Studio. Read both sides (sync.read_script) before writing again",
+            )
+    })
+}
+
+/// A write whose file's turn didn't come (decision 0014 rule 9): nothing was written.
+fn no_file_turn(why: NoTurn, resource: &ResourceRef, waited: Duration) -> OperationError {
+    let (code, message) = match why {
+        NoTurn::TimedOut => (
+            ErrorCode::Timeout,
+            format!(
+                "another write to this file was still running after {:.1} s, so this one was \
+                 never made: writes to one file go one at a time. Check the file (sync.check), \
+                 then send it again",
+                waited.as_secs_f64()
+            ),
+        ),
+        NoTurn::Closed => (
+            ErrorCode::NotConnected,
+            "the daemon is stopping, so this write, still waiting for its file's turn, was never \
+             made; start the daemon again, check the file (sync.check), then send it again"
+                .to_string(),
+        ),
+    };
+    OperationError {
+        code,
+        message,
+        resource: Some(resource.clone()),
+        details: Some(json!({
+            "reason": "file_turn",
+            "waited_ms": waited.as_millis() as u64,
+        })),
+        retriable: true,
+    }
 }
 
 /// Whether a synced script is integrated: its state and, when not, why (0009 rule 8).

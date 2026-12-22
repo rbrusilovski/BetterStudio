@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
+use betterstudio_adapter_studio::AgentRevisions;
 use betterstudio_protocol::{
     AccessLevel, ErrorCode, OperationError, ProjectId, ResourceRef, SessionId,
 };
@@ -35,6 +36,7 @@ pub struct Session {
     scope: Vec<ResourceRef>,
     client: ClientInfo,
     started: SystemTime,
+    revisions: AgentRevisions,
 }
 
 impl Session {
@@ -72,6 +74,12 @@ impl Session {
     /// When it was opened.
     pub fn started(&self) -> SystemTime {
         self.started
+    }
+
+    /// The last revision of each Studio instance this session was given: its own baseline (spec
+    /// §23, decision 0014 rule 6). The Studio adapter fills it and compares with it.
+    pub fn revisions(&self) -> &AgentRevisions {
+        &self.revisions
     }
 }
 
@@ -202,6 +210,7 @@ impl SessionTable {
             scope,
             client,
             started: SystemTime::now(),
+            revisions: AgentRevisions::new(),
         });
         inner
             .sessions
@@ -227,6 +236,19 @@ impl SessionTable {
     /// How many sessions are open.
     pub fn len(&self) -> usize {
         self.lock().sessions.len()
+    }
+
+    /// Who opened each open session and the access it was granted, sorted by name, version and
+    /// access. The names are the clients' own words (decision 0013 rule 8).
+    pub fn clients(&self) -> Vec<(ClientInfo, AccessLevel)> {
+        let mut clients: Vec<_> = self
+            .lock()
+            .sessions
+            .values()
+            .map(|session| (session.client.clone(), session.access))
+            .collect();
+        clients.sort_by(|(a, x), (b, y)| (&a.name, &a.version, x).cmp(&(&b.name, &b.version, y)));
+        clients
     }
 
     /// Whether no session is open.

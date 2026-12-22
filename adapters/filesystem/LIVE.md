@@ -6,6 +6,8 @@ The by-hand check for roadmap 1.6 (plan stage 6): BetterStudio writes a script f
 
 BetterStudio never installs, starts or stops Script Sync or Rojo, never writes a script's text into Studio itself (no `execute_luau` for scripts), and never reports a script change as `verified`: the furthest it goes is `integrated`. If any result in this run says `verified` for a script, that is a bug: note the step.
 
+> **Needs Studio 0.751.0.7511598 or newer, restarted once after its update.** An older Studio's MCP tools don't match what BetterStudio was built against, so it turns off reading what Studio holds. `betterstudio doctor` shows it: `studio.read` isn't ready.
+
 ## Before you start
 
 1. **Install the CLI** from this branch, at the repo root: `cargo install --path sdk/cli --locked` (or build with `cargo build -p betterstudio-cli --locked` and use `<repo>/target/debug/betterstudio` wherever this page says `betterstudio`). Check with `betterstudio --version`.
@@ -74,7 +76,7 @@ run s0 betterstudio op run studio.probe --input "@probe.json" --json
 | 3 | The write, below | **0** | `status` `"succeeded"`, `acknowledgement` `"readback"`, one change `{kind: "modified", state: "integrated"}` on resource `{"kind":"file","id":"scripts/ServerScriptService/FixtureDoorLogic.luau"}`, `output.state` `"integrated"`, `output.studio_checked` `true`, and `revision_after` equal to `output.revision`. **In Studio**, open FixtureDoorLogic: its last line is `-- BetterStudio live check`. |
 | 4 | The conflict, below | **6** | `status` `"failed"`, `errors[0].code` `"stale_revision"`, `details.current_revision` differs from `details.expected_revision`, and the change is `planned`. The file is unchanged by BetterStudio: the two `shasum` lines are equal and the file still ends with your Studio line. |
 | 5 | Sync stopped, below | **4** at 5b | 5b: `status` `"partially_applied"`, `errors[0].code` `"timeout"` with `retriable` `true`, change `state` `"written"`, `output.state` `"written"` with `reason` `"not_synced_yet"`, `acknowledgement` `"destination"`. It takes about 10 seconds (the default `wait_seconds`). 5c (exit 0): `FixtureDoorLogic.luau` is `"written"` with `reason` `"not_synced_yet"`. 5e (exit 0): `"integrated"` again. |
-| 6 | Claude Code, below | n/a | Claude Code lists five BetterStudio tools, checks sync with `project`, changes the script with `script_change`, and reports the states BetterStudio returned. |
+| 6 | Claude Code, below | n/a | Claude Code lists six BetterStudio tools, checks sync with `project`, changes the script with `script_change`, and reports the states BetterStudio returned. |
 | Q | The three `script_read` questions, below | **0** expected | Record what each shows, whatever the exit code: these answer open questions rather than check a known result. |
 | 7 | Clean-up, below | **0** at 7c | Nothing left running; the copy closed without saving. |
 
@@ -124,7 +126,7 @@ Script Sync took about 0.7 seconds to deliver a saved file in the diagnostic (D6
    claude mcp add --transport stdio betterstudio -- betterstudio mcp --project /tmp/bs-live-sync
    ```
 
-2. Start a **new** Claude Code session in `/tmp/bs-live-sync` (`claude`). `/mcp` lists `betterstudio` as connected, with five tools: `project`, `scene_read`, `scene_change`, `script_change` and `describe_operation`.
+2. Start a **new** Claude Code session in `/tmp/bs-live-sync` (`claude`). `/mcp` lists `betterstudio` as connected, with six tools: `project`, `scene_read`, `scene_change`, `script_change`, `test_run` and `describe_operation`.
 3. Give it these three prompts, one at a time, approving its BetterStudio tool calls when asked:
    1. "Check BetterStudio's script sync for this project."
       Expect: a `project` call with `sync.check` (perhaps `sync.status` first); it reports FixtureDoorLogic and FixtureDoor `integrated` and UnitTestRunner `synced` because it is disabled.

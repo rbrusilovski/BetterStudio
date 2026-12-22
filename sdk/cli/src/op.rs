@@ -216,7 +216,8 @@ pub fn deadline_text(d: &OperationDescriptor) -> String {
         .unwrap_or_default()
 }
 
-/// Reads `--input`: a JSON object, `@file`, or `@-` for stdin; `{}` when absent.
+/// Reads `--input`: a JSON object, `@file`, or `@-` for stdin; `{}` when absent. A byte-order mark
+/// at the start is skipped: Windows PowerShell 5.1 writes one into a UTF-8 file.
 fn read_input(given: Option<&str>) -> Result<Value, FrontDoorError> {
     let Some(given) = given else {
         return Ok(json!({}));
@@ -234,7 +235,8 @@ fn read_input(given: Option<&str>) -> Result<Value, FrontDoorError> {
         })?,
         None => given.to_string(),
     };
-    let value: Value = serde_json::from_str(&text)
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let value: Value = serde_json::from_str(text)
         .map_err(|err| FrontDoorError::invalid(format!("--input isn't valid JSON: {err}")))?;
     if !value.is_object() {
         return Err(FrontDoorError::invalid("--input must be a JSON object"));
@@ -313,11 +315,7 @@ async fn run_inner(out: Output, args: RunArgs) -> Result<u8, FrontDoorError> {
             FrontDoorError::after_sending(&err, &args.name, &invocation.input, changing)
         })?;
     let hint = matches!(filled, Filled::FromChoice(_))
-        && raw
-            .result
-            .errors
-            .first()
-            .is_some_and(|e| e.code == ErrorCode::NotConnected);
+        && raw.result.errors.first().is_some_and(studio::is_gone);
     print_result(out, &raw, Some(granted), hint);
     Ok(exit::exit_code(&raw.result))
 }

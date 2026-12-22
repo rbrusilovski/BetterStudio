@@ -84,6 +84,6 @@
 - [ ] Evidence committed by the boss, scrubbed
 - [ ] Studio and OS versions and the commit recorded
 
-**Status:** [~] NOT RUN — Rik's call 2026-12-16: go ahead without it; Tay's results to follow (steps in the project's live-runs/1.6-windows-steps-for-Tay.md).
+**Status:** [~] NOT RUN — Rik's call 2026-12-16: go ahead without it; Tay's results to follow (steps in the project's live-runs/1.6-windows-steps-for-Tay.md). It was blocked from 2026-12-20: Studio 0.751.0.7511598 requires `datamodel_type` in `inspect_instance` and `script_read`, which BetterStudio didn't send, so `sync/script_readback` was off and no script write could be confirmed ([PR #20](https://github.com/rbrusilovski/BetterStudio/pull/20)). PR 24 sends it, so the run can go ahead.
 
 **Notes:**

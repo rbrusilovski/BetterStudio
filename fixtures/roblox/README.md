@@ -6,7 +6,8 @@ place through Studio (roadmap 0.6). Its uses so far:
 - re-running the 0.2 Studio bridge spike on Windows, and the reload test for `uniqueId` (decision 0001, rule 7);
 - the first tests of 1.3 (decision 0001, rule 8): a Windows smoke run, check-then-write atomicity, undo cost,
   offline behaviour, and player-input tools in a playtest;
-- the read, edit and test loop, which needs a place with real scripts and unit tests.
+- the read, edit and test loop, which needs a place with real scripts and unit tests: `studio.run_tests` (1.9, decision
+  0013) plays a copy of this place and runs them.
 
 Tests run only in fixture places (decision 0001, R28). `Workspace.BetterStudioFixture` is a `StringValue` that marks
 the place and names its version, `fixture-place/1`. Any change to the place's contents gets a new version.
@@ -89,7 +90,11 @@ PLACE_NAME=fixture-run-a node fixture-check.mjs
 
 ## Run the unit tests
 
-On a copy, in a playtest:
+The short way, once a folder is connected to the copy with `betterstudio connect` (roadmap 1.9; see
+[`sdk/cli/LIVE-LOOP.md`](../../sdk/cli/LIVE-LOOP.md)): `betterstudio op run studio.run_tests --write`. It starts a
+playtest, runs the five tests and stops it. Exit 0 means they all passed, 9 that they didn't.
+
+By hand, on a copy, in a playtest:
 
 1. Start a playtest (Studio MCP `start_stop_play`, or Play).
 2. On the server, run the manifest's `unit_tests.run` (Studio MCP `execute_luau` with `datamodel_type: "Server"`):
@@ -131,3 +136,9 @@ adds `TestService.LuauLSP_Settings`. Tests should ignore what they didn't expect
 Change the build script, the manifest and the table above together, and give the place a new version: the build
 script's `FIXTURE_VERSION`, and the manifest's `fixture` and `marker.value`. Then rebuild, check, and commit the new
 `.rbxlx` in its own commit labelled mechanical.
+
+The unit-test runner is also part of an operation: `studio.run_tests` calls `ServerStorage.UnitTest.RunUnitTest` with a
+time limit for each test, takes `run`, `passed` and `failed` from what it returns, and reads its `[PASS]`, `[FAIL]` and
+`[TIMEOUT]` lines. If you move it or change any of that, change `adapters/studio/luau/run_tests.luau` with it. Only the
+live check notices when the two disagree (`live_run_tests` in `adapters/studio/tests/live.rs`): CI's fake Studio writes
+those lines itself.

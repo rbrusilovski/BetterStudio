@@ -1,6 +1,7 @@
-//! The MCP server's one daemon session (decision 0008 rule 12, as decision 0010 rule 19 amends
-//! it): opened at start, starting the daemon if none answers, and opened again on the next call
-//! after the connection broke. A new session has a new session ID and baseline.
+//! The MCP server's one daemon session (decision 0008 rule 12, as decisions 0010 rule 19 and 0013
+//! rules 8 and 10 amend it): opened once `initialize` is answered, in the agent client's name,
+//! starting the daemon if none answers, and opened again on the next call after the connection
+//! broke. A new session has a new session ID and baseline.
 //!
 //! **Sending again.** A read-only call or a dry run whose connection broke before any answer is
 //! sent once more on a new session. A changing call is sent with an idempotency key (the
@@ -15,18 +16,19 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use betterstudio_protocol::channel::{Address, KEY_STILL_RUNNING};
+use betterstudio_protocol::channel::{Address, ClientName, KEY_STILL_RUNNING};
 use betterstudio_protocol::{
     AccessLevel, ErrorCode, IdempotencyKey, OperationDescriptor, OperationList, SideEffects, Status,
 };
 use betterstudio_sdk::client::{Client, ClientError, RawResult};
 use betterstudio_sdk::frontdoor::{FrontDoorError, Invocation, exit, read_timeout, readback};
+use rmcp::model::Implementation;
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
-use super::note;
+use super::{note, tools};
 use crate::daemon::{address, ensure_session};
 use crate::op::{find, list_in_session};
-use crate::output::client_name;
 
 /// The most new sessions one changing call opens to find out what happened to it (decision
 /// 0010 rule 19).
@@ -44,8 +46,14 @@ const STILL_RUNNING_WAIT: Duration = Duration::from_secs(1);
 pub struct Daemon {
     folder: PathBuf,
     access: AccessLevel,
+    /// Who the session's `hello` says is connecting: the agent client (decision 0013 rule 8).
+    agent: ClientName,
     client: Option<Client>,
+    /// Whether a session was open before: the next one replaces it.
+    opened: bool,
     operations: Vec<OperationDescriptor>,
+    /// The same, for whoever must not wait for a call to end ([`Daemon::listed`]).
+    listed: watch::Sender<Vec<OperationDescriptor>>,
     /// Tests only: a scripted daemon's address, used instead of the user's.
     #[cfg(test)]
     address: Option<Address>,
@@ -60,13 +68,21 @@ impl Daemon {
         Self {
             folder,
             access,
+            agent: agent_name(None),
             client: None,
+            opened: false,
             operations: Vec::new(),
+            listed: watch::Sender::new(Vec::new()),
             #[cfg(test)]
             address: None,
             #[cfg(test)]
             wait: None,
         }
+    }
+
+    /// Names the agent client for the next session's `hello`. An open session keeps its name.
+    pub fn set_agent(&mut self, agent: ClientName) {
+        self.agent = agent;
     }
 
     /// The operations `daemon.operations` listed when the session last opened (or was
@@ -75,9 +91,19 @@ impl Daemon {
         &self.operations
     }
 
+    /// [`Self::operations`], to read without holding this session.
+    pub fn listed(&self) -> watch::Receiver<Vec<OperationDescriptor>> {
+        self.listed.subscribe()
+    }
+
+    fn keep(&mut self, operations: Vec<OperationDescriptor>) {
+        self.listed.send_replace(operations.clone());
+        self.operations = operations;
+    }
+
     /// The open session, opening one if there is none or the old one's connection broke: starts
-    /// the daemon if nothing answers (decision 0008 rules 7 and 12), sends the `hello` and lists
-    /// the operations.
+    /// the daemon if nothing answers (decision 0008 rules 7 and 12), sends the `hello` (which says
+    /// so when the session replaces one, decision 0014 rule 11) and lists the operations.
     pub async fn connect(&mut self) -> Result<&mut Client, FrontDoorError> {
         if self
             .client
@@ -88,8 +114,18 @@ impl Daemon {
         }
         if self.client.is_none() {
             let address = self.address().await?;
-            let (mut client, started) =
-                ensure_session(&address, &self.folder, self.access, client_name()).await?;
+            let open = |reopened| {
+                let agent = self.agent.clone();
+                ensure_session(&address, &self.folder, self.access, agent, reopened)
+            };
+            let opened = match open(self.opened).await {
+                // A daemon from before decision 0014 doesn't know the word. It keeps nothing for
+                // each agent either, so nothing is lost by not saying it.
+                Err(err) if self.opened && err.message.contains("`reopened`") => open(false).await,
+                opened => opened,
+            };
+            let (mut client, started) = opened?;
+            self.opened = true;
             if started.is_some() {
                 note("started the BetterStudio daemon; stop it with `betterstudio daemon stop`");
             }
@@ -100,7 +136,10 @@ impl Daemon {
                 access_name(granted),
                 list.operations.len()
             ));
-            self.operations = list.operations;
+            for family in tools::missing(&list.operations) {
+                note(&tools::older_daemon(family));
+            }
+            self.keep(list.operations);
             self.client = Some(client);
         }
         Ok(self.client.as_mut().expect("just opened"))
@@ -143,7 +182,7 @@ impl Daemon {
         let client = self.connect().await?;
         match list_in_session(client).await {
             Ok(list) => {
-                self.operations = list.operations.clone();
+                self.keep(list.operations.clone());
                 Ok(list)
             }
             Err(err) => {
@@ -298,11 +337,12 @@ impl Daemon {
             // Another run (or one that doesn't say): the keys are gone, so the request is never
             // sent again. Read what is there now instead, on the new session.
             let readback = self.readback(&invocation).await;
-            return Err(self.unknown(
-                &invocation,
-                "the daemon restarted while this change was running; it was not sent again",
-                readback,
-            ));
+            let why = if readback::is_test_run(&operation) {
+                "the daemon restarted while the tests were running; they were not started again"
+            } else {
+                "the daemon restarted while this change was running; it was not sent again"
+            };
+            return Err(self.unknown(&invocation, why, readback));
         }
     }
 
@@ -365,6 +405,7 @@ impl Daemon {
         let operation = invocation.operation.as_str();
         let read = match readback::settling_read(operation, &invocation.input) {
             Some(("studio.read", _)) => "scene_read (studio.read)",
+            Some(("studio.probe", _)) => "scene_read (studio.probe: each Studio's mode)",
             Some(_) => "project's sync.check",
             None => "a read",
         };
@@ -376,9 +417,9 @@ impl Daemon {
         FrontDoorError {
             code: ErrorCode::NotConnected,
             message: format!(
-                "the outcome of {operation} is unknown: {why}. The change may have applied. \
-                 Read back with {read} before trying it again.{attached} The next call opens a \
-                 new session."
+                "the outcome of {operation} is unknown, and {}: {why}. Read back with {read} \
+                 before trying it again.{attached} The next call opens a new session.",
+                readback::what_may_be(operation)
             ),
             exit: exit::NEEDS_READBACK,
             details: readback,
@@ -401,6 +442,25 @@ impl Daemon {
     pub fn close(&mut self) {
         self.client = None;
     }
+}
+
+/// Who a session is opened for (decision 0013 rule 8): the name and version the MCP client gives
+/// (in `initialize`, or with each request since protocol 2026-07-28), cleaned for people to read,
+/// or `betterstudio-mcp` when it gives none that is left.
+pub fn agent_name(given: Option<Implementation>) -> ClientName {
+    let named = given.map(|client| {
+        let given = ClientName {
+            name: client.name,
+            version: client.version,
+        };
+        given.cleaned()
+    });
+    named
+        .filter(|client| !client.name.is_empty())
+        .unwrap_or_else(|| ClientName {
+            name: "betterstudio-mcp".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+        })
 }
 
 /// Whether the daemon answered that a request with this key is still running (decision 0006
@@ -440,7 +500,7 @@ mod tests {
 
     use betterstudio_core::registry::Registry;
     use betterstudio_protocol::channel::{
-        HelloReply, MAX_FRAME_BYTES, PROTOCOL_VERSION, Welcome, encode_frame,
+        Hello, HelloReply, MAX_FRAME_BYTES, PROTOCOL_VERSION, Refusal, Welcome, encode_frame,
     };
     use betterstudio_protocol::{ENVELOPE_VERSION, ProjectId, SessionId};
     use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -477,6 +537,10 @@ mod tests {
         /// The `daemon_run` of each session's `welcome`, by session; the last one for the rest.
         runs: Vec<Option<&'static str>>,
         sessions: Mutex<usize>,
+        /// Whether each `hello` said that its session replaces a broken one.
+        reopened: Mutex<Vec<bool>>,
+        /// This daemon is from before decision 0014: it refuses a `hello` that says so.
+        old: bool,
         seen: Mutex<Vec<Seen>>,
         script: Box<Script>,
     }
@@ -491,6 +555,14 @@ mod tests {
 
     impl Fake {
         async fn start(
+            runs: &[Option<&'static str>],
+            script: impl Fn(&Seen, &[Seen]) -> Reply + Send + Sync + 'static,
+        ) -> Self {
+            Self::start_with(false, runs, script).await
+        }
+
+        async fn start_with(
+            old: bool,
             runs: &[Option<&'static str>],
             script: impl Fn(&Seen, &[Seen]) -> Reply + Send + Sync + 'static,
         ) -> Self {
@@ -517,6 +589,8 @@ mod tests {
             let shared = Arc::new(Shared {
                 runs: runs.to_vec(),
                 sessions: Mutex::new(0),
+                reopened: Mutex::default(),
+                old,
                 seen: Mutex::new(Vec::new()),
                 script: Box::new(script),
             });
@@ -575,8 +649,24 @@ mod tests {
         let Ok(Some(hello)) = lines.next_line().await else {
             return;
         };
-        let hello: Value = serde_json::from_str(&hello).unwrap();
-        assert_eq!(hello["type"], "hello", "{hello}");
+        let hello = Hello::from_json(&hello).unwrap();
+        shared.reopened.lock().unwrap().push(hello.reopened);
+        if shared.old && hello.reopened {
+            // What `main`'s daemon answered before 1.10.
+            let error = betterstudio_protocol::OperationError {
+                code: ErrorCode::InvalidRequest,
+                message:
+                    "the hello is malformed: unknown field `reopened`, expected one of `type`, \
+                          `protocol_version`, `client`, `project_root`, `access`, `scope`"
+                        .into(),
+                resource: None,
+                details: None,
+                retriable: false,
+            };
+            let refused = HelloReply::Refused(Refusal { error });
+            let _ = write.write_all(&encode_frame(&refused).unwrap()).await;
+            return;
+        }
         let session = {
             let mut sessions = shared.sessions.lock().unwrap();
             *sessions += 1;
@@ -728,8 +818,28 @@ mod tests {
             (0, 1),
             "on a new session"
         );
+        // Which says that it replaces one (decision 0014 rule 11).
+        assert_eq!(*fake.shared.reopened.lock().unwrap(), [false, true]);
         one_key_made_here(&sent);
         assert!(fake.seen(READ).is_empty(), "no readback: the result came");
+    }
+
+    /// The same with a daemon from before decision 0014, which doesn't know `reopened` and refuses
+    /// the `hello`: it keeps nothing for each agent, so the session is opened without saying so.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn change_reopens_on_a_daemon_from_before_reopened() {
+        let fake = Fake::start_with(true, &[Some(RUN_A)], |_, earlier| {
+            match first(earlier, SET) {
+                None => Reply::Hang,
+                Some(_) => succeeded(json!({ "ran": "first" })),
+            }
+        })
+        .await;
+        let mut daemon = fake.daemon(Duration::from_millis(300));
+        let (invocation, descriptor) = set_transparency();
+        let raw = daemon.call(&invocation, &descriptor).await.unwrap();
+        assert_eq!(raw.result.output, Some(json!({ "ran": "first" })));
+        assert_eq!(*fake.shared.reopened.lock().unwrap(), [false, true, false]);
     }
 
     /// (b) The same run keeps saying the key is still running: asked again every second until
@@ -867,6 +977,42 @@ mod tests {
             assert_eq!(readback["status"], "succeeded", "{readback}");
             assert_eq!(readback["output"]["properties"]["Transparency"], 0.5);
         }
+    }
+
+    /// Decision 0013: a test run whose daemon restarted is never run again; what is attached says
+    /// whether a playtest is still going.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn change_a_test_run_after_a_restart_gets_a_probe() {
+        const TESTS: &str = "studio.run_tests";
+        let fake = Fake::start(&[Some(RUN_A), Some(RUN_B)], |seen, _| {
+            match seen.operation.as_str() {
+                TESTS => Reply::Close,
+                _ => succeeded(json!({ "instances": { "value": [{ "mode": "Play" }] } })),
+            }
+        })
+        .await;
+        let mut daemon = fake.daemon(Duration::from_secs(10));
+        let list = OperationList {
+            operations: Registry::builtin().list(),
+        };
+        let descriptor = find(&list, TESTS, None).expect("a built-in").clone();
+        let invocation = Invocation::new(TESTS, 1, json!({ "studio_id": "s1" })).unwrap();
+        let err = daemon.call(&invocation, &descriptor).await.unwrap_err();
+        assert_eq!(err.exit, exit::NEEDS_READBACK);
+        assert!(
+            err.message.contains("the playtest may still be running")
+                && err.message.contains("they were not started again")
+                && !err.message.contains("change")
+                && err.message.contains("scene_read (studio.probe"),
+            "{}",
+            err.message
+        );
+        assert_eq!(fake.seen(TESTS).len(), 1, "never run again");
+        let probes = fake.seen("studio.probe");
+        assert_eq!(probes.len(), 1);
+        assert_eq!(probes[0].input, json!({ "studio_id": "s1" }));
+        let readback = &err.details.as_ref().expect("details")["readback"];
+        assert_eq!(readback["output"]["instances"]["value"][0]["mode"], "Play");
     }
 
     /// (e) Another run answers, and the readback fails too: the change is never sent again, and

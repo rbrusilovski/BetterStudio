@@ -379,23 +379,48 @@ impl Env {
     /// Starts `betterstudio mcp --project <folder> <extra>` as an MCP client would, with
     /// `rmcp`'s own client over the child's stdin and stdout, and waits for `initialize`.
     pub async fn mcp(&self, folder: &Path, extra: &[&str]) -> McpClient {
-        use rmcp::ServiceExt;
+        self.mcp_as(&Agent::named("betterstudio-test", "0.0.0"), folder, extra)
+            .await
+    }
+
+    /// As [`Env::mcp`], for the agent client `agent`: its name in `initialize`, and only the
+    /// environment variables it passes on.
+    pub async fn mcp_as(&self, agent: &Agent, folder: &Path, extra: &[&str]) -> McpClient {
+        use rmcp::model::{ClientCapabilities, ClientConfig, Implementation, ProtocolVersion};
+        use rmcp::service::{ClientLifecycleMode, ClientServiceExt};
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_betterstudio"));
-        command
-            .arg("mcp")
-            .arg("--project")
-            .arg(folder)
-            .args(extra)
-            .envs(self.vars());
+        command.arg("mcp").arg("--project").arg(folder).args(extra);
+        if let Some(passed) = agent.passes_only {
+            command.env_clear();
+            for name in passed {
+                if let Some(value) = std::env::var_os(name) {
+                    command.env(name, value);
+                }
+            }
+        }
+        // The test's own variables: a throwaway daemon address, and the fake Studio.
+        command.envs(self.vars());
         let (transport, _) = rmcp::transport::TokioChildProcess::builder(command)
             .stderr(Stdio::null())
             .spawn()
             .expect("betterstudio mcp starts");
         let pid = transport.id().expect("a process ID");
-        let service = tokio::time::timeout(TIMEOUT, ().serve(transport))
+        let client = ClientConfig::new(
+            ClientCapabilities::default(),
+            Implementation::new(agent.name.clone(), agent.version.clone()),
+        );
+        let lifecycle = if agent.skips_initialize {
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![ProtocolVersion::NO_INITIALIZE],
+            }
+        } else {
+            ClientLifecycleMode::Initialize
+        };
+        let service = client.serve_with_lifecycle(transport, lifecycle);
+        let service = tokio::time::timeout(TIMEOUT, service)
             .await
-            .expect("initialize answered in time")
-            .expect("initialize succeeded");
+            .expect("the first request answered in time")
+            .expect("the MCP session started");
         McpClient {
             service: Some(service),
             pid,
@@ -403,16 +428,99 @@ impl Env {
     }
 }
 
+/// An agent client, as far as `betterstudio mcp` can tell one from another (decision 0013 rule 9).
+pub struct Agent {
+    /// The name it gives in `initialize`.
+    pub name: String,
+    /// The version it gives.
+    pub version: String,
+    /// The only environment variables it passes to an MCP server; all of them when `None`.
+    pub passes_only: Option<&'static [&'static str]>,
+    /// Speaks MCP 2026-07-28, which has no `initialize`: it names itself in every request.
+    pub skips_initialize: bool,
+}
+
+impl Agent {
+    /// A client that passes its whole environment on.
+    pub fn named(name: &str, version: &str) -> Self {
+        Self {
+            name: name.into(),
+            version: version.into(),
+            passes_only: None,
+            skips_initialize: false,
+        }
+    }
+
+    /// Claude Code, which passes its whole environment on.
+    pub fn claude_code() -> Self {
+        Self::named("claude-code", "2.1.334")
+    }
+
+    /// Codex, which starts a server with only a short list of variables: `DEFAULT_ENV_VARS` in
+    /// `codex-rs/rmcp-client/src/utils.rs`, and on Windows `WINDOWS_CORE_ENV_VARS` in
+    /// `codex-rs/protocol/src/shell_environment.rs` (github.com/openai/codex, `main`, read
+    /// 2026-12-20). Its `clientInfo` name is `codex-mcp-client`
+    /// (`codex-rs/codex-mcp/src/rmcp_client.rs`).
+    pub fn codex() -> Self {
+        #[cfg(windows)]
+        const PASSED: &[&str] = &[
+            "PATH",
+            "PATHEXT",
+            "SHELL",
+            "COMSPEC",
+            "SYSTEMROOT",
+            "WINDIR",
+            "SYSTEMDRIVE",
+            "USERNAME",
+            "USERDOMAIN",
+            "USERPROFILE",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "PROGRAMFILES",
+            "PROGRAMFILES(X86)",
+            "PROGRAMW6432",
+            "PROGRAMDATA",
+            "LOCALAPPDATA",
+            "APPDATA",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "POWERSHELL",
+            "PWSH",
+        ];
+        #[cfg(not(windows))]
+        const PASSED: &[&str] = &[
+            "HOME",
+            "LOGNAME",
+            "PATH",
+            "SHELL",
+            "USER",
+            "__CF_USER_TEXT_ENCODING",
+            "LANG",
+            "LC_ALL",
+            "TERM",
+            "TMPDIR",
+            "TZ",
+        ];
+        Self {
+            passes_only: Some(PASSED),
+            ..Self::named("codex-mcp-client", "0.98.0")
+        }
+    }
+}
+
 /// A running `betterstudio mcp` and the `rmcp` client talking to it. Dropping it kills the
 /// server if it still runs; [`McpClient::close`] closes its stdin and checks it exits.
 pub struct McpClient {
-    service: Option<rmcp::service::RunningService<rmcp::RoleClient, ()>>,
+    service: Option<rmcp::service::RunningService<rmcp::RoleClient, rmcp::model::ClientConfig>>,
     /// The server's process ID.
     pub pid: u32,
 }
 
 impl McpClient {
-    fn service(&self) -> &rmcp::service::RunningService<rmcp::RoleClient, ()> {
+    fn service(
+        &self,
+    ) -> &rmcp::service::RunningService<rmcp::RoleClient, rmcp::model::ClientConfig> {
         self.service.as_ref().expect("still open")
     }
 
@@ -423,7 +531,12 @@ impl McpClient {
 
     /// Every tool the server lists.
     pub async fn tools(&self) -> Vec<rmcp::model::Tool> {
-        self.service().list_all_tools().await.expect("tools/list")
+        self.try_tools().await.expect("tools/list")
+    }
+
+    /// Every tool the server lists, or the protocol error as it came.
+    pub async fn try_tools(&self) -> Result<Vec<rmcp::model::Tool>, rmcp::ServiceError> {
+        self.service().list_all_tools().await
     }
 
     /// Calls `tool` with `arguments` (a JSON object); a protocol error fails the test.
@@ -722,7 +835,7 @@ pub fn file_revision_of(bytes: &[u8]) -> String {
 
 /// Removes the fields decision 0008 rule 14 lets differ between the two front doors' envelopes
 /// for the same request, and nothing else: revisions issued by different reads,
-/// `daemon.status`' uptime and session count, `project.info`'s session and access, and
+/// `daemon.status`' uptime, session count and clients, `project.info`'s session and access, and
 /// `sync.status` entries' revisions.
 pub fn normalize_envelope(operation: &str, mut envelope: Value) -> Value {
     let top = envelope.as_object_mut().expect("an envelope is an object");
@@ -734,6 +847,7 @@ pub fn normalize_envelope(operation: &str, mut envelope: Value) -> Value {
             "daemon.status" => {
                 output.remove("uptime_seconds");
                 output.remove("sessions");
+                output.remove("clients");
             }
             "project.info" => {
                 output.remove("session");

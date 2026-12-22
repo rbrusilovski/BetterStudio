@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use betterstudio_adapter_studio::luau::PropertyValue;
+use betterstudio_adapter_studio::read::SettleOutcome;
 use betterstudio_adapter_studio::revisions::{InstanceKey, LostReason};
 use betterstudio_adapter_studio::test_support::kill_server;
 use betterstudio_adapter_studio::{
@@ -572,45 +573,34 @@ async fn in_doubt_a_dropped_write_leaves_no_claim() {
     log.assert_all_gone();
 }
 
-/// How many `inspect_instance` calls the fake got after the write template.
-fn inspects_after_the_template(log: &LogDir) -> usize {
-    let lines = log.lines();
-    let sent = lines
-        .iter()
-        .position(|l| l == LUAU_WRITE)
-        .expect("the template was sent");
-    lines[sent + 1..]
-        .iter()
-        .filter(|l| *l == "tools/call inspect_instance")
-        .count()
-}
-
 #[tokio::test]
-async fn in_doubt_a_second_write_that_inspects_during_the_first_ones_recovery_is_refused() {
+async fn in_doubt_a_second_write_that_finds_the_first_ones_value_is_refused_and_drops_nothing() {
     // Re-review fix 2 (decision 0010 rule 9): write B looks before write A claims the instance,
-    // so B's early checks pass. B's inspect then waits behind A's template on the one server
-    // connection. A's template applies and hangs, A is cut off and marked in doubt, and B's
-    // inspect runs during A's recovery and finds A's value at the instance. B must not drop the
+    // so B's early checks pass. Studio gets to B's inspect only after it applied A's template,
+    // whose answer never comes, so B finds A's value at the instance. B must not drop the
     // instance (that moved A's record to the lost list as `instance_replaced`): it is refused,
-    // reason `in_doubt` (cause `write_in_flight` if it found only the claim), and A's recovery
-    // settles A's own record.
+    // reason `in_doubt`, cause `write_in_flight`, and A's recovery settles A's own record. Through
+    // the daemon this can't happen, since the two take turns (decision 0014 rule 4); the claim is
+    // the net under that.
     let log = LogDir::new();
     let a = adapter(
-        "write_applies_then_hangs,restart_same_id",
+        "write_applies_then_hangs,restart_same_id,work_late=3:inspect_instance:cue",
         &log,
         Duration::from_secs(30),
     );
     let (first, _) = read(&a).await;
     let half = transparency(0.5);
     let quarter = transparency(0.25);
-    let (one, two) = tokio::join!(
+    let applied = async {
+        while log.count(LUAU_WRITE) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        log.cue();
+    };
+    let (one, two, ()) = tokio::join!(
         a.set_properties(&half, Some(&first.revision), false),
         a.set_properties(&quarter, Some(&first.revision), false),
-    );
-    assert!(
-        inspects_after_the_template(&log) >= 2,
-        "B's inspect and A's recovery readback both ran after A's template: {:?}",
-        log.lines()
+        applied,
     );
     let one = checked(one, false);
     assert_eq!(one.status, Status::PartiallyApplied, "{one:#?}");
@@ -631,10 +621,7 @@ async fn in_doubt_a_second_write_that_inspects_during_the_first_ones_recovery_is
     assert_eq!(e.code, ErrorCode::StaleRevision);
     let report = e.details.as_ref().unwrap();
     assert_eq!(report["reason"], "in_doubt", "not values_changed: {report}");
-    assert!(
-        report.get("cause").is_none(),
-        "B looked after A was in doubt, so no write_in_flight cause: {report}"
-    );
+    assert_eq!(report["cause"], "write_in_flight", "{report}");
     assert_eq!(
         report["current_revision"],
         json!(first.revision),
@@ -663,22 +650,15 @@ async fn in_doubt_a_second_write_that_inspects_during_the_first_ones_recovery_is
 
 /// The `tools/call` the fake answers "No Roblox Studio instances are connected" in
 /// [`cut_off_after_its_baseline_went`]: read R's `inspect_instance`.
-const R_INSPECT_CALL: usize = 6;
+const R_INSPECT_CALL: usize = 5;
 
 /// Write A (Transparency 0.5 under `write_applies_then_hangs`, so its template applies and
 /// never answers) is cut off after its Studio's baselines were dropped while A held its claim
 /// (re-review should-fix 1, decision 0010 rule 11): A claims the instance (`begin_write`) and
-/// only then waits for the one server connection, and in that wait a `studio.read` R of the
-/// same path gets a studio-gone reply and drops the Studio. A's `cut_off` then finds no
-/// baseline and puts its record on the lost list as `studio_gone`.
-///
-/// The timing comes from real calls only. The connection is a FIFO (tokio) mutex, one request
-/// at a time; `slow_reply_ms` keeps each call on it for 200 ms. A read X of another path is
-/// polled first and takes it; A and R then queue for their contract checks in that order, so
-/// the connection serves X's inspect, X's `search_game_tree`, A's inspect, R's inspect (the
-/// 6th `tools/call`, answered as with Studio's MCP server off for one call,
-/// `no_studio_connected_on_call`), then A's template, which A sends while it holds the claim.
-/// The log order and R's error are checked, so a change in the order fails here, not later.
+/// sends its template. Then a `studio.read` R of the same path is answered as with Studio's MCP
+/// server off for one call (`no_studio_connected_on_call`), and drops the Studio: nothing has been
+/// heard from it since R was sent. A's `cut_off` then finds no baseline and puts its record on the
+/// lost list as `studio_gone`.
 ///
 /// `restart` is the restart option for A's recovery readback, in the fake's next process.
 async fn cut_off_after_its_baseline_went(
@@ -686,27 +666,23 @@ async fn cut_off_after_its_baseline_went(
 ) -> (StudioAdapter, LogDir, OperationResult) {
     let log = LogDir::new();
     let a = adapter(
-        &format!(
-            "write_applies_then_hangs,{restart},slow_reply_ms=200,no_studio_connected_on_call={R_INSPECT_CALL}"
-        ),
+        &format!("write_applies_then_hangs,{restart},no_studio_connected_on_call={R_INSPECT_CALL}"),
         &log,
         Duration::from_secs(30),
     );
     let (first, _) = read(&a).await;
-    let other = ReadRequest {
-        since_revision: None,
-        studio_id: STUDIO.into(),
-        path: "Workspace.Baseplate".into(),
-        properties: None,
-    };
     let half = transparency(0.5);
     let same = read_request(STUDIO);
-    let (x, write, r) = tokio::join!(
-        a.read_reporting(&other),
+    let read_r = async {
+        while log.count(LUAU_WRITE) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        a.read_reporting(&same).await
+    };
+    let (write, r) = tokio::join!(
         a.set_properties(&half, Some(&first.revision), false),
-        a.read_reporting(&same),
+        read_r,
     );
-    assert!(x.is_ok(), "{x:?}");
     let gone = r.expect_err("R found the Studio gone");
     assert_eq!(gone.code, ErrorCode::NotConnected, "{gone:?}");
     assert_eq!(
@@ -715,24 +691,15 @@ async fn cut_off_after_its_baseline_went(
         "{gone:?}"
     );
     let lines = log.lines();
-    let sent = lines
-        .iter()
-        .position(|l| l == LUAU_WRITE)
-        .expect("A's template was sent");
-    let calls: Vec<&str> = lines[..sent]
-        .iter()
-        .filter_map(|l| l.strip_prefix("tools/call "))
-        .collect();
+    let calls = lines.iter().filter_map(|l| l.strip_prefix("tools/call "));
     assert_eq!(
-        calls,
+        calls.take(R_INSPECT_CALL).collect::<Vec<_>>(),
         [
             "inspect_instance", // the first read
             "search_game_tree", // its uniqueness check
-            "inspect_instance", // X
-            "search_game_tree", // X
             "inspect_instance", // A's check before its claim
-            "inspect_instance", // R: Studio gone, the Studio's baselines dropped
             "execute_luau",     // A's template, sent while A held its claim
+            "inspect_instance", // R: Studio gone, the Studio's baselines dropped
         ],
         "{lines:?}"
     );
@@ -789,6 +756,41 @@ async fn in_doubt_a_cut_off_write_whose_studio_was_dropped_is_settled_by_its_rec
     log.assert_all_gone();
 }
 
+/// The Studio's baselines go while the recovery runs, so the write's record is on the lost list by
+/// the time a readback finds everything it sent. That settles it all the same: a write reported
+/// `verified` is on no list.
+#[tokio::test]
+async fn in_doubt_a_write_that_was_lost_during_its_recovery_is_settled_by_it() {
+    let log = LogDir::new();
+    // Calls 1 and 2: the read. 3: the write's check. 4: its template, which lands late. 5: the
+    // recovery's first readback, which finds the old value. 6: another read, answered as with
+    // Studio's server off. Then the second readback finds the value sent.
+    let scenario = "write_lands_late,no_studio_connected_on_call=6";
+    let mut config = world_config(scenario, &log, Duration::from_secs(5));
+    config.second_readback_after = Duration::from_secs(2);
+    config.recovery_budget = Duration::from_secs(10);
+    let a = StudioAdapter::new(config);
+    let (first, _) = read(&a).await;
+    let meanwhile = async {
+        while log.count("tools/call inspect_instance") < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let gone = a.read(&read_request(STUDIO)).await.unwrap_err();
+        assert_eq!(gone.code, ErrorCode::NotConnected);
+        assert_eq!(a.revisions().lost().count(), 1);
+    };
+    let request = transparency(0.5);
+    let write = a.set_properties(&request, Some(&first.revision), false);
+    let (cut, ()) = tokio::join!(write, meanwhile);
+    let cut = checked(cut, false);
+    assert_eq!(states(&cut), [ChangeState::Verified], "{cut:#?}");
+    assert_eq!(a.revisions().lost().count(), 0, "{cut:#?}");
+    assert_eq!(log.count(LUAU_WRITE), 1);
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
 #[tokio::test]
 async fn in_doubt_a_cut_off_write_whose_studio_was_dropped_stays_lost_when_its_recovery_cant_settle_it()
  {
@@ -816,6 +818,63 @@ async fn in_doubt_a_cut_off_write_whose_studio_was_dropped_stays_lost_when_its_r
         assert!(revisions.current(STUDIO, &key()).is_none(), "not tracked");
         assert!(!revisions.write_in_flight(STUDIO, &key()), "no claim left");
     }
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn in_doubt_a_write_isnt_said_not_to_have_landed_while_its_server_still_runs() {
+    // 0010 rule 10 with 0014 rule 2: A's write runs out of time before Studio has got to it. Its
+    // server is given up on but stays, because B still waits on it, and may yet hand the write to
+    // Studio. So however long ago the write was cut off, a read that finds the old value settles
+    // nothing. Once B has its answer the server goes, and `settle_after` later, not before, a read
+    // can say it.
+    use betterstudio_adapter_studio::connection::deadline;
+    let log = LogDir::new();
+    let settle_after = Duration::from_secs(1);
+    // B's is the 6th inspect, so that the next server, which counts from 1, holds none back.
+    let scenario = "normal,answer_late=6:inspect_instance:cue,work_late=1:execute_luau:cue";
+    let mut config = world_config(scenario, &log, Duration::from_secs(20));
+    config.settle_after = settle_after;
+    config.min_call_time = Duration::from_millis(100);
+    config.recovery_budget = Duration::from_secs(1);
+    let a = StudioAdapter::new(config);
+    for _ in 0..4 {
+        read(&a).await;
+    }
+    let first = read(&a).await.0;
+    let b_waits = async {
+        let mut request = read_request(STUDIO);
+        request.path = "Workspace.Baseplate".into();
+        a.read(&request).await
+    };
+    let rest = async {
+        while log.count("tools/call inspect_instance") < 6 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let end = std::time::Instant::now() + Duration::from_secs(3);
+        let cut = transparency(0.5);
+        let cut = a.set_properties(&cut, Some(&first.revision), false);
+        let cut = checked(deadline::within(end, cut).await, false);
+        assert_eq!(cut.changes[0].state, ChangeState::Unknown, "{cut:#?}");
+        tokio::time::sleep(settle_after * 2).await;
+        let (seen, warnings) = read(&a).await;
+        assert!(seen.settled.is_none(), "{:?}", seen.settled);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        log.cue();
+    };
+    let (b, ()) = tokio::join!(b_waits, rest);
+    b.expect("B's answer, from the server given up on");
+    assert!(read(&a).await.0.settled.is_none(), "it has only just gone");
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let settled = loop {
+        tokio::time::sleep(settle_after / 4).await;
+        if let Some(settled) = read(&a).await.0.settled {
+            break settled;
+        }
+        assert!(std::time::Instant::now() < until, "never settled");
+    };
+    assert_eq!(settled.properties[0].outcome, SettleOutcome::NotLanded);
     a.shutdown().await;
     log.assert_all_gone();
 }

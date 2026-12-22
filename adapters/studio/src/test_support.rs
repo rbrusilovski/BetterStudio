@@ -31,7 +31,8 @@ pub async fn call(
     tool: StudioTool,
     arguments: Map<String, Value>,
 ) -> Result<ToolReply, CallError> {
-    connection.call(tool, arguments).await
+    let answer = connection.call(tool, arguments).await?;
+    Ok(answer.reply)
 }
 
 /// Kills `adapter`'s running Studio MCP server by its process handle and waits for it to exit,

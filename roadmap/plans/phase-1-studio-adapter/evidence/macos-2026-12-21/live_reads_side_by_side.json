@@ -1,0 +1,22 @@
+{
+  "at_once_ms": [
+    298,
+    299,
+    299,
+    299,
+    300
+  ],
+  "completed": true,
+  "in_turn_ms": [
+    800,
+    801,
+    799,
+    800,
+    800
+  ],
+  "launch": "default: StudioMCP",
+  "os": "macos",
+  "reads_per_round": 8,
+  "server_starts": 1,
+  "test": "live_reads_side_by_side"
+}

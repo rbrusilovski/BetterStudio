@@ -2,11 +2,13 @@
 
 The by-hand check for roadmap 1.7 (plan stage 6): a person's edit stops a BetterStudio write with a conflict report, a revision from before a daemon restart is refused, a killed `StudioMCP` and a reopened place are handled as [decision 0010](../docs/decisions/0010-conflict-and-reconnect.md) says, a script conflict is resolved on purpose through Rojo, Claude Code does the same through `betterstudio mcp`, and Studio's undo history shows one step per successful write and none for a probe, a refused write or a read. Every step gives the command, the exit code and the JSON fields to expect, and what to copy back. It is written for macOS (plan Phase 6.2); Windows differences are named where they matter (Phase 6.3).
 
-The check for roadmap 1.11 (property-level conflicts) is a separate ten-minute run: see [1.11 property-level conflicts](#111-property-level-conflicts) at the end of this page.
+The checks for roadmap 1.11 (property-level conflicts) and 1.10 (several agents at once) are separate runs of about ten minutes each: see [1.11 property-level conflicts](#111-property-level-conflicts) and [1.10 several agents at once](#110-several-agents-at-once) at the end of this page.
 
 **Only ever against a `fixture-run-*` copy of the fixture place, in a new empty folder.** Never the original `fixtures/roblox/fixture-place.rbxlx`, never one of your own places, never a real game's folder. Never save a copy, and never publish anything. The fixture check before step 1 checks the place; if it fails, stop there.
 
 BetterStudio never sends a change again after its outcome became unknown, never reads back or recovers with `execute_luau`, never writes a script's text into Studio itself and never reports a script change as `verified`. If any result in this run does one of those, that is a bug: note the step.
+
+> **Needs Studio 0.751.0.7511598 or newer, restarted once after its update.** An older Studio's MCP tools don't match what BetterStudio was built against, so it turns off reading what Studio holds. `betterstudio doctor` shows it: `studio.read` isn't ready.
 
 ## Before you start
 
@@ -282,7 +284,7 @@ run d0 betterstudio op run studio.probe --input "@probe.json" --json
 | 5a | **You** | Set RoundTrip's **Size** to `6, 1, 4` in the Properties panel. | n/a | |
 | 5b | command | `run d5a betterstudio op run studio.read --input "@read-in.json" --json` | **0** | A new `output.revision` (R4), `changed_properties` exactly one entry: `{property: "Size", before: "4, 2, 4", after: "6, 1, 4"}` (the undo in step 7 and your edit are one change to this read). |
 | 5c | command | `run d5b betterstudio op run studio.set_properties --write --input "@size2-in.json" --expected-revision "$(arev d4.json)" --json` (R3) | **6** | `errors[0].code` `"stale_revision"`, `details.reason` `"revision_moved"`, `details.cause` `"properties_changed"`, `details.expected_revision` R3, `details.current_revision` R4, `details.properties` one entry `{property: "Size", baseline: {type: "Vector3", x: 4, y: 2, z: 4}, live: {type: "Vector3", x: 6, y: 1, z: 4}}`, no `other_changed`, the change `planned`. Studio's Size stays `6, 1, 4`. |
-| 5d | command | The same as 5c **without** `--json`: `run d5c betterstudio op run studio.set_properties --write --input "@size2-in.json" --expected-revision "$(arev d4.json)"` | **6** | `d5c.json` (text, not JSON) ends with `conflict (revision_moved): to see what is there now, run …studio.read…`, then `  changed since your revision, and set by this write: Size`, then the `Size: baseline …, live …` line. |
+| 5d | command | The same as 5c **without** `--json`: `run d5c betterstudio op run studio.set_properties --write --input "@size2-in.json" --expected-revision "$(arev d4.json)"` | **6** | `d5c.json` (text, not JSON) ends with `conflict (revision_moved): to see what is there now, run …studio.read…`, then `  changed meanwhile, and set by this write: Size`, then the `Size: baseline …, live …` line. |
 | 6 | command | `run d6 betterstudio op run studio.set_properties --write --input "@scope-in.json" --expected-revision "$(arev d4.json)" --json` (`conflict_scope` `"instance"`, Transparency, R3) | **6** | Refused as before 1.11: `details.reason` `"revision_moved"`, `details.cause` `"revision_mismatch"`, `details.current_revision` R4, `details.other_changed` `["Size"]`, no `details.properties`. Transparency stays `0` in Studio. |
 | 8 | **You** + Claude Code | Below | n/a | The write succeeds and Claude Code reports the warning naming `BrickColor` and `Color`. |
 | 9 | command | Clean-up, below | **0** | Nothing left running; the copy closed without saving. |
@@ -334,7 +336,7 @@ Paste the helpers from "Before you start" step 3 above, run `betterstudio connec
 | d4 | **0** | `succeeded`, `rebased_from` d1's revision, one warning naming `Color` |
 | d5a | **0** | `changed_properties` one entry, `Size`, `after` `"6, 1, 4"` |
 | d5b | **6** | `revision_moved`, `properties_changed`, `properties` `[Size]` with `baseline` x 4, y 2, z 4 and `live` x 6, y 1, z 4 |
-| d5c | **6** | the text ends with the `conflict (revision_moved)` line, `changed since your revision, and set by this write: Size`, and the `Size:` line |
+| d5c | **6** | the text ends with the `conflict (revision_moved)` line, `changed meanwhile, and set by this write: Size`, and the `Size:` line |
 | d6 | **6** | `revision_moved`, `revision_mismatch`, `other_changed` `["Size"]` |
 | daemon stop | **0** | |
 
@@ -347,3 +349,95 @@ Paste the helpers from "Before you start" step 3 above, run `betterstudio connec
 - Anything that differed from this section, with the step number.
 
 The boss scrubs Studio ids, user names and home paths before anything goes under the plan's `evidence/` folder.
+
+## 1.10 several agents at once
+
+The by-hand check for roadmap 1.10 ([decision 0014](../docs/decisions/0014-several-agents-at-once.md)): several agents edit one open fixture copy. Edits sent at the same moment take turns, each with its own undo step; an edit stops when another agent changed the same property, even if it names no revision; edits of different properties both land; and a read waits while another agent runs the place's tests. The same rules as above hold: **only a `fixture-run-*` copy**, never saved, never published.
+
+That reads run side by side on a real Studio is checked by a test, `live_reads_side_by_side`: run it as [`adapters/studio/tests/LIVE.md`](../adapters/studio/tests/LIVE.md) says.
+
+### Before you start
+
+1. Install the CLI from this branch as in "Before you start" step 1 at the top, and stop any daemon: `betterstudio daemon stop` (exit 0 or 3).
+2. Open a **fresh** copy, `fixture-run-d.rbxlx` (made as in "Open a copy, never the original" in [`fixtures/roblox/README.md`](../fixtures/roblox/README.md)), the only place open, with Studio's MCP server on.
+3. Two new empty folders, one for each agent. Run `betterstudio connect --init` in both and choose `fixture-run-d` (exit **0**):
+
+   ```sh
+   mkdir -p /tmp/bs-live-a /tmp/bs-live-b
+   cd /tmp/bs-live-b && git init -q && betterstudio connect --init
+   cd /tmp/bs-live-a && git init -q && betterstudio connect --init
+   ```
+
+4. The helpers, in `/tmp/bs-live-a`:
+
+   ```sh
+   run() { local name=$1; shift; "$@" > "$name.json"; local code=$?; echo "$name exit $code" | tee -a exits.txt; }
+   orev() { python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['output']['revision'])" "$1"; }
+   set_in() { python3 -c "import json,sys;print(json.dumps({'studio_id':sys.argv[1],'path':'Workspace.FixtureLab.RoundTrip','properties':{sys.argv[2]:float(sys.argv[3])}}))" "$STUDIO_ID" "$1" "$2"; }
+   edit() { run "$1" betterstudio op run studio.set_properties --write --input "@$2" --expected-revision "$3" --json; }
+   STUDIO_ID=$(python3 -c "import json;print(json.load(open('.betterstudio/studio.json'))['studio_id'])")
+   printf '{"studio_id":"%s"}\n' "$STUDIO_ID" > probe.json
+   printf '{"studio_id":"%s","path":"Workspace.FixtureLab.RoundTrip","properties":["Transparency","Reflectance"]}\n' "$STUDIO_ID" > read-in.json
+   set_in Transparency 0.25 > t25-in.json
+   set_in Transparency 0.75 > t75-in.json
+   set_in Transparency 0.5 > t50-in.json
+   set_in Reflectance 0.5 > r50-in.json
+   run g0 betterstudio op run studio.probe --input "@probe.json" --json
+   ```
+
+   `g0` exits **0** with `output.studio.value.fixture_version` `"fixture-place/1"` and `place_name` starting with `fixture-run-`. **If not, stop here** and run `betterstudio daemon stop`.
+
+### Part 1: edits sent at the same moment
+
+Each command is a session of its own, so each names the revision it starts from. The `&` starts both at once; `wait` waits for both.
+
+| # | Do | Exit | Expect |
+|---|---|---|---|
+| 1 | The same property, below | **0** and **6**, in either order | One edit lands. The other's `errors[0].code` is `"stale_revision"`, with `details.reason` `"revision_moved"`, `details.cause` `"properties_changed"`, `details.expected_revision` g1's revision, and `details.properties` one entry for `Transparency`: `baseline` as g1 read it, `live` the value the other command set. Studio shows the value that landed. |
+| 2 | Different properties, below | **0** and **0** | Both land. The one with the higher `revision_after` has `output.rebased_from` g3's revision and one warning naming the **other** command's property. Studio shows Transparency `0.5` and Reflectance `0.5`. |
+| 3 | **Undo once** (Cmd+Z; Windows Ctrl+Z), with Studio focused, then again, then again | n/a | The first press takes back only step 2's later edit, the second only its earlier one, the third only step 1's. One undo step for each edit that landed, none for the refused one, the reads or the probe. |
+
+```sh
+run g1 betterstudio op run studio.read --input "@read-in.json" --json
+R=$(orev g1.json)
+edit g2a t25-in.json "$R" & edit g2b t75-in.json "$R" & wait
+```
+
+```sh
+run g3 betterstudio op run studio.read --input "@read-in.json" --json
+R=$(orev g3.json)
+edit g4a t50-in.json "$R" & edit g4b r50-in.json "$R" & wait
+```
+
+### Part 2: two Claude Code sessions
+
+Register the server in each folder: in `/tmp/bs-live-a`, `claude mcp add --transport stdio betterstudio -- betterstudio mcp --project /tmp/bs-live-a`, and the same in `/tmp/bs-live-b` with its own path. Start `claude` in both, side by side, and approve each BetterStudio tool call when asked. **A** and **B** are the two sessions.
+
+| # | Who | Prompt | Expect |
+|---|---|---|---|
+| 4 | A, then B | *"Read Workspace.FixtureLab.RoundTrip with BetterStudio and tell me its Transparency and Reflectance."* | Both report the same values. |
+| 5 | A | *"Set its Transparency to 0.2 with BetterStudio."* | It lands. |
+| 6 | B | *"Set its Reflectance to 0.4 with BetterStudio."* | It lands, with a warning naming `Transparency`: B is told what A changed. |
+| 7 | A | *"Set its Reflectance to 0.6 with BetterStudio."* | `stale_revision`, whether or not A's call named a revision: the text names `Reflectance`, what A last saw and B's `0.4`. Expect A to tell you, or to read and ask, before it writes over B's value. Studio still shows `0.4`. |
+
+Copy both sessions' tool calls and replies (text or screenshots).
+
+### Part 3: a test run, and a read meanwhile
+
+| # | Do | Exit | Expect |
+|---|---|---|---|
+| 8 | Both commands below, in `/tmp/bs-live-a`: the read is sent while the playtest starts | **0** and **0** | `g5`: `output.outcome` `"pass"`, `output.playtest` `"stopped"`. The read (`g6`) answers only once Studio is back in Edit mode, within a second or two of `g5`, and shows the Transparency Studio has there. |
+
+```sh
+printf '{"studio_id":"%s"}\n' "$STUDIO_ID" > tests-in.json
+run g5 betterstudio op run studio.run_tests --write --input "@tests-in.json" --json & sleep 2
+run g6 betterstudio op run studio.read --input "@read-in.json" --json & wait
+```
+
+### Clean-up and what to send back
+
+1. Quit both sessions; `claude mcp remove betterstudio` in both folders if you don't want it registered there.
+2. Close `fixture-run-d` **without saving**.
+3. `betterstudio daemon stop` (exit **0**).
+
+Send back what the 1.11 section lists, from `/tmp/bs-live-a` (`exits.txt` and every `g*.json`, with the Studio id replaced), what each Undo press took back, and both sessions' replies.

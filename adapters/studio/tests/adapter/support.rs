@@ -46,6 +46,24 @@ impl LogDir {
         self.lines().iter().filter(|l| *l == line).count()
     }
 
+    /// Lets the next thing that waits for a cue go on: what an `answer_late` or `work_late` with
+    /// `cue`, or `sync_on_cue`, holds back in the fake.
+    pub fn cue(&self) {
+        use std::io::Write as _;
+        let mut cues = std::fs::OpenOptions::new();
+        let mut cues = cues.create(true).append(true).open(self.cues()).unwrap();
+        cues.write_all(b"!").unwrap();
+    }
+
+    /// Forgets the cues given so far: a server started later waits for its first one again.
+    pub fn take_cues_back(&self) {
+        std::fs::remove_file(self.cues()).expect("a cue was given");
+    }
+
+    fn cues(&self) -> PathBuf {
+        PathBuf::from(format!("{}.cue", self.path().display()))
+    }
+
     /// The world file a fake started with [`fake_args_with_state`] keeps (roadmap 1.7).
     pub fn state(&self) -> PathBuf {
         self.dir.path().join("world.json")

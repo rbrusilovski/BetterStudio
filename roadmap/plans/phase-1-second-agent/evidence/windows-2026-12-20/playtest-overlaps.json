@@ -1,0 +1,181 @@
+{
+ "what": "What Studio answers to start_stop_play when calls overlap or their server is gone, and what a playtest looks like meanwhile. Two of Roblox's own MCP servers talked to one Studio with a fixture copy open: one asks, the other watches and asks again. Recorded for 1.9 after its review.",
+ "studio": "0.751.0.7511598, Windows 10",
+ "date": "2026-12-20",
+ "cases": [
+  {
+   "case": "a stop sent 0.5 s after a start that hasn't answered yet",
+   "stop": {
+    "is_error": true,
+    "text": "Start play hasn't finished yet",
+    "seconds": 1.28
+   },
+   "start_answered": "Game Started",
+   "mode_by_second": [
+    [
+     1.91,
+     "Play"
+    ]
+   ]
+  },
+  {
+   "case": "a second start 0.5 s after a start that hasn't answered yet",
+   "second_start": {
+    "is_error": true,
+    "text": "Start play hasn't finished yet",
+    "seconds": 1.28
+   },
+   "first_start": "Game Started"
+  },
+  {
+   "case": "a start 0.05 s after a stop that hasn't answered yet",
+   "start": {
+    "is_error": true,
+    "text": "Stop play hasn't finished yet",
+    "seconds": 0.05
+   },
+   "stop": "Game Stopped",
+   "mode_by_second": [
+    [
+     1.15,
+     "Edit"
+    ]
+   ]
+  },
+  {
+   "case": "a normal stop",
+   "stop": {
+    "is_error": false,
+    "text": "Game Stopped",
+    "seconds": 1.12
+   },
+   "mode_by_second": [
+    [
+     1.14,
+     "Edit"
+    ]
+   ]
+  },
+  {
+   "case": "a stop in Edit mode with nothing pending",
+   "stop": {
+    "is_error": false,
+    "text": "Game Stopped",
+    "seconds": 1.02
+   },
+   "mode": "Edit"
+  },
+  {
+   "case": "a start whose server was killed 0.02 s later, then a stop every 0.25 s",
+   "stops": [
+    {
+     "sent_at": 0.02,
+     "is_error": true,
+     "text": "Start play hasn't finished yet",
+     "seconds": 0.01,
+     "mode_after": "Edit"
+    },
+    {
+     "sent_at": 0.32,
+     "is_error": true,
+     "text": "Start play hasn't finished yet",
+     "seconds": 0.04,
+     "mode_after": "no mode listed"
+    },
+    {
+     "sent_at": 1.13,
+     "is_error": true,
+     "text": "Start play hasn't finished yet",
+     "seconds": 0.71,
+     "mode_after": "Play"
+    },
+    {
+     "sent_at": 2.2,
+     "is_error": true,
+     "text": "Start play hasn't finished yet",
+     "seconds": 0.01,
+     "mode_after": "Play"
+    },
+    {
+     "sent_at": 2.49,
+     "is_error": false,
+     "text": "Game Stopped",
+     "seconds": 1.06,
+     "mode_after": "Edit"
+    }
+   ],
+   "mode_by_second_afterwards": [
+    [
+     0.02,
+     "Edit"
+    ]
+   ]
+  },
+  {
+   "case": "what list_roblox_studios says of the Studio while a playtest starts, asked every 20 ms, from the moment the start was sent (its `state` text left out)",
+   "listed_from_second": [
+    [
+     0.03,
+     {
+      "file": "fixture-run-19.rbxlx",
+      "id": "<studio-id-1>",
+      "mode": "Edit",
+      "name": "fixture-run-19.rbxlx",
+      "persistedToCloud": false
+     }
+    ],
+    [
+     0.42,
+     {
+      "file": "fixture-run-19.rbxlx",
+      "id": "<studio-id-1>",
+      "mode": "Play",
+      "name": "fixture-run-19.rbxlx",
+      "persistedToCloud": false
+     }
+    ],
+    [
+     0.95,
+     {
+      "id": "<studio-id-1>",
+      "name": "fixture-run-19.rbxlx",
+      "responsive": false
+     }
+    ],
+    [
+     2.4,
+     {
+      "file": "fixture-run-19.rbxlx",
+      "id": "<studio-id-1>",
+      "mode": "Play",
+      "name": "fixture-run-19.rbxlx",
+      "persistedToCloud": false
+     }
+    ]
+   ]
+  }
+ ],
+ "also_seen": [
+  {
+   "case": "the server is killed 0.00, 0.05 and 0.30 s after it sent a start",
+   "found": "Studio starts the playtest every time. It lists Edit until 0.4 s after the start was sent, then Play, then no mode from 0.9 to 2.3 s, then Play."
+  },
+  {
+   "case": "reads during a playtest, with RoundTrip.Transparency 0 in the place and set to 0.5 in the playtest's server",
+   "found": {
+    "inspect_instance, datamodel_type Edit": 0,
+    "inspect_instance, datamodel_type Server": 0.5,
+    "inspect_instance, datamodel_type Client": "0.5, uniqueId all zeros",
+    "inspect_instance, no datamodel_type (as BetterStudio asks)": "0.5, uniqueId all zeros"
+   }
+  },
+  {
+   "case": "game.PlaceId and game.GameId in a local copy, in Edit and in a playtest",
+   "found": 0
+  },
+  {
+   "case": "execute_luau in the Edit data model during a playtest",
+   "found": "works, and sees the place, not the playtest"
+  }
+ ]
+}
