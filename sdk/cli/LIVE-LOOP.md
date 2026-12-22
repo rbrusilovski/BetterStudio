@@ -15,11 +15,44 @@ The by-hand check for roadmap 1.9 ([decision 0013](../../docs/decisions/0013-sec
    betterstudio sync map scripts/ServerScriptService ServerScriptService
    ```
 
+   With Rojo: copy the text of `ServerScriptService.FixtureDoorLogic` from Studio into `scripts/ServerScriptService/FixtureDoorLogic.luau`, and map that one script in `default.project.json`. Rojo gives the open place the project's `name`, and `studio.run_tests` refuses a place whose name doesn't start with `fixture-run-`, so the project's must too:
+
+   ```json
+   {
+     "name": "fixture-run-loop",
+     "tree": {
+       "$className": "DataModel",
+       "ServerScriptService": {
+         "FixtureDoorLogic": { "$path": "scripts/ServerScriptService/FixtureDoorLogic.luau" }
+       }
+     }
+   }
+   ```
+
+   Then `rojo serve`, and **Connect** in Rojo's window in the fixture copy. If another place is open too, serve on a port of its own (`rojo serve --port 34999`) and type that port in the fixture copy's Rojo window, so that no other window connects to this project by its default.
+
    `betterstudio op run sync.check --json` must now list `scripts/ServerScriptService/FixtureDoorLogic.luau` as `integrated`.
 3. Copy that file to `door-original.luau` **next to** the folder, not in it. Step 3 compares with it.
 4. Register BetterStudio in both agents, as [`docs/setup.md`](../../docs/setup.md) says for each. In each, `/mcp` lists `betterstudio` with six tools. Codex must trust the folder, or it ignores the folder's own configuration; so must Copilot CLI, unless its command trusts it for one run, as in step 2.
 
 Run steps 1 to 3 for the first agent, then again for the second.
+
+## First, without a model
+
+A test runs the same loop on the same Studio with three scripted clients (one shaped like Codex, one like Claude Code, one with only a shell). It needs the folder of step 2 above, plants the bug itself, puts the file back, and finds the open copy by its name; with several copies open, name the window in `BETTERSTUDIO_LIVE_STUDIO_ID`. If it fails, fix that before you spend an agent on it.
+
+macOS:
+
+```sh
+BETTERSTUDIO_LIVE_PROJECT="<absolute path to the folder>" cargo test -p betterstudio-cli --locked --test agent_loop -- --ignored --nocapture
+```
+
+Windows PowerShell:
+
+```powershell
+$env:BETTERSTUDIO_LIVE_PROJECT = "<absolute path to the folder>"
+cargo test -p betterstudio-cli --locked --test agent_loop -- --ignored --nocapture
+```
 
 ## Step 1: plant the bug
 

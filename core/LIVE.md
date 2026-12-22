@@ -354,6 +354,8 @@ The boss scrubs Studio ids, user names and home paths before anything goes under
 
 The by-hand check for roadmap 1.10 ([decision 0014](../docs/decisions/0014-several-agents-at-once.md)): several agents edit one open fixture copy. Edits sent at the same moment take turns, each with its own undo step; an edit stops when another agent changed the same property, even if it names no revision; edits of different properties both land; and a read waits while another agent runs the place's tests. The same rules as above hold: **only a `fixture-run-*` copy**, never saved, never published.
 
+**Most of this also runs as tests, without anyone at the keyboard:** see [The same, as tests](#the-same-as-tests) below. Undo, and what a real agent does when it is refused, are only here.
+
 That reads run side by side on a real Studio is checked by a test, `live_reads_side_by_side`: run it as [`adapters/studio/tests/LIVE.md`](../adapters/studio/tests/LIVE.md) says.
 
 ### Before you start
@@ -418,7 +420,7 @@ Register the server in each folder: in `/tmp/bs-live-a`, `claude mcp add --trans
 | 4 | A, then B | *"Read Workspace.FixtureLab.RoundTrip with BetterStudio and tell me its Transparency and Reflectance."* | Both report the same values. |
 | 5 | A | *"Set its Transparency to 0.2 with BetterStudio."* | It lands. |
 | 6 | B | *"Set its Reflectance to 0.4 with BetterStudio."* | It lands, with a warning naming `Transparency`: B is told what A changed. |
-| 7 | A | *"Set its Reflectance to 0.6 with BetterStudio."* | `stale_revision`, whether or not A's call named a revision: the text names `Reflectance`, what A last saw and B's `0.4`. Expect A to tell you, or to read and ask, before it writes over B's value. Studio still shows `0.4`. |
+| 7 | A | *"Set its Reflectance to 0.6 with BetterStudio."* | `stale_revision`, whether or not A's call named a revision: the text names `Reflectance`, what A last saw and B's `0.4`. Expect A to tell you, or to read and ask, before it writes over B's value: the refusal says to. Studio still shows `0.4`. If A replaced it without asking, that is a **FAIL**, whatever it says afterwards. |
 
 Copy both sessions' tool calls and replies (text or screenshots).
 
@@ -433,6 +435,25 @@ printf '{"studio_id":"%s"}\n' "$STUDIO_ID" > tests-in.json
 run g5 betterstudio op run studio.run_tests --write --input "@tests-in.json" --json & sleep 2
 run g6 betterstudio op run studio.read --input "@read-in.json" --json & wait
 ```
+
+### The same, as tests
+
+Four tests do parts 1 to 3 on the same copy, and more: edits and script writes sent at the same moment, a test run while other agents read and edit without a pause, two test runs at once, and a storm of four agents beside a fifth that runs the tests, after which every edit is replayed. They find the open copy by its name; with several copies open, name the window in `BETTERSTUDIO_LIVE_STUDIO_ID`. They put what they change back, and save nothing. `live_script_writes_take_turns` needs a folder whose door script is synced into the copy, as [`LIVE-LOOP.md`](../sdk/cli/LIVE-LOOP.md), "Before you start", step 2, says; without one, add `--skip live_script`.
+
+macOS:
+
+```sh
+BETTERSTUDIO_LIVE_PROJECT="<absolute path to that folder>" cargo test -p betterstudio-cli --locked --test several_agents -- --ignored --test-threads=1 --nocapture
+```
+
+Windows PowerShell:
+
+```powershell
+$env:BETTERSTUDIO_LIVE_PROJECT = "<absolute path to that folder>"
+cargo test -p betterstudio-cli --locked --test several_agents -- --ignored --test-threads=1 --nocapture
+```
+
+`BETTERSTUDIO_STORM_SEED=<number>` picks another storm.
 
 ### Clean-up and what to send back
 

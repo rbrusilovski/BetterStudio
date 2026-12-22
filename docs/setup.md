@@ -130,8 +130,8 @@ copilot -p "…" --trust-folder --allow-tool='betterstudio(project)' --allow-too
 Read, change and test this game's Studio place with the `betterstudio` command, and nothing else. `--json` prints one JSON object. Put an operation's input in a UTF-8 file and pass it with `--input "@input.json"`.
 
 - What it can do: `betterstudio op list`; `betterstudio op describe <operation>` shows one operation's input and output.
-- Read a script: `betterstudio op run sync.read_script --json --input "@input.json"`, with `path` in the input. Keep `output.file.revision`.
-- Change it: `betterstudio op run sync.write_script --write --json --expected-revision <that revision> --input "@input.json"`, with `path` and the whole new text as `content`. Studio runs it once the state is `integrated`.
+- Read a script: `betterstudio op run sync.read_script --json --input "@input.json"`, with the script file's `path` in the project as input, such as `{"path": "scripts/ServerScriptService/Door.luau"}`. Keep `output.file.revision`.
+- Change it: `betterstudio op run sync.write_script --write --json --expected-revision <that revision> --input "@input.json"`, with that `path` and the whole new text as `content`. Studio runs it once the state is `integrated`.
 - Test it, only in a copy of BetterStudio's fixture place: `betterstudio op run studio.run_tests --write --json`.
 - Exit codes: **0** done. **9** the tests didn't pass: some failed, or none ran. **6** someone changed it since you read it: run the read that `errors[0].details.next` names, and ask the person before you replace what someone else set. **4** partly done, or unknown: read before you try again; if the message names a read, run that one. **2** your request is wrong: the message says how. **3** no daemon runs: `betterstudio daemon start`. **5** not allowed: ask the person. **7** Studio can't do it now: it is closed, its tools changed, or a playtest is running or was stopped. Read the message, and ask the person when it needs them. **1** something else went wrong, such as tests that ran out of time: read the message.
 - Only the person picks a Studio, with `betterstudio connect`. Never pick one yourself.
@@ -154,7 +154,7 @@ BetterStudio changes a script by writing its file in your project folder; a sync
 
    It shows what it will write and asks first; `--yes` skips the question (and is needed with `--json` or without a terminal). It writes only `.betterstudio/sync.json`, which Git ignores, and warns when the folder's last part isn't the instance's name, which usually means you mapped the folder you picked instead of the one Script Sync created. Run it again with the same folder to change its Studio path.
 
-**Rojo.** A Rojo project needs no `sync map`: BetterStudio reads `default.project.json` in the game folder as it is. Run `rojo serve` and connect Rojo's Studio plugin yourself.
+**Rojo.** A Rojo project needs no `sync map`: BetterStudio reads `default.project.json` in the game folder as it is. Run `rojo serve` and connect Rojo's Studio plugin yourself. Rojo gives the open place its project's `name`. In a copy of BetterStudio's fixture place, start that name with `fixture-run-`, or `studio.run_tests` refuses the place (`not_a_fixture`).
 
 Then `betterstudio sync status` lists each mapped script file, and `betterstudio op run sync.check` compares them with the open place. The states BetterStudio reports, from least to most (it never says `verified` for a script):
 
