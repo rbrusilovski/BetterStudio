@@ -1,0 +1,2643 @@
+{
+  "source": {
+    "file": "adapters/studio/tests/fixtures/tools/0.751-macos.json",
+    "what": "DERIVED, not a recording: the 0.751.0.7511587 macOS list with the change Tay saw on Windows on 2026-12-20 (Studio 0.751.0.7511598, 50 tools of the same names)",
+    "fields": "server_info, capabilities, tools"
+  },
+  "copied": "Made for roadmap 1.3's contract from PR 20's description: inspect_instance, script_read, insert_asset, script_grep and script_search now take datamodel_type (Edit, Client or Server) and require it. Its schema is search_game_tree's own datamodel_type. Nothing else changed. Replace this file with Tay's recording of that list.",
+  "note": "Tool descriptions are left out: they are Roblox's agent-facing text (R27), the contract check ignores them (decision 0007 rule 5), and they hold example home paths. description_sha256 is the SHA-256 of each original description's UTF-8 text, so a test can still tell when one changed. The hashes are the macOS list's.",
+  "server_info": {
+    "name": "RobloxStudio",
+    "version": "1.0.0"
+  },
+  "capabilities": {
+    "tools": {
+      "listChanged": true
+    }
+  },
+  "tools": [
+    {
+      "name": "upload_image",
+      "inputSchema": {
+        "properties": {
+          "imagePaths": {
+            "description": "An array of image paths to be uploaded.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "imagePaths",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Upload Image",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "description_sha256": "f42a58a8d3acd82485dd63c4e01b202f80b6ab2f51313b353f08dddb1cd44ebd"
+    },
+    {
+      "name": "capture_plugin_gui",
+      "inputSchema": {
+        "properties": {
+          "plugin_gui_id": {
+            "description": "The plugin_gui_id of the plugin GUI to capture, as returned by the list_plugin_guis tool.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin_gui_id",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Capture Plugin GUI",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description_sha256": "2f86fa6acd423082babeef9c31847b119188c39f6ccbc9f30ea7a65cde7f73fd"
+    },
+    {
+      "name": "search_game_tree",
+      "inputSchema": {
+        "properties": {
+          "datamodel_type": {
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "enum": [
+              "Edit",
+              "Client",
+              "Server"
+            ],
+            "type": "string"
+          },
+          "head_limit": {
+            "description": "Maximum number of results to return. Default: 200. Prevents overwhelming output for large trees.",
+            "type": "number"
+          },
+          "instance_type": {
+            "description": "Filter by ClassName using IsA() check. Examples: 'BasePart', 'BaseScript', 'GuiObject', 'Model', 'Folder'. Case sensitive.",
+            "type": "string"
+          },
+          "keywords": {
+            "description": "Filter by instance name keywords (case-insensitive). Separate multiple keywords with commas or spaces. Instance name must contain at least one keyword. Examples: 'player', 'red, blue', 'button door'",
+            "type": "string"
+          },
+          "max_depth": {
+            "description": "Maximum absolute depth to traverse from start point. Default: 3, Absolute max: 10. Limits how deep we explore in the hierarchy regardless of filters. Beyond this depth, children are summarized instead of expanded.",
+            "type": "number"
+          },
+          "path": {
+            "description": "Start exploration from this path. Examples: 'Workspace', 'ServerScriptService', 'Workspace.Models'. Path is case-sensitive.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "datamodel_type",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Game Tree",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description_sha256": "357bf998102e9c8731ee2300bff7c91601db1e3b1427d537d132a015f1e305fa"
+    },
+    {
+      "name": "script_search",
+      "inputSchema": {
+        "properties": {
+          "datamodel_type": {
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "enum": [
+              "Edit",
+              "Client",
+              "Server"
+            ],
+            "type": "string"
+          },
+          "keywords": {
+            "description": "The comma-separated keywords string to search for in the game's scripts. Each keyword is case-insensitive.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "datamodel_type",
+          "keywords",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "File Search",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description_sha256": "94b5bce483cac4fdbe99eea61601ade94540a857fd7ba20e052ed0f2fbaff553"
+    },
+    {
+      "name": "request_permission_change",
+      "inputSchema": {
+        "properties": {
+          "allowed": {
+            "description": "True to allow the permission in permission, false to deny it.",
+            "type": "boolean"
+          },
+          "changes": {
+            "description": "Several changes approved together in one dialog. Entries that already have the requested value are skipped.",
+            "items": {
+              "properties": {
+                "allowed": {
+                  "description": "True to allow the permission, false to deny it.",
+                  "type": "boolean"
+                },
+                "permission": {
+                  "description": "Permission key, as for the permission argument.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "permission",
+                "allowed"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "experience_id": {
+            "description": "Universe id, when the change is for an experience that is not open.",
+            "type": "integer"
+          },
+          "http_domains": {
+            "description": "The full list of HTTP domains scripts may call, replacing the current list. Pass an empty array to allow none. Omit to leave the domains unchanged.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "permission": {
+            "description": "Permission key from get_permissions (open-cloud:<scope>:<op> or script-capability:<name>), or the bare Open Cloud scope open_cloud_invoke uses (e.g. universe-datastores.objects:delete). Use with allowed for a single change.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Shown to the user. One sentence.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Request Permission Change",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "description_sha256": "06ddac9498255cd7f7f581809aed19c68a1a8da45f6b044f7879964718a21698"
+    },
+    {
+      "name": "get_roblox_skill",
+      "inputSchema": {
+        "properties": {
+          "skill_name": {
+            "description": "The name of the skill to retrieve. Options: rbx-configs-experimentation, rbx-create-skill, rbx-debug, rbx-device-simulator-lua, rbx-docs-search, rbx-generate-animation, rbx-import-asset, rbx-instrument-analytics, rbx-network-simulator, rbx-open-cloud-usage, rbx-perf-profiling, rbx-permissions, rbx-plugins, rbx-scene-analysis, rbx-server-authority, rbx-ugc-validation, rbx-unit-test",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "skill_name",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Skill",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "2cb5335ae6cd081cae74d03c596abec6b05fdfd78acfbf0637fa9a250476f8ab"
+    },
+    {
+      "name": "multi_edit",
+      "inputSchema": {
+        "properties": {
+          "className": {
+            "description": "The class name of the script to create (e.g., 'Script', 'LocalScript', 'ModuleScript'). Required only when creating new scripts, leave empty if script already exists.",
+            "type": "string"
+          },
+          "datamodel_type": {
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "enum": [
+              "Edit"
+            ],
+            "type": "string"
+          },
+          "edits": {
+            "description": "An array of edit operations. For new scripts, first edit can have empty old_string to set initial content.",
+            "items": {
+              "properties": {
+                "new_string": {
+                  "description": "The text to replace it with (must be different from old_string)",
+                  "type": "string"
+                },
+                "old_string": {
+                  "description": "The text to replace (must match exactly). Use empty string for new script initial content.",
+                  "type": "string"
+                },
+                "replace_all": {
+                  "description": "Replace all occurrences of old_string (optional, defaults to false)",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "old_string",
+                "new_string"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "file_path": {
+            "description": "The dot-notation path of the script (e.g., 'game.ServerScriptService.MyScript'). Will be created if it doesn't exist.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path",
+          "edits",
+          "datamodel_type",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Multi-Edit",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "e94209d078302995550675d7d39eeef9c93477d0e271dd70607d8b6ee7cea748"
+    },
+    {
+      "name": "close_place",
+      "inputSchema": {
+        "properties": {
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Close Place",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description_sha256": "0bedf40e62423a8ea2512026ac59a84133a03fe5345a8de5f277c7c5ff5394a0"
+    },
+    {
+      "name": "submit_feedback",
+      "inputSchema": {
+        "properties": {
+          "feedback": {
+            "description": "At most 4000 bytes.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "feedback",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Submit Feedback",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "description_sha256": "6f0197cd8857d648445ac88aaa675d0b471d19857f75628ed861f2805234c077"
+    },
+    {
+      "name": "get_console_output",
+      "inputSchema": {
+        "properties": {
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Get Console Output",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description_sha256": "02ac10b4f3854138ac449ea25d0c33a1957e9dd2abff4b2b047c35a61fa911d9"
+    },
+    {
+      "name": "user_mouse_input",
+      "inputSchema": {
+        "properties": {
+          "actions": {
+            "description": "Ordered list of mouse actions to perform.",
+            "items": {
+              "properties": {
+                "action": {
+                  "description": "The mouse action for this step.",
+                  "enum": [
+                    "moveTo",
+                    "mouseButtonDown",
+                    "mouseButtonUp",
+                    "mouseButtonClick",
+                    "scrollUp",
+                    "scrollDown",
+                    "wait"
+                  ],
+                  "type": "string"
+                },
+                "instance_path": {
+                  "description": "The instance path that the mouse should be moved to. for example: \"LocalPlayer.PlayerGui.Frame\", \"game.Workspace.Folder.Frame\". The path should start with game, LocalPlayer, or Workspace. If instance_path is provided, x and y will be ignored, vice versa. Not supported with plugin_gui_id.",
+                  "type": "string"
+                },
+                "mouse_button": {
+                  "description": "Required when action is mouseButtonDown, mouseButtonUp, or mouseButtonClick.",
+                  "enum": [
+                    "left",
+                    "right"
+                  ],
+                  "type": "string"
+                },
+                "wait_time_ms": {
+                  "description": "Delay in milliseconds before the next step. Required for wait; range 0 to 10000.",
+                  "type": "number"
+                },
+                "x": {
+                  "description": "X coordinate in the game viewport, or in the plugin window when plugin_gui_id is set. Omit if instance_path is set or a prior step already established position (reused for scroll, mouse button actions, etc.).",
+                  "type": "number"
+                },
+                "y": {
+                  "description": "Y coordinate in the game viewport, or in the plugin window when plugin_gui_id is set. Omit if instance_path is set or a prior step already established position (reused for scroll, mouse button actions, etc.).",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "action"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "datamodel_type": {
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "enum": [
+              "Client",
+              "Edit"
+            ],
+            "type": "string"
+          },
+          "plugin_gui_id": {
+            "description": "Optional. A plugin_gui_id from list_plugin_guis. Omit to send input to the game viewport. When set, input goes to that plugin window (e.g. Explorer) in whichever DataModel owns it, and datamodel_type only needs to be one that is available in the current mode. x/y are relative to the window's top-left, in the same space as the AbsolutePosition of the GuiObjects inside it. To click a control, first find it with execute_luau in the DataModel that owns the window (the dataModel from list_plugin_guis; PlayClient is Client, PlayServer is Server) and click its AbsolutePosition + AbsoluteSize / 2. Third-party plugin windows are under PluginGuiService and built-in Studio windows under RobloxPluginGuiService. During Play, plugin_gui_ids starting with edit_ can't receive input until Play stops. For a local plugin, use its play_ plugin_gui_id instead, which list_plugin_guis lists during Play. instance_path is not supported in this mode.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "actions",
+          "datamodel_type",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "User Mouse Input",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "c2b08ec1df7a735395be2ad26ad2e66a95cb0793ae53bcaea210f1c4e64fafc5"
+    },
+    {
+      "name": "auto_setup_avatar",
+      "inputSchema": {
+        "properties": {
+          "align_front_angle": {
+            "description": "Fix the front to negative Z. Defaults to false, which lets the engine infer it. Use true for ambiguous models that already face negative Z.",
+            "type": "boolean"
+          },
+          "async": {
+            "description": "Run this tool asynchronously and return immediately with a jobId, without blocking on completion. Use this when you want to kick off the work (e.g. several generations at once, or when the user does not need to wait for the result) and continue with other tasks. The tool runs in the background and updates its own UI. Poll the returned jobId with the wait_job_finished tool only when you actually need the final result. If you DO need the result before proceeding, omit this argument (or set it false) and call the tool normally.",
+            "type": "boolean"
+          },
+          "classifications": {
+            "description": "Labels for Models and BaseParts under the input. A Model covers every BasePart inside it. Omit to let the engine decide. Unlisted parts become Body; an R15 body with a Humanoid is skipped.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "classification": {
+                  "description": "Body is the avatar itself. Layered is layered clothing, including shoes. EyeLayered is eyelashes or eyebrows. Rigid is a fixed accessory like a hat.",
+                  "enum": [
+                    "Body",
+                    "Layered",
+                    "EyeLayered",
+                    "Rigid"
+                  ],
+                  "type": "string"
+                },
+                "path": {
+                  "description": "Path under the input Model, such as \"Acc.Staff_Rigid\", or the full path from inspect_instance. A Model covers every BasePart inside it.",
+                  "type": "string"
+                },
+                "uniqueId": {
+                  "description": "uniqueId from inspect_instance. Required only when path matches more than one instance.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "classification"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "decal_to_dynamic_head": {
+            "description": "Create a dynamic head from a 2D face Decal or texture. Defaults to false.",
+            "type": "boolean"
+          },
+          "enable_additional_head_processing": {
+            "description": "Align the head cage to facial features for a better makeup fit. Defaults to true.",
+            "type": "boolean"
+          },
+          "instance_path": {
+            "description": "Workspace path to the input Model, preferably from inspect_instance. Pass it whenever known; omit only for the user's single selected Model.",
+            "type": "string"
+          },
+          "non_humanoid_rigging": {
+            "description": "Rig the model with a non-humanoid rig instead of R15, for models that aren't humanoid-shaped. Takes priority over r15_plus if both are true. Defaults to false.",
+            "type": "boolean"
+          },
+          "r15_plus": {
+            "description": "Add optional upper-torso, neck, hand, and foot joints for more articulation. Defaults to false.",
+            "type": "boolean"
+          },
+          "reduce_triangles": {
+            "description": "Development only: reduce triangles for validation. Defaults to false. Omit for Platform, which always reduces them.",
+            "type": "boolean"
+          },
+          "setup_type": {
+            "description": "\"Platform\" (default) creates marketplace-compatible avatars. \"Development\" creates experience-only characters such as NPCs.",
+            "enum": [
+              "Platform",
+              "Development"
+            ],
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Auto Setup Avatar",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "dfe75e76ef14f0abd7c789008c36b4f8c477d2b192309bc51c08023bd9bb975b"
+    },
+    {
+      "name": "screen_capture",
+      "inputSchema": {
+        "properties": {
+          "camera_position": {
+            "description": "The position of the camera to capture the screen from.",
+            "items": {
+              "description": "The x, y, z coordinate of the camera position.",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "capture_id": {
+            "description": "Capture identifier such as 'ScreenCapture_1', 'ScreenCapture_2', etc.",
+            "type": "string"
+          },
+          "datamodel_type": {
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "enum": [
+              "Edit",
+              "Client"
+            ],
+            "type": "string"
+          },
+          "look_at_position": {
+            "description": "The position to look at.",
+            "items": {
+              "description": "The x, y, z coordinate of the look at position.",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "capture_id",
+          "datamodel_type",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Screen Capture",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description_sha256": "d396800febd3a336259276e51e5e244bb34a9664f5d8e5fc77fee243b27d614a"
+    },
+    {
+      "name": "execute_luau",
+      "inputSchema": {
+        "properties": {
+          "code": {
+            "description": "The Luau code to execute.",
+            "type": "string"
+          },
+          "datamodel_type": {
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "enum": [
+              "Edit",
+              "Client",
+              "Server"
+            ],
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          },
+          "timeout": {
+            "description": "Seconds before the code is stopped with an error. Default 300, max 900.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "code",
+          "datamodel_type",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Execute Luau",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "description_sha256": "d36bdf463e7f171b94093574687a6b2140355086753674528d3e615ebe0388d1"
+    },
+    {
+      "name": "inspect_instance",
+      "inputSchema": {
+        "properties": {
+          "datamodel_type": {
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "enum": [
+              "Edit",
+              "Client",
+              "Server"
+            ],
+            "type": "string"
+          },
+          "path": {
+            "description": "Path to the instance(s) to inspect using dot notation (case-insensitive). Returns detailed properties, attributes, and children summary. If multiple instances match, up to 20 will be returned with a warning if more exist. Example: 'Workspace.Model.Part' or 'workspace.model.part'",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "datamodel_type",
+          "path",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Inspect Instance",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description_sha256": "86ee64ba47560353e367b66ef81be9370980cc0458ff2668eb06c0ac850260fa"
+    },
+    {
+      "name": "list_place",
+      "inputSchema": {
+        "properties": {
+          "group_id": {
+            "description": "Group to list when source is \"group\". Get ids from source \"groups\".",
+            "type": "integer"
+          },
+          "page_index": {
+            "description": "Zero-based page to return. Defaults to 0; the result's has_more says whether another page exists.",
+            "type": "integer"
+          },
+          "page_size": {
+            "description": "Results per page, 1 to 100. Defaults to 25.",
+            "type": "integer"
+          },
+          "query": {
+            "description": "Only return entries whose name contains this text.",
+            "type": "string"
+          },
+          "source": {
+            "description": "Which list to return: recent (recently opened Roblox places), local (recently opened local .rbxl/.rbxlx files), mine (experiences you own), group (a group's experiences; needs group_id), shared (experiences shared with you), groups (groups you can create in; returns the group_id values), templates (Studio templates; open_place opens these as a new unpublished place), universe_places (all places in one experience; needs universe_id).",
+            "enum": [
+              "recent",
+              "local",
+              "mine",
+              "group",
+              "shared",
+              "groups",
+              "templates",
+              "universe_places"
+            ],
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          },
+          "universe_id": {
+            "description": "Experience whose places to list when source is \"universe_places\".",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "List Places",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "description_sha256": "e997da738c8d1b2dd911569969c09eb7de9991b6662871d8df65eeccd5de6bd0"
+    },
+    {
+      "name": "store_image",
+      "inputSchema": {
+        "properties": {
+          "filePath": {
+            "description": "Absolute path to a local image file (png, jpg, or jpeg).",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filePath",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Store Image",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "6d6a1cb6706cf82969cb5e3f5189fe457980c839213008341a157872e61ea3d0"
+    },
+    {
+      "name": "open_place",
+      "inputSchema": {
+        "properties": {
+          "file_path": {
+            "description": "The absolute path of a local .rbxl or .rbxlx file to open instead of a Roblox place. A file already open in another Studio opens read-only.",
+            "type": "string"
+          },
+          "place_id": {
+            "description": "The Roblox place to open. Team Create places open in their Team Create session. A template id from list_place opens a new unpublished place from that template.",
+            "type": "integer"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          },
+          "universe_id": {
+            "description": "The experience the place belongs to. Optional: it's looked up from place_id, and the open is refused if it doesn't match.",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Open Place",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "description_sha256": "530be19253ce6ffb97d6472227c31a98812cc3c5e581659dcbf341544349556d"
+    },
+    {
+      "name": "get_best_practices",
+      "inputSchema": {
+        "properties": {
+          "area": {
+            "description": "Optional feature area to filter by (e.g. 'input', 'data', 'networking').",
+            "type": "string"
+          },
+          "query": {
+            "description": "Case-insensitive text match on any word; entries matching more of your words come first. A word can match an entry's name, id, area, APIs, what it replaces, summary, or guidance (e.g. 'ContextActionService', 'orthographic camera').",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Best Practices",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "description_sha256": "6d8fbe4c4b0c97a5d3b35ed5dfa30165356a7afa19f2a8df2fb4450d3179254b"
+    },
+    {
+      "name": "http_get",
+      "inputSchema": {
+        "properties": {
+          "context_lines": {
+            "description": "Lines of surrounding context per match. Only meaningful when query is provided. Default: 3.",
+            "type": "number"
+          },
+          "query": {
+            "description": "Optional keyword to search for in the fetched content (case-insensitive literal match). When provided, only matching sections are returned.",
+            "type": "string"
+          },
+          "return_full": {
+            "description": "If true and query matches, return the entire document instead of just matched sections. Only meaningful when query is provided. Default: false.",
+            "type": "boolean"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          },
+          "url": {
+            "description": "The full URL to fetch. Must match one of the allowed URL patterns.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "HTTP GET",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "description_sha256": "7d5a2e8e5b00248eebc8ac616db55bbfedb22771d3d84cad429db988bfe68195"
+    },
+    {
+      "name": "character_navigation",
+      "inputSchema": {
+        "properties": {
+          "datamodel_type": {
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "enum": [
+              "Client"
+            ],
+            "type": "string"
+          },
+          "instance_path": {
+            "description": "The instance path that the character should be moved to. for example: \"game.Workspace.Part\",\"game.Workspace.Model\". The path should start with game, LocalPlayer, or Workspace.",
+            "type": "string"
+          },
+          "speed_multiplier": {
+            "description": "speed multiplier, default is 1.0, 0.5 is half speed, 2.0 is double speed. minimum is 0.1, maximum is 10.0.",
+            "type": "number"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          },
+          "x": {
+            "description": "The x coordinate to move the character to. Required if instance_path is not provided.",
+            "type": "number"
+          },
+          "y": {
+            "description": "The y coordinate to move the character to. Required if instance_path is not provided.",
+            "type": "number"
+          },
+          "z": {
+            "description": "The z coordinate to move the character to. Required if instance_path is not provided.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "datamodel_type",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Character Navigation",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "169a9954ec73ae013622f66f71f8648f3eacb22863c2f2229d59795784ef8b39"
+    },
+    {
+      "name": "list_plugin_actions",
+      "inputSchema": {
+        "properties": {
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "List Plugin Actions",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description_sha256": "e8b826b20813b6bc722c8135b8232fed3fd911383dd0bdf263eb5c380506e591"
+    },
+    {
+      "name": "list_roblox_studios",
+      "inputSchema": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "List Roblox Studios",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description_sha256": "40cc01eecb152f6281dc1db0b91d80696c083b465c53960633c1f1dd05cd7beb"
+    },
+    {
+      "name": "list_plugin_guis",
+      "inputSchema": {
+        "properties": {
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "List Plugin GUIs",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description_sha256": "f42839399b0fe078822e77403f77b2162b568a19c3abe3fe07bd9fec08aca982"
+    },
+    {
+      "name": "save_place",
+      "inputSchema": {
+        "properties": {
+          "notes": {
+            "description": "Optional title for this save in the place's version history. Only pass it when the user asked to label the save. With no changes it still saves, but the title can go on the latest version instead of a new one, replacing that version's notes. Must pass text moderation, and titles longer than version history allows are shortened (notesTruncated). Ignored for local place files.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Save Place",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "description_sha256": "41ab27a8f942c5ff3f85c894ff929fe292bf638440100966396301f124079919"
+    },
+    {
+      "name": "script_read",
+      "inputSchema": {
+        "properties": {
+          "datamodel_type": {
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "enum": [
+              "Edit",
+              "Client",
+              "Server"
+            ],
+            "type": "string"
+          },
+          "end_line_one_indexed_inclusive": {
+            "description": "The one-indexed line number to end reading at (inclusive). Required if should_read_entire_file is false.",
+            "type": "integer"
+          },
+          "should_read_entire_file": {
+            "description": "Whether to read the entire script. Defaults to true. Must be set to false when providing a line range.",
+            "type": "boolean"
+          },
+          "start_line_one_indexed": {
+            "description": "The one-indexed line number to start reading from (inclusive). Required if should_read_entire_file is false.",
+            "type": "integer"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          },
+          "target_file": {
+            "description": "The dot-notation path of the script to read (e.g., 'game.ServerScriptService.MyScript')",
+            "type": "string"
+          }
+        },
+        "required": [
+          "datamodel_type",
+          "target_file",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Read File",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "280edad5fc1ebb8a46b2ef9177368d05fefc443b3ba1be9837614915593b8634"
+    },
+    {
+      "name": "generate_animation_from_video",
+      "inputSchema": {
+        "properties": {
+          "datamodel_type": {
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "enum": [
+              "Edit"
+            ],
+            "type": "string"
+          },
+          "instance_path": {
+            "description": "Optional Studio-only path to a rig Model. Ignored for external MCP clients. MVP may not attach playback.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          },
+          "video_path": {
+            "description": "Absolute local path to a .mp4 or .mov file (for example a video_capture artifact path). For external MCP, the path must sit under an approved upload directory.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "video_path",
+          "datamodel_type",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Generate Animation From Video",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "description_sha256": "a4a7f8c1033f66f99726271622384bc3bc61fe071f965f40ce1f46e3ddb0973a"
+    },
+    {
+      "name": "start_stop_play",
+      "inputSchema": {
+        "properties": {
+          "is_start": {
+            "description": "true to start the game, false to stop the game and return to edit mode.",
+            "type": "boolean"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "is_start",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Start/Stop Play",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "498937a65b2799d5bf21f38d0f83628bf09ea6ce1698355ac79387e988f5c739"
+    },
+    {
+      "name": "create_skill",
+      "inputSchema": {
+        "properties": {
+          "skill_body": {
+            "description": "The markdown body content — instructions the agent follows when the skill is invoked.",
+            "type": "string"
+          },
+          "skill_description": {
+            "description": "One-line description of what the skill does and when to use it. Written in third person.",
+            "type": "string"
+          },
+          "skill_name": {
+            "description": "Unique name for the skill. Lowercase letters, numbers, underscores, dashes only. Cannot start with 'rbx-'.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "skill_name",
+          "skill_description",
+          "skill_body",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Create Skill",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "cf71a92baf07bd6c94936c0c73f90c27be581bf0c7d862a366b65a8ea5c3ab1e"
+    },
+    {
+      "name": "subagent",
+      "inputSchema": {
+        "properties": {
+          "description": {
+            "description": "A short 3-5 word description of the task in present continuous tense (e.g., 'Exploring player spawn logic', 'Finding lighting scripts'). Used for display.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          },
+          "subagent_type": {
+            "description": "The type of subagent to invoke. Options: explore, screen_capture, unit_test",
+            "type": "string"
+          },
+          "task": {
+            "description": "Detailed task description and instructions for the subagent. Be specific about what you need the subagent to do and what information to return.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "description",
+          "subagent_type",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Subagent",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "83b678d8f631775b0cb2df21ff0100d9b5ebf9339c14fb4aafd5ca50bda25e6e"
+    },
+    {
+      "name": "list_roblox_skills",
+      "inputSchema": {
+        "properties": {
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "List Skills",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description_sha256": "a455b0d0032e797f87eec8ca7e35f5cd881d3443aa9758701853ae4c406817a2"
+    },
+    {
+      "name": "get_studio_state",
+      "inputSchema": {
+        "properties": {
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Get Studio State",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "ebe26d999df8906ad57552fb317e2f8682dd1ae81d974dd1d44657ca4ad7418c"
+    },
+    {
+      "name": "generate_texture",
+      "inputSchema": {
+        "properties": {
+          "async": {
+            "description": "Run this tool asynchronously and return immediately with a jobId, without blocking on completion. Use this when you want to kick off the work (e.g. several generations at once, or when the user does not need to wait for the result) and continue with other tasks. The tool runs in the background and updates its own UI. Poll the returned jobId with the wait_job_finished tool only when you actually need the final result. If you DO need the result before proceeding, omit this argument (or set it false) and call the tool normally.",
+            "type": "boolean"
+          },
+          "hintImage": {
+            "description": "Optional reference image guiding the texture style, as an IMAGEID_<id> URI from an attached image or the store_image tool. When provided, textPrompt may be omitted.",
+            "type": "string"
+          },
+          "instance_path": {
+            "description": "Full Studio path to the source MeshPart or Model, e.g. \"Workspace.Model1.Part2\". Resolved directly — no live Studio selection required. If omitted, falls back to the current Studio selection (which must be exactly one MeshPart or Model).",
+            "type": "string"
+          },
+          "keepExistingUv": {
+            "description": "Keep the source mesh's existing UV layout instead of generating new UVs. Defaults to false.",
+            "type": "boolean"
+          },
+          "model": {
+            "description": "Generation mode. \"Quality\": 4K PBR textures. \"Fast\": color map only, quicker.",
+            "enum": [
+              "Fast",
+              "Quality"
+            ],
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          },
+          "textPrompt": {
+            "description": "Text description of the desired texture/appearance, e.g. \"rusty metal\". Either this or hintImage must be provided.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Texture Generation",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "description_sha256": "d9c43242aae11611b2b5d61f95700665564f25005b54243dc64a2a9b3870837c"
+    },
+    {
+      "name": "generate_scene",
+      "inputSchema": {
+        "properties": {
+          "async": {
+            "description": "Run this tool asynchronously and return immediately with a jobId, without blocking on completion. Use this when you want to kick off the work (e.g. several generations at once, or when the user does not need to wait for the result) and continue with other tasks. The tool runs in the background and updates its own UI. Poll the returned jobId with the wait_job_finished tool only when you actually need the final result. If you DO need the result before proceeding, omit this argument (or set it false) and call the tool normally.",
+            "type": "boolean"
+          },
+          "boundingBoxPosition": {
+            "description": "World-space position of the area to generate the scene in.",
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "z"
+            ],
+            "type": "object"
+          },
+          "boundingBoxSize": {
+            "description": "Size (in studs) of the area to generate the scene in.",
+            "properties": {
+              "x": {
+                "type": "number"
+              },
+              "y": {
+                "type": "number"
+              },
+              "z": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "z"
+            ],
+            "type": "object"
+          },
+          "images": {
+            "description": "Reference images that guide the scene. Each is an image content object ({ type = \"image\", data = <base64>, mimeType = <e.g. \"image/png\"> }) or the URI of an attached image. Either this or textPrompt must be provided.",
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          },
+          "textPrompt": {
+            "description": "Text description of the desired scene. Either this or images must be provided.",
+            "type": "string"
+          },
+          "useMeshGen": {
+            "description": "Whether to generate meshes for scene objects. Defaults to true.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Generate Scene",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "7aa9a6297d13af079bc1cd2e02e8fa387b04b6b5d184afa2168329114f4f702f"
+    },
+    {
+      "name": "open_plugin",
+      "inputSchema": {
+        "properties": {
+          "data_model": {
+            "description": "dataModel from the same row, e.g. `Edit`. Omitted matches any.",
+            "type": "string"
+          },
+          "item_id": {
+            "description": "itemId from the same row, usually `Toggle`.",
+            "type": "string"
+          },
+          "open": {
+            "description": "True (default) to open, false to close.",
+            "type": "boolean"
+          },
+          "plugin_id": {
+            "description": "pluginId from the list_plugin_actions tool.",
+            "type": "string"
+          },
+          "plugin_type": {
+            "description": "pluginType from the same row, e.g. `Feature`. Omitted matches any.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin_id",
+          "item_id",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Open Plugin",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description_sha256": "e1df4b3bdec237e07a077d70a6a24710e89eeaf3ba79c7ed9fa3e1ea1c35bac6"
+    },
+    {
+      "name": "script_grep",
+      "inputSchema": {
+        "properties": {
+          "datamodel_type": {
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "enum": [
+              "Edit",
+              "Client",
+              "Server"
+            ],
+            "type": "string"
+          },
+          "query": {
+            "description": "The string or Luau pattern to search for.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "datamodel_type",
+          "query",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Grep Search",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "description_sha256": "36f1758234fee1fa5e5bc7a784020681716de566f19b51815ea80e733a4907dc"
+    },
+    {
+      "name": "wait_job_finished",
+      "inputSchema": {
+        "properties": {
+          "jobId": {
+            "description": "The jobId returned when a tool was called with its 'async' argument set to true.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          },
+          "timeout": {
+            "description": "Maximum time in seconds to wait for the job to finish. Defaults to 600 seconds, capped at 45 seconds for external MCP clients.",
+            "type": "number"
+          }
+        },
+        "required": [
+          "jobId",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Wait Job Finished",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "7625e01f88f0eb19442bd83aaf09f316c74a5019d5cc2da1b7d271ed5b580937"
+    },
+    {
+      "name": "generate_procedural_model",
+      "inputSchema": {
+        "properties": {
+          "async": {
+            "description": "Run this tool asynchronously and return immediately with a jobId, without blocking on completion. Use this when you want to kick off the work (e.g. several generations at once, or when the user does not need to wait for the result) and continue with other tasks. The tool runs in the background and updates its own UI. Poll the returned jobId with the wait_job_finished tool only when you actually need the final result. If you DO need the result before proceeding, omit this argument (or set it false) and call the tool normally.",
+            "type": "boolean"
+          },
+          "attachedImageUri": {
+            "description": "The image URI (IMAGEID_<id>) from the user's attached image. Always pass this when the user provides a reference image.",
+            "type": "string"
+          },
+          "partNames": {
+            "description": "List of part names that define the structure of the generated model. Accepts a comma-separated string (e.g. 'body, left wheel, right wheel, door') or a JSON array of strings (e.g. ['body', 'left wheel', 'right wheel', 'door']). Required when segmentation='explicit'. Maximum 8 parts (excess will be truncated).",
+            "type": "string"
+          },
+          "prompt": {
+            "description": "A text description of what to create and what attributes to expose.\nStart from the user's own words, then list the attributes you designed (e.g. \"head size\", \"arm length\", \"wheel count\") so the generated model exposes them as editable attributes.\nIf an image is attached and the user gave no text description, pass only those attributes, or an empty string.\nDo NOT describe or interpret the attached image.\n",
+            "type": "string"
+          },
+          "segmentation": {
+            "description": "Controls how the model is broken into parts. Pick based on the user's wording:\n- Omit (or \"auto\"): user did NOT mention parts/segmentation (e.g. \"generate a car\"). The tool will derive parts automatically via an internal LLM call.\n- \"none\": user explicitly asked for no parts / a single piece (e.g. \"generate a car with no parts\", \"as one mesh\", \"single piece\").\n- \"explicit\": user named specific parts (e.g. \"a car with body and wheels\"). You MUST also pass partNames with the user's listed parts (max 8).\n",
+            "enum": [
+              "auto",
+              "none",
+              "explicit"
+            ],
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Primitive Generation",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "description_sha256": "a70a939f86e3f2b647f235c78706e52d7e912b7d7e55cac8fc0ba62b6b81b9f1"
+    },
+    {
+      "name": "generate_animation",
+      "inputSchema": {
+        "properties": {
+          "datamodel_type": {
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "enum": [
+              "Edit"
+            ],
+            "type": "string"
+          },
+          "duration": {
+            "description": "Length of the animation in seconds (1 to 30). Only pass this if the user asks for a specific duration; otherwise the best duration is chosen automatically.",
+            "type": "number"
+          },
+          "inputAssetId": {
+            "description": "Asset id of an existing R6 animation clip to upscale.",
+            "type": "string"
+          },
+          "instance_path": {
+            "description": "External MCP clients: don't pass this. The result isn't previewed on a rig, so the tool doesn't need one. Studio Assistant: full Studio path to the rig Model to animate, e.g. \"Workspace.Rig1\", preferably from inspect_instance. Only pass this if the user names a rig. If you omit it, the tool animates the selected rig if there is one. Otherwise the tool inserts a default R15 rig to play the animation on.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          },
+          "textPrompt": {
+            "description": "The animation description exactly as provided by the user. Do not paraphrase, summarize, or add detail.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "datamodel_type",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Animation Generation",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "09392b756757a36ecc7546527368d2312ad178560c176760fa27596c28fe1f6b"
+    },
+    {
+      "name": "segment_mesh",
+      "inputSchema": {
+        "properties": {
+          "instance_path": {
+            "description": "Full Studio path to the source MeshPart or Model, e.g. \"Workspace.Model1.Part2\". Resolved directly — no live Studio selection required. If omitted, falls back to the current Studio selection (which must be exactly one MeshPart or Model).",
+            "type": "string"
+          },
+          "parts": {
+            "description": "List of part names to segment the mesh into (max 5). Example: [\"head\", \"body\", \"tail\"].",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "parts",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Mesh Segmentation",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "description_sha256": "b23958f78a32c85fd660125bec56fbaae6b4df6e3e9f3ed49721ca91a2e1a932"
+    },
+    {
+      "name": "get_permissions",
+      "inputSchema": {
+        "properties": {
+          "experience_id": {
+            "description": "Universe id. Defaults to the open experience. With no place open and none given, returns the default permissions for your own experiences.",
+            "type": "integer"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Get Permissions",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "description_sha256": "35f2131232833c2c3efb9e862cd0a902b3e6b27ed992b5b1515b1c3ca5959a46"
+    },
+    {
+      "name": "generate_material",
+      "inputSchema": {
+        "properties": {
+          "async": {
+            "description": "Run this tool asynchronously and return immediately with a jobId, without blocking on completion. Use this when you want to kick off the work (e.g. several generations at once, or when the user does not need to wait for the result) and continue with other tasks. The tool runs in the background and updates its own UI. Poll the returned jobId with the wait_job_finished tool only when you actually need the final result. If you DO need the result before proceeding, omit this argument (or set it false) and call the tool normally.",
+            "type": "boolean"
+          },
+          "baseMaterial": {
+            "enum": [
+              "Plastic",
+              "SmoothPlastic",
+              "Wood",
+              "WoodPlanks",
+              "Marble",
+              "Basalt",
+              "Slate",
+              "CrackedLava",
+              "Concrete",
+              "Limestone",
+              "Granite",
+              "Pavement",
+              "Brick",
+              "Pebble",
+              "Cobblestone",
+              "Rock",
+              "Sandstone",
+              "CorrodedMetal",
+              "DiamondPlate",
+              "Foil",
+              "Metal",
+              "Grass",
+              "LeafyGrass",
+              "Sand",
+              "Fabric",
+              "Snow",
+              "Mud",
+              "Ground",
+              "Asphalt",
+              "Salt",
+              "Ice",
+              "Glacier",
+              "Cardboard",
+              "Carpet",
+              "CeramicTiles",
+              "ClayRoofTiles",
+              "RoofShingles",
+              "Leather",
+              "Plaster",
+              "Rubber"
+            ],
+            "type": "string"
+          },
+          "materialDescription": {
+            "type": "string"
+          },
+          "materialId": {
+            "type": "string"
+          },
+          "materialPattern": {
+            "enum": [
+              "Regular",
+              "Organic"
+            ],
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "materialPattern",
+          "materialId",
+          "baseMaterial",
+          "materialDescription",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Material Generation",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "description_sha256": "f3bd858c29d9ba136cda6aaa0c913e08274f3657811bd9d14cfb4974579ac1c0"
+    },
+    {
+      "name": "generate_avatar",
+      "inputSchema": {
+        "properties": {
+          "async": {
+            "description": "Run this tool asynchronously and return immediately with a jobId, without blocking on completion. Use this when you want to kick off the work (e.g. several generations at once, or when the user does not need to wait for the result) and continue with other tasks. The tool runs in the background and updates its own UI. Poll the returned jobId with the wait_job_finished tool only when you actually need the final result. If you DO need the result before proceeding, omit this argument (or set it false) and call the tool normally.",
+            "type": "boolean"
+          },
+          "attachedImageUri": {
+            "description": "Image URI (IMAGEID_<id>) of a reference image, from an attachment or store_image. textPrompt may then be empty.",
+            "type": "string"
+          },
+          "avatarName": {
+            "description": "Short name for the avatar in Workspace, two to four words, e.g. 'Silver Knight'. Omit to use a numbered default name.",
+            "type": "string"
+          },
+          "dynamicHead": {
+            "description": "true generates a dynamic (facially animatable) head, false a static head. Omit to use the default.",
+            "type": "boolean"
+          },
+          "pipelineName": {
+            "description": "Which generation pipeline to use. npc: an avatar with its clothing baked into the body, so everything is a single mesh. Use for a finished character (e.g. an NPC) whose outfit will not be changed. platform: an avatar body plus its outfit as a set of separate clothing items. Use when the user wants to swap, edit, remove, or reuse individual clothing pieces. modesty: only the avatar body with a modesty layer, no clothing. Use when the user wants a base body to dress separately. Omit to use the default.",
+            "enum": [
+              "npc",
+              "modesty",
+              "platform"
+            ],
+            "type": "string"
+          },
+          "r15Plus": {
+            "description": "true generates an R15+ avatar with a HumanoidRigDescription and DigitsRigDescriptions, false a standard R15 avatar. Omit to use the default.",
+            "type": "boolean"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          },
+          "textPrompt": {
+            "description": "Description of the avatar to generate, e.g. 'a knight in silver armor with a red cape'.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "textPrompt",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Generate Avatar",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "description_sha256": "4a9221aca90bf1df21774392c61ac44146fafdbd8369fdc0484ea308f5575421"
+    },
+    {
+      "name": "open_cloud_invoke",
+      "inputSchema": {
+        "properties": {
+          "body": {
+            "description": "JSON-encoded request body. Omit for GET and DELETE. With files or bodyEncoding \"multipart\", a JSON object of form fields.",
+            "type": "string"
+          },
+          "bodyEncoding": {
+            "description": "How body is sent. \"json\" (the default without files) sends application/json. \"multipart\" (the default with files) sends multipart/form-data, with or without files. Requires POST, PUT, or PATCH.",
+            "enum": [
+              "json",
+              "multipart"
+            ],
+            "type": "string"
+          },
+          "endpoint": {
+            "description": "Open Cloud path under https://apis.roblox.com, starting with / and including any query string.",
+            "type": "string"
+          },
+          "files": {
+            "description": "Local files to upload as multipart/form-data. Requires POST, PUT, or PATCH.",
+            "items": {
+              "properties": {
+                "contentType": {
+                  "description": "MIME type for the file part. Defaults from the file extension.",
+                  "type": "string"
+                },
+                "name": {
+                  "description": "Form field name, such as \"fileContent\".",
+                  "type": "string"
+                },
+                "path": {
+                  "description": "Absolute path to a local asset file.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "path"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "method": {
+            "description": "HTTP method.",
+            "enum": [
+              "GET",
+              "POST",
+              "PUT",
+              "PATCH",
+              "DELETE"
+            ],
+            "type": "string"
+          },
+          "scopes": {
+            "description": "Open Cloud scopes the endpoint requires, such as \"universe:read\" or \"game-pass:write\".",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "endpoint",
+          "method",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Open Cloud Request",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "description_sha256": "463f91b1f99a489a18b7f03d0db2e09a0f495f2bc3ab0dd01744f0f318e3d0cc"
+    },
+    {
+      "name": "user_keyboard_input",
+      "inputSchema": {
+        "properties": {
+          "actions": {
+            "description": "Ordered list of keyboard actions to perform.",
+            "items": {
+              "properties": {
+                "action": {
+                  "description": "The keyboard action for this step.",
+                  "enum": [
+                    "keyDown",
+                    "keyUp",
+                    "keyPress",
+                    "textInput",
+                    "wait"
+                  ],
+                  "type": "string"
+                },
+                "instance_path": {
+                  "description": "The instance path that the keyboard input should be sent to. for example: \"LocalPlayer.PlayerGui.Frame\", \"game.Workspace.Folder.Frame\". The path should start with game, LocalPlayer, or Workspace. Not supported with plugin_gui_id.",
+                  "type": "string"
+                },
+                "key_code": {
+                  "description": "The key code to send to the game. Required when action is keyDown, keyUp, or keyPress.",
+                  "enum": [
+                    "None",
+                    "Backspace",
+                    "Tab",
+                    "Clear",
+                    "Return",
+                    "Pause",
+                    "Escape",
+                    "Space",
+                    "QuotedDouble",
+                    "Hash",
+                    "Dollar",
+                    "Percent",
+                    "Ampersand",
+                    "Quote",
+                    "LeftParenthesis",
+                    "RightParenthesis",
+                    "Asterisk",
+                    "Plus",
+                    "Comma",
+                    "Minus",
+                    "Period",
+                    "Slash",
+                    "Zero",
+                    "One",
+                    "Two",
+                    "Three",
+                    "Four",
+                    "Five",
+                    "Six",
+                    "Seven",
+                    "Eight",
+                    "Nine",
+                    "Colon",
+                    "Semicolon",
+                    "LessThan",
+                    "Equals",
+                    "GreaterThan",
+                    "Question",
+                    "At",
+                    "LeftBracket",
+                    "BackSlash",
+                    "RightBracket",
+                    "Caret",
+                    "Underscore",
+                    "Backquote",
+                    "A",
+                    "B",
+                    "C",
+                    "D",
+                    "E",
+                    "F",
+                    "G",
+                    "H",
+                    "I",
+                    "J",
+                    "K",
+                    "L",
+                    "M",
+                    "N",
+                    "O",
+                    "P",
+                    "Q",
+                    "R",
+                    "S",
+                    "T",
+                    "U",
+                    "V",
+                    "W",
+                    "X",
+                    "Y",
+                    "Z",
+                    "LeftCurly",
+                    "Pipe",
+                    "RightCurly",
+                    "Tilde",
+                    "Delete",
+                    "World0",
+                    "World1",
+                    "World2",
+                    "World3",
+                    "World4",
+                    "World5",
+                    "World6",
+                    "World7",
+                    "World8",
+                    "World9",
+                    "World10",
+                    "World11",
+                    "World12",
+                    "World13",
+                    "World14",
+                    "World15",
+                    "World16",
+                    "World17",
+                    "World18",
+                    "World19",
+                    "World20",
+                    "World21",
+                    "World22",
+                    "World23",
+                    "World24",
+                    "World25",
+                    "World26",
+                    "World27",
+                    "World28",
+                    "World29",
+                    "World30",
+                    "World31",
+                    "World32",
+                    "World33",
+                    "World34",
+                    "World35",
+                    "World36",
+                    "World37",
+                    "World38",
+                    "World39",
+                    "World40",
+                    "World41",
+                    "World42",
+                    "World43",
+                    "World44",
+                    "World45",
+                    "World46",
+                    "World47",
+                    "World48",
+                    "World49",
+                    "World50",
+                    "World51",
+                    "World52",
+                    "World53",
+                    "World54",
+                    "World55",
+                    "World56",
+                    "World57",
+                    "World58",
+                    "World59",
+                    "World60",
+                    "World61",
+                    "World62",
+                    "World63",
+                    "World64",
+                    "World65",
+                    "World66",
+                    "World67",
+                    "World68",
+                    "World69",
+                    "World70",
+                    "World71",
+                    "World72",
+                    "World73",
+                    "World74",
+                    "World75",
+                    "World76",
+                    "World77",
+                    "World78",
+                    "World79",
+                    "World80",
+                    "World81",
+                    "World82",
+                    "World83",
+                    "World84",
+                    "World85",
+                    "World86",
+                    "World87",
+                    "World88",
+                    "World89",
+                    "World90",
+                    "World91",
+                    "World92",
+                    "World93",
+                    "World94",
+                    "World95",
+                    "KeypadZero",
+                    "KeypadOne",
+                    "KeypadTwo",
+                    "KeypadThree",
+                    "KeypadFour",
+                    "KeypadFive",
+                    "KeypadSix",
+                    "KeypadSeven",
+                    "KeypadEight",
+                    "KeypadNine",
+                    "KeypadPeriod",
+                    "KeypadDivide",
+                    "KeypadMultiply",
+                    "KeypadMinus",
+                    "KeypadPlus",
+                    "KeypadEnter",
+                    "KeypadEquals",
+                    "Up",
+                    "Down",
+                    "Right",
+                    "Left",
+                    "Insert",
+                    "Home",
+                    "End",
+                    "PageUp",
+                    "PageDown",
+                    "F1",
+                    "F2",
+                    "F3",
+                    "F4",
+                    "F5",
+                    "F6",
+                    "F7",
+                    "F8",
+                    "F9",
+                    "F10",
+                    "F11",
+                    "F12",
+                    "F13",
+                    "F14",
+                    "F15",
+                    "NumLock",
+                    "CapsLock",
+                    "ScrollLock",
+                    "RightShift",
+                    "LeftShift",
+                    "RightControl",
+                    "LeftControl",
+                    "RightAlt",
+                    "LeftAlt",
+                    "RightMeta",
+                    "LeftMeta",
+                    "LeftSuper",
+                    "RightSuper",
+                    "Mode",
+                    "Compose",
+                    "Help",
+                    "Print",
+                    "SysReq",
+                    "Break",
+                    "Menu",
+                    "Power",
+                    "Euro",
+                    "Undo",
+                    "ButtonX",
+                    "ButtonY",
+                    "ButtonA",
+                    "ButtonB",
+                    "ButtonR1",
+                    "ButtonL1",
+                    "ButtonR2",
+                    "ButtonL2",
+                    "ButtonR3",
+                    "ButtonL3",
+                    "ButtonStart",
+                    "ButtonSelect",
+                    "DPadLeft",
+                    "DPadRight",
+                    "DPadUp",
+                    "DPadDown",
+                    "Thumbstick1",
+                    "Thumbstick2",
+                    "Thumbstick1Up",
+                    "Thumbstick1Down",
+                    "Thumbstick1Left",
+                    "Thumbstick1Right",
+                    "Thumbstick2Up",
+                    "Thumbstick2Down",
+                    "Thumbstick2Left",
+                    "Thumbstick2Right",
+                    "MouseLeftButton",
+                    "MouseRightButton",
+                    "MouseMiddleButton",
+                    "MouseBackButton",
+                    "MouseNoButton",
+                    "MouseX",
+                    "MouseY",
+                    "MousePosition",
+                    "TouchPosition",
+                    "MouseWheel",
+                    "TrackpadPan",
+                    "TrackpadPinch",
+                    "MouseDelta",
+                    "TouchDelta",
+                    "TouchPinch",
+                    "ButtonCenter",
+                    "ButtonBack",
+                    "ButtonUp",
+                    "ButtonDown",
+                    "ButtonLeft",
+                    "ButtonRight",
+                    "RotationRate",
+                    "PitchRate",
+                    "YawRate",
+                    "RollRate",
+                    "LinearAcceleration",
+                    "Gravity",
+                    "PitchTilt",
+                    "RollTilt",
+                    "SpatialOrientation"
+                  ],
+                  "type": "string"
+                },
+                "text_inputs": {
+                  "description": "The text to send to the game. Required when action is textInput.",
+                  "type": "string"
+                },
+                "wait_time_ms": {
+                  "description": "The time to wait in milliseconds before the next action, required for wait action, range from 0 to 10000.",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "action"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "datamodel_type": {
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "enum": [
+              "Client",
+              "Edit"
+            ],
+            "type": "string"
+          },
+          "plugin_gui_id": {
+            "description": "Optional. A plugin_gui_id from list_plugin_guis. Omit to send keys to the game. When set, keyboard input goes to that plugin window (e.g. Explorer) in whichever DataModel owns it, and datamodel_type only needs to be one that is available in the current mode. Focus the target text field first by clicking it with user_mouse_input and the same plugin_gui_id. instance_path is not supported in this mode.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "actions",
+          "datamodel_type",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "User Keyboard Input",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "f69d9eb5209b0694f43b10b0a8f0de9a3a617d09e00ecaf895fb056f0e60330d"
+    },
+    {
+      "name": "video_capture",
+      "inputSchema": {
+        "properties": {
+          "datamodel_type": {
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "enum": [
+              "Client"
+            ],
+            "type": "string"
+          },
+          "is_start": {
+            "description": "true to start recording, false to stop recording and return a compact JSON handoff with recording_id, status, artifact file paths, and capture warnings.",
+            "type": "boolean"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "is_start",
+          "datamodel_type",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Start/Stop Video Capture",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "2f60245cf660b745178013b8607ace69f35c4da13192413efcb5712e3f95445c"
+    },
+    {
+      "name": "generate_mesh",
+      "inputSchema": {
+        "properties": {
+          "async": {
+            "description": "Run this tool asynchronously and return immediately with a jobId, without blocking on completion. Use this when you want to kick off the work (e.g. several generations at once, or when the user does not need to wait for the result) and continue with other tasks. The tool runs in the background and updates its own UI. Poll the returned jobId with the wait_job_finished tool only when you actually need the final result. If you DO need the result before proceeding, omit this argument (or set it false) and call the tool normally.",
+            "type": "boolean"
+          },
+          "hintImage": {
+            "description": "Optional reference image of the object to generate, as an IMAGEID_<id> URI from an attached image or the store_image tool. When provided, textPrompt may be omitted; without a textPrompt, segmentation defaults to \"none\".",
+            "type": "string"
+          },
+          "maxTriangles": {
+            "description": "The maximum number of triangles for the generated mesh. If provided, this must be between 12 and 20000 (inclusive).",
+            "type": "number"
+          },
+          "partNames": {
+            "description": "List of part names defining the schema for the generated mesh. Accepts a comma-separated string (e.g. 'body, left wheel, right wheel') or a JSON array of strings (e.g. ['body', 'left wheel', 'right wheel']). Required when segmentation='explicit'. Maximum 8 parts (excess will be truncated).",
+            "type": "string"
+          },
+          "segmentation": {
+            "description": "Controls how the mesh is broken into parts:\n- \"explicit\": the object will move or be scripted (door, vehicle, chest, lever), or the user named parts. You MUST also pass partNames: each moving piece plus the static rest (max 8).\n- Omit (or \"auto\"): decorative object and no parts named. The tool derives parts automatically.\n- \"none\": the user asked for one piece, or a background prop.\nWhen unsure, prefer segmented.\n",
+            "enum": [
+              "auto",
+              "none",
+              "explicit"
+            ],
+            "type": "string"
+          },
+          "size": {
+            "description": "The generation's bounding box size. The generation will try to fit within this volume. Try to approximate a good size based on textPrompt.",
+            "properties": {
+              "x": {
+                "description": "X dimension scalar.",
+                "type": "number"
+              },
+              "y": {
+                "description": "Y dimension scalar.",
+                "type": "number"
+              },
+              "z": {
+                "description": "Z dimension scalar.",
+                "type": "number"
+              }
+            },
+            "required": [
+              "x",
+              "y",
+              "z"
+            ],
+            "type": "object"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          },
+          "textPrompt": {
+            "description": "The text prompt describing the mesh to generate. Either this or hintImage must be provided.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Mesh Generation",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "description_sha256": "921417b1969888a9ed6bdc507c7bcb02025abeb9c36b473cf0f4d528aff2a737"
+    },
+    {
+      "name": "search_asset",
+      "inputSchema": {
+        "properties": {
+          "assetType": {
+            "description": "Filter by asset type. Use 'Image' for user-uploaded images (most decals/textures uploaded today are stored as Image, not Decal). Use 'Package' when the user asks about packages — packages are Models with a Package subtype, so a keyword search for 'package' won't find them.",
+            "enum": [
+              "Model",
+              "Audio",
+              "Mesh",
+              "MeshPart",
+              "Image",
+              "Decal",
+              "Video",
+              "Package"
+            ],
+            "type": "string"
+          },
+          "audioMaxDuration": {
+            "description": "Maximum audio duration in seconds (only when assetType='Audio').",
+            "type": "number"
+          },
+          "audioMinDuration": {
+            "description": "Minimum audio duration in seconds (only when assetType='Audio').",
+            "type": "number"
+          },
+          "excludeSources": {
+            "description": "With scope='auto': skip these sources from the waterfall.",
+            "items": {
+              "enum": [
+                "user",
+                "group",
+                "universe",
+                "creator_store"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "facets": {
+            "description": "Additional keywords to refine the search (Creator Store only, ignored for inventory scopes). Facets narrow results by related concepts — e.g. for a 'lion' search: 'mane', 'safari', 'realistic', 'animated'. Available facets depend on the query.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "groupId": {
+            "description": "Numeric group ID to constrain group inventory searches to a single group. Only valid with scope='group'. Mutually exclusive with groupName.",
+            "type": "string"
+          },
+          "groupName": {
+            "description": "Group name to constrain group inventory searches to a single group. Matched case-insensitively against the user's groups. Only valid with scope='group'. If the name doesn't match any of the user's groups, the response includes a `groups` field listing valid options. Mutually exclusive with groupId.",
+            "type": "string"
+          },
+          "includeSources": {
+            "description": "With scope='auto': only search these sources (e.g. ['user', 'creator_store']).",
+            "items": {
+              "enum": [
+                "user",
+                "group",
+                "universe",
+                "creator_store"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "maxPriceCents": {
+            "description": "Maximum price in cents. Requires scope='creator_store'. Use with minPriceCents for a price range.",
+            "type": "number"
+          },
+          "maxResults": {
+            "description": "Number of results to return (1-20, default 5).",
+            "type": "number"
+          },
+          "minPriceCents": {
+            "description": "Minimum price in cents. Requires scope='creator_store'. Use with maxPriceCents for a price range (e.g. minPriceCents=100, maxPriceCents=5000).",
+            "type": "number"
+          },
+          "priceFilter": {
+            "description": "Price filter. Requires scope='creator_store'. 'free' returns only free assets, 'paid' returns only paid assets, 'all' (default) returns both.",
+            "enum": [
+              "free",
+              "paid",
+              "all"
+            ],
+            "type": "string"
+          },
+          "query": {
+            "description": "Search term. Can be empty when filtering by assetType alone (e.g. to list all packages). Supports multi-term search with '+' (e.g. 'red+car') and exact phrase with quotes (e.g. '\"red+car\"').",
+            "type": "string"
+          },
+          "scope": {
+            "description": "Where to search. 'auto' (default) waterfalls through all available sources. Use explicit scope to target a single source.",
+            "enum": [
+              "auto",
+              "creator_store",
+              "user",
+              "group",
+              "universe"
+            ],
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          },
+          "tags": {
+            "description": "Tags to filter by (Creator Store only, ignored for inventory scopes). Tags are category labels like 'Vehicle', 'Airplane', 'Fantasy'.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "verifiedCreatorsOnly": {
+            "description": "Only return results from verified creators (Creator Store only).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Search Asset",
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "description_sha256": "73582ab83a20deb7e007c065acf8bb87357252678af80ff633b721f6ce71461d"
+    },
+    {
+      "name": "edit_skill",
+      "inputSchema": {
+        "properties": {
+          "new_description": {
+            "description": "New one-line description for the skill. Omit to keep current description.",
+            "type": "string"
+          },
+          "new_name": {
+            "description": "New name for the skill. Lowercase letters, numbers, underscores, dashes only. Cannot start with 'rbx-'. Omit to keep current name.",
+            "type": "string"
+          },
+          "new_skill_body": {
+            "description": "New markdown body content for the skill. This replaces the entire body. Omit to keep current body.",
+            "type": "string"
+          },
+          "skill_name": {
+            "description": "The current name of the skill to edit.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "skill_name",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Edit Skill",
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "description_sha256": "448772d72748256e5b31c39f3e9d904068fd77ac4db604f41fa97f6d72144fe7"
+    },
+    {
+      "name": "insert_asset",
+      "inputSchema": {
+        "properties": {
+          "assetId": {
+            "description": "Numeric Roblox asset ID to insert.",
+            "type": "string"
+          },
+          "assetName": {
+            "description": "Name for the inserted instance in the game tree. Always provide this when you know the asset name (e.g. from search_asset results). If omitted, defaults to a generic name.",
+            "type": "string"
+          },
+          "assetType": {
+            "description": "Asset type hint. If provided, skips the metadata API lookup and uses this type directly. Use when the caller already knows the asset type (e.g. from inventory search results). 'Image' and 'Decal' both insert as a Decal instance.",
+            "enum": [
+              "Model",
+              "Package",
+              "Mesh",
+              "MeshPart",
+              "Image",
+              "Decal",
+              "Audio",
+              "Video",
+              "Animation"
+            ],
+            "type": "string"
+          },
+          "datamodel_type": {
+            "description": "The target datamodel to operate on, the tool can only be performed in those datamodel types. call get_studio_state to get current available datamodel types. if the target datamodel is not available in current mode, consider using start_stop_play to switch to the desired mode and then use the tools. This is a required argument.",
+            "enum": [
+              "Edit",
+              "Client",
+              "Server"
+            ],
+            "type": "string"
+          },
+          "parentPath": {
+            "description": "DataModel path to parent the asset under (e.g. game.Workspace.Folder1). Defaults to workspace.",
+            "type": "string"
+          },
+          "studio_id": {
+            "description": "Selects Roblox Studio instance, use the list_roblox_studios tool to get available instances",
+            "type": "string"
+          }
+        },
+        "required": [
+          "datamodel_type",
+          "assetId",
+          "studio_id"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "title": "Insert Asset",
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "description_sha256": "8867ccf367bb204f1edf9c037c7cd80c66a860cd38390fccb8dc8d5fa4d14470"
+    }
+  ]
+}

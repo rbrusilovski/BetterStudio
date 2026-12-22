@@ -287,11 +287,15 @@ mod tests {
 
     /// The snapshot's `sources`, newest first.
     const SNAPSHOT_SOURCES: &[&str] = &[
+        "adapters/studio/tests/fixtures/tools/0.751-windows-derived.json (0.751.0.7511598, Windows, 2026-12-20; derived from the next one and PR 20, not a recording)",
         "adapters/studio/tests/fixtures/tools/0.751-macos.json (0.751, macOS, 2026-12-16)",
         "spikes/studio-bridge/evidence/fixture-0.6-windows/preflight.json at f0281a1 (0.6, Windows)",
         "spikes/studio-bridge/evidence/failures/AB-recovery-preflight.json at bbb6a23 (0.2, macOS, after restart)",
         "spikes/studio-bridge/evidence/preflight.json at bbb6a23 (0.2, macOS, first launch)",
     ];
+
+    /// The list the snapshot is made from.
+    const LATEST: &str = "0.751-windows-derived.json";
 
     fn recorded(file: &str) -> Vec<ToolEntry> {
         let path = format!("{}/tests/fixtures/tools/{file}", env!("CARGO_MANIFEST_DIR"));
@@ -309,8 +313,8 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_is_the_recorded_macos_0_751_list() {
-        let doc = snapshot_document(&recorded("0.751-macos.json"), SNAPSHOT_SOURCES);
+    fn snapshot_is_the_newest_0_751_list() {
+        let doc = snapshot_document(&recorded(LATEST), SNAPSHOT_SOURCES);
         let checked_in: Value = serde_json::from_str(SNAPSHOT).unwrap();
         assert_eq!(doc, checked_in, "regenerate contract/studio-mcp-tools.json");
     }
@@ -327,8 +331,8 @@ mod tests {
     }
 
     #[test]
-    fn the_latest_recorded_list_matches_the_snapshot() {
-        let report = ContractReport::check(&recorded("0.751-macos.json"), &BTreeMap::new());
+    fn the_latest_list_matches_the_snapshot() {
+        let report = ContractReport::check(&recorded(LATEST), &BTreeMap::new());
         assert!(
             report.tools.iter().all(|c| c.status == ToolStatus::Matches),
             "{report:?}"
@@ -337,13 +341,21 @@ mod tests {
     }
 
     /// Studio 0.751 added `execute_luau`'s optional `timeout` and `screen_capture`'s required
-    /// `datamodel_type`; the older lists differ from the snapshot in those two tools only.
+    /// `datamodel_type`, and 0.751.0.7511598 made `datamodel_type` required in `inspect_instance`
+    /// and `script_read` too. The older lists differ from the snapshot in those tools only.
     #[test]
     fn older_recorded_lists_differ_only_where_studio_changed() {
-        for file in [
-            "0.2-macos-first-launch.json",
-            "0.2-macos-after-restart.json",
-            "0.6-windows.json",
+        let since_0_750 = [
+            "inspect_instance",
+            "execute_luau",
+            "script_read",
+            "screen_capture",
+        ];
+        for (file, expected) in [
+            ("0.2-macos-first-launch.json", &since_0_750[..]),
+            ("0.2-macos-after-restart.json", &since_0_750[..]),
+            ("0.6-windows.json", &since_0_750[..]),
+            ("0.751-macos.json", &["inspect_instance", "script_read"][..]),
         ] {
             let report = ContractReport::check(&recorded(file), &BTreeMap::new());
             let changed: Vec<&str> = report
@@ -352,13 +364,13 @@ mod tests {
                 .filter(|c| c.status != ToolStatus::Matches)
                 .map(|c| c.tool.as_str())
                 .collect();
-            assert_eq!(changed, ["execute_luau", "screen_capture"], "{file}");
+            assert_eq!(changed, expected, "{file}");
         }
     }
 
     #[test]
     fn a_missing_tool_turns_off_only_its_features() {
-        let live: Vec<ToolEntry> = recorded("0.751-macos.json")
+        let live: Vec<ToolEntry> = recorded(LATEST)
             .into_iter()
             .filter(|t| t.name != "execute_luau")
             .collect();
@@ -381,7 +393,7 @@ mod tests {
 
     #[test]
     fn a_missing_script_read_turns_off_only_script_readback() {
-        let live: Vec<ToolEntry> = recorded("0.751-macos.json")
+        let live: Vec<ToolEntry> = recorded(LATEST)
             .into_iter()
             .filter(|t| t.name != "script_read")
             .collect();
@@ -397,7 +409,7 @@ mod tests {
 
     #[test]
     fn a_changed_script_read_turns_off_only_script_readback() {
-        let mut live = recorded("0.751-macos.json");
+        let mut live = recorded(LATEST);
         let t = live.iter_mut().find(|t| t.name == "script_read").unwrap();
         t.input_schema["required"] = json!(["studio_id", "target_file", "should_read_entire_file"]);
         let report = ContractReport::check(&live, &BTreeMap::new());
@@ -410,14 +422,14 @@ mod tests {
 
     #[test]
     fn descriptions_and_titles_inside_schemas_are_ignored() {
-        let mut live = recorded("0.751-macos.json");
+        let mut live = recorded(LATEST);
         let t = live
             .iter_mut()
             .find(|t| t.name == "inspect_instance")
             .unwrap();
         t.input_schema["properties"]["path"]["description"] = json!("Rewritten by Roblox");
         t.input_schema["title"] = json!("A title");
-        t.input_schema["required"] = json!(["studio_id", "path"]);
+        t.input_schema["required"] = json!(["studio_id", "path", "datamodel_type"]);
         let report = ContractReport::check(&live, &BTreeMap::new());
         assert!(report.disabled.is_empty(), "{report:?}");
     }
@@ -433,7 +445,7 @@ mod tests {
 
     #[test]
     fn description_changes_are_listed_but_turn_nothing_off() {
-        let live = recorded("0.751-macos.json");
+        let live = recorded(LATEST);
         let mut before = descriptions(&live);
         before.insert("execute_luau".into(), "an older text".into());
         let report = ContractReport::check(&live, &before);
