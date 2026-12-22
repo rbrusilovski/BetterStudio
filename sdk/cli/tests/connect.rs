@@ -84,7 +84,12 @@ fn connect_init_with_studio_writes_only_betterstudio() {
         .collect();
     assert_eq!(
         ready,
-        ["studio.probe", "studio.read", "studio.set_properties"]
+        [
+            "studio.probe",
+            "studio.read",
+            "studio.set_properties",
+            "studio.run_tests"
+        ]
     );
 
     let mut expected = before.clone();

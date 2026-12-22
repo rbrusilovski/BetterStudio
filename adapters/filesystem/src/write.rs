@@ -3,7 +3,7 @@
 //! [`prepare_write`] resolves and checks the path, its mapping and the file's current revision
 //! against `expected`, and writes nothing. [`PreparedWrite::commit`] checks again and writes
 //! through a temporary file in the same folder and a rename, then reads the file back. Core runs
-//! its Studio check and dry runs between the two, under its per-project lock; [`write_script`]
+//! its Studio check and dry runs between the two, in the file's turn; [`write_script`]
 //! does both in one call.
 
 use std::fmt;

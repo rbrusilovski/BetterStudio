@@ -37,9 +37,16 @@
 //! Studio call when the claim is already held, else at the claim. A write that looked before the
 //! claim was taken and whose own check then finds the instance changed (by the first write) drops
 //! nothing while the instance is claimed or in doubt: it is refused the same way, or with plain
-//! `in_doubt` once the first write is in doubt.
+//! `in_doubt` once the first write is in doubt. The daemon doesn't let it come to that: live edits
+//! in one Studio take turns (decision 0014 rule 4).
+//!
+//! **A write that names no `expected_revision`** is checked as if it had named the revision its
+//! agent was last given, or, when it was given none, the one the instance had when the write
+//! arrived ([`Arrival`], decision 0014 rule 7). So another agent's change to a property it sets
+//! stops it, as a person's does. If nobody had read the instance by then, it is refused.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use betterstudio_protocol::{
     Acknowledgement, Change, ChangeKind, ChangeState, ENVELOPE_VERSION, Operation, OperationError,
@@ -51,12 +58,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::StudioAdapter;
+use crate::agent::{Arrival, Told};
 use crate::connection::{CallError, Stage, deadline};
 use crate::contract::Feature;
 use crate::diff::{self, Changed};
 use crate::errors::{self, ReplyContext, ReplyKind};
 use crate::luau::{self, Params, PropertyValue, Step, StepStatus, TemplateReply};
-use crate::read::{check_text, instance_resource};
+use crate::read::{Inspected, LOOKS, check_text, instance_resource};
 use crate::recover::{Found, RecoveryState, Target};
 use crate::revisions::{InDoubt, InstanceKey, LostReason, Revisions, SentProperty, WriteBlocked};
 use crate::tools::StudioTool;
@@ -93,15 +101,17 @@ pub struct SetPropertiesRequest {
     /// `Source` and `LinkedSource` are refused with `permission_denied`: a script's source
     /// changes through `sync.write_script`.
     pub properties: BTreeMap<String, PropertyValue>,
-    /// How an older `expected_revision` is checked (decision 0011 rule 6): `properties` (the
-    /// default) refuses the write only if a property it sets changed since that revision, and
-    /// otherwise writes on the current revision and says so in `rebased_from`; `instance` refuses
-    /// it if anything about the instance changed since.
+    /// What stops the write when the instance changed since the revision it is based on, which is
+    /// its `expected_revision` or, left out, the one this session was last given (decisions 0011
+    /// rule 6 and 0014 rule 7): with `properties` (the default) only a change to a property it
+    /// sets; otherwise it writes on the current revision and says so in a warning, and in
+    /// `rebased_from` if the request named the older one. With `instance`, any change does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict_scope: Option<ConflictScope>,
 }
 
-/// What a write's `expected_revision` stops (decision 0011 rules 5 and 6).
+/// What stops a write whose instance changed since the revision it is based on (decision 0011 rules
+/// 5 and 6).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConflictScope {
@@ -376,25 +386,26 @@ fn check_request(request: &SetPropertiesRequest) -> Result<(), OperationError> {
 }
 
 /// Runs `f` in the phase ending at `end`, if there is one.
-async fn in_phase<F: std::future::Future>(end: Option<std::time::Instant>, f: F) -> F::Output {
+pub(crate) async fn in_phase<F: std::future::Future>(
+    end: Option<std::time::Instant>,
+    f: F,
+) -> F::Output {
     match end {
         Some(end) => deadline::within(end, f).await,
         None => f.await,
     }
 }
 
-/// Whether a failed call may have reached Studio: a timeout or a lost connection during the
-/// `tools/call` itself. A failure to start or initialize the server never sent it.
-fn maybe_sent(e: &CallError) -> bool {
+/// Whether a failed call of `tool` may have reached Studio: a timeout, a lost connection or an
+/// answer nobody can read, during that `tools/call` itself. A failure to start or initialize the
+/// server, or to hear from it that Studio has attached, never sent it.
+pub(crate) fn maybe_sent(tool: StudioTool, e: &CallError) -> bool {
     matches!(
         e,
-        CallError::Timeout {
-            stage: Stage::Call(_),
-            ..
-        } | CallError::Disconnected {
-            stage: Stage::Call(_),
-            ..
-        }
+        CallError::Timeout { stage, .. }
+            | CallError::Disconnected { stage, .. }
+            | CallError::Unreadable { stage, .. }
+            if *stage == Stage::Call(tool)
     )
 }
 
@@ -540,17 +551,37 @@ fn check_moved(
 }
 
 /// The warning of a write that went ahead on `current` though it was based on the older `base`
-/// (decision 0011 rule 8): the properties that changed between them, names only.
-fn rebased_warning(path: &str, base: &Revision, current: &Revision, changed: &Changed) -> String {
+/// (decision 0011 rule 8): the properties that changed between them, names only. None when the
+/// request didn't name `base` and nothing differs any more: then there is nothing to tell.
+fn rebased_warning(
+    path: &str,
+    base: &Revision,
+    current: &Revision,
+    changed: &Changed,
+    named: bool,
+) -> Option<String> {
     let names = changed.names();
+    if names.is_empty() && !named {
+        return None;
+    }
     let what = if names.is_empty() {
         "no property's value differs now".to_string()
     } else {
         format!("{} changed", diff::list_names(&names))
     };
-    format!(
+    Some(format!(
         "{path} moved from revision {base} to {current} ({what}), and no property this write sets changed, so it was written on revision {current}. studio.read with since_revision shows the values."
-    )
+    ))
+}
+
+/// What a write that names no `expected_revision` is checked from.
+#[derive(Clone, Copy)]
+enum Unnamed<'a> {
+    /// The instance's current revision: the caller isn't one of several agents.
+    Current,
+    /// What there was when the write arrived ([`Arrival`]); `None` if nobody had read the
+    /// instance by then.
+    Arrival(Option<&'a Told>),
 }
 
 /// A write's claim on its instance ([`crate::revisions::Revisions::begin_write`]), released
@@ -635,9 +666,9 @@ impl StudioAdapter {
         }
         let back = self.recovery_readback(target).await;
         let mut changed = Vec::new();
-        if let Some((found, properties)) = &back.found {
+        if let Some(seen) = &back.seen {
             let mut unsettled = Vec::new();
-            for (i, (f, step)) in found.iter().zip(target.steps).enumerate() {
+            for (i, (f, step)) in seen.sent.iter().zip(target.steps).enumerate() {
                 match f {
                     Found::Sent(live) => {
                         draft.set_state(i, ChangeState::Verified);
@@ -666,23 +697,32 @@ impl StudioAdapter {
                     }
                 }
             }
-            if found.iter().any(|f| matches!(f, Found::Sent(_))) {
+            if seen.sent.iter().any(|f| matches!(f, Found::Sent(_))) {
                 draft.outcome.acknowledgement = Acknowledgement::Readback;
             }
             if back.state == RecoveryState::Settled {
                 // Independent inspection confirmed every change (0005 R7, 0007 rule 9).
-                let observed = self.revisions().observe(
-                    sid,
-                    key.clone(),
-                    target.path,
-                    target.class,
-                    properties.clone(),
-                );
-                draft.outcome.revision_after = Some(observed.revision);
-                if lost.is_some() {
-                    // The same instance in the same Studio was read back: that settles the
-                    // lost entry this write just made (decision 0010 rule 11).
-                    self.revisions().take_lost(sid, target.unique_id);
+                let mut revisions = self.revisions();
+                revisions.settle(sid, key);
+                let (at, found) = (target.path, &seen.properties);
+                if revisions.newer(sid, key, at, found, seen.mark).is_some() {
+                    // What another agent's read found since is newer (decision 0014 rule 3).
+                    draft.warn(
+                        None,
+                        format!(
+                            "{} was read again by someone else while this write was read back, so this write has no revision of its own. Read it again with studio.read.",
+                            target.path
+                        ),
+                    );
+                } else {
+                    let observed = revisions.observe(
+                        sid,
+                        key.clone(),
+                        target.path,
+                        target.class,
+                        seen.properties.clone(),
+                    );
+                    draft.outcome.revision_after = Some(observed.revision);
                 }
             } else {
                 self.revisions().narrow_in_doubt(sid, key, &unsettled);
@@ -714,6 +754,62 @@ impl StudioAdapter {
         draft.outcome
     }
 
+    /// A write that can only be refused, whatever Studio holds: its request is malformed, or it
+    /// sets a script's source. The daemon asks before the write waits for its turn (decision 0014
+    /// rule 4), so that nobody waits to hear what waiting can't change.
+    pub fn refused_unseen(&self, request: &SetPropertiesRequest) -> Option<WriteOutcome> {
+        let mut draft = Draft::new(request);
+        if let Err(e) = check_request(request) {
+            return Some(draft.fail(e));
+        }
+        let sid = request.studio_id.as_str();
+        // A script's Source and LinkedSource are the sync tool's to write (0009 rules 1 and 15),
+        // so they are refused before anything is sent, dry runs included (0007 rules 7, 12, 13).
+        // The names are matched without regard to case, so no spelling of them reaches Studio.
+        let name = request.properties.keys().find(|n| {
+            SCRIPT_SOURCE_PROPERTIES
+                .iter()
+                .any(|p| n.eq_ignore_ascii_case(p))
+        })?;
+        // When the instance is known from this run's read, every change is reported `planned`;
+        // the lookup is the adapter's own memory, not a call to Studio.
+        let known = self.revisions().find_path(sid, &request.path);
+        if let Some((key, tracked)) = known
+            && let InstanceKey::UniqueId(uid) = &key
+            && draft
+                .instance(request, &key, uid, tracked.revision.clone())
+                .is_err()
+        {
+            draft = Draft::new(request);
+        }
+        Some(draft.fail(errors::script_source_refused(sid, &request.path, name)))
+    }
+
+    /// Looks at an instance for a write, before it sends or after it lands: again if something newer
+    /// than what it saw was recorded meanwhile, at most [`LOOKS`] times (decision 0014 rule 3).
+    /// Returns the last look, and the mark from before it.
+    async fn look_for_write(
+        &self,
+        studio_id: &str,
+        path: &str,
+        key: &InstanceKey,
+    ) -> (Result<Inspected, OperationError>, u64) {
+        let mut looks = 0;
+        loop {
+            looks += 1;
+            let mark = self.revisions().mark();
+            let seen = self.inspect_through(studio_id, path).await;
+            let overtaken = seen.as_ref().is_ok_and(|seen| {
+                let (at, found) = (&seen.path, &seen.properties);
+                let newer = self.revisions().newer(studio_id, key, at, found, mark);
+                newer.is_some()
+            });
+            if !overtaken || looks == LOOKS {
+                return (seen, mark);
+            }
+        }
+    }
+
     /// Writes properties of one instance (`studio.set_properties`). `expected_revision` is the
     /// request envelope's; a dry run checks what it can without calling Studio and plans every
     /// change.
@@ -723,33 +819,46 @@ impl StudioAdapter {
         expected_revision: Option<&Revision>,
         dry_run: bool,
     ) -> WriteOutcome {
-        let mut draft = Draft::new(request);
-        if let Err(e) = check_request(request) {
-            return draft.fail(e);
-        }
-        let sid = request.studio_id.as_str();
+        self.set_properties_from(request, expected_revision, Unnamed::Current, dry_run)
+            .await
+    }
 
-        // A script's Source and LinkedSource are the sync tool's to write (0009 rules 1 and 15),
-        // so they are refused before anything is sent, dry runs included (0007 rules 7, 12, 13).
-        // The names are matched without regard to case, so no spelling of them reaches Studio.
-        if let Some(name) = request.properties.keys().find(|n| {
-            SCRIPT_SOURCE_PROPERTIES
-                .iter()
-                .any(|p| n.eq_ignore_ascii_case(p))
-        }) {
-            // When the instance is known from this run's read, every change is reported
-            // `planned`; the lookup is the adapter's own memory, not a call to Studio.
-            let known = self.revisions().find_path(sid, &request.path);
-            if let Some((key, tracked)) = known
-                && let InstanceKey::UniqueId(uid) = &key
-                && draft
-                    .instance(request, &key, uid, tracked.revision.clone())
-                    .is_err()
-            {
-                draft = Draft::new(request);
-            }
-            return draft.fail(errors::script_source_refused(sid, &request.path, name));
+    /// [`Self::set_properties`] for one of several agents (decision 0014 rule 7): a write that
+    /// names no `expected_revision` is checked from `arrival`, and the agent is given the revision
+    /// it leaves.
+    pub async fn set_properties_for(
+        &self,
+        request: &SetPropertiesRequest,
+        expected_revision: Option<&Revision>,
+        arrival: &Arrival<'_>,
+        dry_run: bool,
+    ) -> WriteOutcome {
+        let unnamed = Unnamed::Arrival(arrival.from.as_ref());
+        let outcome = self
+            .set_properties_from(request, expected_revision, unnamed, dry_run)
+            .await;
+        if let Some(revision) = outcome.revision_after.clone()
+            && let Some(uid) = outcome.output.unique_id.clone()
+        {
+            let key = InstanceKey::UniqueId(uid);
+            let agent = arrival.agent;
+            agent.tell(&request.studio_id, &request.path, key, revision);
         }
+        outcome
+    }
+
+    async fn set_properties_from(
+        &self,
+        request: &SetPropertiesRequest,
+        expected_revision: Option<&Revision>,
+        unnamed: Unnamed<'_>,
+        dry_run: bool,
+    ) -> WriteOutcome {
+        if let Some(refused) = self.refused_unseen(request) {
+            return refused;
+        }
+        let mut draft = Draft::new(request);
+        let sid = request.studio_id.as_str();
 
         // An instance in doubt, or with another write to it in flight, is refused first, dry
         // runs included, before any Studio call (decision 0010 rules 4 (a) and 9): no write
@@ -811,8 +920,10 @@ impl StudioAdapter {
             return draft.fail(errors::daemon_restarted(&subject));
         }
 
-        // The baseline from this run's read (0007 rule 9). Nothing is sent without one.
-        let Some((key, tracked)) = found else {
+        // The baseline from this run's read (0007 rule 9). Nothing is sent without one, nor when
+        // the write names no revision and nobody had read the instance when it arrived.
+        let unread = expected_revision.is_none() && matches!(unnamed, Unnamed::Arrival(None));
+        let Some((key, tracked)) = found.filter(|_| !unread) else {
             return match draft.subject(request, expected_revision, None) {
                 Ok(subject) => draft.fail(errors::no_baseline(&subject)),
                 Err(e) => draft.fail(e),
@@ -824,6 +935,13 @@ impl StudioAdapter {
         if let Err(e) = draft.instance(request, &key, uid, tracked.revision.clone()) {
             return draft.fail(e);
         }
+        // What this write is based on: the revision it names, or the one its agent was last given
+        // (decision 0014 rule 7).
+        let from = match unnamed {
+            Unnamed::Arrival(from) => from,
+            Unnamed::Current => None,
+        };
+        let basis = expected_revision.or(from.map(|told| &told.revision));
         // What every conflict from here on names (decision 0010 rule 2).
         let subject = errors::Conflicted {
             studio_id: sid.to_string(),
@@ -834,29 +952,36 @@ impl StudioAdapter {
                 .resource
                 .clone()
                 .expect("the instance is known"),
-            expected: expected_revision.cloned(),
+            expected: basis.cloned(),
             current: Some(tracked.revision.clone()),
         };
+        if expected_revision.is_none() && from.is_some_and(|told| told.key != key) {
+            // The agent was given another instance's revision at this path: that one was replaced,
+            // and someone else has read what is there now.
+            return draft.fail(errors::instance_changed(&subject, "unique_id_changed"));
+        }
         let scope = request.conflict_scope.unwrap_or_default();
         // The revision this write looked at: its baseline is what the check before sending
         // compares with.
         let looked = tracked.revision.clone();
         let mut rebased_from = None;
         // Decision 0011 rule 6, before any Studio call (so a dry run decides the same): an older
-        // `expected_revision` is refused only if a property this write sets changed since it
-        // (or, with `conflict_scope` `instance`, if anything did); otherwise the write goes ahead
-        // on the current revision and says so (rule 8).
-        if let Some(expected) = expected_revision
-            && *expected != looked
+        // basis is refused only if a property this write sets changed since it (or, with
+        // `conflict_scope` `instance`, if anything did); otherwise the write goes ahead on the
+        // current revision and says so (rule 8), echoing the revision if the request named it.
+        if let Some(base) = basis
+            && *base != looked
         {
-            let checked = check_moved(&self.revisions(), request, scope, &key, expected, &subject);
+            let checked = check_moved(&self.revisions(), request, scope, &key, base, &subject);
             match checked {
                 Ok(changed) => {
-                    rebased_from = Some(expected.clone());
-                    draft.warn(
-                        None,
-                        rebased_warning(&tracked.path, expected, &looked, &changed),
-                    );
+                    rebased_from = expected_revision.cloned();
+                    let named = expected_revision.is_some();
+                    if let Some(message) =
+                        rebased_warning(&tracked.path, base, &looked, &changed, named)
+                    {
+                        draft.warn(None, message);
+                    }
                 }
                 Err(e) => return draft.fail(e),
             }
@@ -895,20 +1020,24 @@ impl StudioAdapter {
             return draft.fail(errors::feature_off(Feature::SetProperties, &contract));
         }
 
+        // Is the instance at the path still the one that was read, with the read's values?
+        let look = self.look_for_write(sid, &tracked.path, &key);
+        let (now, looked_at) = in_phase(send_end, look).await;
+
         // What the check before sending found: the instance replaced, or a written property
         // changed. Decision 0011 rule 9: the baseline (and its history) is dropped only if the
         // instance is still at the revision this write looked at; if another write moved it
         // meanwhile, nothing is dropped and rule 6's check runs at the current revision.
         let found = |found: &dyn Fn(&errors::Conflicted) -> OperationError| -> OperationError {
             let mut revisions = self.revisions();
-            match revisions.drop_if_still_at(sid, &key, &looked) {
+            match revisions.drop_if_still_at(sid, &key, &looked, looked_at) {
                 Ok(_) => found(&subject),
                 Err(WriteBlocked::Moved { revision }) => {
                     let subject = errors::Conflicted {
                         current: Some(revision),
                         ..subject.clone()
                     };
-                    let base = expected_revision.unwrap_or(&looked);
+                    let base = basis.unwrap_or(&looked);
                     match check_moved(&revisions, request, scope, &key, base, &subject) {
                         Ok(_) => found(&subject),
                         Err(e) => e,
@@ -918,8 +1047,7 @@ impl StudioAdapter {
             }
         };
 
-        // Is the instance at the path still the one that was read, with the read's values?
-        let now = match in_phase(send_end, self.inspect(sid, &tracked.path)).await {
+        let now = match now {
             Ok(now) => now,
             Err(e) => {
                 let gone = e
@@ -985,7 +1113,9 @@ impl StudioAdapter {
             };
             let mut built_on = current.clone();
             if current == looked {
-                if !others.is_empty() {
+                // Not when a later look found them as they were: this one is older, so it isn't
+                // recorded (decision 0014 rule 3).
+                if !others.is_empty() && !revisions.recorded_since(sid, &key, looked_at) {
                     // The live map is the observed revision's baseline, except that each
                     // property this write sets keeps its baseline value, so the template still
                     // checks it against what this run last saw (rule 7).
@@ -1017,12 +1147,16 @@ impl StudioAdapter {
             } else {
                 // Moved since this write looked: the live map may be older than the current
                 // revision, so it isn't recorded; rule 6's check runs against the current one.
-                let base = expected_revision.unwrap_or(&looked);
+                let base = basis.unwrap_or(&looked);
                 match check_moved(&revisions, request, scope, &key, base, &at(&current)) {
-                    Ok(changed) => draft.warn(
-                        None,
-                        rebased_warning(&tracked.path, base, &current, &changed),
-                    ),
+                    Ok(changed) => {
+                        let named = expected_revision.is_some();
+                        if let Some(message) =
+                            rebased_warning(&tracked.path, base, &current, &changed, named)
+                        {
+                            draft.warn(None, message);
+                        }
+                    }
                     Err(e) => return draft.fail(e),
                 }
             }
@@ -1036,12 +1170,13 @@ impl StudioAdapter {
                 .expect("check_claim found it")
                 .baseline;
             let steps = steps_on(request, baseline);
+            let base = Arc::clone(baseline);
             match revisions.begin_write(sid, &key, &built_on, sent_properties(&steps)) {
-                Ok(()) => (steps, built_on),
+                Ok(()) => (steps, built_on, base, revisions.mark()),
                 Err(blocked) => return draft.fail(refusal(blocked, at(&built_on))),
             }
         };
-        let (steps, built_on) = claimed;
+        let (steps, built_on, base, claimed_at) = claimed;
         let _claim = WriteClaim {
             adapter: self,
             studio_id: sid,
@@ -1076,11 +1211,11 @@ impl StudioAdapter {
             class: &tracked.class,
             steps: &params.steps,
         };
-        let reply = match in_phase(send_end, self.connection().call(tool, args)).await {
-            Ok(reply) => reply,
+        let answer = match in_phase(send_end, self.connection().call(tool, args)).await {
+            Ok(answer) => answer,
             Err(e) => {
                 let error = errors::from_call_error(&e);
-                if maybe_sent(&e) {
+                if maybe_sent(tool, &e) {
                     return self.cut_off(draft, &target, &key, &subject, error).await;
                 }
                 return draft.fail(error);
@@ -1090,23 +1225,37 @@ impl StudioAdapter {
             studio_id: Some(sid),
             path: Some(&tracked.path),
         };
-        if let Some(error) = errors::from_reply(tool, &reply, cx) {
-            if errors::studio_gone(errors::reply_kind(&reply)) {
+        let reply = &answer.reply;
+        if let Some(error) = errors::from_reply(tool, reply, cx) {
+            if errors::studio_gone(errors::reply_kind(reply)) {
                 // Studio didn't run the chunk at all.
-                self.revisions().drop_studio(sid);
+                self.drop_if_gone(&answer, sid);
                 return draft.fail(error);
             }
             // The chunk raised an error outside its own pcalls: what it did is unknown.
             return self.cut_off(draft, &target, &key, &subject, error).await;
         }
-        let answer = match luau::parse_reply(&reply.text, &params) {
-            Ok(answer) => answer,
+        let template = match luau::parse_reply(&reply.text, &params) {
+            Ok(template) => template,
             Err(error) => return self.cut_off(draft, &target, &key, &subject, error).await,
         };
 
-        let steps = match answer {
+        // Studio says that the instance, or a value of it, isn't what this write was checked
+        // against: what is recorded of it is dropped (0007 rule 9), unless another agent's read was
+        // recorded since. That is newer, so it stays (decision 0014 rule 3).
+        let drop_what_was_read = |mut subject: errors::Conflicted| {
+            let mut revisions = self.revisions();
+            if revisions.recorded_since(sid, &key, claimed_at) {
+                let tracked = revisions.current(sid, &key);
+                subject.current = tracked.map(|t| t.revision.clone());
+            } else {
+                revisions.drop_instance(sid, &key);
+            }
+            subject
+        };
+        let steps = match template {
             TemplateReply::Conflict(conflicts) => {
-                self.revisions().drop_instance(sid, &key);
+                let subject = drop_what_was_read(subject);
                 let list = conflicts
                     .into_iter()
                     .map(|c| PropertyConflict {
@@ -1128,8 +1277,7 @@ impl StudioAdapter {
                     // The path no longer names exactly the instance that was read: gone,
                     // another class, or several (decision 0010 rule 4: `instance_replaced`).
                     "ambiguous" | "not_found" | "class_mismatch" => {
-                        self.revisions().drop_instance(sid, &key);
-                        errors::instance_changed(&subject, &reason)
+                        errors::instance_changed(&drop_what_was_read(subject), &reason)
                     }
                     _ => errors::template_refused(&reason, detail.as_deref()),
                 };
@@ -1185,7 +1333,8 @@ impl StudioAdapter {
 
         // An independent readback: what it confirms is verified (0005 R7, 0007 rule 11).
         let mut readback_baseline = None;
-        match self.inspect(sid, &now.path).await {
+        let (back, mark) = self.look_for_write(sid, &now.path, &key).await;
+        match back {
             Ok(back) if back.unique_id.as_deref() == Some(uid.as_str()) => {
                 for (i, step) in steps.iter().enumerate() {
                     if step.status != StepStatus::Applied {
@@ -1220,7 +1369,7 @@ impl StudioAdapter {
                         }
                     }
                 }
-                readback_baseline = Some(back.properties);
+                readback_baseline = Some((back.path, back.properties));
             }
             Ok(_) => {
                 draft.warn(
@@ -1261,23 +1410,43 @@ impl StudioAdapter {
         } else {
             Acknowledgement::Destination
         };
-        {
+        let revision = {
             let mut revisions = self.revisions();
-            draft.outcome.revision_after = revisions.record_write(sid, &key, written);
-            if let Some(baseline) = readback_baseline
-                && draft.outcome.revision_after.is_some()
-            {
-                revisions.set_baseline(sid, &key, baseline);
-            }
-        }
-        if draft.outcome.revision_after.is_none() {
-            draft.warn(
-                None,
-                format!(
-                    "{} was forgotten while the write ran, so it has no new revision. Read it again.",
+            let newest = readback_baseline
+                .filter(|(at, found)| revisions.newer(sid, &key, at, found, mark).is_none());
+            // Without a readback that is the newest look, a read may have found a written property
+            // at yet another value since: that is newer than what this write knows (decision 0014
+            // rule 3).
+            let moved_on = newest.is_none()
+                && revisions.current(sid, &key).is_some_and(|t| {
+                    written.iter().any(|(name, value)| {
+                        let now = t.baseline.get(name);
+                        now != base.get(name) && !now.is_some_and(|now| luau::same(now, value))
+                    })
+                });
+            if moved_on {
+                Err(format!(
+                    "{} was read again by someone else after this write, and has another value for a property it set, so this write has no revision of its own. Read it again with studio.read.",
                     now.path
-                ),
-            );
+                ))
+            } else {
+                let revision = revisions.record_write(sid, &key, written);
+                if let Some((_, found)) = newest
+                    && revision.is_some()
+                {
+                    revisions.set_baseline(sid, &key, found);
+                }
+                revision.ok_or_else(|| {
+                    format!(
+                        "{} was forgotten while the write ran, so it has no new revision. Read it again.",
+                        now.path
+                    )
+                })
+            }
+        };
+        match revision {
+            Ok(revision) => draft.outcome.revision_after = Some(revision),
+            Err(why) => draft.warn(None, why),
         }
         match stop {
             Some(e) => draft.fail(e),

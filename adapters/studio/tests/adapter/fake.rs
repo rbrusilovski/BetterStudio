@@ -96,12 +96,13 @@ fn every_fixture_parses_and_names_its_source() {
                 .unwrap_or_else(|e| panic!("{} doesn't parse: {e}", path.display()));
             let file = v["source"]["file"].as_str().unwrap_or("");
             let commit = v["source"]["commit"].as_str().unwrap_or("");
-            // The spikes' evidence, or a live run's evidence under the 1.3, 1.6 or 1.7 plan.
+            // The spikes' evidence, or a live run's evidence under the 1.3, 1.6, 1.7 or 1.9 plan.
             let (spike, live) = (
                 file.starts_with("spikes/studio-bridge/evidence/"),
                 file.starts_with("roadmap/plans/phase-1-studio-adapter/evidence/")
                     || file.starts_with("roadmap/plans/phase-1-script-sync/evidence/")
-                    || file.starts_with("roadmap/plans/phase-1-conflict-reconnect/evidence/"),
+                    || file.starts_with("roadmap/plans/phase-1-conflict-reconnect/evidence/")
+                    || file.starts_with("roadmap/plans/phase-1-second-agent/evidence/"),
             );
             assert!(spike || live, "{} names no source file", path.display());
             // The spike was deleted, so its files are pinned to a commit. A live run's evidence
@@ -141,7 +142,7 @@ fn every_fixture_parses_and_names_its_source() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 30);
+    assert_eq!(seen, 32);
 }
 
 #[tokio::test]
@@ -193,5 +194,45 @@ async fn the_write_answers_name_the_recording_that_held_them() {
         assert_eq!(recording, expected, "{scenario} {property}: {text}");
         client.cancel().await.unwrap();
         let _ = child.wait().await;
+    }
+}
+
+/// Roadmap 1.10: a call held back doesn't hold up the others, and `answer_late` answers with what
+/// was so when the call came, `work_late` with what is so when Studio gets to it.
+#[tokio::test]
+async fn late_answers_and_late_work_overlap_with_other_calls() {
+    let edit = "person_edit_at=2:Workspace.Baseplate:Transparency=0.5";
+    for (option, expected) in [
+        ("answer_late=1:inspect_instance:cue", (0.0, 0.5)),
+        ("work_late=1:inspect_instance:cue", (0.5, 0.0)),
+    ] {
+        let log = LogDir::new();
+        let (client, mut child) = rmcp_client(&format!("normal,{option},{edit}"), &log).await;
+        let inspect = || {
+            let arguments = serde_json::json!({
+                "studio_id": "<studio-id-1>", "path": "Workspace.Baseplate"
+            });
+            let arguments = arguments.as_object().unwrap().clone();
+            let call = CallToolRequestParams::new("inspect_instance").with_arguments(arguments);
+            let peer = client.peer().clone();
+            async move {
+                let result = serde_json::to_value(peer.call_tool(call).await.unwrap()).unwrap();
+                let text = result["content"][0]["text"].as_str().unwrap();
+                let v: Value = serde_json::from_str(text).unwrap();
+                v["properties"]["Transparency"].as_f64().unwrap()
+            }
+        };
+        let quick = async {
+            while log.count("tools/call inspect_instance") < 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let quick = inspect().await;
+            log.cue();
+            quick
+        };
+        // The person's edit comes with the second `inspect_instance` the fake works out.
+        assert_eq!(tokio::join!(inspect(), quick), expected, "{option}");
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
     }
 }

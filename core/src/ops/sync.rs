@@ -275,16 +275,14 @@ impl Handler for SyncStatus {
                           is unchanged since. Also lists the instances in doubt (a write whose \
                           outcome is unknown, until a studio.read settles it) and the lost writes \
                           (in doubt in a Studio that went away), for this daemon run only, and \
-                          counts the changes never confirmed, before a restart too \
-                          (unknown_outcomes: evidence.list with result inconclusive shows them). \
+                          counts changes never confirmed (unknown_outcomes). \
                           Never reports a state nothing in this run saw, and never anything as \
                           verified; run sync.check for Studio's current state.",
             side_effects: SideEffects::ReadOnly,
             duration: DurationClass::Instant,
             cost: "Reads the daemon's memory, the mapping and the mapped files from disk, and \
-                   runs one git status; reads .betterstudio/evidence.db, where it may save the \
-                   records of changes an earlier daemon run never confirmed; never starts or \
-                   calls Studio.",
+                   runs one git status; reads .betterstudio/evidence.db and may add records to it; \
+                   never starts or calls Studio.",
             needs_editor: false,
             deadline_seconds: Some(10),
         }

@@ -61,7 +61,7 @@ pub fn from_call_error(e: &CallError) -> OperationError {
         CallError::Timeout { stage, after } => error(
             ErrorCode::Timeout,
             format!(
-                "Studio's MCP server didn't answer {} within {} s; BetterStudio stopped it and will start it again on the next request.",
+                "Studio's MCP server didn't answer {} within {} s; BetterStudio starts a new one for the next request.",
                 stage_name(*stage),
                 after.as_secs()
             ),
@@ -85,6 +85,15 @@ pub fn from_call_error(e: &CallError) -> OperationError {
             ),
             json!({ "stage": stage_name(*stage), "reason": "deadline" }),
             true,
+        ),
+        CallError::Unreadable { stage, detail } => error(
+            ErrorCode::CapabilityUnavailable,
+            format!(
+                "Studio's MCP server answered {} with something BetterStudio can't read ({detail}).",
+                stage_name(*stage)
+            ),
+            json!({ "stage": stage_name(*stage), "reason": "unreadable_answer" }),
+            false,
         ),
         CallError::Rejected { stage, message } => error(
             ErrorCode::CapabilityUnavailable,
@@ -135,6 +144,9 @@ pub enum ReplyKind {
     /// not a script: it picks one without saying so, which is why script readback checks
     /// ambiguity itself (0009 rule 7).
     NotAScript,
+    /// "Start play hasn't finished yet" or "Stop play hasn't finished yet" from `start_stop_play`,
+    /// with `isError` (1.9's overlap recording): Studio did nothing.
+    PlaytestChanging,
     /// Any other reply flagged `isError` (0.2 F's raw text, and anything never seen).
     Unrecognised,
 }
@@ -152,6 +164,7 @@ impl ReplyKind {
             ReplyKind::LuauCapability => "luau_capability",
             ReplyKind::ScriptNotFound => "script_not_found",
             ReplyKind::NotAScript => "not_a_script",
+            ReplyKind::PlaytestChanging => "playtest_changing",
             ReplyKind::Unrecognised => "unrecognised",
         }
     }
@@ -178,6 +191,11 @@ pub fn reply_kind(reply: &ToolReply) -> ReplyKind {
         ReplyKind::ScriptNotFound
     } else if reply.is_error && text.contains("Object at path is not a script type.") {
         ReplyKind::NotAScript
+    } else if reply.is_error
+        && (text.starts_with("Start play hasn't finished")
+            || text.starts_with("Stop play hasn't finished"))
+    {
+        ReplyKind::PlaytestChanging
     } else if reply.is_error {
         ReplyKind::Unrecognised
     } else {
@@ -246,6 +264,11 @@ pub fn from_reply(
             format!("The instance{at} isn't a script."),
             false,
         ),
+        ReplyKind::PlaytestChanging => (
+            ErrorCode::CapabilityUnavailable,
+            "Studio is still starting or stopping a playtest, so it did nothing.".to_string(),
+            true,
+        ),
         ReplyKind::Unrecognised => (
             ErrorCode::CapabilityUnavailable,
             format!("Studio's MCP server answered {} with an error BetterStudio doesn't recognise.", tool.name()),
@@ -312,6 +335,138 @@ pub fn studio_not_listed(studio_id: &str) -> OperationError {
         json!({ "reason": "studio_not_listed", "studio_id": studio_id }),
         true,
     )
+}
+
+/// A listed Studio with no place open yet (0.2 B): its reply's own error, for a caller that saw it
+/// in the list instead.
+pub fn place_not_open(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::NotConnected,
+        "That Studio has no place open yet; it may still be starting.",
+        json!({ "reason": "place_not_open", "studio_id": studio_id }),
+        true,
+    )
+}
+
+/// `studio.run_tests` found a playtest already running, or this daemon already running tests there
+/// (`mode` absent): nothing was started, and that playtest was left alone (decision 0013 rule 4).
+pub fn playtest_running(studio_id: &str, mode: Option<&str>) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "That Studio is already in a playtest, so its tests can't start, and BetterStudio doesn't stop a playtest it can't tell is its own. Try again once it is back in Edit mode; if nobody is playing, press Stop in Studio.",
+        json!({ "reason": "playtest_running", "studio_id": studio_id, "mode": mode }),
+        true,
+    )
+}
+
+/// `studio.run_tests` while this daemon already runs tests in that Studio, for this agent or another.
+pub fn tests_running(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "BetterStudio is already running tests in that Studio. Try again when they are done.",
+        json!({ "reason": "playtest_running", "studio_id": studio_id, "playtest": "betterstudio" }),
+        true,
+    )
+}
+
+/// As [`playtest_running`], when the playtest may be one BetterStudio started and couldn't confirm
+/// it stopped: it can't tell, so it leaves it, and a person has to end it.
+pub fn playtest_still_running(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        format!("That Studio is in a playtest, so its tests can't start. {PLAYTEST_LEFT_RUNNING}"),
+        json!({ "reason": "playtest_running", "studio_id": studio_id, "playtest": "left_running" }),
+        true,
+    )
+}
+
+/// Studio lists the window but gets no answer from it, for seconds: nobody can say whether it is in
+/// a playtest, or which place it has open, so nothing was started.
+pub fn studio_busy(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "That Studio isn't answering right now: it may be starting a playtest or loading a place. Nothing was started. Try again in a moment.",
+        json!({ "reason": "studio_busy", "studio_id": studio_id }),
+        true,
+    )
+}
+
+/// The daemon is stopping, so the tests were ended before they finished, or never started
+/// (decision 0013 rule 4).
+pub fn tests_cut_short(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "The BetterStudio daemon is stopping, so it ended the tests before they finished; whether they pass isn't known.",
+        json!({ "reason": "daemon_stopping", "studio_id": studio_id }),
+        false,
+    )
+}
+
+/// `studio.run_tests` in a place that isn't a fixture copy: nothing was started (decision 0013
+/// rule 3).
+pub fn not_a_fixture(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::PermissionDenied,
+        "BetterStudio runs tests only in a copy of its fixture place: a file on this computer named fixture-run-*, with the fixture's marker. A playtest runs a game's own code, so no other place is ever played, and none stored on Roblox.",
+        json!({ "reason": "not_a_fixture", "studio_id": studio_id }),
+        false,
+    )
+}
+
+/// The fixture copy has no `ServerStorage.UnitTest.RunUnitTest` (decision 0013 rule 5).
+pub fn no_test_runner(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::InvalidRequest,
+        "The place has no unit-test runner at ServerStorage.UnitTest.RunUnitTest.",
+        json!({ "reason": "no_test_runner", "studio_id": studio_id }),
+        false,
+    )
+}
+
+/// The place's runner raised an error, or answered with counts that don't add up: no outcome can
+/// be told, so none is (decision 0013 rule 5). `text` is the place's own.
+pub fn test_runner_failed(studio_id: &str, text: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "The place's unit-test runner stopped with an error or gave counts that don't add up, so whether the tests pass isn't known.",
+        json!({ "reason": "test_runner_failed", "studio_id": studio_id, "studio_text": text }),
+        false,
+    )
+}
+
+/// The playtest ended while the tests ran: a person pressed Stop, or the place closed (decision
+/// 0013 rule 5).
+pub fn playtest_ended(studio_id: &str, text: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "The playtest ended while the tests were running, for example because someone pressed Stop, so whether they pass isn't known.",
+        json!({ "reason": "playtest_ended", "studio_id": studio_id, "studio_text": text }),
+        false,
+    )
+}
+
+/// The tests ran past the time they had (decision 0013 rule 5). `text` is Studio's, when it stopped
+/// them itself.
+pub fn tests_timed_out(studio_id: &str, text: Option<&str>) -> OperationError {
+    error(
+        ErrorCode::Timeout,
+        "The tests didn't finish in time, so whether they pass isn't known.",
+        json!({ "reason": "tests_timed_out", "studio_id": studio_id, "studio_text": text }),
+        false,
+    )
+}
+
+/// What a person must do about a playtest BetterStudio started and couldn't confirm it stopped.
+pub const PLAYTEST_LEFT_RUNNING: &str =
+    "BetterStudio couldn't confirm that the playtest it started has stopped: press Stop in Studio.";
+
+/// `error`, saying as well that the playtest may still be running (decision 0013 rule 4):
+/// `details.playtest` `left_running`.
+pub fn with_playtest_left_running(mut error: OperationError) -> OperationError {
+    error.message = format!("{} {PLAYTEST_LEFT_RUNNING}", error.message);
+    let details = error.details.get_or_insert_with(|| json!({}));
+    details["playtest"] = json!("left_running");
+    error
 }
 
 /// A feature the contract check turned off (0007 rule 5).
@@ -399,7 +554,8 @@ pub struct Conflicted {
     pub path: String,
     /// The instance as a resource: `studio_instance`.
     pub resource: ResourceRef,
-    /// The request's `expected_revision`, if any.
+    /// The revision the write was based on: the request's `expected_revision`, or what stands in
+    /// for it (decision 0014 rule 7), if any.
     pub expected: Option<Revision>,
     /// The instance's current revision, when this run tracks it.
     pub current: Option<Revision>,
@@ -440,12 +596,13 @@ pub fn daemon_restarted(subject: &Conflicted) -> OperationError {
     ))
 }
 
-/// A write to an instance this run has no baseline for (0007 rule 9): nothing was sent. The
-/// message covers both ways to get here: never read in this daemon run, or read and its
-/// baseline dropped since (a conflict, a lost Studio; Rik's macOS live run, step 1 note).
+/// A write to an instance this run has no baseline for (0007 rule 9): nothing was sent. The message
+/// covers every way to get here: not read in this daemon run when the write came (decision 0014
+/// rule 7), not read since the agent's session was replaced (rule 11), or read and its baseline
+/// dropped since (a conflict, a lost Studio; Rik's macOS live run, step 1 note).
 pub fn no_baseline(subject: &Conflicted) -> OperationError {
     subject.report(ConflictReason::NoBaseline).into_error(format!(
-        "BetterStudio has no current read of {} in this Studio to compare with: it hasn't read it in this daemon run, or it dropped that read after a conflict or after losing the Studio. So it can't tell whether a write would overwrite someone else's change, and nothing was written. Read it again with studio.read, then write with the revision that read gives.",
+        "BetterStudio has no read of {} in this Studio to compare with: it hasn't read it in this daemon run, or hadn't when this write came; your connection was replaced since you read it; or it dropped that read after a conflict or after losing the Studio. So it can't tell whether a write would overwrite someone else's change, and nothing was written. Read it again with studio.read, then write with the revision that read gives.",
         subject.path
     ))
 }
@@ -480,7 +637,7 @@ fn other_changed(names: &[&str]) -> (Vec<String>, String) {
 pub fn revision_mismatch(subject: &Conflicted, others: &[&str]) -> OperationError {
     let (names, more) = other_changed(others);
     let what = if subject.expected.is_some() {
-        "is at another revision than the request expected"
+        "is at another revision than this write was based on"
     } else {
         "changed since BetterStudio last read it"
     };
@@ -502,7 +659,7 @@ pub fn history_gone(subject: &Conflicted) -> OperationError {
         .report(ConflictReason::RevisionMoved)
         .with_cause("history_gone")
         .into_error(format!(
-            "{} is at another revision than the request expected, and BetterStudio no longer keeps that revision's values, so it can't tell which properties changed since. Nothing was written. Read it again with studio.read.",
+            "{} is at another revision than this write was based on, and BetterStudio no longer keeps that revision's values, so it can't tell which properties changed since. Nothing was written. Read it again with studio.read.",
             subject.path
         ))
 }
@@ -519,7 +676,7 @@ pub fn properties_changed(
     let names: Vec<&str> = properties.iter().map(|p| p.property.as_str()).collect();
     let (others, more) = other_changed(others);
     let message = format!(
-        "{} changed on {} since the revision the request expected, so nothing was written. Read it again with studio.read.{more}",
+        "{} changed on {} since the revision this write was based on, so nothing was written. Read it again with studio.read.{more}",
         names.join(", "),
         subject.path
     );
@@ -576,6 +733,26 @@ pub fn connection_broke(e: &OperationError) -> bool {
         && e.details.as_ref().is_some_and(|d| {
             d.get("stage").is_some() && d.get("reply").is_none() && d["reason"] != "deadline"
         })
+}
+
+/// Whether an operation ran out of time before it could ask Studio: its line to Studio was taken,
+/// by another operation or by its own earlier calls. Studio wasn't found to be out of reach.
+pub fn never_asked(e: &OperationError) -> bool {
+    e.code == ErrorCode::Timeout
+        && e.details
+            .as_ref()
+            .is_some_and(|d| d["reason"] == "deadline")
+}
+
+/// A script write whose look at Studio never got a turn ([`never_asked`]). Writing anyway could
+/// replace an edit a person made there, so it isn't treated as a Studio that can't be reached.
+pub fn no_turn_to_check() -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "BetterStudio was busy with Studio all the time this write had to look at the script there, for example with a test run. Nothing was written, because someone may have edited it in Studio. Try again in a moment.",
+        json!({ "reason": "studio_busy" }),
+        true,
+    )
 }
 
 /// Whether a reply says the Studio it named is gone, so its baselines are dropped and its
@@ -783,7 +960,7 @@ mod tests {
         let with = revision_mismatch(&subject(), &["Color"]);
         assert!(
             with.message
-                .starts_with("Workspace.Part is at another revision than the request expected"),
+                .starts_with("Workspace.Part is at another revision than this write was based on"),
             "{}",
             with.message
         );
@@ -802,7 +979,7 @@ mod tests {
             without.message
         );
         assert!(
-            !without.message.contains("the request expected"),
+            !without.message.contains("this write was based on"),
             "{}",
             without.message
         );

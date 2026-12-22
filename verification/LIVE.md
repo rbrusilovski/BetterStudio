@@ -213,7 +213,7 @@ run e7i betterstudio evidence inspect --id "$(eid e7b.json)" --json
 
 ### Step 9: Claude Code
 
-Register the server for this folder with the command in [`docs/setup.md`](../docs/setup.md), "Register the MCP server in Claude Code", start a **new** `claude` session in the folder, and check `/mcp` lists `betterstudio` with six tools, `evidence` among them. Approve each BetterStudio tool call when asked.
+Register the server for this folder with the command in [`docs/setup.md`](../docs/setup.md), "Register the MCP server in Claude Code", start a **new** `claude` session in the folder, and check `/mcp` lists `betterstudio` with seven tools, `evidence` among them. Approve each BetterStudio tool call when asked.
 
 1. Prompt: *"Set Workspace.FixtureLab.RoundTrip's Transparency to 0.3 with BetterStudio."* Expect a `scene_change` call that ends `verified`. If it reports a conflict first, let it read and try again.
 2. Prompt: *"Did my last change really land?"* Expect an `evidence` call with `evidence.inspect`, and an answer that rests on it: the record passed and is current.

@@ -11,19 +11,23 @@
 //!   that someone edited Studio). A second write made while Studio is still behind the first
 //!   keeps the first's replaced texts as well as its own, so Studio catching up one write at a
 //!   time is still lag (PR 16 review, must-fix 1);
-//! - the **write lock** that keeps one write's file check and rename together (rule 9 step 5).
-//!   The wait for Studio runs outside it.
+//!
+//! And each file's **turn**, which keeps one write's file check, Studio check and rename together
+//! (rule 9 step 5; decision 0014 rule 9): one write at a time per file, first come first served,
+//! while writes to other files go on. The wait for Studio runs outside it.
 //!
 //! Paths are relative to the project folder, with `/`; on Windows and macOS, whose usual file
 //! systems ignore case, they are compared without case, by the evidence store's one rule
 //! (`betterstudio_verification::fold_file`, decision 0012 rule 9).
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::SystemTime;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Instant, SystemTime};
 
 use betterstudio_protocol::{ProjectId, Revision};
 use betterstudio_verification::fold_file;
+
+use crate::turns::{NoTurn, Turn, Turns};
 
 /// One file's last observed state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,13 +90,13 @@ impl Written {
 struct ProjectScripts {
     seen: BTreeMap<String, (String, Seen)>,
     written: HashMap<String, Written>,
-    lock: Arc<Mutex<()>>,
 }
 
 /// The daemon's script memory, for every project.
 #[derive(Debug, Default)]
 pub struct ScriptMemory {
     projects: Mutex<HashMap<ProjectId, ProjectScripts>>,
+    file_turns: Turns<(ProjectId, String)>,
 }
 
 impl ScriptMemory {
@@ -100,10 +104,27 @@ impl ScriptMemory {
         self.projects.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The project's write lock. Hold the returned mutex's guard across a write's file check and
-    /// rename, and never across the wait for Studio.
-    pub fn write_lock(&self, project: &ProjectId) -> Arc<Mutex<()>> {
-        Arc::clone(&self.projects().entry(project.clone()).or_default().lock)
+    /// The turn to write `path`, waited for until `until`. Hold it across a write's file check,
+    /// Studio check and rename, and never across the wait for Studio.
+    pub fn file_turn(
+        &self,
+        project: &ProjectId,
+        path: &str,
+        until: Instant,
+    ) -> Result<Turn<'_, (ProjectId, String)>, NoTurn> {
+        self.file_turns
+            .take((project.clone(), fold_file(path)), Some(until))
+    }
+
+    /// Ends every wait for a file's turn: the daemon is stopping (decision 0014 rule 9).
+    pub fn close(&self) {
+        self.file_turns.close();
+    }
+
+    /// How many are in line to write `path`, the one whose turn it is included.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn in_line(&self, project: &ProjectId, path: &str) -> usize {
+        self.file_turns.in_line(&(project.clone(), fold_file(path)))
     }
 
     /// Records the state `path` was seen in.
@@ -205,8 +226,16 @@ mod tests {
         );
         memory.clear_write(&a, "src/A.luau", &written.revision);
         assert_eq!(memory.pending_write(&a, "src/A.luau"), None);
-        assert!(Arc::ptr_eq(&memory.write_lock(&a), &memory.write_lock(&a)));
-        assert!(!Arc::ptr_eq(&memory.write_lock(&a), &memory.write_lock(&b)));
+        // One turn per file and project, by either spelling where the OS ignores case.
+        let turn = |project, path| memory.file_turn(project, path, Instant::now());
+        let held = turn(&a, "src/A.luau").unwrap();
+        assert_eq!(turn(&a, "src/A.luau").unwrap_err(), NoTurn::TimedOut);
+        let ignores_case = cfg!(any(windows, target_os = "macos"));
+        assert_eq!(turn(&a, "SRC/a.luau").is_err(), ignores_case);
+        assert!(turn(&a, "src/B.luau").is_ok());
+        assert!(turn(&b, "src/A.luau").is_ok());
+        drop(held);
+        assert!(turn(&a, "src/A.luau").is_ok());
     }
 
     // PR 16 re-review nit: clearing is compare-and-clear. A check (or a write's wait) that

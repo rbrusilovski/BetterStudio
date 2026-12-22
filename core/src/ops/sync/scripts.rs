@@ -15,8 +15,8 @@ use betterstudio_adapter_filesystem::revision::normalised_digest;
 use betterstudio_adapter_filesystem::{
     Comparison, MappedScript, Mapping, MappingWarning, RootCheck, SyncTool, compare,
 };
-use betterstudio_adapter_studio::ScriptSource;
 use betterstudio_adapter_studio::scripts::Integration;
+use betterstudio_adapter_studio::{ScriptSource, errors};
 use betterstudio_protocol::{ErrorCode, OperationError, Revision, Warning};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -281,6 +281,20 @@ pub enum Readback {
 }
 
 impl Readback {
+    /// [`Self::read`], and once more, on a new server, if the server went away under it. Calls
+    /// share it (decision 0014 rule 1), so another agent's call may have taken it down, which says
+    /// nothing about this script.
+    pub fn read_through(host: &StudioHost, studio_id: &str, studio_path: &str) -> Self {
+        match Self::read(host, studio_id, studio_path) {
+            Self::Failed(err)
+                if err.code == ErrorCode::NotConnected && errors::connection_broke(&err) =>
+            {
+                Self::read(host, studio_id, studio_path)
+            }
+            read => read,
+        }
+    }
+
     /// Reads the script at `studio_path` in `studio_id`: one `inspect_instance`, one
     /// `search_game_tree` and one `script_read`, no Luau (0009 rules 7 and 11).
     pub fn read(host: &StudioHost, studio_id: &str, studio_path: &str) -> Self {

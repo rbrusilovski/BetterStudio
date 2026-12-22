@@ -22,7 +22,7 @@ pub enum StudioTool {
     ExecuteLuau,
     /// `script_read`: a script's source (for 1.6).
     ScriptRead,
-    /// `start_stop_play`: starts or stops a playtest (for 3.5).
+    /// `start_stop_play`: starts or stops a playtest (`studio.run_tests`, decision 0013; 3.5).
     StartStopPlay,
     /// `get_console_output`: the output log (for 3.5).
     GetConsoleOutput,

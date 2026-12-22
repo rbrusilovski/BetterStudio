@@ -1,0 +1,119 @@
+{
+ "what": "A test run on a real Studio whose daemon is asked to stop, then one whose daemon is killed, both 1.2 s after the run was sent, while Studio is still starting the playtest. A second MCP server watched the mode every 30 ms. After the kill, a script pressed Stop for the person.",
+ "studio": "0.751.0.7511598, Windows 10, a fixture-run copy of fixture-place/1",
+ "date": "2026-12-20",
+ "built_from": "d841806",
+ "cases": [
+  {
+   "case": "the daemon is asked to stop 1.2 s after the run was sent",
+   "stop_asked_at": 1.2,
+   "stop": {
+    "exit": 0,
+    "outcome": "stopped"
+   },
+   "run_exit": 7,
+   "run_answered_at": 3.8,
+   "run_error": {
+    "code": "capability_unavailable",
+    "message": "The BetterStudio daemon is stopping, so it ended the tests before they finished; whether they pass isn't known.",
+    "details": {
+     "reason": "daemon_stopping",
+     "studio_id": "<studio-id-1>"
+    },
+    "retriable": false
+   },
+   "mode_by_second": [
+    [
+     0.0,
+     "Edit"
+    ],
+    [
+     0.5,
+     "Play"
+    ],
+    [
+     1.1,
+     "(no mode)"
+    ],
+    [
+     2.3,
+     "Play"
+    ],
+    [
+     3.0,
+     "Edit"
+    ]
+   ],
+   "daemon_log": [
+    "betterstudio-daemon: 0.0.0 listening on \\\\.\\pipe\\<a private address> (from BETTERSTUDIO_DAEMON_ADDR)",
+    "betterstudio-daemon: stopping",
+    "betterstudio-daemon: Studio's MCP server (pid <n>) exited",
+    "betterstudio-daemon: stopped"
+   ]
+  },
+  {
+   "case": "the daemon is killed 1.2 s after the run was sent",
+   "answered_at": 2.9,
+   "is_error": true,
+   "message": "the outcome of studio.run_tests is unknown, and the playtest may still be running in Studio: the daemon restarted while the tests were running; they were not started again. Read back with scene_read (studio.probe: each Studio's mode) before trying it again. What is there now is attached as details.readback. The next call opens a new session.",
+   "readback_operation": "studio.probe",
+   "readback_studios": {
+    "value": [
+     {
+      "mode": "Play",
+      "name": "fixture-run-19.rbxlx",
+      "state": "ready",
+      "studio_id": "<studio-id-1>"
+     }
+    ]
+   },
+   "readback_run_tests": [
+    {
+     "operation": "studio.run_tests",
+     "reason": "playing",
+     "status": "unavailable"
+    }
+   ],
+   "mode_by_second": [
+    [
+     0.0,
+     "Edit"
+    ],
+    [
+     0.7,
+     "Play"
+    ],
+    [
+     1.2,
+     "(no mode)"
+    ],
+    [
+     2.7,
+     "Play"
+    ]
+   ]
+  },
+  {
+   "case": "the next run, by the new daemon",
+   "is_error": true,
+   "error": {
+    "code": "capability_unavailable",
+    "details": {
+     "mode": "Play",
+     "reason": "playtest_running",
+     "studio_id": "<studio-id-1>"
+    },
+    "message": "That Studio is already in a playtest, so its tests can't start, and BetterStudio doesn't stop a playtest it can't tell is its own. Try again once it is back in Edit mode; if nobody is playing, press Stop in Studio.",
+    "retriable": true
+   },
+   "mode_after": "Play"
+  },
+  {
+   "case": "once a person pressed Stop, the tests run again",
+   "outcome": "pass",
+   "passed": 5,
+   "playtest": "stopped",
+   "mode_after": "Edit"
+  }
+ ]
+}

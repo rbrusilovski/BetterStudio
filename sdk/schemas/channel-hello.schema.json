@@ -23,6 +23,10 @@
       "maximum": 4294967295,
       "minimum": 1
     },
+    "reopened": {
+      "description": "The session replaces one whose connection broke (decision 0014 rule 11). What the agent had\nread in that one is gone with it, so in this one its edits that name no revision are refused\nuntil it has read the instance again.",
+      "type": "boolean"
+    },
     "scope": {
       "description": "The resources the session may touch; empty means the whole project. No duplicates.",
       "type": "array",
@@ -62,15 +66,15 @@
       ]
     },
     "ClientName": {
-      "description": "Who is connecting, as the client says.",
+      "description": "Who is connecting, as the client says. Only for people to read: anything can call itself\nanything, so it must never decide what a client may do (decision 0013 rule 8).",
       "type": "object",
       "properties": {
         "name": {
-          "description": "The client's name, such as `betterstudio-cli`.",
+          "description": "The client's name, such as `betterstudio-cli`, or for a session `betterstudio mcp` opens,\nthe agent client's own, such as `codex-mcp-client`. People are shown only its letters,\ndigits, printable ASCII and spaces, 64 characters at most.",
           "type": "string"
         },
         "version": {
-          "description": "The client's version.",
+          "description": "The client's version, shown the same way.",
           "type": "string"
         }
       },

@@ -11,10 +11,11 @@
 //!
 //! Nothing here saves, opens or closes a place, inserts or uploads anything, or publishes. Some
 //! tests (`live_contract`, `live_partial_and_conflict`, `live_template_conflict`,
-//! `live_atomicity`, `live_undo_cost`, `live_player_input_probe`) open their own `rmcp` client to
-//! Studio's server, outside the adapter: decision 0007 rule 4's one test-only exception, and the
-//! only code that names a tool off the adapter's allowlist. `live_template_conflict` also uses
-//! the adapter's test-only `test_support` hook, which exists only in test builds.
+//! `live_atomicity`, `live_undo_cost`, `live_player_input_probe`, `live_run_tests`) open their own
+//! `rmcp` client to Studio's server, outside the adapter: decision 0007 rule 4's one test-only
+//! exception, and the only code that names a tool off the adapter's allowlist.
+//! `live_template_conflict` also uses the adapter's test-only `test_support` hook, which exists
+//! only in test builds.
 //!
 //! The guard's refusal is tested without Studio, against the fake server
 //! (`guard_refuses_a_place_that_isnt_a_fixture_copy`), so CI runs it.
@@ -32,8 +33,9 @@ use betterstudio_adapter_studio::contract::{ContractReport, ToolEntry, ToolStatu
 use betterstudio_adapter_studio::luau::{
     self, Params, PropertyValue, Step, StepStatus, TemplateReply, TypedValue,
 };
+use betterstudio_adapter_studio::playtest::{PlaytestEnd, TestsOutcome};
 use betterstudio_adapter_studio::{
-    ReadOutput, ReadRequest, SetPropertiesRequest, StudioAdapter, WriteOutcome,
+    ReadOutput, ReadRequest, RunTestsRequest, SetPropertiesRequest, StudioAdapter, WriteOutcome,
 };
 use betterstudio_protocol::{ChangeState, ErrorCode, OperationError, Revision, Status};
 use live_common::{
@@ -346,6 +348,71 @@ async fn live_smoke() {
     }
     live.evidence.set("original_transparency", json!(original));
     live.evidence.set("cycles", json!(cycles));
+    live.finish().await;
+}
+
+/// Reads at once on the adapter's one connection (decision 0014 rule 1): four instances, each read
+/// twice, first one after another, then all at once, five rounds of both. Every answer must be the
+/// right instance's, with the values the first read of it gave, and at once must be faster.
+#[tokio::test]
+#[ignore = "needs live Studio"]
+async fn live_reads_side_by_side() {
+    let mut live = Live::start("live_reads_side_by_side").await;
+    let paths = ["RoundTrip", "Awkward", "Door", "FixtureSpawn"];
+    let paths = paths.map(|name| format!("Workspace.FixtureLab.{name}"));
+    let mut first = Vec::new();
+    for path in &paths {
+        first.push(live.read(path).await.expect("read it once"));
+    }
+    let asked: Vec<usize> = (0..paths.len()).chain(0..paths.len()).collect();
+    let right = |answers: Vec<Result<ReadOutput, OperationError>>| {
+        for (&n, answer) in asked.iter().zip(answers) {
+            let answer = answer.expect("read");
+            assert_eq!(answer.path, first[n].path);
+            assert_eq!(answer.unique_id, first[n].unique_id);
+            assert_eq!(answer.properties, first[n].properties, "{}", paths[n]);
+            assert_eq!(answer.revision, first[n].revision, "nothing changed");
+        }
+    };
+    let (mut in_turn, mut at_once) = (Vec::new(), Vec::new());
+    for _ in 0..5 {
+        let t = Instant::now();
+        let mut answers = Vec::new();
+        for &n in &asked {
+            answers.push(live.read(&paths[n]).await);
+        }
+        in_turn.push(ms(t));
+        right(answers);
+        let t = Instant::now();
+        let ask = |i: usize| live.read(&paths[asked[i]]);
+        let (a, b, c, d, e, f, g, h) = tokio::join!(
+            ask(0),
+            ask(1),
+            ask(2),
+            ask(3),
+            ask(4),
+            ask(5),
+            ask(6),
+            ask(7)
+        );
+        at_once.push(ms(t));
+        right(vec![a, b, c, d, e, f, g, h]);
+    }
+    live.evidence.set("reads_per_round", json!(asked.len()));
+    live.evidence.set("in_turn_ms", json!(in_turn));
+    live.evidence.set("at_once_ms", json!(at_once));
+    let starts = live.adapter.server_starts();
+    live.evidence.set("server_starts", json!(starts));
+    assert_eq!(starts, 1);
+    let median = |rounds: &mut Vec<u64>| {
+        rounds.sort_unstable();
+        rounds[rounds.len() / 2]
+    };
+    let (in_turn, at_once) = (median(&mut in_turn), median(&mut at_once));
+    assert!(
+        at_once < in_turn,
+        "{at_once} ms at once, {in_turn} ms in turn"
+    );
     live.finish().await;
 }
 
@@ -1028,6 +1095,58 @@ async fn live_offline() {
         "an offline call failed as internal: {calls:?}"
     );
     live.finish().await;
+}
+
+/// `studio.run_tests` on real Studio (roadmap 1.9, decision 0013): the fixture's five tests pass
+/// and Studio is back in Edit; and a playtest someone else started (here, this test's own second
+/// client) is refused and left running.
+#[tokio::test]
+#[ignore = "needs live Studio"]
+async fn live_run_tests() {
+    let mut live = Live::start("live_run_tests").await;
+    let sid = live.studio_id.clone();
+    let request = RunTestsRequest {
+        studio_id: sid.clone(),
+    };
+    let started = Instant::now();
+    let done = live.adapter.run_tests(&request, false).await;
+    live.evidence.set("run_ms", json!(ms(started)));
+    match &done {
+        Ok(done) => {
+            live.evidence.set("run", json!(done.output));
+            live.evidence.set("warnings", json!(done.warnings));
+        }
+        Err(e) => live.evidence.set("run_error", json!(e)),
+    }
+
+    // Someone else's playtest: refused, and still running afterwards.
+    let raw = RawClient::start().await;
+    let play = |is_start: bool| json!({ "studio_id": sid, "is_start": is_start });
+    let theirs = raw.call("start_stop_play", play(true)).await;
+    let refused = live.adapter.run_tests(&request, false).await;
+    let state = raw
+        .call("get_studio_state", json!({ "studio_id": sid }))
+        .await;
+    let stopped = raw.call("start_stop_play", play(false)).await;
+    live.evidence.set("their_playtest", json!(theirs));
+    live.evidence
+        .set("refused", json!(refused.as_ref().err().map(|e| json!(e))));
+    live.evidence.set("state_after_the_refusal", json!(state));
+    live.evidence.set("their_stop", json!(stopped));
+    live.finish().await;
+
+    let done = done.expect("the tests ran").output;
+    assert_eq!(done.outcome, TestsOutcome::Pass, "{done:?}");
+    assert_eq!((done.run, done.passed, done.failed), (5, 5, 0));
+    assert_eq!(done.cases.len(), 5);
+    assert_eq!(done.playtest, PlaytestEnd::Stopped);
+    let refused = refused.expect_err("a running playtest is refused");
+    assert_eq!(refused.details.unwrap()["reason"], "playtest_running");
+    let (_, state) = state.expect("Studio's state");
+    assert!(
+        state.contains("Current Studio Mode: Play"),
+        "their playtest was left alone: {state}"
+    );
 }
 
 /// 0001 rule 8's player-input probe, through the test's own client: start a playtest, walk the

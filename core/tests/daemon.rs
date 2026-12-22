@@ -608,6 +608,7 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
                 "project.info",
                 "studio.probe",
                 "studio.read",
+                "studio.run_tests",
                 "studio.set_properties",
                 "sync.check",
                 "sync.read_script",
@@ -642,4 +643,52 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
     let stopped = control.call(&request).await.unwrap();
     assert_eq!(stopped.status, Status::Succeeded, "{stopped:?}");
     assert_eq!(daemon.exited().await.code(), Some(0), "{}", daemon.stderr());
+}
+
+/// Roadmap 1.9 (decision 0013 rule 8): a person can see which agents are connected, and with what
+/// access. The names are the clients' own words, so they are cleaned before anyone is shown them,
+/// and no session's agent is given the others'.
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_status_names_every_connected_client_to_a_person_only() {
+    let address = TestAddress::new();
+    let _daemon = Daemon::start(&address).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let open = async |name: &str, version: &str, access| {
+        let client = ClientName {
+            name: name.into(),
+            version: version.into(),
+        };
+        let hello = Hello::new(client, project.path().to_str().unwrap(), access);
+        Client::connect(&address.address, &hello, TIMEOUT)
+            .await
+            .unwrap()
+    };
+    let _claude = open("claude-code", "2.1.334", AccessLevel::ReadOnly).await;
+    let odd = format!("\u{1b}[31mred\u{202e}\n{}", "x".repeat(300));
+    let _odd = open(&odd, "\u{7}", AccessLevel::ReadOnly).await;
+    let mut codex = open("codex-mcp-client", "0.98.0", AccessLevel::ReadWrite).await;
+    let status = call(&mut codex, "daemon.status", json!({})).await;
+    let output = status.output.unwrap();
+    assert_eq!(output["sessions"], 3);
+    assert!(output.get("clients").is_none(), "{output}");
+    let mut control = connect_control(&address).await.unwrap();
+    let request = control.request("daemon.status", 1, json!({}));
+    let output = control.call(&request).await.unwrap().output.unwrap();
+    assert_eq!(output["sessions"], 3, "a control connection is no session");
+    let clients = output["clients"].as_array().unwrap();
+    assert_eq!(clients.len(), 3);
+    // Sorted by name. The escape character, the text-direction mark and the line break are gone,
+    // and the name is cut to 64 characters.
+    let shown = clients[0]["name"].as_str().unwrap();
+    assert!(shown.starts_with("[31mredxxx"), "{shown:?}");
+    assert_eq!(shown.chars().count(), 64);
+    assert_eq!(clients[0]["version"], "");
+    assert_eq!(
+        clients[1],
+        json!({ "name": "claude-code", "version": "2.1.334", "access": "read_only" })
+    );
+    assert_eq!(
+        clients[2],
+        json!({ "name": "codex-mcp-client", "version": "0.98.0", "access": "read_write" })
+    );
 }
