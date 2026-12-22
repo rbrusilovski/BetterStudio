@@ -413,6 +413,18 @@ pub fn not_a_fixture(studio_id: &str) -> OperationError {
     )
 }
 
+/// A copy of the fixture place, by its file and its marker, whose own name isn't a copy's any more:
+/// [`not_a_fixture`] too, but the file needs no renaming. Rojo gives the open place its project's
+/// name as it connects (seen on Studio 0.751 with Rojo 7.7.1).
+pub fn renamed_fixture(studio_id: &str, place_name: Option<&str>) -> OperationError {
+    error(
+        ErrorCode::PermissionDenied,
+        "This is a copy of the fixture place, but the open place's own name no longer starts with fixture-run-, so BetterStudio doesn't run its tests. Rojo renames the open place to its project's name: make \"name\" in default.project.json start with fixture-run-, let Rojo sync it, and run the tests again.",
+        json!({ "reason": "not_a_fixture", "studio_id": studio_id, "place_name": place_name }),
+        false,
+    )
+}
+
 /// The fixture copy has no `ServerStorage.UnitTest.RunUnitTest` (decision 0013 rule 5).
 pub fn no_test_runner(studio_id: &str) -> OperationError {
     error(

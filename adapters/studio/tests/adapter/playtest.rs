@@ -286,6 +286,24 @@ async fn a_start_that_was_never_sent_is_never_followed_by_a_stop() {
     a.shutdown().await;
 }
 
+/// Rojo gives the place its project's name as it connects, so a real fixture copy stops being one.
+/// The refusal says so: "a file named fixture-run-*" alone would send a person to the file, which
+/// is named right.
+#[tokio::test]
+async fn a_fixture_copy_that_a_sync_tool_renamed_is_refused_with_what_to_do() {
+    let log = LogDir::new();
+    let a = adapter("normal,title=my-loop", &log);
+    let err = run(&a).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    assert_eq!(reason(&err), "not_a_fixture");
+    assert_eq!(err.details.as_ref().unwrap()["place_name"], "my-loop");
+    for said in ["Rojo", "default.project.json", "fixture-run-"] {
+        assert!(err.message.contains(said), "{}", err.message);
+    }
+    assert_eq!(log.count("tools/call start_stop_play"), 0);
+    a.shutdown().await;
+}
+
 #[tokio::test]
 async fn only_a_fixture_copy_is_ever_played() {
     // Another game; the fixture's original, which nobody may test in; a game that only took a
