@@ -11,7 +11,7 @@ The plan is in the pull request's description. This folder holds the evidence of
 | The daemon is stopped, and then killed, in the middle of a run, on a real Studio | **PASS** | [`cut-off-runs.json`](evidence/windows-2026-12-20/cut-off-runs.json) |
 | A real Claude Code runs the tests on a real Studio | **PASS** | [`claude-code.md`](evidence/windows-2026-12-20/claude-code.md) |
 | A real Claude Code runs the whole loop, on the **fake** Studio | **PASS** | [`claude-code.md`](evidence/windows-2026-12-20/claude-code.md) |
-| The whole loop on a real Studio, any agent | **BLOCKED** | Studio 0.751.0.7511598 changed two MCP tools, so BetterStudio can't read what Studio holds until the contract is recorded again |
+| The whole loop on a real Studio, any agent | **NOT RUN** | Blocked when this was written, because Studio 0.751.0.7511598 changed two MCP tools; PR 24 follows that change |
 | A second real agent (Codex, or another) | **NOT RUN** | Codex isn't installed on this PC, and Copilot CLI isn't signed in |
 | macOS | **NOT RUN** | CI runs the tests there |
 
