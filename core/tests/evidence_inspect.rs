@@ -7,13 +7,13 @@
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::revisions::InstanceKey;
 use betterstudio_protocol::{
     Change, ChangeKind, ChangeState, EVIDENCE_FORMAT_VERSION, ErrorCode, EvidenceCheck,
     EvidenceEnvironment, EvidenceId, EvidenceKind, EvidenceRecord, EvidenceResult, OperationResult,
-    ResourceRef, Revision, StaleReason, Status, Tested,
+    ResourceRef, Revision, StaleMark, StaleReason, Status, Tested,
 };
 use betterstudio_verification::{Batch, EvidenceStore, Stored};
 use serde_json::{Map, Value, json};
@@ -256,6 +256,68 @@ fn a_persons_studio_edit_makes_it_stale_for_good() {
         h.log.count(INSPECT),
         looked,
         "a marked record is never read"
+    );
+    h.finish();
+}
+
+/// During a playtest Studio answers for the running game, whose instances have an ID of zeros:
+/// BetterStudio can't tell, and marks nothing.
+#[test]
+fn an_all_zero_unique_id_is_unconfirmed_and_marks_nothing() {
+    let h = world("normal");
+    let (id, before) = property_evidence(&h);
+    let set_id = |unique_id: &str| {
+        h.edit_world(|world| world[ROUND_TRIP][0]["unique_id"] = json!(unique_id));
+    };
+    set_id("00000000-0000-0000-0000-000000000000");
+    let output = inspect(&h, &id);
+    assert_eq!(state(&output), "unconfirmed", "{output:#}");
+    assert_eq!(
+        output["freshness"]["reasons"],
+        json!([reason(&instance(&before), "studio_unavailable")])
+    );
+    assert_eq!(mark(&h, &id), None);
+    set_id(ROUND_TRIP_ID);
+    assert_eq!(state(&inspect(&h, &id)), "current");
+    h.finish();
+}
+
+/// A change that marks the record while `evidence.inspect` waits for Studio: the look found it the
+/// same, but the mark counts.
+#[test]
+fn a_mark_saved_during_the_look_makes_it_stale() {
+    // How many inspects there are before the look, so that the look's own is the late one.
+    let h = Harness::new("normal", &[]);
+    property_evidence(&h);
+    let earlier = h.log.count(INSPECT);
+    h.finish();
+
+    let late = format!("normal,answer_late={}:inspect_instance:cue", earlier + 1);
+    let h = Harness::new(&late, &[]);
+    let (id, _) = property_evidence(&h);
+    assert_eq!(h.log.count(INSPECT), earlier);
+    let output = std::thread::scope(|scope| {
+        let looking = scope.spawn(|| inspect(&h, &id));
+        let until = Instant::now() + Duration::from_secs(20);
+        while h.log.count(INSPECT) == earlier {
+            assert!(Instant::now() < until, "it never asked Studio");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mark = StaleMark {
+            reason: StaleReason::ChangedByOperation,
+            at: "2026-12-22T10:00:00.000Z".into(),
+            operation: None,
+        };
+        let marked = store(&h).mark_stale(&id, &mark);
+        h.log.cue();
+        marked.unwrap();
+        looking.join().unwrap()
+    });
+    assert_eq!(state(&output), "stale", "{output:#}");
+    assert_eq!(output["stale"]["reason"], "changed_by_operation");
+    assert_eq!(
+        output["freshness"]["reasons"],
+        json!([{ "reason": "changed_by_operation" }])
     );
     h.finish();
 }
@@ -637,6 +699,10 @@ fn list_never_says_current() {
     let by_file = list(&h, json!({ "file": SCRIPT })).output.unwrap();
     assert_eq!(by_file["total"], 1);
     assert_eq!(by_file["entries"][0]["record"]["id"], script.as_str());
+    // The same file by its absolute path, which the records don't hold.
+    let absolute = h.folder().join(SCRIPT);
+    let by_absolute = list(&h, json!({ "file": absolute.to_str().unwrap() }));
+    assert_eq!(by_absolute.output.as_ref(), Some(&by_file));
     let failed = list(&h, json!({ "result": "fail" })).output.unwrap();
     assert_eq!(failed, json!({ "entries": [], "total": 0 }));
     let one = list(&h, json!({ "limit": 1 })).output.unwrap();

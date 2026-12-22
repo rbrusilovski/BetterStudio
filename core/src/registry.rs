@@ -59,6 +59,12 @@ pub trait Handler: Send + Sync + 'static {
     /// The operation's name, version and other descriptor fields.
     fn info(&self) -> OperationInfo;
 
+    /// Whether this operation can report a change. One that never does gets no running note, which
+    /// a crash would turn into the record of a change that was never made (decision 0012 rule 12).
+    fn reports_changes(&self) -> bool {
+        true
+    }
+
     /// Runs the operation, or only plans it when [`Context::dry_run`] is true: then every change
     /// it reports must be `planned`. An `Err` becomes a `failed` result with that error and no
     /// changes.
@@ -312,6 +318,8 @@ pub(crate) type Prepared<'r> =
 /// A [`Handler`] with its types erased, so handlers of different types sit in one map.
 pub(crate) trait Registered: Send + Sync {
     fn descriptor(&self) -> &OperationDescriptor;
+    /// [`Handler::reports_changes`].
+    fn reports_changes(&self) -> bool;
     /// Parses the input into the handler's type, or gives serde's reason.
     fn prepare(&self, input: Value) -> Result<Prepared<'_>, serde_json::Error>;
 }
@@ -324,6 +332,10 @@ struct Typed<H: Handler> {
 impl<H: Handler> Registered for Typed<H> {
     fn descriptor(&self) -> &OperationDescriptor {
         &self.descriptor
+    }
+
+    fn reports_changes(&self) -> bool {
+        self.handler.reports_changes()
     }
 
     fn prepare(&self, input: Value) -> Result<Prepared<'_>, serde_json::Error> {

@@ -258,11 +258,11 @@ impl Handler for DaemonOperations {
 mod tests {
     use std::sync::Arc;
 
-    use betterstudio_protocol::{ErrorCode, OperationResult, Status};
+    use betterstudio_protocol::{ErrorCode, Operation, OperationResult, Status};
     use serde_json::{Value, json};
 
     use crate::dispatch::{DEFAULT_IDEMPOTENCY_CAP, Dispatcher};
-    use crate::registry::Registry;
+    use crate::registry::{Lookup, Registry};
     use crate::session::tests::{client, project};
     use crate::session::{ControlConnection, SessionTable};
 
@@ -344,6 +344,27 @@ mod tests {
             }
         }
         assert_eq!(from_session.output, from_control.output);
+    }
+
+    #[test]
+    fn only_a_test_run_changes_the_project_without_reporting_a_change() {
+        let registry = Registry::builtin();
+        let silent: Vec<String> = registry
+            .list()
+            .into_iter()
+            .filter(|d| {
+                let operation = Operation {
+                    name: d.name.clone(),
+                    version: d.version,
+                };
+                match registry.lookup(&operation) {
+                    Lookup::Found(found) => !found.reports_changes(),
+                    _ => unreachable!("a listed operation is registered"),
+                }
+            })
+            .map(|d| d.name.to_string())
+            .collect();
+        assert_eq!(silent, ["studio.run_tests"]);
     }
 
     #[test]

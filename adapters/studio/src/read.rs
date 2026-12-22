@@ -764,6 +764,15 @@ impl StudioAdapter {
             Err(e) => return StillAt::Unreadable(e),
         };
         match now.unique_id.as_deref() {
+            // The running game's instances have an ID of zeros during a playtest. It names none,
+            // so it can't tell whether this is another instance.
+            Some(found) if found.chars().all(|c| matches!(c, '0' | '-')) => {
+                return StillAt::Unreadable(errors::unexpected_reply(
+                    tool,
+                    &reply,
+                    "a uniqueId that isn't all zeros",
+                ));
+            }
             Some(found) if found == unique_id => {}
             Some(_) => return StillAt::Gone,
             None => {

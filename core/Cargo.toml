@@ -34,12 +34,13 @@ windows-sys = { workspace = true, features = [
 [features]
 # Test-only (spec §24): builds the fake Studio MCP server below. The dev-dependency on this
 # crate turns it on for this crate's own tests, so `cargo build`, `cargo install` and every
-# shipped (release) build leave out the fake. Shipped builds don't include the adapter's
-# test hooks either; only test builds of the whole workspace (`cargo test --workspace`)
-# unify the Studio adapter's test-support feature into the daemon. The filesystem adapter's
-# write failpoints are turned on here, so the daemon this crate's tests start has them even
-# under `cargo test -p betterstudio-core`.
-test-support = ["betterstudio-adapter-filesystem/test-support"]
+# shipped (release) build leave out the fake and both adapters' test hooks. The filesystem
+# adapter's write failpoints and the Studio adapter's `test_support` module are turned on here,
+# because this crate's tests use both, so `cargo test -p betterstudio-core` builds on its own.
+test-support = [
+    "betterstudio-adapter-filesystem/test-support",
+    "betterstudio-adapter-studio/test-support",
+]
 
 [dev-dependencies]
 # This crate itself, with its test-only feature on, for its own tests (see [features]).

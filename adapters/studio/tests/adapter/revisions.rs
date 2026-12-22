@@ -138,6 +138,23 @@ fn kept(a: &StudioAdapter) -> Option<Kept> {
     ))
 }
 
+/// A write to RoundTrip that was cut off just now.
+fn cut_off() -> InDoubt {
+    InDoubt {
+        operation: "studio.set_properties".into(),
+        properties: Vec::new(),
+        error: OperationError {
+            code: ErrorCode::Timeout,
+            message: "cut off".into(),
+            resource: None,
+            details: None,
+            retriable: true,
+        },
+        since: SystemTime::now(),
+        cut_off: Instant::now(),
+    }
+}
+
 async fn still_at(a: &StudioAdapter, revision: &Revision) -> StillAt {
     a.still_at(STUDIO, ROUND_TRIP, ROUND_TRIP_ID, revision)
         .await
@@ -200,6 +217,54 @@ async fn still_at_finds_a_persons_edit_and_a_missing_instance_and_keeps_the_base
     a.shutdown().await;
 }
 
+/// During a playtest Studio answers for the running game, whose instances have an ID of zeros.
+#[tokio::test]
+async fn still_at_an_all_zero_unique_id_is_unreadable_not_gone() {
+    let log = LogDir::new();
+    let a = world("normal", &log);
+    let read = a.read(&round_trip()).await.unwrap();
+    let before = kept(&a);
+    person_edits(&a, &log, |world| {
+        world[ROUND_TRIP][0]["unique_id"] = json!("00000000-0000-0000-0000-000000000000");
+    })
+    .await;
+    let found = still_at(&a, &read.revision).await;
+    assert!(matches!(found, StillAt::Unreadable(_)), "{found:?}");
+    assert_eq!(kept(&a), before);
+    a.shutdown().await;
+}
+
+/// A write that is cut off, or lands, while Studio's answer is on its way: what `still_at` saw
+/// may be from before it, so it goes by what is recorded now.
+#[tokio::test]
+async fn still_at_looks_at_what_is_recorded_again_after_the_call() {
+    for (lands, expected) in [(false, StillAt::InDoubt), (true, StillAt::Moved)] {
+        let log = LogDir::new();
+        let a = world("normal,answer_late=2:inspect_instance:cue", &log);
+        let read = a.read(&round_trip()).await.unwrap();
+        assert_eq!(log.count(INSPECT), 1, "so still_at sends the second");
+        let meanwhile = async {
+            let until = Instant::now() + Duration::from_secs(5);
+            while log.count(INSPECT) < 2 {
+                assert!(Instant::now() < until, "still_at never asked Studio");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            if lands {
+                let mut values = kept(&a).unwrap().1;
+                values.insert("Transparency".into(), json!(0.5));
+                a.revisions()
+                    .observe(STUDIO, key(), ROUND_TRIP, "Part", values);
+            } else {
+                assert!(a.revisions().mark_in_doubt(STUDIO, &key(), cut_off()));
+            }
+            log.cue();
+        };
+        let (found, ()) = tokio::join!(still_at(&a, &read.revision), meanwhile);
+        assert_eq!(found, expected);
+        a.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn still_at_answers_from_memory_for_another_run_an_untracked_instance_or_one_in_doubt() {
     let log = LogDir::new();
@@ -212,20 +277,7 @@ async fn still_at_answers_from_memory_for_another_run_an_untracked_instance_or_o
     assert_eq!(a.server_starts(), 0, "Studio wasn't asked");
 
     let read = a.read(&round_trip()).await.unwrap();
-    let record = InDoubt {
-        operation: "studio.set_properties".into(),
-        properties: Vec::new(),
-        error: OperationError {
-            code: ErrorCode::Timeout,
-            message: "cut off".into(),
-            resource: None,
-            details: None,
-            retriable: true,
-        },
-        since: SystemTime::now(),
-        cut_off: Instant::now(),
-    };
-    assert!(a.revisions().mark_in_doubt(STUDIO, &key(), record));
+    assert!(a.revisions().mark_in_doubt(STUDIO, &key(), cut_off()));
     let before = kept(&a);
     let inspects = log.count(INSPECT);
     assert_eq!(still_at(&a, &read.revision).await, StillAt::InDoubt);

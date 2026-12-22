@@ -303,6 +303,11 @@ impl Handler for StudioRunTests {
     type Input = RunTestsRequest;
     type Output = RunTestsOutput;
 
+    /// It only tests, so it leaves no record (decision 0012 rule 5).
+    fn reports_changes(&self) -> bool {
+        false
+    }
+
     fn info(&self) -> OperationInfo {
         OperationInfo {
             name: "studio.run_tests",

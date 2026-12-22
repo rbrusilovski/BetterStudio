@@ -15,12 +15,14 @@
 //!
 //! Both are `read_only`: a stale mark, or the record of a change cut off by a crash, is
 //! BetterStudio's own note of what it saw. Neither calls `execute_luau`, changes an adapter
-//! baseline or revision, or settles a write in doubt, and neither needs an editor: without
-//! Studio, `inspect` answers `unconfirmed`. A store that can't be used is `internal`,
-//! `details.reason` `evidence_store`, in the store's own words, which name
-//! `.betterstudio/evidence.db` and never an absolute path. One record this version can't read (a
-//! later version's, a damaged or a planted one) doesn't make the store unusable: `list` leaves it
-//! out and a warning says how many there are, and `inspect` of it fails the same way as above.
+//! baseline or revision, or settles a write in doubt, with one exception: when Studio answers "not
+//! connected" while `inspect` reads a script back, that Studio's baselines are dropped, as on every
+//! Studio read (0007 rule 6, 0012 rule 10). Neither needs an editor: without Studio, `inspect`
+//! answers `unconfirmed`. A store that can't be used is `internal`, `details.reason`
+//! `evidence_store`, in the store's own words, which name `.betterstudio/evidence.db` and never an
+//! absolute path. One record this version can't read (a later version's, a damaged or a planted
+//! one) doesn't make the store unusable: `list` leaves it out and a warning says how many there
+//! are, and `inspect` of it fails the same way as above.
 
 use std::time::{Duration, SystemTime};
 

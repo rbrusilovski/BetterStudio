@@ -229,14 +229,15 @@ impl Dispatcher {
             daemon: &self.state,
             registry: &self.registry,
         };
-        // A real run of a changing operation leaves a running note first, so a change cut off by
-        // a crash still leaves a record (decision 0012 rule 12); if it can't be saved, the change
+        // A real run of a changing operation that can report a change leaves a running note first, so
+        // a change cut off by a crash still leaves a record (decision 0012 rule 12); if it can't be saved, the change
         // goes ahead. Before that, the notes other daemon runs left become records: none of them
         // is listed on this change's result, and what can't be done now waits for `sync.status`
         // or `evidence.list`, which say so. Both happen before the handler starts, so their time
         // isn't part of the deadline. A panic in either (a bug) is caught, each on its own: the
         // key is still finished below, and this change keeps its note's ID.
         let begun = if operation.descriptor().side_effects == SideEffects::ChangesProject
+            && operation.reports_changes()
             && !request.dry_run
         {
             if let Some(project) = ctx.project() {
@@ -829,6 +830,26 @@ mod tests {
         }
     }
 
+    /// `test.panic_unchanged`: panics too, but never reports a change, as `studio.run_tests`.
+    struct PanicsUnchanged;
+
+    impl Handler for PanicsUnchanged {
+        type Input = MaybePath;
+        type Output = ();
+
+        fn info(&self) -> OperationInfo {
+            info("test.panic_unchanged", SideEffects::ChangesProject)
+        }
+
+        fn reports_changes(&self) -> bool {
+            false
+        }
+
+        fn run(&self, _: &Context<'_>, _: MaybePath) -> Result<Outcome<()>, OperationError> {
+            panic!("test.panic_unchanged was asked to panic");
+        }
+    }
+
     #[derive(Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     struct FlakyInput {
@@ -1178,6 +1199,7 @@ mod tests {
         registry.add(Write(Arc::clone(&writes)));
         registry.add(Inconsistent);
         registry.add(Panics(Arc::clone(&panics)));
+        registry.add(PanicsUnchanged);
         registry.add(Upload(Arc::clone(&uploads)));
         registry.add(Flaky(Arc::clone(&flaky)));
         registry.add(Block(Arc::clone(&gate)));
@@ -2645,6 +2667,17 @@ mod tests {
         // A later use has no note left to turn into another record.
         h.send(h.request("evidence.list", json!({})));
         assert_eq!(h.records().len(), 1);
+    }
+
+    #[test]
+    fn an_operation_that_never_reports_a_change_leaves_no_note_and_no_record() {
+        let h = harness();
+        leave_note(&h, "src/a.luau");
+        let result = h.send(h.request("test.panic_unchanged", json!({})));
+        assert_eq!(only_error(&result).code, ErrorCode::Internal);
+        assert!(result.evidence_ids.is_empty(), "{result:#?}");
+        assert!(h.records().is_empty());
+        assert_eq!(notes(&h).len(), 1, "only the other run's, left as it was");
     }
 
     #[test]

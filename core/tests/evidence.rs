@@ -7,9 +7,10 @@
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use betterstudio_adapter_filesystem::{file_revision, studio_text_revision};
+use betterstudio_protocol::time::rfc3339;
 use betterstudio_protocol::{
     Change, ChangeKind, ChangeState, EVIDENCE_FORMAT_VERSION, EvidenceCheck, EvidenceEnvironment,
     EvidenceId, EvidenceKind, EvidenceRecord, EvidenceResult, OperationResult, ResourceRef,
@@ -596,6 +597,68 @@ fn a_property_write_cut_off_by_a_crash_names_the_instance_by_its_path() {
     assert_eq!(
         record_stale(&h, &older.evidence_ids[0]),
         Some(StaleReason::MayHaveChanged)
+    );
+    h.finish();
+}
+
+#[test]
+fn sync_status_counts_unknown_outcomes_of_the_last_7_days_only() {
+    let h = scripts("normal");
+    let days_ago = |days: u64| {
+        let day = Duration::from_secs(24 * 60 * 60);
+        rfc3339(SystemTime::now() - day * u32::try_from(days).unwrap())
+    };
+    let ids = [8, 6].map(|days| {
+        let resource: ResourceRef =
+            serde_json::from_value(json!({ "kind": "file", "id": format!("src/{days}.luau") }))
+                .unwrap();
+        let record = EvidenceRecord {
+            format_version: EVIDENCE_FORMAT_VERSION,
+            id: EvidenceId::parse(format!("ev-{days:032}")).unwrap(),
+            recorded_at: days_ago(days),
+            kind: EvidenceKind::Readback,
+            result: EvidenceResult::Inconclusive,
+            operation: serde_json::from_value(json!({ "name": "sync.write_script", "version": 2 }))
+                .unwrap(),
+            change: Some(Change {
+                resource: resource.clone(),
+                kind: ChangeKind::Modified,
+                state: ChangeState::Unknown,
+                evidence_ids: Vec::new(),
+            }),
+            tested: vec![Tested {
+                resource,
+                revision: None,
+                studio_id: None,
+                path: None,
+            }],
+            checks: vec![EvidenceCheck {
+                name: "readback".to_string(),
+                result: EvidenceResult::Inconclusive,
+                expected: None,
+                measured: None,
+                note: None,
+            }],
+            environment: EvidenceEnvironment {
+                daemon_run: h.daemon_run(),
+                betterstudio_version: "0.0.0".to_string(),
+                os: std::env::consts::OS.to_string(),
+            },
+        };
+        store(&h)
+            .record(&Batch {
+                operation: record.operation.clone(),
+                at: record.recorded_at.clone(),
+                touched: Vec::new(),
+                records: vec![record.clone()],
+                finished: None,
+            })
+            .unwrap();
+        record.id
+    });
+    assert_eq!(
+        sync_status(&h).output.unwrap()["unknown_outcomes"],
+        json!({ "count": 1, "newest": [ids[1]] })
     );
     h.finish();
 }

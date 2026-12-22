@@ -349,8 +349,8 @@ pub(crate) struct Begun {
     note: RunningNote,
 }
 
-/// Saves the running note of a real run of a `changes_project` operation in its project's store,
-/// just before the handler starts (decision 0012 rule 12). If it can't be saved the change goes
+/// Saves the running note of a real run of a `changes_project` operation that can report a change
+/// in its project's store, just before the handler starts (decision 0012 rule 12). If it can't be saved the change goes
 /// ahead all the same, and the note is kept here, so a panic can still leave a record
 /// ([`panicked`]). `None` on a control connection or in a dry run.
 pub(crate) fn begin(ctx: &Context<'_>) -> Option<Begun> {
