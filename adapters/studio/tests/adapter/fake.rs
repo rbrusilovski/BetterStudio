@@ -103,8 +103,10 @@ fn every_fixture_parses_and_names_its_source() {
                     || file.starts_with("roadmap/plans/phase-1-script-sync/evidence/")
                     || file.starts_with("roadmap/plans/phase-1-conflict-reconnect/evidence/")
                     || file.starts_with("roadmap/plans/phase-1-second-agent/evidence/")
-                    // A list made from another one here, until it is recorded.
-                    || file.starts_with("adapters/studio/tests/fixtures/tools/"),
+                    // The one list made from another one here. Remove this when Tay's recording
+                    // replaces it.
+                    || (path.ends_with("tools/0.751-windows-derived.json")
+                        && file == "adapters/studio/tests/fixtures/tools/0.751-macos.json"),
             );
             assert!(spike || live, "{} names no source file", path.display());
             // The spike was deleted, so its files are pinned to a commit. A live run's evidence

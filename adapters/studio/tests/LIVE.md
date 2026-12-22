@@ -13,7 +13,8 @@ save, open or close a place, insert or upload anything, or publish. Each write a
 "Assistant" step to Studio's undo history: close the copy without saving when you're done.
 
 You need: this branch checked out, Rust installed ([`docs/setup.md`](../../../docs/setup.md)), and
-Roblox Studio signed in. Two steps need you at the keyboard: an edit during `live_atomicity`, and
+Roblox Studio signed in. **Studio must be 0.751.0.7511598 or newer, restarted once after its
+update.** Two steps need you at the keyboard: an edit during `live_atomicity`, and
 pressing Undo during `live_undo_cost`. `live_offline` runs on its own afterwards, with the network
 off.
 
@@ -189,8 +190,10 @@ Don't commit the evidence yourself: the boss commits it under
   no `fixture-run-*` place, several of them (set `BETTERSTUDIO_LIVE_STUDIO_ID`), or a place that
   isn't a fixture copy. Fix that and run again; nothing was changed in Studio.
 - **`live_contract` failed**: Studio's tool list no longer matches the snapshot BetterStudio was
-  built against. The test wrote the differences and a regenerated snapshot
-  (`live_contract-snapshot.json`) to the evidence folder. Send them back; don't copy the snapshot into
-  `adapters/studio/contract/` yourself (a person approves that change in its own commit).
+  built against. First check that Studio is 0.751.0.7511598 or newer and was restarted once after
+  its update; if not, do that and run the test again. If it still fails, send back the differences
+  and the regenerated snapshot (`live_contract-snapshot.json`) that the test wrote to the evidence
+  folder; don't copy the snapshot into `adapters/studio/contract/` yourself (a person approves that
+  change in its own commit).
 - **Any other failure**: send the output and the evidence folder as they are. A test that failed
   still writes its file, with `"completed": false`.

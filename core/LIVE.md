@@ -8,6 +8,8 @@ The checks for roadmap 1.11 (property-level conflicts) and 1.10 (several agents 
 
 BetterStudio never sends a change again after its outcome became unknown, never reads back or recovers with `execute_luau`, never writes a script's text into Studio itself and never reports a script change as `verified`. If any result in this run does one of those, that is a bug: note the step.
 
+> **Needs Studio 0.751.0.7511598 or newer, restarted once after its update.** An older Studio's MCP tools don't match what BetterStudio was built against, so it turns off reading what Studio holds. `betterstudio doctor` shows it: `studio.read` isn't ready.
+
 ## Before you start
 
 1. **Install the CLI** from this branch, at the repo root: `cargo install --path sdk/cli --locked` (or build with `cargo build -p betterstudio-cli --locked` and use `<repo>/target/debug/betterstudio` wherever this page says `betterstudio`). Check with `betterstudio --version`.

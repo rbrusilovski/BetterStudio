@@ -15,7 +15,7 @@ use crate::support::{LogDir, STUDIO, adapter, fixtures};
 const DOOR_LOGIC: &str = "ServerScriptService.FixtureDoorLogic";
 const DOOR: &str = "ServerScriptService.FixtureDoor";
 
-/// The arguments line the fake logs for a `script_read` the adapter sends: exactly three
+/// The arguments line the fake logs for a `script_read` the adapter sends: exactly four
 /// arguments, the whole-file flag true, and never a line range (D1).
 const READ_ARGS: &str =
     "script_read args datamodel_type,should_read_entire_file,studio_id,target_file entire=true";

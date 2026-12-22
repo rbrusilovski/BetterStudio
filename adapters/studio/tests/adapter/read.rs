@@ -185,6 +185,12 @@ async fn a_changed_inspect_instance_turns_reads_off() {
     let a = adapter("tools_changed", &log);
     let err = a.read(&request("Workspace.Baseplate")).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
+    assert!(
+        err.message.contains("Update Studio and restart it once")
+            && !err.message.contains("no longer offers"),
+        "{}",
+        err.message
+    );
     assert_eq!(err.details.unwrap()["reason"], "contract");
     assert_eq!(log.count("tools/call inspect_instance"), 0);
     a.shutdown().await;
