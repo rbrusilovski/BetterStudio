@@ -4,9 +4,12 @@
 //!
 //! Every CLI process gets `BETTERSTUDIO_STUDIO_MCP` pointing at the fake Studio MCP server, so a
 //! daemon it starts can never start the real `StudioMCP`. On Windows each test also gets its own
-//! `LOCALAPPDATA`, so the daemon's log is the test's own.
+//! `LOCALAPPDATA`, so the daemon's log is the test's own. The exception is [`Env::live`], for the
+//! tests that need a real Studio ([`live`]).
 
 #![allow(dead_code)]
+
+pub mod live;
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -43,6 +46,7 @@ pub struct Env {
     pub fake: FakeLog,
     scenario: String,
     extra: Vec<(String, OsString)>,
+    real_studio: bool,
 }
 
 impl Env {
@@ -75,6 +79,16 @@ impl Env {
             fake: FakeLog::new(),
             scenario: scenario.into(),
             extra: Vec::new(),
+            real_studio: false,
+        }
+    }
+
+    /// A fresh address, and the real Studio: BetterStudio starts Studio's own MCP server as it
+    /// does for a person. Only for a test marked `needs live Studio`.
+    pub fn live() -> Self {
+        Self {
+            real_studio: true,
+            ..Self::new()
         }
     }
 
@@ -112,8 +126,17 @@ impl Env {
 
     /// The environment every CLI process of this test gets.
     pub fn vars(&self) -> Vec<(String, OsString)> {
+        let mut vars = vec![(ADDRESS_ENV.to_string(), self.address.clone())];
+        if !self.real_studio {
+            vars.extend(self.fake_vars());
+        }
+        vars.extend(self.extra.iter().cloned());
+        vars
+    }
+
+    fn fake_vars(&self) -> Vec<(String, OsString)> {
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut vars = vec![
-            (ADDRESS_ENV.to_string(), self.address.clone()),
             (
                 "BETTERSTUDIO_STUDIO_MCP".into(),
                 OsString::from(env!("CARGO_BIN_EXE_betterstudio-cli-fake-studio-mcp")),
@@ -132,7 +155,6 @@ impl Env {
             std::fs::create_dir_all(self.appdata()).unwrap();
             vars.push(("LOCALAPPDATA".into(), self.appdata().into_os_string()));
         }
-        vars.extend(self.extra.iter().cloned());
         vars
     }
 
