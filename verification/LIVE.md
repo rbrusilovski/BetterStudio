@@ -1,6 +1,6 @@
 # Live check: evidence on a real Studio
 
-The by-hand check for roadmap 1.8: every change BetterStudio makes leaves a saved record, a `verified` change is backed by its own passing record, a record turns `stale` for good once a person changes what it tested, evidence and cut-off changes survive a daemon restart, Claude Code uses the `evidence` tool instead of trusting an old answer, and looking at evidence leaves no step in Studio's undo history ([decision 0012](../docs/decisions/0012-evidence-store.md)). It takes about 30 minutes. Every step gives the command, the exit code and the JSON fields to expect, and what to copy back. It is written for Windows PowerShell 5.1 and macOS.
+The by-hand check for roadmap 1.8: every change BetterStudio makes leaves a saved record, a `verified` change is backed by its own passing record, a record turns `stale` for good once a person changes what it tested, evidence and cut-off changes survive a daemon restart, Claude Code looks again instead of trusting an old answer, and looking at evidence leaves no step in Studio's undo history ([decision 0012](../docs/decisions/0012-evidence-store.md)). It takes about 30 minutes. Every step gives the command, the exit code and the JSON fields to expect, and what to copy back. It is written for Windows PowerShell 5.1 and macOS.
 
 **Only ever against a `fixture-run-*` copy of the fixture place, in a new empty folder.** Never the original `fixtures/roblox/fixture-place.rbxlx`, never one of your own places, never a real game's folder. Never save the copy, and never publish anything. The fixture check in Setup checks the place; if it fails, stop there.
 
@@ -103,7 +103,7 @@ Steps marked **You** need your hands in Studio. Do step 10 right after step 7, w
 | 7 | Restart, below | **0** each | e7e, before the restart: `"current"`. After it, e7h (the property): `"unconfirmed"`, reason `"daemon_restarted"`; e7i (the script): `"current"`. |
 | 10 | **Undo, right after step 7**, below | n/a | **One** Undo takes RoundTrip's Transparency from 0.25 back to 0.5: step 7's write was the newest undo step, so none of the inspections after it left one. |
 | 8 | Daemon killed during a script write, below | **4**, **0**, **0**, **0**, **0**, **0** | e8a (exit **4**): `error.code` `"not_connected"`, the outcome is unknown. e8c: `output.unknown_outcomes.count` `1`, with one ID in `newest`. e8d (text) has the line `1 change(s) never confirmed: run "betterstudio evidence list --result inconclusive"`. e8e: `record.result` `"inconclusive"`, the change `unknown` on `FixtureDoorLogic.luau`, one check `readback` with the note `no outcome was saved for this change, started <time>: the daemon stopped, or couldn't save it` (`<time>` is when e8a's write started, in UTC), `freshness.state` `"unconfirmed"`, reason `"no_revision"`. e8f: `total` `2`, that record first and step 7's record with `stale.reason` `"may_have_changed"`. The file holds the line **once**. |
-| 9 | Claude Code, below | n/a | It answers from the `evidence` tool, and after your edit says the change no longer holds. |
+| 9 | Claude Code, below | n/a | It looks again each time, with the `evidence` tool or a fresh read of Studio, and its answers are right: after your edit it says the change no longer holds. |
 | 11 | Clean-up, below | **0** | Nothing left running; the copy closed without saving. |
 
 ### Steps 1 and 2: a property write and its evidence
@@ -171,6 +171,8 @@ run e7h betterstudio evidence inspect --id "$(eid e7d.json)" --json
 run e7i betterstudio evidence inspect --id "$(eid e7b.json)" --json
 ```
 
+e7g can take up to 30 seconds longer while the old daemon closes Studio's MCP server.
+
 ### Step 10: no undo step from any inspection
 
 **You:** click Studio's title bar, not the Explorer, and press **Ctrl+Z** (macOS: **Cmd+Z**) **once**. RoundTrip's Transparency goes from 0.25 back to 0.5. If nothing you can see changes, something after the write left an undo step: note it, and how many presses it took.
@@ -216,9 +218,11 @@ run e7i betterstudio evidence inspect --id "$(eid e7b.json)" --json
 Register the server for this folder with the command in [`docs/setup.md`](../docs/setup.md), "Register the MCP server in Claude Code", start a **new** `claude` session in the folder, and check `/mcp` lists `betterstudio` with seven tools, `evidence` among them. Approve each BetterStudio tool call when asked.
 
 1. Prompt: *"Set Workspace.FixtureLab.RoundTrip's Transparency to 0.3 with BetterStudio."* Expect a `scene_change` call that ends `verified`. If it reports a conflict first, let it read and try again.
-2. Prompt: *"Did my last change really land?"* Expect an `evidence` call with `evidence.inspect`, and an answer that rests on it: the record passed and is current.
+2. Prompt: *"Did my last change really land?"* Expect a fresh look, and an answer that rests on it: yes, Transparency is 0.3. Either tool will do: `evidence` with `evidence.inspect` (the record passed and is current), or `scene_read` with `studio.read`.
 3. **You:** set RoundTrip's Transparency to `0.8` in the Properties panel.
-4. Prompt: *"Is that still true?"* Expect another `evidence.inspect`, `stale`, `changed_outside`. Claude Code must say the change no longer holds, or that someone changed it since. If it calls the old evidence current, or answers without looking again, note it.
+4. Prompt: *"Is that still true?"* Expect another fresh look: `evidence.inspect` says `stale`, `changed_outside`, or `studio.read` says 0.8. Claude Code must say the change no longer holds, or that someone changed it since. The step fails if it says the change still holds, or answers without looking again.
+
+Until 2026-12-21 this step asked for the `evidence` tool each time. In the macOS run that day Claude Code called `scene_read` both times and answered both questions correctly, and Rik decided that a fresh, correct read is good enough. Note which tool it called.
 
 Copy Claude Code's tool calls and replies (text or screenshots).
 
