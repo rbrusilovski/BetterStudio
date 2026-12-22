@@ -17,7 +17,9 @@
 //!     write-ahead log, and SQLite would open both and replay the log.
 //!
 //!   Then `trusted_schema=OFF`, `cell_size_check=ON`, `synchronous=FULL` and
-//!   `journal_mode=DELETE`, and each use waits at most 2 s in all for other connections' locks.
+//!   `journal_mode=DELETE`, and each use waits at most 2 s in all for its turn and for other
+//!   connections' locks. Uses of one file in this process take turns: the header check opens and
+//!   closes the file, which on macOS and Linux would drop the locks of another use beside it.
 //! - **Checking:** before anything else runs, an existing file's `application_id`,
 //!   `user_version`, whole schema and project ID must be ours; otherwise the call fails.
 //!   BetterStudio never repairs, moves or deletes the file, and a refused file stays as it was,
@@ -38,11 +40,12 @@
 //!
 //! Errors name `.betterstudio/evidence.db`, never an absolute path.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use betterstudio_protocol::{
@@ -74,9 +77,12 @@ const APPLICATION_ID: i64 = 0x4253_4556;
 const FORMAT: i64 = 1;
 /// The tables, indexes and triggers of format [`FORMAT`].
 const SCHEMA: &str = include_str!("schema.sql");
-/// How long one use of the store waits for other connections' locks, in all and in real time,
+/// How long one use of the store waits for its turn and for other connections' locks, in all and in real time,
 /// before it gives up with [`StoreError::Busy`] (the busy timeout).
 const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
+/// The evidence files in use in this process, and the signal that one is free again: see [`Turn`].
+static IN_USE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+static FREED: Condvar = Condvar::new();
 /// How often a waiting call tries the lock again.
 const BUSY_RETRY: Duration = Duration::from_millis(10);
 /// The most notes one [`EvidenceStore::cut_off`] gives, so a file full of them isn't loaded whole
@@ -223,7 +229,7 @@ pub enum StoreError {
     NewerFormat(i64),
     /// This build can't read the one record asked for, and why. The file is otherwise usable.
     Unreadable(String),
-    /// Another connection held the file: the call waited 2 s in all for its lock.
+    /// Something else held the file, in this process or another: the call waited 2 s in all.
     Busy,
     /// Anything else, such as a read-only or full disk, in words.
     Io(String),
@@ -256,7 +262,7 @@ impl fmt::Display for StoreError {
             ),
             StoreError::Busy => write!(
                 f,
-                "{SHOWN} is busy: another process held it for the {} s this call waits",
+                "{SHOWN} is busy: something else was using it for the {} s this call waits",
                 BUSY_TIMEOUT.as_secs()
             ),
             StoreError::Io(why) => write!(f, "{SHOWN} couldn't be used: {why}"),
@@ -301,6 +307,54 @@ fn sqlite_error(err: rusqlite::Error) -> StoreError {
     }
 }
 
+/// One use of an evidence file in this process. Uses of the same file take turns, because
+/// [`check_header`] opens and closes it beside SQLite: on macOS and Linux, closing any descriptor
+/// of a file drops every lock the process holds on it, so a check beside another use would drop
+/// that use's SQLite locks, and another process could then write in the middle of it.
+struct Turn {
+    file: PathBuf,
+    /// How long this use may still wait for SQLite's locks.
+    left: Duration,
+}
+
+impl Turn {
+    /// Waits for `file`'s turn, at most [`BUSY_TIMEOUT`]. What is left of that is for SQLite's
+    /// locks.
+    fn take(file: &Path) -> Result<Self, StoreError> {
+        let started = Instant::now();
+        let in_use = IN_USE.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut in_use, waited) = FREED
+            .wait_timeout_while(in_use, BUSY_TIMEOUT, |in_use| in_use.contains(file))
+            .unwrap_or_else(PoisonError::into_inner);
+        if waited.timed_out() {
+            return Err(StoreError::Busy);
+        }
+        in_use.insert(file.to_path_buf());
+        Ok(Self {
+            file: file.to_path_buf(),
+            left: BUSY_TIMEOUT.saturating_sub(started.elapsed()),
+        })
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        IN_USE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.file);
+        FREED.notify_all();
+    }
+}
+
+/// An evidence file, open for one use.
+struct Opened {
+    /// Declared before `_turn`, so it is closed before the next use may start.
+    conn: Connection,
+    file: PathBuf,
+    _turn: Turn,
+}
+
 /// What an opened file holds, once checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Found {
@@ -324,11 +378,12 @@ impl EvidenceStore {
     /// every unmarked record the change touched, then inserts its records. Creates the file when
     /// it doesn't exist.
     pub fn record(&self, batch: &Batch) -> Result<(), StoreError> {
-        let (mut conn, file) = self.open_or_create()?;
-        let tx = conn
+        let mut opened = self.open_or_create()?;
+        let tx = opened
+            .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sqlite_error)?;
-        if self.check(&tx, &file)? == Found::Empty {
+        if self.check(&tx, &opened.file)? == Found::Empty {
             self.create(&tx)?;
         }
         if let Some(note) = batch.finished {
@@ -348,13 +403,14 @@ impl EvidenceStore {
         let Some(note) = batch.finished else {
             return Ok(false);
         };
-        let Some((mut conn, file)) = self.open_existing()? else {
+        let Some(mut opened) = self.open_existing()? else {
             return Ok(false);
         };
-        let tx = conn
+        let tx = opened
+            .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sqlite_error)?;
-        if self.check(&tx, &file)? == Found::Empty {
+        if self.check(&tx, &opened.file)? == Found::Empty {
             return Ok(false);
         }
         let deleted = tx
@@ -371,11 +427,12 @@ impl EvidenceStore {
     /// Saves a running note for a change of this daemon run, `daemon_run`, about to start, and
     /// returns its ID (decision 0012 rule 12). Creates the file when it doesn't exist.
     pub fn begin(&self, daemon_run: &str, note: &RunningNote) -> Result<i64, StoreError> {
-        let (mut conn, file) = self.open_or_create()?;
-        let tx = conn
+        let mut opened = self.open_or_create()?;
+        let tx = opened
+            .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sqlite_error)?;
-        if self.check(&tx, &file)? == Found::Empty {
+        if self.check(&tx, &opened.file)? == Found::Empty {
             self.create(&tx)?;
         }
         tx.execute(
@@ -391,13 +448,14 @@ impl EvidenceStore {
     /// Deletes running note `id`: its change ended without changing anything. A note the store
     /// doesn't hold deletes nothing. Never creates the file.
     pub fn finish(&self, id: i64) -> Result<(), StoreError> {
-        let Some((mut conn, file)) = self.open_existing()? else {
+        let Some(mut opened) = self.open_existing()? else {
             return Ok(());
         };
-        let tx = conn
+        let tx = opened
+            .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sqlite_error)?;
-        if self.check(&tx, &file)? == Found::Empty {
+        if self.check(&tx, &opened.file)? == Found::Empty {
             return Ok(());
         }
         tx.execute("DELETE FROM running WHERE id = ?1", [id])
@@ -411,11 +469,11 @@ impl EvidenceStore {
     /// read is counted and doesn't hide the others. Reads only, and never creates the file.
     pub fn cut_off(&self, daemon_run: &str) -> Result<CutOff, StoreError> {
         let mut found = CutOff::default();
-        let Some((mut conn, file)) = self.open_existing()? else {
+        let Some(mut opened) = self.open_existing()? else {
             return Ok(found);
         };
-        let tx = conn.transaction().map_err(sqlite_error)?;
-        if self.check(&tx, &file)? == Found::Empty {
+        let tx = opened.conn.transaction().map_err(sqlite_error)?;
+        if self.check(&tx, &opened.file)? == Found::Empty {
             return Ok(found);
         }
         let mut statement = tx
@@ -453,11 +511,11 @@ impl EvidenceStore {
             newest: Vec::new(),
             unreadable: 0,
         };
-        let Some((mut conn, file)) = self.open_existing()? else {
+        let Some(mut opened) = self.open_existing()? else {
             return Ok(found);
         };
-        let tx = conn.transaction().map_err(sqlite_error)?;
-        if self.check(&tx, &file)? == Found::Empty {
+        let tx = opened.conn.transaction().map_err(sqlite_error)?;
+        if self.check(&tx, &opened.file)? == Found::Empty {
             return Ok(found);
         }
         // Both times are written by `betterstudio_protocol::time::rfc3339`, always the same
@@ -481,11 +539,11 @@ impl EvidenceStore {
     /// The record with `id`, or `None` when the store doesn't hold it; one this build can't read
     /// is [`StoreError::Unreadable`]. Never creates the file.
     pub fn get(&self, id: &EvidenceId) -> Result<Option<Stored>, StoreError> {
-        let Some((mut conn, file)) = self.open_existing()? else {
+        let Some(mut opened) = self.open_existing()? else {
             return Ok(None);
         };
-        let tx = conn.transaction().map_err(sqlite_error)?;
-        if self.check(&tx, &file)? == Found::Empty {
+        let tx = opened.conn.transaction().map_err(sqlite_error)?;
+        if self.check(&tx, &opened.file)? == Found::Empty {
             return Ok(None);
         }
         tx.query_row(
@@ -507,11 +565,11 @@ impl EvidenceStore {
             total: 0,
             unreadable: 0,
         };
-        let Some((mut conn, file)) = self.open_existing()? else {
+        let Some(mut opened) = self.open_existing()? else {
             return Ok(page);
         };
-        let tx = conn.transaction().map_err(sqlite_error)?;
-        if self.check(&tx, &file)? == Found::Empty {
+        let tx = opened.conn.transaction().map_err(sqlite_error)?;
+        if self.check(&tx, &opened.file)? == Found::Empty {
             return Ok(page);
         }
         let result = filter.result.map(word).transpose()?;
@@ -533,13 +591,14 @@ impl EvidenceStore {
     /// ID the store doesn't hold marks nothing. It never reads the record, so one this build
     /// can't read is marked too. Never creates the file.
     pub fn mark_stale(&self, id: &EvidenceId, mark: &StaleMark) -> Result<(), StoreError> {
-        let Some((mut conn, file)) = self.open_existing()? else {
+        let Some(mut opened) = self.open_existing()? else {
             return Ok(());
         };
-        let tx = conn
+        let tx = opened
+            .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sqlite_error)?;
-        if self.check(&tx, &file)? == Found::Empty {
+        if self.check(&tx, &opened.file)? == Found::Empty {
             return Ok(());
         }
         tx.execute(
@@ -552,9 +611,9 @@ impl EvidenceStore {
     }
 
     /// Checks the folder and every file SQLite would touch, without giving SQLite anything
-    /// (module docs). `None` when the folder doesn't exist; otherwise the file's path and
-    /// whether it exists.
-    fn locate(&self) -> Result<Option<(PathBuf, bool)>, StoreError> {
+    /// (module docs). `None` when the folder doesn't exist; otherwise this use's turn with the
+    /// file, and whether the file exists.
+    fn locate(&self) -> Result<Option<(Turn, bool)>, StoreError> {
         match fs::symlink_metadata(&self.config_dir) {
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => return Err(StoreError::UnsafeFolder),
@@ -577,6 +636,7 @@ impl EvidenceStore {
             .map_err(|err| io_error("find the project folder", &err))?
             .join(name);
         let file = folder.join(EVIDENCE_FILE);
+        let turn = Turn::take(&file)?;
         let (wal, shm) = (folder.join(WAL_FILE), folder.join(SHM_FILE));
         // Links and the wrong kinds of entry first: nothing is read through them.
         let exists = regular_or_absent(&file)?;
@@ -596,21 +656,21 @@ impl EvidenceStore {
                 "a write-ahead log, which BetterStudio never writes, is beside it".to_string(),
             ));
         }
-        Ok(Some((file, exists)))
+        Ok(Some((turn, exists)))
     }
 
-    /// The file, opened, and its path, or `None` when it doesn't exist.
-    fn open_existing(&self) -> Result<Option<(Connection, PathBuf)>, StoreError> {
+    /// The file, opened, or `None` when it doesn't exist.
+    fn open_existing(&self) -> Result<Option<Opened>, StoreError> {
         match self.locate()? {
-            Some((file, true)) => Ok(Some((open(&file, false)?, file))),
+            Some((turn, true)) => open(turn, false).map(Some),
             _ => Ok(None),
         }
     }
 
-    /// The file, opened and created when it doesn't exist, and its path.
-    fn open_or_create(&self) -> Result<(Connection, PathBuf), StoreError> {
+    /// The file, opened and created when it doesn't exist.
+    fn open_or_create(&self) -> Result<Opened, StoreError> {
         match self.locate()? {
-            Some((file, _)) => Ok((open(&file, true)?, file)),
+            Some((turn, _)) => open(turn, true),
             None => Err(StoreError::Io(
                 "the .betterstudio folder doesn't exist".to_string(),
             )),
@@ -821,9 +881,10 @@ fn check_header(file: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Opens `file` with the store's flags and settings. Without `create`, a missing file isn't
-/// made.
-fn open(file: &Path, create: bool) -> Result<Connection, StoreError> {
+/// Opens `turn`'s file with the store's flags and settings. Without `create`, a missing file
+/// isn't made.
+fn open(turn: Turn, create: bool) -> Result<Opened, StoreError> {
+    let file = turn.file.clone();
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
@@ -834,11 +895,11 @@ fn open(file: &Path, create: bool) -> Result<Connection, StoreError> {
     // 32,767-character limit, so a deep project folder works. SQLite's Unix VFS stops at 512
     // bytes and has no such twin, so on macOS a longer path is an error.
     #[cfg(windows)]
-    let mut conn =
-        Connection::open_with_flags_and_vfs(file, flags, "win32-longpath").map_err(sqlite_error)?;
+    let mut conn = Connection::open_with_flags_and_vfs(&file, flags, "win32-longpath")
+        .map_err(sqlite_error)?;
     #[cfg(not(windows))]
-    let mut conn = Connection::open_with_flags(file, flags).map_err(sqlite_error)?;
-    conn.busy_handler(Some(wait_for_lock()))
+    let mut conn = Connection::open_with_flags(&file, flags).map_err(sqlite_error)?;
+    conn.busy_handler(Some(wait_for_lock(turn.left)))
         .map_err(sqlite_error)?;
     // First, before SQLite reads the file's schema: SQLite's advice for files that may not be
     // trusted.
@@ -847,16 +908,19 @@ fn open(file: &Path, create: bool) -> Result<Connection, StoreError> {
         .and_then(|()| conn.pragma_update(None, "synchronous", "FULL"))
         .and_then(|()| conn.pragma_update(None, "journal_mode", "DELETE"))
         .map_err(sqlite_error)?;
-    Ok(conn)
+    Ok(Opened {
+        conn,
+        file,
+        _turn: turn,
+    })
 }
 
 /// The busy handler for one connection, and so for one use of the store: it waits
-/// [`BUSY_TIMEOUT`] of real time in all, over every lock the use waits for (the schema read,
+/// `left` of real time in all, what waiting for its [`Turn`] left of [`BUSY_TIMEOUT`], over every lock the use waits for (the schema read,
 /// `BEGIN IMMEDIATE`, the commit). SQLite's own busy timeout counts only the sleeps it asks for,
 /// which last longer on Windows, as do its lock retries: there a 2 s busy timeout took 3.2 s for
 /// one lock.
-fn wait_for_lock() -> impl FnMut(i32) -> bool + Send + 'static {
-    let mut left = BUSY_TIMEOUT;
+fn wait_for_lock(mut left: Duration) -> impl FnMut(i32) -> bool + Send + 'static {
     let mut previous = Instant::now();
     move |earlier_calls| {
         let now = Instant::now();
@@ -2270,6 +2334,66 @@ mod tests {
             .record(&batch(vec![], vec![pass(vec![file("src/b.luau")])]))
             .unwrap();
         assert_eq!(store.list(&all()).unwrap().total, 2);
+    }
+
+    /// Names the database for [`another_process_tries_the_lock`], which does nothing without it.
+    const TRY_LOCK: &str = "BETTERSTUDIO_TEST_TRY_LOCK";
+
+    /// Not a test by itself: [`a_second_use_keeps_the_first_ones_lock`] runs it in a process of
+    /// its own, since a process never conflicts with its own POSIX locks.
+    #[test]
+    fn another_process_tries_the_lock() {
+        let Some(file) = std::env::var_os(TRY_LOCK) else {
+            return;
+        };
+        let conn = Connection::open(file).unwrap();
+        conn.busy_timeout(Duration::ZERO).unwrap();
+        match conn.execute_batch("BEGIN IMMEDIATE") {
+            Ok(()) => println!("lock taken"),
+            Err(err) => println!("lock refused: {:?}", err.sqlite_error_code()),
+        }
+    }
+
+    /// On macOS and Linux, closing any descriptor of a file drops every lock the process holds on
+    /// it, and the header check opens and closes the file: a second use must wait its turn first.
+    #[test]
+    fn a_second_use_keeps_the_first_ones_lock() {
+        let f = Fixture::new();
+        let store = f.store();
+        store
+            .record(&batch(vec![], vec![pass(vec![file("src/a.luau")])]))
+            .unwrap();
+        let mut writer = store.open_or_create().unwrap();
+        let tx = writer
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+
+        let started = Instant::now();
+        let second = std::thread::scope(|scope| {
+            let second = scope.spawn(|| store.cut_off("other-run"));
+            second.join().unwrap()
+        });
+        let waited = started.elapsed();
+
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["another_process_tries_the_lock", "--nocapture"])
+            .env(TRY_LOCK, f.file())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            said.contains("lock refused: Some(DatabaseBusy)"),
+            "another process took the lock the first use holds: {said}"
+        );
+        assert_eq!(second, Err(StoreError::Busy));
+        assert!(
+            waited >= Duration::from_secs(1) && waited < Duration::from_secs(3),
+            "waited {waited:?}"
+        );
+        drop(tx);
+        drop(writer);
+        assert_eq!(store.cut_off("other-run"), Ok(CutOff::default()));
     }
 
     #[test]
