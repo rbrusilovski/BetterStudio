@@ -831,7 +831,8 @@ fn open(file: &Path, create: bool) -> Result<Connection, StoreError> {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
     // SQLite's default Windows VFS refuses paths over 1,040 bytes; this one is the same with a
-    // 32,767-character limit, so a deep project folder works.
+    // 32,767-character limit, so a deep project folder works. SQLite's Unix VFS stops at 512
+    // bytes and has no such twin, so on macOS a longer path is an error.
     #[cfg(windows)]
     let mut conn =
         Connection::open_with_flags_and_vfs(file, flags, "win32-longpath").map_err(sqlite_error)?;
@@ -2604,8 +2605,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(dir.path()).unwrap();
         let mut nested = PathBuf::new();
-        // Past 260 characters, and past the 1,040 bytes SQLite's default Windows VFS takes.
-        while base.join(&nested).as_os_str().len() < 1100 {
+        // Past 260 characters everywhere. On Windows, also past the 1,040 bytes SQLite's default
+        // VFS takes. Elsewhere it stays under the 512 bytes SQLite's Unix VFS takes, and under
+        // the 1,024 macOS does.
+        let at_least = if cfg!(windows) { 1100 } else { 400 };
+        while base.join(&nested).as_os_str().len() < at_least {
             nested.push("Tést Földer ünïcödé 0123456789");
         }
         let config = dir.path().join(nested).join(".betterstudio");
