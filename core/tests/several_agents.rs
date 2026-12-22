@@ -9,9 +9,10 @@
 //!
 //! Run them with `cargo test -p betterstudio-core --locked --test several_agents`.
 
+#[path = "support/storm.rs"]
+mod storm;
 mod support;
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::thread::{Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
@@ -22,6 +23,7 @@ use betterstudio_protocol::{
     Revision, Status,
 };
 use serde_json::{Value, json};
+use storm::{Event, Seat, landed, number, rampage, replay, stopped, warned};
 use support::harness::{Harness, LOGIC_SOURCE, Options, ROUND_TRIP, SCRIPT, STUDIO};
 
 /// The line the fake logs for each write template it gets, and when it answers a held one.
@@ -78,6 +80,16 @@ impl<'a> Agent<'a> {
     }
 }
 
+impl Seat for Agent<'_> {
+    fn look(&self) -> Value {
+        self.read_output()
+    }
+
+    fn edit(&self, properties: Value) -> OperationResult {
+        Agent::edit(self, properties, None).0
+    }
+}
+
 impl Agent<'_> {
     /// Runs the place's own tests (`studio.run_tests`, roadmap 1.9).
     fn test(&self, dry_run: bool) -> OperationResult {
@@ -127,22 +139,6 @@ fn hold<'s, 'e: 's>(
     edit
 }
 
-fn landed(result: &OperationResult) -> Revision {
-    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
-    let verified = |c: &betterstudio_protocol::Change| c.state == ChangeState::Verified;
-    assert!(result.changes.iter().all(verified), "{result:#?}");
-    result.revision_after.clone().expect("a new revision")
-}
-
-/// The conflict report of an edit refused because a property it sets changed.
-fn stopped(result: &OperationResult) -> ConflictReport {
-    assert_eq!(result.status, Status::Failed, "{result:#?}");
-    let report = ConflictReport::of_error(&result.errors[0]).expect("a conflict report");
-    assert_eq!(report.reason, ConflictReason::RevisionMoved, "{report:#?}");
-    assert_eq!(report.cause.as_deref(), Some("properties_changed"));
-    report
-}
-
 /// An edit refused because its turn never came: nothing sent, safe to send again.
 fn no_turn(result: &OperationResult, code: ErrorCode) {
     assert_eq!(result.status, Status::Failed, "{result:#?}");
@@ -150,11 +146,6 @@ fn no_turn(result: &OperationResult, code: ErrorCode) {
     assert_eq!(error.code, code, "{result:#?}");
     assert!(error.retriable && result.changes.is_empty(), "{result:#?}");
     assert_eq!(error.details.as_ref().unwrap()["reason"], "edit_turn");
-}
-
-fn warned<'r>(result: &'r OperationResult, about: &str) -> Vec<&'r str> {
-    let messages = result.warnings.iter().map(|w| w.message.as_str());
-    messages.filter(|m| m.contains(about)).collect()
 }
 
 /// The fake got `n` write templates, and answered each before it got the next. It must answer
@@ -970,88 +961,6 @@ fn a_new_script_replaced_while_it_waits_says_so_at_once() {
 
 // ----- The storm -----
 
-/// What one agent did that counts, in the storm: a read, or an edit that landed.
-enum Event {
-    Read {
-        revision: u64,
-        values: Values,
-    },
-    Edit {
-        revision: u64,
-        property: &'static str,
-        value: Value,
-        /// The value the agent last saw there; `None` if it was told that it had changed since.
-        believed: Option<Value>,
-    },
-}
-
-type Values = BTreeMap<&'static str, Value>;
-
-const PROPERTIES: [&str; 3] = ["Transparency", "Reflectance", "MaterialVariant"];
-
-fn number(revision: &Value) -> u64 {
-    let last = revision.as_str().unwrap().rsplit(':').next().unwrap();
-    last.parse().unwrap()
-}
-
-/// One agent's part in the storm: `steps` reads and edits picked by `seed`, never naming a
-/// revision. Every value it writes is its own (`first`, `first + 1`, …), so an edit can be
-/// recognised. After a conflict it reads, as the report tells it to. Returns what it did, and how
-/// many edits were refused.
-fn rampage(agent: &Agent<'_>, steps: usize, seed: u64, first: usize) -> (Vec<Event>, usize) {
-    let mut state = seed;
-    let mut pick = |n: usize| {
-        // xorshift64
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        (state % n as u64) as usize
-    };
-    let look = |known: &mut BTreeMap<&'static str, Option<Value>>| {
-        let seen = agent.read_output();
-        let values: Values = PROPERTIES
-            .map(|p| (p, seen["properties"][p].clone()))
-            .into();
-        *known = values.iter().map(|(p, v)| (*p, Some(v.clone()))).collect();
-        let revision = number(&seen["revision"]);
-        Event::Read { revision, values }
-    };
-    let mut known = BTreeMap::new();
-    let (mut events, mut refused) = (vec![look(&mut known)], 0);
-    for step in first..first + steps {
-        if pick(4) == 0 {
-            events.push(look(&mut known));
-            continue;
-        }
-        let property = PROPERTIES[pick(3)];
-        let value = match property {
-            "MaterialVariant" => json!(format!("m{step}")),
-            _ => json!(step as f64 / 1024.0),
-        };
-        let (result, _) = agent.edit(json!({ property: value }), None);
-        if result.status == Status::Failed {
-            stopped(&result);
-            refused += 1;
-            events.push(look(&mut known));
-            continue;
-        }
-        let revision = number(&json!(landed(&result)));
-        let believed = known.insert(property, Some(value.clone())).unwrap();
-        for other in PROPERTIES {
-            if other != property && !warned(&result, other).is_empty() {
-                known.insert(other, None);
-            }
-        }
-        events.push(Event::Edit {
-            revision,
-            property,
-            value,
-            believed,
-        });
-    }
-    (events, refused)
-}
-
 /// One storm: four agents, each with its own session, read and edit one instance at random, all at
 /// once, while a fifth runs the place's tests. Then every edit is replayed in the order of its
 /// revision. Returns how many edits landed and how many were refused.
@@ -1080,54 +989,14 @@ fn storm(seed: u64) -> (usize, usize) {
     });
     let refused = done.iter().map(|(_, refused)| refused).sum();
     let events: Vec<Event> = done.into_iter().flat_map(|(events, _)| events).collect();
-
-    let mut edits = BTreeMap::new();
-    for event in &events {
-        if let Event::Edit { revision, .. } = event {
-            assert!(edits.insert(*revision, event).is_none(), "seed {seed}");
-        }
-    }
-    // The instance after no edit, after the first, after the first two, …
-    let first: Values = PROPERTIES
-        .map(|p| (p, before["properties"][p].clone()))
-        .into();
-    let mut states = vec![first];
-    for edit in edits.values() {
-        let Event::Edit {
-            property,
-            value,
-            believed,
-            ..
-        } = edit
-        else {
-            unreachable!()
-        };
-        let mut state = states.last().unwrap().clone();
-        let replaced = state.insert(*property, value.clone());
-        assert!(
-            believed.is_none() || *believed == replaced,
-            "seed {seed}: {property} was {replaced:?}, its agent believed {believed:?}, and it \
-             overwrote it without being told"
-        );
-        states.push(state);
-    }
-    for event in &events {
-        if let Event::Read { revision, values } = event {
-            let done = edits.range(..=revision).count();
-            let running = states.get(done + 1);
-            assert!(
-                states[done] == *values || running == Some(values),
-                "seed {seed}: revision {revision} read as {values:?}, but it was {:?}",
-                states[done]
-            );
-        }
-    }
-    let now = looks_on.read_output();
-    for (property, value) in states.last().unwrap() {
-        assert_eq!(now["properties"][property], *value, "seed {seed}");
-    }
+    let landed = replay(
+        &before,
+        &looks_on.read_output(),
+        &events,
+        &format!("seed {seed}"),
+    );
     let sent = h.log.count(TEMPLATE);
-    assert_eq!(sent, edits.len(), "seed {seed}: each sent once");
+    assert_eq!(sent, landed, "seed {seed}: each sent once");
     // No two calls that run Luau overlap, the test runs' own included.
     let lines = h.log.lines();
     let marks = lines.iter().map(String::as_str);
@@ -1136,7 +1005,7 @@ fn storm(seed: u64) -> (usize, usize) {
     assert!(marks.chunks(2).all(in_turn), "seed {seed}: two overlapped");
     alone(&h, RUNS);
     h.finish();
-    (edits.len(), refused)
+    (landed, refused)
 }
 
 /// Rules 1, 3, 4 and 7 under load: four agents read and edit one instance at random, all at once,
