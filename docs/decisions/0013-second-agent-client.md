@@ -1,10 +1,10 @@
 # 0013. A second agent client, and the loop that proves it
 
-- **Status:** proposed
+- **Status:** accepted (by Rik, 2026-12-21)
 - **Date:** 2026-12-20
 - **Proposed by:** Tay's agent
 - **Roadmap IDs:** 1.9 (shapes 1.10, 4.1, 4.2, 4.4 and 7.1)
-- **Supersedes:** none. Amends [0005](0005-operation-envelope.md) rules 2 and 5, [0006](0006-core-daemon-and-channel.md) rules 5 and 9, [0007](0007-studio-adapter.md) rules 3, 5, 7, 12 and 13, [0008](0008-cli-and-mcp-server.md) rules 3, 6, 9 and 12 to 15, [0009](0009-script-sync.md) rule 9, and [0010](0010-conflict-and-reconnect.md) rules 11, 16, 19 and 20. None of these has taken effect. Each is written out under "Amendments to apply on acceptance". The number 0012 is held by roadmap 1.8's evidence store and 0014 by 1.10's several agents, both built at the same time.
+- **Supersedes:** none. Amends [0005](0005-operation-envelope.md) rules 2 and 5, [0006](0006-core-daemon-and-channel.md) rules 5 and 9, [0007](0007-studio-adapter.md) rules 3, 5, 7, 12 and 13, [0008](0008-cli-and-mcp-server.md) rules 3, 6, 9 and 12 to 15, [0009](0009-script-sync.md) rule 9, and [0010](0010-conflict-and-reconnect.md) rules 11, 16, 19 and 20. The text of each amendment is written out under "Amendments to apply on acceptance". All of them took effect when Rik accepted this record on 2026-12-21, and each older record was updated in place the same day, with an "Amended" header line and each edited sentence marked, keeping the original text. The number 0012 is held by roadmap 1.8's evidence store and 0014 by 1.10's several agents, both built at the same time.
 - **Amended 2026-12-21 by [0014](0014-several-agents-at-once.md) rule 4 (accepted by Tay, 2026-12-21):** a test run takes its Studio's edit turn and waits for the calls that are out there before it has that Studio, and only that one, to itself; a second run there waits instead of being refused. The edited cells in rules 2 and 5 and the edited sentences in rule 4 are marked.
 
 ## Context
@@ -130,6 +130,8 @@ An agent building on this follows these rules. Each is a default Rik or Tay can 
 
 ### Calls for Rik and Tay
 
+Rik accepted this record as written on 2026-12-21, so each default below stands.
+
 - **A playtest operation in Phase 1** (rules 2 to 5), which amends 0007 rule 13. The spec's gate asks for a test, and nothing else in Phase 1 provides one. The alternatives are under Options. Default: yes.
 - **Fixture copies only** (rule 3). Default: yes.
 - **`test_run` starts a playtest without Codex asking first** (rule 6), because it is marked not destructive. 0008 rule 13 marks every other changing tool destructive. The alternatives: mark it destructive too, so every client asks, and `codex exec` refuses it until it is allowed by name; or keep the hint and have setup make Codex ask (`default_tools_approval_mode = "writes"`). Default: not destructive, with setup saying how to be asked.
@@ -199,7 +201,7 @@ Write a superseding record if any of these happen:
 
 ## Amendments to apply on acceptance
 
-Each is written in Rik's format (0007 rules 5, 6 and 13; 0010's and 0011's amendments): a header line added to the older record, and each changed sentence replaced in place with an inline note keeping the original text. `<date>` is the day this record is accepted and `<name>` who accepts it. A person applies them, or an agent at their request.
+Each is written in Rik's format (0007 rules 5, 6 and 13; 0010's and 0011's amendments): a header line added to the older record, and each changed sentence replaced in place with an inline note keeping the original text. `<date>` is the day this record is accepted and `<name>` who accepts it. A person applies them, or an agent at their request. Applied on 2026-12-21, after 0014's, with these differences in form: in 0007 rule 3 and 0009 rule 9 step 3, which 0014 had already edited, the text is the combined one that 0014 gives, with each record's part marked on its own; a new table row has its note inside its last cell; and 0007 rule 12's new row has the wording of rule 2 as 0014 amended it.
 
 - **[0005](0005-operation-envelope.md).** Header: "- **Amended <date> by [0013](0013-second-agent-client.md) rule 5 (accepted by <name>, <date>):** an operation with no revision to compare refuses a request that gives one, and `retriable` also says that a repeat is safe. The new sentence in rule 2 and the edited one in rule 5 are marked."
   - **Rule 2, the `expected_revision` row's Meaning, a new last sentence**: "An operation that has no revision to compare it with refuses it with `invalid_request` instead of leaving it unread (`studio.run_tests`, decision 0013 rule 5). *[Added <date> by decision 0013 rule 5, accepted by <name>. This sentence is new; there was no original text.]*"
