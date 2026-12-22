@@ -97,6 +97,6 @@ Re-run 2026-12-17 at c022f04 (after ed5df64, b18ee1d, b68e167, d4f58ad, c022f04)
 - [ ] Evidence committed by the boss, scrubbed
 - [ ] Studio and OS versions and the commit recorded
 
-**Status:** [ ]
+**Status:** [ ] NOT RUN
 
-**Notes:**
+**Notes:** Tay prepared the run on 2026-12-20 (Windows 10 19045, Studio 0.751.0.7511598) and could not start it. Studio 0.751.0.7511598 requires `datamodel_type` in `inspect_instance` and `script_read`, which BetterStudio didn't send, so `studio.read`, `studio.set_properties` and `sync/script_readback` were off ([PR #20](https://github.com/rbrusilovski/BetterStudio/pull/20)). PR 24 sends it, so the run can go ahead. [PR #22](https://github.com/rbrusilovski/BetterStudio/pull/22)'s live runs are 1.9's; they test none of this checklist's steps.

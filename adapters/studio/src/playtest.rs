@@ -4,8 +4,7 @@
 //! The order of work, which is the point of this module:
 //!
 //! 1. This adapter isn't already running tests in that Studio. From here to the end the run holds it
-//!    (`Held`), so no other operation's call reaches it during the playtest: a read that names no
-//!    data model is answered by the running game.
+//!    (`Held`), so no other operation's call reaches it during the playtest.
 //! 2. Studio lists it in `Edit` mode, with a local file named like a fixture copy, and its marker
 //!    names a `fixture-place/` version (0001 R28). A playtest runs a game's own code.
 //! 3. The list is asked again as the last call before the start. "Game Started" is also the answer

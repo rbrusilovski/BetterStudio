@@ -285,7 +285,8 @@ async fn run_diagnostic(
         ids,
         files: Vec::new(),
     };
-    let marker_args = json!({ "studio_id": studio_id, "path": MARKER_PATH });
+    let marker_args =
+        json!({ "studio_id": studio_id, "datamodel_type": "Edit", "path": MARKER_PATH });
     let (marker, marker_ms) = send(conn, DiagTool::InspectInstance, &marker_args).await;
     match &marker {
         Ok(reply) if marker_matches(reply) => {}
@@ -305,58 +306,58 @@ async fn run_diagnostic(
         (
             "02-script_read-FixtureDoorLogic-entire",
             DiagTool::ScriptRead,
-            json!({ "studio_id": studio_id, "target_file": DOOR_LOGIC, "should_read_entire_file": true }),
+            json!({ "studio_id": studio_id, "datamodel_type": "Edit", "target_file": DOOR_LOGIC, "should_read_entire_file": true }),
         ),
         (
             "03-script_read-FixtureDoor-entire",
             DiagTool::ScriptRead,
-            json!({ "studio_id": studio_id, "target_file": DOOR, "should_read_entire_file": true }),
+            json!({ "studio_id": studio_id, "datamodel_type": "Edit", "target_file": DOOR, "should_read_entire_file": true }),
         ),
         (
             "04-script_read-FixtureDoorLogic-lines-1-3",
             DiagTool::ScriptRead,
-            json!({ "studio_id": studio_id, "target_file": DOOR_LOGIC, "start_line_one_indexed": 1, "end_line_one_indexed_inclusive": 3 }),
+            json!({ "studio_id": studio_id, "datamodel_type": "Edit", "target_file": DOOR_LOGIC, "start_line_one_indexed": 1, "end_line_one_indexed_inclusive": 3 }),
         ),
         (
             "05-script_read-FixtureDoorLogic-no-flags",
             DiagTool::ScriptRead,
-            json!({ "studio_id": studio_id, "target_file": DOOR_LOGIC }),
+            json!({ "studio_id": studio_id, "datamodel_type": "Edit", "target_file": DOOR_LOGIC }),
         ),
         (
             "06-script_read-missing",
             DiagTool::ScriptRead,
-            json!({ "studio_id": studio_id, "target_file": "ServerScriptService.NoSuchScript", "should_read_entire_file": true }),
+            json!({ "studio_id": studio_id, "datamodel_type": "Edit", "target_file": "ServerScriptService.NoSuchScript", "should_read_entire_file": true }),
         ),
         (
             "07-script_read-not-a-script",
             DiagTool::ScriptRead,
-            json!({ "studio_id": studio_id, "target_file": "Workspace.FixtureLab", "should_read_entire_file": true }),
+            json!({ "studio_id": studio_id, "datamodel_type": "Edit", "target_file": "Workspace.FixtureLab", "should_read_entire_file": true }),
         ),
         (
             "08-script_read-ambiguous",
             DiagTool::ScriptRead,
-            json!({ "studio_id": studio_id, "target_file": "Workspace.FixtureLab.Twins.Twin", "should_read_entire_file": true }),
+            json!({ "studio_id": studio_id, "datamodel_type": "Edit", "target_file": "Workspace.FixtureLab.Twins.Twin", "should_read_entire_file": true }),
         ),
         (
             "09-inspect_instance-FixtureDoorLogic",
             DiagTool::InspectInstance,
-            json!({ "studio_id": studio_id, "path": DOOR_LOGIC }),
+            json!({ "studio_id": studio_id, "datamodel_type": "Edit", "path": DOOR_LOGIC }),
         ),
         (
             "10-inspect_instance-FixtureDoor",
             DiagTool::InspectInstance,
-            json!({ "studio_id": studio_id, "path": DOOR }),
+            json!({ "studio_id": studio_id, "datamodel_type": "Edit", "path": DOOR }),
         ),
         (
             "11-inspect_instance-UnitTestRunner",
             DiagTool::InspectInstance,
-            json!({ "studio_id": studio_id, "path": TEST_RUNNER }),
+            json!({ "studio_id": studio_id, "datamodel_type": "Edit", "path": TEST_RUNNER }),
         ),
         // The same read again, to see whether two reads of an unchanged script agree.
         (
             "12-script_read-FixtureDoorLogic-entire-again",
             DiagTool::ScriptRead,
-            json!({ "studio_id": studio_id, "target_file": DOOR_LOGIC, "should_read_entire_file": true }),
+            json!({ "studio_id": studio_id, "datamodel_type": "Edit", "target_file": DOOR_LOGIC, "should_read_entire_file": true }),
         ),
     ];
     for (name, tool, args) in &calls {
@@ -371,7 +372,7 @@ async fn run_diagnostic(
             "watching {} for {} s: make your change now (DIAGNOSTIC.md)",
             watch.path, watch.seconds
         ));
-        let args = json!({ "studio_id": studio_id, "target_file": watch.path, "should_read_entire_file": true });
+        let args = json!({ "studio_id": studio_id, "datamodel_type": "Edit", "target_file": watch.path, "should_read_entire_file": true });
         let started = Instant::now();
         let started_epoch_ms = epoch_ms();
         let deadline = Duration::from_secs(watch.seconds);

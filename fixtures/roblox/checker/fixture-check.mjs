@@ -81,7 +81,7 @@ if (decision.exit !== null) await finish(decision.exit, decision.message);
 const paths = new Set([manifest.marker.path, ...manifest.instances.map((e) => e.path), ...(manifest.duplicates ?? []).map((d) => d.parent)]);
 const reads = {};
 for (const path of [...paths].sort()) {
-  const r = await call(conn.client, "inspect_instance", { studio_id: studio.id, path });
+  const r = await call(conn.client, "inspect_instance", { studio_id: studio.id, datamodel_type: "Edit", path });
   if (r.error) await finish(2, `inspect_instance ${path} failed: ${r.error.message}`);
   // A missing path comes back as isError:false with the text "Error: Could not find…", which isn't JSON.
   const parsed = tryJson(r.text ?? "");

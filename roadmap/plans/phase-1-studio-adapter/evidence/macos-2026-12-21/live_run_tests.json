@@ -1,0 +1,68 @@
+{
+  "completed": true,
+  "launch": "default: StudioMCP",
+  "os": "macos",
+  "refused": {
+    "code": "capability_unavailable",
+    "details": {
+      "mode": "Play",
+      "reason": "playtest_running",
+      "studio_id": "<studio-id>"
+    },
+    "message": "That Studio is already in a playtest, so its tests can't start, and BetterStudio doesn't stop a playtest it can't tell is its own. Try again once it is back in Edit mode; if nobody is playing, press Stop in Studio.",
+    "retriable": true
+  },
+  "run": {
+    "cases": [
+      {
+        "name": "FixtureDoorLogic_Test > openCFrame lifts the door and keeps its rotation",
+        "outcome": "pass"
+      },
+      {
+        "name": "FixtureDoorLogic_Test > openCFrame rejects a non-positive lift",
+        "outcome": "pass"
+      },
+      {
+        "name": "FixtureDoorLogic_Test > canUse allows the boundary distance",
+        "outcome": "pass"
+      },
+      {
+        "name": "FixtureDoorLogic_Test > canUse refuses just outside the distance",
+        "outcome": "pass"
+      },
+      {
+        "name": "FixtureDoorLogic_Test > canUse refuses a missing player position",
+        "outcome": "pass"
+      }
+    ],
+    "failed": 0,
+    "fixture_version": "fixture-place/1",
+    "outcome": "pass",
+    "passed": 5,
+    "place_name": "fixture-run-d.rbxlx",
+    "playtest": "stopped",
+    "run": 5,
+    "studio_id": "<studio-id>"
+  },
+  "run_ms": 3682,
+  "state_after_the_refusal": {
+    "Ok": [
+      false,
+      "- Current Studio Mode: Play\n- Available DataModels: Client, Server\n- Focused DataModel in the viewport: Client\n- Edit is also available during this playtest to tools whose description says so"
+    ]
+  },
+  "test": "live_run_tests",
+  "their_playtest": {
+    "Ok": [
+      false,
+      "Game Started"
+    ]
+  },
+  "their_stop": {
+    "Ok": [
+      false,
+      "Game Stopped"
+    ]
+  },
+  "warnings": []
+}

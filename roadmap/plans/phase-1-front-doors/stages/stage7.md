@@ -108,4 +108,4 @@ The draft PR is opened early, after worker-1.4a's review (see [`../boss/BOSS.md`
 
 **Status:** [ ]
 
-**Notes:** Rik accepted 0008 on 2026-12-16 and asked to keep Tay's Windows check of an `mcp`-started daemon (LIVE.md step 8) marked unproven. Handoff note is the PR description's Handoff section. Waiting on Tay's review and merge.
+**Notes:** Rik accepted 0008 on 2026-12-16 and asked to keep Tay's Windows check of an `mcp`-started daemon (LIVE.md step 8) marked unproven. Answered 2026-12-20 by Tay's 1.9 runs: the daemon outlives a headless Claude Code on Windows (PLAN.md, Revision log). Handoff note is the PR description's Handoff section. Waiting on Tay's review and merge.

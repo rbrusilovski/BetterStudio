@@ -33,7 +33,11 @@ async fn inspect_in(c: &Connection, studio_id: &str) -> Result<(bool, Value), Ca
     let reply = call(
         c,
         StudioTool::InspectInstance,
-        args(&[("studio_id", json!(studio_id)), ("path", json!(ROUND_TRIP))]),
+        args(&[
+            ("studio_id", json!(studio_id)),
+            ("datamodel_type", json!("Edit")),
+            ("path", json!(ROUND_TRIP)),
+        ]),
     )
     .await?;
     let value = serde_json::from_str(&reply.text).unwrap_or(Value::String(reply.text));

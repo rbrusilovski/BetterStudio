@@ -1,0 +1,87 @@
+{
+  "C_unknown_studio_id": {
+    "code": "not_connected",
+    "studio_text": "The requested `studio_id` is not connected — that Roblox Studio instance may have been closed or its place unloaded. Call `list_roblox_studios` for the current instances, then continue on the one the user confirms (or the one whose `name` matches)."
+  },
+  "D_missing_path": {
+    "code": "invalid_request",
+    "studio_text": "Error: Could not find any instances at path 'Workspace.DoesNotExist_1_3_Live'"
+  },
+  "E_missing_property": {
+    "code": "invalid_request",
+    "studio_text": null
+  },
+  "F_template_step_failure": {
+    "acknowledgement": "readback",
+    "changes": [
+      {
+        "kind": "modified",
+        "resource": {
+          "id": "<studio-id>:<unique-id>#Anchored",
+          "kind": "studio_property"
+        },
+        "state": "verified"
+      },
+      {
+        "kind": "modified",
+        "resource": {
+          "id": "<studio-id>:<unique-id>#NotARealProperty",
+          "kind": "studio_property"
+        },
+        "state": "planned"
+      }
+    ],
+    "errors": [
+      {
+        "code": "invalid_request",
+        "details": {
+          "path": "Workspace.FixtureLab.RoundTrip",
+          "property": "NotARealProperty",
+          "reason": "step_failed",
+          "reply": "not_a_valid_member",
+          "studio_text": "NotARealProperty is not a valid member of Part \"Workspace.FixtureLab.RoundTrip\""
+        },
+        "message": "The instance at Workspace.FixtureLab.RoundTrip has no property NotARealProperty, or it can't be set.",
+        "retriable": false
+      }
+    ],
+    "has_revision_after": true,
+    "has_revision_before": true,
+    "output": {
+      "path": "Workspace.FixtureLab.RoundTrip",
+      "properties": [
+        {
+          "property": "Anchored",
+          "readback": true,
+          "state": "verified",
+          "step": "applied"
+        },
+        {
+          "property": "NotARealProperty",
+          "state": "planned",
+          "step": "failed"
+        }
+      ],
+      "resource": {
+        "id": "<studio-id>:<unique-id>",
+        "kind": "studio_instance"
+      },
+      "studio_id": "<studio-id>",
+      "unique_id": "<unique-id>"
+    },
+    "status": "partially_applied",
+    "warnings": [
+      {
+        "message": "The last read of Workspace.FixtureLab.RoundTrip has no value for NotARealProperty that BetterStudio can compare, so a change someone else made to it wouldn't be noticed.",
+        "resource": {
+          "id": "<studio-id>:<unique-id>#NotARealProperty",
+          "kind": "studio_property"
+        }
+      }
+    ]
+  },
+  "completed": true,
+  "launch": "default: StudioMCP",
+  "os": "macos",
+  "test": "live_error_texts"
+}

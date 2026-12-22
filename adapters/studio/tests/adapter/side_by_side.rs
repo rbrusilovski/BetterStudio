@@ -50,7 +50,7 @@ async fn list(c: &Connection) -> Result<ToolReply, CallError> {
 }
 
 async fn inspect(c: &Connection) -> Result<ToolReply, CallError> {
-    let arguments = json!({ "studio_id": STUDIO, "path": BASEPLATE });
+    let arguments = json!({ "studio_id": STUDIO, "datamodel_type": "Edit", "path": BASEPLATE });
     let arguments = arguments.as_object().unwrap().clone();
     call(c, StudioTool::InspectInstance, arguments).await
 }
