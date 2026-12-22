@@ -1,6 +1,7 @@
 {
   "about": "The allowlisted tools of Roblox Studio's MCP server that BetterStudio was built against: names and input schemas only, without description or title keywords (decision 0007 rule 5). Change it only after a live run shows a change, in its own commit.",
   "sources": [
+    "adapters/studio/tests/fixtures/tools/0.751.0.7511598-macos.json (0.751.0.7511598, macOS, 2026-12-21)",
     "adapters/studio/tests/fixtures/tools/0.751-macos.json (0.751, macOS, 2026-12-16)",
     "spikes/studio-bridge/evidence/fixture-0.6-windows/preflight.json at f0281a1 (0.6, Windows)",
     "spikes/studio-bridge/evidence/failures/AB-recovery-preflight.json at bbb6a23 (0.2, macOS, after restart)",
@@ -68,6 +69,14 @@
       "inputSchema": {
         "type": "object",
         "properties": {
+          "datamodel_type": {
+            "enum": [
+              "Edit",
+              "Client",
+              "Server"
+            ],
+            "type": "string"
+          },
           "path": {
             "type": "string"
           },
@@ -76,6 +85,7 @@
           }
         },
         "required": [
+          "datamodel_type",
           "path",
           "studio_id"
         ]
@@ -114,6 +124,14 @@
       "inputSchema": {
         "type": "object",
         "properties": {
+          "datamodel_type": {
+            "enum": [
+              "Edit",
+              "Client",
+              "Server"
+            ],
+            "type": "string"
+          },
           "end_line_one_indexed_inclusive": {
             "type": "integer"
           },
@@ -131,6 +149,7 @@
           }
         },
         "required": [
+          "datamodel_type",
           "studio_id",
           "target_file"
         ]

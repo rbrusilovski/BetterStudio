@@ -512,8 +512,7 @@ fn stopping_the_daemon_refuses_the_edits_still_in_line() {
 }
 
 /// Rule 4: a test run waits its turn like an edit, and then has Studio to itself until its playtest
-/// is over, because the running game could answer a read. A dry run starts nothing, so it waits for
-/// nobody.
+/// is over. A dry run starts nothing, so it waits for nobody.
 #[test]
 fn a_test_run_takes_its_turn_and_then_has_studio_to_itself() {
     let h = Harness::new(

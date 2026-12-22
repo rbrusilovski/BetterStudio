@@ -4,6 +4,8 @@ The by-hand check for roadmap 1.4 and 1.5 (plan stage 6): the `betterstudio` CLI
 
 **Only ever against a `fixture-run-*` copy of the fixture place, in a new empty folder.** Never the original `fixtures/roblox/fixture-place.rbxlx`, never one of your own places, never a real game's folder. Step 3 checks the place; if it fails, stop there.
 
+> **Needs Studio 0.751.0.7511598 or newer, restarted once after its update.** An older Studio's MCP tools don't match what BetterStudio was built against, so it turns off reading what Studio holds. `betterstudio doctor` shows it: `studio.read` isn't ready.
+
 ## Before you start
 
 1. **Install the CLI** from this branch, at the repo root:

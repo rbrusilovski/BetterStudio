@@ -479,7 +479,7 @@ pub fn feature_off(feature: Feature, report: &ContractReport) -> OperationError 
     error(
         ErrorCode::CapabilityUnavailable,
         format!(
-            "{} is off: Studio's MCP server no longer offers a tool it needs in the form BetterStudio was built against.",
+            "{} is off: Studio's MCP server doesn't offer a tool it needs in the form BetterStudio was built against. Update Studio and restart it once; if it is up to date, update BetterStudio.",
             feature.name()
         ),
         json!({ "reason": "contract", "feature": feature.name(), "tools": tools }),

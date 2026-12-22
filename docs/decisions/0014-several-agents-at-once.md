@@ -4,7 +4,7 @@
 - **Date:** 2026-12-20
 - **Proposed by:** Tay's agent
 - **Roadmap IDs:** 1.10 (shapes 3.5, 4.1 and 4.6)
-- **Supersedes:** none. Amends [0006](0006-core-daemon-and-channel.md) rule 4, [0007](0007-studio-adapter.md) rules 1, 3, 6, 9 and 12, [0008](0008-cli-and-mcp-server.md) rule 14, [0009](0009-script-sync.md) rules 9 and 13, [0010](0010-conflict-and-reconnect.md) rules 2, 3, 4, 9 to 13 and 16, [0011](0011-property-level-conflicts.md) rules 3, 5, 6, 8, 9, 11 and 14, and [0013](0013-second-agent-client.md) rules 2, 4 and 5 (still proposed itself). The text of each amendment is written out under "Amendments to apply on acceptance" below. All of them took effect when Tay accepted this record on 2026-12-21, and each older record was updated in place the same day, with an "Amended" header line and each edited sentence marked, keeping the original text. The number 0012 is held by roadmap 1.8's pull request.
+- **Supersedes:** none. Amends [0006](0006-core-daemon-and-channel.md) rule 4, [0007](0007-studio-adapter.md) rules 1, 3, 6, 9 and 12, [0008](0008-cli-and-mcp-server.md) rule 14, [0009](0009-script-sync.md) rules 9 and 13, [0010](0010-conflict-and-reconnect.md) rules 2, 3, 4, 9 to 13 and 16, [0011](0011-property-level-conflicts.md) rules 3, 5, 6, 8, 9, 11 and 14, and [0013](0013-second-agent-client.md) rules 2, 4 and 5 (accepted by Rik later the same day). The text of each amendment is written out under "Amendments to apply on acceptance" below. All of them took effect when Tay accepted this record on 2026-12-21, and each older record was updated in place the same day, with an "Amended" header line and each edited sentence marked, keeping the original text. The number 0012 is held by roadmap 1.8's pull request.
 
 ## Context
 

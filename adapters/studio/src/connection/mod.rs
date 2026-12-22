@@ -696,8 +696,8 @@ impl Connection {
     ) -> Result<Sent, CallError> {
         let stage = Stage::Call(tool);
         let params = CallToolRequestParams::new(tool.name()).with_arguments(arguments.clone());
-        // Waits here while a test run holds the Studio, whose running game could answer. A list of
-        // the open Studios doesn't come from one.
+        // Waits here while a test run holds the Studio (decision 0014 rule 4). A list of the
+        // open Studios names no Studio, so it doesn't wait.
         let _share = match studio_id {
             Some(sid) if held.is_none_or(|held| held.studio_id != sid) => {
                 Some(self.in_time(stage, self.gate(sid).read_owned()).await?)

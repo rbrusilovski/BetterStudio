@@ -4,7 +4,7 @@ The by-hand check for roadmap 1.9 ([decision 0013](../../docs/decisions/0013-sec
 
 **Only ever against a `fixture-run-*` copy of the fixture place, in a new empty folder.** Never the original, never one of your own places, never a real game's folder.
 
-> **Blocked on Studio 0.751.0.7511598 (2026-12-20):** its MCP tools ask for an input BetterStudio's recorded contract doesn't have, so BetterStudio turns off reading what Studio holds, and a script write can't get past `written`. `betterstudio doctor` shows it: `studio.read` isn't ready. Only step 1 works there. Record the contract again first (decision 0013 rule 13).
+> **Needs Studio 0.751.0.7511598 or newer, restarted once after its update.** An older Studio's MCP tools don't match what BetterStudio was built against, so it turns off reading what Studio holds. `betterstudio doctor` shows it: `studio.read` isn't ready.
 
 ## Before you start
 

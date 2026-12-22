@@ -317,6 +317,7 @@ async fn fake_sync_reads_its_mapping_from_the_environment() {
         .unwrap();
     let args = json!({
         "studio_id": STUDIO,
+        "datamodel_type": "Edit",
         "target_file": DOOR_LOGIC,
         "should_read_entire_file": true,
     });
@@ -372,6 +373,7 @@ async fn raw_script_read(scenario: &str, mapping: &Path, path: &str) -> Value {
         .unwrap();
     let args = json!({
         "studio_id": STUDIO,
+        "datamodel_type": "Edit",
         "target_file": path,
         "should_read_entire_file": true,
     });
