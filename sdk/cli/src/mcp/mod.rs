@@ -69,11 +69,11 @@ const CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// What an agent must not get wrong, first and alone: Codex promises to read only the first 512
 /// characters of a server's instructions (decision 0013 rule 9). A test holds this to that length.
 const RULES: &str = "\
-BetterStudio reads, changes and tests this Roblox game project and its open Studio place. Read \
-first (`scene_read`, or `project` sync.read_script for a script) and pass that revision as \
-`expected_revision` when you change it. In a fixture place, run `test_run` after a change: only \
-outcome `pass` is a pass. `stale_revision`: someone changed it; run the read in details.next. \
-State `unknown`: read before you try again. Only the person picks a Studio: if it is gone, ask \
+BetterStudio works on this Roblox project and its open Studio place. Read first (`scene_read`; a \
+script: `project` sync.read_script) and pass that revision as `expected_revision`, beside \
+`input`, to change it. In a fixture place, `test_run` after a change: only outcome `pass` is a \
+pass. `stale_revision`: someone changed it. Run details.next's read and ask the person before you \
+replace it. State `unknown`: read before retrying. Only the person picks a Studio: if gone, ask \
 them to run `betterstudio connect`.";
 
 /// BetterStudio's own instructions for the client, sent in `initialize`: [`RULES`], then the rest.

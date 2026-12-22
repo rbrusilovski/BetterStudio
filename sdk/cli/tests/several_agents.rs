@@ -61,7 +61,12 @@ fn two_agents_that_set_one_property_at_once_hear_of_each_other() {
         assert_eq!(error["details"]["cause"], "properties_changed");
         assert_eq!(error["details"]["properties"][0]["live"], json!(theirs));
         let shown = text(&refused);
-        for part in ["Transparency", &theirs.to_string(), "studio.read"] {
+        for part in [
+            "Transparency",
+            &theirs.to_string(),
+            "studio.read",
+            "ask the person before you replace",
+        ] {
             assert!(shown.contains(part), "{part} isn't in: {shown}");
         }
         assert_eq!(env.fake.count("luau set_properties"), 1, "sent once");

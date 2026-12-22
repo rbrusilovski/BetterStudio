@@ -642,6 +642,12 @@ fn other_changed(names: &[&str]) -> (Vec<String>, String) {
     (kept, sentence)
 }
 
+/// What an agent does after a conflict over a value someone else set (spec §13.6: "stop the mutation
+/// and present a conflict"). Told only to read again, a real agent did, and then replaced the other
+/// value on its own in 5 of 11 live runs (2026-12-22).
+const READ_THEN_ASK: &str =
+    "Read it again with studio.read, and ask the person before you replace what someone else set.";
+
 /// A write under `conflict_scope` `instance` that found the instance changed (decision 0011
 /// rule 9): its `expected_revision` isn't the current revision, or, with no `expected_revision`,
 /// the check before sending found unrelated live changes. Nothing was sent. `others` names the
@@ -688,7 +694,7 @@ pub fn properties_changed(
     let names: Vec<&str> = properties.iter().map(|p| p.property.as_str()).collect();
     let (others, more) = other_changed(others);
     let message = format!(
-        "{} changed on {} since the revision this write was based on, so nothing was written. Read it again with studio.read.{more}",
+        "{} changed on {} since the revision this write was based on, so nothing was written. {READ_THEN_ASK}{more}",
         names.join(", "),
         subject.path
     );
@@ -711,7 +717,7 @@ pub fn conflict(
 ) -> OperationError {
     let names: Vec<&str> = properties.iter().map(|p| p.property.as_str()).collect();
     let message = format!(
-        "Someone else changed {} on {} since BetterStudio read it, so nothing was written. Read it again with studio.read.",
+        "Someone else changed {} on {} since BetterStudio read it, so nothing was written. {READ_THEN_ASK}",
         names.join(", "),
         subject.path
     );

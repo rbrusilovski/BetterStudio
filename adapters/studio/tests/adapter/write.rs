@@ -793,6 +793,8 @@ async fn write_with_the_value_precheck_skipped_is_caught_by_the_template() {
     let details = r.errors[0].details.clone().unwrap();
     assert_eq!(details["cause"], "template");
     assert_eq!(details["properties"][0]["live"], json!(0.5));
+    let message = &r.errors[0].message;
+    assert!(message.contains("ask the person"), "{message}");
     assert_eq!(states(&r), [ChangeState::Planned]);
     assert_eq!(log.count(LUAU_WRITE), 1);
     a.shutdown().await;
