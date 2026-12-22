@@ -4,6 +4,8 @@ The by-hand check for roadmap 1.8: every change BetterStudio makes leaves a save
 
 **Only ever against a `fixture-run-*` copy of the fixture place, in a new empty folder.** Never the original `fixtures/roblox/fixture-place.rbxlx`, never one of your own places, never a real game's folder. Never save the copy, and never publish anything. The fixture check in Setup checks the place; if it fails, stop there.
 
+> **Needs Studio 0.751.0.7511598 or newer, restarted once after its update.** An older Studio's MCP tools don't match what BetterStudio was built against, so it turns off reading what Studio holds. `betterstudio doctor` shows it: `studio.read` isn't ready.
+
 If any result in this run says `current` for something that changed, reports a script change as `verified`, or applies a change twice, that is a bug: note the step.
 
 ## Preflight: do Studio's tools match?
@@ -13,9 +15,10 @@ BetterStudio turns an operation off when a Studio tool it needs isn't the one it
 - **Windows:** `powershell -NoProfile -File adapters\studio\tests\windows-preflight.ps1` from the repo root, if that script is there (it comes with [PR #20](https://github.com/rbrusilovski/BetterStudio/pull/20)). Its `mcp-tools` check must say PASS.
 - **macOS, or without that script:** the fixture check in Setup says the same. `output.contract.value.disabled` in `s0.json` must be `[]`. If it isn't, compare Studio's tool list with [`adapters/studio/contract/studio-mcp-tools.json`](../adapters/studio/contract/studio-mcp-tools.json).
 
-Studio applies new settings on its next start, so after an update open it twice before you trust the answer.
+**If the tools don't match:**
 
-**If the tools don't match, steps 1 to 10 are BLOCKED, not failed.** BetterStudio can't read or write Studio until the contract is updated, so nothing here tests evidence. Report them as BLOCKED, name the features `disabled` lists, send `s0.json`, and run the [Studio-free check](#studio-free-check-the-fake-server) instead.
+1. **Check Studio's version first.** If it is older than 0.751.0.7511598, or wasn't restarted since its update, update it and open it twice, because Studio applies new settings on its next start. Then run `betterstudio daemon stop`, open the fixture copy again and repeat Setup from A1 (`connect` asks for the Studio again) through the fixture check.
+2. **Only if an updated and restarted Studio still doesn't match are steps 1 to 10 BLOCKED, not failed.** BetterStudio can't read or write that Studio until its contract is updated, so nothing here tests evidence. Report them as BLOCKED, name the features `disabled` lists, send `s0.json`, and run the [Studio-free check](#studio-free-check-the-fake-server) instead.
 
 ## Before you start
 

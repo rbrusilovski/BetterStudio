@@ -260,8 +260,9 @@ fn a_persons_studio_edit_makes_it_stale_for_good() {
     h.finish();
 }
 
-/// During a playtest Studio answers for the running game, whose instances have an ID of zeros:
-/// BetterStudio can't tell, and marks nothing.
+/// BetterStudio's reads name the `Edit` data model. If Studio still answers with an ID of zeros, as
+/// the running game did for a read that named none (decision 0013), BetterStudio can't tell, and
+/// marks nothing.
 #[test]
 fn an_all_zero_unique_id_is_unconfirmed_and_marks_nothing() {
     let h = world("normal");
@@ -282,7 +283,7 @@ fn an_all_zero_unique_id_is_unconfirmed_and_marks_nothing() {
     h.finish();
 }
 
-/// The same for a script: the running game's copy, disabled there, isn't the place's.
+/// The same for a script: a copy with an ID of zeros, disabled there, isn't taken for the place's.
 #[test]
 fn a_script_with_an_all_zero_unique_id_is_unconfirmed_and_marks_nothing() {
     let h = Harness::with(Options {

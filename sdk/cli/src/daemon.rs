@@ -216,8 +216,8 @@ where
 const START_LOCK_FILE: &str = "daemon-start.lock";
 
 /// Takes the start lock beside `log`, waiting for another starter at most
-/// [`HELD_TIMEOUT`] and [`START_TIMEOUT`] plus a little. Released when the file is dropped. A starter that crashed
-/// releases it too: the OS drops a lock with its process.
+/// [`HELD_TIMEOUT`] and [`START_TIMEOUT`] plus a little. Released when the file is dropped. A
+/// starter that crashed releases it too: the OS drops a lock with its process.
 async fn start_lock(log: &Path) -> Result<File, FrontDoorError> {
     let path = log.with_file_name(START_LOCK_FILE);
     let mut options = OpenOptions::new();

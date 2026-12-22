@@ -217,7 +217,8 @@ async fn still_at_finds_a_persons_edit_and_a_missing_instance_and_keeps_the_base
     a.shutdown().await;
 }
 
-/// During a playtest Studio answers for the running game, whose instances have an ID of zeros.
+/// An ID of zeros names no instance (the running game gave one to a read that named no data
+/// model), so it can't show the instance is gone.
 #[tokio::test]
 async fn still_at_an_all_zero_unique_id_is_unreadable_not_gone() {
     let log = LogDir::new();
