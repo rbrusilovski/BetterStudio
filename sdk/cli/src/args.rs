@@ -263,10 +263,11 @@ pub enum DaemonCommand {
     /// doesn't mean "not running").
     Run,
     /// [changes something] Start the daemon in the background if it isn't running, and wait
-    /// until it answers (up to 10 seconds). Exits 0 if it was already running.
+    /// until it answers (up to 10 seconds, or 30 more while an old daemon is still shutting
+    /// down). Exits 0 if it was already running.
     Start,
     /// [changes something] Stop the daemon, ending every session of every project, and wait
-    /// until it has stopped (up to 15 seconds). Exits 3 if it wasn't running.
+    /// until it no longer answers (up to 15 seconds). Exits 3 if it wasn't running.
     Stop,
     /// [read-only] Show whether the daemon is running, its version, sessions and uptime. Never
     /// starts it; exits 3 if it isn't running.
