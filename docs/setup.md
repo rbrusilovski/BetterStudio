@@ -45,7 +45,7 @@ Then set up a game folder with `betterstudio connect` in it (it asks before writ
 
 ## Check Studio before a live run (Windows)
 
-The live checks (`core/LIVE.md`, `sdk/cli/LIVE.md`, `sdk/cli/LIVE-LOOP.md`, `adapters/filesystem/LIVE.md`, `adapters/studio/tests/LIVE.md`) need a current Studio whose MCP tools match BetterStudio's tool contract (`adapters/studio/contract/studio-mcp-tools.json`, [decision 0007](decisions/0007-studio-adapter.md) rule 5). With Studio open, from the repo root in Windows PowerShell:
+The live checks (`core/LIVE.md`, `sdk/cli/LIVE.md`, `sdk/cli/LIVE-LOOP.md`, `adapters/filesystem/LIVE.md`, `adapters/studio/tests/LIVE.md`, `verification/LIVE.md`) need a current Studio whose MCP tools match BetterStudio's tool contract (`adapters/studio/contract/studio-mcp-tools.json`, [decision 0007](decisions/0007-studio-adapter.md) rule 5). With Studio open, from the repo root in Windows PowerShell:
 
 ```powershell
 powershell -NoProfile -File adapters\studio\tests\windows-preflight.ps1
