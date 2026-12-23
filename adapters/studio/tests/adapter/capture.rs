@@ -13,7 +13,9 @@ use betterstudio_adapter_studio::test_support::{call, connection, cut_next_call,
 use betterstudio_adapter_studio::{ReadRequest, StudioAdapter, StudioTool};
 use betterstudio_protocol::{ErrorCode, OperationError};
 
-use crate::support::{LogDir, STUDIO, adapter, adapter_with_timeout, fixtures, world_config};
+use crate::support::{
+    LogDir, STUDIO, adapter, adapter_with_timeout, fixtures, patient_config, world_config,
+};
 
 /// Where the fake's camera starts, as it logs it.
 const HOME: &str = "camera 8.0, 12.0, 40.0";
@@ -371,7 +373,7 @@ async fn lose_a_capture_once(happened: impl Fn() -> bool, scenario: &str, log: &
 async fn after_a_lost_capture(next: &CaptureRequest) -> (Captured, LogDir) {
     let log = LogDir::new();
     lose_a_capture(&log).await;
-    let b = StudioAdapter::new(world_config("normal", &log, Duration::from_secs(5)));
+    let b = StudioAdapter::new(patient_config("normal", &log));
     let shot = take(&b, next).await.unwrap();
     b.shutdown().await;
     (shot, log)
@@ -397,7 +399,7 @@ async fn a_camera_the_person_moved_after_a_lost_capture_is_said_to_be_left_there
     let scenario = "capture=person_moves,answer_late=1:screen_capture:20000";
     let nudged = || log.lines().iter().any(|l| l.starts_with("camera -77.0"));
     lose_a_capture_once(nudged, scenario, &log).await;
-    let b = StudioAdapter::new(world_config("normal", &log, Duration::from_secs(5)));
+    let b = StudioAdapter::new(patient_config("normal", &log));
     let shot = take(&b, &here()).await.unwrap();
     b.shutdown().await;
     assert_eq!(shot.camera.position[0], -77.0);
@@ -422,7 +424,7 @@ async fn studio_puts_the_camera_back_itself_by_the_end_of_the_lost_runs_time() {
 #[tokio::test]
 async fn studios_server_dying_during_the_picture_still_puts_the_camera_back() {
     let log = LogDir::new();
-    let config = world_config("die_on=screen_capture", &log, Duration::from_secs(5));
+    let config = patient_config("die_on=screen_capture", &log);
     let a = StudioAdapter::new(config);
     let err = take(&a, &aside()).await.unwrap_err();
     assert!(!maybe_moved(&err), "{err:?}");

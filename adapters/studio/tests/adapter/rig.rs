@@ -10,7 +10,7 @@ use betterstudio_adapter_studio::{StudioAdapter, StudioTool};
 use betterstudio_protocol::{ErrorCode, OperationError, digest::sha256_hex};
 use betterstudio_toolkit::rig::{FaultKind, JointType, Rig};
 
-use crate::support::{LogDir, STUDIO, adapter, adapter_with_timeout, patient_adapter};
+use crate::support::{LogDir, STUDIO, adapter, adapter_with_timeout};
 
 const CRANE: &str = "Workspace.BetterStudioTestRigs.クレーン v1.2";
 
@@ -36,7 +36,7 @@ fn reason(err: &OperationError) -> &str {
 #[tokio::test]
 async fn a_rig_is_read_in_one_call_and_named_with_its_place() {
     let log = LogDir::new();
-    let a = patient_adapter("cloud", &log);
+    let a = adapter("cloud", &log);
     let (crane, rig) = read(&a, CRANE).await.unwrap();
     assert_eq!(crane.path, CRANE);
     assert_eq!(crane.class_name, "Model");
@@ -61,7 +61,7 @@ async fn a_rig_is_read_in_one_call_and_named_with_its_place() {
 #[tokio::test]
 async fn a_playtest_doesnt_change_which_place_is_read_and_is_said() {
     let log = LogDir::new();
-    let a = patient_adapter("playtest=already", &log);
+    let a = adapter("playtest=already", &log);
     let (crane, rig) = read(&a, CRANE).await.unwrap();
     assert!(crane.in_playtest && rig.is_rig);
     a.shutdown().await;
@@ -88,7 +88,7 @@ async fn what_it_cant_read_is_refused_or_fails_with_its_reason() {
         ),
     ] {
         let log = LogDir::new();
-        let a = patient_adapter(scenario, &log);
+        let a = adapter(scenario, &log);
         let err = read(&a, path).await.expect_err(scenario);
         assert_eq!((err.code, reason(&err)), (code, why), "{scenario}: {err:?}");
         // The place's and Studio's words are data: never in the message.
@@ -102,7 +102,7 @@ async fn what_it_cant_read_is_refused_or_fails_with_its_reason() {
 #[tokio::test]
 async fn it_stops_when_asked_while_studio_is_still_silent() {
     let log = LogDir::new();
-    let a = adapter("never_answer=1:execute_luau", &log);
+    let a = adapter_with_timeout("never_answer=1:execute_luau", &log, Duration::from_secs(5));
     let started = Instant::now();
     let asked = || log.count("luau inspect_rig") > 0;
     let err = a.inspect_rig(&at(CRANE), &asked).await.unwrap_err();

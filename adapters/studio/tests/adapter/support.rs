@@ -133,6 +133,31 @@ pub fn world_config(
     config
 }
 
+/// How long a test that isn't about time waits for each answer, so that a machine that pauses for some
+/// seconds doesn't fail it. A test that needs a call to run out of time says how soon itself.
+pub const PATIENT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// [`world_config`], with [`PATIENT`] waits.
+pub fn patient_config(
+    scenario: &str,
+    log: &LogDir,
+) -> betterstudio_adapter_studio::ConnectionConfig {
+    let mut config = world_config(scenario, log, PATIENT);
+    config.init_timeout = PATIENT;
+    config
+}
+
+/// [`patient_config`], except that a write that hangs is cut off after 5 s.
+pub fn cut_off_config(
+    scenario: &str,
+    log: &LogDir,
+) -> betterstudio_adapter_studio::ConnectionConfig {
+    if scenario.contains("hang") {
+        return world_config(scenario, log, std::time::Duration::from_secs(5));
+    }
+    patient_config(scenario, log)
+}
+
 /// The fake's arguments for a scenario, logging to `log`.
 pub fn fake_args(scenario: &str, log: &LogDir) -> Vec<String> {
     vec![
@@ -163,9 +188,9 @@ fn process_exists(pid: u32) -> bool {
     }
 }
 
-/// An adapter whose server is the fake, in `scenario`, logging to `log`.
+/// An adapter whose server is the fake, in `scenario`, logging to `log`, with [`PATIENT`] waits.
 pub fn adapter(scenario: &str, log: &LogDir) -> betterstudio_adapter_studio::StudioAdapter {
-    adapter_with_timeout(scenario, log, std::time::Duration::from_secs(5))
+    adapter_with_timeouts(scenario, log, PATIENT, PATIENT)
 }
 
 /// [`adapter`], with this cap on each `tools/call`.
@@ -194,13 +219,6 @@ fn adapter_with_timeouts(
     betterstudio_adapter_studio::StudioAdapter::new(config)
 }
 
-/// [`adapter`], for a test that isn't about time: it waits a minute for each answer, `initialize`'s
-/// too, so that a machine that pauses for some seconds doesn't fail it.
-pub fn patient_adapter(scenario: &str, log: &LogDir) -> betterstudio_adapter_studio::StudioAdapter {
-    let minute = std::time::Duration::from_secs(60);
-    adapter_with_timeouts(scenario, log, minute, minute)
-}
-
 /// [`adapter`], with the fake sync tool reading the mapping file `sync` (Phase 4.3).
 pub fn adapter_with_sync(
     scenario: &str,
@@ -213,8 +231,8 @@ pub fn adapter_with_sync(
     let mut config = ConnectionConfig::new(LaunchPlan::Command(
         LaunchCommand::program(fake_bin()).with_args(args),
     ));
-    config.call_timeout = std::time::Duration::from_secs(5);
-    config.init_timeout = std::time::Duration::from_secs(5);
+    config.call_timeout = PATIENT;
+    config.init_timeout = PATIENT;
     betterstudio_adapter_studio::StudioAdapter::new(config)
 }
 
