@@ -49,6 +49,9 @@ const CALL_NODES: usize = 100;
 const READ_TRIES: usize = 3;
 /// How long to wait before looking again for a model whose add was cut off.
 const LOOK_AGAIN: Duration = Duration::from_millis(500);
+/// How long a cancelled import may still look at what is in the place: whoever cancelled it is
+/// answered within 5 s (decision 0017 rule 6), and Studio may be busy with a prepare call.
+const LAST_LOOK: Duration = Duration::from_millis(2500);
 /// The most unsettled imports remembered. The oldest then goes to the lost list.
 const MOST_IN_DOUBT: usize = 50;
 /// How many differences, and how many things left out, an answer names.
@@ -480,12 +483,18 @@ impl StudioAdapter {
 
     /// Builds the model (`asset.import`). The caller holds the Studio's edit turn, unless it is a
     /// dry run, which calls nothing.
+    ///
+    /// Once `stop` is done, the import ends with the error it gives, if the model isn't being added
+    /// yet: a prepare call that is out is left alone, since it can't change the place. From the add
+    /// call on, `stop` isn't looked at. The import goes on to its end, because only that says what
+    /// is there.
     pub async fn import_model(
         &self,
         plan: &ImportPlan,
         studio_id: &str,
         file: SourceFile,
         dry_run: bool,
+        stop: impl Future<Output = OperationError>,
     ) -> ImportOutcome {
         let mut out = ImportOutcome {
             report: report(plan, studio_id, file),
@@ -515,15 +524,30 @@ impl StudioAdapter {
         out.report.state = None;
         let key = Uuid::new_v4().simple().to_string();
         let end = deadline::phase_end().and_then(|end| end.checked_sub(AFTER_PREPARING));
-        let prepared = in_phase(end, self.prepare(plan, studio_id, &key, &mut out.warnings)).await;
+        let mut stopped = false;
+        let prepared = tokio::select! {
+            // First, so that nothing is added once it is asked for.
+            biased;
+            error = stop => {
+                stopped = true;
+                Err(error)
+            }
+            done = in_phase(end, self.prepare(plan, studio_id, &key, &mut out.warnings)) => done,
+        };
         let added = match prepared {
             Ok(()) => self.add(plan, studio_id, &key).await,
+            Err(error) if stopped => {
+                self.not_added(plan, studio_id, &key, error, Some(LAST_LOOK), &mut out)
+                    .await;
+                return out;
+            }
             Err(error) => Err(Stopped::Before(error)),
         };
         match added {
             Ok(()) => {}
             Err(Stopped::Before(error)) => {
-                self.not_added(plan, studio_id, &key, error, &mut out).await;
+                self.not_added(plan, studio_id, &key, error, None, &mut out)
+                    .await;
                 return out;
             }
             Err(Stopped::Unsure(error)) => {
@@ -534,7 +558,7 @@ impl StudioAdapter {
                         error.message
                     ))),
                     Settled::NotLanded => {
-                        self.not_added(plan, studio_id, &key, error, &mut out).await;
+                        self.not_added(plan, studio_id, &key, error, None, &mut out).await;
                         return out;
                     }
                     Settled::Lost | Settled::Not => {
@@ -663,18 +687,25 @@ impl StudioAdapter {
     }
 
     /// After an import that didn't add anything: says what is in the place now, as read from
-    /// Studio.
+    /// Studio, for which it takes no longer than `most`.
     async fn not_added(
         &self,
         plan: &ImportPlan,
         studio_id: &str,
         key: &str,
         mut error: OperationError,
+        most: Option<Duration>,
         out: &mut ImportOutcome,
     ) {
-        let look = self
-            .import_look(plan, studio_id, Which::Run(key), 0, None)
-            .await;
+        let look = self.import_look(plan, studio_id, Which::Run(key), 0, None);
+        let look = match most {
+            // Not a time limit of the call itself: other agents' calls may be on the same server,
+            // and it is given up on when a call runs out of time.
+            Some(most) => tokio::time::timeout(most, look)
+                .await
+                .unwrap_or_else(|_| Err(errors::studio_busy(studio_id))),
+            None => look.await,
+        };
         let (there, says) = match &look {
             Ok(page) if page.found > 0 => ("there", "yet Studio shows the model"),
             Ok(page) if page.names > 0 => (

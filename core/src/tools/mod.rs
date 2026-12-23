@@ -12,6 +12,7 @@
 //!   names the field.
 //! - It has a time limit. A program it runs ([`ToolRun::program`]) is gone soon after it, with
 //!   everything that program started, and a run that goes past it is never a success.
+//! - It can be cancelled (decision 0017), and then its programs are gone just as soon.
 //! - At most [`MOST_RUNS`] runs go on at once in the daemon.
 //! - Its answer never takes more than [`TOOL_ANSWER_BYTES`]. A bigger one is saved in the
 //!   project's `.betterstudio/answers/`.
@@ -61,6 +62,13 @@ pub const MOST_SECONDS: u32 = 120;
 /// descriptor's `deadline_seconds` is the time limit plus this.
 pub const STOP_SECONDS: u32 = 5;
 const _: () = assert!(STOP_TIME.as_secs() < STOP_SECONDS as u64);
+
+/// Why a run was cancelled, in its error's `details.reason`: its client asked, or went away
+/// (decision 0017 rules 1 and 5).
+pub const CANCEL_REQUESTED: &str = "cancel_requested";
+
+/// The same, when the daemon was told to stop (decision 0017 rule 7).
+pub const DAEMON_STOPPING: &str = "daemon_stopping";
 
 /// The most tool runs at once, over all sessions. Each may be a program as heavy as Blender, so one
 /// more is refused, not kept waiting.
@@ -206,9 +214,18 @@ impl ToolRun<'_> {
         warnings.truncate(MOST_WARNINGS);
     }
 
-    /// Fails with `timeout` once the tool's time is up. Work done in Rust can't be stopped from
-    /// outside, so a tool calls this in every loop that could be long.
+    /// Fails with `timeout` once the tool's time is up, and with `cancelled` once the run is
+    /// cancelled. Work done in Rust can't be stopped from outside, so a tool calls this in every
+    /// loop that could be long.
     pub fn check_time(&self) -> Result<(), OperationError> {
+        self.in_time()?;
+        match self.ctx.stop.asked() {
+            Some(why) => Err(cancelled(self.info.name, why, self.all_gone.get())),
+            None => Ok(()),
+        }
+    }
+
+    fn in_time(&self) -> Result<(), OperationError> {
         if Instant::now() < self.ends {
             return Ok(());
         }
@@ -238,21 +255,22 @@ impl ToolRun<'_> {
         answer::save(project, self.info.name, extension, bytes)
     }
 
-    /// Runs a program until it exits or the tool's time is up. When this returns, the program and
-    /// everything it started is gone. Its stdin is empty, and it gets only the environment
-    /// [`process::run`] passes on.
+    /// Runs a program until it exits, the tool's time is up or the run is cancelled. When this
+    /// returns, the program and everything it started is gone. Its stdin is empty, and it gets only
+    /// the environment [`process::run`] passes on.
     ///
     /// A program that is missing is `capability_unavailable` (`program_missing`), one that runs out
-    /// of time `timeout` (`time_limit`), and one that exits with a failure, says too much or whose
-    /// result can't be read whole `internal` (`program_failed`, `too_much_output`, `result_lost`);
-    /// each name is the error's `details.reason`.
+    /// of time `timeout` (`time_limit`), one that a cancel stops `cancelled` (its reason), and one
+    /// that exits with a failure, says too much or whose result can't be read whole `internal`
+    /// (`program_failed`, `too_much_output`, `result_lost`); each name is the error's
+    /// `details.reason`.
     pub fn program(&self, command: Command) -> Result<ProgramOutput, OperationError> {
         let limits = Limits {
             ends: self.ends,
             stdout_bytes: PROGRAM_OUTPUT_BYTES,
         };
         let name = self.info.name;
-        let finished = process::run(command, limits).map_err(|err| {
+        let finished = process::run_until(command, limits, self.ctx.stop).map_err(|err| {
             let missing = err.kind() == std::io::ErrorKind::NotFound;
             let (code, reason) = if missing {
                 (ErrorCode::CapabilityUnavailable, "program_missing")
@@ -296,6 +314,10 @@ impl ToolRun<'_> {
                 Err(err)
             }
             Ended::TimedOut => Err(timed_out(name, self.info.time_seconds, all_gone)),
+            Ended::Stopped => {
+                let why = self.ctx.stop.asked().unwrap_or(CANCEL_REQUESTED);
+                Err(cancelled(name, why, all_gone))
+            }
             Ended::TooMuchOutput => Err(broke(
                 "too_much_output",
                 "wrote far too much, so it was stopped".into(),
@@ -342,9 +364,40 @@ fn timed_out(name: &str, seconds: u32, all_gone: bool) -> OperationError {
     )
 }
 
-/// The error of a run whose own work in the daemon didn't end at its limit, nor
-/// [`STOP_SECONDS`] later.
-pub(crate) fn given_up(name: &OperationName, seconds: u32) -> OperationError {
+/// The error of a run that was cancelled before it finished, for the reason `why`.
+pub(crate) fn cancelled(name: &str, why: &str, all_gone: bool) -> OperationError {
+    let left = if all_gone { "" } else { NOT_SEEN_GONE };
+    let stopping = why == DAEMON_STOPPING;
+    let because = if stopping {
+        " because the daemon is stopping"
+    } else {
+        ""
+    };
+    OperationError {
+        // Nothing is wrong with the request, and another daemon can run it.
+        retriable: stopping,
+        ..failure(
+            ErrorCode::Cancelled,
+            format!(
+                "{name} was cancelled{because} before it finished, so it gives no result{left}"
+            ),
+            json!({ "reason": why, "all_gone": all_gone }),
+        )
+    }
+}
+
+/// The error of a run whose own work in the daemon didn't end within [`STOP_SECONDS`] of its limit,
+/// or of being cancelled for the reason `cancel`.
+pub(crate) fn given_up(name: &OperationName, seconds: u32, cancel: Option<&str>) -> OperationError {
+    if let Some(why) = cancel {
+        let mut err = cancelled(name.as_str(), why, false);
+        err.message = format!(
+            "{} was cancelled, but wasn't finished {STOP_SECONDS} s later, so its result was given \
+             up; its work may go on in the daemon for a while (a bug in the tool)",
+            name.as_str()
+        );
+        return err;
+    }
     failure(
         ErrorCode::Timeout,
         format!(
@@ -610,6 +663,8 @@ impl<T: Tool> Handler for ToolHandler<T> {
         if ctx.dry_run() {
             run.warn("Dry run: the input and its files are fine, and nothing ran.");
         } else {
+            // It may have been cancelled while it waited for the connection's earlier requests.
+            run.check_time()?;
             let _place = self.runs.take()?;
             let answer = crate::deadline::within(ends, || self.tool.run(&run, input));
             if !run.all_gone.get() {
@@ -618,7 +673,7 @@ impl<T: Tool> Handler for ToolHandler<T> {
                      computer didn't confirm in time that everything is gone.",
                 );
             }
-            match answer.and_then(|answer| run.check_time().map(|()| answer)) {
+            match answer.and_then(|answer| run.in_time().map(|()| answer)) {
                 Ok(answer) => {
                     let warnings = run.warnings.borrow();
                     outcome.output =

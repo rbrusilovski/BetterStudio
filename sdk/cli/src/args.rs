@@ -347,8 +347,11 @@ pub enum ToolCommand {
     Describe(DescribeArgs),
     /// Run one tool. [read-only] by default: the session is read-only, so a tool that changes
     /// something, such as asset.import, is refused (exit 5). [changes something] with --write. A
-    /// run that isn't finished at its time limit is stopped, with any program it started. An answer over 32 KB is saved in
-    /// the project's .betterstudio/answers/, and the result says where.
+    /// run that isn't finished at its time limit fails with `timeout`, and Ctrl-C ends it with
+    /// `cancelled`; either way any program it started is stopped. asset.import is only cancelled
+    /// before it adds its model; after that it finishes, and says so. A long run says on stderr
+    /// every 5 s that it still runs. An answer over 32 KB is saved in the project's
+    /// .betterstudio/answers/, and the result says where.
     Run(ToolRunArgs),
 }
 

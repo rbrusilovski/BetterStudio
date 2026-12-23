@@ -91,6 +91,11 @@
           "description": "`internal`: a bug or unexpected failure inside BetterStudio.",
           "type": "string",
           "const": "internal"
+        },
+        {
+          "description": "`cancelled`: a tool's run was stopped before it finished, because its client asked or the\ndaemon was stopping. Only in a result whose `envelope_version` is 2 (decision 0017).",
+          "type": "string",
+          "const": "cancelled"
         }
       ]
     }

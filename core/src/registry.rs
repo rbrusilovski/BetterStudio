@@ -10,6 +10,7 @@ use betterstudio_protocol::{
     OperationError, OperationName, OperationVersion, Request, Revision, SideEffects, ToolFacts,
     Warning,
 };
+use betterstudio_toolkit::process::Stop;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -22,7 +23,7 @@ use crate::permissions;
 use crate::project::Project;
 use crate::session::{ControlConnection, Session};
 use crate::state::DaemonState;
-use crate::tools::{Runs, Tool, ToolHandler};
+use crate::tools::{self, Runs, Tool, ToolHandler};
 use crate::turns::{NoTurn, Turn};
 
 /// What an operation says about itself; the registry adds the schemas and the derived fields to
@@ -162,6 +163,8 @@ pub struct Context<'a> {
     pub(crate) request: &'a Request,
     pub(crate) daemon: &'a DaemonState,
     pub(crate) registry: &'a Registry,
+    /// Whether to stop before it is done. Only tools look at it (decision 0017 rule 4).
+    pub(crate) stop: &'a Stop,
 }
 
 impl Context<'_> {
@@ -273,14 +276,28 @@ impl Context<'_> {
     /// or takes the Studio over (decision 0014 rules 4 and 5). Waits in line behind the edits that
     /// came before, for at most a third of the time the operation has left, so what remains is
     /// enough to run in. If the turn doesn't come, nothing was sent, and the same request may be
-    /// sent again: `timeout`, or `not_connected` once the daemon is stopping.
+    /// sent again: `timeout`, or `not_connected` once the daemon is stopping. For a tool, the wait
+    /// also ends when it is cancelled, and both that and a stopping daemon are `cancelled`.
     pub fn edit_turn(&self, studio_id: &str) -> Result<EditTurn<'_>, OperationError> {
         let arrived = Instant::now();
+        // Nothing but a tool is ever stopped halfway (decision 0017 rule 4).
+        let operation = &self.request.operation;
+        let tool = (self.registry.descriptor(operation)).is_some_and(|d| d.tool.is_some());
         let turn = self
             .daemon
             .edit_turns()
-            .take(studio_id.to_string(), crate::deadline::turn_ends())
-            .map_err(|why| no_edit_turn(why, studio_id, arrived.elapsed()))?;
+            .take_unless(
+                studio_id.to_string(),
+                crate::deadline::turn_ends(),
+                tool.then_some(self.stop),
+            )
+            .map_err(|why| match why {
+                NoTurn::Stopped | NoTurn::Closed if tool => {
+                    let why = self.stop.asked().unwrap_or(tools::DAEMON_STOPPING);
+                    tools::cancelled(operation.name.as_str(), why, true)
+                }
+                why => no_edit_turn(why, studio_id, arrived.elapsed()),
+            })?;
         Ok(EditTurn {
             _turn: turn,
             waited: arrived.elapsed(),
@@ -300,7 +317,7 @@ fn no_edit_turn(why: NoTurn, studio_id: &str, waited: Duration) -> OperationErro
                 waited.as_secs_f64()
             ),
         ),
-        NoTurn::Closed => (
+        NoTurn::Closed | NoTurn::Stopped => (
             ErrorCode::NotConnected,
             "the daemon is stopping, so this live edit, still waiting for its turn, was never \
              sent; start the daemon again, then send it again"

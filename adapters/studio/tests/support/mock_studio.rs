@@ -165,6 +165,11 @@ impl MockStudio {
         self.ran().iter().filter(|r| r.template == template).count()
     }
 
+    /// How often a template was asked for, whether it ran or not.
+    pub fn times_asked(&self, template: &str) -> usize {
+        self.script().asked.get(template).copied().unwrap_or(0)
+    }
+
     fn script(&self) -> std::sync::MutexGuard<'_, Script> {
         self.script.lock().unwrap()
     }

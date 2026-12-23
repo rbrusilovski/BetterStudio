@@ -651,7 +651,7 @@ fn no_file_turn(why: NoTurn, resource: &ResourceRef, waited: Duration) -> Operat
                 waited.as_secs_f64()
             ),
         ),
-        NoTurn::Closed => (
+        NoTurn::Closed | NoTurn::Stopped => (
             ErrorCode::NotConnected,
             "the daemon is stopping, so this write, still waiting for its file's turn, was never \
              made; start the daemon again, check the file (sync.check), then send it again"

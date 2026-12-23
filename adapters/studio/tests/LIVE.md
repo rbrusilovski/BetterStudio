@@ -178,7 +178,7 @@ steps 1 to 3 first.
 
    It builds every fixture file, a mesh of 20,000 triangles and a model of 300 parts, and compares what
    Studio has with the files and with the numbers from Blender. It kills Studio's MCP server at
-   different points of an import, checks that one undo takes a whole build away, and that an import
+   different points of an import, cancels others halfway, checks that one undo takes a whole build away, and that an import
    during a playtest is refused. It leaves one model in Workspace, `BS import left`.
 2. Look at `BS import left`, a crate with a label. Does it look right?
 3. Save the copy (File > Save), close it and open it again. This is the one time you save it, and it is

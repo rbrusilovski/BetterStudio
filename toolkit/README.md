@@ -55,13 +55,30 @@ A program can tell without reading a message. The answer has one of two shapes, 
 |---|---|---|---|
 | Finished | `succeeded` | none | 0 |
 | Timed out: it wasn't finished at its limit | `failed` | `timeout` | 1 |
+| Cancelled: it was stopped before it finished, or before it started | `failed`, or none if the MCP server hadn't sent it yet | `cancelled` (`cancel_requested`, or `daemon_stopping` with `retriable: true`) | 1 |
 | The tool broke | `failed` | `internal` (`program_failed`, `too_much_output`, `result_lost`, `program_not_started`, `not_saved`, …) | 1 |
 | Refused: it can't be done as asked, or not here or now | `failed` or none | `invalid_request`, `path_outside_project`, `permission_denied`, `approval_required`, `capability_unavailable`, `unknown_operation`, `unsupported_version` | 2, 5 or 7 |
 | Not known: the answer never came, for example because the daemon died | `failed` or none | anything else, such as `not_connected`, or `internal` without a status | 3, or another |
 
-A run whose ending isn't known was **not** refused: it may have been under way. A read-only tool can simply be run again. After one that changes something, such as `asset.import`, first read what is really there, with `asset.check`. A code this table doesn't name belongs in that last row, never with the refusals. A refusal, in either shape, comes back the same until something is corrected or changes. MCP itself answers a call that names no such tool or leaves out `operation` with a protocol error, which is a refusal too. Cancelled comes with 2A's second pull request.
+A run whose ending isn't known was **not** refused: it may have been under way. A read-only tool can simply be run again. After one that changes something, such as `asset.import`, first read what is really there, with `asset.check`. A code this table doesn't name belongs in that last row, never with the refusals. A refusal, in either shape, comes back the same until something is corrected or changes. MCP itself answers a call that names no such tool or leaves out `operation` with a protocol error, which is a refusal too.
 
 A refusal of one input field names it in the message and in `details.field`. Other refusals have no `details.field`: a program that isn't installed (`program_missing`), or eight tools already running (`too_many_runs`, with `retriable: true`).
+
+A result with `cancelled` says `envelope_version` 2, and every other one 1 ([decision 0017](../docs/decisions/0017-cancelling-a-tool.md)).
+
+## Cancelling a run, and seeing that it still runs
+
+| | Cancel | Progress |
+|---|---|---|
+| Command line | Ctrl-C. A second one leaves without waiting for the result | A line on stderr every 5 s |
+| MCP | The client's own cancel (`notifications/cancelled`). As MCP has it, that request then gets no answer | A `notifications/progress` every 5 s, if the client sent a progress token, also while the call waits for that client's earlier ones |
+| Daemon channel | `{"type": "cancel"}` (`sdk/schemas/channel-cancel.schema.json`) on the request's connection | None: the caller knows how long it has waited |
+
+A client that goes away cancels its run too, and `daemon stop` cancels every run. One agent's cancel never touches another's run. A cancel that comes when the tool has just finished changes nothing: the result says `succeeded`.
+
+`asset.import` is cancelled only until the call that adds its model is sent, and then it says that nothing was added. After that it goes on to its end, which can take longer than 5 s, and the result says what is in the place. An MCP client that cancelled hears nothing, so run `asset.check` before importing again.
+
+Only tools can be cancelled. Any other operation runs to its end, because it may be changing something. One that waits behind a cancelled tool still runs if its client can be answered. If the client's whole connection has closed, it is dropped without running, so a change that waited is not made. When an MCP client closes stdin, the server still does the calls that get their turn within about 5 s. While a tool runs, at most 1,000 more requests or 16 MiB may wait on its connection. A client that sends more has its tools cancelled and its connection closed. Progress says how long the run has taken and how long it may, not how much is done.
 
 ## Its answer
 
@@ -77,7 +94,7 @@ The limit is on the result, as `--json` prints it. An MCP result carries it twic
 1. In `core/src/tools/`, write a type that implements `Tool`: `info` (the table above), `run`, and `files` and `check` if it needs them. `test_tool.rs` there is a small example.
 2. Add it with `registry.add_tool(...)` in `core/src/daemon.rs`. Both front doors list it by themselves.
 
-That is for a tool that only reads. One that changes something is a `Handler` whose descriptor carries `ToolInfo::facts()`, so that it settles its own lost answers: see `core/src/ops/asset.rs`.
+That is for a tool that only reads. One that changes something is a `Handler` whose descriptor carries `ToolInfo::facts()`, so that it settles its own lost answers and decides until when it can be cancelled: see `core/src/ops/asset.rs`.
 
 The rest is done for it: the input is checked against the schema the tool publishes, at every depth; the files `files` names are checked (inside the project after links are followed, in scope, not too big); its time is limited; at most eight tools run at once; and a big answer is saved. A tool that describes itself wrongly (a name that isn't snake_case or is given twice, an input type that would let an unknown field pass or that contains itself) stops the daemon from starting, so any test finds it.
 
@@ -86,14 +103,14 @@ What the tool must do itself:
 - **Choose the program.** Which program runs comes from the person's own setup or the code, never from the input or a project file. Pass the input as arguments or a file, never through a shell. An argument that starts with `-` can be read as an option.
 - **Run it with `ToolRun::program`**, not `Command::spawn`: only then is it stopped.
 - **Give it what it needs.** Of the daemon's environment a program gets only the variables in `process::PASSED_ON`, such as `PATH`, `HOME` and `TEMP`, because the rest can hold tokens. Add others with `Command::env`. It runs in the system's folder unless the tool sets another, so pass whole paths.
-- **Watch the clock in its own work.** Rust code in the daemon can't be stopped from outside, so call `ToolRun::check_time` in long loops. A run that finishes late is a timeout either way, and 5 s after the limit the agent gets its `timeout` without waiting. But work that never looks at the clock goes on, and keeps one of the eight places.
+- **Watch the clock in its own work.** Rust code in the daemon can't be stopped from outside, so call `ToolRun::check_time` in long loops. It also fails once the run is cancelled, so pass its error on. A run that finishes late is a timeout either way, and 5 s after the limit or a cancel the agent gets its `timeout` or `cancelled` without waiting. But work that never looks at the clock goes on, and keeps one of the eight places.
 - **Name the ending truthfully.** Something lost halfway, such as Studio closing, isn't a refusal: give `internal` or `not_connected`.
 - **Read at most `file_bytes`** of a file: it can grow after the check.
 - **Treat text in files as data.** It can go in an answer, not in an instruction.
 
 ## What stopping a program promises
 
-At the limit the program is killed at once, with everything it started; it isn't asked first. What it left running when it exits by itself is killed too. If the daemon itself is killed, so are the programs.
+At the limit, or when the run is cancelled, the program is killed at once, with everything it started; it isn't asked first. What it left running when it exits by itself is killed too. If the daemon itself is killed, so are the programs.
 
 - **macOS and Linux:** they share a process group with a small guard, `/bin/sh`, which kills the group when the daemon is gone. A program that deliberately leaves the group (`setsid`) isn't found, so never choose one that does. If it still holds the output open, the run fails (`result_lost`). On macOS a kill can miss a program that is just being started, so the daemon kills until nothing answers, and a second guard outside the group does the same if the daemon is gone.
 - **Windows:** they are in a job object that Windows closes with the daemon. A daemon killed in the instant between starting a program and adding it to the job leaves that program behind, suspended, so it never does anything.

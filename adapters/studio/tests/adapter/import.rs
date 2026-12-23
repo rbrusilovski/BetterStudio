@@ -2,15 +2,15 @@
 //! run in a real Luau against a stand-in for Studio's objects (`support/mock_studio.rs`).
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::StudioAdapter;
 use betterstudio_adapter_studio::import::{
     Collision, ImportOptions, ImportOutcome, ImportPlan, ModelReport, ModelResult, Show, SourceFile,
 };
 use betterstudio_model_file::{Matrix, ModelFile, read_file};
-use betterstudio_protocol::{ChangeState, ErrorCode};
-use serde_json::Value;
+use betterstudio_protocol::{ChangeState, ErrorCode, OperationError};
+use serde_json::{Value, json};
 
 use crate::mock_studio::{MockStudio, Ran, Then};
 use crate::support::{LogDir, STUDIO, world_config};
@@ -64,10 +64,27 @@ impl Setup {
     }
 
     async fn import(&self, name: &str) -> ImportOutcome {
+        self.import_until(name, || false).await
+    }
+
+    /// An import that is cancelled as soon as `cancel` says so.
+    async fn import_until(&self, name: &str, cancel: impl Fn() -> bool) -> ImportOutcome {
         let plan = plan_with(&self.file, name, self.options);
         let source = source(&self.file);
+        let stop = async {
+            while !cancel() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            OperationError {
+                code: ErrorCode::Cancelled,
+                message: "Cancelled.".into(),
+                resource: None,
+                details: Some(json!({ "reason": "cancel_requested", "all_gone": true })),
+                retriable: false,
+            }
+        };
         self.adapter
-            .import_model(&plan, STUDIO, source, false)
+            .import_model(&plan, STUDIO, source, false, stop)
             .await
     }
 
@@ -524,12 +541,73 @@ async fn a_prepare_call_that_fails_means_no_add() {
     assert_eq!(s.there("Prop"), 0);
 }
 
+/// Cancelled after each of its calls in turn: nothing is there, or the whole model is and the
+/// answer says so. Importing it again never makes a second one.
+#[tokio::test]
+async fn a_cancelled_import_leaves_nothing_or_the_whole_model() {
+    let calls = {
+        let s = Setup::new("multi_material_prop");
+        assert_done(&s.import("Prop").await);
+        s.studio.ran().len()
+    };
+    let (mut cancelled, mut finished) = (0, 0);
+    for after in 0..=calls {
+        let s = Setup::new("multi_material_prop");
+        let out = s
+            .import_until("Prop", || s.studio.ran().len() >= after)
+            .await;
+        if out.change.is_none() {
+            assert_refused(&out, ErrorCode::Cancelled, "cancel_requested");
+            assert_eq!(out.report.result, ModelResult::NotThere);
+            assert_eq!((s.there("Prop"), s.studio.count("import_add")), (0, 0));
+            assert_done(&s.import("Prop").await);
+            cancelled += 1;
+        } else {
+            assert_done(&out);
+            let again = s.import("Prop").await;
+            assert_refused(&again, ErrorCode::InvalidRequest, "name_taken");
+            finished += 1;
+        }
+        assert_eq!((s.there("Prop"), s.studio.count("import_add")), (1, 1));
+    }
+    assert!(cancelled >= 4 && finished >= 2, "{cancelled}, {finished}");
+}
+
+/// Studio can be busy with a prepare call for longer than whoever cancels has to wait (decision
+/// 0017 rule 6).
+#[tokio::test]
+async fn a_cancel_doesnt_wait_for_a_busy_studio() {
+    let s = Setup::new("multi_material_prop");
+    s.studio.then("import_prepare", 2, Then::Later);
+    s.studio.then("import_read", 1, Then::Never);
+    let begun = || s.studio.times_asked("import_prepare") == 2;
+    let started = Instant::now();
+    let out = s.import_until("Prop", begun).await;
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert_refused(&out, ErrorCode::Cancelled, "cancel_requested");
+    // The call it left behind can't bring the model back, nor get into the next import's way.
+    assert_done(&s.import("Prop").await);
+    s.studio.do_the_rest();
+    assert_eq!((s.there("Prop"), s.studio.count("import_add")), (1, 1));
+}
+
+/// Once the add is out, only what Studio shows can say how the import ended.
+#[tokio::test]
+async fn a_cancel_during_the_add_waits_for_the_truth() {
+    let s = Setup::new("nested_parents");
+    s.studio.then("import_add", 1, Then::Silence);
+    let adding = || s.studio.count("import_add") == 1;
+    let out = s.import_until("Prop", adding).await;
+    assert_done(&out);
+    assert_eq!((s.there("Prop"), s.studio.count("import_add")), (1, 1));
+}
+
 #[tokio::test]
 async fn a_stopping_daemon_ends_an_import_before_the_add() {
     let s = Setup::new("multi_material_prop");
     s.adapter.wind_down_handle()();
     let out = s.import("Prop").await;
-    assert_eq!(out.change, None);
+    assert_refused(&out, ErrorCode::Cancelled, "daemon_stopping");
     assert_eq!(s.studio.count("import_add"), 0);
 }
 
@@ -593,7 +671,7 @@ async fn a_dry_run_calls_nothing() {
     let plan = plan_with(&s.file, "Prop", s.options);
     let out = s
         .adapter
-        .import_model(&plan, STUDIO, source(&s.file), true)
+        .import_model(&plan, STUDIO, source(&s.file), true, std::future::pending())
         .await;
     assert_eq!(out.change, Some(ChangeState::Planned));
     assert_eq!(out.report.result, ModelResult::Planned);

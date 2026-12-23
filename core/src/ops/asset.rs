@@ -6,7 +6,6 @@
 
 use std::time::{Duration, Instant};
 
-use betterstudio_adapter_studio::errors::import_cut_short;
 use betterstudio_adapter_studio::import::{
     Checked, ImportPlan, ImportRequest, ModelReport, SourceFile,
 };
@@ -17,6 +16,7 @@ use betterstudio_protocol::{
     Acknowledgement, Change, ChangeKind, ChangeState, DurationClass, EvidenceCheck, EvidenceKind,
     EvidenceResult, OperationError, ResourceRef, SideEffects, Tested, ToolFacts, Warning,
 };
+use betterstudio_toolkit::process::Stop;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::json;
@@ -203,6 +203,10 @@ fn import(
     let file = tools::check_file(ctx, &IMPORT, "file", &input.file)?;
     // All that can be refused, or takes long here, comes before the Studio is held up.
     let (plan, source) = plan(&file, input)?;
+    // It may have been cancelled meanwhile, or while it waited for the connection's earlier requests.
+    if let Some(why) = ctx.stop.asked() {
+        return Err(tools::cancelled(IMPORT.name, why, true));
+    }
     let sid = &input.studio_id;
     let resource = instance_resource(
         sid,
@@ -215,17 +219,25 @@ fn import(
     let adapter = host.adapter();
     let mut turn = None;
     if !ctx.dry_run() {
-        host.run(adapter.refuse_import_early(sid))??;
-        turn = match ctx.edit_turn(sid) {
-            Err(_) if ctx.daemon().shutdown().is_requested() => {
-                return Err(import_cut_short(sid));
-            }
-            turn => Some(turn?),
-        };
+        until_cancelled(ctx, IMPORT.name, adapter.refuse_import_early(sid))?;
+        turn = Some(ctx.edit_turn(sid)?);
     }
     let held = Instant::now();
-    let done = host.run(adapter.import_model(&plan, sid, source, ctx.dry_run()))?;
+    let stop = cancelled(ctx.stop, IMPORT.name);
+    let done = host.run(adapter.import_model(&plan, sid, source, ctx.dry_run(), stop))?;
     let mut warnings = done.warnings;
+    if done
+        .change
+        .is_some_and(|state| state != ChangeState::Planned)
+        && ctx.stop.asked().is_some()
+    {
+        warnings.push(Warning {
+            message: "The cancel came too late: the model was already being added, so the import \
+                      went on to its end. One undo in Studio removes the model."
+                .into(),
+            resource: None,
+        });
+    }
     if let Some(turn) = turn {
         warnings.extend(turn.warning());
         if held.elapsed() > Duration::from_secs(20) {
@@ -266,6 +278,32 @@ fn import(
     ));
     outcome.warnings = warnings;
     Ok(outcome)
+}
+
+/// Done once the tool's run is cancelled, with the error that says so.
+async fn cancelled(stop: &Stop, tool: &str) -> OperationError {
+    loop {
+        if let Some(why) = stop.asked() {
+            return tools::cancelled(tool, why, true);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Runs a part of a tool's work that changes nothing in the place, until it is done or the run is
+/// cancelled.
+fn until_cancelled<T>(
+    ctx: &Context<'_>,
+    tool: &str,
+    work: impl Future<Output = Result<T, OperationError>>,
+) -> Result<T, OperationError> {
+    ctx.daemon().studio().run(async {
+        tokio::select! {
+            biased;
+            error = cancelled(ctx.stop, tool) => Err(error),
+            done = work => done,
+        }
+    })?
 }
 
 /// The evidence for the added model: one check for each kind of thing that was compared.
@@ -346,11 +384,12 @@ impl Tool for AssetCheck {
         let (plan, source) = plan(&run.files()[0], &input)?;
         let host = ctx.daemon().studio();
         let adapter = host.adapter();
-        host.run(adapter.refuse_import_early(&input.studio_id))??;
+        let name = AssetCheck.info().name;
+        until_cancelled(ctx, name, adapter.refuse_import_early(&input.studio_id))?;
         // It runs Luau in the edit data model, and would see an import half way.
         let turn = ctx.edit_turn(&input.studio_id)?;
-        let checked = host.run(adapter.check_model(&plan, &input.studio_id, source))??;
-        let (report, mut warnings) = checked;
+        let check = adapter.check_model(&plan, &input.studio_id, source);
+        let (report, mut warnings) = until_cancelled(ctx, name, check)?;
         warnings.extend(turn.warning());
         let project = ctx.project_session()?.project();
         let answer = ModelAnswer::new(project, "asset.check", report, &mut warnings);

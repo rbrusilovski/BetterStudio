@@ -10,7 +10,12 @@
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+use betterstudio_toolkit::process::Stop;
+
+/// How often a wait looks whether it was asked to stop.
+const LOOK_AT_STOP: Duration = Duration::from_millis(50);
 
 /// The lines of those who want a turn, one line per key.
 #[derive(Debug)]
@@ -35,6 +40,8 @@ pub enum NoTurn {
     TimedOut,
     /// The daemon is stopping.
     Closed,
+    /// Whoever waited was asked to stop.
+    Stopped,
 }
 
 /// A key's turn. Dropping it gives the turn to the next in line.
@@ -67,6 +74,19 @@ impl<K: Eq + Hash> Turns<K> {
     where
         K: Clone,
     {
+        self.take_unless(key, until, None)
+    }
+
+    /// As [`Self::take`], and until `stop` is asked for, if given.
+    pub fn take_unless(
+        &self,
+        key: K,
+        until: Option<Instant>,
+        stop: Option<&Stop>,
+    ) -> Result<Turn<'_, K>, NoTurn>
+    where
+        K: Clone,
+    {
         let mut lines = self.lock();
         let ticket = lines.next_ticket;
         lines.next_ticket += 1;
@@ -79,17 +99,21 @@ impl<K: Eq + Hash> Turns<K> {
             if lines.closed {
                 break NoTurn::Closed;
             }
+            if stop.is_some_and(|stop| stop.asked().is_some()) {
+                break NoTurn::Stopped;
+            }
             if lines.lines[&key].front() == Some(&ticket) {
                 return Ok(Turn { turns: self, key });
             }
-            let Some(until) = until else {
+            let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|left| left.is_zero()) {
+                break NoTurn::TimedOut;
+            }
+            let look = stop.map(|_| LOOK_AT_STOP);
+            let Some(left) = left.into_iter().chain(look).min() else {
                 lines = self.moved.wait(lines).unwrap_or_else(|e| e.into_inner());
                 continue;
             };
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break NoTurn::TimedOut;
-            }
             let waited = self.moved.wait_timeout(lines, left);
             lines = waited.unwrap_or_else(|e| e.into_inner()).0;
         };

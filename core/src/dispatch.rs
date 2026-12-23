@@ -19,6 +19,7 @@ use betterstudio_protocol::{
     IdempotencyKey, Operation, OperationError, OperationName, OperationResult, OperationVersion,
     ProjectId, Request, RuleViolation, SideEffects, Status,
 };
+use betterstudio_toolkit::process::Stop;
 use serde_json::{Value, json};
 
 use crate::permissions;
@@ -109,38 +110,41 @@ impl Dispatcher {
     /// Runs one request frame from `session` and returns its result, which always passes
     /// `OperationResult::validate()`. Never panics because a handler did.
     pub fn handle(&self, session: &Session, bytes: &[u8]) -> OperationResult {
-        let result = finalize(self.run(Caller::Session(session), bytes));
+        self.handle_until(session, bytes, &Stop::default())
+    }
+
+    /// As [`Dispatcher::handle`], for a request that `stop` can end early if it runs a tool
+    /// (decision 0017). Any other request runs to its end.
+    pub fn handle_until(&self, session: &Session, bytes: &[u8], stop: &Stop) -> OperationResult {
+        let result = finalize(self.run(Caller::Session(session), bytes, stop));
         match self.registry.descriptor(&result.operation) {
             Some(descriptor) if descriptor.tool.is_some() => tools::fit(result),
             _ => result,
         }
     }
 
-    /// For a request that runs a tool: when to stop waiting for its result, and the result to give
-    /// then. A tool's programs are killed at its time limit, but its own work in this process can't
-    /// be, so the channel answers without it (`toolkit/README.md`). `None` for any other request,
-    /// and for a tool that changes something: only its own answer says what became of that, and
-    /// `failed` would claim that nothing did.
-    pub(crate) fn overdue(&self, bytes: &[u8]) -> Option<(Duration, OperationResult)> {
+    /// What the channel has to know of a request that runs a tool; `None` for any other request.
+    pub(crate) fn tool_run(&self, bytes: &[u8]) -> Option<ToolCall> {
         let request = Request::from_json(std::str::from_utf8(bytes).ok()?).ok()?;
         let descriptor = self.registry.descriptor(&request.operation)?;
         let tool = descriptor.tool.as_ref()?;
-        if descriptor.side_effects != SideEffects::ReadOnly {
-            return None;
-        }
-        let late = tools::given_up(&request.operation.name, tool.limits.time_seconds);
-        let result = failure(request.operation.clone(), request.dry_run, late);
-        Some((self.deadline_of(descriptor), finalize(result)))
+        Some(ToolCall {
+            deadline: self.deadline_of(descriptor),
+            limit_seconds: tool.limits.time_seconds,
+            changes: descriptor.side_effects != SideEffects::ReadOnly,
+            operation: request.operation,
+            dry_run: request.dry_run,
+        })
     }
 
     /// Runs one request frame from a control connection, which may run only `daemon.*`
     /// operations ([`permissions::check_control`]) and, having no project, sends no idempotency
     /// key. Otherwise as [`Dispatcher::handle`].
     pub fn handle_control(&self, control: &ControlConnection, bytes: &[u8]) -> OperationResult {
-        finalize(self.run(Caller::Control(control), bytes))
+        finalize(self.run(Caller::Control(control), bytes, &Stop::default()))
     }
 
-    fn run(&self, caller: Caller<'_>, bytes: &[u8]) -> OperationResult {
+    fn run(&self, caller: Caller<'_>, bytes: &[u8], stop: &Stop) -> OperationResult {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return failure(
                 unreadable_operation(),
@@ -244,6 +248,7 @@ impl Dispatcher {
             request: &request,
             daemon: &self.state,
             registry: &self.registry,
+            stop,
         };
         // A real run of a changing operation that can report a change leaves a running note first,
         // so a change cut off by a crash still leaves a record (decision 0012 rule 12); if it can't
@@ -334,6 +339,30 @@ impl Dispatcher {
     }
 }
 
+/// A request that runs a tool, as the channel sees it. A tool's programs are killed at its time
+/// limit or when it is cancelled, but its own work in this process can't be, so the channel answers
+/// without it when that goes on for too long (`toolkit/README.md`).
+#[derive(Debug)]
+pub(crate) struct ToolCall {
+    /// How long to wait for its result.
+    pub(crate) deadline: Duration,
+    limit_seconds: u32,
+    /// Whether it changes something. Then its own answer is waited for, however long that takes:
+    /// only that says what became of the change, and [`Self::given_up`] would claim that nothing
+    /// did.
+    pub(crate) changes: bool,
+    operation: Operation,
+    dry_run: bool,
+}
+
+impl ToolCall {
+    /// The result to give once nobody waits for the tool's own any longer.
+    pub(crate) fn given_up(self, stop: &Stop) -> OperationResult {
+        let late = tools::given_up(&self.operation.name, self.limit_seconds, stop.asked());
+        finalize(failure(self.operation, self.dry_run, late))
+    }
+}
+
 /// Builds a result from a handler's outcome; the status follows from its errors and changes.
 fn build(request: &Request, outcome: Outcome<Value>) -> OperationResult {
     let applied = outcome.changes.iter().any(|c| c.state.is_applied());
@@ -375,9 +404,11 @@ pub fn finalize(result: OperationResult) -> OperationResult {
 /// (such as [`crate::evidence::VERIFIED_WITHOUT_EVIDENCE`]), which the replacement's
 /// `details.violations` then lists after `validate()`'s. Says whether it replaced the result.
 pub(crate) fn finalize_naming(
-    result: OperationResult,
+    mut result: OperationResult,
     also: &[&'static str],
 ) -> (OperationResult, bool) {
+    // A result says the lowest version that has all it holds (decision 0017 rule 3).
+    result.envelope_version = result.envelope_version.max(result.version_needed());
     let mut names: Vec<&str> = match result.validate() {
         Ok(()) => Vec::new(),
         Err(violations) => violations.iter().map(RuleViolation::name).collect(),

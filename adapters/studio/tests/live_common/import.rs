@@ -19,7 +19,7 @@ use betterstudio_adapter_studio::import::{
 };
 use betterstudio_adapter_studio::test_support::kill_server;
 use betterstudio_model_file::{ModelFile, read_bytes};
-use betterstudio_protocol::ChangeState;
+use betterstudio_protocol::{ChangeState, ErrorCode, OperationError};
 use serde_json::{Value, json};
 
 use super::live_common::{Evidence, fake_adapter, ms, say};
@@ -57,7 +57,31 @@ impl Bench<'_> {
     async fn import(&self, file: &ModelFile, name: &str, options: ImportOptions) -> ImportOutcome {
         let plan = ImportPlan::new(file, name.into(), options).unwrap();
         self.adapter
-            .import_model(&plan, self.studio_id, source(file), false)
+            .import_model(
+                &plan,
+                self.studio_id,
+                source(file),
+                false,
+                std::future::pending(),
+            )
+            .await
+    }
+
+    /// An import that is cancelled after `wait`.
+    async fn cancelled(&self, file: &ModelFile, name: &str, wait: Duration) -> ImportOutcome {
+        let plan = ImportPlan::new(file, name.into(), ImportOptions::default()).unwrap();
+        let stop = async {
+            tokio::time::sleep(wait).await;
+            OperationError {
+                code: ErrorCode::Cancelled,
+                message: "Cancelled by the test.".into(),
+                resource: None,
+                details: None,
+                retriable: false,
+            }
+        };
+        self.adapter
+            .import_model(&plan, self.studio_id, source(file), false, stop)
             .await
     }
 
@@ -233,7 +257,7 @@ async fn builds(bench: &Bench<'_>, evidence: &mut Evidence) -> (Vec<String>, Vec
     (wrong, made)
 }
 
-/// Kills Studio's server at some points of an import (check 7). Whatever the answer says is in the
+/// Kills Studio's server, or cancels, at some points of an import (check 7). Whatever the answer says is in the
 /// place must be there, and a second import never leaves two.
 async fn cut_offs(bench: &Bench<'_>, evidence: &mut Evidence) -> (Vec<String>, Vec<String>) {
     let mut wrong = Vec::new();
@@ -248,16 +272,22 @@ async fn cut_offs(bench: &Bench<'_>, evidence: &mut Evidence) -> (Vec<String>, V
     if whole.change.is_some() {
         made.push("BS import whole".into());
     }
-    for tenth in [1, 3, 5, 6, 7, 8, 9] {
-        let model = format!("BS import cut {tenth}");
+    let kills = [1, 3, 5, 6, 7, 8, 9].map(|tenth| ("cut", tenth));
+    let cancels = [1, 3, 5, 7, 9].map(|tenth| ("cancel", tenth));
+    for (how, tenth) in kills.into_iter().chain(cancels) {
+        let model = format!("BS import {how} {tenth}");
         let started = Instant::now();
-        let (out, killed) = tokio::join!(
-            bench.import(&file, &model, ImportOptions::default()),
-            async {
-                tokio::time::sleep(takes * tenth / 10).await;
-                kill_server(bench.adapter).await.is_some()
-            }
-        );
+        let after = takes * tenth / 10;
+        let out = if how == "cancel" {
+            bench.cancelled(&file, &model, after).await
+        } else {
+            let import = bench.import(&file, &model, ImportOptions::default());
+            let kill = async {
+                tokio::time::sleep(after).await;
+                kill_server(bench.adapter).await;
+            };
+            tokio::join!(import, kill).0
+        };
         let first = told(&out, started);
         let now = bench.check(&file, &model).await;
         let there = now.as_ref().map(|r| r.result);
@@ -275,7 +305,7 @@ async fn cut_offs(bench: &Bench<'_>, evidence: &mut Evidence) -> (Vec<String>, V
             ));
         }
         rows.push(json!({
-            "killed_after_tenths": tenth, "killed": killed, "first": first,
+            "how": how, "after_tenths": tenth, "first": first,
             "there_then": there.map_err(|e| e.clone()), "again": told(&again, started),
             "there_at_the_end": last,
         }));
@@ -323,7 +353,7 @@ async fn live_import() {
     };
     say("live_import: building the fixture files. Don't touch Studio; it takes some minutes.");
     let (mut wrong, mut made) = builds(&bench, &mut live.evidence).await;
-    say("live_import: killing Studio's MCP server during some imports.");
+    say("live_import: killing Studio's MCP server during some imports, and cancelling others.");
     let (more, cut) = cut_offs(&bench, &mut live.evidence).await;
     wrong.extend(more);
     made.extend(cut);

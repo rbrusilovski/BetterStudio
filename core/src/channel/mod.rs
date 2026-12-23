@@ -9,17 +9,22 @@
 //! and answers [`Welcome`]; for a `control_hello` it opens a control connection (no project, no
 //! session, only `daemon.*` operations) and answers [`ControlWelcome`]; otherwise, or once the
 //! daemon is stopping, it answers `refused` and closes. Then each request line gets
-//! one result line, in order, one request at a time. A line that isn't a valid request gets an
+//! one result line, in order, one request at a time. While a tool runs, the connection is still
+//! read: a [`Cancel`](betterstudio_protocol::channel::Cancel), or the client going away, stops the
+//! tool (decision 0017). A line that isn't a valid request gets an
 //! `invalid_request` result and the connection stays open; a frame longer than the cap gets an
-//! `invalid_request` result naming `daemon.unreadable_request` and the connection closes. The
-//! session ends when the connection does.
+//! `invalid_request` result naming `daemon.unreadable_request` and the connection closes, as it
+//! does when more requests come during a tool's run than may wait. The session ends when the
+//! connection does.
 //!
 //! [`serve`] runs a bound [`Listener`] until the shutdown flag is set (`daemon.shutdown`, or the
-//! binary's Ctrl-C and SIGTERM handlers), then stops accepting, lets in-flight requests finish
-//! for up to [`ChannelOptions::drain_timeout`], ends every session and removes the socket file.
+//! binary's Ctrl-C and SIGTERM handlers), then stops accepting, cancels every tool's run, lets
+//! other in-flight requests finish for up to [`ChannelOptions::drain_timeout`], ends every session
+//! and removes the socket file.
 //!
 //! There is no TCP listener here (decision 0006 rule 2).
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use std::path::Path;
@@ -27,20 +32,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterstudio_protocol::channel::{
-    Address, AddressEnv, AddressOs, AddressUser, ClientName, ControlWelcome, FrameDecoder,
+    Address, AddressEnv, AddressOs, AddressUser, Cancel, ClientName, ControlWelcome, FrameDecoder,
     HelloError, HelloReply, MAX_FRAME_BYTES, Opening, PROTOCOL_VERSION, Refusal, Welcome,
     encode_frame, parse_opening, resolve_address,
 };
-use betterstudio_protocol::{ENVELOPE_VERSION, ErrorCode, OperationError};
+use betterstudio_protocol::{ENVELOPE_VERSION, ErrorCode, OperationError, OperationResult};
+use betterstudio_toolkit::process::Stop;
 use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
-use crate::dispatch::{self, Dispatcher};
+use crate::dispatch::{self, Dispatcher, ToolCall};
 use crate::project::Project;
 use crate::session::{ClientInfo, ControlConnection, Session, SessionTable, stopping_error};
 use crate::state::DAEMON_VERSION;
+use crate::tools::{CANCEL_REQUESTED, DAEMON_STOPPING, STOP_SECONDS};
 
 #[cfg(unix)]
 pub mod unix;
@@ -300,6 +307,8 @@ enum Peer {
 enum ReadError {
     /// The frame is longer than the cap; the connection must close.
     TooLong,
+    /// More requests came while a tool ran than may wait; the connection must close.
+    TooManyWaiting,
     /// The connection failed.
     Io,
 }
@@ -337,6 +346,118 @@ impl FrameReader {
                 Ok(n) => self.decoder.feed(&self.chunk[..n]),
                 Err(_) => return Err(ReadError::Io),
             }
+        }
+    }
+}
+
+/// The most requests that may wait while a tool runs on their connection.
+const MOST_WAITING: usize = 1000;
+
+/// A request that waits for its turn.
+struct Waiting {
+    frame: Vec<u8>,
+    /// Asked to stop once a `cancel` came after it, or the connection is over.
+    stop: Stop,
+}
+
+/// The requests of a connection, in the order they came, which can be read while one runs.
+struct Inbox {
+    reader: FrameReader,
+    waiting: VecDeque<Waiting>,
+    /// How many bytes `waiting` holds.
+    bytes: usize,
+    /// The [`Waiting::stop`] of every request since the last `cancel`: one for all of them, so that
+    /// a `cancel` costs the same however many wait.
+    stop: Stop,
+    /// Why nothing more is read, once that is so.
+    ended: Option<Result<(), ReadError>>,
+    /// The most bytes that may wait.
+    most_bytes: usize,
+}
+
+impl Inbox {
+    fn new(reader: FrameReader, most_bytes: usize) -> Self {
+        Self {
+            reader,
+            waiting: VecDeque::new(),
+            bytes: 0,
+            stop: Stop::default(),
+            ended: None,
+            most_bytes,
+        }
+    }
+
+    /// The next request, or `None` at the end of the connection. Cancel-safe. A `cancel` that comes
+    /// now has nothing to cancel.
+    async fn next<S: AsyncRead + Unpin>(
+        &mut self,
+        stream: &mut S,
+    ) -> Result<Option<Waiting>, ReadError> {
+        loop {
+            if let Some(next) = self.waiting.pop_front() {
+                self.bytes -= next.frame.len();
+                return Ok(Some(next));
+            }
+            if let Some(ended) = self.ended.take() {
+                return ended.map(|()| None);
+            }
+            self.read(stream).await;
+        }
+    }
+
+    /// Reads one frame. A `cancel` asks every request before it to stop, and so does the end of the
+    /// connection, since nobody is left to hear how they end. More requests than may wait end it
+    /// too: a `cancel` behind them could only be found by keeping them all. Cancel-safe.
+    async fn read<S: AsyncRead + Unpin>(&mut self, stream: &mut S) {
+        match self.reader.next(stream).await {
+            Ok(Some(frame)) if Cancel::is(&frame) => {
+                std::mem::take(&mut self.stop).ask(CANCEL_REQUESTED);
+            }
+            Ok(Some(frame)) => {
+                let bytes = self.bytes + frame.len();
+                if self.waiting.len() == MOST_WAITING || bytes > self.most_bytes {
+                    self.ended = Some(Err(ReadError::TooManyWaiting));
+                } else {
+                    self.bytes = bytes;
+                    let stop = self.stop.clone();
+                    self.waiting.push_back(Waiting { frame, stop });
+                }
+            }
+            Ok(None) | Err(ReadError::Io) => self.ended = Some(Ok(())),
+            Err(err) => self.ended = Some(Err(err)),
+        }
+        if self.ended.is_some() {
+            self.stop.ask(CANCEL_REQUESTED);
+        }
+    }
+}
+
+/// Runs a request that runs a tool, reading the connection meanwhile (decision 0017 rules 5 to 7).
+/// Its result comes at most [`STOP_SECONDS`] after it is asked to stop, and otherwise by its
+/// deadline: if the tool's own work goes on after that, it does so by itself, and its result is
+/// dropped. A tool that changes something is waited for, since only it can say what is there now.
+async fn run_tool<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    inbox: &mut Inbox,
+    daemon_stop: &mut watch::Receiver<bool>,
+    call: ToolCall,
+    stop: &Stop,
+    mut run: tokio::task::JoinHandle<OperationResult>,
+) -> Result<OperationResult, tokio::task::JoinError> {
+    let mut give_up = tokio::time::Instant::now() + call.deadline;
+    let mut asked = false;
+    loop {
+        if !asked && stop.asked().is_some() {
+            asked = true;
+            let soon = Duration::from_secs(STOP_SECONDS.into());
+            give_up = give_up.min(tokio::time::Instant::now() + soon);
+        }
+        tokio::select! {
+            biased;
+            ran = &mut run => return ran,
+            () = tokio::time::sleep_until(give_up), if !call.changes => return Ok(call.given_up(stop)),
+            () = stopped(daemon_stop), if !asked => stop.ask(DAEMON_STOPPING),
+            () = inbox.read(stream), if inbox.ended.is_none() => {}
         }
     }
 }
@@ -400,7 +521,7 @@ async fn connection<S>(
     };
     let frame = match first {
         Ok(Some(frame)) => frame,
-        Ok(None) | Err(ReadError::Io) => return,
+        Ok(None) | Err(ReadError::Io | ReadError::TooManyWaiting) => return,
         Err(ReadError::TooLong) => {
             let refusal = refused(error(
                 ErrorCode::InvalidRequest,
@@ -464,6 +585,7 @@ async fn connection<S>(
         return;
     }
 
+    let mut inbox = Inbox::new(reader, options.max_frame_bytes);
     loop {
         // A request that was running when the daemon began to stop has had its answer; stop
         // before reading another.
@@ -475,7 +597,7 @@ async fn connection<S>(
         let next = tokio::select! {
             biased;
             _ = stopped(&mut stop) => None,
-            frame = reader.next(&mut stream) => Some(frame),
+            frame = inbox.next(&mut stream) => Some(frame),
         };
         let Some(next) = next else {
             drop(peer);
@@ -483,7 +605,7 @@ async fn connection<S>(
             return;
         };
         match next {
-            Ok(Some(frame)) => {
+            Ok(Some(Waiting { frame, stop: halt })) => {
                 #[cfg(feature = "test-support")]
                 let cut = test_cut::cut_for(&peer, &frame);
                 #[cfg(feature = "test-support")]
@@ -501,14 +623,15 @@ async fn connection<S>(
                     match &peer {
                         Peer::Session(guard) => {
                             let session = Arc::clone(&guard.session);
-                            let overdue = dispatcher.overdue(&frame);
+                            let tool = dispatcher.tool_run(&frame);
+                            let asked = halt.clone();
                             let run = tokio::task::spawn_blocking(move || {
-                                dispatcher.handle(&session, &frame)
+                                dispatcher.handle_until(&session, &frame, &asked)
                             });
-                            match overdue {
-                                // The run goes on by itself; its result is dropped.
-                                Some((after, answer)) => {
-                                    tokio::time::timeout(after, run).await.unwrap_or(Ok(answer))
+                            match tool {
+                                Some(call) => {
+                                    run_tool(&mut stream, &mut inbox, &mut stop, call, &halt, run)
+                                        .await
                                 }
                                 None => run.await,
                             }
@@ -540,15 +663,21 @@ async fn connection<S>(
                 }
             }
             Ok(None) | Err(ReadError::Io) => return,
-            Err(ReadError::TooLong) => {
-                let result = dispatch::unreadable_request(
-                    ErrorCode::InvalidRequest,
-                    &format!(
-                        "a frame is longer than {} bytes; the connection closes because the \
-                         next frame's start can't be found",
-                        options.max_frame_bytes
-                    ),
-                );
+            Err(err @ (ReadError::TooLong | ReadError::TooManyWaiting)) => {
+                let most = options.max_frame_bytes;
+                let why = if matches!(err, ReadError::TooLong) {
+                    format!(
+                        "a frame is longer than {most} bytes; the connection closes because the \
+                         next frame's start can't be found"
+                    )
+                } else {
+                    format!(
+                        "more than {MOST_WAITING} requests or {most} bytes came while a tool ran; \
+                         the tool was cancelled, and the connection closes because the rest wasn't \
+                         read"
+                    )
+                };
+                let result = dispatch::unreadable_request(ErrorCode::InvalidRequest, &why);
                 drop(peer);
                 write_last(stream, &result).await;
                 return;

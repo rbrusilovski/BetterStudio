@@ -462,9 +462,9 @@ pub fn import_refused(
 /// The daemon is stopping, so an import was ended before its model was added.
 pub fn import_cut_short(studio_id: &str) -> OperationError {
     error(
-        ErrorCode::CapabilityUnavailable,
+        ErrorCode::Cancelled,
         "The BetterStudio daemon is stopping, so the import was ended.",
-        json!({ "reason": "daemon_stopping", "studio_id": studio_id }),
+        json!({ "reason": "daemon_stopping", "all_gone": true, "studio_id": studio_id }),
         true,
     )
 }

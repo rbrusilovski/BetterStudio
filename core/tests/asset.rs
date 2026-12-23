@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use betterstudio_protocol::{
     Acknowledgement, ChangeKind, ChangeState, ErrorCode, EvidenceResult, OperationResult, Status,
 };
+use betterstudio_toolkit::process::Stop;
 use mock_studio::{MockStudio, Then};
 use serde_json::{Value, json};
 use support::harness::{Harness, Options, STUDIO, stored};
@@ -49,6 +50,36 @@ impl Setup {
 
     fn run(&self, operation: &str, input: Value) -> OperationResult {
         self.h.run(operation, input).0
+    }
+
+    /// Runs `operation`, and cancels it once `when` says so.
+    fn cancel(
+        &self,
+        operation: &str,
+        name: &str,
+        when: impl Fn() -> bool + Sync,
+    ) -> (OperationResult, Duration) {
+        let stop = Stop::default();
+        let request = json!({
+            "envelope_version": 1,
+            "operation": { "name": operation, "version": 1 },
+            "project": self.h.session.project_id(),
+            "session": self.h.session.id(),
+            "input": crate_as(name),
+        });
+        std::thread::scope(|scope| {
+            let run = scope.spawn(|| {
+                let bytes = request.to_string();
+                (self.h.dispatcher).handle_until(&self.h.session, bytes.as_bytes(), &stop)
+            });
+            while !when() {
+                assert!(!run.is_finished(), "it ended before it could be cancelled");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let asked = Instant::now();
+            stop.ask("cancel_requested");
+            (run.join().unwrap(), asked.elapsed())
+        })
     }
 
     fn import(&self, name: &str) -> OperationResult {
@@ -254,6 +285,57 @@ fn an_import_that_runs_out_of_time_adds_nothing() {
         Status::Succeeded,
         "the next one starts clean"
     );
+    s.h.finish();
+}
+
+/// Decision 0017: `cancelled`, within 5 s, while it waits for the edit turn and while it prepares.
+#[test]
+fn a_cancelled_import_says_so_soon_and_adds_nothing() {
+    let s = Setup::new();
+    let turns = s.h.dispatcher.state().edit_turns();
+    let is_cancelled = |(result, took): (OperationResult, Duration)| {
+        assert!(took < Duration::from_secs(4), "{took:?}");
+        assert_eq!(result.status, Status::Failed, "{result:#?}");
+        assert_eq!(result.envelope_version, 2);
+        assert_eq!(reason(&result), (ErrorCode::Cancelled, "cancel_requested"));
+        assert!(result.changes.is_empty());
+        assert_eq!(turns.in_line(&STUDIO.to_string()), 0, "its turn is free");
+        assert_eq!(s.there("Crate"), 0);
+        result
+    };
+    let held = turns.take(STUDIO.to_string(), None).unwrap();
+    let waits = || turns.in_line(&STUDIO.to_string()) == 2;
+    for operation in ["asset.import", "asset.check"] {
+        let (result, took) = s.cancel(operation, "Crate", waits);
+        assert_eq!(result.errors[0].code, ErrorCode::Cancelled, "{result:#?}");
+        assert!(took < Duration::from_secs(1), "{took:?}");
+    }
+    assert!(s.studio.ran().is_empty(), "nothing was sent");
+    drop(held);
+
+    s.studio.then("import_prepare", 2, Then::Never);
+    let begun = || s.studio.times_asked("import_prepare") == 2;
+    let result = is_cancelled(s.cancel("asset.import", "Crate", begun));
+    assert_eq!(output(&result)["result"], "not_there");
+    assert_eq!(s.studio.count("import_add"), 0);
+    assert_eq!(s.import("Crate").status, Status::Succeeded);
+    assert_eq!(s.there("Crate"), 1);
+    s.h.finish();
+}
+
+/// A cancel that comes too late changes nothing (decision 0017 rule 6), and the answer says why.
+#[test]
+fn a_cancel_after_the_add_leaves_a_finished_import() {
+    let s = Setup::new();
+    s.studio.then("import_add", 1, Then::Exit);
+    let adding = || s.studio.count("import_add") == 1;
+    let (result, _) = s.cancel("asset.import", "Crate", adding);
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert_eq!(result.envelope_version, 1);
+    assert_eq!(result.changes[0].state, ChangeState::Verified);
+    let mut said = result.warnings.iter().map(|w| &w.message);
+    assert!(said.any(|w| w.contains("cancel came too late")));
+    assert_eq!(s.there("Crate"), 1);
     s.h.finish();
 }
 
