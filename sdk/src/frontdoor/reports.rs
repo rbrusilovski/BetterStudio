@@ -34,8 +34,8 @@ pub struct ErrorBody {
     /// whose daemon restarted while it ran: `{"readback": <the read's result envelope, or its
     /// error>}` (decision 0010 rule 19). Never script text unless the read was
     /// `sync.read_script`. `skills check` puts what it found here: `{"reason", "findings": [{"file"?,
-    /// "line"?, "field"?, "message"}], "more"}`, where `reason` is `broken`, `newer_format` or
-    /// `unreadable`.
+    /// "nth"?, "line"?, "field"?, "message"}], "more"}`, where `reason` is `broken`,
+    /// `newer_format` or `unreadable`, and `nth` stands for a file whose name isn't repeated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<serde_json::Value>,
 }
@@ -171,8 +171,8 @@ pub struct SyncMapReport {
 }
 
 /// What `betterstudio skills check --json` prints for a good package (roadmap 2B, decision 0019). It
-/// holds none of the package's own text but its ID, version and paths, because no person has
-/// approved the package.
+/// holds none of the package's own text but its ID and version, because no person has approved the
+/// package. Its parts are given by their place in `skill.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SkillCheckReport {
     /// The skill's ID.
@@ -183,15 +183,18 @@ pub struct SkillCheckReport {
     pub sha256: String,
     /// Its parts, in the order of `skill.toml`.
     pub parts: Vec<SkillPartReport>,
-    /// What is worth knowing but no reason to refuse it.
+    /// What is worth knowing but no reason to refuse it: all of it, however much there is.
     pub notes: Vec<SkillNote>,
 }
 
 /// One part of a checked skill package.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SkillPartReport {
-    /// Its path in the package.
-    pub path: String,
+    /// Its entry in `skill.toml`, such as `parts[2]`. The first is 0.
+    pub field: String,
+    /// The line of `skill.toml` that entry starts on, from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
     /// Its kind, such as `workflow`.
     pub kind: String,
     /// About how many tokens it is. The estimate can be too low (0019 rule 8).

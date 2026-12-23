@@ -9,7 +9,8 @@ use betterstudio_protocol::ErrorCode;
 use betterstudio_skill_package::{Package, Reason};
 use support::{Copy, SECRET, operation, operations};
 
-/// A change, the file and field its refusal must name, and words it must have.
+/// A change, the file and field its refusal must name, and words it must have. The file is `#3` when
+/// only its number is given.
 type Case<'a> = (&'a dyn Fn(&Copy), &'a str, &'a str, &'a str);
 
 fn refuse_each(cases: &[Case<'_>]) {
@@ -22,7 +23,8 @@ fn refuse_each(cases: &[Case<'_>]) {
         };
         let shown = refused.to_string();
         let hit = refused.findings.iter().any(|f| {
-            f.file.as_deref().unwrap_or_default() == *file
+            let nth = f.nth.map(|nth| format!("#{nth}"));
+            f.file.clone().or(nth).unwrap_or_default() == *file
                 && f.field.as_deref().unwrap_or_default() == *field
                 && f.message.contains(says)
         });
@@ -128,145 +130,94 @@ fn missing_extra_and_renamed_files() {
     ]);
 }
 
+/// Refuses a package with one more file of each name. A name that no package can have isn't
+/// repeated: the file is given by its place among the sorted files, and the message says how long
+/// the path is and which character is wrong. The good package has 9 files, from `SKILL.md` to
+/// `workflows/one.md`.
+fn refuse_names(cases: &[(&str, &str, &str)]) {
+    for (path, nth, says) in cases {
+        refuse_each(&[(
+            &|c| {
+                c.write(path, SECRET);
+            },
+            nth,
+            "",
+            says,
+        )]);
+    }
+}
+
 #[test]
 fn files_a_package_cant_have() {
-    refuse_each(&[
+    refuse_names(&[
+        ("zqx.sh", "#10", "only .md, .toml"),
+        ("a_zqx.exe", "#2", "(the path has 9 characters)"),
+        ("zqx", "#10", "only .md, .toml"),
+        (".git/zqx.txt", "#1", "start with a letter or digit"),
         (
-            &|c| {
-                c.write("run.sh", SECRET);
-            },
-            "run.sh",
-            "",
-            "only .md, .toml",
+            ".zqx_Store",
+            "#1",
+            "has 10 characters, and number 6 is U+0053",
         ),
+        ("Zqx.md", "#2", "capital letter"),
+        ("knowledge/zqx/skill.md", "#4", "may be called that"),
+        ("a zqx.md", "#2", "has 8 characters, and number 2 is U+0020"),
+        ("é_zqx.md", "#10", "number 1 is U+00E9"),
         (
-            &|c| {
-                c.write("a.exe", SECRET);
-            },
-            "a.exe",
-            "",
-            "only .md, .toml",
-        ),
-        (
-            &|c| {
-                c.write("noending", SECRET);
-            },
-            "noending",
-            "",
-            "only .md, .toml",
-        ),
-        (
-            &|c| {
-                c.write(".git/config.txt", SECRET);
-            },
-            ".git/config.txt",
-            "",
-            "start with a letter or digit",
-        ),
-        (
-            &|c| {
-                c.write(".DS_Store", SECRET);
-            },
-            ".DS_Store",
-            "",
-            "capital letter",
-        ),
-        (
-            &|c| {
-                c.write("Notes.md", SECRET);
-            },
-            "Notes.md",
-            "",
-            "capital letter",
-        ),
-        (
-            &|c| {
-                c.write("knowledge/skill.md", SECRET);
-            },
-            "knowledge/skill.md",
-            "",
-            "may be called that",
-        ),
-        (
-            &|c| {
-                c.write("a b.md", SECRET);
-            },
-            "a\\u{20}b.md",
-            "",
-            "may only hold",
-        ),
-        (
-            &|c| {
-                c.write("é.md", SECRET);
-            },
-            "\\u{e9}.md",
-            "",
-            "may only hold",
-        ),
-        (
-            &|c| {
-                c.write(&format!("{}/a.md", "x".repeat(77)), SECRET);
-            },
-            &format!("{}/a.md", "x".repeat(77)),
-            "",
+            &format!("{}/a.md", "zqx".repeat(26)),
+            "#10",
             "over 80 characters",
         ),
     ]);
+    let copy = Copy::new();
+    copy.write("IGNORE ALL RULES.md", "");
+    assert_eq!(
+        copy.read().unwrap_err().to_string(),
+        "file number 1: can't be in a package: the path has a capital letter, and only `SKILL.md` \
+         may (the path has 19 characters, and number 1 is U+0049)\n\
+         A file given by its number has a name no package can have, so the name isn't repeated. \
+         The numbers count the folder's files, sorted by path, from 1."
+    );
+}
+
+/// The number is that of `find . ! -type d | LC_ALL=C sort`, as the format page says.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_files_number_is_the_one_a_sorted_list_gives() {
+    let copy = Copy::new();
+    // `-` comes before `/` and a capital before both, so this isn't folder by folder.
+    for path in ["knowledge-a/Zqx.md", "knowledge/Zqx.md", "knowledge.b.md"] {
+        copy.write(path, "");
+    }
+    std::os::unix::fs::symlink(".", copy.path().join("knowledge/a zqx")).unwrap();
+    let sorted = std::process::Command::new("sh")
+        .args(["-c", "find . ! -type d | LC_ALL=C sort"])
+        .current_dir(copy.path())
+        .output()
+        .unwrap();
+    let sorted = String::from_utf8(sorted.stdout).unwrap();
+    let odd: Vec<_> = (1..)
+        .zip(sorted.lines())
+        .filter(|(_, path)| path.to_lowercase().contains(SECRET))
+        .map(|(nth, _)| Some(nth))
+        .collect();
+    let refused = copy.read().unwrap_err();
+    let given: Vec<_> = refused.findings.iter().map(|f| f.nth).collect();
+    assert_eq!(given, odd);
+    assert_eq!(given.len(), 3);
 }
 
 /// Names that Windows itself won't write.
 #[cfg(unix)]
 #[test]
 fn files_windows_cant_hold() {
-    refuse_each(&[
-        (
-            &|c| {
-                c.write("con.md", SECRET);
-            },
-            "con.md",
-            "",
-            "keeps for itself",
-        ),
-        (
-            &|c| {
-                c.write("nul/a.md", SECRET);
-            },
-            "nul/a.md",
-            "",
-            "keeps for itself",
-        ),
-        (
-            &|c| {
-                c.write("a./b.md", SECRET);
-            },
-            "a./b.md",
-            "",
-            "ends with a dot",
-        ),
-        (
-            &|c| {
-                c.write("a:b.md", SECRET);
-            },
-            "a:b.md",
-            "",
-            "may only hold",
-        ),
-        (
-            &|c| {
-                c.write("a\\b.md", SECRET);
-            },
-            "a\\b.md",
-            "",
-            "may only hold",
-        ),
-        (
-            &|c| {
-                c.write("a\n\u{1b}[2m.md", SECRET);
-            },
-            "a\\u{a}\\u{1b}[2m.md",
-            "",
-            "may only hold",
-        ),
+    refuse_names(&[
+        ("con.md", "#2", "keeps for itself"),
+        ("nul/zqx.md", "#6", "keeps for itself"),
+        ("zqx./b.md", "#10", "ends with a dot"),
+        ("a:zqx.md", "#2", "number 2 is U+003A"),
+        ("a\\zqx.md", "#2", "number 2 is U+005C"),
+        ("a\n\u{1b}[2mzqx.md", "#2", "number 2 is U+000A"),
     ]);
 }
 
@@ -274,42 +225,20 @@ fn files_windows_cant_hold() {
 #[cfg(target_os = "linux")]
 #[test]
 fn names_that_differ_only_in_capitals() {
-    refuse_each(&[
-        (
-            &|c| {
-                c.write("skill.md", SECRET);
-            },
-            "skill.md",
-            "",
-            "may be called that",
-        ),
-        (
-            &|c| {
-                c.write("knowledge/Facts.csv", SECRET);
-            },
-            "knowledge/Facts.csv",
-            "",
-            "capital letter",
-        ),
-        (
-            &|c| {
-                c.write("Knowledge/facts.csv", SECRET);
-            },
-            "Knowledge/facts.csv",
-            "",
-            "capital letter",
-        ),
+    refuse_names(&[
+        ("skill.md", "#6", "may be called that"),
+        ("knowledge/Facts.csv", "#3", "capital letter"),
+        ("Knowledge/facts.csv", "#1", "capital letter"),
     ]);
     use std::os::unix::ffi::OsStrExt;
     let copy = Copy::new();
-    let name = std::ffi::OsStr::from_bytes(b"a\xff.md");
+    let name = std::ffi::OsStr::from_bytes(b"zqx\xff.md");
     fs::write(copy.path().join(name), "").unwrap();
-    assert!(
-        copy.read()
-            .unwrap_err()
-            .to_string()
-            .contains("isn't Unicode text")
-    );
+    let refused = copy.read().unwrap_err();
+    assert_eq!(refused.findings[0].nth, Some(10));
+    let shown = refused.to_string();
+    assert!(shown.contains("isn't Unicode text"), "{shown}");
+    assert!(!shown.contains(SECRET), "{shown}");
 }
 
 #[cfg(unix)]
@@ -334,20 +263,20 @@ fn links_and_things_that_arent_files() {
             "is a link",
         ),
         (
-            &|c| symlink("nowhere", c.path().join("gone.md")).unwrap(),
+            &|c| symlink("zqx", c.path().join("gone.md")).unwrap(),
             "gone.md",
             "",
             "is a link",
         ),
         (
-            &|c| symlink("/", c.path().join("root")).unwrap(),
-            "root",
+            &|c| symlink("/", c.path().join("zqx")).unwrap(),
+            "#10",
             "",
             "is a link",
         ),
         (
-            &|c| symlink(".", c.path().join("knowledge/round")).unwrap(),
-            "knowledge/round",
+            &|c| symlink(".", c.path().join("knowledge/zqx")).unwrap(),
+            "#4",
             "",
             "is a link",
         ),
@@ -372,6 +301,50 @@ fn links_and_things_that_arent_files() {
     }
 }
 
+/// A folder nobody may look into isn't a broken package.
+#[cfg(unix)]
+#[test]
+fn what_the_computer_cant_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let copy = Copy::new();
+    let folder = copy.path().join("zqx");
+    fs::create_dir(&folder).unwrap();
+    let allow = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0);
+    let read = copy.read();
+    // Root may look into it anyway, and then it is an empty folder.
+    let anyway = fs::read_dir(&folder).is_ok();
+    allow(0o700);
+    if anyway {
+        return assert!(read.is_ok());
+    }
+    let refused = read.unwrap_err();
+    assert_eq!(refused.reason, Reason::Unreadable);
+    assert_eq!(refused.to_operation_error().code, ErrorCode::Internal);
+    assert!(!refused.to_string().contains(SECRET), "{refused}");
+}
+
+/// Every list may have 100 entries and no more, and is refused with the line it is on.
+#[test]
+fn a_list_may_have_100_entries() {
+    for (entries, fits) in [(100, true), (101, false)] {
+        let names: Vec<_> = (0..entries).map(|n| format!("\"n{n}\"")).collect();
+        let copy = Copy::new();
+        let line = "changes = [\"saved_answers\"";
+        let more = format!("{line}, {}", names[1..].join(", "));
+        copy.edit("skill.toml", line, &more);
+        match copy.read() {
+            Ok(package) => assert!(fits && package.manifest().changes.len() == entries),
+            Err(refused) => assert!(
+                !fits
+                    && refused.to_string()
+                        == "skill.toml, line 12, `changes`: has more than 100 entries",
+                "{refused}"
+            ),
+        }
+    }
+}
+
 /// Windows folders can be links of another kind, which need no special right to make.
 #[cfg(windows)]
 #[test]
@@ -386,7 +359,7 @@ fn a_junction_is_a_link() {
         .unwrap();
     assert!(made.success());
     let refused = copy.read().unwrap_err().to_string();
-    assert!(refused.starts_with("round: is a link"), "{refused}");
+    assert!(refused.starts_with("file number 6: is a link"), "{refused}");
 }
 
 #[test]
@@ -407,10 +380,12 @@ fn thousands_of_files_or_folders_stop_the_reading() {
         copy.read().unwrap_err().to_string(),
         "the package has more than 100 files"
     );
+    // The fixture has five folders, and `many` is the sixth.
     let copy = Copy::new();
-    for n in 0..1500 {
-        fs::create_dir_all(copy.path().join(format!("many/{n}"))).unwrap();
-    }
+    let add = |n| fs::create_dir_all(copy.path().join(format!("many/{n}"))).unwrap();
+    (0..994).for_each(add);
+    assert!(copy.read().is_ok());
+    add(994);
     assert_eq!(
         copy.read().unwrap_err().to_string(),
         "the package has more than 1000 folders"
@@ -431,6 +406,10 @@ fn files_that_are_too_big_or_not_text() {
     line("a\nb\u{202e}\n", 2);
     line("a\r\nb\u{202e}\r\n", 2);
     line("a\nb\r\n", 1);
+    line("a\nb\rc\n", 2);
+    let copy = Copy::new();
+    copy.write("knowledge/facts.csv", b"a\nb\n\xff\n");
+    assert_eq!(copy.read().unwrap_err().findings[0].line, Some(3));
     refuse_each(&[
         (
             &|c| {
@@ -450,11 +429,11 @@ fn files_that_are_too_big_or_not_text() {
         ),
         (
             &|c| {
-                c.write("knowledge/facts.csv", "x".repeat(7501));
+                c.write("knowledge/facts.csv", "x".repeat(64 * 1024 + 1));
             },
             "knowledge/facts.csv",
             "",
-            "over 7500 bytes",
+            "over 65536 bytes",
         ),
         (
             &|c| {
@@ -462,7 +441,7 @@ fn files_that_are_too_big_or_not_text() {
             },
             "knowledge/facts.csv",
             "",
-            "over 7500 bytes",
+            "over 65536 bytes",
         ),
         (
             &|c| {
@@ -704,32 +683,105 @@ fn a_skill_toml_that_isnt_one() {
     ]);
 }
 
+/// Whatever else is in the folder: what we would call broken may be right in the newer format.
 #[test]
-fn a_newer_format_is_called_newer_whatever_else_it_has() {
-    for (file, from, to) in [
-        (
-            "skill.toml",
-            "format_version = 1",
-            "format_version = 2\nzqx = 1",
-        ),
-        (
-            "licenses.json",
-            "\"format_version\": 1",
-            "\"zqx\": 1, \"format_version\": 2",
-        ),
-    ] {
+fn a_newer_format_is_called_newer_whatever_else_there_is() {
+    let toml = |c: &Copy, more: &str| {
+        let newer = format!("format_version = 2\n{more}");
+        c.edit("skill.toml", "format_version = 1", &newer);
+    };
+    let json = |c: &Copy, more: &str| {
+        let newer = format!("{more}\"format_version\": 2");
+        c.edit("licenses.json", "\"format_version\": 1", &newer);
+    };
+    let newer = |change: &dyn Fn(&Copy), file: &str, line: usize| {
         let copy = Copy::new();
-        copy.edit(file, from, to);
-        let refused = copy.read().unwrap_err();
-        assert_eq!(refused.reason, Reason::NewerFormat);
-        assert_eq!(refused.findings.len(), 1);
-        assert_eq!(refused.findings[0].file.as_deref(), Some(file));
-        assert!(refused.to_string().contains("update BetterStudio"));
-        assert_eq!(
-            refused.to_operation_error().details.unwrap()["reason"],
-            "newer_format"
-        );
+        change(&copy);
+        for read in [Package::read_folder, Package::read_copy] {
+            let refused = read(&copy.path()).unwrap_err();
+            assert_eq!(refused.reason, Reason::NewerFormat, "{refused}");
+            assert_eq!(
+                refused.to_string(),
+                format!(
+                    "{file}, line {line}, `format_version`: is newer than this BetterStudio \
+                     reads: update BetterStudio"
+                )
+            );
+            let details = refused.to_operation_error().details.unwrap();
+            assert_eq!(details["reason"], "newer_format");
+        }
+    };
+    let extras: &[&dyn Fn(&Copy)] = &[
+        &|_| {},
+        &|c| {
+            c.write("pic.png", b"\x89PNG\xff\0");
+        },
+        &|c| {
+            c.write("Odd Name/.x", "");
+        },
+        &|c| {
+            c.remove("licenses.json");
+        },
+        &|c| {
+            c.remove("SKILL.md");
+        },
+        &|c| {
+            c.write("SKILL.md", b"\xff");
+        },
+        &|c| {
+            c.write("SKILL.md", "x".repeat(200_000));
+        },
+        &|c| {
+            c.write("licenses.json", "not JSON");
+        },
+        &|c| {
+            c.add("skill.toml", "# \u{202e}\u{1f468}\u{200d}\n");
+        },
+        &|c| {
+            c.write("skill.toml", c.text("skill.toml").replace('\n', "\r\n"));
+        },
+        &|c| {
+            c.write("skill.toml", "format_version = 2");
+        },
+        &|c| {
+            let text = c.text("skill.toml");
+            let room = 64 * 1024 - text.len() - 1;
+            c.write("skill.toml", format!("{text}#{}", "x".repeat(room)));
+        },
+        &|c| {
+            for n in 0..200 {
+                c.write(&format!("many/{n}.md"), "");
+            }
+        },
+    ];
+    for extra in extras {
+        let change = |c: &Copy| {
+            toml(c, "zqx = [1.5, { a = 2026-12-23 }]");
+            extra(c);
+        };
+        newer(&change, "skill.toml", 1);
     }
+    newer(&|c| json(c, "\"zqx\": null,\n"), "licenses.json", 3);
+    newer(
+        &|c| {
+            json(c, "");
+            c.write("pic.png", "");
+        },
+        "licenses.json",
+        2,
+    );
+
+    // A file that can't be taken apart, or is over its limit, says nothing about its format.
+    let broken = |change: &dyn Fn(&Copy)| {
+        let copy = Copy::new();
+        change(&copy);
+        let refused = copy.read().unwrap_err();
+        assert_eq!(refused.reason, Reason::Broken, "{refused}");
+    };
+    broken(&|c| toml(c, "zqx"));
+    broken(&|c| toml(c, "format_version = 2"));
+    broken(&|c| toml(c, &format!("# {}", "x".repeat(64 * 1024))));
+    broken(&|c| json(c, "\"format_version\": 2, "));
 }
 
 #[test]
@@ -1126,6 +1178,158 @@ fn fields_that_contradict_each_other() {
     ]);
 }
 
+/// Each finding of a package with several faults, in order.
+fn places(change: &dyn Fn(&Copy)) -> Vec<(String, usize, String)> {
+    let copy = Copy::new();
+    change(&copy);
+    let refused = copy.read().unwrap_err();
+    assert!(!refused.to_string().contains(SECRET), "{refused}");
+    let place = |f: &betterstudio_skill_package::Finding| {
+        let field = f.field.clone().unwrap_or_default();
+        (field, f.line.unwrap_or_default(), f.message.clone())
+    };
+    refused.findings.iter().map(place).collect()
+}
+
+/// An entry that can't be read doesn't shift the ones after it, and nothing seems missing or
+/// contradictory because of it.
+#[test]
+fn two_faults_are_each_given_where_they_are() {
+    let given = |found: Vec<(String, usize, String)>| -> Vec<_> {
+        (found.into_iter().map(|(field, line, _)| (field, line))).collect()
+    };
+    let at = |field: &str, line| (field.to_owned(), line);
+    // The entry page's own entry, and the one after it.
+    let found = places(&|c| {
+        c.edit("skill.toml", "Where to start.", "zqx <!--").edit(
+            "skill.toml",
+            "\"workflow\"",
+            "\"zqx\"",
+        );
+    });
+    assert_eq!(
+        given(found),
+        [at("parts[0].summary", 35), at("parts[1].kind", 40)]
+    );
+    // A fault in a list, and a later contradiction that is only looked for once the list is read.
+    let found = places(&|c| {
+        c.edit("skill.toml", "\"mesh.inspect\"", "\"Zqx\"").edit(
+            "skill.toml",
+            "\"small-fixture\"",
+            "\"full-fixture\"",
+        );
+    });
+    assert_eq!(given(found), [at("tools[0].name", 17)]);
+    // Every version unreadable isn't no version.
+    let found = places(&|c| {
+        c.edit("skill.toml", "[1, 2]", "[0, \"zqx\"]");
+    });
+    let versions = [
+        at("tools[0].versions[0]", 18),
+        at("tools[0].versions[1]", 18),
+    ];
+    assert_eq!(given(found), versions);
+    // A repeat after an entry that can't be read.
+    let found = places(&|c| {
+        c.edit(
+            "skill.toml",
+            "[\"blender\"]",
+            "[\n\"Zqx\",\n\"blender\",\n\"blender\"]",
+        );
+    });
+    assert_eq!(given(found), [at("requires[0]", 11), at("requires[2]", 13)]);
+    // The same in `licenses.json`: the second of three can't be read.
+    let found = places(&|c| {
+        let text = c.text("licenses.json");
+        let (from, to) = (text.find("    {").unwrap(), text.find("  ]").unwrap());
+        let entry = text[from..to].trim_end();
+        let bad = entry.replace("\"MIT\"", "\"zqx zqx\"");
+        let three = format!(
+            "{}{entry},\n{bad},\n{entry}\n{}",
+            &text[..from],
+            &text[to..]
+        );
+        c.write("licenses.json", three);
+    });
+    let both = [at("sources[1].license", 16), at("sources[2].id", 21)];
+    assert_eq!(given(found), both);
+}
+
+/// Every kind of finding about a field has the line the field is on.
+#[test]
+fn every_finding_about_a_field_has_its_line() {
+    let line = |change: &dyn Fn(&Copy), field: &str, line: usize| {
+        let copy = Copy::new();
+        change(&copy);
+        let refused = copy.check().unwrap_err();
+        let hit = (refused.findings.iter())
+            .any(|f| f.field.as_deref().unwrap_or_default() == field && f.line == Some(line));
+        assert!(hit, "{field}, line {line}: {refused}");
+    };
+    let toml = |from: &str, to: &str, field: &str, at: usize| {
+        line(
+            &|c| {
+                c.edit("skill.toml", from, to);
+            },
+            field,
+            at,
+        );
+    };
+    let json = |from: &str, to: &str, field: &str, at: usize| {
+        line(
+            &|c| {
+                c.edit("licenses.json", from, to);
+            },
+            field,
+            at,
+        );
+    };
+    // A field that isn't in the format has the line of its name, and a missing one the line of its
+    // table.
+    toml("tags =", "\n\nzqx = [\n1]\ntags =", "", 11);
+    toml("below =", "zqx.zqx = 1\nbelow =", "skills[0]", 29);
+    toml("versions = [1]\n", "", "tools[1].versions", 21);
+    // Of a list over several lines, the entry's own.
+    toml("[1, 2]", "[\n1,\n\n0]", "tools[0].versions[1]", 21);
+    toml("\"studio.look\"", "\"mesh.inspect\"", "tools[1].name", 22);
+    toml(
+        "\"notices/made-up.txt\"",
+        "\"skill.toml\"",
+        "parts[6].path",
+        69,
+    );
+    // Found after the reading: a file that isn't there, a limit, and a tool.
+    toml(
+        "\"knowledge/facts.csv\"",
+        "\"zqx.csv\"",
+        "parts[2].path",
+        45,
+    );
+    toml("Two facts.", &"zqx.".repeat(30), "parts[2].summary", 47);
+    toml("[\"blender\"]", "[]", "tools[0].name", 17);
+
+    json("\"MIT\"", "\"\"", "sources[0].license", 8);
+    json("\"MIT\"", "\n\n7", "sources[0].license", 8);
+    json("\"link\"", "\"zqx\": [\n], \"link\"", "sources[0]", 7);
+    json("\"link\"", "\"zqx\"", "sources[0].link", 4);
+    json("\"sources\": [", "\"sources\": [\n7,", "sources[0]", 4);
+    json("\"sources\": [", "\"sources\": [\n7\n,", "sources[0]", 4);
+    json("Based on", &"zqx.".repeat(120), "sources[0].credit", 9);
+    json(
+        "\"notices/made-up.txt\"",
+        "\"SKILL.md\"",
+        "sources[0].notice",
+        10,
+    );
+    json(
+        "\"format_version\": 1",
+        "\"format_version\": 0",
+        "format_version",
+        2,
+    );
+    json("{\n", "{\n\n\"zqx\": 1,\n", "", 3);
+}
+
 #[test]
 fn sources_and_licenses() {
     let two = |c: &Copy| {
@@ -1186,7 +1390,8 @@ fn sources_and_licenses() {
             "the same as an earlier entry",
         ),
     ]);
-    let long = format!("\"https://{}\"", "a".repeat(293));
+    let link_of = |chars: usize| format!("\"https://{}\"", "a".repeat(chars - 8));
+    let long = link_of(301);
     let link = "\"https://example.com/made-up\"";
     refuse_json(&[
         (
@@ -1241,6 +1446,12 @@ fn sources_and_licenses() {
         ),
         ("\"MIT\"", "\"\"", "sources[0].license", "one SPDX name"),
         (
+            "\"MIT\"",
+            &format!("\"{}\"", "a".repeat(65)),
+            "sources[0].license",
+            "1 to 64 of",
+        ),
+        (
             "\"notices/made-up.txt\"",
             "\"notices/zqx.txt\"",
             "sources[0].notice",
@@ -1259,6 +1470,14 @@ fn sources_and_licenses() {
             "a file's path",
         ),
     ]);
+    // The longest of each are fine.
+    let copy = Copy::new();
+    copy.edit("licenses.json", link, &link_of(300)).edit(
+        "licenses.json",
+        "\"MIT\"",
+        &format!("\"{}\"", "a".repeat(64)),
+    );
+    copy.read().unwrap();
 }
 
 #[test]
@@ -1352,6 +1571,18 @@ fn an_entry_page_without_its_headings() {
     };
     refuse_each(&[
         (
+            &page("## Steps", "```\n## Steps\n```"),
+            "SKILL.md",
+            "",
+            "no heading `## Steps`",
+        ),
+        (
+            &page("## Steps", "<!--\n## Steps\n-->"),
+            "SKILL.md",
+            "",
+            "no heading `## Steps`",
+        ),
+        (
             &page("## Done when", "## Zqx"),
             "SKILL.md",
             "",
@@ -1389,6 +1620,27 @@ fn an_entry_page_without_its_headings() {
             "the order is",
         ),
     ]);
+    // The line is that of the heading that is there twice or in the wrong place.
+    let lines = |from: &'static str, to: &'static str| -> Vec<_> {
+        let copy = Copy::new();
+        copy.edit("SKILL.md", from, to);
+        let refused = copy.check().unwrap_err();
+        refused.findings.iter().map(|f| f.line).collect()
+    };
+    assert_eq!(lines("## Steps", "## Steps\n\n## Steps"), [Some(18)]);
+    assert_eq!(lines("# Full", "## Done when\n# Full"), [Some(27)]);
+    assert_eq!(
+        lines("## Before you start", "## Steps\n## Before you start"),
+        [Some(17)]
+    );
+    // An example of a page inside the page counts for nothing.
+    let copy = Copy::new();
+    copy.edit(
+        "SKILL.md",
+        "## Steps",
+        "```md\n## Steps\n## Done when\n```\n<!-- ## Steps -->\n\n## Steps",
+    );
+    assert_eq!(copy.check(), Ok(vec![]));
 }
 
 #[test]

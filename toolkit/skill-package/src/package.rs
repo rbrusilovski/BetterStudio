@@ -10,7 +10,7 @@ use crate::folder::{self, LineEndings};
 use crate::licenses::{self, Source};
 use crate::manifest::{self, Manifest};
 use crate::text::check_laid_out;
-use crate::tree::Reader;
+use crate::tree::Places;
 use crate::{LICENSES_FILE, MANIFEST_FILE};
 
 /// A package in memory: the bytes that were checked, so they are the ones to use.
@@ -26,7 +26,9 @@ pub struct Package {
     /// list: by the bytes of the path.
     files: BTreeMap<String, String>,
     /// The line of each field of `skill.toml`.
-    pub(crate) places: Reader,
+    pub(crate) places: Places,
+    /// The same for `licenses.json`.
+    pub(crate) source_places: Places,
 }
 
 impl Package {
@@ -43,6 +45,8 @@ impl Package {
     }
 
     fn read(folder: &Path, endings: LineEndings) -> Result<Self, Refused> {
+        let folder = &folder::package_folder(folder)?;
+        folder::refuse_newer(folder)?;
         let paths = folder::list(folder)?;
         let mut found = Findings::default();
         for path in [MANIFEST_FILE, LICENSES_FILE] {
@@ -71,8 +75,7 @@ impl Package {
         for (at, part) in manifest.parts.iter().enumerate() {
             if paths.binary_search(&part.path).is_err() {
                 let field = format!("parts[{at}].path");
-                let message = format!("names `{}`, which isn't in the package", part.path);
-                places.refuse(&field, message, &mut found);
+                places.refuse(&field, "names a file that isn't in the package", &mut found);
             }
         }
         found.done()?;
@@ -88,7 +91,7 @@ impl Package {
         }
         found.done()?;
 
-        let sources = licenses::read(&files[LICENSES_FILE], &manifest)?;
+        let (sources, source_places) = licenses::read(&files[LICENSES_FILE], &manifest)?;
         let mut found = Findings::default();
         for (at, part) in manifest.parts.iter().enumerate() {
             for (nth, id) in part.sources.iter().enumerate() {
@@ -104,6 +107,7 @@ impl Package {
             sources,
             files,
             places,
+            source_places,
         })
     }
 
@@ -126,6 +130,11 @@ impl Package {
     /// One file's text.
     pub fn text(&self, path: &str) -> Option<&str> {
         self.files.get(path).map(String::as_str)
+    }
+
+    /// The line, from 1, of a field of `skill.toml`, such as `parts[2]`.
+    pub fn line(&self, field: &str) -> Option<usize> {
+        self.places.line(field)
     }
 
     /// The list the checksum is made from: for each file its SHA-256, two spaces, its path and a

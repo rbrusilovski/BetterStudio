@@ -2,21 +2,34 @@
 //! by field. Written by hand rather than derived, because a derived error repeats what the file
 //! says.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::io::{self, Read};
 
-use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
-use toml::de::{DeTable, DeValue};
+use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+use toml::Spanned;
+use toml::de::{DeString, DeTable, DeValue};
 
 use crate::FORMAT_VERSION;
 use crate::finding::{Finding, Findings, Reason, Refused};
-use crate::text::{describe, is_refused, line_at};
+use crate::text::{describe, is_refused};
 
-/// The most entries a list may have.
+/// The most entries a list may have. It must never go down (see [`crate::MOST_FILES`]).
 const MOST_ENTRIES: usize = 100;
 
+/// A value and the line it is on: that of its name in a table, and its own in a list.
+///
+/// A file decides how many of these there are and how long the names are, so a node holds no more
+/// than that. The full name of a field is only made for a field the format has.
 #[derive(Debug)]
-pub(crate) enum Node {
+pub(crate) struct Node {
+    pub line: usize,
+    pub value: Value,
+}
+
+#[derive(Debug)]
+pub(crate) enum Value {
     Text(String),
     Whole(i64),
     Bool(bool),
@@ -26,27 +39,34 @@ pub(crate) enum Node {
     Other,
 }
 
-/// A file taken apart: its top table, and the line of each field where it is known.
+/// A file taken apart.
 pub(crate) struct Document {
     file: &'static str,
-    root: Node,
-    lines: BTreeMap<String, usize>,
+    root: Value,
 }
 
 impl Document {
     pub fn from_toml(file: &'static str, text: &str) -> Result<Self, Refused> {
+        let lines = Lines::of(text);
         let table = DeTable::parse(text).map_err(|err| {
             // Its own words aren't repeated: they could quote the file.
-            let line = err.span().map(|span| line_at(text, span.start));
+            let line = err.span().map(|span| lines.at(span.start));
             broken(file, line, "isn't valid TOML, or gives a field twice")
         })?;
-        let mut lines = BTreeMap::new();
-        let root = from_toml_table(table.get_ref(), "", text, &mut lines);
-        Ok(Self { file, root, lines })
+        let root = from_toml_table(table.get_ref(), &lines);
+        Ok(Self { file, root })
     }
 
     pub fn from_json(file: &'static str, text: &str) -> Result<Self, Refused> {
-        let root = serde_json::from_str(text).map_err(|err| {
+        let line = Cell::new(1);
+        let mut json = serde_json::Deserializer::from_reader(ByLine {
+            left: text.as_bytes(),
+            line: &line,
+            ended: false,
+        });
+        let read = JsonNode(&line).deserialize(&mut json);
+        let root = read.and_then(|node| json.end().map(|()| node.value));
+        let root = root.map_err(|err| {
             let message = if err.is_data() {
                 "gives the same name twice"
             } else {
@@ -54,28 +74,28 @@ impl Document {
             };
             broken(file, Some(err.line()), message)
         })?;
-        let lines = BTreeMap::new();
-        Ok(Self { file, root, lines })
+        Ok(Self { file, root })
     }
 
     /// The top table, once its `format_version` is one we read. That is looked at first, so a
     /// newer file is called newer and not broken.
     pub fn open(self, found: &mut Findings) -> Result<(Reader, Table), Refused> {
-        let reader = Reader {
+        let reader = Reader(RefCell::new(Places {
             file: self.file,
-            lines: self.lines,
-        };
-        let Node::Table(entries) = self.root else {
+            lines: BTreeMap::new(),
+        }));
+        let Value::Table(entries) = self.root else {
             return Err(broken(self.file, None, "must be a table of fields"));
         };
         let mut top = Table {
             field: String::new(),
+            line: None,
             entries,
         };
         if let Some(item) = top.take(&reader, "format_version", found) {
-            match item.node {
-                Node::Whole(FORMAT_VERSION) => {}
-                Node::Whole(newer) if newer > FORMAT_VERSION => {
+            match item.node.value {
+                Value::Whole(FORMAT_VERSION) => {}
+                Value::Whole(newer) if newer > FORMAT_VERSION => {
                     let message = "is newer than this BetterStudio reads: update BetterStudio";
                     let finding = reader.finding(&item.field, message.into());
                     return Err(Refused::one(Reason::NewerFormat, finding));
@@ -90,6 +110,7 @@ impl Document {
 fn broken(file: &str, line: Option<usize>, message: &str) -> Refused {
     let finding = Finding {
         file: Some(file.into()),
+        nth: None,
         line,
         field: None,
         message: message.into(),
@@ -97,45 +118,49 @@ fn broken(file: &str, line: Option<usize>, message: &str) -> Refused {
     Refused::one(Reason::Broken, finding)
 }
 
-fn from_toml_table(
-    table: &DeTable<'_>,
-    field: &str,
-    text: &str,
-    lines: &mut BTreeMap<String, usize>,
-) -> Node {
-    let mut entries = Vec::new();
-    for (key, value) in table {
-        let field = join(field, key.get_ref());
-        lines.insert(field.clone(), line_at(text, key.span().start));
-        let node = from_toml_value(value.get_ref(), &field, text, lines);
-        entries.push((key.get_ref().to_string(), node));
+/// Where each line of a text ends, so that a whole file of values doesn't mean counting from the
+/// top for each.
+struct Lines(Vec<usize>);
+
+impl Lines {
+    fn of(text: &str) -> Self {
+        Self(text.match_indices('\n').map(|(at, _)| at).collect())
     }
-    Node::Table(entries)
+
+    /// The line, from 1, that byte `at` is on.
+    fn at(&self, at: usize) -> usize {
+        1 + self.0.partition_point(|&end| end < at)
+    }
 }
 
-fn from_toml_value(
-    value: &DeValue<'_>,
-    field: &str,
-    text: &str,
-    lines: &mut BTreeMap<String, usize>,
-) -> Node {
+fn from_toml_table(table: &DeTable<'_>, lines: &Lines) -> Value {
+    let entry = |(key, value): (&Spanned<_>, &Spanned<_>)| {
+        let key: &Spanned<DeString<'_>> = key;
+        let node = Node {
+            line: lines.at(key.span().start),
+            value: from_toml_value(value.get_ref(), lines),
+        };
+        (key.get_ref().to_string(), node)
+    };
+    Value::Table(table.iter().map(entry).collect())
+}
+
+fn from_toml_value(value: &DeValue<'_>, lines: &Lines) -> Value {
     match value {
-        DeValue::String(value) => Node::Text(value.to_string()),
+        DeValue::String(value) => Value::Text(value.to_string()),
         DeValue::Integer(value) => {
-            i64::from_str_radix(value.as_str(), value.radix()).map_or(Node::Other, Node::Whole)
+            i64::from_str_radix(value.as_str(), value.radix()).map_or(Value::Other, Value::Whole)
         }
-        DeValue::Boolean(value) => Node::Bool(*value),
+        DeValue::Boolean(value) => Value::Bool(*value),
         DeValue::Array(values) => {
-            let mut nodes = Vec::new();
-            for (at, value) in values.iter().enumerate() {
-                let field = format!("{field}[{at}]");
-                lines.insert(field.clone(), line_at(text, value.span().start));
-                nodes.push(from_toml_value(value.get_ref(), &field, text, lines));
-            }
-            Node::List(nodes)
+            let node = |value: &Spanned<DeValue<'_>>| Node {
+                line: lines.at(value.span().start),
+                value: from_toml_value(value.get_ref(), lines),
+            };
+            Value::List(values.iter().map(node).collect())
         }
-        DeValue::Table(table) => from_toml_table(table, field, text, lines),
-        DeValue::Float(_) | DeValue::Datetime(_) => Node::Other,
+        DeValue::Table(table) => from_toml_table(table, lines),
+        DeValue::Float(_) | DeValue::Datetime(_) => Value::Other,
     }
 }
 
@@ -147,55 +172,96 @@ fn join(field: &str, name: &str) -> String {
     }
 }
 
-/// JSON as it is, except that a name given twice is an error: a reader that keeps the first and one
-/// that keeps the last would see two different files.
-impl<'de> Deserialize<'de> for Node {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Any;
-        impl<'de> Visitor<'de> for Any {
-            type Value = Node;
+/// JSON's bytes one at a time, and the line of the last one. `serde_json` looks at most one byte
+/// ahead, so a line feed is counted only when the byte after it is taken.
+struct ByLine<'a> {
+    left: &'a [u8],
+    line: &'a Cell<usize>,
+    ended: bool,
+}
 
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("JSON")
-            }
-            fn visit_bool<E>(self, value: bool) -> Result<Node, E> {
-                Ok(Node::Bool(value))
-            }
-            fn visit_i64<E>(self, value: i64) -> Result<Node, E> {
-                Ok(Node::Whole(value))
-            }
-            fn visit_u64<E>(self, value: u64) -> Result<Node, E> {
-                Ok(i64::try_from(value).map_or(Node::Other, Node::Whole))
-            }
-            fn visit_f64<E>(self, _: f64) -> Result<Node, E> {
-                Ok(Node::Other)
-            }
-            fn visit_unit<E>(self) -> Result<Node, E> {
-                Ok(Node::Other)
-            }
-            fn visit_str<E>(self, value: &str) -> Result<Node, E> {
-                Ok(Node::Text(value.into()))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Node, A::Error> {
-                let mut nodes = Vec::new();
-                while let Some(node) = seq.next_element()? {
-                    nodes.push(node);
-                }
-                Ok(Node::List(nodes))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Node, A::Error> {
-                let mut names = BTreeSet::new();
-                let mut entries = Vec::new();
-                while let Some(name) = map.next_key::<String>()? {
-                    if !names.insert(name.clone()) {
-                        return Err(A::Error::custom("a name is there twice"));
-                    }
-                    entries.push((name, map.next_value()?));
-                }
-                Ok(Node::Table(entries))
-            }
+impl Read for ByLine<'_> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let (Some((&byte, left)), Some(into)) = (self.left.split_first(), into.first_mut()) else {
+            return Ok(0);
+        };
+        if self.ended {
+            self.line.set(self.line.get() + 1);
         }
-        deserializer.deserialize_any(Any)
+        self.ended = byte == b'\n';
+        self.left = left;
+        *into = byte;
+        Ok(1)
+    }
+}
+
+/// Reads JSON as it is, except that a name given twice is an error: a reader that keeps the first
+/// and one that keeps the last would see two different files. It holds the line being read.
+#[derive(Clone, Copy)]
+struct JsonNode<'a>(&'a Cell<usize>);
+
+impl JsonNode<'_> {
+    fn node<E>(self, value: Value) -> Result<Node, E> {
+        let line = self.0.get();
+        Ok(Node { line, value })
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for JsonNode<'_> {
+    type Value = Node;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Node, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for JsonNode<'_> {
+    type Value = Node;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JSON")
+    }
+    fn visit_bool<E>(self, value: bool) -> Result<Node, E> {
+        self.node(Value::Bool(value))
+    }
+    fn visit_i64<E>(self, value: i64) -> Result<Node, E> {
+        self.node(Value::Whole(value))
+    }
+    fn visit_u64<E>(self, value: u64) -> Result<Node, E> {
+        self.node(i64::try_from(value).map_or(Value::Other, Value::Whole))
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Node, E> {
+        self.node(Value::Other)
+    }
+    fn visit_unit<E>(self) -> Result<Node, E> {
+        self.node(Value::Other)
+    }
+    fn visit_str<E>(self, value: &str) -> Result<Node, E> {
+        self.node(Value::Text(value.into()))
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Node, A::Error> {
+        let line = self.0.get();
+        let mut nodes = Vec::new();
+        while let Some(node) = seq.next_element_seed(self)? {
+            nodes.push(node);
+        }
+        let value = Value::List(nodes);
+        Ok(Node { line, value })
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Node, A::Error> {
+        let line = self.0.get();
+        let mut names = BTreeSet::new();
+        let mut entries = Vec::new();
+        while let Some(name) = map.next_key::<String>()? {
+            if !names.insert(name.clone()) {
+                return Err(A::Error::custom("a name is there twice"));
+            }
+            let line = self.0.get();
+            let value = map.next_value_seed(self)?.value;
+            entries.push((name, Node { line, value }));
+        }
+        let value = Value::Table(entries);
+        Ok(Node { line, value })
     }
 }
 
@@ -210,37 +276,38 @@ pub(crate) struct Item {
 #[derive(Debug)]
 pub(crate) struct Table {
     pub field: String,
+    /// None for the file's top table.
+    pub line: Option<usize>,
     pub entries: Vec<(String, Node)>,
 }
 
 impl Table {
     pub fn take(&mut self, reader: &Reader, name: &str, found: &mut Findings) -> Option<Item> {
-        let item = self.take_optional(name);
+        let item = self.take_optional(reader, name);
         if item.is_none() {
             // The table's own line: the field has none.
             let mut finding = reader.finding(&join(&self.field, name), "is missing".into());
-            finding.line = reader.lines.get(&self.field).copied();
+            finding.line = self.line;
             found.add(finding);
         }
         item
     }
 
-    pub fn take_optional(&mut self, name: &str) -> Option<Item> {
+    pub fn take_optional(&mut self, reader: &Reader, name: &str) -> Option<Item> {
         let at = self.entries.iter().position(|(key, _)| key == name)?;
-        Some(Item {
-            field: join(&self.field, name),
-            node: self.entries.remove(at).1,
-        })
+        let node = self.entries.swap_remove(at).1;
+        Some(reader.item(join(&self.field, name), node))
     }
 
     /// Refuses every field that wasn't taken. Its name is the file's own text, so only its place is
     /// given.
-    pub fn finish(self, reader: &Reader, found: &mut Findings) {
-        for (name, _) in self.entries {
-            let line = reader.lines.get(&join(&self.field, &name)).copied();
+    pub fn finish(mut self, reader: &Reader, found: &mut Findings) {
+        self.entries.sort_by_key(|(_, node)| node.line);
+        for (_, node) in self.entries {
             found.add(Finding {
-                file: Some(reader.file.into()),
-                line,
+                file: Some(reader.0.borrow().file.into()),
+                nth: None,
+                line: Some(node.line),
                 field: (!self.field.is_empty()).then(|| self.field.clone()),
                 message: "has a field the format doesn't know".into(),
             });
@@ -248,18 +315,19 @@ impl Table {
     }
 }
 
-/// Reads values, and says what is wrong with one and where.
+/// The line of every field that was read, for what is said about the file later.
 #[derive(Debug, Clone)]
-pub(crate) struct Reader {
+pub(crate) struct Places {
     file: &'static str,
     lines: BTreeMap<String, usize>,
 }
 
-impl Reader {
+impl Places {
     pub fn finding(&self, field: &str, message: String) -> Finding {
         Finding {
             file: Some(self.file.into()),
-            line: self.lines.get(field).copied(),
+            nth: None,
+            line: self.line(field),
             field: Some(field.into()),
             message,
         }
@@ -269,10 +337,41 @@ impl Reader {
         found.add(self.finding(field, message.into()));
     }
 
+    pub fn line(&self, field: &str) -> Option<usize> {
+        self.lines.get(field).copied()
+    }
+}
+
+/// Reads values, and says what is wrong with one and where. It notes the line of each field it
+/// comes to. Those are the format's own fields and lists of at most [`MOST_ENTRIES`], so their names
+/// are short, and there are never more of them than values in the file.
+#[derive(Debug)]
+pub(crate) struct Reader(RefCell<Places>);
+
+impl Reader {
+    pub fn into_places(self) -> Places {
+        self.0.into_inner()
+    }
+
+    pub fn item(&self, field: String, node: Node) -> Item {
+        let mut places = self.0.borrow_mut();
+        places.lines.insert(field.clone(), node.line);
+        Item { field, node }
+    }
+
+    pub fn finding(&self, field: &str, message: String) -> Finding {
+        self.0.borrow().finding(field, message)
+    }
+
+    pub fn refuse(&self, field: &str, message: impl Into<String>, found: &mut Findings) {
+        self.0.borrow().refuse(field, message, found);
+    }
+
     pub fn table(&self, item: Item, found: &mut Findings) -> Option<Table> {
-        if let Node::Table(entries) = item.node {
+        if let Value::Table(entries) = item.node.value {
             return Some(Table {
                 field: item.field,
+                line: Some(item.node.line),
                 entries,
             });
         }
@@ -281,7 +380,7 @@ impl Reader {
     }
 
     pub fn list(&self, item: Item, found: &mut Findings) -> Option<Vec<Item>> {
-        let Node::List(nodes) = item.node else {
+        let Value::List(nodes) = item.node.value else {
             self.refuse(&item.field, "must be a list", found);
             return None;
         };
@@ -290,15 +389,12 @@ impl Reader {
             self.refuse(&item.field, message, found);
             return None;
         }
-        let item = |(at, node)| Item {
-            field: format!("{}[{at}]", item.field),
-            node,
-        };
+        let item = |(at, node)| self.item(format!("{}[{at}]", item.field), node);
         Some(nodes.into_iter().enumerate().map(item).collect())
     }
 
     pub fn bool(&self, item: Item, found: &mut Findings) -> Option<bool> {
-        if let Node::Bool(value) = item.node {
+        if let Value::Bool(value) = item.node.value {
             return Some(value);
         }
         self.refuse(&item.field, "must be true or false", found);
@@ -308,7 +404,7 @@ impl Reader {
     /// One line of text for people: not blank, no character that isn't allowed, and nothing that
     /// could end or start a comment in `AGENTS.md`.
     pub fn line(&self, item: Item, found: &mut Findings) -> Option<String> {
-        let Node::Text(text) = item.node else {
+        let Value::Text(text) = item.node.value else {
             self.refuse(&item.field, "must be text in quotes", found);
             return None;
         };
@@ -336,8 +432,8 @@ impl Reader {
         parse: impl Fn(&str) -> Option<T>,
         found: &mut Findings,
     ) -> Option<T> {
-        let parsed = match &item.node {
-            Node::Text(text) => parse(text),
+        let parsed = match &item.node.value {
+            Value::Text(text) => parse(text),
             _ => None,
         };
         if parsed.is_none() {

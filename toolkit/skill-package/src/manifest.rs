@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::finding::{Findings, Refused};
 use crate::forms::{SkillId, SkillVersion, is_word, path_problem};
-use crate::tree::{Document, Item, Node, Reader, Table};
+use crate::tree::{Document, Item, Places, Reader, Table, Value};
 use crate::{ENTRY_FILE, LICENSES_FILE, MANIFEST_FILE};
 
 const SKILL_ID: &str = "a skill's ID: 2 to 40 of `a-z 0-9 -`, starting with a letter, with no `--`, \
@@ -16,6 +16,7 @@ const VERSION: &str = "a version such as \"1.4.0\": three whole numbers from 0 t
                        extra zeros in front";
 const NAME: &str = "a name of 1 to 64 of `a-z 0-9 _`, starting with a letter";
 const OPERATION: &str = "the name of an operation, such as `studio.read`";
+// These two must never go down (see `crate::MOST_FILES`).
 const MOST_TAGS: usize = 8;
 const MOST_TAG_CHARS: usize = 40;
 
@@ -164,7 +165,7 @@ pub(crate) fn skill_version(
 /// A path of the right form. Whether the file is there is checked with the package.
 pub(crate) fn part_path(reader: &Reader, item: Item, found: &mut Findings) -> Option<String> {
     let field = item.field;
-    let Node::Text(path) = item.node else {
+    let Value::Text(path) = item.node.value else {
         reader.refuse(&field, "must be a file's path in quotes", found);
         return None;
     };
@@ -180,16 +181,19 @@ pub(crate) fn part_path(reader: &Reader, item: Item, found: &mut Findings) -> Op
 }
 
 /// Reads `skill.toml`. Its values are only checked against each other here, not against the files.
-/// The reader comes along because it knows the line of each field.
-pub(crate) fn read(text: &str) -> Result<(Manifest, Reader), Refused> {
+/// The places come along for what is said about a field later.
+pub(crate) fn read(text: &str) -> Result<(Manifest, Places), Refused> {
     let mut found = Findings::default();
     let (reader, top) = Document::from_toml(MANIFEST_FILE, text)?.open(&mut found)?;
     let manifest = manifest(&reader, top, &mut found);
     found.done()?;
-    Ok((
-        manifest.expect("a value that is missing has a finding"),
-        reader,
-    ))
+    let manifest = manifest.expect("a value that is missing has a finding");
+    // Only now is every entry of every list there, so an entry has its own number, and nothing
+    // seems missing that only couldn't be read.
+    let mut found = Findings::default();
+    agree(&reader, &manifest, &mut found);
+    found.done()?;
+    Ok((manifest, reader.into_places()))
 }
 
 fn manifest(r: &Reader, mut top: Table, f: &mut Findings) -> Option<Manifest> {
@@ -213,13 +217,13 @@ fn manifest(r: &Reader, mut top: Table, f: &mut Findings) -> Option<Manifest> {
     let conflicts = conflicts.and_then(|i| r.formed_list(i, SKILL_ID, SkillId::parse, f));
     let mentions = top.take(r, "mentions", f);
     let mentions = mentions.and_then(|i| r.formed_list(i, OPERATION, operation, f));
-    let tools = tables(r, top.take_optional("tools"), f, tool);
-    let skills = tables(r, top.take_optional("skills"), f, needed_skill);
+    let tools = tables(r, top.take_optional(r, "tools"), f, tool);
+    let skills = tables(r, top.take_optional(r, "skills"), f, needed_skill);
     let parts = top.take(r, "parts", f);
     let parts = tables(r, parts, f, part);
     top.finish(r, f);
 
-    let manifest = Manifest {
+    Some(Manifest {
         id: id?,
         version: version?,
         status: status?,
@@ -236,9 +240,7 @@ fn manifest(r: &Reader, mut top: Table, f: &mut Findings) -> Option<Manifest> {
         mentions: mentions?,
         skills: skills?,
         parts: parts?,
-    };
-    agree(r, &manifest, f);
-    Some(manifest)
+    })
 }
 
 fn operation(text: &str) -> Option<OperationName> {
@@ -297,9 +299,17 @@ fn tool(r: &Reader, table: &mut Table, f: &mut Findings) -> Option<SkillTool> {
         let field = item.field.clone();
         let mut seen = BTreeSet::new();
         let mut versions = Vec::new();
-        for item in r.list(item, f)? {
-            let version = match item.node {
-                Node::Whole(n) => u32::try_from(n)
+        let list = r.list(item, f)?;
+        if list.is_empty() {
+            r.refuse(
+                &field,
+                "must name at least one version it was tested with",
+                f,
+            );
+        }
+        for item in list {
+            let version = match item.node.value {
+                Value::Whole(n) => u32::try_from(n)
                     .ok()
                     .and_then(|n| OperationVersion::new(n).ok()),
                 _ => None,
@@ -311,13 +321,6 @@ fn tool(r: &Reader, table: &mut Table, f: &mut Findings) -> Option<SkillTool> {
                 }
                 None => r.refuse(&item.field, "must be a whole number from 1", f),
             }
-        }
-        if versions.is_empty() {
-            r.refuse(
-                &field,
-                "must name at least one version it was tested with",
-                f,
-            );
         }
         Some(versions)
     });
@@ -375,7 +378,7 @@ fn part(r: &Reader, table: &mut Table, f: &mut Findings) -> Option<Part> {
     })
 }
 
-/// Checks the fields against each other.
+/// Checks the fields against each other, once every one could be read.
 fn agree(r: &Reader, m: &Manifest, f: &mut Findings) {
     for (at, need) in m.optional.iter().enumerate() {
         if m.requires.contains(need) {

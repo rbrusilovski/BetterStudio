@@ -17,8 +17,11 @@ betterstudio skills check path/to/package
 | The token estimate | `tokens::count` | It can be too low |
 
 - **Use the bytes in the `Package`,** not the files again. They are the ones that were checked.
-- **An error never repeats what a package or lock file says,** only where it is wrong. Keep it so: `tests/bad_packages.rs` puts a marker in the bad values and looks for it in every message.
+- **An error never repeats what a package or lock file says,** only where it is wrong. The one exception is a file's path of the allowed form, marked as the package's own. A file with any other name is given by its number ([the format page](../../docs/survey/2B-skill-format/README.md#filled-in-with-the-code) says how to find it). Keep it so: `tests/bad_packages.rs` puts a marker in the bad values and names, and looks for it in every message.
+- **A newer format always says "update BetterStudio",** whatever else is in the folder.
+- **No limit of the form may go down.** What a new version must keep to is in `Package::check`, and can change.
+- **Memory:** a 64 KB `skill.toml` made to be costly takes at most about 42 MB while it is read, nearly all of it in the `toml` crate. `tests/memory.rs` measures it.
 - **What it leaves to its callers:** reading the lock file inside the project, whether a person approved the package, whether skills fit together (needs, conflicts, circles), and naming the changed file of an installed copy, which needs the list kept beside the copy.
-- **Someone who can write in the folder while it is read** can swap a file for a link between the look and the reading. The text read is then checked like any other, so a copy that must match a checksum can't be fooled.
+- **Someone who can write in the folder while it is read** can swap one of its folders for a link between the look and the reading. The text read is then checked like any other, so a copy that must match a checksum can't be fooled.
 
 The fixtures are in [`fixtures/skills`](../../fixtures/skills/README.md). `src/unicode.rs` is Unicode 15.1's list of the characters a package may not hold. It stays at that version, because a newer one would let in a package that an older BetterStudio refuses.

@@ -6,11 +6,11 @@ use crate::finding::{Finding, Findings, Reason, Refused};
 use crate::forms::{SkillId, SkillVersion, is_sha256};
 use crate::manifest::skill_version;
 use crate::package::Package;
-use crate::tree::{Document, Item, Reader, Table};
+use crate::tree::{Document, Reader, Table};
 
 /// The lock file's name, in the project's main folder.
 pub const LOCK_FILE: &str = "betterstudio.lock.json";
-/// The largest lock file, in bytes.
+/// The largest lock file, in bytes. It must never go down (see [`MOST_FILES`](crate::MOST_FILES)).
 pub const MOST_LOCK_BYTES: usize = 1024 * 1024;
 
 /// A project's lock file. Its `Err` is always about the whole file: none of it may be used.
@@ -87,11 +87,13 @@ impl LockFile {
         for (at, (id, node)) in skills.into_iter().flat_map(|s| s.entries).enumerate() {
             let Some(id) = SkillId::parse(&id) else {
                 let message = format!("entry {}, counted from 0, isn't under a skill's ID", at);
-                reader.refuse("skills", message, &mut found);
+                let mut finding = reader.finding("skills", message);
+                finding.line = Some(node.line);
+                found.add(finding);
                 continue;
             };
-            let field = format!("skills.{id}");
-            let table = reader.table(Item { field, node }, &mut found);
+            let item = reader.item(format!("skills.{id}"), node);
+            let table = reader.table(item, &mut found);
             if let Some(locked) = table.and_then(|table| locked(&reader, table, &mut found)) {
                 file.skills.insert(id, locked);
             }
@@ -104,6 +106,7 @@ impl LockFile {
 fn whole(line: Option<usize>, message: String) -> Refused {
     let finding = Finding {
         file: Some(LOCK_FILE.into()),
+        nth: None,
         line,
         field: None,
         message,
@@ -113,7 +116,7 @@ fn whole(line: Option<usize>, message: String) -> Refused {
 
 fn locked(r: &Reader, mut table: Table, f: &mut Findings) -> Option<Locked> {
     let current = pin(r, &mut table, f);
-    let previous = match table.take_optional("previous") {
+    let previous = match table.take_optional(r, "previous") {
         None => Some(None),
         Some(item) => r.table(item, f).and_then(|mut table| {
             let previous = pin(r, &mut table, f);

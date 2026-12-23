@@ -50,6 +50,54 @@ pub(crate) fn check_laid_out(path: &str, text: &str, found: &mut Findings) {
     );
 }
 
+/// The lines of a Markdown page that a reader sees as its text, with their numbers from 1: none of a
+/// fenced code block or of a comment that starts a line. In those, `## Steps` is no heading.
+pub(crate) fn lines_shown(page: &str) -> impl Iterator<Item = (usize, &str)> {
+    enum In {
+        Text,
+        Code(char, usize),
+        Comment,
+    }
+    let mut now = In::Text;
+    page.lines().enumerate().filter_map(move |(at, line)| {
+        // Four spaces or more make it a line of something else.
+        let start = line.trim_start_matches(' ');
+        let start = if line.len() - start.len() < 4 {
+            start
+        } else {
+            ""
+        };
+        let mark = start.chars().next().unwrap_or(' ');
+        let marks = start.chars().take_while(|&c| c == mark).count();
+        match now {
+            In::Text => {
+                let after = &start[marks * mark.len_utf8()..];
+                if marks >= 3 && (mark == '~' || mark == '`' && !after.contains('`')) {
+                    now = In::Code(mark, marks);
+                } else if start.starts_with("<!--") {
+                    if !start.contains("-->") {
+                        now = In::Comment;
+                    }
+                } else {
+                    return Some((1 + at, line));
+                }
+            }
+            In::Code(opened, least) => {
+                let only_marks = start.trim_end().chars().all(|c| c == mark);
+                if mark == opened && marks >= least && only_marks {
+                    now = In::Text;
+                }
+            }
+            In::Comment => {
+                if line.contains("-->") {
+                    now = In::Text;
+                }
+            }
+        }
+        None
+    })
+}
+
 /// The line, from 1, that byte `at` of `text` is on.
 pub(crate) fn line_at(text: &str, at: usize) -> usize {
     let before = &text.as_bytes()[..at.min(text.len())];
@@ -59,6 +107,37 @@ pub(crate) fn line_at(text: &str, at: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_blocks_and_comments_arent_shown() {
+        let shown = |page| {
+            let lines: Vec<_> = lines_shown(page).map(|(at, _)| at).collect();
+            lines
+        };
+        for (page, lines) in [
+            ("a\nb", &[1, 2][..]),
+            ("a\n```\nx\n```\nb", &[1, 5]),
+            ("```lua\nx\n```\nb", &[4]),
+            ("~~~ a`b\n```\n~~~\nb", &[4]),
+            // Closed only by as many marks of the same kind, with nothing after them.
+            ("````\n```\n~~~~\n```` x\n`````  \nb", &[6]),
+            ("  ```\nx\n   ```\nb", &[4]),
+            ("a\n    ```\nb", &[1, 2, 3]),
+            // Never closed: the rest is code.
+            ("a\n```\nb\nc", &[1]),
+            // Code within a line.
+            ("```x``` a\nb", &[1, 2]),
+            ("``\nb", &[1, 2]),
+            ("<!-- a\nb\nc --> d\ne", &[4]),
+            ("<!-- a -->\nb", &[2]),
+            ("a `<!--`\nb", &[1, 2]),
+            ("<!--\n```\n-->\nb", &[4]),
+            ("```\n<!--\n```\nb", &[4]),
+            ("", &[]),
+        ] {
+            assert_eq!(shown(page), lines, "{page:?}");
+        }
+    }
 
     #[test]
     fn the_table_is_in_order_and_doesnt_overlap() {

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SkillCheckReport",
-  "description": "What `betterstudio skills check --json` prints for a good package (roadmap 2B, decision 0019). It\nholds none of the package's own text but its ID, version and paths, because no person has\napproved the package.",
+  "description": "What `betterstudio skills check --json` prints for a good package (roadmap 2B, decision 0019). It\nholds none of the package's own text but its ID and version, because no person has approved the\npackage. Its parts are given by their place in `skill.toml`.",
   "type": "object",
   "properties": {
     "id": {
@@ -9,7 +9,7 @@
       "type": "string"
     },
     "notes": {
-      "description": "What is worth knowing but no reason to refuse it.",
+      "description": "What is worth knowing but no reason to refuse it: all of it, however much there is.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/SkillNote"
@@ -79,19 +79,28 @@
       "description": "One part of a checked skill package.",
       "type": "object",
       "properties": {
+        "field": {
+          "description": "Its entry in `skill.toml`, such as `parts[2]`. The first is 0.",
+          "type": "string"
+        },
         "kind": {
           "description": "Its kind, such as `workflow`.",
           "type": "string"
+        },
+        "line": {
+          "description": "The line of `skill.toml` that entry starts on, from 1.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
         },
         "most_tokens": {
           "description": "The most a part of its kind may have.",
           "type": "integer",
           "format": "uint",
           "minimum": 0
-        },
-        "path": {
-          "description": "Its path in the package.",
-          "type": "string"
         },
         "tokens": {
           "description": "About how many tokens it is. The estimate can be too low (0019 rule 8).",
@@ -101,7 +110,7 @@
         }
       },
       "required": [
-        "path",
+        "field",
         "kind",
         "tokens",
         "most_tokens"

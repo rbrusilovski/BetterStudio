@@ -6,8 +6,9 @@ use crate::LICENSES_FILE;
 use crate::finding::{Findings, Refused};
 use crate::forms::SkillId;
 use crate::manifest::{Manifest, PartKind, part_path, skill_id};
-use crate::tree::{Document, Reader, Table};
+use crate::tree::{Document, Places, Reader, Table};
 
+// These two must never go down (see `crate::MOST_FILES`).
 const MOST_LINK_CHARS: usize = 300;
 const MOST_LICENSE_CHARS: usize = 64;
 
@@ -28,8 +29,9 @@ pub struct Source {
     pub notice: Option<String>,
 }
 
-/// Reads `licenses.json` and checks it against the parts.
-pub(crate) fn read(text: &str, manifest: &Manifest) -> Result<Vec<Source>, Refused> {
+/// Reads `licenses.json` and checks it against the parts. The places come along for what is said
+/// about a field later.
+pub(crate) fn read(text: &str, manifest: &Manifest) -> Result<(Vec<Source>, Places), Refused> {
     let mut found = Findings::default();
     let (reader, mut top) = Document::from_json(LICENSES_FILE, text)?.open(&mut found)?;
     let list = top.take(&reader, "sources", &mut found);
@@ -53,7 +55,7 @@ pub(crate) fn read(text: &str, manifest: &Manifest) -> Result<Vec<Source>, Refus
         }
     }
     found.done()?;
-    Ok(sources)
+    Ok((sources, reader.into_places()))
 }
 
 fn source(r: &Reader, table: &mut Table, f: &mut Findings) -> Option<Source> {
@@ -87,7 +89,7 @@ fn source(r: &Reader, table: &mut Table, f: &mut Findings) -> Option<Source> {
         r.formed(item, &form, parse, f)
     });
     let credit = table.take(r, "credit", f).and_then(|i| r.line(i, f));
-    let notice = match table.take_optional("notice") {
+    let notice = match table.take_optional(r, "notice") {
         None => Some(None),
         Some(item) => part_path(r, item, f).map(Some),
     };

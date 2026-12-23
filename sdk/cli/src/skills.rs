@@ -28,11 +28,15 @@ fn report(args: &SkillsCheckArgs) -> Result<SkillCheckReport, Refused> {
     let package = Package::read_folder(&args.folder)?;
     let notes = package.check(&betterstudio_core::daemon::registry().list())?;
     let manifest = package.manifest();
-    let parts = manifest.parts.iter().map(|part| SkillPartReport {
-        path: part.path.clone(),
-        kind: part.kind.word().into(),
-        tokens: tokens::count(package.text(&part.path).unwrap_or_default()),
-        most_tokens: part.kind.most_tokens(),
+    let parts = manifest.parts.iter().enumerate().map(|(at, part)| {
+        let field = format!("parts[{at}]");
+        SkillPartReport {
+            line: package.line(&field),
+            field,
+            kind: part.kind.word().into(),
+            tokens: tokens::count(package.text(&part.path).unwrap_or_default()),
+            most_tokens: part.kind.most_tokens(),
+        }
     });
     let notes = notes.into_iter().map(|note| SkillNote {
         file: note.file,
@@ -65,14 +69,20 @@ fn human(report: &SkillCheckReport) -> String {
         report.id, report.version, report.sha256
     );
     for part in &report.parts {
+        let line = part.line.map(|line| format!(", line {line}"));
         text.push_str(&format!(
-            "  {} ({}): about {} of {} tokens\n",
-            part.path, part.kind, part.tokens, part.most_tokens
+            "  `{}`{} ({}): about {} of {} tokens\n",
+            part.field,
+            line.unwrap_or_default(),
+            part.kind,
+            part.tokens,
+            part.most_tokens
         ));
     }
     for note in &report.notes {
         let note = Finding {
             file: note.file.clone(),
+            nth: None,
             line: note.line,
             field: note.field.clone(),
             message: note.message.clone(),

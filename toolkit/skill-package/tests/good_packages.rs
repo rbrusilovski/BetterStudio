@@ -145,7 +145,13 @@ fn any_change_gives_another_checksum() {
 #[test]
 fn empty_folders_are_ignored() {
     let copy = Copy::new();
-    for path in ["empty/in/empty", ".Odd Name"] {
+    for path in [
+        "empty/in/empty",
+        ".Odd Name",
+        // Windows may take it for the device.
+        if cfg!(windows) { "x" } else { "con" },
+        &format!("{0}/{0}", "x".repeat(100)),
+    ] {
         fs::create_dir_all(copy.path().join(path)).unwrap();
     }
     assert_eq!(
@@ -194,6 +200,34 @@ fn a_hundred_files_are_allowed() {
     copy.write("many/100.md", "Text.\n");
     let refused = copy.read().unwrap_err().to_string();
     assert_eq!(refused, "the package has more than 100 files");
+}
+
+/// Reading stays wider than the limits for a new version, so that those can change without making a
+/// version in a lock file unreadable.
+#[test]
+fn a_part_over_its_token_limit_is_still_read() {
+    let copy = Copy::new();
+    copy.write("knowledge/facts.csv", "x".repeat(64 * 1024));
+    copy.write("workflows/one.md", "\r\n".repeat(64 * 1024));
+    let package = copy.read().unwrap();
+    assert_eq!(package.text("workflows/one.md").unwrap().len(), 64 * 1024);
+    assert_eq!(copy.check().unwrap_err().findings.len(), 2);
+}
+
+/// None is left out, and the ones about tools come first.
+#[test]
+fn every_note_is_given() {
+    let copy = Copy::new();
+    let names: Vec<_> = (0..60).map(|n| format!("\"a.b{n}\"")).collect();
+    let names = format!("[\"studio.read\", {}]", names.join(", "));
+    copy.edit("skill.toml", "[\"studio.read\"]", &names);
+    let mut known = operations();
+    known.retain(|op| op.name.as_str() != "studio.look");
+    let notes = copy.read().unwrap().check(&known).unwrap();
+    assert_eq!(notes.len(), 1 + 2 * 60);
+    assert_eq!(notes[0].field.as_deref(), Some("tools[1].name"));
+    assert_eq!(notes[0].line, Some(22));
+    assert_eq!(notes[120].field.as_deref(), Some("mentions[60]"));
 }
 
 /// What is only reported: the skill can still be right on another BetterStudio.

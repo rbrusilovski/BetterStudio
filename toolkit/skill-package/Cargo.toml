@@ -14,5 +14,9 @@ serde_json.workspace = true
 # `skill.toml`, with the line of each value.
 toml.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# Opens a file without waiting, in case it was swapped for a pipe.
+rustix = { workspace = true, features = ["fs"] }
+
 [dev-dependencies]
 tempfile.workspace = true

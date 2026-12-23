@@ -8,8 +8,9 @@ use crate::ENTRY_FILE;
 use crate::finding::{Finding, Findings, Refused};
 use crate::manifest::PartKind;
 use crate::package::Package;
-use crate::text::line_at;
+use crate::text::{line_at, lines_shown};
 use crate::tokens;
+use crate::tree::Places;
 
 /// The most tokens in `use_when`.
 pub const USE_WHEN_TOKENS: usize = 40;
@@ -53,52 +54,46 @@ impl Package {
     /// `operations` is every operation this BetterStudio has.
     ///
     /// Gives what is worth knowing but no reason to refuse, such as a tool this BetterStudio doesn't
-    /// have. Don't refuse a version the lock file already names for any of this (the format page,
+    /// have. All of them are given, however many there are. Don't refuse a version the lock file already names for any of this (the format page,
     /// "Naming an operation").
     pub fn check(&self, operations: &[OperationDescriptor]) -> Result<Vec<Finding>, Refused> {
         let mut found = Findings::default();
-        let mut notes = Findings::default();
+        let mut notes = Vec::new();
         self.check_limits(&mut found);
         self.check_headings(&mut found);
-        self.check_names(operations, &mut found, &mut notes);
         self.check_tools(operations, &mut found, &mut notes);
+        self.check_names(operations, &mut found, &mut notes);
         self.note_unread_parts(&mut notes);
         found.done()?;
-        Ok(notes.into_list())
+        Ok(notes)
     }
 
     fn check_limits(&self, found: &mut Findings) {
         let m = self.manifest();
-        let mut limit = |field: String, text: &str, most: usize| {
+        let mut limit = |places: &Places, field: String, text: &str, most: usize| {
             if let Some(message) = over(text, most) {
-                self.places.refuse(&field, message, found);
+                places.refuse(&field, message, found);
             }
         };
-        limit("use_when".into(), &m.use_when, USE_WHEN_TOKENS);
-        limit("not_when".into(), &m.not_when, OUTLINE_TOKENS);
-        limit("description".into(), &m.description, OUTLINE_TOKENS);
-        limit("outputs".into(), &m.outputs, OUTLINE_TOKENS);
+        let places = &self.places;
+        limit(places, "use_when".into(), &m.use_when, USE_WHEN_TOKENS);
+        limit(places, "not_when".into(), &m.not_when, OUTLINE_TOKENS);
+        limit(places, "description".into(), &m.description, OUTLINE_TOKENS);
+        limit(places, "outputs".into(), &m.outputs, OUTLINE_TOKENS);
         for (at, part) in m.parts.iter().enumerate() {
             limit(
+                places,
                 format!("parts[{at}].summary"),
                 &part.summary,
                 SUMMARY_TOKENS,
             );
         }
         for (at, source) in self.sources().iter().enumerate() {
-            for (name, text, most) in [
-                ("title", &source.title, OUTLINE_TOKENS),
-                ("credit", &source.credit, CREDIT_TOKENS),
-            ] {
-                if let Some(message) = over(text, most) {
-                    found.add(Finding {
-                        file: Some(crate::LICENSES_FILE.into()),
-                        line: None,
-                        field: Some(format!("sources[{at}].{name}")),
-                        message,
-                    });
-                }
-            }
+            let places = &self.source_places;
+            let title = format!("sources[{at}].title");
+            limit(places, title, &source.title, OUTLINE_TOKENS);
+            let credit = format!("sources[{at}].credit");
+            limit(places, credit, &source.credit, CREDIT_TOKENS);
         }
         for part in &m.parts {
             let text = self.text(&part.path).unwrap_or_default();
@@ -113,11 +108,8 @@ impl Package {
         let mut last = 0;
         for heading in HEADINGS {
             let is_it = |line: &str| line.strip_prefix("## ").map(str::trim) == Some(heading);
-            let lines = page.lines().enumerate();
-            let at: Vec<_> = lines
-                .filter(|(_, line)| is_it(line))
-                .map(|(n, _)| n + 1)
-                .collect();
+            let hits = lines_shown(page).filter(|(_, line)| is_it(line));
+            let at: Vec<_> = hits.map(|(number, _)| number).collect();
             match at[..] {
                 [] => found.file(ENTRY_FILE, format!("has no heading `## {heading}`")),
                 [line] if line < last => {
@@ -143,7 +135,7 @@ impl Package {
         &self,
         operations: &[OperationDescriptor],
         found: &mut Findings,
-        notes: &mut Findings,
+        notes: &mut Vec<Finding>,
     ) {
         let m = self.manifest();
         let known: BTreeSet<_> = operations.iter().map(|op| op.name.as_str()).collect();
@@ -177,10 +169,11 @@ impl Package {
         for (at, name) in m.mentions.iter().enumerate() {
             let field = format!("mentions[{at}]");
             if !known.contains(name.as_str()) {
-                self.places.refuse(&field, UNKNOWN, notes);
+                notes.push(self.places.finding(&field, UNKNOWN.into()));
             }
             if !is_named(name.as_str()) {
-                self.places.refuse(&field, "isn't named in any part", notes);
+                let message = "isn't named in any part".into();
+                notes.push(self.places.finding(&field, message));
             }
         }
     }
@@ -190,7 +183,7 @@ impl Package {
         &self,
         operations: &[OperationDescriptor],
         found: &mut Findings,
-        notes: &mut Findings,
+        notes: &mut Vec<Finding>,
     ) {
         let m = self.manifest();
         for (at, tool) in m.tools.iter().enumerate() {
@@ -200,7 +193,7 @@ impl Package {
                 .filter(|op| op.name == tool.name)
                 .peekable();
             if here.peek().is_none() {
-                self.places.refuse(&field, UNKNOWN, notes);
+                notes.push(self.places.finding(&field, UNKNOWN.into()));
                 continue;
             }
             let mut tested = false;
@@ -252,19 +245,19 @@ impl Package {
             if !tested {
                 let message = "is a tool this BetterStudio has only in versions that aren't in `versions`, \
                                so its needs and changes weren't checked";
-                self.places.refuse(&field, message, notes);
+                notes.push(self.places.finding(&field, message.into()));
             }
         }
     }
 
-    fn note_unread_parts(&self, notes: &mut Findings) {
+    fn note_unread_parts(&self, notes: &mut Vec<Finding>) {
         let page = self.text(ENTRY_FILE).unwrap_or_default();
         for (at, part) in self.manifest().parts.iter().enumerate() {
             let read = matches!(part.kind, PartKind::Entry | PartKind::Notice);
             if !read && !page.contains(&part.path) {
                 let message = "isn't named in `SKILL.md`, so an agent may never read it";
-                self.places
-                    .refuse(&format!("parts[{at}].path"), message, notes);
+                let field = format!("parts[{at}].path");
+                notes.push(self.places.finding(&field, message.into()));
             }
         }
     }

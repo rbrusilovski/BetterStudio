@@ -11,8 +11,9 @@
 //!
 //! **Nothing here follows, runs or trusts a package.** A [`Refused`] names the file, the line and
 //! the field, but never repeats a value: until a person approves a package, none of its text may
-//! reach an agent (0019 rule 6), and an error is a way to reach one. The paths of its files, whose
-//! form is narrow, are the exception.
+//! reach an agent (0019 rule 6), and an error is a way to reach one. There is one exception, which
+//! the format page describes: a refusal may name a file whose path has the form a package allows,
+//! marked as the package's own name. Any other file is given by its number.
 
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
@@ -39,7 +40,7 @@ pub use check::{
     WORKFLOW_TOKENS,
 };
 pub use finding::{Finding, Reason, Refused};
-pub use folder::{MOST_FILES, MOST_INDEX_BYTES};
+pub use folder::{MOST_FILE_BYTES, MOST_FILES};
 pub use forms::{SkillId, SkillVersion};
 pub use licenses::Source;
 pub use lock::{LOCK_FILE, LockFile, Locked, MOST_LOCK_BYTES, Origin, Pin};

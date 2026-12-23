@@ -53,6 +53,15 @@ fn no_skills_and_skills_out_of_order_are_fine() {
     assert_eq!(LockFile::parse(text.as_bytes()).unwrap().skills.len(), 2);
 }
 
+#[test]
+fn a_lock_file_may_have_a_megabyte() {
+    let text = good();
+    let full = text.clone() + &" ".repeat(MOST_LOCK_BYTES - text.len());
+    assert!(LockFile::parse(full.as_bytes()).is_ok());
+    let refused = LockFile::parse((full + " ").as_bytes()).unwrap_err();
+    assert!(refused.to_string().contains("is over 1048576 bytes"));
+}
+
 /// Refuses the good file with one change, and returns what it said.
 fn refuse(from: &str, to: &str) -> String {
     let text = good();
@@ -110,7 +119,11 @@ fn a_wrong_value_refuses_the_whole_file_without_repeating_it() {
             "\"zqx\": 1, \"version\": \"1.3.0\"",
             "`skills.full-fixture.previous`: has a field",
         ),
-        ("\"skills\"", "\"zqx\": 1, \"skills\"", "json: has a field"),
+        (
+            "\"skills\"",
+            "\"zqx\": 1, \"skills\"",
+            "line 3: has a field",
+        ),
         (
             "\"version\": \"1.4.0\",",
             "",
@@ -135,6 +148,24 @@ fn a_wrong_value_refuses_the_whole_file_without_repeating_it() {
     ] {
         let shown = refuse(from, to);
         assert!(shown.contains(says), "{says}: {shown}");
+    }
+}
+
+#[test]
+fn every_wrong_value_has_its_line() {
+    for (from, to, line) in [
+        ("\"full-fixture\"", "\"../zqx\"", 4),
+        ("\"1.4.0\"", "7", 5),
+        ("\"1.3.0\"", "\"zqx\"", 9),
+        ("\"betterstudio\"", "\"zqx\"", 17),
+        ("\"version\": \"1.3.0\",", "", 8),
+        ("1.3.0", "1.4.0", 8),
+        ("\"skills\"", "\"zqx\": 1,\n\"skills\"", 3),
+    ] {
+        let shown = refuse(from, to);
+        let place = format!("betterstudio.lock.json, line {line}, ");
+        let place = place.trim_end_matches(", ");
+        assert!(shown.starts_with(place), "{to}, line {line}: {shown}");
     }
 }
 

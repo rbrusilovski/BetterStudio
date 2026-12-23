@@ -4,22 +4,24 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use crate::check::OTHER_TOKENS;
-use crate::finding::{Findings, Refused};
-use crate::forms::{MOST_PATH_CHARS, path_problem};
+use crate::finding::{Finding, Findings, Reason, Refused};
+use crate::forms::path_problem;
 use crate::text::line_at;
+use crate::tree::Document;
 use crate::{LICENSES_FILE, MANIFEST_FILE};
 
 /// The most files in a package.
+///
+/// This and every other limit that a read checks may go up and never down. A version that a lock
+/// file already names must stay readable, or its project loses the skill. What a new version must
+/// keep to, such as the token limits, is in [`Package::check`](crate::Package::check) instead, and
+/// can change.
 pub const MOST_FILES: usize = 100;
-/// The largest `skill.toml` and `licenses.json`, in bytes, with plain line endings.
-pub const MOST_INDEX_BYTES: usize = 64 * 1024;
-/// The largest part, in bytes. Not a limit of its own: a byte costs at least a third of a token, so
-/// a longer part is over every part's token limit. It must never go down, or a version that a lock
-/// file already names could no longer be read.
-const MOST_PART_BYTES: usize = 3 * OTHER_TOKENS;
+/// The largest file, in bytes, with plain line endings. It must never go down, and isn't worked out
+/// from the token limits, which can. A part at its token limit has at most 7,500 bytes today.
+pub const MOST_FILE_BYTES: usize = 64 * 1024;
 /// The most folders looked into. Empty ones are ignored, so without this a package could hold any
-/// number of them.
+/// number of them. It must never go down.
 const MOST_FOLDERS: usize = 1000;
 
 /// How line endings are read (0019 rule 4).
@@ -31,79 +33,164 @@ pub(crate) enum LineEndings {
     Copy,
 }
 
-/// The paths of the files in `folder`, sorted. Refuses it if one can't be in a package.
-pub(crate) fn list(folder: &Path) -> Result<Vec<String>, Refused> {
+/// The package's folder, without a slash or dot at the end, which would make the system follow a
+/// link. Refuses a link, and what isn't a folder.
+pub(crate) fn package_folder(folder: &Path) -> Result<PathBuf, Refused> {
     let mut found = Findings::default();
-    // Without a slash or dot at the end, which would make the system follow a link.
     let folder: PathBuf = folder.components().collect();
     match fs::symlink_metadata(&folder) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(meta) => {
-            found.folder(if meta.is_symlink() {
-                "the package's folder is a link: give the folder itself"
-            } else {
-                "a package is a folder, and this isn't one"
-            });
-            return Err(found.done().unwrap_err());
+        Ok(meta) if meta.is_dir() => return Ok(folder),
+        Ok(meta) if meta.is_symlink() => {
+            found.folder("the package's folder is a link: give the folder itself");
         }
+        Ok(_) => found.folder("a package is a folder, and this isn't one"),
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             found.folder("there is no such folder");
-            return Err(found.done().unwrap_err());
         }
         Err(err) => return Err(Refused::unreadable(None, &err)),
     }
-
-    let mut files = Vec::new();
-    let mut folders = 0;
-    let mut left = vec![(folder, String::new())];
-    'folders: while let Some((folder, path)) = left.pop() {
-        folders += 1;
-        if folders > MOST_FOLDERS {
-            found.folder(format!("the package has more than {MOST_FOLDERS} folders"));
-            break;
-        }
-        let unreadable =
-            |err: io::Error| Refused::unreadable((!path.is_empty()).then_some(path.as_str()), &err);
-        for entry in fs::read_dir(&folder).map_err(unreadable)? {
-            let entry = entry.map_err(unreadable)?;
-            let name = entry.file_name();
-            let shown = join(&path, &name.to_string_lossy());
-            let kind = entry.file_type().map_err(unreadable)?;
-            if kind.is_symlink() {
-                found.file(&shown, "is a link, and a package may have none");
-            } else if kind.is_dir() {
-                if name.to_str().is_none() || shown.chars().count() > MOST_PATH_CHARS {
-                    found.file(&shown, "is a folder whose path a package can't have");
-                } else {
-                    left.push((entry.path(), shown));
-                }
-            } else {
-                if files.len() == MOST_FILES {
-                    found.folder(format!("the package has more than {MOST_FILES} files"));
-                    break 'folders;
-                }
-                if !kind.is_file() {
-                    found.file(&shown, "isn't an ordinary file");
-                } else if name.to_str().is_none() {
-                    found.file(&shown, "has a name that isn't Unicode text");
-                } else if let Some(problem) = path_problem(&shown) {
-                    found.file(&shown, format!("can't be in a package: {problem}"));
-                }
-                files.push(shown);
-            }
-        }
-    }
-    found.done()?;
-    files.sort_unstable();
-    Ok(files)
+    Err(found.done().unwrap_err())
 }
 
-fn join(folder: &str, name: &str) -> String {
-    if folder.is_empty() {
-        name.into()
-    } else {
-        format!("{folder}/{name}")
+/// Refuses a package that says it was made for a newer BetterStudio. It comes before everything
+/// else, because what we would call broken may be right in the newer format. A file that can't be
+/// read or parsed says nothing here.
+pub(crate) fn refuse_newer(folder: &Path) -> Result<(), Refused> {
+    type Parse = fn(&'static str, &str) -> Result<Document, Refused>;
+    let files: [(_, Parse); 2] = [
+        (MANIFEST_FILE, Document::from_toml),
+        (LICENSES_FILE, Document::from_json),
+    ];
+    for (file, parse) in files {
+        let Ok(Some(bytes)) = read_at_most(&folder.join(file), 2 * MOST_FILE_BYTES) else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        let text = text.replace("\r\n", "\n");
+        if text.len() <= MOST_FILE_BYTES
+            && let Ok(document) = parse(file, &text)
+            && let Err(refused) = document.open(&mut Findings::default())
+            && refused.reason == Reason::NewerFormat
+        {
+            return Err(refused);
+        }
     }
+    Ok(())
+}
+
+/// The paths of the files in `folder`, sorted. Refuses it if one can't be in a package.
+pub(crate) fn list(folder: &Path) -> Result<Vec<String>, Refused> {
+    let mut files = files_in(folder)?;
+    // By the bytes of the whole path, as the checksum list has them.
+    files.sort_unstable();
+
+    let mut found = Findings::default();
+    let mut paths = Vec::new();
+    for (nth, (bytes, kind)) in files.into_iter().enumerate() {
+        let path = String::from_utf8(bytes);
+        let form = match &path {
+            Ok(path) => path_problem(path),
+            Err(_) => Some("its name isn't Unicode text"),
+        };
+        let mut problem = match (kind, form) {
+            (Kind::Link, _) => "is a link, and a package may have none".to_owned(),
+            (Kind::Other, _) => "isn't an ordinary file".to_owned(),
+            (Kind::File, Some(problem)) => format!("can't be in a package: {problem}"),
+            (Kind::File, None) => {
+                paths.extend(path);
+                continue;
+            }
+        };
+        let mut finding = Finding {
+            file: None,
+            nth: None,
+            line: None,
+            field: None,
+            message: String::new(),
+        };
+        match (path, form) {
+            (Ok(path), None) => finding.file = Some(path),
+            (path, _) => {
+                finding.nth = Some(1 + nth);
+                if let Ok(path) = path {
+                    problem.push_str(&format!(" ({})", shape(&path)));
+                }
+            }
+        }
+        finding.message = problem;
+        found.add(finding);
+    }
+    found.done()?;
+    Ok(paths)
+}
+
+/// What helps to find a path in the folder without repeating it: how long it is, and the first
+/// character that no path may have.
+fn shape(path: &str) -> String {
+    let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_./".contains(c);
+    let long = path.chars().count();
+    match path.chars().enumerate().find(|&(_, c)| !allowed(c)) {
+        Some((at, c)) => format!(
+            "the path has {long} characters, and number {} is U+{:04X}",
+            1 + at,
+            u32::from(c)
+        ),
+        None => format!("the path has {long} characters"),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    File,
+    Link,
+    Other,
+}
+
+/// Everything in the folder and below that isn't a folder, with the bytes of its path. Folders are
+/// only looked through, whatever they are called: an empty one is nothing.
+fn files_in(folder: &Path) -> Result<Vec<(Vec<u8>, Kind)>, Refused> {
+    let too_many = |what: String| {
+        let mut found = Findings::default();
+        found.folder(format!("the package has more than {what}"));
+        found.done().unwrap_err()
+    };
+    let mut files = Vec::new();
+    let mut folders = 0;
+    let mut left = vec![(folder.to_owned(), Vec::new())];
+    while let Some((folder, path)) = left.pop() {
+        let unreadable = |err: io::Error| Refused::unreadable(None, &err);
+        for entry in fs::read_dir(&folder).map_err(unreadable)? {
+            let entry = entry.map_err(unreadable)?;
+            let kind = entry.file_type().map_err(unreadable)?;
+            let mut path = path.clone();
+            if !path.is_empty() {
+                path.push(b'/');
+            }
+            path.extend(entry.file_name().as_encoded_bytes());
+            if kind.is_dir() {
+                folders += 1;
+                if folders > MOST_FOLDERS {
+                    return Err(too_many(format!("{MOST_FOLDERS} folders")));
+                }
+                left.push((entry.path(), path));
+                continue;
+            }
+            if files.len() == MOST_FILES {
+                return Err(too_many(format!("{MOST_FILES} files")));
+            }
+            let kind = if kind.is_symlink() {
+                Kind::Link
+            } else if kind.is_file() {
+                Kind::File
+            } else {
+                Kind::Other
+            };
+            files.push((path, kind));
+        }
+    }
+    Ok(files)
 }
 
 /// Reads one file that [`list`] gave, as text with plain line endings. None when it was refused,
@@ -114,13 +201,8 @@ pub(crate) fn read(
     endings: LineEndings,
     found: &mut Findings,
 ) -> Result<Option<String>, Refused> {
-    let most = if path == MANIFEST_FILE || path == LICENSES_FILE {
-        MOST_INDEX_BYTES
-    } else {
-        MOST_PART_BYTES
-    };
     // CRLF can take up to twice the room, and doesn't count.
-    let bytes = read_at_most(&folder.join(path), 2 * most)
+    let bytes = read_at_most(&folder.join(path), 2 * MOST_FILE_BYTES)
         .map_err(|err| Refused::unreadable(Some(path), &err))?;
     let text = bytes.map(String::from_utf8);
     let text = match text {
@@ -134,42 +216,61 @@ pub(crate) fn read(
             return Ok(None);
         }
         None => {
-            found.file(path, too_big(most));
+            found.file(path, too_big());
             return Ok(None);
         }
     };
     let Some(text) = plain_lines(path, text, endings, found) else {
         return Ok(None);
     };
-    if text.len() > most {
-        found.file(path, too_big(most));
+    if text.len() > MOST_FILE_BYTES {
+        found.file(path, too_big());
         return Ok(None);
     }
     Ok(Some(text))
 }
 
-fn too_big(most: usize) -> String {
-    if most == MOST_PART_BYTES {
-        format!("is over {most} bytes, which is more than any part's token limit allows")
-    } else {
-        format!("is over {most} bytes, the most it may have")
-    }
+fn too_big() -> String {
+    format!("is over {MOST_FILE_BYTES} bytes, the most a file may have")
 }
 
-/// The file's bytes, or none if there are more than `most`. Never waits: a pipe isn't opened.
+/// The file's bytes, or none if there are more than `most`. Refuses anything but an ordinary file,
+/// also when it was swapped for one since the folder was listed.
 fn read_at_most(path: &Path, most: usize) -> io::Result<Option<Vec<u8>>> {
-    let not_a_file = || io::Error::other("it is no longer an ordinary file");
-    // Looked at again, because it may have been swapped since the folder was listed.
+    let not_a_file = || io::Error::other("it isn't an ordinary file");
+    // Asked before opening too, because opening a device can already do something.
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(not_a_file());
     }
-    let file = File::open(path)?;
+    let file = open(path)?;
     if !file.metadata()?.is_file() {
         return Err(not_a_file());
     }
     let mut bytes = Vec::new();
     file.take(most as u64 + 1).read_to_end(&mut bytes)?;
     Ok((bytes.len() <= most).then_some(bytes))
+}
+
+/// Opens a file without following a link in its last part, and without waiting. A plain opening of
+/// a pipe waits until someone writes to it, which may be never.
+fn open(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        let flags = OFlags::NONBLOCK | OFlags::NOFOLLOW;
+        options.custom_flags(flags.bits().cast_signed());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Windows has no pipes in a folder, only links to follow.
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options.open(path)
 }
 
 fn plain_lines(
@@ -235,10 +336,7 @@ mod tests {
             ("a\n\rb", 2),
         ] {
             let err = plain(text, LineEndings::Folder).unwrap_err();
-            assert!(
-                err.starts_with(&format!("a.md, line {line}: ")),
-                "{text:?}: {err}"
-            );
+            assert!(err.contains(&format!(", line {line}: ")), "{text:?}: {err}");
         }
     }
 
@@ -246,5 +344,32 @@ mod tests {
     fn a_copy_may_have_no_carriage_return_at_all() {
         assert!(plain("a\r\nb\r\n", LineEndings::Copy).is_err());
         assert_eq!(plain("a\nb\n", LineEndings::Copy).unwrap(), "a\nb\n");
+    }
+
+    /// A swap can't be timed in a test, so each step is tried by itself.
+    #[cfg(unix)]
+    #[test]
+    fn opening_never_waits_or_follows_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pipe, link) = (dir.path().join("pipe"), dir.path().join("link"));
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        std::os::unix::fs::symlink("elsewhere", &link).unwrap();
+        fs::write(dir.path().join("elsewhere"), "text").unwrap();
+
+        // Nobody writes to the pipe, so an ordinary opening would never come back.
+        let (done, opened) = std::sync::mpsc::channel();
+        std::thread::spawn({
+            let pipe = pipe.clone();
+            move || done.send(open(&pipe).map(|file| file.metadata().unwrap().is_file()))
+        });
+        let opened = opened.recv_timeout(std::time::Duration::from_secs(20));
+        assert!(!opened.expect("it still waits").unwrap());
+        assert!(open(&link).is_err());
+        assert!(read_at_most(&pipe, 10).is_err());
+        assert!(read_at_most(&link, 10).is_err());
+        let read = |most| read_at_most(&dir.path().join("elsewhere"), most).unwrap();
+        assert_eq!(read(4).unwrap(), b"text");
+        assert_eq!(read(3), None);
     }
 }
