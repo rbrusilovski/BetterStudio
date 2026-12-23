@@ -29,7 +29,7 @@ A person runs these in a terminal. Agents have the lookup too, as `knowledge.loo
 
 | `status` | Means |
 |---|---|
-| `found` | It is there. `matches` has everything with exactly that name: a class and an enum, a property and an event, each form of a constructor. An inherited member names the class it is really on. What a global variable's type or an enum can do is found through it (`workspace.<member>`, `Enum.<name>:<method>`), and a service asked for on `game` is found as the class it is. |
+| `found` | It is there. `matches` has everything with exactly that name: a class and an enum, a property and an event, each form of a constructor. An inherited member names the class it is really on. What a global variable's type or an enum can do is found through it (`workspace.<member>`, `Enum.<name>:<method>`), and a service asked for on `game`, or on the settings object whose page names it, is found as the class it is. |
 | `several` | Members of several types have that name. Ask with the type in front. |
 | `misplaced` | The name is there, but not on that type. `elsewhere` says where (types, globals and members), and `on_subclasses` which classes below it do have it. |
 | `not_in_reference` | Not in Roblox's reference for this build. That is no proof that Studio lacks it. `close_names` are only spelled alike. |

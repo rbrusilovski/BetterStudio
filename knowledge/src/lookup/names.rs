@@ -30,6 +30,9 @@ const KINDS: [(&str, &str); 5] = [
 const ENUM: &str = "Enum";
 /// A class with this method gives out services.
 const GIVES_SERVICES: &str = "GetService";
+/// The class of the whole game. Its page doesn't list the services it gives out, and those of the
+/// other classes that do name theirs.
+const WHOLE_GAME: &str = "DataModel";
 /// Objects of a class with this method have children, which code can also reach by their names.
 const HAS_CHILDREN: &str = "FindFirstChild";
 /// Roblox's tag for a service.
@@ -72,6 +75,9 @@ pub(super) struct Names {
     variables: HashMap<At, String>,
     /// Classes tagged as services. Empty without engine data.
     services: HashSet<At>,
+    /// The services that each class with [`GIVES_SERVICES`] names on its page. Empty without engine
+    /// data.
+    given: HashMap<At, Vec<At>>,
     /// What each operator takes: left and right. Empty without engine data.
     operands: HashMap<At, (String, String)>,
     engine_data: bool,
@@ -234,6 +240,7 @@ impl Names {
             });
         }
         names.read_engine_data(snapshot)?;
+        names.read_given(snapshot)?;
         Ok(names)
     }
 
@@ -287,6 +294,51 @@ impl Names {
             self.parents.entry(class).or_default().extend(found);
         }
         Ok(())
+    }
+
+    /// Which services the pages of the classes that give services out name. Roblox's text writes a
+    /// class as `Class.Widget`, or `Class.Widget|other words`.
+    fn read_given(&mut self, snapshot: &Snapshot) -> Result<()> {
+        if self.services.is_empty() {
+            return Ok(());
+        }
+        for at in 0..self.all.len() {
+            if self.all[at].kind != "class" || !self.has(at, GIVES_SERVICES) {
+                continue;
+            }
+            let text: String = snapshot
+                .db()
+                .query_row(
+                    "SELECT coalesce(summary, '') || ' ' || coalesce(description, '')
+                     FROM symbol WHERE id = ?1",
+                    [&self.all[at].id],
+                    |row| row.get(0),
+                )
+                .map_err(unreadable)?;
+            let named: HashSet<&str> = text
+                .split("Class.")
+                .skip(1)
+                .filter_map(|rest| {
+                    rest.split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .next()
+                })
+                .collect();
+            let of = self.services.iter().copied();
+            let of = of.filter(|service| named.contains(self.all[*service].name.as_str()));
+            let of: Vec<At> = of.collect();
+            self.given.insert(at, of);
+        }
+        Ok(())
+    }
+
+    /// Whether the reference supports that `giver` gives `service` out: its page names it, or it is
+    /// the whole game's and no other page does.
+    fn gives(&self, giver: At, service: At) -> bool {
+        let names = |at: &At| self.given.get(at).is_some_and(|of| of.contains(&service));
+        names(&giver)
+            || (self.all[giver].name == WHOLE_GAME
+                && self.has(giver, GIVES_SERVICES)
+                && !self.given.keys().any(names))
     }
 
     pub fn get(&self, at: At) -> &Name {
@@ -430,6 +482,11 @@ impl Names {
             return Resolved::not_a_name("it holds control or invisible characters");
         }
         let text = asked.strip_suffix("()").unwrap_or(asked);
+        // Globals can be written with `Global.` in front, the variable `Enum` too.
+        let text = match text.strip_prefix("Global.") {
+            Some(rest) if rest.split_once('.').is_some_and(|(word, _)| word == ENUM) => rest,
+            _ => text,
+        };
         let mut readings = vec![Reading { kind: None, text }];
         if let Some((word, rest)) = text.split_once('.')
             && let Some((_, kind)) = KINDS.iter().find(|(name, _)| *name == word)
@@ -442,7 +499,8 @@ impl Names {
         }
         let hits = self.hits(&readings);
         if !hits.is_empty() {
-            return self.found(text, hits, self.same_as_a_variable(text));
+            let why = self.same_as_a_variable(text, &hits);
+            return self.found(text, hits, why);
         }
         let through = readings.iter().find_map(|reading| self.through(*reading));
         if let Some(resolved) = through {
@@ -476,8 +534,10 @@ impl Names {
             return self.missing_name(reading);
         }
         let used = |c: char| is_plain(c.encode_utf8(&mut [0; 4])) || self.letters.contains(&c);
+        // Only members have such characters, never a type.
         if reading.text.chars().all(used)
             && let Some((owner, sign, member)) = reading.split()
+            && is_plain(owner)
         {
             let named = self.short.get(member).into_iter().flatten();
             if named.clone().any(|at| self.all[*at].kind == "property") {
@@ -566,10 +626,16 @@ impl Names {
     }
 
     /// Says so when the type in `text` has the name of a global variable that is something else.
-    fn same_as_a_variable(&self, text: &str) -> Option<String> {
+    /// The word `Enum` in front of an enum isn't such a type.
+    fn same_as_a_variable(&self, text: &str, hits: &[Hit]) -> Option<String> {
         let (owner, _, _) = Reading { kind: None, text }.split()?;
         let of = self.variables.get(&self.variable(owner)?)?;
-        let kind = &self.all[*self.types(None, owner).first()?].kind;
+        let types = self.types(None, owner);
+        let on = hits.iter().find_map(|hit| {
+            let class = hit.inherited_by.unwrap_or(self.all[hit.at].owner);
+            (class != hit.at && types.contains(&class)).then_some(class)
+        })?;
+        let kind = &self.all[on].kind;
         (of != owner).then(|| {
             format!(
                 "Here `{owner}` is the {kind}. The global variable `{owner}` is of another type, \
@@ -701,8 +767,9 @@ impl Names {
             .with_elsewhere(first);
         }
         let classes = self.types(Some("class"), member);
-        if let Some(service) = classes.iter().find(|at| self.services.contains(at))
-            && let Some(giver) = owners.iter().find(|at| self.has(**at, GIVES_SERVICES))
+        let service = classes.iter().find(|at| self.services.contains(at));
+        if let Some(service) = service
+            && let Some(giver) = owners.iter().find(|at| self.gives(**at, *service))
         {
             elsewhere.retain(|at| at != service);
             let giver = &self.all[*giver].name;
@@ -731,6 +798,18 @@ impl Names {
             elsewhere.iter().copied().filter(below).collect()
         };
         elsewhere.retain(|at| !on_subclasses.contains(at));
+        if let Some(service) = service
+            && owners.iter().any(|at| self.has(*at, GIVES_SERVICES))
+        {
+            let mut givers: Vec<&str> = (self.given.iter())
+                .filter(|(_, of)| of.contains(service))
+                .map(|(at, _)| self.all[*at].name.as_str())
+                .collect();
+            givers.sort_unstable();
+            notes.extend(givers.first().map(|giver| {
+                format!("`{member}` is a service, but one that the reference puts under `{giver}`.")
+            }));
+        }
         // A name in code can be a child's, which no reference can list.
         if sign == '.'
             && (variable.is_some() || !classes.is_empty())
@@ -784,7 +863,8 @@ impl Names {
         format!(
             "`{owner}` is in it only as {}{more}, not as a {}.",
             some.join(", "),
-            kind.unwrap_or("type")
+            // What `Global.` is in front of needn't be a list of globals: a variable has members.
+            kind.filter(|kind| *kind != "global").unwrap_or("type")
         )
     }
 

@@ -207,7 +207,7 @@ fn show_match(text: &mut String, found: &Match) {
         }
     }
     for members in &found.members {
-        let kind = members.kind.replace('_', " ");
+        let kind = escape_invisible(&members.kind.replace('_', " "));
         line(&format!("{kind}: "), &members.names.join(", "));
     }
     if !found.children.is_empty() {

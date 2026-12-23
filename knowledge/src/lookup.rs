@@ -596,6 +596,8 @@ struct Stream {
     seen: usize,
     /// The first entry after what is shown.
     rest: Option<usize>,
+    /// Shows the first entry whatever the room.
+    first_is_free: bool,
 }
 
 impl Stream {
@@ -605,6 +607,7 @@ impl Stream {
             room,
             seen: 0,
             rest: None,
+            first_is_free: false,
         }
     }
 
@@ -615,11 +618,11 @@ impl Stream {
         if at < self.from || self.rest.is_some() {
             return false;
         }
-        if cost > self.room {
+        if cost > self.room && !(self.first_is_free && at == 0) {
             self.rest = Some(at);
             return false;
         }
-        self.room -= cost;
+        self.room = self.room.saturating_sub(cost);
         true
     }
 
@@ -727,7 +730,16 @@ impl Reference {
             .collect::<Result<_>>()?;
         let each = MOST_ALWAYS / facts.len().max(1);
         facts.iter_mut().for_each(|facts| facts.shorten(each));
-        let label = |list: &[At]| list.iter().map(|at| self.names.label(*at)).collect();
+        // The forms of one function have one name.
+        let label = |list: &[At]| {
+            let mut labels: Vec<String> = Vec::new();
+            for label in list.iter().map(|at| self.names.label(*at)) {
+                if !labels.contains(&label) {
+                    labels.push(label);
+                }
+            }
+            labels
+        };
         let on_all = ![Status::Found, Status::NotAName].contains(&resolved.status);
         let asked = asked.trim();
         let asked = if resolved.status == Status::NotAName {
@@ -799,9 +811,7 @@ impl Reference {
                  Studio lacks it."
             ),
             Status::CantTell => {
-                format!(
-                    "Whether Roblox has `{asked}` can't be told from {reference} on this computer."
-                )
+                format!("Whether Roblox has `{asked}` can't be told from {reference}.")
             }
             Status::NotAName => "This can't be read as a name, so nothing was looked up: ".into(),
         };
@@ -984,6 +994,8 @@ fn answer(draft: &Draft, room: Room) -> Answer {
     let mut children = Stream::new(room.from, room.children);
     let mut text = Stream::new(room.from, room.text);
     let mut places = Stream::new(room.from, room.places);
+    // Even beside many other names, it says one place where a misplaced name is.
+    places.first_is_free = room.only.is_none();
     let mut matches: Vec<Match> = Vec::new();
     for facts in &draft.facts {
         let mut shown = facts.shown.clone();

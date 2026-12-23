@@ -249,7 +249,7 @@ properties:
     tags: []
   - name: yard
     summary: ''
-    type: Foreman
+    type: DataModel
     tags: []
   - name: oddments
     summary: ''
@@ -257,7 +257,7 @@ properties:
     tags: []
   - name: Enum
     summary: ''
-    type: Enums
+    type: Palettes
     tags: []
 functions:
   - name: whirr
@@ -273,7 +273,8 @@ functions:
 const FOREMAN: &str = "\
 name: Foreman
 type: class
-summary: ''
+summary: |
+  Has the keys to the Class.Kiln|kilns.
 inherits: []
 tags: []
 deprecation_message: ''
@@ -301,6 +302,28 @@ inherits:
 tags:
   - Service
   - Deprecated
+deprecation_message: ''
+";
+
+/// A service that no page names. The class with the name BetterStudio knows the whole game by
+/// gives it out.
+const LAMP: &str = "\
+name: Lamp
+type: class
+summary: ''
+inherits: []
+tags:
+  - Service
+deprecation_message: ''
+";
+
+const WHOLE_SHOP: &str = "\
+name: DataModel
+type: class
+summary: ''
+inherits:
+  - Foreman
+tags: []
 deprecation_message: ''
 ";
 
@@ -363,12 +386,14 @@ fn world() -> World {
         ("classes/Crowd", &crowd),
         ("classes/Foreman", FOREMAN),
         ("classes/Kiln", KILN),
+        ("classes/Lamp", LAMP),
+        ("classes/DataModel", WHOLE_SHOP),
         ("datatypes/Enum", ONE_ENUM),
         (
-            "datatypes/Enums",
+            "datatypes/Palettes",
             &ONE_ENUM
-                .replace("Enum", "Enums")
-                .replace("ListTints", "ListEnums"),
+                .replace("Enum", "Palettes")
+                .replace("ListTints", "ListPalettes"),
         ),
         ("datatypes/Span", SPAN),
         ("libraries/bench", BENCH),
@@ -827,6 +852,10 @@ fn odd_input_is_refused_or_answered_plainly() {
         ("shop.Widget.Speed", "longer expression"),
         ("what does Widget.Speed do", "not questions or code"),
         ("Widget.Speed event", "not questions or code"),
+        ("how do I use Widget.Speed", "not questions or code"),
+        ("return Widget.Speed", "not questions or code"),
+        ("return Enum.Colour.Red", "not questions or code"),
+        ("(Widget.Speed", "not questions or code"),
         ("Widget.Speed = 0", "not questions or code"),
         // Near to a real name with a space in it.
         ("Sprocket.Rim Offset = 0", "not questions or code"),
@@ -1050,6 +1079,47 @@ fn many_names_at_once_stay_within_the_limit_too() {
 }
 
 #[test]
+fn many_misplaced_names_each_say_one_place_and_share_one_source() {
+    let shop = Shop::new();
+    let lookup = shop.look_up(&["Span.Name"; MOST_NAMES]);
+    assert_eq!(lookup.answers.len(), MOST_NAMES);
+    for answer in &lookup.answers {
+        assert_eq!(answer.status, Status::Misplaced);
+        assert_eq!(answer.elsewhere[0], "Gizmo.Name (property)");
+    }
+    assert_eq!(lookup.sources.len(), 1);
+    let source = &lookup.sources[0];
+    assert!(source.link.ends_with(ENGINE), "{source:?}");
+    // The written text's credit and the engine data's.
+    assert_eq!(source.credits.len(), 2, "{source:?}");
+    assert!(source.credits[1].starts_with("API data"), "{source:?}");
+    // It has none of the engine data once that is removed.
+    remove_engine_data(&shop.place).unwrap();
+    assert_eq!(shop.look_up(&["Nowhere"]).sources[0].credits.len(), 1);
+}
+
+#[test]
+fn fields_too_long_for_any_answer_are_named_and_left_out() {
+    let mut world = world();
+    let tags = "  - Tag that goes on and on about nothing much\n".repeat(900);
+    let long = format!("name: Vast\ntype: class\nsummary: ''\ninherits: []\ntags:\n{tags}");
+    world.put("docs", &format!("{ENGINE}/classes/Vast.yaml"), &long);
+    world.publish();
+    let dir = tempfile::tempdir().unwrap();
+    let place = Place::at(dir.path().join("knowledge")).unwrap();
+    world.fetch(&place).unwrap();
+    let lookup = look_up(&Reader::default().open(&place).unwrap(), &["Vast"]);
+    assert!(cost(&lookup) <= MOST_TOKENS, "{}", cost(&lookup));
+    assert_eq!(names(&lookup.answers[0]), ["Vast"]);
+    assert!(lookup.answers[0].matches[0].tags.is_empty());
+    let left_out = lookup.left_out.unwrap();
+    assert!(
+        left_out.contains("`tags` is too long to show"),
+        "{left_out}"
+    );
+}
+
+#[test]
 fn a_snapshot_from_other_commits_says_so() {
     let shop = Shop::new();
     assert!(!shop.open().is_up_to_date());
@@ -1209,6 +1279,10 @@ fn what_roblox_does_have_is_never_denied() {
             "Blueprint.Fix",
             "only as Widget.Blueprint (property), not as a type",
         ),
+        (
+            "Global.whirr.foo",
+            "`whirr` is in it only as whirr (function), not as a type",
+        ),
         ("Class.Span.Cut", "only as Span (datatype), not as a class"),
         ("oddments.Weight", "global variable of type `Heap`"),
         ("Global.oddments.Weight", "global variable of type `Heap`"),
@@ -1264,39 +1338,73 @@ fn what_every_enum_can_do_is_found_on_each_of_them() {
             answer.says
         );
     }
+    // With `Global.` it is only the variable, never the datatype.
+    let variable = shop.ask("Global.Enum");
+    assert_eq!(variable.matches.len(), 1);
+    assert_eq!(variable.matches[0].kind, "property");
     // `Enum` itself is the list of all of them.
-    let all = shop.ask("Enum:ListEnums");
-    assert_eq!(names(&all), ["Enums:ListEnums"]);
-    assert!(all.says.contains("of type `Enums`"), "{}", all.says);
+    let all = shop.ask("Enum:ListPalettes");
+    assert_eq!(names(&all), ["Palettes:ListPalettes"]);
+    assert!(all.says.contains("of type `Palettes`"), "{}", all.says);
+    // The datatype with the same name is said to be something else. In front of an enum the word
+    // is no such type.
+    let other = "The global variable `Enum` is of another type, `Palettes`";
     let one = shop.ask("Enum:ListTints");
-    assert!(
-        one.says
-            .contains("The global variable `Enum` is of another type, `Enums`"),
-        "{}",
-        one.says
-    );
+    assert!(one.says.contains(other), "{}", one.says);
+    for asked in ["Enum.Finish", "Enum.Colour", "Enum.Colour.Red"] {
+        let answer = shop.ask(asked);
+        assert_eq!(answer.status, Status::Found, "{asked}");
+        assert!(!answer.says.contains("variable"), "{}", answer.says);
+        // `Global.` in front changes nothing here either.
+        let global = shop.ask(&format!("Global.{asked}"));
+        assert_eq!(
+            (&global.matches, &global.says),
+            (&answer.matches, &answer.says)
+        );
+    }
 }
 
 #[test]
 fn a_service_asked_for_on_what_hands_it_out_is_known_as_a_class() {
     let shop = Shop::new();
-    for asked in ["yard.Kiln", "Foreman.Kiln"] {
+    for (asked, service, giver) in [
+        ("yard.Lamp", "Lamp", "DataModel"),
+        ("DataModel.Lamp", "Lamp", "DataModel"),
+        ("Foreman.Kiln", "Kiln", "Foreman"),
+    ] {
         let answer = shop.ask(asked);
         assert_eq!(answer.status, Status::Found, "{asked}: {}", answer.says);
-        assert_eq!(names(&answer), ["Kiln"]);
-        assert!(
-            answer
-                .says
-                .contains("`Kiln` is a service: a class of its own, not a member of `Foreman`"),
-            "{}",
-            answer.says
-        );
+        assert_eq!(names(&answer), [service]);
+        let said =
+            format!("`{service}` is a service: a class of its own, not a member of `{giver}`");
+        assert!(answer.says.contains(&said), "{}", answer.says);
     }
+    // Not from an object that the reference doesn't connect with it.
+    for (asked, service) in [
+        ("Foreman.Lamp", "Lamp (class)"),
+        ("Kiln.Lamp", "Lamp (class)"),
+        ("yard.Kiln", "Kiln (class)"),
+    ] {
+        let answer = shop.ask(asked);
+        assert_eq!(answer.status, Status::Misplaced, "{asked}: {}", answer.says);
+        assert_eq!(answer.elsewhere, [service], "{asked}");
+        assert!(!answer.says.contains("gives a script"), "{}", answer.says);
+    }
+    let kiln = shop.ask("yard.Kiln").says;
+    assert!(
+        kiln.contains("the reference puts under `Foreman`"),
+        "{kiln}"
+    );
     // Other names there can be a child's.
     let child = shop.ask("yard.Widget");
     assert_eq!(child.status, Status::Misplaced);
     assert_eq!(child.elsewhere, ["Widget (class)"]);
     assert!(child.says.contains("children by name"), "{}", child.says);
+    // Neither where objects have none, nor in a call.
+    for asked in ["gadget.Widget", "yard:Widget"] {
+        let says = shop.ask(asked).says;
+        assert!(!says.contains("children by name"), "{says}");
+    }
 }
 
 #[test]
@@ -1324,7 +1432,28 @@ fn a_checked_snapshot_is_kept_until_its_files_change() {
         let file = fs::File::options().write(true).open(file).unwrap();
         file.set_modified(time).unwrap();
     };
-    // What was written a moment ago isn't kept.
+    let list = shop.folder().join(MANIFEST);
+    // Changes the database but neither its size nor its time.
+    let good = fs::read(&file).unwrap();
+    let place = good.windows(12).position(|bytes| bytes == b"Widget.Speed");
+    let mut bad = good.clone();
+    bad[place.unwrap() + 7] = b'X';
+    let write = |bytes: &[u8], time| {
+        fs::write(&file, bytes).unwrap();
+        let handle = fs::File::options().write(true).open(&file).unwrap();
+        handle.set_modified(time).unwrap();
+    };
+    // What was written a moment ago isn't kept: the next change could have the same time.
+    for entry in fs::read_dir(shop.folder()).unwrap() {
+        write_time(&entry.unwrap().path(), 60);
+    }
+    write_time(&list, 0);
+    let time = fs::metadata(&file).unwrap().modified().unwrap();
+    assert_eq!(shop.ask("Widget.Speed").status, Status::Found);
+    write(&bad, time);
+    assert!(shop.reader.open(&shop.place).is_err());
+    write(&good, time);
+
     for entry in fs::read_dir(shop.folder()).unwrap() {
         write_time(&entry.unwrap().path(), 60);
     }
@@ -1332,14 +1461,7 @@ fn a_checked_snapshot_is_kept_until_its_files_change() {
     assert_eq!(shop.ask("Widget.Speed").status, Status::Found);
 
     // The same size and time: it isn't checked again, so this shows that it was kept.
-    let good = fs::read(&file).unwrap();
-    let mut bad = good.clone();
-    let place = good.windows(12).position(|bytes| bytes == b"Widget.Speed");
-    bad[place.unwrap() + 7] = b'X';
-    fs::write(&file, &bad).unwrap();
-    let handle = fs::File::options().write(true).open(&file).unwrap();
-    handle.set_modified(time).unwrap();
-    drop(handle);
+    write(&bad, time);
     shop.reader.open(&shop.place).unwrap();
     // A new time is enough to look again.
     write_time(&file, 30);
@@ -1392,5 +1514,52 @@ fn no_refusal_names_a_folder_of_this_computer() {
         assert!(!message.contains(['/', '\\']), "{what}: {message}");
         assert!(message.contains("knowledge fetch"), "{what}: {message}");
         assert!(reason.ends_with("snapshot") || reason.ends_with("folder"));
+    }
+}
+
+/// Decision 0006 rule 8: the daemon looks names up, and must never download. It uses only `error`,
+/// `lookup` and `place` (a test in the core checks that), so none of what those use may either.
+#[test]
+fn nothing_a_lookup_uses_can_download() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut seen = Vec::new();
+    let mut next = vec!["error".to_string(), "lookup".into(), "place".into()];
+    while let Some(module) = next.pop() {
+        if seen.contains(&module) {
+            continue;
+        }
+        let mut files = vec![src.join(format!("{module}.rs"))];
+        if let Ok(folder) = fs::read_dir(src.join(&module)) {
+            files.extend(folder.map(|entry| entry.unwrap().path()));
+        }
+        for file in files {
+            let text = fs::read_to_string(&file).unwrap();
+            // A file's own tests come last, and aren't in the daemon.
+            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+            let code = code
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"));
+            let code = code.collect::<Vec<_>>().join("\n");
+            for never in [
+                "std::net",
+                "process::Command",
+                "Curl",
+                "crate::{",
+                "crate as",
+            ] {
+                assert!(!code.contains(never), "{never} in {}", file.display());
+            }
+            let words = |rest: &str| {
+                let word = |c: char| c.is_alphanumeric() || c == '_';
+                rest.split(|c| !word(c)).next().unwrap().to_string()
+            };
+            next.extend(code.split("crate::").skip(1).map(words));
+        }
+        seen.push(module);
+    }
+    seen.sort();
+    assert!(seen.contains(&"store".to_string()), "{seen:?}");
+    for never in ["download", "fetch"] {
+        assert!(!seen.contains(&never.to_string()), "{never} in {seen:?}");
     }
 }
