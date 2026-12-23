@@ -1,0 +1,110 @@
+{
+ "step": "plates",
+ "place": "fixture-run-2e.rbxlx",
+ "studio": "0.751.0.7511598",
+ "os": "darwin",
+ "date": "2026-12-23T05:17:49.654Z",
+ "problems": [],
+ "result": {
+  "memory_edit": {
+   "ms": 82,
+   "value": {
+    "stopped_counting": true,
+    "held": 500
+   }
+  },
+  "start": "Game Started",
+  "memory_client": {
+   "ms": 81,
+   "value": {
+    "stopped_counting": false,
+    "held": 8
+   }
+  },
+  "plates": {
+   "ms": 232,
+   "value": {
+    "textures": {
+     "Nothing": {
+      "ok": false,
+      "waited": false,
+      "error": "AssetService:CreateSurfaceAppearance: No Content Maps provided",
+      "ms": 0.42
+     },
+     "OnlyEmissive": {
+      "ms": 0.19,
+      "NormalMap": "None",
+      "RoughnessMap": "None",
+      "MetalnessMap": "None",
+      "waited": false,
+      "EmissiveMask": "Object:same image",
+      "ok": true,
+      "ColorMap": "None"
+     },
+     "OnlyMetalness": {
+      "ms": 0.12,
+      "NormalMap": "None",
+      "RoughnessMap": "None",
+      "MetalnessMap": "Object:same image",
+      "waited": false,
+      "EmissiveMask": "None",
+      "ok": true,
+      "ColorMap": "None"
+     },
+     "OnlyRoughness": {
+      "ms": 0.06,
+      "NormalMap": "None",
+      "RoughnessMap": "Object:same image",
+      "MetalnessMap": "None",
+      "waited": false,
+      "EmissiveMask": "None",
+      "ok": true,
+      "ColorMap": "None"
+     },
+     "OnlyColor": {
+      "ms": 0.15,
+      "NormalMap": "None",
+      "RoughnessMap": "None",
+      "MetalnessMap": "None",
+      "waited": false,
+      "EmissiveMask": "None",
+      "ok": true,
+      "ColorMap": "Object:same image"
+     },
+     "OnlyNormal": {
+      "ms": 0.07,
+      "NormalMap": "Object:same image",
+      "RoughnessMap": "None",
+      "MetalnessMap": "None",
+      "waited": false,
+      "EmissiveMask": "None",
+      "ok": true,
+      "ColorMap": "None"
+     },
+     "All": {
+      "ms": 0.17,
+      "NormalMap": "Object:same image",
+      "RoughnessMap": "Object:same image",
+      "MetalnessMap": "Object:same image",
+      "waited": false,
+      "EmissiveMask": "None",
+      "ok": true,
+      "ColorMap": "Object:same image"
+     },
+     "Metal": {
+      "ms": 0.08,
+      "NormalMap": "None",
+      "RoughnessMap": "Object",
+      "MetalnessMap": "Object:same image",
+      "waited": false,
+      "EmissiveMask": "None",
+      "ok": true,
+      "ColorMap": "Object"
+     }
+    }
+   }
+  },
+  "picture": "4-playtest-plates-by-client.jpg",
+  "stop": "Game Stopped"
+ }
+}

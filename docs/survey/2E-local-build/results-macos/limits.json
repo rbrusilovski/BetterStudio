@@ -1,0 +1,362 @@
+{
+ "step": "limits",
+ "place": "fixture-run-2e.rbxlx",
+ "studio": "0.751.0.7511598",
+ "os": "darwin",
+ "date": "2026-12-23T05:21:28.047Z",
+ "problems": [],
+ "result": {
+  "meshes": {
+   "2,000 triangles": {
+    "ms": 628,
+    "value": {
+     "read_copy": {
+      "ok": true,
+      "waited": false,
+      "count": {
+       "vertices": 1065,
+       "triangles": 2000
+      },
+      "ms": 0.3
+     },
+     "payload_bytes": 77452,
+     "PreciseConvexDecomposition": {
+      "ok": true,
+      "waited": true,
+      "ms": 467.4
+     },
+     "Hull": {
+      "ok": true,
+      "waited": true,
+      "ms": 11.95
+     },
+     "read_linked_mesh": {
+      "vertices": 1065,
+      "triangles": 2000
+     },
+     "read_content": {
+      "ok": true,
+      "waited": true,
+      "count": {
+       "vertices": 1065,
+       "triangles": 2000
+      },
+      "ms": 15.93
+     },
+     "decode_ms": 0,
+     "vertices": 1065,
+     "Default": {
+      "ok": true,
+      "waited": true,
+      "ms": 33.23
+     },
+     "make_content": {
+      "ok": true,
+      "waited": true,
+      "ms": 16.08
+     },
+     "Box": {
+      "ok": true,
+      "waited": false,
+      "ms": 0.27
+     },
+     "triangles": 2000,
+     "build": {
+      "ok": true,
+      "waited": false,
+      "ms": 2.32
+     }
+    }
+   },
+   "20,000 triangles": {
+    "ms": 6432,
+    "value": {
+     "read_copy": {
+      "ok": true,
+      "waited": false,
+      "count": {
+       "vertices": 10201,
+       "triangles": 20000
+      },
+      "ms": 2.74
+     },
+     "payload_bytes": 755256,
+     "PreciseConvexDecomposition": {
+      "ok": true,
+      "waited": true,
+      "ms": 6100.23
+     },
+     "Hull": {
+      "ok": true,
+      "waited": true,
+      "ms": 76.39
+     },
+     "read_linked_mesh": {
+      "vertices": 10201,
+      "triangles": 20000
+     },
+     "read_content": {
+      "ok": true,
+      "waited": true,
+      "count": {
+       "vertices": 10201,
+       "triangles": 20000
+      },
+      "ms": 16.7
+     },
+     "decode_ms": 3,
+     "vertices": 10201,
+     "Default": {
+      "ok": true,
+      "waited": true,
+      "ms": 99.6
+     },
+     "make_content": {
+      "ok": true,
+      "waited": true,
+      "ms": 29.25
+     },
+     "Box": {
+      "ok": true,
+      "waited": false,
+      "ms": 0.79
+     },
+     "triangles": 20000,
+     "build": {
+      "ok": true,
+      "waited": false,
+      "ms": 14.96
+     }
+    }
+   },
+   "30,000 vertices": {
+    "ms": 4491,
+    "value": {
+     "read_copy": {
+      "ok": true,
+      "waited": false,
+      "count": {
+       "vertices": 30000,
+       "triangles": 10000
+      },
+      "ms": 3.4
+     },
+     "payload_bytes": 1440012,
+     "PreciseConvexDecomposition": {
+      "ok": true,
+      "waited": true,
+      "ms": 4200.22
+     },
+     "Hull": {
+      "ok": true,
+      "waited": true,
+      "ms": 63.38
+     },
+     "read_linked_mesh": {
+      "vertices": 30000,
+      "triangles": 10000
+     },
+     "read_content": {
+      "ok": true,
+      "waited": true,
+      "count": {
+       "vertices": 30000,
+       "triangles": 10000
+      },
+      "ms": 16.41
+     },
+     "decode_ms": 4,
+     "vertices": 30000,
+     "Default": {
+      "ok": true,
+      "waited": true,
+      "ms": 66.1
+     },
+     "make_content": {
+      "ok": true,
+      "waited": true,
+      "ms": 27.49
+     },
+     "Box": {
+      "ok": true,
+      "waited": false,
+      "ms": 0.97
+     },
+     "triangles": 10000,
+     "build": {
+      "ok": true,
+      "waited": false,
+      "ms": 9.57
+     }
+    }
+   },
+   "30,003 vertices": {
+    "ms": 4703,
+    "value": {
+     "read_copy": {
+      "ok": true,
+      "waited": false,
+      "count": {
+       "vertices": 0,
+       "triangles": 0
+      },
+      "ms": 5.58
+     },
+     "payload_bytes": 1440156,
+     "PreciseConvexDecomposition": {
+      "ok": true,
+      "waited": true,
+      "ms": 4416.11
+     },
+     "Hull": {
+      "ok": true,
+      "waited": true,
+      "ms": 60.87
+     },
+     "read_linked_mesh": {
+      "vertices": 30003,
+      "triangles": 10001
+     },
+     "read_content": {
+      "ok": true,
+      "waited": true,
+      "count": {
+       "vertices": 30003,
+       "triangles": 10001
+      },
+      "ms": 16.63
+     },
+     "decode_ms": 4,
+     "vertices": 30003,
+     "Default": {
+      "ok": true,
+      "waited": true,
+      "ms": 66.06
+     },
+     "make_content": {
+      "ok": true,
+      "waited": true,
+      "ms": 25.75
+     },
+     "Box": {
+      "ok": true,
+      "waited": false,
+      "ms": 1.11
+     },
+     "triangles": 10001,
+     "build": {
+      "ok": true,
+      "waited": false,
+      "ms": 10.54
+     }
+    }
+   },
+   "20,000 loose triangles": {
+    "ms": 14145,
+    "value": {
+     "read_copy": {
+      "ok": true,
+      "waited": false,
+      "count": {
+       "vertices": 0,
+       "triangles": 0
+      },
+      "ms": 8.41
+     },
+     "payload_bytes": 2880012,
+     "PreciseConvexDecomposition": {
+      "ok": true,
+      "waited": true,
+      "ms": 13599.87
+     },
+     "Hull": {
+      "ok": true,
+      "waited": true,
+      "ms": 207.85
+     },
+     "read_linked_mesh": {
+      "vertices": 60000,
+      "triangles": 20000
+     },
+     "read_content": {
+      "ok": true,
+      "waited": true,
+      "count": {
+       "vertices": 60000,
+       "triangles": 20000
+      },
+      "ms": 16.48
+     },
+     "decode_ms": 6,
+     "vertices": 60000,
+     "Default": {
+      "ok": true,
+      "waited": true,
+      "ms": 117.02
+     },
+     "make_content": {
+      "ok": true,
+      "waited": true,
+      "ms": 37.72
+     },
+     "Box": {
+      "ok": true,
+      "waited": false,
+      "ms": 1.68
+     },
+     "triangles": 20000,
+     "build": {
+      "ok": true,
+      "waited": false,
+      "ms": 21.48
+     }
+    }
+   },
+   "20,001 triangles": {
+    "ms": 85,
+    "value": {
+     "payload_bytes": 755312,
+     "build": {
+      "ok": false,
+      "waited": false,
+      "error": "Triangle count above limit",
+      "ms": 17.54
+     },
+     "decode_ms": 2
+    }
+   },
+   "60,001 vertices": {
+    "ms": 103,
+    "value": {
+     "payload_bytes": 2880056,
+     "build": {
+      "ok": false,
+      "waited": false,
+      "error": "Vertex count above limit",
+      "ms": 0.13
+     },
+     "decode_ms": 10
+    }
+   }
+  },
+  "payload": {
+   "3 MB": {
+    "ms": 99,
+    "value": {
+     "length": 3145728
+    }
+   },
+   "12 MB": {
+    "ms": 221,
+    "value": {
+     "length": 12582912
+    }
+   },
+   "16 MB": {
+    "ms": 15005,
+    "error": "MCP error -32001: Request timed out"
+   }
+  },
+  "studio_still_answers": true
+ }
+}

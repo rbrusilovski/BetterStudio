@@ -6,6 +6,7 @@
 ## list_roblox_studios
 {"studios":[{"id":"<studio-id>","mode":"Edit","name":"Place1","persistedToCloud":false,"state":"- Current Studio Mode: Edit\n- Available DataModels: Edit\n- Focused DataModel in the viewport: Edit"}]}
 Note: same studio_id as 0.2's post-restart session (failures/AB-recovery-preflight.json), so the throwaway place is still the one 0.2 used.
+Scrub note (2026-12-23): the Studio id was replaced with <studio-id> after this check. The match above was seen before that and can no longer be checked from this file.
 
 ## get_studio_state (studio_id <studio-id>)
 - Current Studio Mode: Edit

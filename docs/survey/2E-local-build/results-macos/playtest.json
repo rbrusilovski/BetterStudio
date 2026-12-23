@@ -1,0 +1,1039 @@
+{
+ "step": "playtest",
+ "place": "fixture-run-2e.rbxlx",
+ "studio": "0.751.0.7511598",
+ "os": "darwin",
+ "date": "2026-12-23T05:20:33.749Z",
+ "problems": [],
+ "result": {
+  "build": {
+   "ms": 373,
+   "value": {
+    "built": "Kept"
+   }
+  },
+  "edit": {
+   "ms": 260,
+   "value": {
+    "color": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      4,
+      100,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Box": {
+     "gap_y": 2,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      8,
+      100,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Box",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Default": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      0,
+      100,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Default",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "running": false,
+    "both": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "ColorMap": "Object 220,40,40",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      12,
+      100,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Hull": {
+     "gap_y": 2,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      -8,
+      100,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Hull",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "editable": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "ColorMap": "Object 220,40,40",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "triangles": 36,
+     "position": [
+      -12,
+      100,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "Object",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "client": true,
+    "content": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "ColorMap": "Object 220,40,40",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "triangles": 36,
+     "position": [
+      -4,
+      100,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "server": true
+   }
+  },
+  "picture_edit": "4-edit.jpg",
+  "start": "Game Started",
+  "built before, Server": {
+   "ms": 98,
+   "value": {
+    "color": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque Cannot convert non-forkable Runtime Content to Editable object.",
+     "triangles": "Cannot convert non-forkable Runtime Content to Editable object.",
+     "position": [
+      4,
+      100,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Box": {
+     "gap_y": 2,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque Cannot convert non-forkable Runtime Content to Editable object.",
+     "triangles": "Cannot convert non-forkable Runtime Content to Editable object.",
+     "position": [
+      8,
+      100,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Box",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Default": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque Cannot convert non-forkable Runtime Content to Editable object.",
+     "triangles": "Cannot convert non-forkable Runtime Content to Editable object.",
+     "position": [
+      0,
+      100,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Default",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "running": true,
+    "both": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "None Failed to load texture ",
+     "ColorMap": "None Failed to load texture ",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "None Failed to load texture ",
+     "MetalnessMap": "None Failed to load texture ",
+     "texture_pixel": "Opaque Cannot convert non-forkable Runtime Content to Editable object.",
+     "triangles": "Cannot convert non-forkable Runtime Content to Editable object.",
+     "position": [
+      12,
+      100,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Hull": {
+     "gap_y": 2,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque Cannot convert non-forkable Runtime Content to Editable object.",
+     "triangles": "Cannot convert non-forkable Runtime Content to Editable object.",
+     "position": [
+      -8,
+      100,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Hull",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "editable": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "None Failed to load texture ",
+     "ColorMap": "None Failed to load texture ",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "None Failed to load texture ",
+     "MetalnessMap": "None Failed to load texture ",
+     "triangles": "Failed to load mesh ",
+     "position": [
+      -12,
+      100,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "None",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "client": false,
+    "content": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "None Failed to load texture ",
+     "ColorMap": "None Failed to load texture ",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "None Failed to load texture ",
+     "MetalnessMap": "None Failed to load texture ",
+     "triangles": "Cannot convert non-forkable Runtime Content to Editable object.",
+     "position": [
+      -4,
+      100,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "server": true
+   }
+  },
+  "built before, Client": {
+   "ms": 99,
+   "value": {
+    "color": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque Cannot convert non-forkable Runtime Content to Editable object.",
+     "triangles": "Cannot convert non-forkable Runtime Content to Editable object.",
+     "position": [
+      4,
+      100,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Box": {
+     "gap_y": 2,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque Cannot convert non-forkable Runtime Content to Editable object.",
+     "triangles": "Cannot convert non-forkable Runtime Content to Editable object.",
+     "position": [
+      8,
+      100,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Box",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Default": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque Cannot convert non-forkable Runtime Content to Editable object.",
+     "triangles": "Cannot convert non-forkable Runtime Content to Editable object.",
+     "position": [
+      0,
+      100,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Default",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "running": true,
+    "both": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "None Failed to load texture ",
+     "ColorMap": "None Failed to load texture ",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "None Failed to load texture ",
+     "MetalnessMap": "None Failed to load texture ",
+     "texture_pixel": "Opaque Cannot convert non-forkable Runtime Content to Editable object.",
+     "triangles": "Cannot convert non-forkable Runtime Content to Editable object.",
+     "position": [
+      12,
+      100,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Hull": {
+     "gap_y": 2,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque Cannot convert non-forkable Runtime Content to Editable object.",
+     "triangles": "Cannot convert non-forkable Runtime Content to Editable object.",
+     "position": [
+      -8,
+      100,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Hull",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "editable": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "None Failed to load texture ",
+     "ColorMap": "None Failed to load texture ",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "None Failed to load texture ",
+     "MetalnessMap": "None Failed to load texture ",
+     "triangles": "Failed to load mesh ",
+     "position": [
+      -12,
+      100,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "None",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "client": true,
+    "content": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "None Failed to load texture ",
+     "ColorMap": "None Failed to load texture ",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "None Failed to load texture ",
+     "MetalnessMap": "None Failed to load texture ",
+     "triangles": "Cannot convert non-forkable Runtime Content to Editable object.",
+     "position": [
+      -4,
+      100,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "server": false
+   }
+  },
+  "picture_before": "4-playtest-built-before.jpg",
+  "server_build": {
+   "ms": 382,
+   "value": {
+    "built": "ByServer"
+   }
+  },
+  "built by the server, Client": {
+   "ms": 783,
+   "value": {
+    "color": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      4,
+      140,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Box": {
+     "gap_y": 2,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      8,
+      140,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Box",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Default": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      0,
+      140,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Default",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "running": true,
+    "both": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 255,0,255",
+     "ColorMap": "Object 255,0,255",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 255,0,255",
+     "MetalnessMap": "Object 255,0,255",
+     "texture_pixel": "Opaque Cannot convert non-forkable Runtime Content to Editable object.",
+     "triangles": 36,
+     "position": [
+      12,
+      140,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Hull": {
+     "gap_y": 2,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      -8,
+      140,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Hull",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "editable": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 255,0,255",
+     "ColorMap": "Object 255,0,255",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 255,0,255",
+     "MetalnessMap": "Object 255,0,255",
+     "triangles": 768,
+     "position": [
+      -12,
+      140,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "Object",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "client": true,
+    "content": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 255,0,255",
+     "ColorMap": "Object 255,0,255",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 255,0,255",
+     "MetalnessMap": "Object 255,0,255",
+     "triangles": 36,
+     "position": [
+      -4,
+      140,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "server": false
+   }
+  },
+  "picture_server": "4-playtest-built-by-server.jpg",
+  "client_build": {
+   "ms": 383,
+   "value": {
+    "built": "ByClient"
+   }
+  },
+  "built by the client, Client": {
+   "ms": 266,
+   "value": {
+    "color": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      4,
+      180,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Box": {
+     "gap_y": 2,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      8,
+      180,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Box",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Default": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      0,
+      180,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Default",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "running": true,
+    "both": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "ColorMap": "Object 220,40,40",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      12,
+      180,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Hull": {
+     "gap_y": 2,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      -8,
+      180,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Hull",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "editable": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "ColorMap": "Object 220,40,40",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "triangles": 36,
+     "position": [
+      -12,
+      180,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "Object",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "client": true,
+    "content": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "ColorMap": "Object 220,40,40",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "triangles": 36,
+     "position": [
+      -4,
+      180,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "server": false
+   }
+  },
+  "picture_client": "4-playtest-built-by-client.jpg",
+  "built by the client, Server": {
+   "ms": 82,
+   "value": {
+    "color": "missing",
+    "Box": "missing",
+    "Default": "missing",
+    "running": true,
+    "both": "missing",
+    "Hull": "missing",
+    "editable": "missing",
+    "client": false,
+    "content": "missing",
+    "server": true
+   }
+  },
+  "stop": "Game Stopped",
+  "edit_after": {
+   "ms": 266,
+   "value": {
+    "color": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      4,
+      100,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Box": {
+     "gap_y": 2,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      8,
+      100,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Box",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Default": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      0,
+      100,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Default",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "running": false,
+    "both": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "ColorMap": "Object 220,40,40",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      12,
+      100,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Hull": {
+     "gap_y": 2,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      -8,
+      100,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Hull",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "editable": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "ColorMap": "Object 220,40,40",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "triangles": 36,
+     "position": [
+      -12,
+      100,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "Object",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "client": true,
+    "content": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "ColorMap": "Object 220,40,40",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "triangles": 36,
+     "position": [
+      -4,
+      100,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "server": true
+   }
+  }
+ }
+}
