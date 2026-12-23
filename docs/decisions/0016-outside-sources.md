@@ -39,7 +39,7 @@ Other noes, and what would change them:
 ### What each yes allows
 
 - **Store:** a working copy of the text and code files in the named folders, on our machines. From row 3a, keep only the written parts, each member's name and the `STUDIO_VERSION` build. Anything committed here is public, so it counts as shipped.
-- **Ship:** short summaries of our own plus links, as the spec says. Also short code samples, changed or not, except from row 11. Row 14 ships whole, with its test and Studio build.
+- **Ship:** short summaries of our own plus links, as the spec says. Also short code samples, changed or not, except from row 11. Row 14 is ours, needs no credit and ships whole, with its date, test and Studio build. It comes from this repository and the evidence store.
 
 | # | Repository (branch) and folder | Last change | Credit |
 |---|---|---|---|
@@ -49,14 +49,13 @@ Other noes, and what would change them:
 | 11 | As named (`main`), `roblox*/` | 2026-12-11 | B, `Copyright (c) 2026 nonlooped` |
 | 12 | As named (`main`), `skills/` | 2026-12-02 | B, `Copyright (c) 2026 TabooHarmony` |
 | 13 | As named (`main`), `plugin/skills/`, `knowledge/` | 2026-10-12 | B, `Copyright (c) 2026 RobLe3` |
-| 14 | This repository and the evidence store | Per finding | None |
 
 Dates (UTC) are the folder's in rows 1 to 3a, the branch's elsewhere. Fetch from `https://codeload.github.com/<repository>/tar.gz/refs/heads/<branch>`.
 
 - **Credit A**, on each record, with no added terms or locks on the CC BY parts: `Based on "<title>" (<link to the file>) by Roblox Corporation, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changed by BetterStudio. Not endorsed by Roblox.` For row 3a, the title is `name`.
 - **Credit B**, in a notices file that ships with the product: the repository's link, the copyright line above, then the full MIT text from its license file.
 
-### Rules for 2D's importer
+**Rules for 2D's importer:**
 
 1. Skip any page that names its own license. A notice on an `index.md` covers its whole folder. The evidence file lists today's pages.
 2. Before each import, check the license fingerprints and that the README sentences quoted in the evidence file are still there. If anything changed, stop and ask.
