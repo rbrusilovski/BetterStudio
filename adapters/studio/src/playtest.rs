@@ -271,8 +271,9 @@ impl StudioAdapter {
         held: &Held<'_>,
         studio_id: &str,
     ) -> Result<(StudioDetails, Counted), Cut> {
+        let checks = self.check_can_play(held, studio_id);
         let place = self
-            .check_can_play(held, studio_id)
+            .unless_winding_down(studio_id, checks)
             .await
             .map_err(Cut::NotStarted)?;
         self.start_playtest(held, studio_id).await?;
@@ -288,14 +289,32 @@ impl StudioAdapter {
         &self,
         request: &RunTestsRequest,
     ) -> Result<(), OperationError> {
-        check_text("studio_id", &request.studio_id, 256)?;
-        self.check_tools().await?;
-        let studio = self.listed(&request.studio_id).await?;
-        let known = studio.answers && studio.state == InstanceState::Ready;
-        if known && !studio.has_fixture_copy_open() {
-            return Err(errors::not_a_fixture(&request.studio_id));
-        }
-        Ok(())
+        let studio_id = request.studio_id.as_str();
+        check_text("studio_id", studio_id, 256)?;
+        self.unless_winding_down(studio_id, async {
+            self.check_tools().await?;
+            let studio = self.listed(studio_id).await?;
+            let known = studio.answers && studio.state == InstanceState::Ready;
+            if known && !studio.has_fixture_copy_open() {
+                return Err(errors::not_a_fixture(studio_id));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// `checks`, unless the daemon is asked to stop first. They may be starting Studio's server,
+    /// which can take longer than a stopping daemon waits, and nothing has to be undone.
+    fn unless_winding_down<T>(
+        &self,
+        studio_id: &str,
+        checks: impl Future<Output = Result<T, OperationError>>,
+    ) -> impl Future<Output = Result<T, OperationError>> {
+        let cut_short = async {
+            self.winding_down().await;
+            Err(errors::tests_cut_short(studio_id))
+        };
+        self.connection().unless(cut_short, checks)
     }
 
     /// Refuses unless the tools are as built against, and Studio has a fixture copy open in Edit

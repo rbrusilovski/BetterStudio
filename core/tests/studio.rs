@@ -864,6 +864,39 @@ async fn conflict_report_instance_replaced() {
     }
 }
 
+/// Decision 0013 rule 4: a run that is still being checked starts nothing. A daemon asked to stop
+/// while Studio's server starts for that doesn't wait for it, and the caller gets its answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_a_daemon_asked_to_stop_as_a_run_starts_studios_server_answers_it() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let holder = tempfile::tempdir().unwrap();
+    let mut daemon = daemon_in_a_world(&address, "slow_start_ms=60000", &log, &holder).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut c = client(&address, &project, AccessLevel::ReadWrite).await;
+    let mut control = control(&address).await;
+    let run = async { call(&mut c, "studio.run_tests", json!({ "studio_id": STUDIO })).await };
+    let stop = async {
+        let deadline = Instant::now() + TIMEOUT;
+        while log.count("initialize") == 0 {
+            assert!(Instant::now() < deadline, "the server was never started");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let request = control.request("daemon.shutdown", 1, json!({}));
+        let result = control.call(&request).await.unwrap();
+        assert_eq!(result.status, Status::Succeeded, "{result:?}");
+    };
+    let (result, ()) = tokio::join!(run, stop);
+    assert_eq!(first_error(&result), ErrorCode::CapabilityUnavailable);
+    let details = result.errors[0].details.as_ref().unwrap();
+    assert_eq!(details["reason"], "daemon_stopping", "{result:?}");
+    assert_eq!(daemon.exited().await.code(), Some(0), "{}", daemon.stderr());
+    let stderr = daemon.stderr();
+    assert!(!stderr.contains("requests still running"), "{stderr}");
+    assert_eq!(log.count("asked to start"), 0);
+    all_fakes_gone(&log).await;
+}
+
 /// Decision 0013 rule 4: a daemon asked to stop while tests run ends them there and stops their
 /// playtest before it closes Studio's server, because afterwards nothing could.
 #[tokio::test(flavor = "multi_thread")]
