@@ -1,0 +1,127 @@
+{
+  "format": 1,
+  "repositories": [
+    {
+      "id": "creator-docs",
+      "name": "Roblox/creator-docs",
+      "branch": "main",
+      "commit": "09adc49c00d9de4b6f04a8fd1a7a327f57435b70",
+      "commit_date": "2026-12-22T10:07:51Z",
+      "files_sha256": "7dbffa6ee014a05342a08ecbd7dff8ca7d5b89a764e451b0e243255cbe2c4ef1",
+      "kind": "creator_docs",
+      "folders": ["content/en-us/"],
+      "skip": [
+        "content/en-us/education/",
+        "content/en-us/resources/battle-royale/",
+        "content/en-us/resources/npc-kit.md",
+        "content/en-us/resources/weapons-kit.md",
+        "content/en-us/resources/limited-use-license.md",
+        "content/en-us/resources/builder-font-license.md",
+        "content/en-us/reference/engine/README.md",
+        "content/en-us/reference/cloud/README.md"
+      ],
+      "reviewed_notices": [
+        "content/en-us/ai-data-sharing.md",
+        "content/en-us/learn/more/luau.md",
+        "content/en-us/resources/the-mystery-of-duvall-drive/construct-the-house.md"
+      ],
+      "copyright": ["2023 Roblox Corporation"],
+      "licenses": [
+        { "path": "LICENSE", "sha256": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411" },
+        { "path": "LICENSE-CODE", "sha256": "3b9daa1ab53f97deca19fe9abc9c54cde5619f59b1ad3aa2d6954eef3f578811" }
+      ],
+      "sentences": [
+        {
+          "path": "README.md",
+          "text": "For prose, this project uses the Creative Commons Attribution 4.0 International Public License."
+        },
+        { "path": "README.md", "text": "Code samples are available under the MIT License." },
+        {
+          "path": "README.md",
+          "text": "We provide these files so that you can view the source and use them in your own projects, but we **no longer** accept pull requests on the reference `.yaml` files."
+        },
+        {
+          "path": "content/en-us/reference/engine/README.md",
+          "text": "We provide the generated YAML files in these directories so that you can view the source or use them in your own projects."
+        }
+      ]
+    },
+    {
+      "id": "luau",
+      "name": "luau-lang/site",
+      "branch": "master",
+      "commit": "a7e2295add83030279627dfbc8ed7c1c2bbd1bd6",
+      "commit_date": "2026-12-18T23:47:25Z",
+      "files_sha256": "798acdfdc550f6737c151559b13f1b0c67d98831e9c9e634901565bca3d6789f",
+      "kind": "luau",
+      "folders": ["src/content/docs/"],
+      "reviewed_notices": ["src/content/docs/brand.mdx"],
+      "copyright": ["2019-2026 Roblox Corporation", "1994–2019 Lua.org, PUC-Rio."],
+      "also_credit": "Luau is a trademark of Roblox Corporation.",
+      "licenses": [
+        { "path": "LICENSE.md", "sha256": "c7c6f287cc2594eec205aac1a5561d2a9d12c375483aff6b32f379da99544f84" }
+      ]
+    },
+    {
+      "id": "roblox-studio-agent-plugin",
+      "name": "Roblox/roblox-studio-agent-plugin",
+      "branch": "main",
+      "commit": "57d72048b1d36da3621628dc280baa86e0c6b125",
+      "commit_date": "2026-11-10T01:49:41Z",
+      "files_sha256": "157eb9c0a420e99d8edfdd133d532d2f82553a73b99f4efe1219fc02343a22a9",
+      "kind": "roblox_skills",
+      "row": "10",
+      "folders": ["skills/"],
+      "copyright": ["2026 Roblox Corporation"],
+      "licenses": [
+        { "path": "LICENSE", "sha256": "3c3b42611c5d7039d77e8a1256bcb163a5cbb434ec80b8aaba07769aa2559087" }
+      ]
+    },
+    {
+      "id": "roblox-suite",
+      "name": "nonlooped/roblox-suite",
+      "branch": "main",
+      "commit": "dd9a1daa24519385a028c28784d264f1e92bd10a",
+      "commit_date": "2026-12-11T23:30:05Z",
+      "files_sha256": "06031bc2355369444dff04b72f7f6043c5ebf738cd95668e1e26c2d5435aed49",
+      "kind": "community_skills",
+      "row": "11",
+      "folders": ["roblox*/"],
+      "copyright": ["2026 nonlooped"],
+      "licenses": [
+        { "path": "LICENSE", "sha256": "1989f8c1227296830331eae9793a06515d236c7f745195f5ef5fcfc688386450" }
+      ]
+    },
+    {
+      "id": "roblox-brain",
+      "name": "TabooHarmony/roblox-brain",
+      "branch": "main",
+      "commit": "df19f2545ec5eae64022cf22754b0ee29d6b6aa9",
+      "commit_date": "2026-12-02T05:25:47Z",
+      "files_sha256": "2b3b0063f6791eb9c7921ab7a0b47d5bab35942bcc63f72d3f2f4c3aa96843b0",
+      "kind": "community_skills",
+      "row": "12",
+      "folders": ["skills/"],
+      "copyright": ["2026 TabooHarmony"],
+      "licenses": [
+        { "path": "LICENSE", "sha256": "741bf0a840b7c9ce7da19ad7b51a02d762c3ba82887e2da670204af10d1f9ff3" }
+      ]
+    },
+    {
+      "id": "cc-blender-skill",
+      "name": "RobLe3/cc-blender-skill",
+      "branch": "main",
+      "commit": "a2634b588e80265e796aa53f8ab178d75105c2af",
+      "commit_date": "2026-10-12T15:38:45Z",
+      "files_sha256": "468c7fb6c4802cf75bec3a62b4bd2d4a73e65f6d2218aec51361527c10b8db9a",
+      "kind": "community_skills",
+      "row": "13",
+      "folders": ["plugin/skills/", "knowledge/"],
+      "reviewed_notices": ["plugin/skills/text-to-blender/references/common-object-dimensions.md"],
+      "copyright": ["2026 RobLe3"],
+      "licenses": [
+        { "path": "LICENSE", "sha256": "53551803e298669de282d339c7e85ae64e6fbf370d07ca08105d8e0a2d2fbf3d" }
+      ]
+    }
+  ]
+}

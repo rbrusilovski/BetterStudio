@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KnowledgeLeaksReport",
+  "description": "What `betterstudio knowledge leaks --json` prints.",
+  "type": "object",
+  "properties": {
+    "clean": {
+      "description": "Whether nothing was found and nothing was missed: every file could be read, and the\nsnapshot is up to date and has its engine data. Never when there was nothing to look at.",
+      "type": "boolean"
+    },
+    "engine_data_compared": {
+      "description": "Whether engine data was compared too. Not when it was removed from the snapshot.",
+      "type": "boolean"
+    },
+    "leaks": {
+      "description": "What was found.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/KnowledgeLeak"
+      }
+    },
+    "looked_through": {
+      "description": "How many files, commit messages and inputs with words in them were looked through.",
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0
+    },
+    "not_looked_inside": {
+      "description": "What it couldn't read, such as pictures, archives and submodules. A person has to look.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "up_to_date": {
+      "description": "Whether the snapshot is what this BetterStudio would fetch now.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "clean",
+    "leaks",
+    "looked_through",
+    "not_looked_inside",
+    "engine_data_compared",
+    "up_to_date"
+  ],
+  "$defs": {
+    "KnowledgeLeak": {
+      "description": "One place `betterstudio knowledge leaks` found copied text. It never holds the text.",
+      "type": "object",
+      "properties": {
+        "engine_data": {
+          "description": "Whether it looks like engine data (decision 0016 row 3b), which may never be public.\nOrdinary code can look like it too, so a person has to judge.",
+          "type": "boolean"
+        },
+        "last_line": {
+          "description": "The last line of it.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "line": {
+          "description": "The first line of it.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "matches": {
+          "description": "The record it matches.",
+          "type": "string"
+        },
+        "place": {
+          "description": "The file, `commit <id>`, or `standard input`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "place",
+        "line",
+        "last_line",
+        "matches",
+        "engine_data"
+      ]
+    }
+  }
+}

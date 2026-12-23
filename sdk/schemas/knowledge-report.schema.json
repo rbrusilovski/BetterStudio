@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KnowledgeReport",
+  "description": "What `betterstudio knowledge status|fetch|remove-engine-data --json` prints.",
+  "type": "object",
+  "properties": {
+    "command": {
+      "description": "The command.",
+      "$ref": "#/$defs/KnowledgeCommand"
+    },
+    "folder": {
+      "description": "The folder the snapshot lives in, one per computer user.",
+      "type": "string"
+    },
+    "notes": {
+      "description": "What the command did or found that a person should know.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "snapshot": {
+      "description": "The snapshot now in use, when there is one.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KnowledgeSnapshot"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "command",
+    "folder",
+    "notes"
+  ],
+  "$defs": {
+    "KnowledgeCommand": {
+      "description": "Which `betterstudio knowledge` command printed a [`KnowledgeReport`].",
+      "oneOf": [
+        {
+          "description": "`knowledge status`.",
+          "type": "string",
+          "const": "status"
+        },
+        {
+          "description": "`knowledge fetch`.",
+          "type": "string",
+          "const": "fetch"
+        },
+        {
+          "description": "`knowledge remove-engine-data`.",
+          "type": "string",
+          "const": "remove_engine_data"
+        }
+      ]
+    },
+    "KnowledgeSnapshot": {
+      "description": "The knowledge snapshot in use.",
+      "type": "object",
+      "properties": {
+        "content_id": {
+          "description": "Two computers with the same one hold the same snapshot.",
+          "type": "string"
+        },
+        "engine_data": {
+          "description": "Whether it holds the engine data fields (decision 0016 row 3b).",
+          "type": "boolean"
+        },
+        "missing": {
+          "description": "What can't be looked up, when they were removed.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sources": {
+          "description": "Where it came from.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnowledgeSource"
+          }
+        },
+        "studio_build": {
+          "description": "The Studio build Roblox's engine reference is for.",
+          "type": "string"
+        },
+        "symbols": {
+          "description": "How many names the engine reference defines, members included.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "content_id",
+        "studio_build",
+        "sources",
+        "symbols",
+        "engine_data",
+        "missing"
+      ]
+    },
+    "KnowledgeSource": {
+      "description": "One outside source in the knowledge snapshot (decision 0016).",
+      "type": "object",
+      "properties": {
+        "commit": {
+          "description": "The commit it was fetched at.",
+          "type": "string"
+        },
+        "commit_date": {
+          "description": "That commit's date, UTC.",
+          "type": "string"
+        },
+        "fetched_at": {
+          "description": "When this computer fetched it, UTC.",
+          "type": "string"
+        },
+        "records": {
+          "description": "How many files of it the snapshot holds.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "repository": {
+          "description": "`owner/name` on GitHub.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repository",
+        "commit",
+        "commit_date",
+        "fetched_at",
+        "records"
+      ]
+    }
+  }
+}
