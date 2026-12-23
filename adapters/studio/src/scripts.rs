@@ -16,7 +16,8 @@
 //! numbers or refuses the whole reply.
 //!
 //! The integration check reads `className`, `Enabled`, `Disabled` and `RunContext` from
-//! `inspect_instance` (D5). A script that simply isn't integrated is an answer, not an error.
+//! `inspect_instance` (D5). A script that simply isn't integrated is an answer, not an error; a
+//! path with nothing at it already failed the readback.
 //!
 //! Script readback issues no Studio revision or baseline (0007 rule 9): a script is tracked by
 //! its file revision.
@@ -69,7 +70,7 @@ pub enum Integration {
     Integrated,
     /// Not integrated, and why.
     NotIntegrated {
-        /// The first check that failed, in the order missing, class, run context, enabled.
+        /// The first check that failed, in the order class, run context, enabled.
         reason: NotIntegrated,
     },
 }
@@ -77,8 +78,6 @@ pub enum Integration {
 /// Why a script isn't integrated (0009 rule 8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotIntegrated {
-    /// Nothing at the mapped path.
-    Missing,
     /// Something of another class is there.
     WrongClass {
         /// The class found.
@@ -94,11 +93,10 @@ pub enum NotIntegrated {
 }
 
 impl NotIntegrated {
-    /// The reason's code, as results carry it: `missing`, `wrong_class`, `wrong_run_context`
-    /// or `disabled`.
+    /// The reason's code, as results carry it: `wrong_class`, `wrong_run_context` or
+    /// `disabled`.
     pub fn code(&self) -> &'static str {
         match self {
-            NotIntegrated::Missing => "missing",
             NotIntegrated::WrongClass { .. } => "wrong_class",
             NotIntegrated::WrongRunContext { .. } => "wrong_run_context",
             NotIntegrated::Disabled => "disabled",
@@ -265,40 +263,6 @@ impl StudioAdapter {
             source,
             facts,
         })
-    }
-
-    /// Checks that the script at `path` is integrated (0009 rule 8): there, of `expected_class`,
-    /// with `expected_run_context` when one is given (a `RunContext` name such as `Server`), and,
-    /// for a `Script` or `LocalScript`, enabled. Two read calls (`inspect_instance` and the tree
-    /// search that confirms the path names one instance), no Luau.
-    ///
-    /// A script that isn't integrated is `Ok(NotIntegrated { reason })`, never an error; nothing
-    /// at the path is `missing`. Errors are only for what stops the check: a path naming several
-    /// instances (`invalid_request`, ambiguous), a Studio that isn't connected, the contract
-    /// check turning script readback off, or a reply the adapter can't read.
-    pub async fn check_integration(
-        &self,
-        studio_id: &str,
-        path: &str,
-        expected_class: &str,
-        expected_run_context: Option<&str>,
-    ) -> Result<Integration, OperationError> {
-        check_text("studio_id", studio_id, 256)?;
-        check_text("path", path, 1024)?;
-        self.script_readback_allowed().await?;
-        let Some(instance) = self.inspect_if_present(studio_id, path).await? else {
-            return Ok(Integration::NotIntegrated {
-                reason: NotIntegrated::Missing,
-            });
-        };
-        self.confirm_unique(studio_id, &instance).await?;
-        assess(
-            &instance.path,
-            &instance.class,
-            &instance.properties,
-            expected_class,
-            expected_run_context,
-        )
     }
 
     /// Fails with `capability_unavailable`, reason `contract`, when the contract check turned
@@ -587,7 +551,6 @@ mod tests {
 
     #[test]
     fn reason_codes() {
-        assert_eq!(NotIntegrated::Missing.code(), "missing");
         assert_eq!(
             NotIntegrated::WrongClass { found: "X".into() }.code(),
             "wrong_class"
