@@ -81,7 +81,7 @@ Stop a change if the expected revision moved; after a disconnect, read back the 
 
 Immutable records tied to a revision. Any new change marks older evidence stale.
 
-**Note for the 1.8 PR review:** check that a `verified` change is backed by a test or readback evidence record of that change (decision 0005, R7). Until 1.8, R7 accepts any evidence ID on the result. Consider per-change evidence IDs.
+A `verified` change needs a saved, passing record of that same change, and each change lists its own evidence IDs ([decision 0012](../../docs/decisions/0012-evidence-store.md) rule 6, which amended 0005's R7).
 
 ### 1.9 Second agent client
 
