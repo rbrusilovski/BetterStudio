@@ -23,7 +23,7 @@ use crate::permissions;
 use crate::project::Project;
 use crate::session::{ControlConnection, Session};
 use crate::state::DaemonState;
-use crate::tools::{Runs, Tool, ToolHandler};
+use crate::tools::{self, ChangeGate, Runs, Tool, ToolHandler};
 use crate::turns::{NoTurn, Turn};
 
 /// What an operation says about itself; the registry adds the schemas and the derived fields to
@@ -165,9 +165,22 @@ pub struct Context<'a> {
     pub(crate) registry: &'a Registry,
     /// Whether to stop before it is done. Only tools look at it (decision 0017 rule 4).
     pub(crate) stop: &'a Stop,
+    /// Whether the change of a tool that changes something is on its way.
+    pub(crate) gate: &'a ChangeGate,
 }
 
 impl Context<'_> {
+    /// A tool that changes something calls this right before it sends its change, and doesn't send it
+    /// when this fails: the client was already told that nothing changed.
+    pub(crate) fn sends_change(&self) -> Result<(), OperationError> {
+        if self.gate.send() {
+            return Ok(());
+        }
+        let name = self.request.operation.name.as_str();
+        let why = self.stop.asked().unwrap_or(tools::CANCEL_REQUESTED);
+        Err(tools::cancelled(name, why, true))
+    }
+
     /// Who sent the request.
     pub fn caller(&self) -> Caller<'_> {
         self.caller
@@ -276,18 +289,29 @@ impl Context<'_> {
     /// or takes the Studio over (decision 0014 rules 4 and 5). Waits in line behind the edits that
     /// came before, for at most a third of the time the operation has left, so what remains is
     /// enough to run in. If the turn doesn't come, nothing was sent, and the same request may be
-    /// sent again: `timeout`, or `not_connected` once the daemon is stopping.
+    /// sent again: `timeout`, or `not_connected` once the daemon is stopping. For a tool, the wait
+    /// also ends when it is cancelled, and both that and a stopping daemon are `cancelled`.
     pub fn edit_turn(&self, studio_id: &str) -> Result<EditTurn<'_>, OperationError> {
         let arrived = Instant::now();
+        // Nothing but a tool is ever stopped halfway (decision 0017 rule 4).
+        let operation = &self.request.operation;
+        let tool = (self.registry.descriptor(operation)).is_some_and(|d| d.tool.is_some());
+        let never = Stop::default();
         let turn = self
             .daemon
             .edit_turns()
             .take_unless(
                 studio_id.to_string(),
                 crate::deadline::turn_ends(),
-                self.stop,
+                if tool { self.stop } else { &never },
             )
-            .map_err(|why| no_edit_turn(why, studio_id, arrived.elapsed()))?;
+            .map_err(|why| match why {
+                NoTurn::Cancelled | NoTurn::Closed if tool => {
+                    let why = self.stop.asked().unwrap_or(tools::DAEMON_STOPPING);
+                    tools::cancelled(operation.name.as_str(), why, true)
+                }
+                why => no_edit_turn(why, studio_id, arrived.elapsed()),
+            })?;
         Ok(EditTurn {
             _turn: turn,
             waited: arrived.elapsed(),
@@ -411,8 +435,9 @@ impl Registry {
     /// `daemon.shutdown` (decision 0006 rule 9), 1.3's `studio.probe`, `studio.read` and
     /// `studio.set_properties` (decision 0007 rule 12), 1.4's `daemon.operations` (decision 0008
     /// rule 11) and `sync.status` (decision 0008 rules 10 and 11), 1.6's and 1.7's other `sync.*`
-    /// operations, 1.8's `evidence.list` and `evidence.inspect` (decision 0012 rule 10), and 1.9's
-    /// `studio.run_tests` (decision 0013 rule 2).
+    /// operations, 1.8's `evidence.list` and `evidence.inspect` (decision 0012 rule 10), 1.9's
+    /// `studio.run_tests` (decision 0013 rule 2), and 2E's `asset.import` and `asset.check` (decision
+    /// 0018).
     pub fn builtin() -> Self {
         let mut registry = Self::new();
         crate::ops::register(&mut registry);
@@ -492,6 +517,11 @@ impl Registry {
         self.add(handler);
     }
 
+    /// The runs of every tool, for a tool that is a [`Handler`] of its own.
+    pub(crate) fn runs(&self) -> Runs {
+        self.runs.clone()
+    }
+
     /// Every operation's descriptor, sorted by name, then version.
     pub fn list(&self) -> Vec<OperationDescriptor> {
         self.operations
@@ -529,7 +559,10 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
+    use betterstudio_adapter_studio::import::ImportRequest;
+
     use super::*;
+    use crate::ops::asset::ModelAnswer;
     use crate::ops::evidence::{InspectInput, InspectOutput, ListInput, ListOutput};
     use crate::ops::studio::ProbeInput;
     use crate::ops::sync::{
@@ -540,6 +573,7 @@ mod tests {
         DaemonShutdown, DaemonStatus, NoInput, ProjectInfo, ProjectInfoOutput, ShutdownOutput,
         StatusOutput,
     };
+    use crate::tools::ToolOutput;
     use betterstudio_adapter_studio::{
         ProbeReport, ReadOutput, ReadRequest, RunTestsOutput, RunTestsRequest, SetPropertiesOutput,
         SetPropertiesRequest,
@@ -557,6 +591,8 @@ mod tests {
         assert_eq!(
             listed,
             [
+                ("asset.check".to_string(), 1, SideEffects::ReadOnly),
+                ("asset.import".to_string(), 1, SideEffects::ChangesProject),
                 ("daemon.operations".to_string(), 1, SideEffects::ReadOnly),
                 ("daemon.shutdown".to_string(), 1, SideEffects::ChangesDaemon),
                 ("daemon.status".to_string(), 1, SideEffects::ReadOnly),
@@ -600,6 +636,9 @@ mod tests {
             assert!(!descriptor.description.is_empty());
             // 0007 rule 12: the probe needs no open Studio; reads and writes do.
             let (duration, editor) = match name {
+                // An import sends and reads every mesh and picture.
+                "asset.import" => (DurationClass::Minutes, true),
+                "asset.check" => (DurationClass::Seconds, true),
                 "studio.probe" => (DurationClass::Seconds, false),
                 "studio.read" | "studio.set_properties" => (DurationClass::Instant, true),
                 // Decision 0012 rule 10: inspect reads Studio again, and answers without it.
@@ -705,6 +744,16 @@ mod tests {
     fn schemas_are_the_ones_the_sdk_registry_would_generate() {
         use betterstudio_sdk::schemas;
         let expected = [
+            (
+                "asset.check",
+                schemas::input_schema::<ImportRequest>(),
+                schemas::output_schema::<ToolOutput<ModelAnswer>>(),
+            ),
+            (
+                "asset.import",
+                schemas::input_schema::<ImportRequest>(),
+                schemas::output_schema::<ModelAnswer>(),
+            ),
             (
                 "daemon.operations",
                 schemas::input_schema::<NoInput>(),

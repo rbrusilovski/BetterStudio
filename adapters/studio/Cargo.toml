@@ -21,6 +21,8 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["process", "time", "sync", "rt", "macros", "io-util"] }
 # The per-run part of revision strings (decision 0007 rule 9).
 uuid.workspace = true
+# Reads the .glb files asset.import builds (roadmap 2E).
+betterstudio-model-file = { path = "../../toolkit/model-file" }
 
 [features]
 # Test-only (spec §24): builds the fake Studio MCP server and the hidden `test_support` module.
@@ -33,7 +35,12 @@ test-support = []
 [dev-dependencies]
 # This crate itself, with its test-only feature on, for its own tests (see [features]).
 betterstudio-adapter-studio = { path = ".", features = ["test-support"] }
-# Runs luau/capture.luau in the real Luau, with a stand-in for Roblox around it.
+# Makes pictures for the import's tests.
+image.workspace = true
+# Opens the live check's pictures as the tool does.
+betterstudio-toolkit = { path = "../../toolkit" }
+# Runs luau/capture.luau and the import templates in the real Luau, with stand-ins for Roblox
+# around them.
 mlua.workspace = true
 tempfile.workspace = true
 

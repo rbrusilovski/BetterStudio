@@ -348,12 +348,16 @@ pub fn read_timeout(descriptor: Option<&OperationDescriptor>) -> std::time::Dura
 /// any operation whose name falls in no family. `sync.write_script` is `script_change` (decision
 /// 0009 rule 14); any other changing `sync.*` operation stays out until a decision names its
 /// family. `studio.run_tests` is `test_run` (decision 0013 rule 6): in `scene_change` it would be
-/// called destructive, which it isn't. A tool is in `tools`, whatever its name; none changes
-/// anything yet, and one that does stays out until a family that says so is added.
+/// called destructive, which it isn't. A tool is in `tools`, whatever its name, if it only
+/// reads. `asset.import` changes the place, so it is in `scene_change`; any other tool that changes
+/// something stays out until a family for it is named here.
 pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     let name = descriptor.name.as_str();
     if descriptor.side_effects.needs_approval() {
         return None;
+    }
+    if name == "asset.import" && descriptor.side_effects == SideEffects::ChangesProject {
+        return Some("scene_change");
     }
     if descriptor.tool.is_some() {
         return (descriptor.side_effects == SideEffects::ReadOnly).then_some("tools");
@@ -519,6 +523,8 @@ mod tests {
         for (name, effects, family) in [
             ("mesh.inspect", ReadOnly, Some("tools")),
             ("studio.capture", ReadOnly, Some("tools")),
+            ("asset.check", ReadOnly, Some("tools")),
+            ("asset.import", ChangesProject, Some("scene_change")),
             ("studio.import", ChangesProject, None),
             ("mesh.upload", External, None),
         ] {

@@ -37,6 +37,7 @@ pub mod connection;
 pub mod contract;
 pub mod diff;
 pub mod errors;
+pub mod import;
 pub mod luau;
 pub mod playtest;
 pub mod probe;
@@ -80,6 +81,8 @@ pub struct StudioAdapter {
     left_running: Mutex<BTreeMap<String, Instant>>,
     /// Set once the daemon is stopping: a test run ends its tests and stops its playtest.
     winding_down: watch::Sender<bool>,
+    /// The imports whose add call was cut off and that no read has settled yet.
+    imports: Mutex<Vec<import::InDoubtImport>>,
     /// Test-only: skip the value comparison before sending a write, so the template's own
     /// check (0007 rule 10 step 2) is the one that finds a conflict. See `test_support`.
     #[cfg(feature = "test-support")]
@@ -95,6 +98,7 @@ impl StudioAdapter {
             playtests: watch::Sender::new(BTreeSet::new()),
             left_running: Mutex::default(),
             winding_down: watch::Sender::new(false),
+            imports: Mutex::default(),
             #[cfg(feature = "test-support")]
             skip_value_precheck: std::sync::atomic::AtomicBool::new(false),
         }
@@ -110,6 +114,16 @@ impl StudioAdapter {
     /// exited by now, but haven't ([`Connection::slow_to_exit`]).
     pub fn servers_slow_to_exit(&self) -> Vec<u32> {
         self.connection.slow_to_exit()
+    }
+
+    /// `work`, unless `cut_short` is done first ([`Connection::unless`]). Work with this adapter is
+    /// cut short only so: the answer then still names every server that may be running.
+    pub async fn unless<T>(
+        &self,
+        cut_short: impl Future<Output = T>,
+        work: impl Future<Output = T>,
+    ) -> T {
+        self.connection.unless(cut_short, work).await
     }
 
     /// The connection to Studio's MCP server. Crate-private: nothing outside the adapter may

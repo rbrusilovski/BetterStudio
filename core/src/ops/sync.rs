@@ -305,6 +305,8 @@ impl Handler for SyncStatus {
                 .collect();
             (revisions.tracked(wanted), lost, revisions.lost_dropped())
         };
+        let imports = ctx.daemon().studio().adapter();
+        let imports = imports.imports_in_doubt(input.studio_id.as_deref());
         let in_doubt = tracked
             .iter()
             .filter_map(in_doubt_instance)
@@ -320,6 +322,15 @@ impl Handler for SyncStatus {
         let (scripts, mut warnings) = script_sync(ctx)?;
         let (unknown_outcomes, warning) = unknown_outcomes(ctx, session.project());
         warnings.extend(warning);
+        if imports > 0 {
+            warnings.push(Warning {
+                message: format!(
+                    "{imports} asset.import run(s) were cut off while adding a model, and whether \
+                     it is in the place isn't known: run asset.check with the same input"
+                ),
+                resource: None,
+            });
+        }
         if lost_dropped > 0 {
             warnings.push(Warning {
                 message: format!(
