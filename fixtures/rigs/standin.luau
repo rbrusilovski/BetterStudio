@@ -1,8 +1,9 @@
 -- A stand-in for the few parts of Roblox that build-test-rigs.luau and rig.inspect's template
 -- (adapters/studio/luau/inspect_rig.luau) use, so both can run in the plain `luau` program (roadmap
--- 2A). It is no proof of what Studio does. It has only what those two scripts need. A class or property
--- it doesn't know is an error, as in Studio, and so is reading a property nobody has set: it knows no
--- defaults, so the build script sets what the template reads.
+-- 2A). It is no proof of what Studio does. It has only what those two scripts need. Making a class or
+-- using a property it doesn't know is an error, as in Studio. Two rules are its own: reading a property
+-- nobody has set is an error, because it knows no defaults, so the build script sets what the template
+-- reads; and IsA answers false for a class that CLASSES doesn't name for that instance.
 --
 -- What it knows is stated in the written text of Roblox's open documentation, never taken from the
 -- reference's `inherits` field, an API list or Studio (decision 0016, rows 1 and 3a). Keep it that way:
@@ -10,16 +11,23 @@
 --   Part is a kind of BasePart: "Part".
 --   A BallSocketConstraint is a Constraint: "Mechanical constraints".
 --   An AnimationConstraint is a Constraint: "Mover constraints".
---   A Motor6D has a JointInstance's Part0, Part1, C0 and Enabled: "Motor6D" and "JointInstance".
+--   A Motor6D is a joint with a JointInstance's Part0 and Part1 ("Motor6D"), and JointInstance is the
+--   base class for joints, with C0 and Enabled ("JointInstance").
 --   A Bone has an Attachment's CFrame: "Bone".
---   The other properties are on the page of the class itself, or of BasePart or Constraint.
+--   Name, Parent and the methods of instances: "Instance", and for IsA and ClassName "Object".
+--   GetService: "ServiceProvider". The other properties are on the page of the class itself, or of
+--   BasePart or Constraint. The services, datatypes, enum and version() have pages of their own.
 -- Based on "Mechanical constraints" (https://create.roblox.com/docs/physics/mechanical-constraints),
 -- "Mover constraints" (https://create.roblox.com/docs/physics/mover-constraints), and "Accessory",
 -- "AnimationConstraint", "AnimationController", "Animator", "Attachment", "BallSocketConstraint",
--- "BasePart", "Bone", "Constraint", "DataModel", "Folder", "Humanoid", "JointInstance", "Model",
--- "Motor6D", "Part", "StringValue", "WeldConstraint" and "Workspace"
--- (https://create.roblox.com/docs/reference/engine/classes/<name>) by Roblox Corporation, CC BY 4.0
--- (https://creativecommons.org/licenses/by/4.0/). Changed by BetterStudio. Not endorsed by Roblox.
+-- "BasePart", "Bone", "Constraint", "DataModel", "Folder", "HttpService", "Humanoid", "Instance",
+-- "JointInstance", "Model", "Motor6D", "Object", "Part", "RunService", "ServiceProvider", "StringValue",
+-- "WeldConstraint" and "Workspace" (https://create.roblox.com/docs/reference/engine/classes/<name>),
+-- "CFrame", "Instance" and "Vector3" (https://create.roblox.com/docs/reference/engine/datatypes/<name>),
+-- "HumanoidRigType" (https://create.roblox.com/docs/reference/engine/enums/HumanoidRigType) and "Roblox
+-- globals" (https://create.roblox.com/docs/reference/engine/globals/RobloxGlobals) by Roblox
+-- Corporation, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changed by BetterStudio. Not
+-- endorsed by Roblox.
 
 -- What each class also answers to in IsA, if the scripts ask, and the properties they use.
 local CLASSES: { [string]: { is: string?, has: { string } } } = {
@@ -32,7 +40,7 @@ local CLASSES: { [string]: { is: string?, has: { string } } } = {
 	Part = { is = "BasePart", has = { "Anchored", "CanCollide", "Transparency", "Size", "CFrame" } },
 	Attachment = { has = { "CFrame" } },
 	Bone = { has = { "CFrame" } },
-	Motor6D = { has = { "Part0", "Part1", "C0", "Enabled" } },
+	Motor6D = { is = "JointInstance", has = { "Part0", "Part1", "C0", "Enabled" } },
 	WeldConstraint = { has = { "Part0", "Part1", "Enabled" } },
 	AnimationConstraint = { is = "Constraint", has = { "Attachment0", "Attachment1", "Enabled" } },
 	BallSocketConstraint = { is = "Constraint", has = { "Attachment0", "Attachment1", "Enabled" } },
