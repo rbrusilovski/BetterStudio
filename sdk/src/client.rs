@@ -47,7 +47,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use betterstudio_protocol::channel::{
-    Address, AddressEnv, AddressError, AddressOs, AddressUser, CONTROL_PROJECT, ClientName,
+    Address, AddressEnv, AddressError, AddressOs, AddressUser, CONTROL_PROJECT, Cancel, ClientName,
     ControlHello, ControlWelcome, FrameDecoder, Hello, HelloReply, MAX_FRAME_BYTES,
     UNREADABLE_OPERATION, Welcome, encode_frame, resolve_address,
 };
@@ -416,9 +416,41 @@ impl Connection {
         request: &Request,
         timeout: Duration,
     ) -> Result<RawResult, ClientError> {
+        self.call_raw_until(request, timeout, std::future::pending())
+            .await
+    }
+
+    /// As [`Connection::call_raw_within`], sending a [`Cancel`] once `cancel` is done.
+    async fn call_raw_until(
+        &mut self,
+        request: &Request,
+        timeout: Duration,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<RawResult, ClientError> {
         let bytes = encode_frame(request).map_err(|err| ClientError::Malformed(err.to_string()))?;
         self.send_bytes(&bytes).await?;
-        let frame = self.read_frame_within(timeout).await?;
+        let until = tokio::time::Instant::now() + timeout;
+        // Reading can be dropped halfway: what has come is kept in the decoder.
+        let answered = tokio::select! {
+            biased;
+            frame = self.read_frame_within(timeout) => Some(frame?),
+            () = cancel => None,
+        };
+        let frame = match answered {
+            Some(frame) => frame,
+            None => {
+                let bytes = encode_frame(&Cancel::default()).expect("a cancel always serializes");
+                // Whether it arrived shows in the answer. A daemon that has just closed the
+                // connection may have left its answer there, so a failure here isn't the end.
+                let _ = tokio::time::timeout(self.timeout, async {
+                    self.stream.write_all(&bytes).await?;
+                    self.stream.flush().await
+                })
+                .await;
+                let left = until.saturating_duration_since(tokio::time::Instant::now());
+                self.read_frame_within(left).await?
+            }
+        };
         let text = String::from_utf8(frame)
             .map_err(|_| ClientError::Malformed("a result isn't UTF-8".into()))?;
         let result = OperationResult::from_json(&text).map_err(|err: EnvelopeError| {
@@ -618,6 +650,19 @@ impl Client {
         timeout: Duration,
     ) -> Result<RawResult, ClientError> {
         self.connection.call_raw_within(request, timeout).await
+    }
+
+    /// As [`Self::call_raw_within`], for a request that runs a tool: once `cancel` is done, asks
+    /// the daemon to stop the run (decision 0017). The result still comes, and says how it ended.
+    pub async fn call_raw_until(
+        &mut self,
+        request: &Request,
+        timeout: Duration,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<RawResult, ClientError> {
+        self.connection
+            .call_raw_until(request, timeout, cancel)
+            .await
     }
 
     /// The raw connection, to send frames a [`Request`] can't hold.

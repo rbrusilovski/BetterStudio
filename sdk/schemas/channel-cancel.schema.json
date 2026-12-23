@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Cancel",
+  "description": "The one frame besides requests that a client may send once its session is open: it cancels\nevery tool run sent before it on the same connection and not yet answered (decision 0017 rule\n1). It has no answer of its own: the run's one result says how it ended. With no tool run to\ncancel, it does nothing. Unknown fields are refused.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "description": "Always `cancel`.",
+      "$ref": "#/$defs/CancelType"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "type"
+  ],
+  "$defs": {
+    "CancelType": {
+      "description": "The `type` of a [`Cancel`]: always `cancel`.",
+      "oneOf": [
+        {
+          "description": "`cancel`.",
+          "type": "string",
+          "const": "cancel"
+        }
+      ]
+    }
+  }
+}

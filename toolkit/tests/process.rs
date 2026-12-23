@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use betterstudio_toolkit::process::{Ended, Finished, Limits, STOP_TIME, run};
+use betterstudio_toolkit::process::{Ended, Finished, Limits, STOP_TIME, Stop, run, run_until};
 
 fn stubborn(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_betterstudio-toolkit-stubborn"));
@@ -62,6 +62,38 @@ fn a_program_that_hangs_is_gone_with_the_second_one_it_started() {
     assert_eq!(finished.ended, Ended::TimedOut);
     assert!(finished.all_gone);
     assert!(took >= limit && took < limit + STOP_TIME, "{took:?}");
+    for pid in pids(&file) {
+        assert!(!running(&pid), "{pid} is still running");
+    }
+}
+
+#[test]
+fn a_program_that_is_stopped_is_gone_with_the_second_one_it_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pids");
+    let stop = Stop::default();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let limits = Limits {
+                ends: Instant::now() + LONG,
+                stdout_bytes: 100_000,
+            };
+            run_until(stubborn(&["hang", file.to_str().unwrap()]), limits, &stop).unwrap()
+        });
+        let started = Instant::now();
+        while !file.exists() {
+            assert!(started.elapsed() < LONG, "the program never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let asked = Instant::now();
+        stop.ask("no_longer_wanted");
+        stop.ask("too_late");
+        let finished = running.join().unwrap();
+        assert!(asked.elapsed() < STOP_TIME, "{:?}", asked.elapsed());
+        assert_eq!(finished.ended, Ended::Stopped);
+        assert!(finished.all_gone);
+    });
+    assert_eq!(stop.asked(), Some("no_longer_wanted"));
     for pid in pids(&file) {
         assert!(!running(&pid), "{pid} is still running");
     }

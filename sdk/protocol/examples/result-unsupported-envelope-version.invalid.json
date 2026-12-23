@@ -1,5 +1,5 @@
 {
-  "envelope_version": 2,
+  "envelope_version": 3,
   "operation": {
     "name": "sync.write_script",
     "version": 1

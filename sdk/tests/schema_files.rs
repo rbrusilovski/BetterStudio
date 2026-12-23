@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use betterstudio_protocol::channel::{ControlHello, Hello, HelloReply};
+use betterstudio_protocol::channel::{Cancel, ControlHello, Hello, HelloReply};
 use betterstudio_protocol::{
     EvidenceId, EvidenceRecord, IdempotencyKey, OperationName, OperationResult, ProjectId, Request,
     ResourceId, ResourceKind, Revision, SessionId,
@@ -98,6 +98,11 @@ const INVALID: &[(&str, Caught)] = &[
         Schema("/status", "oneOf"),
     ),
     ("result-change-evidence-not-listed.invalid.json", RustOnly),
+    ("result-cancelled-in-version-1.invalid.json", RustOnly),
+    (
+        "channel-cancel-unknown-field.invalid.json",
+        Schema("", "additionalProperties"),
+    ),
     (
         "evidence-record-pass-with-failed-check.invalid.json",
         RustOnly,
@@ -190,6 +195,8 @@ fn rust_accepts(name: &str, example: &Value) -> bool {
         Hello::from_json(&json).is_ok()
     } else if name.starts_with("channel-control-hello-") {
         ControlHello::from_json(&json).is_ok()
+    } else if name.starts_with("channel-cancel") {
+        Cancel::is(json.as_bytes())
     } else if name.starts_with("channel-welcome-") {
         HelloReply::from_json(&json).is_ok()
     } else {
@@ -204,6 +211,7 @@ fn schema_files_accept_and_reject_the_examples() {
     let evidence = validator(&schema_file("evidence-record"));
     let hello = validator(&schema_file("channel-hello"));
     let control_hello = validator(&schema_file("channel-control-hello"));
+    let cancel = validator(&schema_file("channel-cancel"));
     let welcome = validator(&schema_file("channel-welcome"));
     let (mut valid, mut by_schema, mut rust_only) = (0, 0, 0);
 
@@ -218,12 +226,14 @@ fn schema_files_accept_and_reject_the_examples() {
             &hello
         } else if name.starts_with("channel-control-hello-") {
             &control_hello
+        } else if name.starts_with("channel-cancel") {
+            &cancel
         } else if name.starts_with("channel-welcome-") {
             &welcome
         } else {
             panic!(
                 "{name}: example names start with request-, result-, evidence-record-, \
-                 channel-hello-, channel-control-hello- or channel-welcome-"
+                 channel-hello-, channel-control-hello-, channel-cancel or channel-welcome-"
             );
         };
         let schema_errors: Vec<(String, String, String)> = schema
