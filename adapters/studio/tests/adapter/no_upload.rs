@@ -78,17 +78,6 @@ const NOT_IN_RUST: [&str; 12] = [
     "PostAsync",
 ];
 
-/// The only lines that may hold a word of [`NOT_IN_RUST`], each once and exactly like this. They are
-/// no Luau: `knowledge.lookup` looks for a method with this name in Roblox's reference, and a made-up
-/// reference in its tests has one. That package can't send anything to Studio.
-const NAMES_LOOKED_UP: [(&str, &str); 2] = [
-    (
-        "knowledge/src/lookup/names.rs",
-        "const GIVES_SERVICES: &str = \"GetService\";",
-    ),
-    ("knowledge/tests/lookup.rs", "  - name: Foreman:GetService"),
-];
-
 /// Where the workspace's code starts a program, at how many places, and what for: a program could
 /// upload too.
 const STARTS_PROGRAMS: [(&str, usize, &str); 11] = [
@@ -345,16 +334,7 @@ fn only_the_templates_are_sent_as_luau() {
             "{path} isn't where the templates are"
         );
     }
-    let knowledge = crate_dir().join("../../knowledge/Cargo.toml");
-    let knowledge = std::fs::read_to_string(knowledge).unwrap();
-    assert!(!knowledge.contains("adapter"), "it could reach Studio");
     for (path, code) in rust_files() {
-        let mut lines: Vec<&str> = code.lines().collect();
-        for (_, known) in NAMES_LOOKED_UP.iter().filter(|(file, _)| *file == path) {
-            let at = lines.iter().position(|line| line == known);
-            lines.remove(at.unwrap_or_else(|| panic!("{path} no longer holds {known}")));
-        }
-        let code = lines.join("\n");
         for word in NOT_IN_RUST {
             assert!(!code.contains(word), "{path} holds {word}");
         }

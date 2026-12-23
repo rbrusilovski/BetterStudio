@@ -268,22 +268,18 @@ functions:
     tags: []
 ";
 
-/// Hands out services, and its objects have children. The two methods have the names BetterStudio
-/// knows such classes by.
+/// Hands out services, because it inherits from the class that BetterStudio knows those by. Its
+/// objects have children, which BetterStudio knows by the method's name.
 const FOREMAN: &str = "\
 name: Foreman
 type: class
 summary: |
   Has the keys to the Class.Kiln|kilns.
-inherits: []
+inherits:
+  - ServiceProvider
 tags: []
 deprecation_message: ''
 methods:
-  - name: Foreman:GetService
-    summary: ''
-    parameters: []
-    returns: []
-    tags: []
   - name: Foreman:FindFirstChild
     summary: ''
     parameters: []
@@ -330,12 +326,39 @@ tags:
 deprecation_message: ''
 ";
 
+/// It must not stand below `ServiceProvider` here, not even through another class: nothing in this
+/// file may say how Roblox's own classes stand to each other (decision 0016).
 const WHOLE_SHOP: &str = "\
 name: DataModel
 type: class
 summary: ''
 inherits:
-  - Foreman
+  - Yard
+tags: []
+deprecation_message: ''
+";
+
+/// Its objects have children.
+const YARD: &str = "\
+name: Yard
+type: class
+summary: ''
+inherits: []
+tags: []
+deprecation_message: ''
+methods:
+  - name: Yard:FindFirstChild
+    summary: ''
+    parameters: []
+    returns: []
+    tags: []
+";
+
+const PROVIDER: &str = "\
+name: ServiceProvider
+type: class
+summary: ''
+inherits: []
 tags: []
 deprecation_message: ''
 ";
@@ -402,6 +425,8 @@ fn world() -> World {
         ("classes/Lamp", LAMP),
         ("classes/Dial", DIAL),
         ("classes/DataModel", WHOLE_SHOP),
+        ("classes/Yard", YARD),
+        ("classes/ServiceProvider", PROVIDER),
         ("datatypes/Enum", ONE_ENUM),
         (
             "datatypes/Palettes",

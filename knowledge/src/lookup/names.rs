@@ -28,8 +28,8 @@ const KINDS: [(&str, &str); 5] = [
 /// The word Roblox puts in front of an enum's name, and its datatype for one enum. `Enum.Finish`
 /// is a value of that type.
 const ENUM: &str = "Enum";
-/// A class with this method gives out services.
-const GIVES_SERVICES: &str = "GetService";
+/// The class that gives out services, as do those that inherit from it.
+const PROVIDER: &str = "ServiceProvider";
 /// The class of the whole game. Its page doesn't list the services it gives out, and those of the
 /// other classes that do name theirs.
 const WHOLE_GAME: &str = "DataModel";
@@ -77,7 +77,7 @@ pub(super) struct Names {
     variables: HashMap<At, String>,
     /// Classes tagged as services. Empty without engine data.
     services: HashSet<At>,
-    /// The services that each class with [`GIVES_SERVICES`] names on its page. Empty without engine
+    /// The services that each class that gives them out names on its page. Empty without engine
     /// data.
     given: HashMap<At, Vec<At>>,
     /// The services whose own page puts them in Studio's settings. Empty without engine data.
@@ -307,7 +307,7 @@ impl Names {
             return Ok(());
         }
         for at in 0..self.all.len() {
-            let gives = self.all[at].kind == "class" && self.has(at, GIVES_SERVICES);
+            let gives = self.provides(at);
             if !gives && !self.services.contains(&at) {
                 continue;
             }
@@ -343,13 +343,23 @@ impl Names {
         Ok(())
     }
 
+    /// Whether `class` gives out services.
+    fn provides(&self, class: At) -> bool {
+        let named = |at: At, name: &str| self.all[at].kind == "class" && self.all[at].name == name;
+        named(class, WHOLE_GAME)
+            || named(class, PROVIDER)
+            || self
+                .ancestors(class)
+                .into_iter()
+                .any(|at| named(at, PROVIDER))
+    }
+
     /// Whether `service` counts as one of `giver`'s: its page names it, or it is the whole game's
     /// and no other page, nor the service's own, says something else.
     fn gives(&self, giver: At, service: At) -> bool {
         let names = |at: &At| self.given.get(at).is_some_and(|of| of.contains(&service));
         names(&giver)
             || (self.all[giver].name == WHOLE_GAME
-                && self.has(giver, GIVES_SERVICES)
                 && !self.studio_settings.contains(&service)
                 && !self.given.keys().any(names))
     }
@@ -805,9 +815,9 @@ impl Names {
                     "`{member}` is a service: a class of its own, not a member of `{giver}`"
                 )),
                 note: Some(format!(
-                    "Scripts ask for services with `{GIVES_SERVICES}`, but Roblox keeps some for \
-                     itself or for plugins: read the page of `{member}` first. `{owner}.{member}` \
-                     can reach it only as a child with that name."
+                    "Scripts ask for a service by its name, but Roblox keeps some for itself or \
+                     for plugins: read the page of `{member}` first. `{owner}.{member}` can reach \
+                     it only as a child with that name."
                 )),
                 ..Resolved::new(Status::Found)
             }
@@ -822,7 +832,7 @@ impl Names {
         };
         elsewhere.retain(|at| !on_subclasses.contains(at));
         if let Some(service) = service
-            && owners.iter().any(|at| self.has(*at, GIVES_SERVICES))
+            && owners.iter().any(|at| self.provides(*at))
         {
             let mut givers: Vec<&str> = (self.given.iter())
                 .filter(|(_, of)| of.contains(service))
