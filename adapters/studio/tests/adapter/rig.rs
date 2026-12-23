@@ -4,12 +4,13 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use betterstudio_adapter_studio::StudioAdapter;
 use betterstudio_adapter_studio::rig::{RigRead, RigRequest};
+use betterstudio_adapter_studio::test_support::{connection, cut_next_call, linger};
+use betterstudio_adapter_studio::{StudioAdapter, StudioTool};
 use betterstudio_protocol::{ErrorCode, OperationError, digest::sha256_hex};
 use betterstudio_toolkit::rig::{FaultKind, JointType, Rig};
 
-use crate::support::{LogDir, STUDIO, adapter};
+use crate::support::{LogDir, STUDIO, adapter, adapter_with_timeout};
 
 const CRANE: &str = "Workspace.BetterStudioTestRigs.クレーン v1.2";
 
@@ -127,5 +128,55 @@ fn the_readings_are_from_the_template_as_it_is_now() {
             sources[name], sum,
             "{file} changed after the readings were made"
         );
+    }
+}
+
+/// An answer names a server that BetterStudio no longer uses and that still runs, also when it was
+/// starting for the call that was cancelled.
+#[tokio::test]
+async fn a_read_cancelled_while_its_server_starts_warns_of_it() {
+    let log = LogDir::new();
+    let a = adapter_with_timeout("slow_start_ms=60000", &log, Duration::from_secs(60));
+    linger(connection(&a), Duration::from_secs(4));
+    let started = || log.count("initialize") == 1;
+    let err = a.inspect_rig(&at(CRANE), &started).await.unwrap_err();
+    assert_eq!(reason(&err), "inspect_stopped");
+    assert_eq!(a.servers_slow_to_exit(), [log.pids()[0]]);
+    a.shutdown().await;
+}
+
+/// Its first call loses the server, and it waits for the exit when it is cancelled.
+#[tokio::test]
+async fn a_read_cancelled_while_its_server_exits_warns_of_it() {
+    let log = LogDir::new();
+    let a = adapter_with_timeout("normal", &log, Duration::from_secs(60));
+    connection(&a).server_info().await.unwrap();
+    linger(connection(&a), Duration::from_secs(4));
+    cut_next_call(&a, StudioTool::ListRobloxStudios, Duration::ZERO);
+    let lost = std::cell::OnceCell::new();
+    let stopped = || {
+        log.count("tools/call list_roblox_studios") == 1
+            && lost.get_or_init(Instant::now).elapsed() > Duration::from_millis(200)
+    };
+    let err = a.inspect_rig(&at(CRANE), &stopped).await.unwrap_err();
+    assert_eq!(reason(&err), "inspect_stopped");
+    assert_eq!(a.servers_slow_to_exit(), [log.pids()[0]]);
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_cancelled_read_warns_of_no_server_that_goes_at_once() {
+    // On a busy machine one can take over 0.1 s now and then.
+    for tries_left in (0..5).rev() {
+        let log = LogDir::new();
+        let a = adapter_with_timeout("slow_start_ms=60000", &log, Duration::from_secs(60));
+        linger(connection(&a), Duration::from_millis(20));
+        let started = || log.count("initialize") == 1;
+        a.inspect_rig(&at(CRANE), &started).await.unwrap_err();
+        if a.servers_slow_to_exit().is_empty() {
+            assert!(!log.runs(log.pids()[0]), "nothing said that it still runs");
+            return;
+        }
+        assert!(tries_left > 0, "it always warned");
     }
 }

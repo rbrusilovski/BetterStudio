@@ -331,7 +331,11 @@ impl StudioAdapter {
     ) -> Result<Captured, OperationError> {
         let studio_id = request.studio_id.as_str();
         let ends = deadline::phase_end().map(|end| end.checked_sub(PUT_BACK).unwrap_or(end));
-        let mode = in_phase(ends, or_stopped(stopped, studio_id, self.mode(studio_id))).await?;
+        let mode = in_phase(
+            ends,
+            self.or_stopped(stopped, studio_id, self.mode(studio_id)),
+        )
+        .await?;
         let mut reached = Reached {
             token: token(),
             moved: false,
@@ -357,7 +361,9 @@ impl StudioAdapter {
             (Ok(shot), Ok(done)) => taken(request, mode, shot, &done),
         };
         // Also after a failure: a playtest that ended explains it better than what it led to.
-        let now = or_stopped(stopped, studio_id, self.view_mode(studio_id)).await;
+        let now = self
+            .or_stopped(stopped, studio_id, self.view_mode(studio_id))
+            .await;
         let changed = match &now {
             Ok(now) => *now != mode,
             Err(error) => reason_of(error) == Some("other_view"),
@@ -400,7 +406,10 @@ impl StudioAdapter {
         if about_the_camera || no_answer || stopped() {
             return error;
         }
-        match or_stopped(stopped, studio_id, self.view_mode(studio_id)).await {
+        match self
+            .or_stopped(stopped, studio_id, self.view_mode(studio_id))
+            .await
+        {
             Ok(now) if now != mode => errors::no_view(studio_id, "view_changed", None),
             _ => error,
         }
@@ -456,7 +465,7 @@ impl StudioAdapter {
         let studio_id = request.studio_id.as_str();
         let look = json!({ "token": reached.token });
         let first = self.seen(studio_id, mode, &look);
-        let mut seen = or_stopped(stopped, studio_id, first).await?;
+        let mut seen = self.or_stopped(stopped, studio_id, first).await?;
         let earlier = seen.earlier;
         if earlier == Some(Earlier::NotBack) {
             let error = errors::no_view(studio_id, "earlier_camera_not_back", None);
@@ -464,10 +473,10 @@ impl StudioAdapter {
         }
         if let Some(view) = &request.camera {
             let aim = Box::pin(self.aim(studio_id, mode, view, reached));
-            or_stopped(stopped, studio_id, aim).await?;
+            self.or_stopped(stopped, studio_id, aim).await?;
             let look = json!({ "token": reached.token, "again": true });
             let again = self.seen(studio_id, mode, &look);
-            seen = or_stopped(stopped, studio_id, again).await?;
+            seen = self.or_stopped(stopped, studio_id, again).await?;
         }
         let (camera, viewport, frames) = drawn(studio_id, &seen)?;
         let asked = request.camera.as_ref();
@@ -489,7 +498,7 @@ impl StudioAdapter {
             answer.map_err(|e| errors::from_call_error(&e))
         };
         reached.asked = true;
-        let answer = or_stopped(stopped, studio_id, picture).await?;
+        let answer = self.or_stopped(stopped, studio_id, picture).await?;
         Ok(Shot {
             answer,
             taken_at: rfc3339(SystemTime::now()),
@@ -552,16 +561,14 @@ impl StudioAdapter {
     ) -> Result<StepAnswer, OperationError> {
         let params = json!({ "token": token });
         let once = async || {
-            let step = Box::pin(self.step(studio_id, mode, "done", params.clone()));
+            let step = self.step(studio_id, mode, "done", params.clone());
             let step = deadline::within(Instant::now() + PUT_BACK / 2, step);
-            tokio::select! {
-                biased;
-                done = step => done,
-                () = async {
-                    until(stopped).await;
-                    tokio::time::sleep(PUT_BACK_CANCELLED).await;
-                } => Err(errors::capture_stopped(studio_id)),
-            }
+            let cut_short = async {
+                until(stopped).await;
+                tokio::time::sleep(PUT_BACK_CANCELLED).await;
+                Err(errors::capture_stopped(studio_id))
+            };
+            self.connection().unless(cut_short, step).await
         };
         match once().await {
             Err(_) if token.is_some() => {
@@ -574,6 +581,20 @@ impl StudioAdapter {
             }
             first => first,
         }
+    }
+
+    /// `work`, unless `stopped` says so first.
+    async fn or_stopped<T>(
+        &self,
+        stopped: &impl Fn() -> bool,
+        studio_id: &str,
+        work: impl Future<Output = Result<T, OperationError>>,
+    ) -> Result<T, OperationError> {
+        let cut_short = async {
+            until(stopped).await;
+            Err(errors::capture_stopped(studio_id))
+        };
+        self.connection().unless(cut_short, work).await
     }
 
     /// Runs one of the template's steps and reads its answer.
@@ -731,21 +752,6 @@ pub(crate) fn about(studio_id: &str) -> ReplyContext<'_> {
 pub(crate) async fn until(stopped: &impl Fn() -> bool) {
     while !stopped() {
         tokio::time::sleep(LOOK).await;
-    }
-}
-
-/// `work`, unless `stopped` says so first. On the heap: a capture is many calls deep, more than a
-/// thread's stack holds in a debug build.
-async fn or_stopped<T>(
-    stopped: &impl Fn() -> bool,
-    studio_id: &str,
-    work: impl Future<Output = Result<T, OperationError>>,
-) -> Result<T, OperationError> {
-    let mut work = Box::pin(work);
-    tokio::select! {
-        biased;
-        () = until(stopped) => Err(errors::capture_stopped(studio_id)),
-        done = &mut work => done,
     }
 }
 

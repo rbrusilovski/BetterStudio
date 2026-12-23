@@ -128,13 +128,12 @@ impl StudioAdapter {
         request: &RigRequest,
         stopped: &impl Fn() -> bool,
     ) -> Result<RigRead, OperationError> {
-        // On the heap: it is many calls deep, more than a thread's stack holds in a debug build.
-        let mut read = Box::pin(self.read_rig(request));
-        tokio::select! {
-            biased;
-            () = until(stopped) => Err(errors::inspect_stopped(&request.studio_id)),
-            done = &mut read => done,
-        }
+        let cut_short = async {
+            until(stopped).await;
+            Err(errors::inspect_stopped(&request.studio_id))
+        };
+        let read = self.read_rig(request);
+        self.connection().unless(cut_short, read).await
     }
 
     async fn read_rig(&self, request: &RigRequest) -> Result<RigRead, OperationError> {
