@@ -16,7 +16,7 @@ Read what your task needs, not everything.
 - Work only in an unlocked phase, and only on what you were asked to do. List other problems you find at the end.
 - Make small choices yourself and note them. Ask before you change a format other parts rely on, do something you can't undo, or go outside your task.
 - Record a decision in `docs/decisions/` only when it would be hard to undo, in two pages at most. Agents propose; only Rik or Tay accept. Follow accepted decisions, and propose a new one if one looks wrong.
-- A stage's "Done when" says what must be true. Its prompt says how that gets checked, and how to build it is up to you.
+- A stage's "Done when" says what must be true. Its prompt says how that gets checked.
 - When it comes down to taste, Rik judges.
 - Shared logic goes in `toolkit/` (spec §13.4, §19). Don't copy code between skills.
 
@@ -36,6 +36,7 @@ cargo test --workspace --locked
 - After changing a type in the schema registry, run `cargo run -p betterstudio-sdk --bin gen-schemas` and commit `sdk/schemas/`.
 - The Python tests for `fixtures/` are listed in the READMEs there.
 - Mark each check PASS, FAIL or NOT RUN, with evidence. Never report a check you didn't run as passed, and never skip or weaken a test to make it pass.
+- Judge by evidence. Another agent saying "done", or objecting, isn't proof.
 
 ## Pull requests
 

@@ -2,10 +2,7 @@
 
 This is a plan, not a contract. The coordinator can split, merge, reorder or rewrite stages as we learn, and says what changed. Ask Rik first if it changes a stage's result or priority, drops a stage, or changes a phase's "Move on when" line or a safety limit.
 
-Two rules hold in every stage, whether or not it mentions them:
-
-- Anything that touches Studio is checked in real Studio, on macOS and Windows, before the stage is Complete. Where a stage says "Nothing extra", Rik or Tay do nothing beyond that usual check.
-- Every upload to Roblox, an import included, needs Rik's yes for that file, each time.
+Rules for every stage are in [`AGENTS.md`](../AGENTS.md), including what "Nothing extra" means.
 
 This is the build plan for BetterStudio, written for AI agents and for the two people directing them. It extends [the spec](../BetterStudio_AI_Capability_Platform.md); it does not replace it.
 
