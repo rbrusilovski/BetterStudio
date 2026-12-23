@@ -15,7 +15,9 @@ use betterstudio_roblox_answers::rules::{
     ANSWER_RULES, Answer, MARKER_RULES, Status, answer_request, blind, digest, marker_request,
     read_marks, right_status,
 };
-use betterstudio_roblox_answers::run::{Judged, Limits, MOST_USD, Purse, RunFolder, Side, judge};
+use betterstudio_roblox_answers::run::{
+    Judged, Limits, MOST_USD, Purse, RunFolder, Short, Side, judge,
+};
 use betterstudio_roblox_answers::score::{self, Verdict};
 use betterstudio_roblox_answers::set::{CheckedSet, Kind, Question};
 use serde_json::{Value, json};
@@ -597,6 +599,10 @@ fn covering_traces_leaves_the_answer_alone() {
         "Run:\n\n    open https://create.roblox.com/docs/studio/mcp",
         "Run `open https://create.roblox.com/docs/studio/mcp` first.",
         "Run `open\nhttps://create.roblox.com/docs/studio/mcp` first.",
+        "Run ``open https://create.roblox.com/docs/studio/mcp`` or ```open https://create.roblox.com/docs/studio/mcp```.",
+        r#"print("\"https://create.roblox.com/docs/studio/mcp\"")"#,
+        r#"Join '"' .. "https://create.roblox.com/docs/studio/mcp"."#,
+        r#"Write ""https://create.roblox.com/docs/studio/mcp""."#,
         "- Run:\n\n  - ```\n    open https://create.roblox.com/docs/studio/mcp\n    ```",
         "> ```\n> open https://create.roblox.com/docs/studio/mcp\n> ```",
         "Use [[ https://create.roblox.com/docs/studio/mcp ]].",
@@ -611,6 +617,15 @@ fn covering_traces_leaves_the_answer_alone() {
     let text =
         |link: &str| format!("Run `a`.\n```\nb\n\nc\n```\nSee {link}, and [this]({link}#part).");
     assert_eq!(blind(&q, &text(link), &[]), text(name));
+    // Signs that open nothing.
+    for before in [
+        "It is 5\" wide, see",
+        "A stray ` here.\nSee",
+        "- ```a``` first.\n- See",
+    ] {
+        let text = |link: &str| format!("{before} {link}.");
+        assert_eq!(blind(&q, &text(link), &[]), text(name));
+    }
     // What the question is about stays, whatever it is.
     let about = question(
         json!({"id": "q001", "kind": "exact", "ask": "What does mcp__look__find do?",
@@ -983,6 +998,18 @@ fn the_money_limit_holds_on_every_path() {
     // An unknown cost keeps the whole call's money.
     purse.settle(1.0, None).unwrap();
     assert!(!purse.take(1.0));
+
+    // The limit it names is enough, and no cent more than that.
+    for counted in 1..=9272 {
+        let short = Short {
+            counted_usd: f64::from(counted) / 100.0,
+            next_usd: 7.28,
+        };
+        let needed = short.needed_usd();
+        assert_eq!((needed * 100.0).round(), f64::from(counted + 728));
+        let mut purse = Purse::new(needed, short.counted_usd).unwrap();
+        assert!(purse.take(short.next_usd), "{counted}");
+    }
 
     // The marker's second and third tries need their money too.
     struct Useless(AtomicUsize);
@@ -1403,7 +1430,7 @@ fn stream(change: impl Fn(&mut [Value; 3])) -> String {
 #[test]
 fn a_reply_counts_only_from_the_right_model_and_tools() {
     let look = lookup();
-    let with = |text: &str| read_stream(text, &settings(), Some(&look));
+    let with = |text: &str| read_stream(text, &settings(), Some(&look), 1.0);
     let good = with(&stream(|_| {})).unwrap();
     assert_eq!(
         (good.lookups, good.cost_usd, good.value),
@@ -1411,7 +1438,7 @@ fn a_reply_counts_only_from_the_right_model_and_tools() {
     );
 
     // The side without the lookup must not have it.
-    let error = read_stream(&stream(|_| {}), &settings(), None).unwrap_err();
+    let error = read_stream(&stream(|_| {}), &settings(), None, 1.0).unwrap_err();
     assert!(error.message.contains("tools it shouldn't have"));
     type Change<'a> = &'a dyn Fn(&mut [Value; 3]);
     let bad: [(Change<'_>, &str); 9] = [
@@ -1462,7 +1489,7 @@ fn a_cost_counts_only_when_it_is_all_of_it() {
         }
         let events = [&[start][..], events, &[last]].concat();
         let text: String = events.iter().map(|e| format!("{e}\n")).collect();
-        match read_stream(&text, &settings(), None) {
+        match read_stream(&text, &settings(), None, 1.0) {
             Ok(reply) => reply.cost_usd,
             Err(failed) => failed.cost_usd,
         }
@@ -1538,6 +1565,9 @@ fn a_cost_counts_only_when_it_is_all_of_it() {
     // A reply that never came, and another was asked for.
     assert_eq!(cost(&[&[asks()][..], &whole].concat(), fine.clone()), None);
 
+    // Another was asked for, and the call ended before it came.
+    assert_eq!(cost(&[&whole[..], &[asks()]].concat(), fine.clone()), None);
+
     // Turned away, or never sent: it cost what Claude Code says.
     assert_eq!(cost(&[asks()], turned_away.clone()), Some(0.0));
     for code in ["ECONNREFUSED", "ENOTFOUND"] {
@@ -1573,7 +1603,7 @@ fn recorded_calls_count_what_they_should() {
             model: "claude-opus-5-6".to_owned(),
             ..settings()
         };
-        let cost = match read_stream(&text.unwrap(), &opus, None) {
+        let cost = match read_stream(&text.unwrap(), &opus, None, 1.0) {
             Ok(reply) => reply.cost_usd,
             Err(failed) => failed.cost_usd,
         };
@@ -1630,6 +1660,51 @@ fn calls_of_unknown_cost_stop_the_command_after_three() {
         assert_eq!((results.unknown_costs, results.counted_usd()), (3, 15.0));
         assert_eq!(unsure.most.load(Ordering::SeqCst), 1);
     }
+}
+
+/// Once a cost is known, calls run at the same time, until the cost of one isn't known.
+#[test]
+fn calls_run_together_only_after_a_known_cost() {
+    #[derive(Default)]
+    struct Turns {
+        started: AtomicUsize,
+        /// How many had started when the first of the slow ones ended.
+        seen: Mutex<Vec<usize>>,
+    }
+    impl Model for Turns {
+        fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+            1.0
+        }
+
+        fn call(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> Result<Reply, Failed> {
+            let n = self.started.fetch_add(1, Ordering::SeqCst);
+            // The first is known. Of the next four, one ends early with an unknown cost.
+            let all_there = || self.started.load(Ordering::SeqCst) >= 5;
+            for _ in 0..200 {
+                if n != 1 || all_there() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            if (2..=4).contains(&n) {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(self.started.load(Ordering::SeqCst));
+            }
+            Ok(Reply {
+                value: json!({"status": "dont_know", "answer": "can't tell", "sources": []}),
+                cost_usd: (n != 1).then_some(0.01),
+                lookups: 0,
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let folder = full_folder(dir.path(), 1);
+    let turns = Turns::default();
+    folder.ask(&turns, Limits { jobs: 4, ..LIMITS }).unwrap();
+    assert_eq!(turns.seen.lock().unwrap()[0], 5);
 }
 
 /// A marker that marks well but costs too much hasn't passed its trial.

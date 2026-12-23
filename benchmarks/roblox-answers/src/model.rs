@@ -2,6 +2,7 @@
 //! the user's settings, a clean environment and an empty folder to start in, so the only thing that
 //! differs between the two sides is the lookup.
 
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -170,8 +171,8 @@ pub struct Settings {
 pub struct Reply {
     /// JSON that fits the request's schema.
     pub value: Value,
-    /// What Claude Code says the call cost, or would have cost outside a plan. `None` when it
-    /// didn't say.
+    /// What Claude Code says the call cost, or would have cost outside a plan. `None` when that
+    /// isn't sure, but never when it says more than the most a call can cost.
     pub cost_usd: Option<f64>,
     /// How often the lookup was used.
     pub lookups: u32,
@@ -182,7 +183,7 @@ pub struct Reply {
 pub struct Failed {
     /// What went wrong.
     pub message: String,
-    /// What it cost anyway. `None` when that can't be learned.
+    /// What it cost anyway, as in [`Reply`].
     pub cost_usd: Option<f64>,
 }
 
@@ -223,8 +224,9 @@ impl Model for ClaudeCode {
         request: &Request,
         lookup: Option<&Lookup>,
     ) -> Result<Reply, Failed> {
-        let output = self.output(settings, request, lookup)?;
-        read_stream(&output, settings, lookup)
+        let most_usd = self.most_usd(settings, request, lookup);
+        let output = self.output(settings, request, lookup, most_usd)?;
+        read_stream(&output, settings, lookup, most_usd)
     }
 }
 
@@ -285,6 +287,7 @@ impl ClaudeCode {
         settings: &Settings,
         request: &Request,
         lookup: Option<&Lookup>,
+        most_usd: f64,
     ) -> Result<String, Failed> {
         let unasked = |message: String| Failed {
             message,
@@ -333,16 +336,26 @@ impl ClaudeCode {
                 seen.ask("reply_broke_off");
             }
         };
-        let finished = process::run_watched(command, limits(LIMIT), &stop, watch)
-            .map_err(|e| unasked(format!("can't start {}: {e}", self.program.display())))?;
-        let lost = |message: String| Failed {
-            message,
-            cost_usd: None,
-        };
+        let finished = process::run_watched(command, limits(LIMIT), &stop, watch).map_err(|e| {
+            let message = format!("can't start {}: {e}", self.program.display());
+            match e.kind() {
+                ErrorKind::NotFound | ErrorKind::PermissionDenied => unasked(message),
+                // It may have run for a moment.
+                _ => Failed {
+                    message,
+                    cost_usd: None,
+                },
+            }
+        })?;
+        let output = String::from_utf8_lossy(&finished.stdout).into_owned();
+        let cost_usd = reported(&events(&output)).filter(|&cost| cost > most_usd);
+        let lost = |message: String| Failed { message, cost_usd };
         match finished.ended {
             // How it ended is in what it wrote.
-            Ended::Exited(_) => String::from_utf8(finished.stdout)
-                .map_err(|_| lost("Claude Code's reply isn't text".to_owned())),
+            Ended::Exited(_) if std::str::from_utf8(&finished.stdout).is_err() => {
+                Err(lost("Claude Code's reply isn't text".to_owned()))
+            }
+            Ended::Exited(_) => Ok(output),
             Ended::TimedOut => Err(lost(format!(
                 "no reply in {} minutes",
                 LIMIT.as_secs() / 60
@@ -400,34 +413,61 @@ impl Replies {
     }
 }
 
-/// What the call cost, when Claude Code's count is sure to hold all of it.
+/// The events in what Claude Code wrote.
+fn events(output: &str) -> Vec<Value> {
+    output
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+/// The most that Claude Code says the call cost. Each result counts from the call's start, and a
+/// last one can wrongly say 0.
+fn reported(events: &[Value]) -> Option<f64> {
+    events
+        .iter()
+        .filter(|e| e["type"] == "result")
+        .filter_map(|e| e["total_cost_usd"].as_f64())
+        .filter(|cost| cost.is_finite() && *cost >= 0.0)
+        .reduce(f64::max)
+}
+
+/// What the call cost, or `None` when that isn't sure, and it then counts as `most_usd`.
 ///
-/// Any sign that it may not makes the cost unknown, and then the call counts as the most it can
-/// cost: a reply that broke off, an error, or no cost after a reply. Two errors are Claude Code's
-/// own way to stop, and keep their count.
-fn cost(events: &[Value]) -> Option<f64> {
-    let results = || events.iter().filter(|e| e["type"] == "result");
-    let result = results().next_back()?;
+/// A reported cost above `most_usd` is always given, however the call ended: it is more than the
+/// call would count as, and whoever asked must see that it cost too much.
+fn cost(events: &[Value], most_usd: f64) -> Option<f64> {
+    reported(events).filter(|&cost| cost > most_usd || holds_everything(events, cost))
+}
+
+/// Whether the reported cost is sure to hold all that was spent.
+///
+/// Any sign that it may not is enough: a reply that broke off, an error, or no cost after a reply.
+/// Two errors are Claude Code's own way to stop, and keep their count.
+fn holds_everything(events: &[Value], cost: f64) -> bool {
+    let Some(end) = events.iter().rposition(|e| e["type"] == "result") else {
+        return false;
+    };
+    let result = &events[end];
     let mut replies = Replies::default();
     events.iter().for_each(|e| replies.see(e));
-    if replies.broken || replies.open {
-        return None;
+    let went_on = events[end..].iter().any(|e| e["type"] == "stream_event");
+    if replies.broken || replies.open || went_on {
+        return false;
     }
-    // Each result counts from the call's start, and a last one can wrongly say 0.
-    let cost = results()
-        .filter_map(|r| r["total_cost_usd"].as_f64())
-        .filter(|cost| cost.is_finite() && *cost >= 0.0)
-        .reduce(f64::max)?;
     let failed = result["is_error"] != false || result["terminal_reason"] == "api_error";
     if replies.whole == 0 {
-        // The first request was turned away, or never sent.
-        let refused = result["api_error_status"].is_number()
-            || events.iter().any(|e| {
-                let code = e["api_error_params"]["connection_code"].as_str();
-                e["api_error"] == "no_credential"
-                    || matches!(code, Some("ECONNREFUSED" | "ENOTFOUND"))
-            });
-        return (failed && refused).then_some(cost);
+        // The first request was turned away, or never sent. After other errors of the service, such
+        // as a timeout, the model may have been at work.
+        let turned_away = matches!(
+            result["api_error_status"].as_u64(),
+            Some(400..=407 | 409..=499 | 529)
+        );
+        let never_sent = events.iter().any(|e| {
+            let code = e["api_error_params"]["connection_code"].as_str();
+            e["api_error"] == "no_credential" || matches!(code, Some("ECONNREFUSED" | "ENOTFOUND"))
+        });
+        return failed && (turned_away || never_sent);
     }
     let ended_well = match result["subtype"].as_str() {
         Some("success") => !failed,
@@ -436,22 +476,21 @@ fn cost(events: &[Value]) -> Option<f64> {
         }
         _ => false,
     };
-    (ended_well && !replies.waiting && cost > 0.0).then_some(cost)
+    ended_well && !replies.waiting && cost > 0.0
 }
 
 /// Reads `--output-format stream-json`, and refuses a reply that another model gave, that had
-/// other tools at hand, or that was meant to have the lookup and didn't.
+/// other tools at hand, or that was meant to have the lookup and didn't. `most_usd` is the most the
+/// call can cost.
 pub fn read_stream(
     output: &str,
     settings: &Settings,
     lookup: Option<&Lookup>,
+    most_usd: f64,
 ) -> Result<Reply, Failed> {
-    let events: Vec<Value> = output
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect();
+    let events = events(output);
     let result = events.iter().rfind(|e| e["type"] == "result");
-    let cost_usd = cost(&events);
+    let cost_usd = cost(&events, most_usd);
     let failed = |message: String| Failed { message, cost_usd };
 
     let start = events

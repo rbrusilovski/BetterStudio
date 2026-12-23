@@ -246,8 +246,7 @@ fn tell(what: &str, progress: &Progress) -> ExitCode {
             "Stopped at the money limit: ${:.2} is counted, and the next call can cost up to ${:.2}.",
             short.counted_usd, short.next_usd
         );
-        // Rounded up to a whole cent, so that it is enough.
-        let needed = ((short.counted_usd + short.next_usd) * 100.0 + 1e-6).ceil() / 100.0;
+        let needed = short.needed_usd();
         if needed <= MOST_USD {
             println!("That call needs a --max-usd of at least {needed:.2}.");
         } else {

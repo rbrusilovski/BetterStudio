@@ -2,6 +2,7 @@
 //! the test, as the real one doesn't, so it reads how to behave from `mode.txt` beside itself, and
 //! writes the variables it was given to `env.txt` there.
 
+use std::io::Write;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -40,7 +41,18 @@ fn main() {
         std::fs::read_dir(".").unwrap().next().is_none(),
         "it starts in an empty folder"
     );
-    if mode == "slow" {
+    // Each call leaves a line, so a test can see how many there were.
+    let calls = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(beside.join("calls"));
+    writeln!(calls.unwrap(), "call").unwrap();
+    let first = std::fs::read_to_string(beside.join("calls"))
+        .unwrap()
+        .lines()
+        .count()
+        == 1;
+    if mode == "slow" || (mode == "slow after one" && !first) {
         std::thread::sleep(std::time::Duration::from_secs(5));
     }
     let model = after("--model").unwrap();
@@ -72,6 +84,20 @@ fn main() {
     );
     let reply_event =
         |event: Value| println!("{}", json!({"type": "stream_event", "event": event}));
+    // "ends", how it ends, and the cost it reports.
+    if let Some((how, cost)) = mode.strip_prefix("ends ").and_then(|m| m.rsplit_once(' ')) {
+        let mut result = json!({"type": "result", "subtype": "success", "is_error": false,
+            "total_cost_usd": cost.parse::<f64>().unwrap(), "structured_output": reply});
+        ends(how, &mut result);
+        println!("{result}");
+        match how {
+            "late reply" => whole_reply(),
+            // It is still running when the program ends it.
+            "stopped" => std::thread::sleep(std::time::Duration::from_secs(60)),
+            _ => {}
+        }
+        return;
+    }
     println!(
         "{}",
         json!({"type": "system", "subtype": "status", "status": "requesting"})
@@ -97,5 +123,58 @@ fn main() {
             json!({"type": "result", "subtype": "success", "is_error": false,
             "total_cost_usd": if mode == "costly" { 4.0 } else { 0.01 }, "structured_output": reply})
         );
+    }
+}
+
+fn asks() {
+    println!(
+        "{}",
+        json!({"type": "system", "subtype": "status", "status": "requesting"})
+    );
+}
+
+fn part(event: &Value) {
+    println!("{}", json!({"type": "stream_event", "event": event}));
+}
+
+fn whole_reply() {
+    asks();
+    part(&json!({"type": "message_start"}));
+    part(&json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}));
+    part(&json!({"type": "message_stop"}));
+}
+
+/// Writes the replies of a call that ends in this way, and changes its result to fit.
+fn ends(how: &str, result: &mut Value) {
+    if !["no reply", "turned away", "timed out"].contains(&how) {
+        whole_reply();
+    }
+    match how {
+        "well" | "late reply" | "no reply" => {}
+        "at its limit" => {
+            result["subtype"] = json!("error_max_budget_usd");
+            result["is_error"] = json!(true);
+        }
+        "wrong format" => {
+            result["subtype"] = json!("error_max_structured_output_retries");
+            result["is_error"] = json!(true);
+        }
+        "error" => result["is_error"] = json!(true),
+        "service error" => result["terminal_reason"] = json!("api_error"),
+        "own error" => result["subtype"] = json!("error_during_execution"),
+        "still asking" => asks(),
+        "broke off" | "stopped" | "never ended" => {
+            asks();
+            part(&json!({"type": "message_start"}));
+            if how != "never ended" {
+                part(&json!({"type": "message_stop"}));
+            }
+        }
+        "turned away" | "timed out" => {
+            asks();
+            result["is_error"] = json!(true);
+            result["api_error_status"] = json!(if how == "timed out" { 504 } else { 529 });
+        }
+        _ => panic!("no such end: {how}"),
     }
 }

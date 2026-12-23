@@ -34,10 +34,10 @@ use crate::set::{CheckedSet, Question, in_git};
 use crate::source::Pages;
 
 /// Failed calls after which a command stops, so a lost sign-in doesn't run through every question.
-const TOO_MANY_FAILURES: usize = 10;
+pub(crate) const TOO_MANY_FAILURES: usize = 10;
 
 /// The same for calls whose cost isn't known, because each counts as the most it can cost.
-const TOO_MANY_UNKNOWN: usize = 3;
+pub(crate) const TOO_MANY_UNKNOWN: usize = 3;
 
 /// Where a person writes how many calls that cost too much they have looked into.
 const CHECKED: &str = "overspend-checked.txt";
@@ -158,7 +158,8 @@ impl Purse {
 
     /// Takes out the most a call can cost, if there is that much.
     pub fn take(&mut self, most_usd: f64) -> bool {
-        let enough = most_usd > 0.0 && self.left >= most_usd;
+        // Sums of cents aren't exact.
+        let enough = most_usd > 0.0 && self.left + 1e-9 >= most_usd;
         if enough {
             self.left -= most_usd;
             self.held += most_usd;
@@ -246,6 +247,15 @@ pub struct Results {
     pub overspent: usize,
     /// Answers that had the lookup and used it.
     pub used_lookup: usize,
+}
+
+impl Short {
+    /// The smallest limit that is enough for the next call, in whole cents.
+    pub fn needed_usd(&self) -> f64 {
+        // Sums of cents aren't exact, so a hair over a cent isn't another one. `Purse::take` allows
+        // for more than this hair.
+        ((self.counted_usd + self.next_usd) * 100.0 - 1e-8).ceil() / 100.0
+    }
 }
 
 impl Results {

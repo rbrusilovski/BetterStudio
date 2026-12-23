@@ -411,7 +411,7 @@ pub fn blind(question: &Question, answer: &str, tools: &[String]) -> String {
         let differs = |other: &Link<'_>| {
             other.page.as_ref() == Some(page) && other.address() != link.address()
         };
-        if in_code(&text[..link.start]) || links.iter().any(differs) {
+        if in_code(&text, link) || links.iter().any(differs) {
             continue;
         }
         out.push_str(&text[from..link.start]);
@@ -452,35 +452,74 @@ fn links(text: &str) -> Vec<Link<'_>> {
         .collect()
 }
 
-/// Whether what comes after `before` is in quotes, a Luau long string, backticks or a code block.
-fn in_code(before: &str) -> bool {
+/// Whether a link is in quotes, a Luau long string, backticks or a code block. It goes by the signs
+/// around it, so it is a good guess and not a full reading of Markdown.
+fn in_code(text: &str, link: &Link<'_>) -> bool {
+    let (before, after) = (&text[..link.start], &text[link.start + link.text.len()..]);
     let line = before.rsplit('\n').next().unwrap_or_default();
-    // Code in backticks can go over a line. Three of them are a block, which is looked at below.
-    let ticks: usize = before
-        .rsplit("\n\n")
-        .next()
-        .unwrap_or_default()
-        .lines()
-        .map(|l| l.replace("```", "").matches('`').count())
-        .sum();
-    // A code block can be in a list or a quote.
-    let fences = |fence: &str| {
-        before
-            .lines()
-            .filter(|l| {
-                l.trim_start_matches(|c: char| " \t>-*+.".contains(c) || c.is_ascii_digit())
-                    .starts_with(fence)
-            })
-            .count()
-    };
+    let rest = after.lines().next().unwrap_or_default();
     let bracket = before.trim_end();
-    before.ends_with('\'')
-        || line.matches('"').count() % 2 == 1
+    before.ends_with(['"', '\'', '`'])
+        || line.matches('"').count() % 2 == 1 && rest.contains('"')
         || bracket.ends_with("[[")
         || bracket.ends_with("=[")
         || line.starts_with("    ")
         || line.starts_with('\t')
-        || ticks % 2 == 1
-        || fences("```") % 2 == 1
-        || fences("~~~") % 2 == 1
+        || in_backticks(text, link.start)
+}
+
+/// Whether a place in the text is in a code block, or in code between backticks.
+fn in_backticks(text: &str, at: usize) -> bool {
+    // The open code block's sign and how often it stands there.
+    let mut block: Option<(char, usize)> = None;
+    let (mut start, mut paragraph) = (0, 0);
+    for line in text.split_inclusive('\n') {
+        let end = start + line.len();
+        if end > at {
+            break;
+        }
+        // A block can be in a list or a quote.
+        let bare = line.trim_start_matches(|c: char| " \t>-*+.".contains(c) || c.is_ascii_digit());
+        let sign = bare.chars().next().filter(|c| "`~".contains(*c));
+        let fence = sign.map(|sign| {
+            let rest = bare.trim_start_matches(sign);
+            (sign, bare.len() - rest.len(), rest)
+        });
+        match (block, fence) {
+            (Some((open, n)), Some((sign, m, rest))) if sign == open && m >= n => {
+                if rest.trim().is_empty() {
+                    (block, paragraph) = (None, end);
+                }
+            }
+            (None, Some((sign, m, rest))) if m >= 3 && !rest.contains('`') => {
+                block = Some((sign, m));
+            }
+            _ if line.trim().is_empty() => paragraph = end,
+            _ => {}
+        }
+        start = end;
+    }
+    if block.is_some() {
+        return true;
+    }
+    // As many backticks as opened the code close it, on this line or a later one.
+    let text = &text[paragraph..];
+    let text = &text[..text.find("\n\n").unwrap_or(text.len())];
+    let mut runs = Vec::new();
+    let mut from = 0;
+    while let Some(found) = text[from..].find('`') {
+        let begins = from + found;
+        let n = text[begins..].bytes().take_while(|b| *b == b'`').count();
+        runs.push((paragraph + begins, n));
+        from = begins + n;
+    }
+    let mut i = 0;
+    while let Some(&(open, n)) = runs.get(i) {
+        match runs[i + 1..].iter().position(|run| run.1 == n) {
+            Some(more) if open < at && at < runs[i + 1 + more].0 => return true,
+            Some(more) => i += more + 2,
+            None => i += 1,
+        }
+    }
+    false
 }
