@@ -2,9 +2,10 @@
 //! runs each operation under its deadline, and a hung or slow Studio ends in the daemon's own
 //! answer by then. These run the dispatcher in this process, with the fake Studio server, short
 //! deadlines (`Dispatcher::with_deadline`) and the adapter's default 30 s call cap, so each test
-//! shows that the deadline, not the cap, bounds the answer. Each asserts the elapsed time against
-//! the deadline the operation ran under and against its descriptor's `deadline_seconds`, and
-//! that every fake it started has exited.
+//! shows that the deadline, not the cap, bounds the answer. Each asserts the handler's time against
+//! the deadline the operation ran under and against its descriptor's `deadline_seconds`, the whole
+//! answer's against what a front door waits ([`Harness::in_time`]), and that every fake it started
+//! has exited.
 //!
 //! Run them with `cargo test --workspace --locked deadline`.
 
@@ -116,9 +117,12 @@ fn deadline_set_properties_with_no_time_left_to_send_sends_nothing() {
 
 #[test]
 fn deadline_sync_write_script_against_a_hung_studio_is_the_daemons_answer() {
-    // Studio hangs for the check before the write and for every poll: the file is written, and
-    // the answer, partially_applied with timeout, comes by the deadline.
-    let deadline = Duration::from_secs(3);
+    // Studio hangs for the check before the write and for the poll after it: the file is written,
+    // and the answer, partially_applied with timeout, comes by the deadline. The check may take
+    // 10 s, so the deadline leaves 5 s after it, as the real one does at least (25 s, less 10 s
+    // for the file's turn and 10 s for the check). A shorter one would be over when the check is,
+    // and the file written only then.
+    let deadline = Duration::from_secs(15);
     let h = harness("hang", &[("sync.write_script", deadline)]);
     let expected = betterstudio_adapter_filesystem::file_revision(b"return {}\n");
     let (result, took) = h.run_with(
@@ -134,6 +138,11 @@ fn deadline_sync_write_script_against_a_hung_studio_is_the_daemons_answer() {
         }),
     );
     h.in_time("sync.write_script", took, deadline);
+    assert_eq!(
+        h.log.count("started"),
+        2,
+        "the check's server, then the poll's"
+    );
     assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
     assert_eq!(result.changes[0].state, ChangeState::Written);
     assert_eq!(result.errors[0].code, ErrorCode::Timeout);
