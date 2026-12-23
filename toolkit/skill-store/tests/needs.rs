@@ -4,7 +4,7 @@
 mod support;
 
 use betterstudio_protocol::ErrorCode;
-use betterstudio_skill_store::{INSTRUCTION_TOKENS, State, What};
+use betterstudio_skill_store::{INSTRUCTION_TOKENS, Shelf, State, What};
 use support::{Make, World, id, make, reason, version, world};
 
 fn stops(world: &World, name: &str) -> String {
@@ -453,7 +453,8 @@ fn a_skill_that_only_likes_one_in_a_circle_works_without() {
     let fan = make("fan", "1.0.0").needs("one", "1.0.0", "2.0.0", true);
     let late = make("late", "1.0.0").needs("one", "1.0.0", "2.0.0", true);
     let mut world = merged(&[&one, &two, &fan]);
-    world.shelf = world_shelf(&world, &late);
+    // One more that the project doesn't have.
+    world.shelf = Shelf::with([&one, &two, &fan, &late].map(Make::package));
     for name in ["fan", "late"] {
         if name == "late" {
             world.install(name).unwrap();
@@ -462,13 +463,6 @@ fn a_skill_that_only_likes_one_in_a_circle_works_without() {
         assert!(opened.gaps[0].contains("circle"), "{:?}", opened.gaps);
         assert_eq!(opened.packages.len(), 1);
     }
-}
-
-/// The shelf with one more skill on it.
-fn world_shelf(world: &World, more: &Make) -> betterstudio_skill_store::Shelf {
-    let folder = world.dir.path().join("shelf");
-    more.write(&folder);
-    betterstudio_skill_store::Shelf::from_folder(&folder)
 }
 
 /// Far more than a project would have. In a release build it takes a tenth of this.

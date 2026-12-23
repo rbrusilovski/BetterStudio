@@ -48,8 +48,14 @@ impl Shelf {
         let read = |entry: std::io::Result<std::fs::DirEntry>| {
             Package::read_folder(&entry.expect("a folder").path()).expect("a good package")
         };
+        Self::with(folders.map(read))
+    }
+
+    /// These packages, as if BetterStudio came with them.
+    #[cfg(feature = "test-support")]
+    pub fn with(packages: impl IntoIterator<Item = Package>) -> Self {
         Self {
-            packages: folders.map(read).collect(),
+            packages: packages.into_iter().collect(),
         }
     }
 

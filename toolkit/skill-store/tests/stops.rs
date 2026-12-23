@@ -9,7 +9,7 @@ use std::sync::Barrier;
 
 use betterstudio_skill_store::test_steps::{self, Then};
 use betterstudio_skill_store::{Approvals, Computer, Shelf, State, Store, What};
-use support::{World, id, make, reason, world};
+use support::{Make, World, id, make, reason, world};
 
 /// The change under test, in a world made by [`before`].
 type Change = fn(&World) -> Result<(), betterstudio_protocol::OperationError>;
@@ -23,8 +23,13 @@ const CHANGES: [(&str, Change); 4] = [
     }),
 ];
 
+/// What BetterStudio comes with here.
+fn shipped() -> [Make; 2] {
+    [make("alpha", "1.0.0"), make("beta", "1.0.0")]
+}
+
 fn before(name: &str) -> World {
-    let world = world(&[&make("alpha", "1.0.0"), &make("beta", "1.0.0")]);
+    let world = world(&shipped().each_ref());
     world.install("alpha").unwrap();
     if name == "put_back" {
         // So that there is something to put aside.
@@ -102,7 +107,7 @@ fn a_change_that_is_killed_anywhere_leaves_the_old_skills_or_the_new() {
     let get = |name| std::env::var(name).ok();
     if let (Some(name), Some(folder), Some(step)) = (get(CHANGE), get(FOLDER), get(STEP)) {
         let folder = Path::new(&folder);
-        let shelf = Shelf::from_folder(&folder.join("shelf"));
+        let shelf = Shelf::with(shipped().map(|make| make.package()));
         let approvals = Approvals::in_folder(folder.join("home/.betterstudio"));
         let computer = Computer::default();
         let store = Store::new(&folder.join("project"), &shelf, Ok(approvals), &computer);

@@ -75,7 +75,8 @@ impl Make {
         self
     }
 
-    pub fn write(&self, folder: &Path) -> PathBuf {
+    /// Each file's path and text.
+    fn files(&self) -> [(&'static str, String); 4] {
         let mut toml = format!(
             "format_version = 1\nid = {:?}\nversion = {:?}\nstatus = \"preview\"\n",
             self.id, self.version
@@ -106,26 +107,30 @@ impl Make {
             page += &format!("\n## {heading}\n\n{SECRET}\n");
         }
         page += &self.body;
+        [
+            ("skill.toml", toml),
+            ("SKILL.md", page),
+            ("knowledge/facts.md", format!("{SECRET} facts\n")),
+            (
+                "licenses.json",
+                "{\"format_version\": 1, \"sources\": []}\n".into(),
+            ),
+        ]
+    }
+
+    pub fn write(&self, folder: &Path) -> PathBuf {
         let folder = folder.join(format!("{}-{}", self.id, self.version));
         fs::create_dir_all(folder.join("knowledge")).unwrap();
-        fs::write(folder.join("skill.toml"), toml).unwrap();
-        fs::write(folder.join("SKILL.md"), page).unwrap();
-        fs::write(
-            folder.join("knowledge/facts.md"),
-            format!("{SECRET} facts\n"),
-        )
-        .unwrap();
-        fs::write(
-            folder.join("licenses.json"),
-            "{\"format_version\": 1, \"sources\": []}\n",
-        )
-        .unwrap();
+        for (path, text) in self.files() {
+            fs::write(folder.join(path), text).unwrap();
+        }
         folder
     }
 
+    /// Made in memory: a disk is slow to write the files of hundreds, above all on Windows.
     pub fn package(&self) -> Package {
-        let dir = tempfile::tempdir().unwrap();
-        Package::read_folder(&self.write(dir.path())).unwrap()
+        let files = self.files();
+        Package::from_files(files.iter().map(|(path, text)| (*path, text.as_bytes()))).unwrap()
     }
 }
 
@@ -147,14 +152,11 @@ pub struct World {
 /// A computer whose BetterStudio comes with these skills.
 pub fn world(released: &[&Make]) -> World {
     let dir = tempfile::tempdir().unwrap();
-    for folder in ["project/.betterstudio", "home", "shelf"] {
+    for folder in ["project/.betterstudio", "home"] {
         fs::create_dir_all(dir.path().join(folder)).unwrap();
     }
-    for make in released {
-        make.write(&dir.path().join("shelf"));
-    }
     World {
-        shelf: Shelf::from_folder(&dir.path().join("shelf")),
+        shelf: Shelf::with(released.iter().map(|make| make.package())),
         computer: Computer::default(),
         dir,
     }
