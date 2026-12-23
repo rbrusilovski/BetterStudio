@@ -166,6 +166,32 @@ fn against_blender(report: &ModelReport, expected: &Value) -> Vec<String> {
     wrong
 }
 
+/// The one build that Studio can't make as asked: `Crate_Label` of this file is exactly flat, and a
+/// flat part has no hull (seen in Studio 0.751 on macOS, 2026-12-23).
+fn has_no_hull(file: &str, how: ImportOptions) -> bool {
+    file == "multi_material_prop" && how.collision == Collision::Hull
+}
+
+/// Whether the answer says just that: a ray goes through the label, and everything else was compared
+/// and is right. `false` also if the label is solid after all.
+fn only_the_label_has_no_hull(out: &ImportOutcome) -> bool {
+    let [difference] = &out.report.differences.first[..] else {
+        return false;
+    };
+    let the_label = difference.object == "Crate_Label"
+        && difference.what == "solid"
+        && difference.found == "a ray went through it";
+    let the_rest = out
+        .checks
+        .iter()
+        .all(|check| check.matched + usize::from(check.name == "collision") == check.expected);
+    out.report.result == ModelResult::Differs
+        && out.change == Some(ChangeState::Synced)
+        && out.report.differences.total == 1
+        && the_label
+        && the_rest
+}
+
 /// Builds every fixture file in every way, a mesh at the limit, and many parts (checks 3 to 6).
 /// Gives what went wrong, and the names of the models it made.
 async fn builds(bench: &Bench<'_>, evidence: &mut Evidence) -> (Vec<String>, Vec<String>) {
@@ -199,7 +225,12 @@ async fn builds(bench: &Bench<'_>, evidence: &mut Evidence) -> (Vec<String>, Vec
         let mut row = told(&out, started);
         let off = against_blender(&out.report, &expected);
         row["against_blender"] = json!(off);
-        if out.change != Some(ChangeState::Verified) {
+        let right = if has_no_hull(name, how) {
+            only_the_label_has_no_hull(&out)
+        } else {
+            out.change == Some(ChangeState::Verified)
+        };
+        if !right {
             wrong.push(format!("{model}: {}", out.report.summary));
         } else if !off.is_empty() {
             wrong.push(format!("{model}: {}", off.join("; ")));
