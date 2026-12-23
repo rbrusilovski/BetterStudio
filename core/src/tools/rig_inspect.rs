@@ -51,7 +51,14 @@ impl Tool for RigInspect {
             description: "Lists the joints of a rig in the open place, as it is edited, with what \
                           each connects and what is wrong with them, or says it isn't a rig. It \
                           reads Motor6D, Bone and AnimationConstraint joints. During a playtest it \
-                          still reads the place as it is edited, not the running game.",
+                          still reads the place as it is edited, not the running game. It can't tell \
+                          several machines grouped in one model, or fixed to something they share such \
+                          as a map, from one rig, and may then call them badly joined or named: \
+                          `may_be_several` warns when there is a sign of that, and each machine's own \
+                          model is the one to inspect. It doesn't see a joint kept outside the \
+                          inspected model, so what only that joint holds is called `not_connected` or \
+                          `missing_joint`. It doesn't judge where joints sit, how a mesh is skinned, or \
+                          animations.",
             duration: DurationClass::Seconds,
             cost: "One execute_luau call, which adds one undo waypoint in that Studio and empties its \
                    Redo. Waits its turn behind the live edits, test runs and captures there.",

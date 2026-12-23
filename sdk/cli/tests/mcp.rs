@@ -5,6 +5,7 @@
 
 mod support;
 
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -642,6 +643,60 @@ fn mcp_tools_test_run_takes_no_key_and_no_revision() {
     daemon.stop();
 }
 
+/// What the `tools` text says once for all tools: each fact's name, and which tools have which value.
+type Facts = Vec<(String, BTreeSet<(String, String)>)>;
+
+/// Reads one line of it, such as `needs: studio (Roblox Studio open): rig.inspect, studio.capture`.
+fn said_of(line: &str, tools: &[String]) -> (String, BTreeSet<(String, String)>) {
+    let (fact, values) = line.split_once(": ").unwrap();
+    let mut said = BTreeSet::new();
+    for value in values.split("; ").filter(|value| *value != "nothing") {
+        let (value, whose) = value.rsplit_once(": ").unwrap();
+        let value = value.split(" (").next().unwrap();
+        let whose: Vec<&str> = match whose {
+            "all" => tools.iter().map(String::as_str).collect(),
+            _ => whose.split(", ").collect(),
+        };
+        let whose = whose.into_iter().map(|tool| (value.into(), tool.into()));
+        said.extend(whose);
+    }
+    (fact.into(), said)
+}
+
+/// What it must say, from the tools' descriptors.
+fn facts_of(tools: &[&OperationDescriptor]) -> Facts {
+    let name = |v: Value| v.as_str().unwrap().to_string();
+    let mut facts: Facts = Vec::new();
+    let mut add = |fact: &str, values: &dyn Fn(&OperationDescriptor) -> Vec<String>| {
+        let of = |d: &&OperationDescriptor| {
+            let tool = d.name.to_string();
+            let values = values(d).into_iter();
+            values.map(move |v| (v, tool.clone())).collect::<Vec<_>>()
+        };
+        facts.push((fact.into(), tools.iter().flat_map(of).collect()));
+    };
+    let tool = |d: &OperationDescriptor| d.tool.clone().unwrap();
+    add("side effects", &|d| vec![name(json!(d.side_effects))]);
+    add("access needed", &|d| vec![name(json!(d.required_access))]);
+    add("duration", &|d| {
+        let seconds = tool(d).limits.time_seconds;
+        vec![format!("{}, at most {seconds} s", name(json!(d.duration)))]
+    });
+    add("needs", &|d| {
+        let studio = d.needs_editor.then(|| "studio".to_string());
+        tool(d)
+            .needs
+            .into_iter()
+            .map(|n| n.name)
+            .chain(studio)
+            .collect()
+    });
+    add("can leave behind", &|d| {
+        tool(d).changes.into_iter().map(|c| c.name).collect()
+    });
+    facts
+}
+
 #[test]
 fn mcp_tools_lists_exactly_the_eight_tools_with_honest_hints() {
     let env = Env::new();
@@ -723,37 +778,17 @@ fn mcp_tools_lists_exactly_the_eight_tools_with_honest_hints() {
                     assert!(description.contains(&line), "{line}:\n{description}");
                     assert!(!description.contains(&d.cost), "{description}");
                 }
-                // Which tools add undo steps, as their own descriptions say.
-                let undo = |d: &&&OperationDescriptor| {
-                    let changes = d.tool.iter().flat_map(|tool| &tool.changes);
-                    changes.into_iter().any(|c| c.name == "undo_waypoints")
-                };
-                let undo: Vec<&str> = family
-                    .iter()
-                    .filter(undo)
-                    .map(|d| d.name.as_str())
-                    .collect();
-                assert!(undo.contains(&"studio.capture") && undo.contains(&"rig.inspect"));
-                let undo = match undo.len() == family.len() {
-                    true => "all".to_string(),
-                    false => undo.join(", "),
-                };
-                let undo = format!(
-                    "undo_waypoints (steps in Studio's undo history, which change nothing but \
-                     empty Redo): {undo}"
-                );
-                for once in [
-                    "None costs money",
-                    "side effects: read_only: all",
-                    "access needed: read_only: all",
-                    "duration: seconds, at most ",
-                    "needs: ",
+                assert_eq!(description.matches("None costs money").count(), 1);
+                // Each fact, for exactly the tools whose descriptors have it.
+                let (_, facts) = description.split_once("For all of them:\n").unwrap();
+                let said: Vec<_> = facts.lines().map(|line| said_of(line, &listed)).collect();
+                assert_eq!(said, facts_of(&family), "{description}");
+                for meaning in [
                     "studio (Roblox Studio open): ",
-                    "saved_answers: all",
-                    &undo,
+                    "undo_waypoints (steps in Studio's undo history, which change nothing but \
+                     empty Redo): ",
                 ] {
-                    let times = description.matches(once).count();
-                    assert_eq!(times, 1, "{once}:\n{description}");
+                    assert_eq!(description.matches(meaning).count(), 1, "{description}");
                 }
                 // Room for many more: each adds a line.
                 assert!(length <= 3000, "{length} characters:\n{description}");

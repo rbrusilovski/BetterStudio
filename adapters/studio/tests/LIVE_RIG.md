@@ -28,7 +28,7 @@ Expected: `2 passed; 0 failed`.
 
 The test rigs are ours, so they can't show a mistake in how we think Roblox builds a character.
 
-1. From the repo root, stop any older daemon and install this branch's `betterstudio`, or the check runs old code. In this order, because Windows can't replace a program that is running:
+1. From the repo root, stop any older daemon and install this branch's `betterstudio`, or the check runs old code. On Windows, first close every AI client that uses BetterStudio, such as Claude Code or Codex: an open one probably keeps the program running (not tried). Then in this order, because Windows can't replace a program that is running:
 
    ```sh
    betterstudio daemon stop

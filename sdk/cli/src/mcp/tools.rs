@@ -594,6 +594,65 @@ mod tests {
         );
     }
 
+    /// Tools that differ: each fact goes to the tools that have it, and to no other.
+    #[test]
+    fn mcp_tools_text_gives_each_fact_to_its_own_tools() {
+        use betterstudio_protocol::{ToolFacts, ToolLimits};
+        let tool = |name: &str, needs: &[&str], changes: &[&str], time_seconds| {
+            let facts = |names: &[&str]| {
+                let fact = |name: &&str| ToolFact {
+                    name: name.to_string(),
+                    description: "Not in the text.".into(),
+                };
+                names.iter().map(fact).collect()
+            };
+            let mut one = descriptor(name, 1, SideEffects::ReadOnly);
+            one.needs_editor = needs.contains(&"studio");
+            one.tool = Some(ToolFacts {
+                needs: facts(needs),
+                changes: facts(changes),
+                limits: ToolLimits {
+                    time_seconds,
+                    file_bytes: None,
+                    answer_bytes: 1,
+                },
+            });
+            one
+        };
+        let mut mesh = tool("mesh.inspect", &["blender"], &["saved_answers"], 300);
+        mesh.duration = DurationClass::Minutes;
+        let list = [
+            mesh,
+            tool(
+                "rig.inspect",
+                &["studio"],
+                &["saved_answers", "undo_waypoints"],
+                60,
+            ),
+            tool(
+                "studio.capture",
+                &["studio"],
+                &["saved_answers", "camera_moved"],
+                60,
+            ),
+        ];
+        let text = tools_description("Intro.", &list.iter().collect::<Vec<_>>());
+        let (_, facts) = text.split_once("For all of them:\n").unwrap();
+        assert_eq!(
+            facts,
+            "side effects: read_only: all\n\
+             access needed: read_only: all\n\
+             duration: minutes, at most 300 s: mesh.inspect; \
+             seconds, at most 60 s: rig.inspect, studio.capture\n\
+             needs: blender: mesh.inspect; \
+             studio (Roblox Studio open): rig.inspect, studio.capture\n\
+             can leave behind: camera_moved (the person's view moves for a moment): studio.capture; \
+             saved_answers: all; \
+             undo_waypoints (steps in Studio's undo history, which change nothing but empty Redo): \
+             rig.inspect\n"
+        );
+    }
+
     /// A daemon that was already running when BetterStudio was updated has fewer operations.
     #[test]
     fn mcp_tools_an_older_daemon_is_missing_a_family_and_the_note_says_what_to_do() {

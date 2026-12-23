@@ -524,18 +524,84 @@ fn a_joint_elsewhere_doesnt_hide_a_missing_one() {
 
 #[test]
 fn a_weld_against_one_joint_of_a_ring_names_that_joint() {
-    let ring = rig(model(vec![
-        part("A", true),
-        part("B", false),
-        part("C", false),
-        motor(2, 3),
-        motor(3, 4),
-        motor(4, 2),
-        joins("link", "Weld", 4, 2),
-    ]));
-    let welded = |f: &&Fault| f.kind == FaultKind::WeldedTogether;
-    let fault = ring.faults.iter().find(welded).unwrap();
-    assert_eq!(fault.joints, [2]);
+    let joints = [(2, 3), (3, 4), (4, 2)];
+    for (n, (a, b)) in joints.into_iter().enumerate() {
+        let mut list = vec![part("A", true), part("B", false), part("C", false)];
+        list.extend(joints.map(|(a, b)| motor(a, b)));
+        list.push(joins("link", "Weld", a, b));
+        let ring = rig(model(list));
+        let welded = |f: &&Fault| f.kind == FaultKind::WeldedTogether;
+        let fault = ring.faults.iter().find(welded).unwrap();
+        assert_eq!(fault.joints, [n]);
+    }
+}
+
+/// A pet's or a puppet's own neck isn't the character's, wherever it is in the list.
+#[test]
+fn a_joint_of_something_carried_doesnt_hide_a_missing_one() {
+    let instead = |joint: &str| vec![if joint == "Neck" { "Weld" } else { "Motor6D" }];
+    let add_pet = |list: &mut Vec<Value>, straight: bool| {
+        list.push(holder("Model", "Pet", 1));
+        let pet = list.len();
+        list.push(within(part("Torso", false), pet));
+        list.push(within(part("Head", false), pet));
+        list.push(within(part("Stick", false), pet));
+        if straight {
+            list.push(motor(pet + 1, pet + 2));
+        } else {
+            list.extend([motor(pet + 1, pet + 3), motor(pet + 3, pet + 2)]);
+        }
+    };
+    for straight in [true, false] {
+        for is_first in [true, false] {
+            for (held_by, wants) in [
+                (&instead as &dyn Fn(&str) -> _, vec!["Torso", "Head"]),
+                (&|_: &str| vec!["Motor6D"], vec![]),
+            ] {
+                let mut list = vec![json!({ "name": "Rig", "class": "Model" })];
+                if is_first {
+                    add_pet(&mut list, straight);
+                }
+                add_character(&mut list, 1, "R6", &R6_BODY, held_by);
+                if !is_first {
+                    add_pet(&mut list, straight);
+                }
+                let rig = rig(json!(list));
+                let mut missing = rig.faults.iter();
+                let missing = missing.find(|f| f.kind == FaultKind::MissingJoint);
+                assert_eq!(missing.map_or(vec![], at), wants, "{straight} {is_first}");
+            }
+        }
+    }
+}
+
+/// An `AnimationController` in a part leaves that part on its body, and makes no second character.
+#[test]
+fn a_controller_in_a_body_part_doesnt_cut_it_off() {
+    let instead = |joint: &str| vec![if joint == "Neck" { "Weld" } else { "Motor6D" }];
+    let mut list = character("R6", &R6_BODY, instead);
+    let head = list.iter().position(|one| one["name"] == "Head").unwrap() + 1;
+    list.push(json!({
+        "name": "Face", "class": "AnimationController", "kind": "controller", "parent": head,
+    }));
+    let alone = rig(json!(list));
+    assert_eq!(kinds(&alone), [FaultKind::MissingJoint]);
+    assert_eq!(at(&alone.faults[0]), ["Torso", "Head"]);
+
+    let mut wrapped = vec![holder("Model", "Wrapper", 1)];
+    wrapped[0]["parent"] = Value::Null;
+    for mut one in list {
+        for key in ["parent", "part1", "part2"] {
+            if let Some(i) = one[key].as_u64() {
+                one[key] = json!(i + 1);
+            }
+        }
+        wrapped.push(one);
+    }
+    wrapped[1]["parent"] = json!(1);
+    let wrapped = rig(json!(wrapped));
+    assert!(wrapped.is_rig, "{wrapped:?}");
+    assert_eq!(kinds(&wrapped), [FaultKind::MissingJoint]);
 }
 
 #[test]
@@ -665,6 +731,127 @@ fn a_folder_names_each_whole_rig_and_no_group_of_them() {
     assert_eq!(names(&inside(loose)), ["Loose"]);
 }
 
+/// What reaches past a rig doesn't split it: a hitch, by a joint or a link, wherever it is in the list.
+#[test]
+fn a_hitch_leaves_the_truck_and_its_trailer_whole() {
+    for hitch in [motor(1, 1), joins("link", "RopeConstraint", 1, 1)] {
+        for is_first in [true, false] {
+            let mut list = vec![json!({ "name": "All", "class": "Folder" })];
+            let mut hitch = within(hitch.clone(), 1);
+            let start = if is_first { 3 } else { 2 };
+            (hitch["part1"], hitch["part2"]) = (json!(start + 1), json!(start + 8));
+            if is_first {
+                list.push(hitch.clone());
+            }
+            for name in ["Truck", "Trailer"] {
+                add_car(&mut list, name, 1, joins("link", "HingeConstraint", 1, 1));
+            }
+            if !is_first {
+                list.push(hitch);
+            }
+            assert_eq!(names(&inside(list)), ["Truck", "Trailer"]);
+        }
+    }
+    // In a model with a part of their own, they can be one machine. It is named, and not what is in it.
+    let mut list = vec![
+        json!({ "name": "All", "class": "Folder" }),
+        holder("Model", "Map", 1),
+        within(part("Floor", true), 2),
+    ];
+    for name in ["Red", "Blue"] {
+        let chassis = list.len() + 2;
+        add_car(&mut list, name, 2, motor(1, 1));
+        list.push(within(joins("link", "Weld", 3, chassis), 2));
+    }
+    add_car(&mut list, "Loose", 2, motor(1, 1));
+    assert_eq!(names(&inside(list.clone())), ["Map"]);
+    // Inspected, it says what it may be.
+    list.remove(0);
+    for one in &mut list {
+        for key in ["parent", "part1", "part2"] {
+            if let Some(i) = one[key].as_u64() {
+                one[key] = json!(i - 1);
+            }
+        }
+    }
+    list[0]["parent"] = Value::Null;
+    let map = rig(json!(list));
+    assert!(map.is_rig && map.may_be_several.is_some());
+}
+
+/// A model that groups machines can't be told from one machine, so the answer says that it may be.
+#[test]
+fn a_model_that_may_hold_several_rigs_says_so() {
+    let cars = |held_by: Value| {
+        let mut list = vec![json!({ "name": "Garage", "class": "Model" })];
+        for name in ["Red", "Blue", "Green"] {
+            add_car(&mut list, name, 1, held_by.clone());
+        }
+        list
+    };
+    let garage = rig(json!(cars(motor(1, 1))));
+    assert!(garage.may_be_several.is_some());
+    // It may also be one that came apart, so that is still said.
+    let apart = |f: &&FaultKind| **f == FaultKind::NotConnected;
+    assert_eq!(kinds(&garage).iter().filter(apart).count(), 2);
+
+    // Machines that differ, held by the ground, so that there is no fault.
+    let machine = |list: &mut Vec<Value>, name: &str| {
+        list.push(holder("Model", name, 1));
+        let own = list.len();
+        list.push(within(part(&format!("{name}Base"), true), own));
+        list.push(within(part(&format!("{name}Arm"), false), own));
+        list.push(within(motor(own + 1, own + 2), own));
+    };
+    let mut sound = vec![json!({ "name": "Yard", "class": "Model" })];
+    machine(&mut sound, "Door");
+    assert_eq!(rig(json!(sound)).may_be_several, None);
+    machine(&mut sound, "Fan");
+    let sound = rig(json!(sound));
+    assert_eq!((kinds(&sound), sound.roots.len()), (vec![], 2));
+    assert!(sound.may_be_several.is_some());
+
+    // Cars moved by joints of the floor they share have one start, but wheels of one name.
+    let mut fixed = cars(motor(1, 1));
+    fixed.push(part("Floor", true));
+    let floor = fixed.len();
+    for car in 0..3 {
+        fixed.push(motor(floor, 3 + 7 * car));
+    }
+    let fixed = rig(json!(fixed));
+    assert_eq!(fixed.roots.len(), 1);
+    assert!(fixed.may_be_several.is_some());
+
+    // One with a wheel that has no joint of its own, and falls off.
+    let mut wheel = vec![json!({ "name": "Cart", "class": "Model" })];
+    machine(&mut wheel, "Cart");
+    wheel.push(holder("Model", "Spare", 1));
+    let spare = wheel.len();
+    wheel.push(within(part("Tyre", false), spare));
+    let wheel = rig(json!(wheel));
+    assert_eq!(kinds(&wheel), [FaultKind::NotConnected]);
+    assert!(wheel.may_be_several.is_some());
+
+    // A character is one, sound or with a limb off; so is a machine in one piece.
+    let elbow = |joint: &str| match joint {
+        "LeftElbow" => vec![],
+        _ => vec!["Motor6D"],
+    };
+    let mut broken = character("R15", &R15_BODY, elbow);
+    assert_eq!(rig(json!(broken)).may_be_several, None);
+    broken.remove(1);
+    broken.insert(
+        1,
+        json!({ "name": "Notes", "class": "Folder", "parent": 1 }),
+    );
+    let broken = rig(json!(broken));
+    assert!(kinds(&broken).contains(&FaultKind::NotConnected));
+    assert_eq!(broken.may_be_several, None);
+    for name in ["character", "machine"] {
+        assert_eq!(reading(name).may_be_several, None);
+    }
+}
+
 #[test]
 fn a_joint_between_two_characters_is_no_rig_of_its_own() {
     let mut list = vec![json!({ "name": "All", "class": "Folder" })];
@@ -706,6 +893,32 @@ fn an_odd_list_is_no_panic() {
     list[1]["kind"] = Value::Null;
     list[2]["rig_type"] = json!("R15");
     rig(json!(list));
+}
+
+/// Every joint reaches from the end of one deep branch to the end of another, in a folder, where the
+/// nearest thing over both is looked for.
+#[test]
+fn the_deepest_joints_in_a_folder_are_no_trouble() {
+    let mut list = vec![holder("Folder", "", 1), holder("Model", "", 1)];
+    list[0]["parent"] = Value::Null;
+    let mut ends = Vec::new();
+    for _ in 0..2 {
+        for i in 0..2_800 {
+            let above = if i == 0 { 2 } else { list.len() };
+            list.push(holder("Folder", "", above));
+        }
+        let above = list.len();
+        list.push(within(part("P", false), above));
+        ends.push(list.len());
+    }
+    while list.len() < 20_000 {
+        list.push(motor(ends[0], ends[1]));
+    }
+    let started = std::time::Instant::now();
+    assert_eq!(inside(list).rigs_inside.len(), 1);
+    let took = started.elapsed();
+    eprintln!("deepest: {took:?}");
+    assert!(took.as_secs() < 3, "{took:?}");
 }
 
 /// As much as `rig.inspect` ever reads, in the shapes that are the hardest work. Each must end well

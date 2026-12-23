@@ -89,9 +89,13 @@ pub struct Rig {
     pub counts: Counts,
     /// What plays animations on it. None means that only a script can move it.
     pub animated_by: Vec<Controller>,
-    /// Where its joints start: what joints move others from, and no joint moves. A
-    /// sound rig has one.
+    /// Where its joints start: what joints move others from, and no joint moves. A sound rig can have
+    /// more than one, such as a character with a turning piece welded on.
     pub roots: Vec<End>,
+    /// Given when this may be several rigs and not one, such as cars grouped in a model or welded to
+    /// their map: what to do then. Nothing in a place says for sure which it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub may_be_several: Option<String>,
     /// Every joint, in the place's own order.
     pub joints: Vec<Joint>,
     /// The standard R6 or R15 body parts a character lacks, if it has at least half of them. Not a
@@ -111,7 +115,7 @@ pub struct NotARig {
     /// The same in words.
     pub message: String,
     /// `holds_rigs`: the models in it that each hold parts joined to each other, at most 50. Inspect
-    /// one of these.
+    /// one of these. One can itself hold several that are fixed to each other, such as a map.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rigs_inside: Vec<End>,
     /// How many more there are than `rigs_inside` names. Inspect a smaller part to have them named.
@@ -338,6 +342,11 @@ const R6: [(&str, &str, &str); 6] = [
 
 const ROOT_PART: &str = "HumanoidRootPart";
 
+const MAY_BE_SEVERAL: &str = "This may be several rigs grouped in one model, or fixed to something \
+    they share, such as a map. If so, inspect the model of each by itself, and don't act on the faults \
+    given here: separate rigs may share names, and nothing has to join them. If it is one rig, the \
+    faults are real.";
+
 /// The most rigs a [`NotARig`] names.
 const MOST_INSIDE: usize = 50;
 
@@ -415,6 +424,13 @@ struct Reader<'a> {
     /// The nearest thing above or at each instance that has a `Humanoid` or an `AnimationController`
     /// in it, or else the inspected instance: the character it belongs to. None outside.
     character: Vec<Option<usize>>,
+    /// The nearest `Model` at or above each instance. None if that is the inspected one.
+    model: Vec<Option<usize>>,
+    /// How many instances each is below the inspected one.
+    depth: Vec<usize>,
+    /// What has a `Humanoid` or an `AnimationController` in it, but no part of a character: one in a
+    /// head is still that character's.
+    owners: BTreeSet<usize>,
     /// Whether each is in something a character wears or holds. Studio joins that to the character by
     /// itself, once it is in play.
     worn: Vec<bool>,
@@ -459,25 +475,42 @@ impl<'a> Reader<'a> {
         let name = first.map(|(i, one)| *names.entry(&one.name).or_insert(i));
         let name = name.collect();
 
+        let is_part = |i: usize| list[i].kind == Some(Kind::Part);
         let controllers = list.iter().filter(|one| one.kind == Some(Kind::Controller));
-        let bodies: HashSet<usize> = controllers
-            .filter_map(|c| c.parent)
-            .map(|p| p - 1)
-            .collect();
+        let holders = controllers.filter_map(|c| c.parent).map(|p| p - 1);
+        let holders: BTreeSet<usize> = holders.collect();
+        let mut owners = BTreeSet::new();
         let (mut character, mut worn, mut part_above) = (vec![], vec![], vec![]);
+        let (mut model, mut depth, mut owned) = (vec![], vec![0], vec![]);
         // Everything comes after what it is in.
         for (i, one) in list.iter().enumerate() {
             let up = one.parent.map(|p| p - 1);
             let above = up.and_then(|up| character[up]);
-            let is_holder = i == 0 || (bodies.contains(&i) && !one.outside);
-            character.push(if is_holder { Some(i) } else { above });
+            let holds = holders.contains(&i) && !one.outside;
+            // A controller in a part doesn't make that part a body.
+            let is_character = i == 0 || (holds && !is_part(i));
+            character.push(if is_character { Some(i) } else { above });
+            let in_owned = up.is_some_and(|up| owned[up]);
+            let is_owner = holds && !(in_owned && is_part(i));
+            if is_owner {
+                owners.insert(i);
+            }
+            owned.push(in_owned || is_owner);
+            let is_model = i > 0 && one.class == "Model";
+            model.push(if is_model {
+                Some(i)
+            } else {
+                up.and_then(|up| model[up])
+            });
+            if i > 0 {
+                depth.push(up.map_or(0, |up| depth[up] + 1));
+            }
             // The inspected instance itself may be a tool: then its parts are the rig.
             let worn_class = |up: usize| {
                 let class = list[up].class.as_str();
                 up != 0 && ["Accessory", "Hat", "Accoutrement", "Tool"].contains(&class)
             };
             worn.push(up.is_some_and(|up| worn[up] || worn_class(up)));
-            let is_part = |up: usize| list[up].kind == Some(Kind::Part);
             part_above.push(up.and_then(|up| {
                 if is_part(up) {
                     Some(up)
@@ -491,6 +524,9 @@ impl<'a> Reader<'a> {
             nth,
             name,
             character,
+            model,
+            depth,
+            owners,
             worn,
             part_above,
             left: Cell::new(Some(MOST_ANSWER_BYTES)),
@@ -525,6 +561,11 @@ impl<'a> Reader<'a> {
             attachment: None,
             outside: self.list[i].outside,
         }
+    }
+
+    /// The character with a controller of its own that an instance belongs to.
+    fn owner(&self, i: usize) -> Option<usize> {
+        self.character[i].filter(|c| self.owners.contains(c))
     }
 
     fn of_kind(&self, kind: Kind) -> impl Iterator<Item = usize> {
@@ -568,8 +609,8 @@ impl Listing {
         })
     }
 
-    /// Describes the rig it is. The time and memory this takes grow only as fast as the list, and
-    /// [`TooLong`] ends it before the answer grows past a fixed size.
+    /// Describes the rig it is. The time this takes grows little faster than the list and its answer;
+    /// [`TooLong`] ends it before that answer grows past a fixed size.
     pub fn describe(&self) -> Result<Rig, TooLong> {
         let reader = Reader::new(&self.list)?;
         let rig = describe(&reader, self.container, self.primary);
@@ -625,6 +666,7 @@ fn describe(reader: &Reader<'_>, container: bool, primary: Option<usize>) -> Rig
         },
         animated_by,
         roots: Vec::new(),
+        may_be_several: None,
         joints: Vec::new(),
         missing_body_parts: Vec::new(),
         faults: Vec::new(),
@@ -641,7 +683,8 @@ fn describe(reader: &Reader<'_>, container: bool, primary: Option<usize>) -> Rig
     if reader.left.get().is_none() {
         return rig;
     }
-    rig.roots = movers.difference(&moved).map(|i| reader.end(*i)).collect();
+    let roots: Vec<usize> = movers.difference(&moved).copied().collect();
+    rig.roots = roots.iter().map(|i| reader.end(*i)).collect();
     let characters = characters(reader);
     if let Some((character, body)) = characters.iter().find_map(|c| Some((c, c.body?))) {
         let names = std::iter::once(ROOT_PART).chain(body.iter().map(|(_, _, part)| *part));
@@ -649,13 +692,37 @@ fn describe(reader: &Reader<'_>, container: bool, primary: Option<usize>) -> Rig
         rig.missing_body_parts = missing.map(str::to_string).collect();
     }
     let primary = primary.map(|p| p - 1);
+    let mut apart = false;
     rig.faults = Checks {
         reader,
         edges: &edges,
         faults: Vec::new(),
+        apart: &mut apart,
     }
     .run(&characters, primary);
+    if apart || start_apart(reader, &roots, &characters) {
+        reader.spend(MAY_BE_SEVERAL.len());
+        rig.may_be_several = Some(MAY_BE_SEVERAL.into());
+    }
     rig
+}
+
+/// Whether joints start at several places that aren't all of one character.
+fn start_apart(reader: &Reader<'_>, roots: &[usize], characters: &[Character<'_>]) -> bool {
+    let bodies = characters.iter().filter_map(|c| Some((c, c.body?)));
+    let limbs = bodies.flat_map(|(c, body)| {
+        let names = std::iter::once(ROOT_PART).chain(body.iter().map(|(_, _, part)| *part));
+        names.filter_map(|name| Some((*c.parts.get(name)?, c.holder)))
+    });
+    let limbs: HashMap<usize, usize> = limbs.collect();
+    let inside = roots.iter().filter(|i| !reader.list[**i].outside);
+    let starts: BTreeSet<usize> = inside
+        .map(|i| {
+            let limb = limbs.get(i).copied();
+            reader.owner(*i).or(limb).unwrap_or(*i)
+        })
+        .collect();
+    starts.len() > 1
 }
 
 fn joint(reader: &Reader<'_>, edge: &Edge) -> Joint {
@@ -696,10 +763,7 @@ fn not_a_rig(reader: &Reader<'_>, edges: &[Edge], container: bool) -> Option<Not
     // A model that holds several characters is no rig either. One of its own controllers would make it
     // one, with others mounted on it.
     let list = reader.list;
-    let owners: BTreeSet<usize> = reader
-        .of_kind(Kind::Controller)
-        .filter_map(|i| list[i].parent.map(|p| p - 1))
-        .collect();
+    let owners = &reader.owners;
     let mut owned = vec![0; list.len()];
     for i in (0..list.len()).rev() {
         owned[i] += usize::from(owners.contains(&i));
@@ -711,7 +775,7 @@ fn not_a_rig(reader: &Reader<'_>, edges: &[Edge], container: bool) -> Option<Not
     if !container && !holds_several(0) {
         return None;
     }
-    let inside = rigs_inside(reader, edges, &owners, holds_several);
+    let inside = rigs_inside(reader, edges, holds_several);
     let message = if inside.is_empty() {
         "This isn't one rig: it holds joints between things that are in no model together, so there \
          is no model to inspect."
@@ -730,42 +794,53 @@ fn not_a_rig(reader: &Reader<'_>, edges: &[Edge], container: bool) -> Option<Not
 
 /// The models in the inspected instance that are each one rig: the smallest that holds all parts that
 /// joints and links hold together, or the character it is part of. So a car is named once, and not its
-/// wheels, but a model that only groups cars isn't. `owners` hold a controller.
+/// wheels, but a model that only groups cars isn't. What holds two of them together outside any model
+/// that could be one rig, such as a truck's hitch in a folder, doesn't make them one.
 fn rigs_inside(
     reader: &Reader<'_>,
     edges: &[Edge],
-    owners: &BTreeSet<usize>,
     holds_several: impl Fn(usize) -> bool,
 ) -> BTreeSet<usize> {
-    let list = reader.list;
-    // The nearest model, and the nearest thing with a controller, at or above each instance. The
-    // inspected instance is neither.
-    let (mut model, mut owner, mut depth) = (vec![None], vec![None], vec![0_usize]);
+    let (list, model, depth) = (reader.list, &reader.model, &reader.depth);
+    // The nearest thing with a controller at or above each instance, but not the inspected one.
+    let mut owner = vec![None];
     for (i, one) in list.iter().enumerate().skip(1) {
+        let is_owner = reader.owners.contains(&i);
         let up = one.parent.map_or(0, |p| p - 1);
-        model.push(if one.class == "Model" {
-            Some(i)
-        } else {
-            model[up]
-        });
-        owner.push(if owners.contains(&i) {
-            Some(i)
-        } else {
-            owner[up]
-        });
-        depth.push(depth[up] + 1);
+        owner.push(if is_owner { Some(i) } else { owner[up] });
     }
-    // The nearest instance that is at or above both. The way up is no longer than their paths, whose
-    // length together is limited.
+    // The nearest instance that is at or above both. `jump` leads far up from each, always as far from
+    // two at the same depth, so that finding it takes few steps however deep they are.
+    let up = |i: usize| list[i].parent.map_or(0, |p| p - 1);
+    let mut jump = vec![0; list.len()];
+    for i in 1..list.len() {
+        let (above, far) = (up(i), jump[up(i)]);
+        let is_even = depth[above] - depth[far] == depth[far] - depth[jump[far]];
+        jump[i] = if is_even { jump[far] } else { above };
+    }
     let over_both = |mut a: usize, mut b: usize| {
+        if depth[a] < depth[b] {
+            std::mem::swap(&mut a, &mut b);
+        }
+        while depth[a] > depth[b] {
+            a = if depth[jump[a]] >= depth[b] {
+                jump[a]
+            } else {
+                up(a)
+            };
+        }
         while a != b {
-            if depth[a] < depth[b] {
-                std::mem::swap(&mut a, &mut b);
-            }
-            a = list[a].parent.map_or(0, |p| p - 1);
+            (a, b) = if jump[a] == jump[b] {
+                (up(a), up(b))
+            } else {
+                (jump[a], jump[b])
+            };
         }
         a
     };
+    // The model that could be the one rig an instance is in.
+    let home = |i: usize| model[i].filter(|m| !holds_several(*m));
+
     // What each joint holds that is inside; one that holds nothing is only where it is.
     let ends = |edge: &Edge| -> Vec<usize> {
         let first = match reader.part_above[edge.joint] {
@@ -786,37 +861,39 @@ fn rigs_inside(
     let links = links.filter(|ends| ends.iter().all(|i| !list[*i].outside));
     let links: Vec<Vec<usize>> = links.collect();
 
-    // For each instance, the model of everything held together with it, if that is one rig.
-    let homes = |held_by: &[&[Vec<usize>]]| -> Vec<Option<usize>> {
-        let mut groups = Groups::new(list.len());
-        let holds = || held_by.iter().copied().flatten();
-        for ends in holds().filter(|ends| ends.len() == 2) {
-            groups.join(ends[0], ends[1]);
+    // Each group of parts held together, and the nearest instance over all of it. Only what is in one
+    // home joins a group. Two homes with a part in common are one in the other, so a group has a home
+    // too.
+    let mut groups = Groups::new(list.len());
+    let mut over: Vec<usize> = (0..list.len()).collect();
+    for ends in held.iter().chain(&links).filter(|ends| ends.len() == 2) {
+        if home(over_both(ends[0], ends[1])).is_some() {
+            let (a, b) = (groups.of(ends[0]), groups.of(ends[1]));
+            let both = over_both(over[a], over[b]);
+            groups.join(a, b);
+            over[groups.of(a)] = both;
         }
-        let mut over: BTreeMap<usize, usize> = BTreeMap::new();
-        for i in holds().flatten() {
-            let over = over.entry(groups.of(*i)).or_insert(*i);
-            *over = over_both(*over, *i);
+    }
+    let mut found = BTreeSet::new();
+    for ends in &held {
+        let Some(over_ends) = ends.iter().copied().reduce(over_both) else {
+            continue;
+        };
+        if home(over_ends).is_some() {
+            let rig = home(over[groups.of(ends[0])]);
+            found.extend(rig.map(|rig| owner[rig].unwrap_or(rig)));
+        } else if over_ends != 0 && ends.iter().all(|i| model[*i].is_none()) {
+            found.insert(owner[over_ends].unwrap_or(over_ends));
         }
-        let home = |i| {
-            let over = over.get(&groups.of(i))?;
-            model[*over].filter(|m| !holds_several(*m))
-        };
-        (0..list.len()).map(home).collect()
-    };
-    // With the links first: they hold a wheel to its car. If they reach too far, by the joints alone.
-    let (by_all, by_joints) = (homes(&[&held, &links]), homes(&[&held]));
-    let rig = |ends: &Vec<usize>| {
-        let first = *ends.first()?;
-        let own = || {
-            let over = ends.iter().copied().reduce(over_both)?;
-            let in_no_model = ends.iter().all(|i| model[*i].is_none());
-            model[over].or((in_no_model && over != 0).then_some(over))
-        };
-        let home = by_all[first].or(by_joints[first]).or_else(own)?;
-        Some(owner[home].unwrap_or(home))
-    };
-    held.iter().filter_map(rig).collect()
+    }
+    // One in another is part of it, or shows once that is inspected.
+    let mut in_found = vec![false];
+    for one in list.iter().skip(1) {
+        let up = one.parent.map(|p| p - 1);
+        in_found.push(up.is_some_and(|up| in_found[up] || found.contains(&up)));
+    }
+    found.retain(|i| !in_found[*i]);
+    found
 }
 
 type Body = &'static [(&'static str, &'static str, &'static str)];
@@ -847,12 +924,16 @@ fn characters<'a>(reader: &Reader<'a>) -> Vec<Character<'a>> {
             }
         }
     }
-    // One pass over all parts, not one for each character.
+    // One pass over all parts, not one for each character. Of those with one name, the nearest to it is
+    // its own: a pet it carries may have a head too.
     let mut parts: HashMap<usize, HashMap<&'a str, usize>> = HashMap::new();
     for i in reader.of_kind(Kind::Part).filter(|i| !reader.worn[*i]) {
         if let Some(holder) = reader.character[i] {
             let own = parts.entry(holder).or_default();
-            own.entry(list[i].name.as_str()).or_insert(i);
+            let first = own.entry(list[i].name.as_str()).or_insert(i);
+            if reader.depth[i] < reader.depth[*first] {
+                *first = i;
+            }
         }
     }
     let described = holders.into_iter().map(|holder| {
@@ -961,6 +1042,8 @@ struct Checks<'a> {
     reader: &'a Reader<'a>,
     edges: &'a [Edge],
     faults: Vec<Fault>,
+    /// Whether a fault is one that separate rigs in one model would have too.
+    apart: &'a mut bool,
 }
 
 impl Checks<'_> {
@@ -1134,7 +1217,14 @@ impl Checks<'_> {
                 moving.entry(child).or_default().push(n);
             }
         }
+        // The character with a controller that a part belongs to, or else its model.
+        let whose = |i: &usize| {
+            let owner = self.reader.owner(*i);
+            (owner, self.reader.model[*i].filter(|_| owner.is_none()))
+        };
         for same in named.into_values().filter(|same| same.len() > 1) {
+            let owners: BTreeSet<_> = same.iter().map(whose).collect();
+            *self.apart |= owners.len() > 1;
             let same: Vec<usize> = same.into_iter().collect();
             let joints = same.iter().filter_map(|child| moving.get(child));
             let mut joints: Vec<usize> = joints.flatten().copied().collect();
@@ -1194,8 +1284,8 @@ impl Checks<'_> {
     /// as a neck piece. One that is there but turned off, or lacks a side, has a fault of its own.
     fn missing_joints(&mut self, characters: &[Character<'_>]) {
         let (list, reader) = (self.reader.list, self.reader);
-        // For each part of a standard body, the first of its character with that name: a joint to
-        // either of two counts.
+        // For each part of a standard body, its character's own with that name. Another beside it, in
+        // the same place, counts as it; one elsewhere, such as a pet's or a puppet's, doesn't.
         let mut standard: Vec<Option<usize>> = vec![None; list.len()];
         let by_holder: HashMap<usize, &Character<'_>> =
             characters.iter().map(|c| (c.holder, c)).collect();
@@ -1206,7 +1296,8 @@ impl Checks<'_> {
             };
             let name = list[i].name.as_str();
             if name == ROOT_PART || body.iter().any(|(_, _, part)| *part == name) {
-                standard[i] = character.parts.get(name).copied();
+                let own = character.parts.get(name).copied();
+                standard[i] = own.filter(|own| list[*own].parent == list[i].parent);
             }
         }
 
@@ -1345,6 +1436,9 @@ impl Checks<'_> {
             // The one its own joints start from, if any.
             let first = parts.iter().find(|i| !moved.contains(i));
             let first = first.unwrap_or(&parts[0]);
+            // A part of a character with a controller belongs to it, wherever it is.
+            *self.apart |=
+                self.reader.owner(*first).is_none() && self.reader.model[*first].is_some();
             self.fault(FaultKind::NotConnected, Vec::new(), &[*first]);
         }
     }
