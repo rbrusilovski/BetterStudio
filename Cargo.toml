@@ -1,6 +1,6 @@
 # Cargo workspace for BetterStudio's Rust code (decisions 0003 and 0004).
 [workspace]
-members = ["core", "sdk", "sdk/cli", "sdk/protocol", "adapters/studio", "adapters/filesystem", "toolkit", "toolkit/model-file", "toolkit/skill-package", "toolkit/skill-store", "verification", "benchmarks/roblox-answers"]
+members = ["core", "sdk", "sdk/cli", "sdk/protocol", "adapters/studio", "adapters/filesystem", "toolkit", "toolkit/model-file", "toolkit/skill-package", "toolkit/skill-store", "verification", "knowledge", "benchmarks/roblox-answers"]
 resolver = "3"
 
 [workspace.package]

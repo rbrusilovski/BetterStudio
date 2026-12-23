@@ -1,0 +1,592 @@
+//! Turns fetched files into records: what a file says, whose words they are, and the credit it
+//! needs. Everything decision 0016 calls row 3b goes into [`Symbol::engine_data`] and nowhere
+//! else, so it can be removed.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use betterstudio_protocol::digest::sha256_hex;
+
+use crate::archive::Files;
+use crate::error::{Error, ErrorKind, Result};
+use crate::sources::{ENGINE_FOLDER, Repository, STUDIO_VERSION, SourceKind};
+use crate::yaml::{self, Node};
+
+/// Whose words a record holds. An answer must say so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Words {
+    /// Roblox wrote it.
+    Roblox,
+    /// Someone in the community wrote it: advice, not Roblox's reference.
+    Community,
+    /// BetterStudio measured it in real Studio. Decision 0016 row 14; imported later in stage 2D.
+    Ours,
+}
+
+impl Words {
+    /// As the snapshot stores it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Words::Roblox => "roblox",
+            Words::Community => "community",
+            Words::Ours => "ours",
+        }
+    }
+}
+
+/// What kind of file a record came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordKind {
+    /// A written page.
+    Page,
+    /// One file of the engine reference: a class, enum, datatype, library or list of globals.
+    Engine,
+    /// A code file.
+    Code,
+}
+
+impl RecordKind {
+    /// As the snapshot stores it.
+    pub fn name(self) -> &'static str {
+        match self {
+            RecordKind::Page => "page",
+            RecordKind::Engine => "engine",
+            RecordKind::Code => "code",
+        }
+    }
+}
+
+/// The credit one part of a record needs (decision 0016's credits A, B and C).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Credit {
+    /// Decision 0016's row that allows this part.
+    pub row: String,
+    /// Which part of the record it covers.
+    pub covers: &'static str,
+    /// The license, or that there is none by name.
+    pub license: &'static str,
+    /// The line to show with it.
+    pub line: String,
+}
+
+/// One name in the engine reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Symbol {
+    /// The record's id, and for a member `#` and its name as the reference writes it.
+    pub id: String,
+    /// `class`, `property`, `method`, `enum_item` and so on.
+    pub kind: String,
+    /// The name as the reference writes it, such as `Part.Shape`.
+    pub name: String,
+    /// The written text (row 3a).
+    pub summary: Option<String>,
+    /// The written text (row 3a).
+    pub description: Option<String>,
+    /// The written text (row 3a). Empty when Roblox gives none.
+    pub deprecation_message: Option<String>,
+    /// What the reference says about each parameter, in order (row 3a). Their names are in
+    /// `engine_data`.
+    pub parameter_text: Vec<Option<String>>,
+    /// What the reference says about each returned value, in order (row 3a).
+    pub return_text: Vec<Option<String>>,
+    /// Every other field, as written (row 3b).
+    pub engine_data: BTreeMap<String, Node>,
+}
+
+/// One file, ready to store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    /// The repository's id, `:` and the file's path.
+    pub id: String,
+    /// The repository's id.
+    pub source: String,
+    /// The file's path in the repository.
+    pub path: String,
+    /// What kind of file it is.
+    pub kind: RecordKind,
+    /// Whose words it holds.
+    pub words: Words,
+    /// Its title, or the nearest thing it has to one.
+    pub title: String,
+    /// Its address at the fetched commit.
+    pub link: String,
+    /// The block of settings above a page's text, as written.
+    pub front_matter: Option<String>,
+    /// A page's text or a code file. Empty for the engine reference, whose text is in `symbols`.
+    pub text: String,
+    /// An earlier record of the same repository with exactly the same text.
+    pub same_text_as: Option<String>,
+    /// Sources decision 0016 refuses that a community page says it drew on. Anything in the page
+    /// that Roblox's own docs don't back up is only a lead to test (importer rule 4).
+    pub leads: Vec<String>,
+    /// How many passages were left out because they cite such a source.
+    pub passages_left_out: u32,
+    /// The credits it needs.
+    pub credits: Vec<Credit>,
+    /// The names it defines, itself first. Only for the engine reference.
+    pub symbols: Vec<Symbol>,
+}
+
+/// Everything one repository gave.
+#[derive(Debug, Clone, Default)]
+pub struct Imported {
+    /// Its records, in path order.
+    pub records: Vec<Record>,
+    /// The Studio build the engine reference is for.
+    pub studio_build: Option<String>,
+}
+
+/// Long lines of Roblox's docs, to notice when a community page repeats them.
+#[derive(Debug, Default)]
+pub struct KnownLines(HashSet<u64>);
+
+/// How long a line must be, and how many a page must share, to count as taken from Roblox's docs.
+/// Decision 0016's evidence compared the repositories with the same threshold of three.
+const LONG_LINE: usize = 40;
+const SHARED_LINES: usize = 3;
+
+impl KnownLines {
+    fn long_lines(text: &str) -> impl Iterator<Item = u64> {
+        text.lines()
+            .map(str::trim)
+            .filter(|line| line.len() >= LONG_LINE)
+            .map(crate::leaks::hash)
+    }
+
+    /// Adds every long line of `files`.
+    pub fn add(&mut self, files: &Files) {
+        for bytes in files.values() {
+            self.0
+                .extend(Self::long_lines(&String::from_utf8_lossy(bytes)));
+        }
+    }
+
+    fn shares(&self, text: &str) -> bool {
+        let shared: HashSet<u64> = Self::long_lines(text)
+            .filter(|line| self.0.contains(line))
+            .collect();
+        shared.len() >= SHARED_LINES
+    }
+}
+
+/// Reads every file of one repository.
+pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Result<Imported> {
+    let mut done = Imported::default();
+    let mut seen: HashMap<String, String> = HashMap::new();
+    for (path, bytes) in files {
+        let bad = |what: &str| {
+            Error::new(
+                ErrorKind::Unreadable,
+                format!(
+                    "{}'s {path} isn't in the form BetterStudio knows: {what}",
+                    repo.name
+                ),
+            )
+        };
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| bad("it isn't text"))?
+            .replace("\r\n", "\n");
+        if path == STUDIO_VERSION {
+            done.studio_build = Some(studio_build(&text).ok_or_else(|| bad("no Studio build"))?);
+            continue;
+        }
+        let ending = path.rsplit_once('.').map_or("", |(_, ending)| ending);
+        let mut record = match ending {
+            "yaml" if path.starts_with(ENGINE_FOLDER) => engine(repo, path, &text),
+            "yaml" => Err("a .yaml file outside the engine reference".into()),
+            "md" | "mdx" => page(repo, path, &text, roblox_docs),
+            _ => Ok(code(repo, path, text, roblox_docs)),
+        }
+        .map_err(|what| bad(&what))?;
+        if !record.text.trim().is_empty() {
+            let digest = sha256_hex(record.text.as_bytes());
+            match seen.get(&digest) {
+                Some(first) => record.same_text_as = Some(first.clone()),
+                None => {
+                    seen.insert(digest, record.id.clone());
+                }
+            }
+        }
+        done.records.push(record);
+    }
+    if repo.kind == SourceKind::CreatorDocs && done.studio_build.is_none() {
+        return Err(Error::new(
+            ErrorKind::Unreadable,
+            format!("{} has no {STUDIO_VERSION}", repo.name),
+        ));
+    }
+    Ok(done)
+}
+
+/// The first line, when it is written like `0.751.0.7511598`.
+fn studio_build(text: &str) -> Option<String> {
+    let line = text.lines().next()?.trim();
+    let parts: Vec<&str> = line.split('.').collect();
+    let number = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    (parts.len() == 4 && parts.iter().all(number)).then(|| line.to_string())
+}
+
+fn blank(repo: &Repository, path: &str, kind: RecordKind, title: String) -> Record {
+    Record {
+        id: format!("{}:{path}", repo.id),
+        source: repo.id.clone(),
+        path: path.into(),
+        kind,
+        words: match repo.kind {
+            SourceKind::CommunitySkills => Words::Community,
+            _ => Words::Roblox,
+        },
+        title,
+        link: repo.link(path),
+        front_matter: None,
+        text: String::new(),
+        same_text_as: None,
+        leads: Vec::new(),
+        passages_left_out: 0,
+        credits: Vec::new(),
+        symbols: Vec::new(),
+    }
+}
+
+/// Credit B: the MIT parts. The full license text is in the snapshot's `NOTICES.txt`.
+fn mit(repo: &Repository, row: &str, covers: &'static str, record: &Record) -> Credit {
+    let copyright: Vec<String> = repo
+        .copyright
+        .iter()
+        .map(|words| format!("Copyright (c) {}", words.trim_end_matches('.')))
+        .collect();
+    let mut line = format!(
+        "From \"{}\" ({}). {}. MIT License, full text in NOTICES.txt.",
+        record.title,
+        record.link,
+        copyright.join(". ")
+    );
+    if let Some(more) = &repo.also_credit {
+        line = format!("{line} {more}");
+    }
+    Credit {
+        row: row.into(),
+        covers,
+        license: "MIT",
+        line,
+    }
+}
+
+/// Credit A: Roblox's written docs.
+fn cc_by(row: &str, covers: &'static str, record: &Record) -> Credit {
+    Credit {
+        row: row.into(),
+        covers,
+        license: "CC BY 4.0",
+        line: format!(
+            "Based on \"{}\" ({}) by Roblox Corporation, CC BY 4.0 \
+             (https://creativecommons.org/licenses/by/4.0/). Changed by BetterStudio. Not \
+             endorsed by Roblox.",
+            record.title, record.link
+        ),
+    }
+}
+
+fn code(repo: &Repository, path: &str, text: String, roblox_docs: &KnownLines) -> Record {
+    let title = path.rsplit('/').next().unwrap_or(path).to_string();
+    let mut record = blank(repo, path, RecordKind::Code, title);
+    record.text = text;
+    let row = match repo.kind {
+        SourceKind::CreatorDocs => "2",
+        SourceKind::Luau => "7",
+        _ => repo.row.as_deref().unwrap_or_default(),
+    };
+    record.credits = vec![mit(repo, row, "code", &record)];
+    if repo.row.is_some() {
+        let text = record.text.clone();
+        credit_shared_lines(&mut record, &text, roblox_docs);
+    }
+    record
+}
+
+fn page(
+    repo: &Repository,
+    path: &str,
+    text: &str,
+    roblox_docs: &KnownLines,
+) -> std::result::Result<Record, String> {
+    let (front, body) = front_matter(text);
+    let settings = match front {
+        Some(front) => match yaml::parse(front)? {
+            Node::Map(map) => map,
+            Node::Nothing => BTreeMap::new(),
+            _ => return Err("its settings aren't a list of names and values".into()),
+        },
+        None => BTreeMap::new(),
+    };
+    let setting = |key: &str| settings.get(key).and_then(Node::text).map(str::to_string);
+    let heading = || {
+        body.lines()
+            .find_map(|line| line.strip_prefix("# "))
+            .map(|title| title.trim().to_string())
+    };
+    let title = setting("title")
+        .or_else(|| setting("name"))
+        .or_else(heading)
+        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_string());
+    let mut record = blank(repo, path, RecordKind::Page, title);
+    record.front_matter = front.map(str::to_string);
+    record.text = body.to_string();
+    match repo.kind {
+        SourceKind::CreatorDocs => {
+            record.credits.push(cc_by("1", "text", &record));
+            if has_code(body) {
+                record.credits.push(mit(repo, "2", "code samples", &record));
+            }
+        }
+        SourceKind::Luau => record.credits.push(mit(repo, "7", "everything", &record)),
+        SourceKind::RobloxSkills | SourceKind::CommunitySkills => {
+            record.leads = refused_sources(text);
+            (record.text, record.passages_left_out) = without_refused(body);
+            let row = repo.row.as_deref().unwrap_or_default();
+            record.credits.push(mit(repo, row, "everything", &record));
+            credit_shared_lines(&mut record, body, roblox_docs);
+        }
+    }
+    Ok(record)
+}
+
+/// Row 11's evidence: some files repeat Roblox's own samples, which carry Roblox's credit.
+fn credit_shared_lines(record: &mut Record, text: &str, roblox_docs: &KnownLines) {
+    if roblox_docs.shares(text) {
+        record.credits.push(Credit {
+            row: "2".into(),
+            covers: "lines shared with Roblox's docs",
+            license: "MIT",
+            line: "Some lines are also in Roblox's creator docs \
+                   (https://github.com/Roblox/creator-docs). Copyright (c) 2023 Roblox \
+                   Corporation. MIT License, full text in NOTICES.txt."
+                .into(),
+        });
+    }
+}
+
+fn has_code(text: &str) -> bool {
+    text.contains("```")
+}
+
+/// The settings between a first line `---` and the next one, and what follows.
+fn front_matter(text: &str) -> (Option<&str>, &str) {
+    let Some(rest) = text.strip_prefix("---\n") else {
+        return (None, text);
+    };
+    match rest.split_once("\n---\n") {
+        Some((front, body)) => (Some(front), body),
+        None => match rest.strip_suffix("\n---") {
+            Some(front) => (Some(front), ""),
+            None => (None, text),
+        },
+    }
+}
+
+/// How the sources decision 0016 refuses are written in a link or a sentence (rows 4, 5, 6 and 8,
+/// and `luau-lang/rfcs`).
+const REFUSED: [&str; 6] = [
+    "devforum",
+    "developer forum",
+    "/docs/release-notes",
+    "api-dump",
+    "roblox-client-tracker",
+    "luau-lang/rfcs",
+];
+
+/// How a page names the API data of row 5 as its source. What it took from there can be anywhere in
+/// it, so the whole page is marked and nothing is left out. A page that only recommends the
+/// `luau-lsp` program names none of these.
+const REFUSED_DATA: [&str; 4] = ["globaltypes", "luau-lsp.pages.dev", "rbx-dom", "rbx_dom"];
+
+fn cites_refused(text: &str) -> bool {
+    let text = text.to_lowercase();
+    REFUSED.iter().any(|name| text.contains(name))
+}
+
+/// The refused sources a page names: their links, or the name where there is no link.
+fn refused_sources(text: &str) -> Vec<String> {
+    let names = || REFUSED.into_iter().chain(REFUSED_DATA);
+    let mut links: Vec<String> = Vec::new();
+    let mut only_named: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let lower = line.to_lowercase();
+        if !names().any(|name| lower.contains(name)) {
+            continue;
+        }
+        let before = links.len();
+        let words = line.split(|c: char| c.is_whitespace() || "()[]<>\"'`,;".contains(c));
+        for word in words.filter(|word| word.starts_with("https://")) {
+            let lower = word.to_lowercase();
+            if names().any(|name| lower.contains(name)) {
+                links.push(word.to_string());
+            }
+        }
+        if links.len() == before {
+            only_named.extend(names().filter(|name| lower.contains(name)));
+        }
+    }
+    // A name says nothing more once there is a link with it.
+    only_named.retain(|name| !links.iter().any(|link| link.to_lowercase().contains(name)));
+    let mut seen = HashSet::new();
+    links
+        .into_iter()
+        .chain(only_named.into_iter().map(String::from))
+        .filter(|source| seen.insert(source.clone()))
+        .collect()
+}
+
+/// The page without the passages that cite a refused source, and how many there were. A passage
+/// is a paragraph, a list item, a table row or a code block.
+fn without_refused(body: &str) -> (String, u32) {
+    let mut passages: Vec<String> = Vec::new();
+    let mut fenced = false;
+    let mut start_new = true;
+    for line in body.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let fence = trimmed.starts_with("```") || trimmed.starts_with("~~~");
+        let item = trimmed.starts_with(['-', '*', '+', '|', '#', '>'])
+            || trimmed
+                .split_once(". ")
+                .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if !fenced && (start_new || fence || item || trimmed.trim_end().is_empty()) {
+            passages.push(String::new());
+        }
+        if let Some(passage) = passages.last_mut() {
+            passage.push_str(line);
+        }
+        fenced ^= fence;
+        // What follows a blank line or the end of a code block is a new passage.
+        start_new = !fenced && (fence || trimmed.trim_end().is_empty());
+    }
+    let before = passages.len();
+    passages.retain(|passage| !cites_refused(passage));
+    let left_out = u32::try_from(before - passages.len()).unwrap_or(u32::MAX);
+    (passages.concat(), left_out)
+}
+
+/// The lists of members a reference file can have, and what one entry is.
+const MEMBER_LISTS: [(&str, &str); 9] = [
+    ("properties", "property"),
+    ("methods", "method"),
+    ("events", "event"),
+    ("callbacks", "callback"),
+    ("constructors", "constructor"),
+    ("functions", "function"),
+    ("constants", "constant"),
+    ("math_operations", "math_operation"),
+    ("items", "enum_item"),
+];
+
+fn engine(repo: &Repository, path: &str, text: &str) -> std::result::Result<Record, String> {
+    let Node::Map(mut file) = yaml::parse(text)? else {
+        return Err("it isn't a list of names and values".into());
+    };
+    let kind = take_text(&mut file, "type").ok_or("it has no type")?;
+    let folder = path[ENGINE_FOLDER.len()..].split('/').next();
+    let expected = match folder {
+        Some("classes") => "class",
+        Some("enums") => "enum",
+        Some("datatypes") => "datatype",
+        Some("libraries") => "library",
+        Some("globals") => "global",
+        _ => return Err("it is in a folder that isn't known".into()),
+    };
+    if kind != expected {
+        return Err(format!("its type isn't {expected}"));
+    }
+    let mut members = Vec::new();
+    for (list, member_kind) in MEMBER_LISTS {
+        match file.remove(list) {
+            None | Some(Node::Nothing) => {}
+            Some(Node::List(items)) => {
+                members.extend(items.into_iter().map(|item| (member_kind, item)));
+            }
+            Some(_) => return Err(format!("its {list} aren't a list")),
+        }
+    }
+    let id = format!("{}:{path}", repo.id);
+    let own = symbol(id.clone(), expected, file)?;
+    let mut record = blank(repo, path, RecordKind::Engine, own.name.clone());
+    record.symbols.push(own);
+    let mut times: HashMap<String, u32> = HashMap::new();
+    for (member_kind, item) in members {
+        let Node::Map(item) = item else {
+            return Err("a member isn't a list of names and values".into());
+        };
+        let name = item.get("name").and_then(Node::text).unwrap_or_default();
+        // Two constructors can share a name, and so can a property and an event.
+        let count = times.entry(name.to_string()).or_default();
+        *count += 1;
+        let member_id = match *count {
+            1 => format!("{id}#{name}"),
+            n => format!("{id}#{name}~{n}"),
+        };
+        record.symbols.push(symbol(member_id, member_kind, item)?);
+    }
+    record.credits.push(cc_by("3a", "names and text", &record));
+    let written = |s: &Symbol| s.description.as_deref().is_some_and(has_code);
+    if record.symbols.iter().any(written) {
+        record.credits.push(mit(repo, "2", "code samples", &record));
+    }
+    record.credits.push(Credit {
+        row: "3b".into(),
+        covers: "engine data",
+        license: "none by name: accepted as a risk in decision 0016",
+        line: format!(
+            "API data from Roblox's engine reference ({}). Changed by BetterStudio. Not endorsed \
+             by Roblox.",
+            record.link
+        ),
+    });
+    Ok(record)
+}
+
+/// Splits one entry into row 3a (names and written text) and row 3b (everything else). A field
+/// Roblox adds later is not known here, so it lands in 3b, the stricter side.
+fn symbol(
+    id: String,
+    kind: &str,
+    mut fields: BTreeMap<String, Node>,
+) -> std::result::Result<Symbol, String> {
+    let name = take_text(&mut fields, "name").ok_or("something in it has no name")?;
+    let mut done = Symbol {
+        id,
+        kind: kind.into(),
+        name,
+        summary: take_text(&mut fields, "summary"),
+        description: take_text(&mut fields, "description"),
+        deprecation_message: take_text(&mut fields, "deprecation_message"),
+        parameter_text: take_summaries(&mut fields, "parameters"),
+        return_text: take_summaries(&mut fields, "returns"),
+        engine_data: BTreeMap::new(),
+    };
+    done.engine_data = fields;
+    Ok(done)
+}
+
+fn take_text(fields: &mut BTreeMap<String, Node>, key: &str) -> Option<String> {
+    match fields.remove(key) {
+        Some(Node::Text(text)) => Some(text),
+        Some(Node::Nothing) | None => None,
+        // Not written text after all: leave it for row 3b.
+        Some(other) => {
+            fields.insert(key.into(), other);
+            None
+        }
+    }
+}
+
+/// Takes each entry's `summary` out of a list of parameters or returned values.
+fn take_summaries(fields: &mut BTreeMap<String, Node>, key: &str) -> Vec<Option<String>> {
+    let Some(Node::List(items)) = fields.get_mut(key) else {
+        return Vec::new();
+    };
+    items
+        .iter_mut()
+        .map(|item| match item {
+            Node::Map(item) => take_text(item, "summary"),
+            _ => None,
+        })
+        .collect()
+}

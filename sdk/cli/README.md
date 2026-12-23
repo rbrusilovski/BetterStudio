@@ -23,6 +23,7 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 | `doctor` | read-only | never |
 | `sync status` | read-only | never |
 | `evidence list`, `evidence inspect --id ID` | read-only | never |
+| `knowledge status`, `knowledge leaks` | read-only: this computer's copy of the accepted Roblox docs, and whether text from it got into a repository ([`knowledge/`](../../knowledge/README.md)) | never |
 | `daemon status` | read-only | never |
 | `op list`, `op describe <name>` | read-only | never |
 | `tool list`, `tool describe <name>`, `tool run <name>` | read-only: the same as `op`, for tools only (every tool is read-only so far) | never |
@@ -33,6 +34,7 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 | `connect` | changing: may write `.betterstudio/` (only with `--init` or a yes) | if none is running |
 | `sync map <dir> <studio-path>` | changing: writes only `.betterstudio/sync.json` (only with `--yes` or a yes) | never |
 | `daemon start`, `daemon stop`, `daemon run` | changing | `start` and `run` do |
+| `knowledge fetch`, `knowledge remove-engine-data` | changing: only the knowledge snapshot, outside every project; `fetch` uses the internet | never |
 | `mcp` | changing: its client may change Studio (unless `--read-only`) | if none is running |
 
 Every command takes `--json` and then prints exactly one JSON value on stdout: the daemon's result envelope for `op run`, `sync status` and `evidence`, otherwise an object whose schema is in [`sdk/schemas/`](../schemas/).
