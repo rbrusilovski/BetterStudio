@@ -26,7 +26,7 @@ use betterstudio_sdk::frontdoor::{
 };
 use serde_json::{Value, json};
 
-use crate::args::{DescribeArgs, RunArgs, ToolRunArgs};
+use crate::args::{DescribeArgs, ProjectArgs, RunArgs, ToolRunArgs};
 use crate::daemon::address;
 use crate::output::{Output, client_name};
 
@@ -385,6 +385,27 @@ pub async fn run_tool(out: Output, args: ToolRunArgs) -> u8 {
     }
 }
 
+/// Runs a changing operation for a command of its own, such as `skills remove`.
+pub(crate) async fn run_change(
+    out: Output,
+    name: &str,
+    input: &Value,
+    dry_run: bool,
+    project: ProjectArgs,
+) -> u8 {
+    let args = RunArgs {
+        name: name.into(),
+        version: None,
+        input: Some(input.to_string()),
+        dry_run,
+        expected_revision: None,
+        idempotency_key: None,
+        write: true,
+        project,
+    };
+    run(out, args).await
+}
+
 async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, FrontDoorError> {
     let input = read_input(args.input.as_deref(), only_tools)?;
     // Without --version, the newest version the daemon lists (decision 0010 rule 8, Rik's call
@@ -459,16 +480,18 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
     let hint = matches!(filled, Filled::FromChoice(_))
         && raw.result.errors.first().is_some_and(studio::is_gone);
     // Of the tools, only one that changes something needs --write, whichever command runs it.
-    let hint_write = descriptor
+    // Whoever may already write learns why not.
+    let only_reads = descriptor
         .as_ref()
-        .map_or(!only_tools, |d| d.tool.is_none() || changes_something(d));
-    print_result(
-        out,
-        &raw,
-        Some((granted, hint_write)),
-        hint,
-        descriptor.as_ref(),
-    );
+        .map_or(only_tools, |d| d.tool.is_some() && !changes_something(d));
+    let more = match (only_reads, args.write) {
+        (true, _) => "",
+        (false, false) => " (pass --write to change anything)",
+        (false, true) => {
+            " (this project allows no more: `max_access` in .betterstudio/project.json)"
+        }
+    };
+    print_result(out, &raw, Some((granted, more)), hint, descriptor.as_ref());
     Ok(exit::exit_code(&raw.result))
 }
 
@@ -575,11 +598,11 @@ async fn run_daemon_operation(
 }
 
 /// Prints a result: with `--json`, the envelope exactly as the daemon sent it; otherwise the
-/// session's access, with how to get more if `granted` says so, and the summary.
+/// session's access, with what `granted` adds to a `read_only` one, and the summary.
 fn print_result(
     out: Output,
     raw: &RawResult,
-    granted: Option<(AccessLevel, bool)>,
+    granted: Option<(AccessLevel, &str)>,
     choose_again: bool,
     descriptor: Option<&OperationDescriptor>,
 ) {
@@ -591,13 +614,10 @@ fn print_result(
         return;
     }
     let mut text = String::new();
-    if let Some((access, hint_write)) = granted {
-        text.push_str(match access {
-            AccessLevel::ReadOnly if hint_write => {
-                "session: read_only (pass --write to change anything)\n"
-            }
-            AccessLevel::ReadOnly => "session: read_only\n",
-            AccessLevel::ReadWrite => "session: read_write\n",
+    if let Some((access, more)) = granted {
+        text.push_str(&match access {
+            AccessLevel::ReadOnly => format!("session: read_only{more}\n"),
+            AccessLevel::ReadWrite => "session: read_write\n".into(),
         });
     }
     text.push_str(&summarize_for(&raw.result, descriptor));

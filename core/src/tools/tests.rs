@@ -715,3 +715,36 @@ fn an_answer_is_never_saved_through_a_link() {
     );
     assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
 }
+
+/// A tool that says which earlier version it still fits.
+struct Later(Option<u32>);
+
+impl Tool for Later {
+    type Input = Input;
+    type Output = Answer;
+    fn info(&self) -> ToolInfo {
+        info()
+    }
+    fn fits_since(&self) -> Option<u32> {
+        self.0
+    }
+    fn run(&self, _: &ToolRun<'_>, _: Input) -> Result<Answer, OperationError> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn a_tool_fits_only_an_earlier_version_of_itself() {
+    let fits = |since| {
+        let mut registry = Registry::new();
+        registry.add_tool(Later(since));
+        let fits = registry.fits_since().iter();
+        fits.map(|((name, version), since)| (name.to_string(), version.get(), since.get()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(fits(None), []);
+    assert_eq!(fits(Some(2)), [("test.letters".to_string(), 3, 2)]);
+    for wrong in [0, 3, 4] {
+        assert!(std::panic::catch_unwind(|| fits(Some(wrong))).is_err());
+    }
+}

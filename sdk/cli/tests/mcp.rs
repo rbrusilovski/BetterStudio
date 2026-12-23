@@ -15,13 +15,15 @@ use betterstudio_sdk::frontdoor::mcp_family;
 use serde_json::{Value, json};
 use support::*;
 
-const FAMILY_TOOLS: [&str; 9] = [
+const FAMILY_TOOLS: [&str; 11] = [
     "project",
     "evidence",
     "scene_read",
     "scene_change",
     "script_change",
     "test_run",
+    "skills",
+    "skills_change",
     "knowledge",
     "tools",
     "describe_operation",
@@ -699,7 +701,7 @@ fn facts_of(tools: &[&OperationDescriptor]) -> Facts {
 }
 
 #[test]
-fn mcp_tools_lists_exactly_the_nine_tools_with_honest_hints() {
+fn mcp_tools_lists_exactly_the_eleven_tools_with_honest_hints() {
     let env = Env::new();
     let daemon = Foreground::start(&env);
     let project = connected_project();
@@ -712,7 +714,9 @@ fn mcp_tools_lists_exactly_the_nine_tools_with_honest_hints() {
         for tool in &tools {
             let hints = tool.annotations.clone().unwrap();
             assert_eq!(hints.open_world_hint, Some(false), "{}", tool.name);
-            if ["scene_change", "script_change", "test_run"].contains(&tool.name.as_ref()) {
+            if ["scene_change", "script_change", "test_run", "skills_change"]
+                .contains(&tool.name.as_ref())
+            {
                 assert_eq!(hints.read_only_hint, Some(false), "{}", tool.name);
                 // Decision 0013 rule 6: running tests changes nothing in the place.
                 let destructive = tool.name != "test_run";
@@ -759,10 +763,16 @@ fn mcp_tools_lists_exactly_the_nine_tools_with_honest_hints() {
                 let required = schema["required"].as_array().unwrap();
                 assert_eq!(required, &[json!("operation")]);
                 for key in ["input", "expected_revision", "dry_run", "idempotency_key"] {
-                    let given_back = ["expected_revision", "idempotency_key"].contains(&key);
-                    // Neither has a first result worth giving back, nor a revision.
-                    let runs = ["test_run", "knowledge", "tools"].contains(&tool.name.as_ref());
-                    let offered = !(runs && given_back);
+                    let left_out: &[&str] = match tool.name.as_ref() {
+                        // Neither has a first result worth giving back, nor a revision.
+                        "test_run" | "knowledge" | "tools" => {
+                            &["expected_revision", "idempotency_key"]
+                        }
+                        // It never overwrites a lock file that changed.
+                        "skills_change" => &["expected_revision"],
+                        _ => &[],
+                    };
+                    let offered = !left_out.contains(&key);
                     let listed = schema["properties"].get(key).is_some();
                     assert_eq!(listed, offered, "{}: {key}", tool.name);
                 }
@@ -1186,13 +1196,13 @@ fn mcp_tools_describe_operation_gives_the_same_schemas_as_daemon_operations() {
 
 #[test]
 fn mcp_tools_side_effects_of_each_exposed_operation_match_its_tool() {
-    // A read-only tool holds only read-only operations; scene_change, script_change and test_run
-    // only ones that need read_write.
+    // A read-only tool holds only read-only operations; scene_change, script_change, test_run
+    // and skills_change only ones that need read_write.
     let env = Env::new();
     let daemon = Foreground::start(&env);
     for d in operations(&env) {
         match mcp_family(&d) {
-            Some("scene_change" | "script_change" | "test_run") => {
+            Some("scene_change" | "script_change" | "test_run" | "skills_change") => {
                 assert_ne!(d.side_effects, SideEffects::ReadOnly)
             }
             Some(_) => assert_eq!(d.side_effects, SideEffects::ReadOnly, "{}", d.name.as_str()),

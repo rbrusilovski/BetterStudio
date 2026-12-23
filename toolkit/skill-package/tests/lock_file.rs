@@ -45,6 +45,19 @@ fn the_records_example_is_good() {
     assert_eq!(lock.skills.keys().next().unwrap().as_str(), "mesh-check");
 }
 
+/// So two computers that record the same skills never differ.
+#[test]
+fn it_is_written_as_the_example_and_the_fixture_are() {
+    let example =
+        include_str!("../../../docs/survey/2B-skill-format/example/betterstudio.lock.json");
+    for text in [good(), example.to_owned()] {
+        let plain = text.replace("\r\n", "\n");
+        assert_eq!(LockFile::parse(text.as_bytes()).unwrap().to_text(), plain);
+    }
+    let none = LockFile::default();
+    assert_eq!(LockFile::parse(none.to_text().as_bytes()).unwrap(), none);
+}
+
 #[test]
 fn no_skills_and_skills_out_of_order_are_fine() {
     let none = LockFile::parse(br#"{"format_version":1,"skills":{}}"#).unwrap();
@@ -228,7 +241,11 @@ fn a_newer_format_is_called_newer() {
 #[test]
 fn what_isnt_a_lock_file() {
     let refuse = |bytes: &[u8]| LockFile::parse(bytes).unwrap_err().to_string();
-    assert!(refuse(b"").contains("isn't valid JSON"));
+    for nothing in ["", " \n"] {
+        assert!(refuse(nothing.as_bytes()).contains("is empty. If the project has no skills"));
+    }
+    let marked = format!("\u{feff}{}", good());
+    assert!(refuse(marked.as_bytes()).contains("save it as UTF-8 without one"));
     assert!(refuse(b"[]").contains("must be a table"));
     assert!(refuse(b"\xff").contains("isn't UTF-8"));
     assert!(refuse(&good().as_bytes()[..100]).contains("isn't valid JSON"));
@@ -276,4 +293,22 @@ fn a_package_that_isnt_the_locked_one() {
             .to_string()
             .contains("`id`")
     );
+}
+
+/// One written without lines can be larger than allowed once it has them.
+#[test]
+fn what_could_be_read_can_be_written() {
+    let mut lock = LockFile::parse(good().as_bytes()).unwrap();
+    let locked = lock.skills.values().next().unwrap().clone();
+    let mut nth = 0;
+    while lock.to_text().contains('\n') {
+        for _ in 0..100 {
+            let id = SkillId::parse(&format!("skill-{nth}")).unwrap();
+            lock.skills.insert(id, locked.clone());
+            nth += 1;
+        }
+    }
+    let text = lock.to_text();
+    assert!(text.len() < MOST_LOCK_BYTES);
+    assert_eq!(LockFile::parse(text.as_bytes()).unwrap(), lock);
 }

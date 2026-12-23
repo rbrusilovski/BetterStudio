@@ -155,6 +155,15 @@ pub trait Tool: Send + Sync + 'static {
     /// Its name, version, needs, changes and limits.
     fn info(&self) -> ToolInfo;
 
+    /// The earliest version that this one still fits: a skill tested with that version, or any
+    /// since, may run this one, and is told that it wasn't tested with it (decision 0019 rule 3).
+    /// Say so only if the same input still works, every field of the answer keeps its meaning and
+    /// unit, and it needs and changes nothing new. Without it, such a skill stops, which is safe:
+    /// a wrong yes lets a skill misread an answer.
+    fn fits_since(&self) -> Option<u32> {
+        None
+    }
+
     /// Refuses, with [`bad_value`], an input whose values are of the right type but can't be used.
     fn check(&self, _input: &Self::Input) -> Result<(), OperationError> {
         Ok(())

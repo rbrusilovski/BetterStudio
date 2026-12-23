@@ -52,7 +52,8 @@ pub async fn inspect(out: Output, args: EvidenceInspectArgs) -> u8 {
     .await
 }
 
-async fn call(
+/// Runs a read-only operation, version 1, and prints its answer with `render`.
+pub(crate) async fn call(
     out: Output,
     project: Option<&std::path::Path>,
     operation: &str,

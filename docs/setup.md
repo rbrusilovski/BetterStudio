@@ -87,7 +87,7 @@ tool_timeout_sec = 300
 - `codex mcp add betterstudio -- betterstudio mcp --project <absolute path>` works too, but it writes to `~/.codex/config.toml`, which Codex uses in **every** folder: an agent working on something else could then change this game's Studio.
 - If `betterstudio` isn't on `PATH`, give its full path, as for Claude Code. Add `"--read-only"` to `args` for a server that can only read.
 
-Check it with `codex mcp list` in the game folder, and inside Codex with `/mcp`. Codex asks you before `scene_change` and `script_change`, and runs the other tools without asking. **That includes `test_run`, which takes over your Studio for a few seconds**, though only in a copy of BetterStudio's fixture place. To be asked before that one too, add `default_tools_approval_mode = "writes"` to the entry.
+Check it with `codex mcp list` in the game folder, and inside Codex with `/mcp`. Codex asks you before `scene_change`, `script_change` and `skills_change`, and runs the other tools without asking. **That includes `test_run`, which takes over your Studio for a few seconds**, though only in a copy of BetterStudio's fixture place. To be asked before that one too, add `default_tools_approval_mode = "writes"` to the entry.
 
 `codex exec` has nobody to ask, so it refuses what needs a yes. For an unattended run, use **a new empty folder connected to a fixture copy, never a real game's folder**: `script_change` writes the files of whatever folder it runs in. Allow the tool on the command line, for that one run, not in the file, where the permission would stay:
 
