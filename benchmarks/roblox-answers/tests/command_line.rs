@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use betterstudio_roblox_answers::run::RunFolder;
+
 /// A folder with its own copy of the stand-in, so tests at the same time can't mix their modes.
 struct Place(tempfile::TempDir);
 
@@ -135,10 +137,11 @@ fn anything_but_a_plan_is_refused_before_any_call() {
 fn stopping_a_command_doesnt_hide_what_it_spent() {
     let place = Place::new("slow");
     let (set, out) = (practice("questions.json"), place.path("run"));
-    let ask = ["ask", &set, "--out", &out, "--max-usd", "13"];
+    let ask = ["ask", &set, "--out", &out, "--max-usd", "18"];
     let log = Path::new(&out).join("log.jsonl");
     let started = || std::fs::read_to_string(&log).map_or(0, |text| text.lines().count());
-    for wanted in [4, 6] {
+    // Each time it is stopped during its first call.
+    for wanted in 1..=6 {
         let mut asking = place
             .command(&ask)
             .stdout(std::process::Stdio::null())
@@ -162,11 +165,157 @@ fn stopping_a_command_doesnt_hide_what_it_spent() {
     assert_eq!(started(), 6);
 }
 
+/// The same with several calls running: each of them counts in full.
+#[test]
+fn stopping_several_calls_counts_each_of_them() {
+    let place = Place::new("slow after one");
+    let (set, out) = (practice("questions.json"), place.path("run"));
+    let mut asking = place
+        .command(&["ask", &set, "--out", &out, "--max-usd", "50", "--jobs", "4"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let log = Path::new(&out).join("log.jsonl");
+    let lines = || std::fs::read_to_string(&log).map_or(0, |text| text.lines().count());
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    // The first call's start and end, and four starts.
+    while lines() < 6 && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    asking.kill().unwrap();
+    asking.wait().unwrap();
+    assert_eq!(lines(), 6);
+    let report = text(&place.run(&["report", &out]));
+    assert!(
+        report.contains("4 calls whose cost isn't known (the limit counts them as $11."),
+        "{report}"
+    );
+}
+
+/// Every way a call can end, with every kind of cost it can report. What is counted is never less
+/// than Claude Code reported, nor less than the most a call can cost when the report isn't sure. A
+/// report above that most ends everything.
+#[test]
+fn however_a_call_ends_enough_is_counted() {
+    // How it ends, whether a cost of $0 is believed, and whether one of $0.50 is.
+    let ends = [
+        ("well", false, true),
+        ("at its limit", false, true),
+        ("wrong format", false, true),
+        ("turned away", true, true),
+        ("timed out", false, false),
+        ("error", false, false),
+        ("service error", false, false),
+        ("own error", false, false),
+        ("broke off", false, false),
+        ("stopped", false, false),
+        ("never ended", false, false),
+        ("still asking", false, false),
+        ("no reply", false, false),
+        ("late reply", false, false),
+        ("not text", false, false),
+    ];
+    let (set, known) = (practice("questions.json"), practice("known-answers.json"));
+    for (how, zero, half) in ends {
+        for (reported, believed) in [(0.0, zero), (0.5, half), (40.0, true)] {
+            let case = format!("{how}, ${reported}");
+            let place = Place::new(&format!("ends {how} {reported}"));
+            let calls = || {
+                let calls = std::fs::read_to_string(place.path("calls"));
+                calls.unwrap_or_default().lines().count()
+            };
+            let out = place.path("run");
+            let ask = ["ask", &set, "--out", &out, "--max-usd", "100"];
+            let one_by_one = [&ask[..], &["--jobs", "1"]].concat();
+            let asked = text(&place.run(&one_by_one));
+            let n = calls();
+            let results = RunFolder::open(Path::new(&out)).unwrap().results().unwrap();
+            let counted = results.counted_usd();
+            assert!(counted + 1e-9 >= n as f64 * reported, "{case}: ${counted}");
+            if believed {
+                assert!((counted - n as f64 * reported).abs() < 1e-9, "{case}");
+                assert_eq!(results.unknown_costs, 0, "{case}");
+            } else {
+                assert!(n == 3 && counted > 3.0 * 2.79, "{case}: ${counted}");
+                assert_eq!(results.unknown_costs, 3, "{case}");
+            }
+
+            let tried = ["try-marker", &set, &known, "--max-usd", "100"];
+            let before = calls();
+            let tried = place.run(&tried);
+            let (passed, tried, n) = (tried.status.success(), text(&tried), calls() - before);
+            assert!(!passed, "{case}: {tried}");
+            let cost = if believed { n as f64 * reported } else { 0.0 };
+            assert!(
+                tried.contains(&format!("Cost: ${cost:.2}")),
+                "{case}: {tried}"
+            );
+            if !believed {
+                assert_eq!(n, 3, "{case}");
+                assert!(tried.contains("3 calls whose cost isn't known (count them as $8."));
+                assert!(
+                    tried.contains("Stopped: Claude Code didn't say all"),
+                    "{tried}"
+                );
+            }
+
+            if reported == 40.0 {
+                assert_eq!((results.overspent, n), (1, 1), "{case}");
+                for said in [&asked, &tried] {
+                    assert!(
+                        said.contains("a call cost $40.00, more than"),
+                        "{case}: {said}"
+                    );
+                }
+                let before = calls();
+                let again = text(&place.run(&ask));
+                assert!(again.contains("overspend-checked.txt"), "{case}: {again}");
+                assert_eq!(calls(), before, "{case}");
+            }
+        }
+    }
+}
+
+/// Failures that cost nothing stop the marker trial too.
+#[test]
+fn the_marker_trial_stops_after_ten_failures() {
+    let place = Place::new("ends turned away 0");
+    let (set, known) = (practice("questions.json"), practice("known-answers.json"));
+    let tried = text(&place.run(&["try-marker", &set, &known, "--max-usd", "100"]));
+    assert!(tried.contains("Stopped: too many calls failed"), "{tried}");
+    let calls = std::fs::read_to_string(place.path("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 10);
+}
+
+/// A limit that is just enough is named as such, and is enough.
+#[test]
+fn the_limit_it_names_is_enough() {
+    let place = Place::new("no end");
+    let (set, out) = (practice("questions.json"), place.path("run"));
+    let ask = |max: &str| {
+        text(&place.run(&["ask", &set, "--out", &out, "--max-usd", max, "--jobs", "1"]))
+    };
+    let mut max = "2".to_owned();
+    for calls in 0..3 {
+        let said = ask(&max);
+        let named = said.split("a --max-usd of at least ").nth(1);
+        let named = named.unwrap_or_else(|| panic!("{calls} calls: {said}"));
+        max = named
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .trim_end_matches('.')
+            .to_owned();
+        let results = RunFolder::open(Path::new(&out)).unwrap().results().unwrap();
+        assert_eq!(results.unknown_costs, calls);
+    }
+}
+
 #[test]
 fn a_call_that_ends_early_counts_its_whole_limit() {
     let place = Place::new("no end");
     let (set, out) = (practice("questions.json"), place.path("run"));
-    let asked = place.run(&["ask", &set, "--out", &out, "--max-usd", "7"]);
+    let asked = place.run(&["ask", &set, "--out", &out, "--max-usd", "6"]);
     assert!(!asked.status.success());
     assert!(
         text(&asked).contains("Stopped at the money limit"),
@@ -175,7 +324,7 @@ fn a_call_that_ends_early_counts_its_whole_limit() {
     );
     let report = text(&place.run(&["report", &out]));
     assert!(
-        report.contains("3 calls whose cost isn't known"),
+        report.contains("2 calls whose cost isn't known"),
         "{report}"
     );
 }
@@ -201,15 +350,57 @@ fn a_call_that_cost_more_than_it_can_stops_the_command() {
     let (set, out) = (practice("questions.json"), place.path("run"));
     let ask = ["ask", &set, "--out", &out, "--max-usd", "50", "--jobs", "1"];
     let asked = text(&place.run(&ask));
-    assert!(asked.contains("a call cost $2.50, more than"), "{asked}");
+    assert!(asked.contains("a call cost $4.00, more than"), "{asked}");
     let report = text(&place.run(&["report", &out]));
-    assert!(report.contains("Cost: $2.50\n"), "{report}");
+    assert!(report.contains("Cost: $4.00\n"), "{report}");
     let known = practice("known-answers.json");
     let tried = text(&place.run(&["try-marker", &set, &known, "--max-usd", "50"]));
     assert!(
-        tried.contains("a call cost $2.50, more than") && tried.contains("Cost: $2.50\n"),
+        tried.contains("a call cost $4.00, more than") && tried.contains("Cost: $4.00\n"),
         "{tried}"
     );
+    assert!(!tried.contains("stopped at the money limit"), "{tried}");
+}
+
+/// Claude Code would ask for another reply after one that broke off, and not count all of the first.
+#[test]
+fn a_reply_that_breaks_off_ends_the_call_and_counts_in_full() {
+    let place = Place::new("cut");
+    let (set, out) = (practice("questions.json"), place.path("run"));
+    let ask = ["ask", &set, "--out", &out, "--max-usd", "50"];
+    let started = std::time::Instant::now();
+    let asked = text(&place.run(&[&ask[..], &["--jobs", "1"]].concat()));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(!Path::new(&place.path("went on")).exists());
+    assert!(asked.contains("a reply broke off"), "{asked}");
+    // Each counts in full, so it stops after three, and says to look before going on.
+    assert!(asked.contains("Find out why first"), "{asked}");
+    let report = text(&place.run(&["report", &out]));
+    assert!(
+        report.contains("3 calls whose cost isn't known (the limit counts them as $8."),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_run_shows_its_progress_and_what_stopping_costs() {
+    let place = Place::new("");
+    let (set, out) = (practice("questions.json"), place.path("run"));
+    // One at a time, because the line of one question can hold what the next one cost already.
+    let ask = ["ask", &set, "--out", &out, "--max-usd", "9", "--jobs", "1"];
+    let asked = text(&place.run(&ask));
+    assert!(asked.contains("counts as the most it can cost"), "{asked}");
+    assert!(
+        asked.contains("14 of 42 done, $0.14 counted") && asked.contains("42 of 42 done, $0.42"),
+        "{asked}"
+    );
+    // Never a limit that would be refused.
+    let place = Place::new("no end");
+    let stopped = |max| {
+        let out = place.path(max);
+        text(&place.run(&["ask", &set, "--out", &out, "--max-usd", max]))
+    };
+    assert!(stopped("2").contains("needs a --max-usd of at least 2."));
 }
 
 /// Without a price, or with a Claude Code that wasn't tested, what a call can cost isn't known.
