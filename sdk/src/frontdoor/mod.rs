@@ -348,7 +348,8 @@ pub fn read_timeout(descriptor: Option<&OperationDescriptor>) -> std::time::Dura
 /// any operation whose name falls in no family. `sync.write_script` is `script_change` (decision
 /// 0009 rule 14); any other changing `sync.*` operation stays out until a decision names its
 /// family. `studio.run_tests` is `test_run` (decision 0013 rule 6): in `scene_change` it would be
-/// called destructive, which it isn't. A tool is in `tools`, whatever its name; none changes
+/// called destructive, which it isn't. `skills.*` is `skills` or `skills_change` (decision 0019 rule
+/// 11). A tool is in `tools`, whatever its name; none changes
 /// anything yet, and one that does stays out until a family that says so is added.
 pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     let name = descriptor.name.as_str();
@@ -369,6 +370,13 @@ pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     }
     if name.starts_with("project.") || name.starts_with("sync.") || name == "daemon.status" {
         return (descriptor.side_effects == SideEffects::ReadOnly).then_some("project");
+    }
+    if name.starts_with("skills.") {
+        return Some(if descriptor.side_effects == SideEffects::ReadOnly {
+            "skills"
+        } else {
+            "skills_change"
+        });
     }
     if name == "studio.run_tests" {
         return Some("test_run");
@@ -510,7 +518,8 @@ mod tests {
             ("daemon.shutdown", ChangesDaemon, None),
             ("studio.publish", Irreversible, None),
             ("assets.upload", External, None),
-            ("skills.list", ReadOnly, None),
+            ("skills.list", ReadOnly, Some("skills")),
+            ("skills.install", ChangesProject, Some("skills_change")),
         ];
         for (name, effects, family) in cases {
             assert_eq!(mcp_family(&descriptor(name, effects)), family, "{name}");

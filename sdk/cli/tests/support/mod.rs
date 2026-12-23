@@ -1037,3 +1037,34 @@ pub fn normalize_envelope(operation: &str, mut envelope: Value) -> Value {
     }
     envelope
 }
+
+/// A folder of the skill fixtures, as if BetterStudio came with them, and a home folder of the
+/// test's own, so no test sees or changes the person's approvals. Returns the folder that holds
+/// both, which must outlive the daemon.
+pub fn skills_of_our_own(env: &mut Env) -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/skills");
+    for name in ["small-fixture", "full-fixture"] {
+        copy_folder(&fixtures.join(name), &dir.path().join("skills").join(name));
+    }
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    env.set("BETTERSTUDIO_TEST_SKILLS", dir.path().join("skills"));
+    env.set("HOME", &home);
+    env.set("USERPROFILE", &home);
+    dir
+}
+
+/// Copies a folder with all in it.
+pub fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_folder(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}

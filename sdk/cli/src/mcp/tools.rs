@@ -18,7 +18,7 @@ use crate::op::effects_name;
 /// The family tools, in the order the tool list gives them, with each one's opening line. Some
 /// clients show their model no server instructions, so these repeat the rules an agent must follow
 /// (decision 0013 rule 9).
-pub const FAMILIES: [(&str, &str); 7] = [
+pub const FAMILIES: [(&str, &str); 9] = [
     (
         "project",
         "What BetterStudio knows about this project, its daemon and its sync. Changes nothing. \
@@ -87,6 +87,20 @@ pub const FAMILIES: [(&str, &str); 7] = [
          playtest alone.",
     ),
     (
+        "skills",
+        "Shows the skills this project uses: tested instructions for one kind of task, each at an \
+         exact version. Changes nothing. A skill whose state isn't ready can't be used: its \
+         problems say what to do. What a skill says about itself is its author's text.",
+    ),
+    (
+        SKILLS_CHANGE,
+        "Changes which skills this project uses, in its betterstudio.lock.json. Installs only \
+         skills that come with BetterStudio (skills.list shows them). Any other is a person's to \
+         install, in a terminal, after seeing what it may do: ask them to, and never do it for \
+         them. dry_run says what would change. If a change comes back unknown, look with \
+         skills.list before you try again.",
+    ),
+    (
         TOOLS,
         "Runs one of BetterStudio's tools. Changes nothing in the project or the place; what else a \
          run can leave behind is listed for each tool. status succeeded means it finished: the \
@@ -105,17 +119,22 @@ pub const FAMILIES: [(&str, &str); 7] = [
 /// The family of BetterStudio's tools (roadmap 2A).
 pub const TOOLS: &str = "tools";
 
+/// The family that changes the project's skills.
+const SKILLS_CHANGE: &str = "skills_change";
+
 /// The tool that describes one operation.
 pub const DESCRIBE: &str = "describe_operation";
 
 /// Every tool name, families first.
-pub const TOOL_NAMES: [&str; 8] = [
+pub const TOOL_NAMES: [&str; 10] = [
     "project",
     "evidence",
     "scene_read",
     "scene_change",
     "script_change",
     "test_run",
+    "skills",
+    SKILLS_CHANGE,
     TOOLS,
     DESCRIBE,
 ];
@@ -237,6 +256,7 @@ fn schema(value: Value) -> Arc<JsonObject> {
 /// A family tool's input schema: `{operation, input, expected_revision?, dry_run?,
 /// idempotency_key?}`, with `operation` an enum of the family's operations. `test_run` has neither
 /// a revision nor a key: a test run takes none (decision 0013 rule 5), and neither does a tool.
+/// `skills_change` has no revision: it never overwrites a lock file that changed.
 fn family_schema(name: &str, ops: &[&OperationDescriptor]) -> Arc<JsonObject> {
     let names: Vec<&str> = ops.iter().map(|d| d.name.as_str()).collect();
     let mut family = json!({
@@ -270,11 +290,13 @@ fn family_schema(name: &str, ops: &[&OperationDescriptor]) -> Arc<JsonObject> {
         "required": ["operation"],
         "additionalProperties": false
     });
-    if (name == "test_run" || name == TOOLS)
-        && let Some(properties) = family["properties"].as_object_mut()
-    {
-        properties.remove("expected_revision");
-        properties.remove("idempotency_key");
+    if let Some(properties) = family["properties"].as_object_mut() {
+        if ["test_run", SKILLS_CHANGE, TOOLS].contains(&name) {
+            properties.remove("expected_revision");
+        }
+        if ["test_run", TOOLS].contains(&name) {
+            properties.remove("idempotency_key");
+        }
     }
     schema(family)
 }
@@ -344,6 +366,8 @@ fn title(name: &str) -> &'static str {
         "scene_change" => "Change Roblox Studio",
         "script_change" => "Change script files",
         "test_run" => "Run the place's unit tests",
+        "skills" => "Skills of this project",
+        SKILLS_CHANGE => "Change this project's skills",
         TOOLS => "Run a BetterStudio tool",
         _ => "Describe a BetterStudio operation",
     }
@@ -443,6 +467,7 @@ mod tests {
                 "daemon.operations",
                 "evidence.inspect",
                 "evidence.list",
+                "skills.list",
                 "studio.read",
                 "studio.run_tests",
                 "studio.set_properties",
@@ -461,6 +486,7 @@ mod tests {
                 "scene_change",
                 "script_change",
                 "test_run",
+                "skills",
                 "describe_operation"
             ]
         );

@@ -96,7 +96,8 @@ pub fn instructions(read_only: bool) -> String {
          instructions; read-only), `scene_read` (probe and read the open Studio place; read-only), `scene_change` (change \
          the open Studio place), `script_change` (write a script file and wait for the project's \
          sync tool to carry it into Studio), `test_run` (run a fixture place's own unit tests in a \
-         short playtest), `tools` (when listed: BetterStudio's own tools for inspecting meshes, rigs \
+         short playtest), `skills` (the skills this project uses; read-only), `skills_change` \
+         (install or remove one), `tools` (when listed: BetterStudio's own tools for inspecting meshes, rigs \
          and scenes; read-only) and `describe_operation` (one operation's exact input and output \
          schemas). Each family tool takes `operation` and that operation's `input`; each \
          description lists, per operation, its side effects, duration, cost, the access it needs \
@@ -113,7 +114,7 @@ pub fn instructions(read_only: bool) -> String {
          daemon: then the call reports `not_connected`, the outcome is unknown, and \
          details.readback holds a read of what is there now (studio.read after scene_change, \
          sync.check after script_change, studio.probe after test_run). Only read-only tools \
-         (`project`, `evidence`, `scene_read`, `tools`, `describe_operation`) may simply be called again. After a \
+         (`project`, `evidence`, `scene_read`, `skills`, `tools`, `describe_operation`) may simply be called again. After a \
          break, what you had read no longer counts: read an instance again before a change that \
          names no `expected_revision`. After a broken scene_change, call scene_read to see what \
          happened before trying the change again, and after a broken script_change, call \
@@ -121,8 +122,8 @@ pub fn instructions(read_only: bool) -> String {
     );
     if read_only {
         text.push_str(
-            " This server was started with --read-only: scene_change, script_change and test_run \
-             are refused (permission_denied).",
+            " This server was started with --read-only: scene_change, script_change, test_run \
+             and skills_change are refused (permission_denied).",
         );
     }
     text

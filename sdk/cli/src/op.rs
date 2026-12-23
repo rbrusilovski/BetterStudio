@@ -26,7 +26,7 @@ use betterstudio_sdk::frontdoor::{
 };
 use serde_json::{Value, json};
 
-use crate::args::{DescribeArgs, RunArgs, ToolRunArgs};
+use crate::args::{DescribeArgs, ProjectArgs, RunArgs, ToolRunArgs};
 use crate::daemon::address;
 use crate::output::{Output, client_name};
 
@@ -383,6 +383,27 @@ pub async fn run_tool(out: Output, args: ToolRunArgs) -> u8 {
         Ok(code) => code,
         Err(err) => out.fail(&err),
     }
+}
+
+/// Runs a changing operation for a command of its own, such as `skills remove`.
+pub(crate) async fn run_change(
+    out: Output,
+    name: &str,
+    input: &Value,
+    dry_run: bool,
+    project: ProjectArgs,
+) -> u8 {
+    let args = RunArgs {
+        name: name.into(),
+        version: None,
+        input: Some(input.to_string()),
+        dry_run,
+        expected_revision: None,
+        idempotency_key: None,
+        write: true,
+        project,
+    };
+    run(out, args).await
 }
 
 async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, FrontDoorError> {

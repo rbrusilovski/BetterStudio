@@ -145,7 +145,7 @@ fn a_needed_skill_comes_first_and_stays() {
 
     // Without it, the one that only likes it works.
     let done = world.install("fan").unwrap();
-    assert!(done.notes[0].contains("does without an optional skill"));
+    assert!(done.notes[0].contains("does without something optional"));
     world.open("fan").unwrap();
 
     // The newest doesn't fit. For the one that only likes it, that is no reason to refuse.
@@ -186,7 +186,7 @@ fn a_skill_stops_when_one_it_needs_does() {
         world.install(name).unwrap();
     }
     assert!(stops(&world, "top").contains("`base`, which it needs"));
-    assert!(world.open("fan").unwrap().gaps[0].contains("`middle` can't be used"));
+    assert!(world.open("fan").unwrap().gaps[0].contains("`middle`, which can't be used"));
 
     std::fs::write(world.copy("base").join("SKILL.md"), "Changed.\n").unwrap();
     let err = world.open("top").unwrap_err();

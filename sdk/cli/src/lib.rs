@@ -78,6 +78,10 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Tool(ToolCommand::Describe(args)) => op::describe_tool(out, args).await,
         Command::Tool(ToolCommand::Run(args)) => op::run_tool(out, args).await,
         Command::Skills(SkillsCommand::Check(args)) => skills::check(out, args),
+        Command::Skills(SkillsCommand::List(args)) => skills::list(out, args).await,
+        Command::Skills(SkillsCommand::Inspect(args)) => skills::inspect(out, args).await,
+        Command::Skills(SkillsCommand::Install(args)) => skills::install(out, args).await,
+        Command::Skills(SkillsCommand::Remove(args)) => skills::remove(out, args).await,
         Command::Mcp(_) => unreachable!("handled before the runtime starts"),
     }
 }

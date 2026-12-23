@@ -43,6 +43,8 @@ Read-only commands (they change nothing and never start the daemon):
   tool list              List the tools: operations that inspect meshes, rigs and scenes
   tool describe <name>   Show one tool: what it takes, returns, needs, changes and its limits
   tool run <name>        Run a tool; a very big answer is saved in .betterstudio/answers/
+  skills list            List the project's skills and the ones it could install
+  skills inspect <id>    Show one skill: what it needs, may run and draws on
   skills check <folder>  Check a skill package you are writing
 
 Commands that change something:
@@ -53,6 +55,9 @@ Commands that change something:
   daemon run             Run the daemon in the foreground
   sync map <dir> <path>  Declare a Script Sync folder in .betterstudio/sync.json (asks
                          first, or --yes)
+  skills install <id>    Install a skill that comes with BetterStudio, or with --folder one
+                         from a folder (shows what it may do and asks first)
+  skills remove <id>     Take a skill out of the project
   op run --write <name>  Run an operation, letting it change the project or Studio
   mcp                    Serve the operations to an MCP client (such as Claude Code) over
                          stdin and stdout; starts the daemon if needed
@@ -378,10 +383,75 @@ pub struct ToolRunArgs {
 /// `skills` subcommands (decision 0019).
 #[derive(Debug, Subcommand)]
 pub enum SkillsCommand {
+    /// [read-only] List the project's skills, each with its exact version, whether it can be used on
+    /// this computer and what to do if not, and the skills that come with BetterStudio and could be
+    /// installed. Never starts the daemon.
+    List(SkillsListArgs),
+    /// [read-only] Show one skill without its pages: its version, status, needs, conflicts, the
+    /// tools it may run, its sources and their licenses. It doesn't have to be installed. Never
+    /// starts the daemon.
+    Inspect(SkillsInspectArgs),
+    /// [changes something] Install a skill: records its exact version and checksum in
+    /// betterstudio.lock.json, which belongs in Git, and keeps a copy in .betterstudio/skills/. If
+    /// the project has the skill already, puts that version's files back. A skill from a folder
+    /// shows what it may do and asks first, so only a person can install it, in a terminal; the yes
+    /// is for this computer and is kept in the home folder. Never starts the daemon.
+    Install(SkillsInstallArgs),
+    /// [changes something] Take a skill out of the project's betterstudio.lock.json. Refused while
+    /// another skill needs it. Never starts the daemon.
+    Remove(SkillsRemoveArgs),
     /// [read-only] Check the skill package in a folder, as installing would, for whoever writes it.
     /// Exits 2 and names the file and the field if something is wrong. It never prints the
     /// package's own text, installs nothing, runs nothing and needs no daemon.
     Check(SkillsCheckArgs),
+}
+
+/// `skills list`'s arguments.
+#[derive(Debug, Args)]
+pub struct SkillsListArgs {
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
+/// `skills inspect`'s arguments.
+#[derive(Debug, Args)]
+pub struct SkillsInspectArgs {
+    /// The skill's ID, from `skills list`.
+    pub id: String,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
+/// `skills install`'s arguments.
+#[derive(Debug, Args)]
+pub struct SkillsInstallArgs {
+    /// The ID of a skill that comes with BetterStudio.
+    #[arg(required_unless_present = "folder", conflicts_with = "folder")]
+    pub id: Option<String>,
+    /// The exact version, such as 1.4.0. Without it, the version the project has, or else the
+    /// newest one that is through its checks.
+    #[arg(long, conflicts_with = "folder")]
+    pub version: Option<String>,
+    /// Install the package in this folder instead. Only a person can, in a terminal.
+    #[arg(long, value_name = "FOLDER")]
+    pub folder: Option<PathBuf>,
+    /// Say what would change and change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
+/// `skills remove`'s arguments.
+#[derive(Debug, Args)]
+pub struct SkillsRemoveArgs {
+    /// The skill's ID.
+    pub id: String,
+    /// Say what would change and change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    #[command(flatten)]
+    pub project: ProjectArgs,
 }
 
 /// `skills check`'s arguments.

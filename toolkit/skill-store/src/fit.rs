@@ -134,7 +134,7 @@ pub(crate) fn apart(id: &SkillId, set: &Set) -> Vec<OperationError> {
         for need in package.manifest().skills.iter().filter(|n| !n.optional) {
             if let Some(problem) = misfit(need, set) {
                 stops.push(OperationError {
-                    message: whose(problem.message),
+                    message: whose(format!("it needs {}", problem.message)),
                     ..problem
                 });
             }
@@ -154,7 +154,8 @@ pub(crate) fn apart(id: &SkillId, set: &Set) -> Vec<OperationError> {
     stops
 }
 
-/// What is wrong with the skill that another one needs, apart from whether it can be used here.
+/// What is wrong with the skill that another one needs, apart from whether it can be used here. The
+/// message goes on from "needs" or "does without".
 fn misfit(need: &NeededSkill, set: &Set) -> Option<OperationError> {
     let (id, range) = (&need.id, range(need));
     match set.get(id) {
@@ -167,7 +168,7 @@ fn misfit(need: &NeededSkill, set: &Set) -> Option<OperationError> {
         Some(member) if !in_range(need, member.version) => Some(refused(
             "skill_version",
             format!(
-                "it needs the skill `{id}`, {range}, and this project has {}",
+                "the skill `{id}`, {range}, and this project has {}",
                 member.version
             ),
         )),
@@ -207,11 +208,14 @@ pub(crate) fn offer(id: &SkillId, set: &Set, computer: &Computer) -> Offer {
                 .or_else(|| {
                     let stops = stops(&need.id, set, computer);
                     let first = stops.into_iter().next()?;
-                    Some(format!("`{}` can't be used: {}", need.id, first.message))
+                    Some(format!(
+                        "the skill `{}`, which can't be used: {}",
+                        need.id, first.message
+                    ))
                 });
             if let Some(why) = why {
                 all.gaps
-                    .push(format!("does without an optional skill: {why}"));
+                    .push(format!("does without something optional, {why}"));
             }
         }
     }
@@ -222,7 +226,7 @@ pub(crate) fn offer(id: &SkillId, set: &Set, computer: &Computer) -> Offer {
         .collect();
     if !unread.is_empty() {
         all.gaps.push(format!(
-            "can't tell whether these conflict with it, because they can't be read here: {}",
+            "may conflict with these, which can't be read here to tell: {}",
             names(unread)
         ));
     }

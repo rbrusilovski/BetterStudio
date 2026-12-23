@@ -34,7 +34,7 @@ mod shelf;
 mod store;
 
 pub use approvals::Approvals;
-pub use computer::{Computer, ToolChoice};
+pub use computer::{Computer, Offer, ToolChoice};
 #[cfg(feature = "test-support")]
 pub use files::test_steps;
 pub use fit::INSTRUCTION_TOKENS;

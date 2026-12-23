@@ -13,6 +13,9 @@ betterstudio-adapter-filesystem = { path = "../adapters/filesystem" }
 # The Studio adapter, which the daemon hosts (decision 0007 rules 1 and 12).
 betterstudio-adapter-studio = { path = "../adapters/studio" }
 betterstudio-protocol = { path = "../sdk/protocol" }
+# A project's skills: the packages, the lock file and what each skill needs (decision 0019).
+betterstudio-skill-package = { path = "../toolkit/skill-package" }
+betterstudio-skill-store = { path = "../toolkit/skill-store" }
 # Runs the programs tools need, under their limits.
 betterstudio-toolkit = { path = "../toolkit" }
 # The evidence store the dispatcher saves every change's record in (decision 0012 rules 1 and 4).
@@ -44,6 +47,7 @@ windows-sys = { workspace = true, features = [
 test-support = [
     "betterstudio-adapter-filesystem/test-support",
     "betterstudio-adapter-studio/test-support",
+    "betterstudio-skill-store/test-support",
 ]
 
 [dev-dependencies]

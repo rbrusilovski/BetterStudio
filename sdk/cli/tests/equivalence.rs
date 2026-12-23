@@ -252,6 +252,7 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
     let folder = project.path();
     let holder = tempfile::tempdir().unwrap();
     map_scripts(&mut env, folder, holder.path());
+    let _skills = skills_of_our_own(&mut env);
     let daemon = Foreground::start(&env);
     let ops = operations(&env);
     runtime().block_on(async {
@@ -464,6 +465,51 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         let got = sides.compare(&dry, true, "dry run", c).await;
         assert_eq!(got["output"]["outcome"], "not_run", "{got}");
         assert_eq!(env.fake.count("play started"), 2, "a dry run plays nothing");
+
+        // The project's skills (decision 0019). First once, so both sides start from a lock file.
+        let install = Case::new("skills.install", json!({ "id": "full-fixture" }));
+        let remove = Case::new("skills.remove", json!({ "id": "full-fixture" }));
+        for case in [&install, &remove] {
+            cli_run(&env, folder, &ops, case, true);
+        }
+        let list = Case::new("skills.list", json!({}));
+        let inspect = Case::new("skills.inspect", json!({ "id": "full-fixture" }));
+        let look = async |label: &str, state: &str, c: &mut BTreeSet<String>| {
+            let got = sides.compare(&list, false, label, c).await;
+            let both = [&got["output"]["skills"], &got["output"]["available"]];
+            let names: Vec<_> = both.map(|l| l.as_array().unwrap().len()).into();
+            assert_eq!(names.iter().sum::<usize>(), 2, "{got}");
+            let got = sides.compare(&inspect, false, label, c).await;
+            assert_eq!(got["output"]["state"], state, "{got}");
+        };
+        look("not installed", "available", c).await;
+        for (case, result) in [(&install, "installed"), (&remove, "removed")] {
+            let mut dry = case.clone();
+            dry.dry_run = true;
+            let got = sides.compare(&dry, true, "dry run", c).await;
+            assert_eq!(got["changes"][0]["state"], "planned", "{got}");
+            let cli = cli_run(&env, folder, &ops, case, true);
+            assert_eq!(cli["changes"][0]["state"], "verified", "{cli}");
+            assert_eq!(cli["output"]["result"], result, "{cli}");
+            // Back again, so MCP does the same from the same start.
+            let back = if result == "installed" {
+                &remove
+            } else {
+                &install
+            };
+            cli_run(&env, folder, &ops, back, true);
+            let over_mcp = mcp_run(&mcp, &ops, case).await;
+            assert_eq!(
+                normalize(case.operation, cli),
+                normalize(case.operation, over_mcp)
+            );
+            // It needs Blender, which nothing here offers.
+            if result == "installed" {
+                look("installed", "stopped", c).await;
+            }
+        }
+        let got = sides.compare(&remove, true, "not installed", c).await;
+        assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
 
         // describe_operation against `op describe --json` and `op run daemon.operations`.
         let listing = env.cli(&["op", "run", "daemon.operations", "--json"]);

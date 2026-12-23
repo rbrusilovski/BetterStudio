@@ -384,6 +384,8 @@ pub struct Registry {
     operations: BTreeMap<(OperationName, OperationVersion), Box<dyn Registered>>,
     /// The tool runs going on, which every tool shares.
     runs: Runs,
+    /// [`Tool::fits_since`] of each tool that says so.
+    fits_since: BTreeMap<(OperationName, OperationVersion), OperationVersion>,
 }
 
 impl std::fmt::Debug for Registry {
@@ -477,10 +479,28 @@ impl Registry {
     ///
     /// As [`Registry::add`], and if the tool describes itself wrongly: a time limit that isn't 1 to
     /// [`MOST_SECONDS`](crate::tools::MOST_SECONDS) seconds, a need or change whose name isn't
-    /// snake_case or is given twice, or an input type that takes unknown fields at any depth.
+    /// snake_case or is given twice, an input type that takes unknown fields at any depth, or a
+    /// [`Tool::fits_since`] that isn't an earlier version.
     pub fn add_tool<T: Tool>(&mut self, tool: T) {
+        let (info, since) = (tool.info(), tool.fits_since());
         let handler = ToolHandler::new(tool, self.runs.clone());
         self.add(handler);
+        if let Some(since) = since {
+            let since = OperationVersion::new(since).ok();
+            let since = since.filter(|since| since.get() < info.version);
+            let since = since.unwrap_or_else(|| {
+                panic!("tool {}: fits_since must be an earlier version", info.name)
+            });
+            let name = OperationName::parse(info.name).expect("checked when it was added");
+            let version = OperationVersion::new(info.version).expect("checked when it was added");
+            self.fits_since.insert((name, version), since);
+        }
+    }
+
+    /// The tool versions that still fit a skill made for an earlier one, with the earliest such
+    /// version (decision 0019 rule 3).
+    pub fn fits_since(&self) -> &BTreeMap<(OperationName, OperationVersion), OperationVersion> {
+        &self.fits_since
     }
 
     /// Every operation's descriptor, sorted by name, then version.

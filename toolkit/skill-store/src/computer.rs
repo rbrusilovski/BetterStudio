@@ -31,7 +31,7 @@ pub struct ToolChoice {
 
 /// What a skill finds on this computer.
 #[derive(Debug, Default)]
-pub(crate) struct Offer {
+pub struct Offer {
     /// Why it can't be used here.
     pub stops: Vec<OperationError>,
     /// What it does without.

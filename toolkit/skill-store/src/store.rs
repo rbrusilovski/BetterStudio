@@ -11,7 +11,7 @@ use betterstudio_skill_package::{
 use serde_json::json;
 
 use crate::approvals::Approvals;
-use crate::computer::{Computer, ToolChoice};
+use crate::computer::{Computer, Offer, ToolChoice};
 use crate::copies::{Bad, Copies, Put};
 use crate::files;
 use crate::fit::{self, Member, Set, names};
@@ -333,6 +333,11 @@ impl<'a> Store<'a> {
                 format!("{what}. It has {versions}: name the version to install"),
             )
         })
+    }
+
+    /// What a package that isn't in the project would find on this computer by itself.
+    pub fn offer(&self, package: &Package) -> Offer {
+        self.computer.offer(package)
     }
 
     /// The change itself. The caller has the turn, unless it is a dry run.

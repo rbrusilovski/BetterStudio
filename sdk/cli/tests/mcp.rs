@@ -14,13 +14,15 @@ use betterstudio_sdk::frontdoor::mcp_family;
 use serde_json::{Value, json};
 use support::*;
 
-const FAMILY_TOOLS: [&str; 7] = [
+const FAMILY_TOOLS: [&str; 9] = [
     "project",
     "evidence",
     "scene_read",
     "scene_change",
     "script_change",
     "test_run",
+    "skills",
+    "skills_change",
     "describe_operation",
 ];
 
@@ -642,7 +644,7 @@ fn mcp_tools_test_run_takes_no_key_and_no_revision() {
 }
 
 #[test]
-fn mcp_tools_lists_exactly_the_seven_tools_with_honest_hints() {
+fn mcp_tools_lists_exactly_the_nine_tools_with_honest_hints() {
     let env = Env::new();
     let daemon = Foreground::start(&env);
     let project = connected_project();
@@ -655,7 +657,9 @@ fn mcp_tools_lists_exactly_the_seven_tools_with_honest_hints() {
         for tool in &tools {
             let hints = tool.annotations.clone().unwrap();
             assert_eq!(hints.open_world_hint, Some(false), "{}", tool.name);
-            if ["scene_change", "script_change", "test_run"].contains(&tool.name.as_ref()) {
+            if ["scene_change", "script_change", "test_run", "skills_change"]
+                .contains(&tool.name.as_ref())
+            {
                 assert_eq!(hints.read_only_hint, Some(false), "{}", tool.name);
                 // Decision 0013 rule 6: running tests changes nothing in the place.
                 let destructive = tool.name != "test_run";
@@ -702,8 +706,13 @@ fn mcp_tools_lists_exactly_the_seven_tools_with_honest_hints() {
                 let required = schema["required"].as_array().unwrap();
                 assert_eq!(required, &[json!("operation")]);
                 for key in ["input", "expected_revision", "dry_run", "idempotency_key"] {
-                    let given_back = ["expected_revision", "idempotency_key"].contains(&key);
-                    let offered = !(tool.name == "test_run" && given_back);
+                    let left_out: &[&str] = match tool.name.as_ref() {
+                        "test_run" => &["expected_revision", "idempotency_key"],
+                        // It never overwrites a lock file that changed.
+                        "skills_change" => &["expected_revision"],
+                        _ => &[],
+                    };
+                    let offered = !left_out.contains(&key);
                     let listed = schema["properties"].get(key).is_some();
                     assert_eq!(listed, offered, "{}: {key}", tool.name);
                 }
