@@ -36,7 +36,7 @@ Phases run in order. A phase unlocks when every **pivotal** item in the phase be
 |---|---|---|---|---|
 | [Phase 0](phases/phase-0-survey.md) | Survey and setup | Prep work, no directive | 6 / 7 | An outside script can read a test place, change one property and read the change back, and the two of you have agreed on stack and repo layout. |
 | [Phase 1](phases/phase-1-core-service.md) | Core service, agent connection and sync | Directive 001 | 9 / 11 | Two agent clients each complete a read → edit → test loop on the fixture place, and disconnect and conflict tests pass. |
-| [Phase 2](phases/phase-2-runtime-knowledge-toolkit.md) | Skill runtime, knowledge and toolkit | Directives 002, 003 and the start of 007 | 5 / 8 | Install a pinned skill, activate it, run one tool, catch a missing dependency and roll back an update; held-out API questions come back correct and cited. |
+| [Phase 2](phases/phase-2-runtime-knowledge-toolkit.md) | Skill runtime, knowledge and toolkit | Directives 002, 003 and the start of 007 | 5 / 9 | Install a pinned skill, activate it, run one tool, catch a missing dependency and roll back an update; held-out API questions come back correct and cited. |
 | [Phase 3](phases/phase-3-mvp-slice.md) | MVP slice: Forge and the Blender bridge | Directives 004 and 005 · the MVP slice | 6 / 7 | Blender prop → Roblox → one interaction → a real test → matched captures. Changing the source and re-importing keeps placement and behaviour, and Forge beats plain Studio on the same task. |
 | [Phase 4](phases/phase-4-verification.md) | Verification | Directive 010 (basic checks already ship with earlier phases) | 3 / 7 | Deliberately broken fixtures are caught at the stated coverage, failed or missing evidence is never certified, and new changes invalidate old evidence. |
 | [Phase 5](phases/phase-5-skill-library.md) | Skill library | Directives 004 (finish), 008 and 007 | 6 / 13 | The six-skill core bundle is stable. Every later skill ships as a preview until its own gates pass. |
@@ -87,6 +87,7 @@ Stages are listed in working order. An ID keeps its letter for good, so a stage 
 - `2E` A safe way to bring a model into Studio (Pivotal)
 - `2F` Catch wrong Roblox code (Non-pivotal)
 - `2G` Knowledge updates you can undo (Non-pivotal)
+- `2I` A sandbox for Blender (Non-pivotal)
 - `2H` Search by meaning (Optional)
 
 **Phase 3 · MVP slice: Forge and the Blender bridge**
