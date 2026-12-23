@@ -1008,8 +1008,9 @@ fn flat_and_mirrored_follow_from_the_parents() {
         {"name": "Flat", "mesh": 0, "scale": [-1, 0, 1], "children": [2]},
         {"name": "Flat", "mesh": 0, "rotation": turn(1.0), "children": [3]},
         {"name": "Flat", "mesh": 0, "rotation": turn(-1.0)},
-        {"name": "Mirrored", "mesh": 0, "scale": [-1, 1, 1], "children": [5]},
+        {"name": "Mirrored", "mesh": 0, "scale": [-1, 1, 1], "children": [5, 6]},
         {"name": "Mirrored back", "mesh": 0, "scale": [1, -2, 1]},
+        {"name": "Flat", "mesh": 0, "scale": [1, 1, 0]},
     ]);
     for object in &draft.model().objects {
         assert_eq!(object.flat, object.name == "Flat", "{object:?}");
@@ -1086,4 +1087,46 @@ fn what_images_textures_and_samplers_carry_is_listed() {
     assert_eq!(paint.matches("ACME_x").count(), 2, "{paint}");
     assert_eq!(paint.matches("custom properties").count(), 2, "{paint}");
     assert_eq!(model.images.len(), 1);
+}
+
+#[test]
+fn slanted_objects_that_wont_fit_are_listed_by_name() {
+    // An eighth of a turn, under a parent stretched along one axis only.
+    let eighth = json!([
+        0,
+        0,
+        (std::f64::consts::PI / 8.0).sin(),
+        (std::f64::consts::PI / 8.0).cos()
+    ]);
+    let under = |stretch: f64| {
+        let mut draft = Draft::triangle();
+        let positions = draft.floats("VEC3", &[0., 0., 0., 1., 1., 0., 1., 0., 1.]);
+        draft.primitive()["attributes"]["POSITION"] = json!(positions);
+        draft.json["nodes"] = json!([
+            {"name": "Stretched", "scale": [1, stretch, 1], "children": [1]},
+            {"name": "Slanted", "mesh": 0, "rotation": eighth},
+        ]);
+        let model = draft.model();
+        assert!(model.objects[1].sheared);
+        details(&model, ItemKind::Object, "Slanted")
+    };
+    assert_eq!(under(1400.0), "");
+    // Along its own axes it is only 1,768 studs, but it stands 3,535 studs tall.
+    let tall = under(2500.0);
+    assert!(
+        tall.contains("3535.534") && tall.contains("at most 2048"),
+        "{tall}"
+    );
+    let thin = under(0.0001);
+    assert!(thin.contains("thinner than 0.001"), "{thin}");
+}
+
+#[test]
+fn an_oversized_mesh_is_named_however_long_the_list_is() {
+    let mut draft = with_triangles(20_001);
+    let many: serde_json::Map<String, Value> =
+        (0..400_000).map(|n| (format!("{n}"), json!(0))).collect();
+    draft.json["extensions"] = json!(many);
+    let refused = draft.refusal();
+    assert!(matches!(refused, ReadError::MeshTooBig(_)), "{refused}");
 }

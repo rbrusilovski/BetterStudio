@@ -51,7 +51,7 @@ pub struct Object {
     /// Its origin in the scene: the last column of [`Object::world`].
     pub position: [f64; 3],
     /// How long its mesh is along the object's own three axes, scale included. Not meaningful when
-    /// [`Object::sheared`].
+    /// [`Object::sheared`]; use [`Object::bounds`] then.
     pub size: Option<[f64; 3]>,
     /// The box around its mesh, in the scene's axes.
     pub bounds: Option<Bounds>,
@@ -279,5 +279,34 @@ impl LeftOutList {
 
     pub(crate) fn finish(self) -> Vec<LeftOut> {
         self.items
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many entries like this one fit before the list refuses.
+    fn room_for(name: &str, detail: &str) -> usize {
+        let item = Item {
+            kind: ItemKind::Object,
+            index: 0,
+            name,
+        };
+        let mut list = LeftOutList::default();
+        (0..)
+            .find(|_| list.not_carried(item, detail).is_err())
+            .unwrap()
+    }
+
+    #[test]
+    fn the_entry_its_name_and_its_detail_all_count_toward_the_limit() {
+        let megabyte = "a".repeat(1024 * 1024);
+        assert_eq!(room_for(&megabyte, ""), 31);
+        assert_eq!(room_for("", &megabyte), 31);
+        assert_eq!(
+            room_for("", ""),
+            LeftOutList::MAX_BYTES / size_of::<LeftOut>()
+        );
     }
 }

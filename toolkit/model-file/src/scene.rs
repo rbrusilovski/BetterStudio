@@ -169,9 +169,13 @@ fn list_losses(node: &Node, object: &Object, left_out: &mut LeftOutList) -> Resu
             format!("its name has {length} characters, and Studio takes at most {MAX_NAME_LENGTH}");
         left_out.wont_fit(item, detail)?;
     }
-    let Some(size) = object.size else {
+    let (Some(mut size), Some(bounds)) = (object.size, object.bounds) else {
         return Ok(());
     };
+    if object.sheared {
+        // No turned box describes a slanted object, so its part follows the scene's axes.
+        size = [0, 1, 2].map(|i| bounds.max[i] - bounds.min[i]);
+    }
     if size.iter().any(|side| *side > MAX_PART_SIDE) {
         let [x, y, z] = size;
         let detail = format!(
