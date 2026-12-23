@@ -22,6 +22,10 @@ impl Place {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let fake = Path::new(env!("CARGO_BIN_EXE_betterstudio-fake-claude"))
             .file_name()
             .unwrap();
@@ -32,9 +36,8 @@ impl Place {
         }
         command
             .env("ANTHROPIC_API_KEY", "a key")
-            .env("CLAUDE_CODE_EFFORT_LEVEL", "low")
-            .output()
-            .unwrap()
+            .env("CLAUDE_CODE_EFFORT_LEVEL", "low");
+        command
     }
 }
 
@@ -95,25 +98,59 @@ fn a_practice_run_from_start_to_end() {
 }
 
 #[test]
-fn an_api_key_sign_in_is_refused_before_any_call() {
-    let place = Place::new("api key");
-    let out = place.path("run");
+fn anything_but_a_plan_is_refused_before_any_call() {
     let set = practice("questions.json");
     let known = practice("known-answers.json");
-    for args in [
-        &["ask", &set, "--out", &out, "--max-usd", "9"][..],
-        &["mark", &out, "--max-usd", "9"],
-        &["try-marker", &set, &known, "--max-usd", "9"],
-    ] {
-        let refused = place.run(args);
-        assert!(!refused.status.success());
-        assert!(
-            text(&refused).contains("isn't signed in to a Claude plan"),
-            "{}",
-            text(&refused)
-        );
+    for mode in ["api key", "signed out", "other provider"] {
+        let place = Place::new(mode);
+        let out = place.path("run");
+        for args in [
+            &["ask", &set, "--out", &out, "--max-usd", "9"][..],
+            &["mark", &out, "--max-usd", "9"],
+            &["try-marker", &set, &known, "--max-usd", "9"],
+        ] {
+            let refused = text(&place.run(args));
+            assert!(
+                refused.contains("isn't signed in to a Claude plan"),
+                "{mode}: {refused}"
+            );
+        }
+        let log = std::fs::read(Path::new(&out).join("log.jsonl")).unwrap();
+        assert!(log.is_empty(), "{mode}");
     }
-    assert!(!Path::new(&out).join("log.jsonl").exists());
+}
+
+/// Stopped again and again, a command still can't pass the limit: calls it never saw the end of
+/// count in full.
+#[test]
+fn stopping_a_command_doesnt_hide_what_it_spent() {
+    let place = Place::new("slow");
+    let (set, out) = (practice("questions.json"), place.path("run"));
+    let ask = ["ask", &set, "--out", &out, "--max-usd", "6"];
+    let log = Path::new(&out).join("log.jsonl");
+    let started = || std::fs::read_to_string(&log).map_or(0, |text| text.lines().count());
+    for wanted in [4, 6] {
+        let mut asking = place
+            .command(&ask)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while started() < wanted && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        asking.kill().unwrap();
+        asking.wait().unwrap();
+        assert_eq!(started(), wanted);
+    }
+    let report = text(&place.run(&["report", &out]));
+    assert!(
+        report.contains("6 calls whose cost isn't known"),
+        "{report}"
+    );
+    let refused = text(&place.run(&ask));
+    assert!(refused.contains("Stopped at the money limit"), "{refused}");
+    assert_eq!(started(), 6);
 }
 
 #[test]
@@ -143,7 +180,7 @@ fn the_marker_trial_shows_its_cost_and_disagreements() {
     assert!(!tried.status.success());
     let tried = text(&tried);
     assert!(
-        tried.contains("NOT AS IT SHOULD BE") && tried.contains("Cost: $0.19"),
+        tried.contains("NOT AS IT SHOULD BE") && tried.contains("Cost: $0.20"),
         "{tried}"
     );
 }

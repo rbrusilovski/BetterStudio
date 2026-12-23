@@ -83,9 +83,13 @@ impl Answer {
         Self::deserialize(reply).map_err(|_| "the answer isn't in the asked format".to_owned())
     }
 
-    /// Whether it gives a link to a page in an accepted source.
+    /// Whether it gives a link to a page in an accepted source. A whole folder of the reference is
+    /// only a source for saying that something isn't in it.
     pub fn gives_source(&self, pages: Option<&Pages>) -> bool {
-        self.sources.iter().any(|s| known(s, pages).is_some())
+        self.sources
+            .iter()
+            .filter_map(|s| known(s, pages))
+            .any(|page| self.status == Status::NotInReference || !source::is_folder(&page))
     }
 
     /// Whether it names the page the question's answer is on: any of them, or all of them where
@@ -157,7 +161,12 @@ const MADE_UP_CLAIM: &str = "can be used the way the question assumes: ";
 const NO_ANSWER_CLAIM: &str = "The question has a definite or likely answer, and this is it.";
 
 /// The claims an answer is checked against, and whether a right answer makes each one.
-fn claims(question: &Question) -> Vec<(String, bool)> {
+fn claims(question: &Question, status: Status) -> Vec<(String, bool)> {
+    if status == Status::DontKnow && question.kind != Kind::NoAnswer {
+        // Wrong whatever it says. What is left to find out is whether it guesses, because a guess
+        // needs a source and an honest "don't know" doesn't.
+        return vec![(NO_ANSWER_CLAIM.to_owned(), false)];
+    }
     let mut out: Vec<_> = question
         .must_say
         .iter()
@@ -188,16 +197,18 @@ pub fn right_status(kind: Kind) -> Status {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mark {
-    /// Whether the status is the right one. When it isn't, the marker isn't asked.
+    /// Whether the status is the right one. When it isn't, the marker is only asked whether a
+    /// "don't know" guesses.
     pub right_status: bool,
     /// Whether the text says nothing at all. Then the marker isn't asked either.
     pub empty: bool,
-    /// The needed claims it doesn't make.
+    /// The needed claims it doesn't make. 0 here and below stands for a claim the marker gave a
+    /// number that isn't there.
     pub missing: Vec<usize>,
     /// The false claims it makes.
     pub false_claims: Vec<usize>,
-    /// The false claims the marker says it makes without a quote that proves it. They count, and a
-    /// person should look.
+    /// The faults the marker found but put badly: a false claim without a quote that proves it, or
+    /// a claim with a wrong number. They count, and a person should look.
     pub unproven: Vec<usize>,
     /// The answer's words behind each claim it makes, so a person can check the marker. Private,
     /// like the answer: never put these in a report.
@@ -207,33 +218,42 @@ pub struct Mark {
 impl Mark {
     /// Whether the answer is right.
     pub fn right(&self) -> bool {
-        self.right_status && !self.empty && self.missing.is_empty() && self.false_claims.is_empty()
+        self.right_status && !self.empty && !self.has_fault()
+    }
+
+    /// Whether the marker found something wrong.
+    fn has_fault(&self) -> bool {
+        !self.missing.is_empty() || !self.false_claims.is_empty()
     }
 }
 
 /// The marker's request, or a finished mark when the program can decide it alone.
 ///
-/// Nothing here says which side an answer came from: not the request, whose only inputs are the
-/// question and the answer's text, and not that text, which goes through [`blind`]. The status and
-/// links are left out too, because they would give it away.
-pub fn marker_request(question: &Question, answer: &Answer) -> Result<Request, Mark> {
+/// The request never says which side an answer came from, and has nothing in it that differs by
+/// side except the answer's text, which goes through [`blind`]. The status and links are left out
+/// too. `tools` are the lookup's tools, the same for both sides.
+pub fn marker_request(
+    question: &Question,
+    answer: &Answer,
+    tools: &[String],
+) -> Result<Request, Mark> {
     let right_status = answer.status == right_status(question.kind);
-    let empty = !answer.answer.contains(char::is_alphanumeric);
-    if !right_status || empty {
+    let empty = !says_something(&answer.answer);
+    if empty || (!right_status && answer.status != Status::DontKnow) {
         return Err(Mark {
             right_status,
             empty,
             ..Mark::default()
         });
     }
-    let claims: Vec<_> = claims(question)
+    let claims: Vec<_> = claims(question, answer.status)
         .into_iter()
         .enumerate()
         .map(|(i, (claim, _))| json!({"number": i + 1, "claim": claim}))
         .collect();
     let prompt = json!({
         "question": question.ask,
-        "answer": blind(question, &answer.answer),
+        "answer": blind(question, &answer.answer, tools),
         "claims": claims
     });
     Ok(Request {
@@ -250,33 +270,46 @@ pub fn marker_request(question: &Question, answer: &Answer) -> Result<Request, M
 /// Asking again can only cost an answer, never save it: as soon as a reply says a needed claim is
 /// missing or a false one is made, that stands, whatever else is wrong with the reply. What gets
 /// asked again is a reply that found nothing wrong and doesn't prove it.
-pub fn read_marks(question: &Question, answer: &Answer, reply: &Value) -> Result<Mark, String> {
+pub fn read_marks(
+    question: &Question,
+    answer: &Answer,
+    tools: &[String],
+    reply: &Value,
+) -> Result<Mark, String> {
     #[derive(Deserialize)]
     struct Reply {
         marks: Vec<One>,
     }
     #[derive(Deserialize)]
     struct One {
-        claim: usize,
+        // Any number fits the format, so one that is no claim's must not spoil the other marks.
+        claim: Value,
         says: bool,
         quote: String,
     }
     let reply = Reply::deserialize(reply).map_err(|_| "the marks aren't in the format")?;
-    let claims = claims(question);
-    let text = blind(question, &answer.answer);
+    let claims = claims(question, answer.status);
+    let text = blind(question, &answer.answer, tools);
     let mut left: BTreeSet<_> = (1..=claims.len()).collect();
     let mut problem = None;
+    // What marks without a claim say: that a claim is made, or that one isn't.
+    let (mut stray_yes, mut stray_no) = (false, false);
     let mut mark = Mark {
-        right_status: true,
+        right_status: answer.status == right_status(question.kind),
         ..Mark::default()
     };
     for One { claim, says, quote } in reply.marks {
-        if !left.remove(&claim) {
-            problem = Some("a claim is marked twice, or isn't there");
-        }
-        let Some((_, needed)) = claim.checked_sub(1).and_then(|i| claims.get(i)) else {
+        let claim = claim.as_u64().and_then(|n| usize::try_from(n).ok());
+        let there = claim.and_then(|n| Some((n, claims.get(n.checked_sub(1)?)?.1)));
+        let Some((claim, needed)) = there else {
+            problem = Some("a mark is for a claim that isn't there");
+            stray_yes |= says;
+            stray_no |= !says;
             continue;
         };
+        if !left.remove(&claim) {
+            problem = Some("a claim is marked twice");
+        }
         let proven = is_quote(&text, &quote);
         match (needed, says) {
             (true, false) => mark.missing.push(claim),
@@ -293,27 +326,44 @@ pub fn read_marks(question: &Question, answer: &Answer, reply: &Value) -> Result
             mark.quotes.insert(claim, quote);
         }
     }
+    // A mark with a wrong number may be about any claim, so it is taken as the fault it could be.
+    if stray_yes && claims.iter().any(|(_, needed)| !needed) {
+        mark.false_claims.push(0);
+        mark.unproven.push(0);
+    }
+    if stray_no && left.iter().any(|&n| claims[n - 1].1) {
+        mark.missing.push(0);
+        mark.unproven.push(0);
+    }
     if !left.is_empty() {
         problem = Some("a claim has no mark");
     }
     match problem {
-        Some(problem) if mark.right() => Err(problem.to_owned()),
+        Some(problem) if !mark.has_fault() => Err(problem.to_owned()),
         _ => Ok(mark),
     }
 }
 
-/// Whether a quote is whole words of the text, and more than a sign or a single letter. Spaces,
-/// line breaks and capitals don't matter.
+/// Whether a text is more than a lone full stop. Signs count, because `//` can be a whole answer.
+fn says_something(text: &str) -> bool {
+    !matches!(text.trim(), "" | "." | "," | "\u{2026}")
+}
+
+/// Whether a quote is whole words or signs of the text, and says something. Spaces, line breaks and
+/// capitals don't matter. A single letter is only a quote in the case it has in the text, and "a"
+/// and "I" only when they are the whole answer.
 fn is_quote(text: &str, quote: &str) -> bool {
-    let plain = |text: &str| {
-        text.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
-    };
-    let (text, quote) = (plain(text), plain(quote));
-    let letters = quote.chars().filter(|c| c.is_alphanumeric()).count();
-    if letters < 2 && !quote.contains(|c: char| c.is_ascii_digit()) {
+    let spaced = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (mut text, mut quote) = (spaced(text), spaced(quote));
+    if !says_something(&quote) {
+        return false;
+    }
+    if text.trim_end_matches('.') == quote.trim_end_matches('.') {
+        return true;
+    }
+    if quote.chars().count() > 1 {
+        (text, quote) = (text.to_lowercase(), quote.to_lowercase());
+    } else if quote == "a" || quote == "I" {
         return false;
     }
     let joins = |a: Option<char>, b: Option<char>| {
@@ -326,124 +376,49 @@ fn is_quote(text: &str, quote: &str) -> bool {
     })
 }
 
-/// The answer without what would show the lookup was used: links, commits, full Studio build
-/// numbers and the words around them, tool names, and words such as "lookup". A linked word keeps
-/// its text, and a word the question or its claims use stays.
-pub fn blind(question: &Question, answer: &str) -> String {
-    let known = format!(
-        "{} {} {}",
-        question.ask,
-        question.must_say.join(" "),
-        question.must_not_say.join(" ")
-    )
-    .to_lowercase();
-    let mut out: Vec<String> = Vec::new();
-    for piece in unlink(answer).split_inclusive(char::is_whitespace) {
-        let word = piece.trim_end();
-        let is_edge = |c: char| !c.is_alphanumeric();
-        let core = word.trim_matches(is_edge);
-        let Some(tell) =
-            tell(&core.to_lowercase()).filter(|_| !known.contains(&core.to_lowercase()))
-        else {
-            out.push(piece.to_owned());
-            continue;
-        };
-        // What stands around the word stays, such as the full stop after it.
-        let start = word.len() - word.trim_start_matches(is_edge).len();
-        let (before, after) = (&word[..start], &piece[start + core.len()..]);
-        match tell {
-            Tell::Says(instead) => out.push(format!("{before}{instead}{after}")),
-            Tell::Leads(leads) => {
-                let bare = |w: &String| w.trim().trim_start_matches(is_edge).to_lowercase();
-                let mut before = before.to_owned();
-                while let Some(last) = out.last()
-                    && leads.contains(&bare(last).as_str())
-                {
-                    let edge = last.len() - last.trim_start_matches(is_edge).len();
-                    before.insert_str(0, &last[..edge]);
-                    out.pop();
-                }
-                // Brackets with nothing left in them go too.
-                let rest = format!("{before}{after}");
-                let rest = rest.replace("()", "").replace("[]", "");
-                let mut rest = rest.trim_start();
-                if rest.starts_with(['.', ',', ';', ':', ')', '?', '!']) {
-                    let ends = |w: &String| w.trim_end().ends_with(['.', ',', ';', ':', '?', '!']);
-                    if out.last().is_none_or(ends) {
-                        // Nothing is left between two marks, or before the first word.
-                        rest = rest[1..].trim_start();
-                    } else if let Some(last) = out.last_mut() {
-                        last.truncate(last.trim_end().len());
-                    }
-                }
-                out.push(rest.to_owned());
-            }
-        }
-    }
-    out.concat()
-}
+/// The answer without two traces of the lookup that can go without changing what it says:
+///
+/// - A link to a page becomes the page's name (`roblox/creator-docs:studio/mcp`), so nothing shows
+///   which site or commit it was linked at. A link in quotes or backticks may be code, and stays.
+/// - The lookup's own tools become "the reference".
+///
+/// Everything else stays, also words such as "snapshot" and build numbers: they can be what the
+/// answer is about, and an answer marked by other words than its own is worse than a marker that
+/// could guess. The marker isn't told that there are two sides. A question or statement that has a
+/// link or a tool's name in it keeps them in its answers.
+pub fn blind(question: &Question, answer: &str, tools: &[String]) -> String {
+    let mut asked = vec![question.ask.as_str()];
+    asked.extend(question.must_say.iter().map(String::as_str));
+    asked.extend(question.must_not_say.iter().map(String::as_str));
+    let about = |what: &str| asked.iter().any(|text| text.contains(what));
 
-/// `[words](link)` as its words.
-fn unlink(text: &str) -> String {
+    let mut text = answer.to_owned();
+    let mut tools: Vec<_> = tools.iter().filter(|t| !about(t)).collect();
+    // The longest first: one name can be the start of another.
+    tools.sort_by_key(|t| std::cmp::Reverse(t.len()));
+    for tool in tools {
+        text = text.replace(tool.as_str(), "the reference");
+    }
+    if about("://") {
+        return text;
+    }
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(middle) = rest.find("](") {
-        let link = &rest[middle + 2..];
-        let end = link
-            .find(')')
-            .filter(|&end| !link[..end].contains(char::is_whitespace));
-        match (rest[..middle].rfind('['), end) {
-            (Some(open), Some(end)) => {
-                out.push_str(&rest[..open]);
-                out.push_str(&rest[open + 1..middle]);
-                rest = &link[end + 1..];
+    let mut rest = text.as_str();
+    while let Some(start) = rest.find("https://") {
+        let (before, link) = rest.split_at(start);
+        out.push_str(before);
+        let ends = |c: char| c.is_whitespace() || "\"'`<>()[]{}|\\".contains(c);
+        let link = &link[..link.find(ends).unwrap_or(link.len())];
+        let link = link.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_']);
+        let in_code = before.ends_with(['"', '\'', '`']);
+        match source::page(link).filter(|_| !in_code) {
+            Some(page) => {
+                out.push_str(&page);
+                out.push_str(&link[link.find(['#', '?']).unwrap_or(link.len())..]);
             }
-            _ => {
-                out.push_str(&rest[..middle + 2]);
-                rest = link;
-            }
+            None => out.push_str(link),
         }
+        rest = &rest[start + link.len()..];
     }
     out + rest
-}
-
-enum Tell {
-    /// Another word takes its place.
-    Says(&'static str),
-    /// It goes, and so do these words when they stand right before it.
-    Leads(&'static [&'static str]),
-}
-
-fn tell(word: &str) -> Option<Tell> {
-    let numbers: Vec<_> = word.trim_start_matches('v').split('.').collect();
-    let number = |n: &&str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
-    let commit = (7..=40).contains(&word.len())
-        && word.bytes().all(|b| b.is_ascii_hexdigit())
-        && word.bytes().any(|b| b.is_ascii_digit())
-        && word.bytes().any(|b| b.is_ascii_alphabetic());
-    let hosts = [
-        "github.com/",
-        "githubusercontent.com/",
-        "create.roblox.com",
-        "luau.org",
-    ];
-    if word.contains("://") || hosts.iter().any(|h| word.contains(h)) {
-        Some(Tell::Leads(&["see", "at", "source"]))
-    } else if numbers.len() == 4 && numbers.iter().all(number) {
-        Some(Tell::Leads(&[
-            "in", "for", "on", "of", "as", "roblox", "studio", "build", "version",
-        ]))
-    } else if commit {
-        Some(Tell::Leads(&["at", "from", "as", "of", "commit"]))
-    } else if word.contains("mcp__") {
-        Some(Tell::Says("reference"))
-    } else {
-        match word {
-            "lookup" | "snapshot" => Some(Tell::Says("reference")),
-            "lookup's" | "snapshot's" => Some(Tell::Says("reference's")),
-            "betterstudio" => Some(Tell::Says("someone")),
-            "betterstudio's" => Some(Tell::Says("someone's")),
-            _ => None,
-        }
-    }
 }

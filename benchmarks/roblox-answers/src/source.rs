@@ -35,7 +35,8 @@ const CODE: [&str; 3] = [".lua", ".luau", ".py"];
 /// type that decision 0016 accepts. Letter case, the commit, a page's file ending and any `#part`
 /// don't matter. It can't tell whether the page is real: [`Pages`] does.
 pub fn page(link: &str) -> Option<String> {
-    let link = link.trim();
+    // A link copied out of a sentence can bring its full stop or bracket along.
+    let link = link.trim().trim_end_matches(['.', ',', ';', ')', '>']);
     let link = link.split(['#', '?']).next()?.to_lowercase();
     let (host, path) = link.strip_prefix("https://")?.split_once('/')?;
     let path = path.trim_end_matches('/');
@@ -46,6 +47,8 @@ pub fn page(link: &str) -> Option<String> {
     match host {
         "create.roblox.com" => {
             let path = path.strip_prefix("docs/")?;
+            // Roblox serves every page as Markdown too.
+            let path = path.strip_suffix(".md").unwrap_or(path);
             website(PLACES[0].0, path.strip_prefix("en-us/").unwrap_or(path))
         }
         "luau.org" => website(PLACES[1].0, path),
@@ -102,6 +105,12 @@ fn website(repository: &'static str, path: &str) -> Option<String> {
         return None;
     }
     reference_folder(repository, path).or_else(|| accepted(repository, path))
+}
+
+/// Whether a page, as [`page`] names it, is a whole folder of the engine reference.
+pub fn is_folder(page: &str) -> bool {
+    page.split_once(':')
+        .is_some_and(|(repository, path)| reference_folder(repository, path).is_some())
 }
 
 /// A folder of the engine reference, which is where an API that isn't there would be.
@@ -179,6 +188,8 @@ mod tests {
             "https://raw.githubusercontent.com/Roblox/creator-docs/refs/heads/main/content/en-us/reference/engine/classes/Workspace.yaml",
             "https://create.roblox.com/docs/reference/engine/classes/Workspace#Gravity",
             "https://create.roblox.com/docs/en-us/reference/engine/classes/Workspace/",
+            "https://create.roblox.com/docs/reference/engine/classes/Workspace.md",
+            "https://create.roblox.com/docs/reference/engine/classes/Workspace).",
         ] {
             assert_eq!(page(link), wanted, "{link}");
         }
@@ -220,6 +231,7 @@ mod tests {
             "https://create.roblox.com/docs/education/a",
             "https://create.roblox.com/docs/resources/battle-royale/the-storm",
             "https://create.roblox.com/docs/resources/weapons-kit",
+            "https://create.roblox.com/docs/resources/npc-kit/a",
             "https://create.roblox.com/docs/reference/cloud/a",
             "https://create.roblox.com/docs/assets/a.png",
             "https://devforum.roblox.com/t/1",
@@ -235,6 +247,7 @@ mod tests {
             "https://github.com/nonlooped/roblox-suite/blob/main/roblox.md",
             "https://github.com/RobLe3/cc-blender-skill/blob/main/README.md",
             "https://github.com/TabooHarmony/roblox-brain/blob/main/skills/a/tests/b.md",
+            "https://github.com/TabooHarmony/roblox-brain/blob/main/skills/a/evals/b.md",
             "https://github.com/rbrusilovski/BetterStudio/blob/main/LICENSE",
             "https://github.com/rbrusilovski/BetterStudio/blob/main/README.md",
             "https://evil.example/https://create.roblox.com/docs/studio/mcp",

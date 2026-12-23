@@ -1,6 +1,6 @@
 //! One call to a model. The real one runs Claude Code once, with none of its own tools, none of
-//! the user's settings a clean environment and an empty folder to start in, so the only thing that differs between the
-//! two sides is the lookup.
+//! the user's settings, a clean environment and an empty folder to start in, so the only thing that
+//! differs between the two sides is the lookup.
 
 use std::path::PathBuf;
 use std::process::Command;

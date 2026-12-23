@@ -5,20 +5,22 @@
 //! plan.json   what was fixed when the run started
 //! set.json    a copy of the question set
 //! pages.txt   a copy of the list of real pages, if there is one
-//! log.jsonl   every call: its answer or mark, its cost, or why it failed
+//! log.jsonl   every call: that it started, then its answer or mark, its cost, or why it failed
 //! ```
 //!
-//! The log is only ever added to, and is the only place answers and marks are kept. A question with
-//! an answer is never asked again, and an answer with a mark is never marked again, so there is
-//! nothing to delete that would give a question a second try. Lines are numbered, so a line taken
-//! out shows.
+//! This program only ever adds to the log, and keeps answers and marks nowhere else. It never asks a
+//! question that has an answer again, or marks an answer that has a mark. A line taken out of the
+//! middle, a second answer and a missing log are refused. That catches accidents, not someone who
+//! sets out to change a run: a rewritten line, or an end that was cut off, doesn't show.
+//!
+//! A call is in the log before it starts, so stopping a command can't hide what it may have spent.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 use betterstudio_protocol::digest::sha256_hex;
 use serde::de::DeserializeOwned;
@@ -95,6 +97,8 @@ struct Entry {
     side: Side,
     run: u32,
     question: String,
+    /// The line that says this call started. `None` when this is that line, or there was no call.
+    started: Option<usize>,
     /// `None` when it can't be learned. Then it counts as [`CALL_USD`].
     cost_usd: Option<f64>,
     /// How often the lookup was used.
@@ -106,9 +110,12 @@ struct Entry {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
+    /// Nothing yet: the call is about to start. If no other line says how it ended, it was stopped,
+    /// or is still running.
+    Started,
     /// An answer.
     Answer(Answer),
-    /// A mark. The program decided it without a call when the cost and lookups are 0.
+    /// A mark. The program decided it alone when no call started for it.
     Mark(Mark),
     /// Marks that can't be used, and why. The marker is asked again.
     UnusableMarks(String),
@@ -121,6 +128,8 @@ pub enum Outcome {
 #[derive(Debug, Clone)]
 pub struct Purse {
     left: f64,
+    /// Calls that took their money and aren't settled.
+    open: usize,
 }
 
 impl Purse {
@@ -133,6 +142,7 @@ impl Purse {
         }
         Ok(Self {
             left: max_usd - spent,
+            open: 0,
         })
     }
 
@@ -141,13 +151,20 @@ impl Purse {
         let enough = self.left >= CALL_USD;
         if enough {
             self.left -= CALL_USD;
+            self.open += 1;
         }
         enough
+    }
+
+    /// Whether money may still come back from a call that isn't settled.
+    fn may_grow(&self) -> bool {
+        self.open > 0
     }
 
     /// Settles a call that took its money: an unknown cost keeps all of it.
     pub fn settle(&mut self, cost_usd: Option<f64>) {
         self.left += CALL_USD - cost_usd.unwrap_or(CALL_USD);
+        self.open = self.open.saturating_sub(1);
     }
 }
 
@@ -190,7 +207,8 @@ pub struct Results {
     pub unusable_marks: usize,
     /// The known costs together.
     pub cost_usd: f64,
-    /// Calls whose cost isn't known.
+    /// Calls whose cost isn't known, with those that started and never ended. A damaged line counts
+    /// as one too, since it may have been one.
     pub unknown_costs: usize,
     /// Answers that had the lookup and used it.
     pub used_lookup: usize,
@@ -213,23 +231,38 @@ impl Results {
     }
 
     fn read(text: &str) -> Result<Self, String> {
+        let changed = || "this run's log has been changed, so it can't be used".to_owned();
         let mut out = Self::default();
+        // The lines of calls that started, until a line says how they ended.
+        let mut open = BTreeSet::new();
         for (line, text) in text.lines().enumerate() {
             out.lines += 1;
             let Ok(entry) = serde_json::from_str::<Entry>(text) else {
                 out.damaged += 1;
-                out.unknown_costs += 1;
+                open.insert(line);
                 continue;
             };
             if entry.line != line {
                 return Err("lines are missing from this run's log, so it can't be used".to_owned());
             }
-            match entry.cost_usd {
-                Some(cost) => out.cost_usd += cost,
-                None => out.unknown_costs += 1,
+            let fits = match (&entry.result, entry.started) {
+                (Outcome::Started, None) => open.insert(line),
+                (Outcome::Started, Some(_)) => false,
+                (Outcome::Mark(_), None) => entry.cost_usd == Some(0.0),
+                (_, None) => false,
+                (_, Some(started)) => open.remove(&started),
+            };
+            if !fits || entry.cost_usd.is_some_and(|cost| cost < 0.0) {
+                return Err(changed());
+            }
+            match (&entry.result, entry.cost_usd) {
+                (Outcome::Started, _) => {}
+                (_, Some(cost)) => out.cost_usd += cost,
+                (_, None) => out.unknown_costs += 1,
             }
             let key = (entry.side, entry.run, entry.question);
             let again = match entry.result {
+                Outcome::Started => false,
                 Outcome::Answer(answer) => {
                     out.used_lookup += usize::from(entry.lookups > 0);
                     out.answers.insert(key, answer).is_some()
@@ -247,9 +280,10 @@ impl Results {
                 }
             };
             if again {
-                return Err("this run's log has been changed, so it can't be used".to_owned());
+                return Err(changed());
             }
         }
+        out.unknown_costs += open.len();
         Ok(out)
     }
 }
@@ -278,6 +312,12 @@ struct Item<'a> {
     side: Side,
     run: u32,
     question: &'a Question,
+}
+
+struct Desk {
+    state: Mutex<Shared>,
+    /// Rung whenever a call is settled.
+    settled: Condvar,
 }
 
 struct Shared {
@@ -347,9 +387,12 @@ impl RunFolder {
                 );
             }
         } else {
-            if path.join("log.jsonl").exists() {
+            // Made before the plan, so a plan without a log means the log was taken away.
+            let log = path.join("log.jsonl");
+            if std::fs::metadata(&log).is_ok_and(|m| m.len() > 0) {
                 return Err("this folder has a log but no plan; use a new folder".to_owned());
             }
+            write_whole(&log, b"")?;
             write_whole(&path.join("set.json"), &set.bytes)?;
             if let Some(text) = &pages_text {
                 write_whole(&path.join("pages.txt"), text.as_bytes())?;
@@ -407,9 +450,6 @@ impl RunFolder {
     /// What the log holds so far.
     pub fn results(&self) -> Result<Results, String> {
         let path = self.path.join("log.jsonl");
-        if !path.exists() {
-            return Ok(Results::default());
-        }
         // A crash can cut a character in half, which only damages its own line.
         let bytes = std::fs::read(&path).map_err(|e| problem("read", &path, &e))?;
         Results::read(&String::from_utf8_lossy(&bytes))
@@ -457,15 +497,18 @@ impl RunFolder {
             .filter(|i| !is_done(&results, i) && can_do(i))
             .collect();
 
-        let shared = Mutex::new(Shared {
-            purse: Purse::new(limits.max_usd, results.counted_usd())?,
-            log: self.open_log()?,
-            lines: results.lines,
-            failures: 0,
-            failure: None,
-            out_of_money: false,
-            broken: None,
-        });
+        let shared = Desk {
+            state: Mutex::new(Shared {
+                purse: Purse::new(limits.max_usd, results.counted_usd())?,
+                log: self.open_log()?,
+                lines: results.lines,
+                failures: 0,
+                failure: None,
+                out_of_money: false,
+                broken: None,
+            }),
+            settled: Condvar::new(),
+        };
         let next = AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for _ in 0..limits.jobs.max(1).min(todo.len()) {
@@ -478,7 +521,7 @@ impl RunFolder {
                                 answer.map_or(Ok(()), |a| self.mark_one(item, a, model, &shared))
                             }
                         };
-                        let mut now = locked(&shared);
+                        let mut now = shared.lock();
                         if let Err(message) = failed {
                             now.failures += 1;
                             now.failure = Some(format!("{}: {message}", item.question.id));
@@ -494,7 +537,7 @@ impl RunFolder {
             }
         });
 
-        let shared = shared.into_inner().unwrap_or_else(|e| e.into_inner());
+        let shared = shared.state.into_inner().unwrap_or_else(|e| e.into_inner());
         if let Some(broken) = shared.broken {
             return Err(broken);
         }
@@ -512,7 +555,6 @@ impl RunFolder {
         let path = self.path.join("log.jsonl");
         let cut_off = std::fs::read(&path).is_ok_and(|b| b.last().is_some_and(|&b| b != b'\n'));
         let mut log = OpenOptions::new()
-            .create(true)
             .append(true)
             .open(&path)
             .map_err(|e| problem("open", &path, &e))?;
@@ -523,12 +565,7 @@ impl RunFolder {
         Ok(log)
     }
 
-    fn ask_one(
-        &self,
-        item: &Item<'_>,
-        model: &dyn Model,
-        shared: &Mutex<Shared>,
-    ) -> Result<(), String> {
+    fn ask_one(&self, item: &Item<'_>, model: &dyn Model, shared: &Desk) -> Result<(), String> {
         let lookup = match item.side {
             Side::With => self.plan.lookup.as_ref(),
             Side::Without => None,
@@ -547,35 +584,57 @@ impl RunFolder {
         item: &Item<'_>,
         answer: &Answer,
         model: &dyn Model,
-        shared: &Mutex<Shared>,
+        shared: &Desk,
     ) -> Result<(), String> {
-        let judged = judge(item.question, answer, |request, read| {
+        // The same names for both sides, so they can't tell them apart.
+        let tools = self.plan.lookup.as_ref().map_or(&[][..], |l| &l.tools);
+        let judged = judge(item.question, answer, tools, |request, read| {
             self.call(item, request, None, model, shared, read)
         })?;
         if let Judged::ByProgram(mark) = judged {
-            save(shared, item, Some(0.0), 0, Outcome::Mark(mark));
+            let mut now = shared.lock();
+            now.save(item, None, Some(0.0), 0, Outcome::Mark(mark));
         }
         Ok(())
     }
 
-    /// Makes one call and logs what came of it. Every model call of a run goes through here, so
-    /// none can start without its money or go unlogged. `None` means there was no money for it.
+    /// Makes one call, and logs that it starts and what came of it. Every model call of a run goes
+    /// through here, so none can start without its money or before it is in the log. `None` means
+    /// there was no money for it, or the command is stopping.
     fn call(
         &self,
         item: &Item<'_>,
         request: &Request,
         lookup: Option<&Lookup>,
         model: &dyn Model,
-        shared: &Mutex<Shared>,
+        shared: &Desk,
         read: &dyn Fn(&Value) -> Outcome,
     ) -> Result<Option<Outcome>, String> {
-        {
-            let mut now = locked(shared);
-            if !now.purse.take() {
-                now.out_of_money = true;
+        let started = {
+            let mut now = shared.lock();
+            loop {
+                if now.broken.is_some() || now.failures >= TOO_MANY_FAILURES {
+                    return Ok(None);
+                }
+                if now.purse.take() {
+                    break;
+                }
+                if !now.purse.may_grow() {
+                    now.out_of_money = true;
+                    return Ok(None);
+                }
+                // Calls that are out rarely use all the money they hold.
+                now = shared.settled.wait(now).unwrap_or_else(|e| e.into_inner());
+            }
+            let line = now.lines;
+            now.save(item, None, None, 0, Outcome::Started);
+            if now.broken.is_some() {
+                now.purse.settle(Some(0.0));
+                shared.settled.notify_all();
                 return Ok(None);
             }
-        }
+            line
+        };
         let result = model.call(&self.plan.settings, request, lookup);
         let (cost_usd, lookups, outcome) = match result {
             Ok(Reply {
@@ -585,8 +644,12 @@ impl RunFolder {
             }) => (cost_usd, lookups, read(&value)),
             Err(Failed { message, cost_usd }) => (cost_usd, 0, Outcome::Failed(message)),
         };
-        locked(shared).purse.settle(cost_usd);
-        save(shared, item, cost_usd, lookups, outcome.clone());
+        {
+            let mut now = shared.lock();
+            now.purse.settle(cost_usd);
+            now.save(item, Some(started), cost_usd, lookups, outcome.clone());
+            shared.settled.notify_all();
+        }
         match outcome {
             Outcome::Failed(message) => Err(message),
             outcome => Ok(Some(outcome)),
@@ -594,31 +657,47 @@ impl RunFolder {
     }
 }
 
-/// Only a panic in another thread poisons it, and that panic ends the command anyway.
-fn locked(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
-    shared.lock().unwrap_or_else(|e| e.into_inner())
+impl Desk {
+    /// Only a panic in another thread poisons it, and that panic ends the command anyway.
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
-fn save(shared: &Mutex<Shared>, item: &Item<'_>, cost: Option<f64>, lookups: u32, result: Outcome) {
-    let mut now = locked(shared);
-    let entry = Entry {
-        line: now.lines,
-        side: item.side,
-        run: item.run,
-        question: item.question.id.clone(),
-        cost_usd: cost,
-        lookups,
-        result,
-    };
-    let saved = serde_json::to_vec(&entry)
-        .map_err(|e| e.to_string())
-        .and_then(|mut line| {
-            line.push(b'\n');
-            now.log.write_all(&line).map_err(|e| e.to_string())
-        });
-    now.lines += 1;
-    if let Err(e) = saved {
-        now.broken = Some(format!("can't write the log: {e}"));
+impl Shared {
+    /// Adds a line to the log. After a line that couldn't be written, nothing more is: the next one
+    /// would land on half a line.
+    fn save(
+        &mut self,
+        item: &Item<'_>,
+        started: Option<usize>,
+        cost_usd: Option<f64>,
+        lookups: u32,
+        result: Outcome,
+    ) {
+        if self.broken.is_some() {
+            return;
+        }
+        let entry = Entry {
+            line: self.lines,
+            side: item.side,
+            run: item.run,
+            question: item.question.id.clone(),
+            started,
+            cost_usd,
+            lookups,
+            result,
+        };
+        let saved = serde_json::to_vec(&entry)
+            .map_err(|e| e.to_string())
+            .and_then(|mut line| {
+                line.push(b'\n');
+                self.log.write_all(&line).map_err(|e| e.to_string())
+            });
+        self.lines += 1;
+        if let Err(e) = saved {
+            self.broken = Some(format!("can't write the log: {e}"));
+        }
     }
 }
 
@@ -638,13 +717,14 @@ pub enum Judged {
 pub fn judge(
     question: &Question,
     answer: &Answer,
+    tools: &[String],
     mut call: impl FnMut(&Request, &dyn Fn(&Value) -> Outcome) -> Result<Option<Outcome>, String>,
 ) -> Result<Judged, String> {
-    let request = match rules::marker_request(question, answer) {
+    let request = match rules::marker_request(question, answer, tools) {
         Ok(request) => request,
         Err(mark) => return Ok(Judged::ByProgram(mark)),
     };
-    let read = |reply: &Value| match rules::read_marks(question, answer, reply) {
+    let read = |reply: &Value| match rules::read_marks(question, answer, tools, reply) {
         Ok(mark) => Outcome::Mark(mark),
         Err(problem) => Outcome::UnusableMarks(problem),
     };

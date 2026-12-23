@@ -14,15 +14,15 @@ fn main() {
     std::fs::write(beside.join("env.txt"), names.join("\n")).unwrap();
 
     if args[..2] == ["auth", "status"] {
-        let method = if mode == "api key" {
-            "api_key"
-        } else {
-            "claude.ai"
-        };
-        println!(
-            "{}",
-            json!({"loggedIn": true, "authMethod": method, "apiProvider": "firstParty"})
-        );
+        let mut status =
+            json!({"loggedIn": true, "authMethod": "claude.ai", "apiProvider": "firstParty"});
+        match mode.as_str() {
+            "api key" => status["authMethod"] = json!("api_key"),
+            "signed out" => status["loggedIn"] = json!(false),
+            "other provider" => status["apiProvider"] = json!("bedrock"),
+            _ => {}
+        }
+        println!("{status}");
         return;
     }
     let after = |name: &str| {
@@ -35,6 +35,9 @@ fn main() {
         std::fs::read_dir(".").unwrap().next().is_none(),
         "it starts in an empty folder"
     );
+    if mode == "slow" {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
     let model = after("--model").unwrap();
     let mut tools = vec!["StructuredOutput".to_owned()];
     tools.extend(after("--allowedTools"));

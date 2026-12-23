@@ -249,6 +249,7 @@ fn try_marker(
     let known = marker::read_answers(answers, &set)?;
     let mut purse = Purse::new(max_usd, 0.0)?;
     model.check_plan()?;
+    println!("This can cost up to ${max_usd:.2}. If you stop it, count all of that as spent.");
     let trial = marker::try_out(&set, &known, settings, &mut purse, model);
     print!("{}", trial.text());
     Ok(if trial.all_as_they_should_be() {

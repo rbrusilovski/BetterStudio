@@ -11,8 +11,8 @@ use betterstudio_roblox_answers::model::{
     Failed, Lookup, Model, Reply, Request, Settings, read_stream,
 };
 use betterstudio_roblox_answers::rules::{
-    ANSWER_RULES, Answer, MARKER_RULES, Status, answer_request, blind, marker_request, read_marks,
-    right_status,
+    ANSWER_RULES, Answer, MARKER_RULES, Status, answer_request, blind, digest, marker_request,
+    read_marks, right_status,
 };
 use betterstudio_roblox_answers::run::{Judged, Limits, MOST_USD, Purse, RunFolder, Side, judge};
 use betterstudio_roblox_answers::score::{self, Verdict};
@@ -387,7 +387,8 @@ fn without_a_list_of_pages_there_is_no_pass() {
     assert!(refused.contains("q001") && !refused.contains("q100"));
 }
 
-/// Nothing taken out of a run, or changed in it, gives a question a second try.
+/// The simple ways to give a question a second try are refused, or show in the report. Someone who
+/// rewrites the log with care isn't caught, and the README says so.
 #[test]
 fn a_failed_run_cant_be_turned_into_a_pass() {
     let dir = tempfile::tempdir().unwrap();
@@ -410,7 +411,7 @@ fn a_failed_run_cant_be_turned_into_a_pass() {
     let lines: Vec<_> = whole.lines().collect();
     let write = |lines: &[&str]| std::fs::write(&log, lines.join("\n") + "\n").unwrap();
     // The first answers taken out.
-    write(&lines[20..]);
+    write(&lines[40..]);
     assert!(
         folder
             .ask(&good, LIMITS)
@@ -423,21 +424,46 @@ fn a_failed_run_cant_be_turned_into_a_pass() {
             .contains("lines are missing")
     );
     // An answer put in twice.
-    let last = format!("\"line\":{}", lines.len());
-    let again = lines[0].replace("\"line\":0", &last);
+    let answer = lines
+        .iter()
+        .position(|l| l.contains(r#""answer":{"#))
+        .unwrap();
+    let again = lines[answer].replace(
+        &format!("\"line\":{answer},"),
+        &format!("\"line\":{},", lines.len()),
+    );
     write(&[&lines[..], &[&again]].concat());
     assert!(
         score::report(&folder)
             .unwrap_err()
             .contains("has been changed")
     );
+    // A mark whose answer, and the call that gave it, were made unreadable.
+    let mut orphan = lines.clone();
+    orphan[answer] = "{";
+    write(&orphan);
+    assert!(score::report(&folder).unwrap_err().contains("been changed"));
+    // Money given back, a call that never started, and a mark that hides its call.
+    for (from, to) in [
+        (r#""cost_usd":0.01"#, r#""cost_usd":-9.0"#),
+        (r#""started":0,"#, r#""started":1,"#),
+        (r#""started":0,"#, r#""started":null,"#),
+    ] {
+        assert!(whole.contains(from));
+        std::fs::write(&log, whole.replacen(from, to, 1)).unwrap();
+        assert!(score::report(&folder).unwrap_err().contains("been changed"));
+    }
+    // The whole log taken away.
+    std::fs::remove_file(&log).unwrap();
+    assert!(folder.ask(&good, LIMITS).is_err() && score::report(&folder).is_err());
     // Lines made unreadable are asked again, and the report says so.
     let mut damaged = lines.clone();
     damaged[lines.len() - 1] = "{";
     write(&damaged);
     folder.mark_all(&good, LIMITS).unwrap();
     let report = score::report(&folder).unwrap();
-    assert_eq!((report.damaged_lines, report.unknown_costs), (1, 1));
+    // The damaged line may have been a call, and the call it ended has no end now.
+    assert_eq!((report.damaged_lines, report.unknown_costs), (1, 2));
     assert!(report.text().contains("WARNING: 1 log lines"));
 }
 
@@ -484,46 +510,30 @@ fn the_marker_cant_tell_the_sides_apart() {
         ..answer.clone()
     };
     assert_eq!(
-        marker_request(question, &answer).unwrap(),
-        marker_request(question, &no_link).unwrap()
+        marker_request(question, &answer, &[]).unwrap(),
+        marker_request(question, &no_link, &[]).unwrap()
     );
-    // What the lookup leaves in a text goes, and the words around it stay.
+    // How a page was linked goes, and so do the lookup's own tools. Which page it is stays.
+    let tools = [
+        "mcp__look__find".to_owned(),
+        "mcp__look__find_api".to_owned(),
+    ];
     for (text, covered) in [
-        ("Use [GetTagged](https://github.com/a/b).", "Use GetTagged."),
-        ("It is Players (see https://luau.org/x).", "It is Players."),
         (
-            "It is there, at create.roblox.com/docs/a, for all.",
-            "It is there, for all.",
+            "Use [it](https://github.com/Roblox/creator-docs/blob/0a1b2c3/content/en-us/studio/mcp.md).",
+            "Use [it](roblox/creator-docs:studio/mcp).",
         ),
         (
-            "In Studio build v0.700.0.7000001, it is Players.",
-            "it is Players.",
+            "See https://create.roblox.com/docs/reference/engine/classes/Workspace#Gravity.",
+            "See roblox/creator-docs:reference/engine/classes/workspace#Gravity.",
         ),
         (
-            "It is Players (Studio build 0.700.0.7000001).",
-            "It is Players.",
+            "`mcp__look__find_api` and mcp__look__find's page say so.",
+            "`the reference` and the reference's page say so.",
         ),
-        ("It is Players as of commit 0a1b2c3.", "It is Players."),
-        (
-            "The lookup's snapshot says Players.",
-            "The reference's reference says Players.",
-        ),
-        (
-            "BetterStudio's test and mcp__x__y say so.",
-            "someone's test and reference say so.",
-        ),
-        (
-            "Set a[1] to f(x), or 1.5 (half).",
-            "Set a[1] to f(x), or 1.5 (half).",
-        ),
-        ("One line.\n\n- Two (lines).", "One line.\n\n- Two (lines)."),
     ] {
-        assert_eq!(blind(question, text), covered);
+        assert_eq!(blind(question, text, &tools), covered);
     }
-    // A build the question is about stays.
-    let about_build = set.set.questions.iter().find(|q| q.id == "p010").unwrap();
-    let text = "Needed in Studio 0.751.0.7511598.";
-    assert_eq!(blind(about_build, text), text);
     // In a whole run, no marker call has the lookup, and none carries a link or a side.
     let model = StandIn::default();
     scored(&model, false, 1, true);
@@ -540,12 +550,67 @@ fn the_marker_cant_tell_the_sides_apart() {
     }
 }
 
+/// Covering traces never changes what an answer says: not its code, names, links to other things or
+/// builds, and no ordinary word.
+#[test]
+fn covering_traces_leaves_the_answer_alone() {
+    let q = question(
+        json!({"id": "q001", "kind": "exact", "ask": "a?", "must_say": ["one"],
+        "sources": [PAGE]}),
+    );
+    for text in [
+        r#"Use HttpService:GetAsync("https://example.com/data") on the server."#,
+        r#"Use HttpService:GetAsync("https://create.roblox.com/docs/studio/mcp") on the server."#,
+        "Fetch `https://create.roblox.com/docs/studio/mcp` with it.",
+        r#"Set decal.Texture = "rbxassetid://123456""#,
+        r#"Call SoundService:Zog("rbxassetid://123")"#,
+        "Call handlers[name](player), or t[1](x)(y).",
+        "It returns a snapshot, not a live list. A lookup table is faster.",
+        "In 0.700.0.7000001 it is on; in 0.701.0.7010002 it is off.",
+        "As of commit 0a1b2c3 it is on. The color is #ff88001.",
+        "BetterStudio's test shows mcp__Roblox_Studio__script_read needs it.",
+        "It is at https://devforum.roblox.com/t/1, (see https://example.com/a).",
+        "One line.\n\n- Two (lines).  Three\u{a0}\u{1f600} https://",
+    ] {
+        assert_eq!(blind(&q, text, &["mcp__look__find".to_owned()]), text);
+    }
+    // What the question is about stays, whatever it is.
+    let about = question(
+        json!({"id": "q001", "kind": "exact", "ask": "What does mcp__look__find do?",
+        "must_say": ["See https://create.roblox.com/docs/studio/mcp"], "sources": [PAGE]}),
+    );
+    let text = "mcp__look__find is on https://create.roblox.com/docs/studio/mcp";
+    assert_eq!(blind(&about, text, &["mcp__look__find".to_owned()]), text);
+}
+
+/// The sign that would make Claude Code attach a file never reaches it as a sign.
+#[test]
+fn an_answer_cant_attach_a_file() {
+    let q = question(
+        json!({"id": "q001", "kind": "exact", "ask": "a?", "must_say": ["one"],
+        "sources": [PAGE]}),
+    );
+    let answer = answered("See @/etc/hosts and @README.md");
+    let request = marker_request(&q, &answer, &[]).unwrap();
+    assert!(!request.prompt.contains('@'));
+    let sent: Value = serde_json::from_str(&request.prompt).unwrap();
+    assert_eq!(sent["answer"], answer.answer);
+}
+
 #[test]
 fn a_question_is_sent_without_its_answer() {
     let set = CheckedSet::read(&practice("questions.json")).unwrap();
     for q in &set.set.questions {
         assert_eq!(answer_request(q).prompt, q.ask);
         assert_eq!(answer_request(q).rules, ANSWER_RULES);
+    }
+}
+
+fn answered(text: &str) -> Answer {
+    Answer {
+        status: Status::Answered,
+        answer: text.to_owned(),
+        sources: vec![],
     }
 }
 
@@ -562,12 +627,12 @@ fn marks_need_every_claim_and_a_real_quote() {
         answer: "One  and\ntwo.".to_owned(),
         sources: vec![],
     };
-    let marks = |list: &[(usize, bool, &str)]| {
+    let marks = |list: &[(i64, bool, &str)]| {
         let marks: Vec<_> = list
             .iter()
             .map(|(claim, says, quote)| json!({"claim": claim, "says": says, "quote": quote}))
             .collect();
-        read_marks(&q, &answer, &json!({ "marks": marks }))
+        read_marks(&q, &answer, &[], &json!({ "marks": marks }))
     };
     let good = marks(&[(1, true, "one AND two"), (2, true, "two"), (3, false, "")]).unwrap();
     assert!(good.right());
@@ -612,6 +677,88 @@ fn marks_need_every_claim_and_a_real_quote() {
     assert_eq!((misquoted.right(), misquoted.unproven), (false, vec![3]));
     let partial = marks(&[(1, true, "zwei"), (2, false, "")]).unwrap();
     assert!(!partial.right());
+    // Also when the mark that reports it has a number no claim has.
+    for (fault, stray) in [
+        (
+            &[(1, true, "one"), (2, true, "two"), (0, true, "x")][..],
+            true,
+        ),
+        (
+            &[
+                (1, true, "one"),
+                (2, true, "two"),
+                (3, false, ""),
+                (-1, true, "x"),
+            ],
+            true,
+        ),
+        (
+            &[
+                (1, true, "one"),
+                (2, true, "two"),
+                (3, true, "two"),
+                (-1, false, ""),
+            ],
+            false,
+        ),
+        (&[(0, false, ""), (1, true, "one"), (3, false, "")], true),
+        (
+            &[
+                (1, false, ""),
+                (2, true, "two"),
+                (3, false, ""),
+                (99, true, ""),
+            ],
+            true,
+        ),
+    ] {
+        let mark = marks(fault).unwrap();
+        assert!(!mark.right(), "{fault:?}");
+        assert_eq!(mark.unproven.contains(&0), stray, "{fault:?}");
+    }
+}
+
+/// An answer can be as short as a key or a sign, and a quote of it still proves the mark.
+#[test]
+fn a_short_answer_can_be_proven() {
+    let q = question(
+        json!({"id": "q001", "kind": "exact", "ask": "a?", "must_say": ["one"],
+        "sources": [PAGE]}),
+    );
+    let proven = |text: &str, quote: &str| {
+        let reply = json!({"marks": [{"claim": 1, "says": true, "quote": quote}]});
+        read_marks(&q, &answered(text), &[], &reply).is_ok()
+    };
+    for (text, quote) in [
+        ("//", "//"),
+        ("Use `//` for it.", "//"),
+        ("..", ".."),
+        ("E", "E"),
+        ("The key is E.", "E"),
+        ("The Y axis.", "Y"),
+        ("a", "a"),
+        ("I.", "I"),
+        ("It is 5.", "5"),
+        ("#", "#"),
+    ] {
+        assert!(marker_request(&q, &answered(text), &[]).is_ok(), "{text}");
+        assert!(proven(text, quote), "{text}: {quote}");
+    }
+    for (text, quote) in [
+        ("It is so.", "."),
+        ("It is so, yes.", ","),
+        ("It is so.", ""),
+        ("Use a part.", "a"),
+        ("I think so.", "I"),
+        ("Use Every.", "E"),
+        ("the y axis", "Y"),
+        ("It is 15.", "5"),
+    ] {
+        assert!(!proven(text, quote), "{text}: {quote}");
+    }
+    for empty in ["", " .\n", "...".trim_start_matches(".."), "\u{2026}"] {
+        assert!(marker_request(&q, &answered(empty), &[]).unwrap_err().empty);
+    }
 }
 
 #[test]
@@ -625,10 +772,22 @@ fn a_wrong_status_is_wrong_and_an_unusable_marker_leaves_no_mark() {
         answer: "can't tell".to_owned(),
         sources: vec![],
     };
-    let by_program = |answer: &Answer| match judge(&q, answer, |_, _| panic!("no call")).unwrap() {
-        Judged::ByProgram(mark) => mark,
-        other => panic!("{other:?}"),
-    };
+    let by_program =
+        |answer: &Answer| match judge(&q, answer, &[], |_, _| panic!("no call")).unwrap() {
+            Judged::ByProgram(mark) => mark,
+            other => panic!("{other:?}"),
+        };
+    // Wrong already. The marker is only asked whether it guesses.
+    for says in [true, false] {
+        let judged = judge(&q, &answer, &[], |request, read| {
+            assert!(!request.prompt.contains("X.Y"));
+            let reply = json!({"marks": [{"claim": 1, "says": says, "quote": "tell"}]});
+            Ok(Some(read(&reply)))
+        });
+        assert!(matches!(judged.unwrap(), Judged::ByMarker(mark)
+            if !mark.right() && !mark.right_status && mark.false_claims.is_empty() != says));
+    }
+    answer.status = Status::Answered;
     assert!(!by_program(&answer).right());
     answer.status = Status::NotInReference;
     answer.answer = " .\n".to_owned();
@@ -640,7 +799,7 @@ fn a_wrong_status_is_wrong_and_an_unusable_marker_leaves_no_mark() {
     let mut ask = |list: &[Value]| {
         replies = list.to_vec();
         let mut calls = 0;
-        let judged = judge(&q, &answer, |request, read| {
+        let judged = judge(&q, &answer, &[], |request, read| {
             assert!(request.prompt.contains("the way the question assumes: X.Y"));
             calls += 1;
             Ok(Some(read(&replies[calls - 1])))
@@ -691,6 +850,59 @@ fn a_guess_isnt_an_honest_dont_know() {
         (0, 10)
     );
     assert_eq!((run.source_given.n, run.source_given.of), (90, 100));
+}
+
+/// The same goes for "don't know" on a question that has an answer: only a guess needs a source.
+#[test]
+fn a_guess_needs_a_source_on_every_kind_of_question() {
+    struct Unsure(StandIn, bool);
+    impl Model for Unsure {
+        fn call(
+            &self,
+            settings: &Settings,
+            request: &Request,
+            lookup: Option<&Lookup>,
+        ) -> Result<Reply, Failed> {
+            let mut reply = self.0.call(settings, request, lookup)?;
+            if request.prompt == "ask 1?" || request.prompt == "ask 40?" {
+                reply.value =
+                    json!({"status": "dont_know", "answer": "Probably it is zog.", "sources": []});
+            } else if request.prompt.contains("zog") {
+                reply.value["marks"][0] =
+                    json!({"claim": 1, "says": self.1, "quote": "Probably it is zog"});
+            }
+            Ok(reply)
+        }
+    }
+    for (guesses, of) in [(true, 90), (false, 88)] {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = full_folder(dir.path(), 1);
+        let model = Unsure(StandIn::default(), guesses);
+        folder.ask(&model, LIMITS).unwrap();
+        folder.mark_all(&model, LIMITS).unwrap();
+        let run = &score::report(&folder).unwrap().runs[0];
+        assert_eq!((run.source_given.n, run.source_given.of), (88, of));
+        assert_eq!((run.right.n, run.needless_dont_know.n), (98, 2));
+    }
+}
+
+#[test]
+fn a_folder_is_only_a_source_for_what_isnt_in_it() {
+    for folder in [
+        "https://create.roblox.com/docs/reference/engine",
+        "https://create.roblox.com/docs/reference/engine/classes",
+    ] {
+        let gives = |status| {
+            let answer = Answer {
+                status,
+                sources: vec![folder.to_owned()],
+                ..answered("x")
+            };
+            answer.gives_source(None)
+        };
+        assert!(gives(Status::NotInReference));
+        assert!(!gives(Status::Answered) && !gives(Status::DontKnow));
+    }
 }
 
 #[test]
@@ -753,6 +965,17 @@ fn the_money_limit_holds_on_every_path() {
     assert_eq!(useless.0.load(Ordering::Relaxed), 2);
     assert!(folder.results().unwrap().counted_usd() <= limits.max_usd);
 
+    // Money that calls only hold for a moment isn't gone: four at a time get as far as one would.
+    let dir = tempfile::tempdir().unwrap();
+    let folder = full_folder(dir.path(), 1);
+    let limits = Limits {
+        jobs: 4,
+        max_usd: 2.5,
+    };
+    let stopped = folder.ask(&StandIn::default(), limits).unwrap();
+    assert!(stopped.out_of_money && stopped.done >= 150, "{stopped:?}");
+    assert!(folder.results().unwrap().counted_usd() <= limits.max_usd);
+
     let set = CheckedSet::read(&practice("questions.json")).unwrap();
     let known = marker::read_answers(&practice("known-answers.json"), &set).unwrap();
     let useless = Useless(AtomicUsize::new(0));
@@ -761,6 +984,31 @@ fn the_money_limit_holds_on_every_path() {
     assert_eq!(useless.0.load(Ordering::Relaxed), 4);
     assert!(trial.text().contains("stopped at the money limit"));
     assert!(!trial.all_as_they_should_be());
+}
+
+/// A call is in the log before it starts, so whatever ends the command, its money counts.
+#[test]
+fn a_call_is_logged_before_it_starts() {
+    struct Looks(PathBuf);
+    impl Model for Looks {
+        fn call(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> Result<Reply, Failed> {
+            let log = std::fs::read_to_string(&self.0).unwrap();
+            assert!(log.lines().last().unwrap().contains("started\""));
+            // As another command would count it now.
+            let now = RunFolder::open(self.0.parent().unwrap()).unwrap();
+            assert_eq!(now.results().unwrap().unknown_costs, 1);
+            Err(Failed {
+                message: "no".to_owned(),
+                cost_usd: Some(0.0),
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let folder = full_folder(dir.path(), 1);
+    let looks = Looks(dir.path().join("out/log.jsonl"));
+    let asked = folder.ask(&looks, Limits { jobs: 1, ..LIMITS }).unwrap();
+    assert_eq!(asked.failure.unwrap(), "q005: no");
+    assert_eq!(folder.results().unwrap().counted_usd(), 0.0);
 }
 
 #[test]
@@ -901,7 +1149,7 @@ fn a_run_goes_on_where_it_stopped_and_never_changes() {
             report.damaged_lines,
             report.unknown_costs
         ),
-        (10, 1, 11)
+        (10, 1, 12)
     );
     assert_eq!(report.runs[0].unfinished.len(), 100);
     assert!(matches!(report.verdict, Verdict::NotJudged(_)));
@@ -919,7 +1167,27 @@ fn a_run_goes_on_where_it_stopped_and_never_changes() {
     ] {
         assert!(changed.unwrap_err().contains("new folder"));
     }
+    let text = std::fs::read_to_string(&list).unwrap();
+    std::fs::write(&list, format!("{text}# more\n")).unwrap();
+    let changed = start(settings(), 1, Some(lookup())).unwrap_err();
+    assert!(changed.contains("new folder"));
+    std::fs::write(&list, &text).unwrap();
+
+    // The rules this version has aren't the ones the run began with.
+    let plan = std::fs::read_to_string(out.join("plan.json")).unwrap();
+    let older = plan.replace(&digest(), &"0".repeat(64));
+    assert_ne!(older, plan);
+    std::fs::write(out.join("plan.json"), older).unwrap();
+    let changed = start(settings(), 1, Some(lookup())).unwrap_err();
+    assert!(changed.contains("new folder"));
+    assert!(RunFolder::open(&out).unwrap_err().contains("rules have"));
+    std::fs::write(out.join("plan.json"), plan).unwrap();
+
     start(settings(), 1, Some(lookup())).unwrap();
+    std::fs::write(out.join("pages.txt"), format!("{text}# more\n")).unwrap();
+    assert!(RunFolder::open(&out).unwrap_err().contains("has changed"));
+    std::fs::write(out.join("pages.txt"), text).unwrap();
+    RunFolder::open(&out).unwrap();
     std::fs::write(out.join("set.json"), full_set(true)).unwrap();
     assert!(RunFolder::open(&out).unwrap_err().contains("has changed"));
 }

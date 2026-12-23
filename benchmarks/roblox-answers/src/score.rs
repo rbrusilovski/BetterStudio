@@ -69,7 +69,7 @@ pub struct RunScore {
     /// honest "don't know"s.
     pub by_kind: Vec<(&'static str, Count)>,
     /// Answers with a link to a page in an accepted source, of all that claim something. An honest
-    /// "don't know" claims nothing, so it needs none; one that guesses anyway does.
+    /// "don't know" claims nothing, so it needs none, on any question; one that guesses anyway does.
     pub source_given: Count,
     /// The answers that lack one.
     pub without_source: Vec<String>,
@@ -125,6 +125,8 @@ pub struct Report {
     pub set_sha256: String,
     /// The rules' fingerprint.
     pub rules_sha256: String,
+    /// The SHA-256 of the list of real pages, if there was one.
+    pub pages_sha256: Option<String>,
     /// Every run on every side.
     pub runs: Vec<RunScore>,
     /// Answers given with the lookup that used it at least once.
@@ -137,7 +139,7 @@ pub struct Report {
     pub damaged_lines: usize,
     /// What the calls with a known cost came to, or would have outside a plan.
     pub cost_usd: f64,
-    /// Calls whose cost isn't known.
+    /// Calls whose cost isn't known, with those that were stopped halfway.
     pub unknown_costs: usize,
     /// The pass mark's answer.
     pub verdict: Verdict,
@@ -276,6 +278,7 @@ pub fn report(folder: &RunFolder) -> Result<Report, String> {
         effort: folder.plan.settings.effort.clone(),
         set_sha256: folder.plan.set_sha256.clone(),
         rules_sha256: folder.plan.rules_sha256.clone(),
+        pages_sha256: folder.plan.pages_sha256.clone(),
         verdict: verdict(folder, &runs, used_lookup),
         runs,
         used_lookup,
@@ -304,8 +307,10 @@ impl Report {
         )?;
         writeln!(
             out,
-            "set {}\nrules {}\n",
-            self.set_sha256, self.rules_sha256
+            "set {}\nrules {}\npages {}\n",
+            self.set_sha256,
+            self.rules_sha256,
+            self.pages_sha256.as_deref().unwrap_or("no list")
         )?;
         write!(out, "{:<34}", "")?;
         for r in &self.runs {
@@ -358,13 +363,6 @@ impl Report {
             "Failed calls: {}. Marker replies that couldn't be used: {}",
             self.failed_calls, self.unusable_marks
         )?;
-        if self.damaged_lines > 0 {
-            writeln!(
-                out,
-                "WARNING: {} log lines can't be read, so what they held was asked again",
-                self.damaged_lines
-            )?;
-        }
         write!(out, "Cost: ${:.2}", self.cost_usd)?;
         if self.unknown_costs > 0 {
             write!(
@@ -380,10 +378,19 @@ impl Report {
              made-up or misplaced APIs caught, a source every time, \"don't know\" on {DONT_KNOW}/10"
         )?;
         match &self.verdict {
-            Verdict::Pass => writeln!(out, "PASS"),
-            Verdict::Fail => writeln!(out, "FAIL"),
-            Verdict::NotJudged(why) => writeln!(out, "NOT JUDGED: {}", why.join("; ")),
+            Verdict::Pass => write!(out, "PASS")?,
+            Verdict::Fail => write!(out, "FAIL")?,
+            Verdict::NotJudged(why) => write!(out, "NOT JUDGED: {}", why.join("; "))?,
         }
+        if self.damaged_lines > 0 {
+            write!(
+                out,
+                "\nWARNING: {} log lines can't be read, so what they held may have been asked again. \
+                 Find out why before trusting this result",
+                self.damaged_lines
+            )?;
+        }
+        writeln!(out)
     }
 }
 
@@ -414,7 +421,7 @@ impl Wrong {
         }
         if !self.unproven.is_empty() {
             why.push(format!(
-                "no quote for claim {}, look at it",
+                "claim {} isn't proven, look at it",
                 list(&self.unproven)
             ));
         }

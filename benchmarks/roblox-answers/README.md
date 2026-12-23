@@ -11,24 +11,30 @@ It uses Claude Code (`claude`), signed in to a Claude plan on your computer. Kee
 ```sh
 alias score='cargo run -q -p betterstudio-roblox-answers --'
 
-score check ~/private/questions.json                  # is the format right? asks no model
+score check ~/private/questions.json
 score try-marker benchmarks/roblox-answers/practice/questions.json \
-                 benchmarks/roblox-answers/practice/known-answers.json --max-usd 3   # is the marker any good?
+                 benchmarks/roblox-answers/practice/known-answers.json --max-usd 3
 score ask ~/private/questions.json --out ~/private/run-1 --pages ~/private/pages.txt --max-usd 90 \
       --lookup ~/private/lookup.json --lookup-tool mcp__betterstudio__knowledge
 score mark ~/private/run-1 --max-usd 90
-score report ~/private/run-1                          # --json for JSON
+score report ~/private/run-1
 ```
+
+Run them from the repository's folder. `check` looks at the format and asks no model. `try-marker` shows whether the marker is any good. `report` can also print `--json`.
 
 - **`--pages`** is a list of the pages that really exist, one link on each line, for the commits the snapshot uses. Without it an invented link can't be told from a real one, so the report says so and gives no verdict. This makes one, and files that 0016 doesn't accept are skipped:
 
   ```sh
   pages() { curl -sL "https://codeload.github.com/$1/tar.gz/$2" | tar tz | sed "s|^[^/]*/|https://github.com/$1/blob/$2/|"; }
-  pages Roblox/creator-docs <commit> > ~/private/pages.txt    # then the other repositories, with >>
+  pages Roblox/creator-docs COMMIT > ~/private/pages.txt
   ```
+
+  Then the same for the other repositories, with `>>`.
 - **`--lookup`** is a Claude Code MCP configuration naming one server: the lookup. Use full paths in it. `--lookup-tool` names the tools the model may use, so nothing else that server offers is allowed. (The names above are examples: the lookup doesn't exist yet.) Without it, only the side without the lookup is asked. The configuration is compared when a run goes on, but the snapshot behind it isn't, so **don't update the snapshot during a run**.
-- **Who pays.** It refuses to start unless Claude Code is signed in to a Claude plan. Claude Code gets none of your environment variables except basics such as `PATH`, so an API key, another provider or another effort set there is ignored. Proxy settings are left out too. A policy your organization manages still applies.
-- **`--max-usd`** has no default and can't be over 100. It counts what the whole run folder has cost, by Claude Code's own estimate. Each call sets $1 aside before it starts, is told to stop there, and counts as the full $1 if its cost can't be learned. Claude Code checks its own $1 between steps, so one call can go slightly over. Other run folders aren't counted: give what is left of the budget.
+- **Who pays.** It refuses to start unless Claude Code is signed in to a Claude plan. Claude Code gets none of your environment variables except basics such as `PATH`, so an API key, another provider or another effort set there is ignored. Proxy settings are left out too, and so are `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_OAUTH_TOKEN`: a sign-in that only works through one of those is refused, so sign in with `claude auth login`. A policy your organization manages still applies.
+- **`--max-usd`** has no default and can't be over 100. It counts what the whole run folder has cost, by Claude Code's own estimate. Each call sets $1 aside and is written in the log before it starts. It counts as the full $1 if its cost can't be learned or it was stopped halfway, so stopping often uses up the limit but never passes it.
+  - **It can still go over a little.** Claude Code checks its own $1 only after each reply of the model, so at the listed price one very long reply could cost about $3.60. If that happened to every last call at once, $100 would become about $108 with 4 `--jobs`, or $140 with 16. That is very unlikely, but keep the default 4 and give less than what is left.
+  - Other run folders and marker trials aren't counted, so take them off yourself. `try-marker` keeps no log: if you stop it, count its whole `--max-usd` as spent.
 - `ask` asks each question three times on each side: 600 answers for 100 questions. `--model` (`claude-opus-5-6`) and `--effort` (`high`) are the same for both sides and for the marker.
 - **Stopped halfway?** Run the same command again. It asks only what is missing. A question set, list of pages, model, effort, lookup configuration or version of this program that has changed is refused.
 
@@ -68,20 +74,22 @@ One JSON file, UTF-8. Unknown fields are refused.
 - `must_say`: true statements. **All** are needed, so list only what a right answer can't leave out, one fact each.
 - `must_not_say`: optional, for any kind. False statements; making **one** is wrong. Use it for the likely mistake.
 - Write both as full statements that make sense alone ("The method is GetTagged."), since the marker judges each one by itself.
-- `sources`: `https` links to pages in a folder 0016 accepts, or in this repository's `docs/` for our own findings. With `--pages`, each must be on that list. A folder of the engine reference counts too, such as `.../tree/main/content/en-us/reference/engine/classes`. GitHub links at any commit, `create.roblox.com/docs` and `luau.org` links to the same page count as the same.
+- `sources`: `https` links to pages in a folder 0016 accepts, or in this repository's `docs/` for our own findings. With `--pages`, each must be on that list. For `made_up`, a folder of the engine reference counts too, such as `.../tree/main/content/en-us/reference/engine/classes`. GitHub links at any commit, `create.roblox.com/docs` and `luau.org` links to the same page count as the same.
 - `practice`: `false` for a private set.
 
 ## How an answer is marked
 
 The model gives a status (`answered`, `not_in_reference` or `dont_know`), a text and its sources. Then:
 
-1. **The status, by the program.** The wrong one for that kind is a wrong answer. "Don't know" is only right for `no_answer`. An empty text is wrong too.
-2. **The text, by a marker.** A fresh call, for each answer, says which of the statements the text makes, and quotes where. The program checks the quotes and decides. For `made_up` it adds one false statement, that the API can be used as asked. For `no_answer` it adds that there is an answer or a likely guess.
-   - The marker is asked again, up to three times, only when it found nothing wrong but its reply can't be used, such as a quote that isn't there. A fault it finds stands, even with a bad quote; the report then says "look at it". So asking again never saves an answer.
+1. **The status, by the program.** The wrong one for that kind is a wrong answer. "Don't know" is only right for `no_answer`. An empty text is wrong too, and so is a lone full stop.
+2. **The text, by a marker.** A fresh call, for each answer, says which of the statements the text makes, and quotes where. The program checks the quotes and decides. For `made_up` it adds one false statement, that the API can be used as asked. For `no_answer` it adds that there is an answer or a likely guess. That is also the only thing it is asked about a "don't know" on any other kind, which is wrong already but may need a source.
+   - The marker is asked again, up to three times, only when it found nothing wrong but its reply can't be used, such as a quote that isn't there. A fault it finds stands, even with a bad quote or a claim number that isn't there (shown as claim 0); the report then says "look at it". So asking again never saves an answer.
    - After three such replies the answer stays unmarked, and there is no verdict.
-3. **The sources, by the program.** "Source given" means at least one link to a real page in an accepted source. An honest "don't know" claims nothing, so it needs none; one that guesses does. Whether it is the *right* page is counted too, but isn't in the pass mark.
+3. **The sources, by the program.** "Source given" means at least one link to a real page in an accepted source. A whole folder of the engine reference only counts for "not in the reference". An honest "don't know" claims nothing, so it needs none; one that guesses does, on every kind of question. So one guess without a source fails a run, even with 9 of 10 "don't know"s right. Whether it is the *right* page is counted too, but isn't in the pass mark.
 
-**The marker isn't told which side an answer came from.** It gets the question, the text and the statements, and nothing else. Links, commits, full Studio build numbers, tool names, BetterStudio's name and words such as "lookup" are taken out of the text first, unless the question uses them.
+**The marker isn't told which side an answer came from.** It gets the question, the text and the statements, and isn't told that there are two sides. Two traces are covered first, because that changes nothing the answer says: a link to a page becomes the page's name, without the site or commit it was linked at, and the lookup's own tools become "the reference". A link in quotes or backticks may be code, so it stays.
+
+**The rest of the text is never changed**, so a word such as "snapshot", a commit or a build number can still hint at the lookup. Hiding those damaged right answers, which is worse. The model is told, on both sides, not to say how it found the answer.
 
 ## Pass mark
 
@@ -97,7 +105,8 @@ Set by Rik on 2026-12-22, before any scored run. **Each** of the three runs with
 ## What it can't tell
 
 - A false statement nobody listed in `must_not_say` goes unnoticed.
-- A style of writing could still hint at the lookup.
+- A style of writing, or a word the marker sees, could still hint at the lookup.
+- While a call runs, its question and answer are on the command line, where other accounts on the same computer can read them. Use a computer only you are signed in to.
 - The marker is a model and can be wrong. Try it on the known answers first, and read some of its marks: the run folder's `log.jsonl` has every answer and mark, with the marker's quotes.
-- A real page can still be the wrong one. See "Source is the right page" in the report.
-- The log refuses missing lines and second answers, but someone who rewrites it with care, cuts lines off its end or throws a whole run away isn't caught. Report every run folder.
+- A real page can still be the wrong one, or a very general one. See "Source is the right page" in the report.
+- The log catches accidents, not cheating. It refuses a missing line, a second answer, a negative cost or a missing log, and the report warns about lines it can't read. It doesn't notice an edited mark, lines cut off its end, an edited `plan.json` or a run that was thrown away. Report every run folder.

@@ -7,7 +7,7 @@ use serde::Deserialize;
 use crate::model::{Model, Settings};
 use crate::rules::Answer;
 use crate::run::{Judged, Purse, judge};
-use crate::set::CheckedSet;
+use crate::set::{CheckedSet, in_git};
 
 /// An answer whose right mark is known.
 #[derive(Debug, Clone, Deserialize)]
@@ -21,8 +21,12 @@ pub struct KnownAnswer {
     pub right: bool,
 }
 
-/// Reads known answers, and checks that each is for a question in the set.
+/// Reads known answers, and checks that each is for a question in the set. Only a practice set's may
+/// be inside a Git repository.
 pub fn read_answers(path: &Path, set: &CheckedSet) -> Result<Vec<KnownAnswer>, String> {
+    if !set.set.practice && in_git(path)? {
+        return Err("these answers are inside a Git repository; keep them outside".to_owned());
+    }
     let bytes = std::fs::read(path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
     let known: Vec<KnownAnswer> = serde_json::from_slice(&bytes)
         .map_err(|e| format!("the answers aren't in the format: line {}", e.line()))?;
@@ -60,7 +64,7 @@ pub fn try_out(
         let Some(question) = set.set.questions.iter().find(|q| q.id == one.question) else {
             continue;
         };
-        let judged = judge(question, &one.answer, |request, read| {
+        let judged = judge(question, &one.answer, &[], |request, read| {
             if !purse.take() {
                 return Ok(None);
             }
