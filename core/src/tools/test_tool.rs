@@ -141,9 +141,11 @@ impl Tool for TestTool {
         for n in 0..input.warnings {
             run.warn(&format!("Warning {n}."));
         }
-        while matches!(input.mode, Mode::Wait) {
-            run.check_time()?;
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        if let Mode::Wait = input.mode {
+            loop {
+                run.check_time()?;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
         }
         let said = match self.command(input.mode, input.letters) {
             Some(command) => run.program(command)?.stdout,
