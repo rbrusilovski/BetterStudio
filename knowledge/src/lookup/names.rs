@@ -12,7 +12,7 @@ use crate::error::Result;
 use crate::store::{Snapshot, unreadable};
 
 /// The longest name looked up, in bytes. The longest in the reference has 70 letters.
-pub(super) const LONGEST_NAME: usize = 100;
+pub(crate) const LONGEST_NAME: usize = 100;
 /// The most close names offered.
 const MOST_CLOSE: usize = 5;
 
@@ -41,11 +41,11 @@ const HAS_CHILDREN: &str = "FindFirstChild";
 const SERVICE: &str = "Service";
 
 /// Where a name is in [`Names`].
-pub(super) type At = usize;
+pub(crate) type At = usize;
 
 /// One name of the reference.
 #[derive(Debug)]
-pub(super) struct Name {
+pub(crate) struct Name {
     /// The symbol's id in the snapshot.
     pub id: String,
     /// Its record's id.
@@ -61,7 +61,7 @@ pub(super) struct Name {
 
 /// The names of one snapshot, and which class inherits from which.
 #[derive(Debug, Default)]
-pub(super) struct Names {
+pub(crate) struct Names {
     all: Vec<Name>,
     /// By the name as written. Not enum items and operators, which are written without their type.
     full: HashMap<String, Vec<At>>,
@@ -91,7 +91,7 @@ pub(super) struct Names {
 
 /// One thing a name stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Hit {
+pub(crate) struct Hit {
     pub at: At,
     /// The class it was asked on, when that class only inherits it.
     pub inherited_by: Option<At>,
@@ -101,7 +101,7 @@ pub(super) struct Hit {
 
 /// What a name turned out to be.
 #[derive(Debug)]
-pub(super) struct Resolved {
+pub(crate) struct Resolved {
     pub status: Status,
     pub hits: Vec<Hit>,
     /// Classes below `owner` that do have the name.
@@ -934,6 +934,24 @@ impl Names {
         std::iter::once(owner)
             .chain(self.ancestors(owner))
             .flat_map(|at| self.members(at).iter().copied())
+    }
+
+    /// The type whose name is `word` in other capitals, such as `GizmoService` for `gizmoservice`.
+    /// Only names of several words: `part` or `model` in a sentence needn't be the class.
+    pub fn type_in_other_capitals(&self, word: &str) -> Option<String> {
+        let several = |name: &str| {
+            let small_then_capital =
+                |pair: &[u8]| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase();
+            name.as_bytes().windows(2).any(small_then_capital)
+        };
+        if several(word) {
+            return None;
+        }
+        let mut all = self.all.iter().enumerate();
+        all.find(|(at, name)| {
+            name.owner == *at && name.name.eq_ignore_ascii_case(word) && several(&name.name)
+        })
+        .map(|(_, name)| name.name.clone())
     }
 
     fn lacks_a_parent(&self, class: At) -> bool {

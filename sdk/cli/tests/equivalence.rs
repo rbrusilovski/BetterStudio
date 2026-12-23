@@ -651,7 +651,55 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         }
         let got = sides.compare(&lookup(&[]), false, "no names", c).await;
         assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
+        // Plain questions and pages, the same way (check 11).
+        let whirring = "docs:content/en-us/whirring.md";
+        let ask = |question: &str| Case::new("knowledge.search", json!({ "question": question }));
+        for (case, args, status) in [
+            (
+                ask("Whirring: when do widgets whir?"),
+                ["search", "Whirring: when do widgets whir?"],
+                json!("found"),
+            ),
+            (
+                // One of our own findings.
+                ask("Does the Studio MCP server's inspect_instance need a datamodel_type?"),
+                [
+                    "search",
+                    "Does the Studio MCP server's inspect_instance need a datamodel_type?",
+                ],
+                json!("found"),
+            ),
+            (
+                ask("How do I bake bread?"),
+                ["search", "How do I bake bread?"],
+                json!("nothing_found"),
+            ),
+            (
+                Case::new("knowledge.read", json!({ "page": whirring })),
+                ["read", whirring],
+                json!(null),
+            ),
+        ] {
+            let got = sides.compare(&case, false, args[1], c).await;
+            assert_eq!(got["status"], "succeeded", "{got}");
+            assert_eq!(got["output"]["status"], status, "{got}");
+            let run = env.cli(&["knowledge", args[0], "--json", args[1]]);
+            assert_eq!(run.code, 0, "{run:?}");
+            assert_eq!(run.json(), got["output"], "{args:?}");
+        }
+        for wrong in [
+            ask(" "),
+            Case::new("knowledge.read", json!({ "page": "nowhere" })),
+        ] {
+            let got = sides.compare(&wrong, false, "a wrong request", c).await;
+            assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
+        }
         damage(&knowledge);
+        let got = sides.compare(&ask("a widget"), false, "damaged", c).await;
+        assert_eq!(
+            got["errors"][0]["details"]["reason"], "damaged_snapshot",
+            "{got}"
+        );
         let got = sides.compare(&widget, false, "damaged", c).await;
         assert_eq!(
             got["errors"][0]["details"]["reason"], "damaged_snapshot",

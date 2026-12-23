@@ -18,7 +18,8 @@ pub enum Words {
     Roblox,
     /// Someone in the community wrote it: advice, not Roblox's reference.
     Community,
-    /// BetterStudio measured it in real Studio. Decision 0016 row 14; imported later in stage 2D.
+    /// BetterStudio measured it in real Studio (decision 0016 row 14). These are in
+    /// `search/findings.json`, not in a snapshot.
     Ours,
 }
 

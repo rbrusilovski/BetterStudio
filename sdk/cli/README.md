@@ -25,6 +25,7 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 | `evidence list`, `evidence inspect --id ID` | read-only | never |
 | `knowledge status`, `knowledge leaks` | read-only: this computer's copy of the accepted Roblox docs, and whether text from it got into a repository ([`knowledge/`](../../knowledge/README.md)) | never |
 | `knowledge lookup <name>...` | read-only: exact Roblox API names in that copy, the same answer as `knowledge.lookup`; needs no daemon and no project | never |
+| `knowledge search <question>`, `knowledge read <page>` | read-only: passages of that copy for a plain question, with our own findings, and a page of it, the same answers as `knowledge.search` and `knowledge.read`; need no daemon and no project | never |
 | `daemon status` | read-only | never |
 | `op list`, `op describe <name>` | read-only | never |
 | `tool list`, `tool describe <name>`, `tool run <name>` | the same as `op`, for tools only; `tool run` changes something only with `--write` (`asset.import`) | never |
@@ -39,7 +40,7 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 | `knowledge fetch`, `knowledge remove-engine-data` | changing: only the knowledge snapshot, outside every project; `fetch` uses the internet | never |
 | `mcp` | changing: its client may change Studio (unless `--read-only`) | if none is running |
 
-Every command takes `--json` and then prints exactly one JSON value on stdout: the daemon's result envelope for `op run`, `sync status` and `evidence`, for `knowledge lookup` that operation's output (`op describe knowledge.lookup` has the schema), otherwise an object whose schema is in [`sdk/schemas/`](../schemas/).
+Every command takes `--json` and then prints exactly one JSON value on stdout: the daemon's result envelope for `op run`, `sync status` and `evidence`, for `knowledge lookup`, `search` and `read` that operation's output (`op describe knowledge.lookup` has the schema), otherwise an object whose schema is in [`sdk/schemas/`](../schemas/).
 
 ## Exit codes
 
@@ -54,7 +55,7 @@ Every command but `daemon run` ends with one of these (decision 0008 rule 6). A 
 | `4` | the outcome needs a readback: `partially_applied`, a change `unknown`, or an `op run --write` of a changing operation whose connection broke or timed out after it was sent (it may have applied; the CLI never sends it again, and the message names the read that settles it, built from the request: `studio.read` for a property write, `sync.check` for a script write, `studio.probe` for a test run, which shows whether the playtest is still going) |
 | `5` | refused: `permission_denied` or `approval_required` (such as a changing operation without `--write`, or a changing `daemon.*` operation through `op run`) |
 | `6` | conflict: `stale_revision` |
-| `7` | Studio, or something else it needs, isn't available: `not_connected`, `capability_unavailable` (also `knowledge lookup` without a usable knowledge snapshot), or a remembered Studio it no longer knows |
+| `7` | Studio, or something else it needs, isn't available: `not_connected`, `capability_unavailable` (also `knowledge lookup`, `search` and `read` without a usable knowledge snapshot), or a remembered Studio it no longer knows |
 | `8` | `doctor` found something not ready |
 | `9` | `op run studio.run_tests`: the tests ran and at least one failed, or none ran ([decision 0013](../../docs/decisions/0013-second-agent-client.md) rule 7) |
 
@@ -81,7 +82,7 @@ Its tools, built from `daemon.operations` when the session opens:
 | `test_run` | `studio.run_tests`: runs a fixture copy's own unit tests in a playtest and stops it ([decision 0013](../../docs/decisions/0013-second-agent-client.md) rules 2–6) | not read-only, not destructive, not idempotent |
 | `skills` | `skills.list`, `skills.inspect` ([decision 0019](../../docs/decisions/0019-skill-package-and-lock.md)) | read-only |
 | `skills_change` | `skills.install`, only of skills that come with BetterStudio, and `skills.remove` | not read-only, destructive, not idempotent |
-| `knowledge` | `knowledge.lookup`: exact Roblox API names in this computer's copy of the reference ([`knowledge/`](../../knowledge/README.md)) | read-only |
+| `knowledge` | `knowledge.lookup`: exact Roblox API names in this computer's copy of the reference; `knowledge.search`: a plain question; `knowledge.read`: a page it found ([`knowledge/`](../../knowledge/README.md)) | read-only |
 | `tools` | every read-only tool ([`toolkit/README.md`](../../toolkit/README.md)), with what it needs, what it can leave behind and its limits | read-only |
 | `describe_operation` | any of the above: its full descriptor and schemas | read-only |
 

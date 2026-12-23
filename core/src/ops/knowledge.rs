@@ -1,14 +1,18 @@
-//! `knowledge.lookup` (roadmap 2D): what Roblox's engine reference says about an exact name, from
-//! this computer's snapshot of it.
+//! `knowledge.lookup`, `knowledge.search` and `knowledge.read` (roadmap 2D): what Roblox's engine
+//! reference says about an exact name, what the accepted sources and our own findings say about a
+//! plain question, and a page of those sources, all from this computer's snapshot.
 //!
-//! **It only reads.** The snapshot comes from `betterstudio knowledge fetch`, which a person runs
+//! **They only read.** The snapshot comes from `betterstudio knowledge fetch`, which a person runs
 //! in a terminal: nothing here may reach the internet (decision 0006 rule 8), so without a
 //! snapshot that can be trusted this fails with `capability_unavailable` and says what to run.
 //! The daemon's own `BETTERSTUDIO_KNOWLEDGE_DIR`, when set, says where the snapshot is.
 
+use std::sync::Arc;
+
 use betterstudio_knowledge::error::Error;
 use betterstudio_knowledge::lookup::{Lookup, Query, Reader, Refused};
 use betterstudio_knowledge::place::Place;
+use betterstudio_knowledge::search::{PageQuery, PageText, Question, SearchAnswer};
 use betterstudio_protocol::{DurationClass, ErrorCode, OperationError, SideEffects};
 use serde_json::json;
 
@@ -16,14 +20,22 @@ use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
 
 /// Adds the `knowledge.*` operations to `registry`.
 pub(crate) fn register(registry: &mut Registry) {
-    registry.add(KnowledgeLookup::default());
+    // One for all three: it holds what was checked and indexed.
+    let reader = Arc::new(Reader::default());
+    registry.add(KnowledgeLookup {
+        reader: Arc::clone(&reader),
+    });
+    registry.add(KnowledgeSearch {
+        reader: Arc::clone(&reader),
+    });
+    registry.add(KnowledgeRead { reader });
 }
 
 /// `knowledge.lookup`: names in Roblox's engine reference.
 #[derive(Debug, Default)]
 pub struct KnowledgeLookup {
     /// Remembers that the snapshot was checked, for as long as its files don't change.
-    reader: Reader,
+    reader: Arc<Reader>,
 }
 
 impl Handler for KnowledgeLookup {
@@ -46,21 +58,90 @@ impl Handler for KnowledgeLookup {
     }
 
     fn run(&self, _: &Context<'_>, query: Query) -> Result<Outcome<Lookup>, OperationError> {
-        let place = Place::of_this_user().map_err(|err| unavailable(&err))?;
-        let lookup = self.reader.look_up(&place, &query);
-        lookup
-            .map(Outcome::output)
-            .map_err(|refused| match refused {
-                Refused::Query(message) => OperationError {
-                    code: ErrorCode::InvalidRequest,
-                    message,
-                    resource: None,
-                    details: Some(json!({ "reason": "bad_query" })),
-                    retriable: false,
-                },
-                Refused::Snapshot(err) => unavailable(&err),
-            })
+        from_place(|place| self.reader.look_up(place, &query))
     }
+}
+
+/// `knowledge.search`: passages and findings for a plain question.
+#[derive(Debug)]
+struct KnowledgeSearch {
+    reader: Arc<Reader>,
+}
+
+impl Handler for KnowledgeSearch {
+    type Input = Question;
+    type Output = SearchAnswer;
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "knowledge.search",
+            version: 1,
+            description: "A plain question about Roblox: passages of the accepted docs and what \
+                          BetterStudio measured in Studio, each with its source, or that nothing \
+                          fits. It matches words; judge whether they answer it.",
+            side_effects: SideEffects::ReadOnly,
+            duration: DurationClass::Instant,
+            cost: "Reads this computer's copy of the sources, never the internet. The first \
+                   question takes a few seconds.",
+            needs_editor: false,
+            deadline_seconds: Some(30),
+        }
+    }
+
+    fn run(
+        &self,
+        _: &Context<'_>,
+        question: Question,
+    ) -> Result<Outcome<SearchAnswer>, OperationError> {
+        from_place(|place| self.reader.search(place, &question))
+    }
+}
+
+/// `knowledge.read`: a page of the accepted sources.
+#[derive(Debug)]
+struct KnowledgeRead {
+    reader: Arc<Reader>,
+}
+
+impl Handler for KnowledgeRead {
+    type Input = PageQuery;
+    type Output = PageText;
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: "knowledge.read",
+            version: 1,
+            description: "Reads a page that knowledge.search found, from its `read_on` on.",
+            side_effects: SideEffects::ReadOnly,
+            duration: DurationClass::Instant,
+            cost: "Reads this computer's copy of the sources, never the internet.",
+            needs_editor: false,
+            deadline_seconds: Some(30),
+        }
+    }
+
+    fn run(&self, _: &Context<'_>, query: PageQuery) -> Result<Outcome<PageText>, OperationError> {
+        from_place(|place| self.reader.read_page(place, &query))
+    }
+}
+
+/// Answers from this computer's snapshot, or says why that can't be done.
+fn from_place<T>(
+    read: impl FnOnce(&Place) -> Result<T, Refused>,
+) -> Result<Outcome<T>, OperationError> {
+    let place = Place::of_this_user().map_err(|err| unavailable(&err))?;
+    read(&place)
+        .map(Outcome::output)
+        .map_err(|refused| match refused {
+            Refused::Query(message) => OperationError {
+                code: ErrorCode::InvalidRequest,
+                message,
+                resource: None,
+                details: Some(json!({ "reason": "bad_query" })),
+                retriable: false,
+            },
+            Refused::Snapshot(err) => unavailable(&err),
+        })
 }
 
 /// There is no snapshot to answer from. An agent gets no guess, and no path of this computer.
@@ -129,6 +210,6 @@ mod tests {
         }
         used.sort();
         used.dedup();
-        assert_eq!(used, ["error", "lookup", "place"]);
+        assert_eq!(used, ["error", "lookup", "place", "search"]);
     }
 }

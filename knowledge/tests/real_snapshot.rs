@@ -10,6 +10,7 @@ use betterstudio_knowledge::download::{Curl, Download as _};
 use betterstudio_knowledge::leaks::Index;
 use betterstudio_knowledge::lookup::{MOST_TOKENS, Query, Reader, Reference, Status};
 use betterstudio_knowledge::place::Place;
+use betterstudio_knowledge::search::{Fits, Question, SearchAnswer, fingerprint};
 use betterstudio_knowledge::sources::Sources;
 use betterstudio_knowledge::store::{DATABASE, EngineData, Snapshot};
 use betterstudio_skill_package::tokens;
@@ -687,4 +688,88 @@ fn engine_facts_are_found_as_often_as_the_readme_says() {
             assert!(found * 100 >= all * 92, "{way}");
         }
     }
+}
+
+fn ask(reader: &Reader, place: &Place, question: &str) -> SearchAnswer {
+    let question = Question {
+        question: question.into(),
+        from: None,
+    };
+    let answer = reader.search(place, &question).unwrap();
+    let cost = tokens::count(&serde_json::to_string_pretty(&answer).unwrap());
+    assert!(cost <= MOST_TOKENS, "{cost} tokens for {question:?}");
+    answer
+}
+
+/// Checks 8 and 10, on the builder's own practice questions: a change to the search that makes it
+/// worse shows here. The numbers it must reach are what it reached when it was written, less one
+/// or two. They aren't the stage's pass mark, which other questions decide.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn practice_questions_find_their_page_or_nothing() {
+    let (place, ..) = snapshot();
+    let reader = Reader::default();
+    let all: Value = serde_json::from_str(include_str!("practice-questions.json")).unwrap();
+    for (set, least_found, least_nothing) in [("tuned", 35, 16), ("fresh", 15, 9)] {
+        let (mut found, mut answerable, mut nothing, mut others) = (0, 0, 0, 0);
+        for row in all[set].as_array().unwrap() {
+            let question = row[0].as_str().unwrap();
+            let wanted: Vec<&str> = row[1]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|part| part.as_str().unwrap())
+                .collect();
+            let answer = ask(&reader, &place, question);
+            let right = if wanted.is_empty() {
+                others += 1;
+                answer.status == Fits::NothingFound
+            } else {
+                answerable += 1;
+                answer.passages.iter().any(|passage| {
+                    let at = format!("{} {}", passage.source, passage.title);
+                    wanted.iter().any(|part| at.contains(part))
+                })
+            };
+            if !right {
+                println!("not right: {question}");
+            }
+            found += usize::from(right && !wanted.is_empty());
+            nothing += usize::from(right && wanted.is_empty());
+        }
+        println!("{set}: found {found} of {answerable}, nothing for {nothing} of {others}");
+        assert!(found >= least_found && nothing >= least_nothing, "{set}");
+    }
+}
+
+/// Check 9: every listed disagreement comes up for a question about it, and is about the text
+/// the pinned pages have. When a page has changed, read it, correct what `findings.json` says of
+/// it, and put in the new fingerprint.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn listed_disagreements_are_about_the_pinned_pages() {
+    let (place, snapshot, _) = snapshot();
+    let reader = Reader::default();
+    let listed: Value = serde_json::from_str(include_str!("../src/search/findings.json")).unwrap();
+    for (disagreement, question) in listed["disagreements"].as_array().unwrap().iter().zip([
+        "Does the Studio MCP server's inspect_instance tool need a datamodel_type?",
+        "How long does CreateMeshPartAsync take for a mesh part?",
+        "How many vertices can an EditableMesh have?",
+    ]) {
+        let answer = ask(&reader, &place, question);
+        let mut shown = answer.disagreements.iter();
+        let shown = shown.find(|shown| shown.about == disagreement["about"]);
+        let shown = shown.unwrap_or_else(|| panic!("{question}"));
+        let listed = disagreement["positions"].as_array().unwrap();
+        assert_eq!(shown.positions.len(), listed.len(), "{question}");
+        for position in listed {
+            let Some(page) = position["page"].as_str() else {
+                continue;
+            };
+            let text = snapshot.record(page).unwrap().unwrap().text;
+            let now = fingerprint(&text, position["heading"].as_str().unwrap());
+            assert_eq!(position["sha256"], now, "{page} has changed: read it again");
+        }
+    }
+    assert_eq!(listed["disagreements"].as_array().unwrap().len(), 3);
 }

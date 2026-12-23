@@ -19,6 +19,7 @@ pub mod lookup;
 pub mod mcp;
 pub mod op;
 pub mod output;
+pub mod search;
 mod skill_text;
 pub mod skills;
 pub mod sync;
@@ -76,6 +77,8 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Evidence(EvidenceCommand::List(args)) => evidence::list(out, args).await,
         Command::Evidence(EvidenceCommand::Inspect(args)) => evidence::inspect(out, args).await,
         Command::Knowledge(KnowledgeCommand::Lookup(args)) => lookup::run(out, args),
+        Command::Knowledge(KnowledgeCommand::Search(args)) => search::search(out, args),
+        Command::Knowledge(KnowledgeCommand::Read(args)) => search::read(out, args),
         Command::Knowledge(KnowledgeCommand::Status) => knowledge::status(out),
         Command::Knowledge(KnowledgeCommand::Leaks(args)) => knowledge::leaks(out, &args),
         Command::Knowledge(KnowledgeCommand::Fetch(args)) => knowledge::fetch(out, &args),

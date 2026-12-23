@@ -622,6 +622,8 @@ mod tests {
                 ("evidence.inspect".to_string(), 1, SideEffects::ReadOnly),
                 ("evidence.list".to_string(), 1, SideEffects::ReadOnly),
                 ("knowledge.lookup".to_string(), 1, SideEffects::ReadOnly),
+                ("knowledge.read".to_string(), 1, SideEffects::ReadOnly),
+                ("knowledge.search".to_string(), 1, SideEffects::ReadOnly),
                 ("project.info".to_string(), 1, SideEffects::ReadOnly),
                 ("skills.inspect".to_string(), 1, SideEffects::ReadOnly),
                 ("skills.install".to_string(), 1, SideEffects::ChangesProject),
@@ -813,6 +815,16 @@ mod tests {
                 "knowledge.lookup",
                 schemas::input_schema::<betterstudio_knowledge::lookup::Query>(),
                 schemas::output_schema::<betterstudio_knowledge::lookup::Lookup>(),
+            ),
+            (
+                "knowledge.read",
+                schemas::input_schema::<betterstudio_knowledge::search::PageQuery>(),
+                schemas::output_schema::<betterstudio_knowledge::search::PageText>(),
+            ),
+            (
+                "knowledge.search",
+                schemas::input_schema::<betterstudio_knowledge::search::Question>(),
+                schemas::output_schema::<betterstudio_knowledge::search::SearchAnswer>(),
             ),
             (
                 "project.info",

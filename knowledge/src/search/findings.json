@@ -1,0 +1,291 @@
+{
+  "findings": [
+    {
+      "id": "mcp-datamodel-type",
+      "about": "Studio MCP server: datamodel_type is required to read an instance or a script",
+      "says": "`inspect_instance` and `script_read` are refused without a `datamodel_type`. Name `Edit` for the place itself. Studio 0.750.0.7502041 didn't ask for one.",
+      "applies_to": "Studio's built-in MCP server, reading instances, properties and scripts, in edit mode and in a playtest",
+      "studio_build": "0.751.0.7511598",
+      "system": "Windows",
+      "date": "2026-12-20",
+      "evidence": "docs/decisions/0007-studio-adapter.md"
+    },
+    {
+      "id": "mcp-empty-studio-list",
+      "about": "Studio MCP server: list_roblox_studios gives an empty list",
+      "says": "`list_roblox_studios` answers with an empty list and no error in three cases that look the same: the MCP server is switched off in Studio, no Studio is open, or Studio is restarting. A connection that was already open recovers by itself.",
+      "applies_to": "Studio's built-in MCP server, connecting to it",
+      "studio_build": "0.750.0.7502041",
+      "system": "macOS",
+      "date": "2026-12-12",
+      "evidence": "docs/survey/0.2-studio-bridge-spike.md"
+    },
+    {
+      "id": "mcp-missing-path",
+      "about": "Studio MCP server: a missing instance path isn't reported as an error",
+      "says": "For a path that doesn't exist, `inspect_instance` and `search_game_tree` answer with `isError: false` and a text that starts with \"Error:\". A client that only looks at `isError` takes it for a success. `inspect_instance` simply leaves out a property that doesn't exist.",
+      "applies_to": "Studio's built-in MCP server, reading in edit mode",
+      "studio_build": "0.750.0.7502041",
+      "system": "macOS",
+      "date": "2026-12-12",
+      "evidence": "docs/survey/0.2-studio-bridge-spike.md"
+    },
+    {
+      "id": "mcp-partial-luau",
+      "about": "execute_luau: an error halfway leaves the earlier changes in the place",
+      "says": "When Luau sent through `execute_luau` stops with an error, everything it changed before that stays changed. Nothing is rolled back, and the answer doesn't say what was changed. Read the place back.",
+      "applies_to": "Studio's built-in MCP server, changing a place in edit mode",
+      "studio_build": "0.750.0.7502041",
+      "system": "macOS",
+      "date": "2026-12-12",
+      "evidence": "docs/survey/0.2-studio-bridge-spike.md"
+    },
+    {
+      "id": "mcp-undo-recording",
+      "about": "execute_luau: undo history and recordings",
+      "says": "Studio wraps each `execute_luau` call in an undo recording of its own, which is already open when the Luau starts. A second recording can't be started inside it, and one Undo takes back everything that call changed.",
+      "applies_to": "Studio's built-in MCP server, changing a place in edit mode",
+      "studio_build": "0.750.0.7502041",
+      "system": "macOS",
+      "date": "2026-12-14",
+      "evidence": "docs/decisions/0007-studio-adapter.md"
+    },
+    {
+      "id": "mcp-tool-list-changes",
+      "about": "Studio MCP server: the tool list can change without a new Studio build",
+      "says": "After a restart, the same Studio build with the same server version offered 47 tools instead of 44, with other descriptions and inputs. List the tools at every connection instead of keeping them by version.",
+      "applies_to": "Studio's built-in MCP server, connecting to it",
+      "studio_build": "0.750.0.7502041",
+      "system": "macOS",
+      "date": "2026-12-12",
+      "evidence": "docs/survey/0.2-studio-bridge-spike.md"
+    },
+    {
+      "id": "mcp-float-readback",
+      "about": "A number property reads back slightly different from what was written",
+      "says": "A transparency set to 0.3 reads back as 0.30000001192092896. Compare numbers with a small tolerance.",
+      "applies_to": "number properties, read in edit mode through Studio's built-in MCP server",
+      "studio_build": "0.750.0.7502041",
+      "system": "macOS",
+      "date": "2026-12-12",
+      "evidence": "docs/survey/0.2-studio-bridge-spike.md"
+    },
+    {
+      "id": "mcp-unique-id",
+      "about": "The uniqueId of an instance after reopening or copying a place file",
+      "says": "The `uniqueId` that `inspect_instance` gives stays the same when a place file is closed and opened again (24 of 24). Copies of the file have the same ids, so an id names an instance within one place only.",
+      "applies_to": "local place files, read in edit mode through Studio's built-in MCP server",
+      "studio_build": "0.750.0.7502041",
+      "system": "Windows",
+      "date": "2026-12-13",
+      "evidence": "docs/survey/0.2-studio-bridge-spike.md"
+    },
+    {
+      "id": "mcp-script-read-format",
+      "about": "script_read: line numbers, unsaved text and scripts with the same name",
+      "says": "`script_read` puts a line number and an arrow in front of each line. It gives the text as it is in the open editor, half-typed lines included. An empty script gives an empty answer, and of two scripts with the same path it picks one without saying so.",
+      "applies_to": "Studio's built-in MCP server, reading scripts in edit mode",
+      "studio_build": "0.750.0.7502041",
+      "system": "macOS",
+      "date": "2026-12-15",
+      "evidence": "docs/decisions/0009-script-sync.md"
+    },
+    {
+      "id": "script-sync-newlines",
+      "about": "Script Sync: line endings and the last empty line of a file",
+      "says": "Script Sync leaves Windows line endings (CRLF) in the file as they are, while the script in Studio has plain ones (LF). A script edited in Studio is saved to the file without a newline at its end. Allow for both when you compare a file with Studio.",
+      "applies_to": "Script Sync, while editing",
+      "studio_build": "0.750.0.7502041",
+      "system": "macOS",
+      "date": "2026-12-16",
+      "evidence": "docs/decisions/0009-script-sync.md"
+    },
+    {
+      "id": "playtest-start-stop",
+      "about": "start_stop_play: starting and stopping a playtest",
+      "says": "`start_stop_play` says \"Game Started\" even when a playtest was already running, and \"Game Stopped\" when none was. A start took about 2.3 seconds, and until it was done Studio refused every other start or stop. Check the mode in the list of open Studios instead of trusting the answer.",
+      "applies_to": "playtests started through Studio's built-in MCP server",
+      "studio_build": "0.751.0.7511598",
+      "system": "Windows",
+      "date": "2026-12-20",
+      "evidence": "docs/decisions/0013-second-agent-client.md"
+    },
+    {
+      "id": "playtest-read-by-game",
+      "about": "Reading a place during a playtest can give the running game's values",
+      "says": "While a playtest ran, `inspect_instance` without a data model was answered by the running game, not by the place being edited: it gave the game's value and an id of zeros.",
+      "applies_to": "Studio's built-in MCP server, reading during a playtest",
+      "studio_build": "0.751.0.7511598",
+      "system": "Windows",
+      "date": "2026-12-20",
+      "evidence": "docs/decisions/0013-second-agent-client.md"
+    },
+    {
+      "id": "playtest-stopped-luau",
+      "about": "Stopping a playtest while Luau runs in it",
+      "says": "Luau sent into a playtest with `execute_luau` ends with \"Target is closed\" when the playtest stops. While editing, the server's data model isn't available at all.",
+      "applies_to": "playtests, through Studio's built-in MCP server",
+      "studio_build": "0.751.0.7511598",
+      "system": "Windows",
+      "date": "2026-12-20",
+      "evidence": "docs/decisions/0013-second-agent-client.md"
+    },
+    {
+      "id": "cancelled-luau-windows",
+      "about": "execute_luau: cancelled or timed out Luau still runs on Windows",
+      "says": "Cancelling an `execute_luau` call doesn't stop its Luau: it ran to its end, also when it was still waiting its turn or its server had been killed. A change that timed out can still land, so read the place back.",
+      "applies_to": "Studio's built-in MCP server on Windows. On macOS (same build, 2026-12-22) cancelled Luau stopped at its next wait",
+      "studio_build": "0.751.0.7511598",
+      "system": "Windows",
+      "date": "2026-12-20",
+      "evidence": "roadmap/plans/phase-1-several-agents/evidence/windows-2026-12-20/calls-given-up-on.md"
+    },
+    {
+      "id": "mesh-limits",
+      "about": "EditableMesh: the most vertices and triangles",
+      "says": "A mesh built in code can have up to 60,000 vertices and 20,000 triangles. One more of either is refused.",
+      "applies_to": "`EditableMesh` built by Luau, while editing",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "mesh-part-time",
+      "about": "CreateMeshPartAsync: how long making a mesh part takes",
+      "says": "The time grows with the mesh and with how exact its collision is: 2,000 triangles took under 1 ms with `Box` and 0.5 s with `PreciseConvexDecomposition`. 20,000 triangles with 60,000 vertices took 2 ms and 14 s. Only `Box` never waited.",
+      "applies_to": "mesh parts made from an `EditableMesh`, while editing, on one fast Mac (Apple M5)",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "mesh-save-lost",
+      "about": "A mesh built in code is lost when the place is saved and reopened",
+      "says": "After save, close and reopen, a part made from an `EditableMesh` keeps its name, position, size and collision, but its mesh and textures are gone. Studio draws it as a block, and `MeshContent.SourceType` is `None`.",
+      "applies_to": "meshes and images built by Luau while editing and never uploaded, saved to a local place file",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "mesh-playtest",
+      "about": "Which meshes and textures built while editing reach a playtest",
+      "says": "A part linked to a live `EditableMesh` arrives in a playtest as a small block with the right collision. Shape and color arrive when both are held as content from `CreateDataModelContentAsync`, with the color in `MeshPart.TextureContent`. Normal, roughness and metalness maps don't arrive, and a `SurfaceAppearance` hides the color.",
+      "applies_to": "meshes built by Luau while editing, then a playtest started",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "surface-appearance-content",
+      "about": "SurfaceAppearance: which images its maps take",
+      "says": "`CreateSurfaceAppearanceAsync` took live `EditableImage` maps and refused content made with `CreateDataModelContentAsync`. `MeshPart.TextureContent` did take that content, for color only.",
+      "applies_to": "images built by Luau and never uploaded, while editing",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "mesh-client-count",
+      "about": "How many EditableMesh objects a client can hold",
+      "says": "In a playtest the client could hold 8 `EditableMesh` objects at once, however small. After that `CreateEditableMesh` gave nil. While editing, Studio still held 500 when the count was stopped.",
+      "applies_to": "meshes of the kind that can grow, on the client in a playtest",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "mesh-empty-copy",
+      "about": "CreateEditableMeshAsync gives an empty mesh for a large part",
+      "says": "Copying the mesh of a part with more than 30,000 vertices gave an empty mesh and no error, when the part was linked to an `EditableMesh`. With content from `CreateDataModelContentAsync` the copy was right at every size.",
+      "applies_to": "parts made from an `EditableMesh`, while editing",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "mesh-collision-readback",
+      "about": "MeshPart: Box collision reads back as Hull",
+      "says": "A mesh whose middle isn't at its own origin, made with `Box` collision, collides as a box but reads back as `Hull`. Changing `CollisionFidelity` on a finished part had no effect. Check collision with rays.",
+      "applies_to": "mesh parts built by Luau, while editing",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "position-precision",
+      "about": "How exact a position is far from the origin",
+      "says": "Positions were off by at most 0.0005 studs at 16,000 studs from the origin, 0.001 at 20,000 and 0.002 at 50,000. For 0.001 studs, stay within about 32,000. Part sizes hold from 0.001 to 2,048 studs.",
+      "applies_to": "parts and mesh parts, while editing",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    },
+    {
+      "id": "redo-emptied",
+      "about": "execute_luau empties Studio's redo history",
+      "says": "After an undo, any later `execute_luau` call empties Redo, even one that only reads.",
+      "applies_to": "Studio's built-in MCP server, while editing",
+      "studio_build": "0.751.0.7511598",
+      "system": "macOS",
+      "date": "2026-12-22",
+      "evidence": "docs/survey/2E-local-build/README.md"
+    }
+  ],
+  "disagreements": [
+    {
+      "about": "Which tools of Studio's MCP server need a `datamodel_type`",
+      "positions": [
+        {
+          "finding": "mcp-datamodel-type"
+        },
+        {
+          "page": "creator-docs:content/en-us/studio/mcp.md",
+          "heading": "How the Studio MCP server works",
+          "sha256": "f1146e864b8be3182b34d0545518123fe8fd6ec83cab08f3a558803aee6a5ad8",
+          "says": "The list of tools says that `multi_edit` and `execute_luau` need a `datamodel_type`. For `inspect_instance` and `script_read` it doesn't mention one.",
+          "applies_to": "Studio's built-in MCP server. The page doesn't say for which Studio build"
+        }
+      ]
+    },
+    {
+      "about": "Whether the time to make a mesh part depends on the mesh",
+      "positions": [
+        {
+          "finding": "mesh-part-time"
+        },
+        {
+          "page": "roblox-brain:skills/gameplay/roblox-building/SKILL.md",
+          "heading": "Limits",
+          "sha256": "2643287da89996e2311c503ed14ca7fb11e395cac20d6f655e6c8b530104b7dd",
+          "says": "A call takes about 44 ms whatever the mesh's size.",
+          "applies_to": "Making mesh parts in code. The page gives no computer, build or kind of collision"
+        }
+      ]
+    },
+    {
+      "about": "How many vertices a mesh can have",
+      "positions": [
+        {
+          "finding": "mesh-limits"
+        },
+        {
+          "page": "creator-docs:content/en-us/onboarding/artists.md",
+          "heading": "Meshes",
+          "sha256": "2675e8df9c0467cda40bbb2067b5d865f2bb40445a1fccf75457e3d5e33faa7b",
+          "says": "A mesh can have up to 20,000 triangles, which the page puts at about 65,535 vertices.",
+          "applies_to": "Meshes imported from a file, which Studio makes smaller when they are over the limit"
+        }
+      ]
+    }
+  ]
+}
