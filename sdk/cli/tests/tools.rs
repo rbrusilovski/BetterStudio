@@ -357,6 +357,31 @@ fn a_program_that_leaves_its_group_is_reported() {
     assert_eq!(whole["output"]["answer"]["said"], "whole", "{whole}");
     let first = whole["warnings"][0]["message"].as_str().unwrap();
     assert!(first.contains("may still be running"), "{whole}");
+
+    // The same program, and then the tool itself works past its limit.
+    let late = world.run(&json!({ "mode": "escape_quietly", "seconds": 4 }));
+    let late = late.json();
+    assert_eq!(ending(&late), "timed out", "{late}");
+    assert_eq!(late["errors"][0]["details"]["all_gone"], false, "{late}");
+
+    // The same program, and then another, which leaves nothing behind itself.
+    for (mode, ends) in [("hang", "timed out"), ("crash", "broke")] {
+        let run = world.run(&json!({ "first": "escape_quietly", "mode": mode }));
+        let run = run.json();
+        assert_eq!(ending(&run), ends, "{run}");
+        let error = &run["errors"][0];
+        assert_eq!(error["details"]["all_gone"], false, "{run}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("didn't confirm"), "{run}");
+        assert!(!message.contains("with everything it started"), "{run}");
+    }
+    let after = world.run(&json!({ "first": "escape_quietly", "mode": "say", "letters": 1 }));
+    let after = after.json();
+    assert_eq!(ending(&after), "finished", "{after}");
+    let warnings = after["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{after}");
+    let first = warnings[0]["message"].as_str().unwrap();
+    assert!(first.contains("may still be running"), "{after}");
 }
 
 /// A front door refuses some runs itself, in its own shape. Run again, they are refused again, so
@@ -534,6 +559,19 @@ fn ctrl_c_stops_the_tool_and_says_so() {
         details,
         &json!({ "reason": "cancel_requested", "all_gone": true })
     );
+
+    // What an earlier program of the run left behind counts too.
+    let input = r#"{"first":"escape_quietly","mode":"hang"}"#;
+    let mut going = world.env.start(&world.args(input, &["--json"]));
+    let pids = world.pids();
+    let pressed = Instant::now();
+    going.ctrl_c();
+    gone(&world, &pids, pressed);
+    let envelope = going.end().json();
+    assert_eq!(ending(&envelope), "cancelled", "{envelope}");
+    assert_eq!(envelope["errors"][0]["details"]["all_gone"], false);
+    let warnings = envelope["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{envelope}");
 
     // A second one doesn't wait for a tool that takes its time.
     let work = r#"{"mode":"work","seconds":10}"#;
