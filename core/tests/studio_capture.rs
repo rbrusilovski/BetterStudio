@@ -193,6 +193,15 @@ async fn a_playtest_and_a_png_are_named_as_what_they_are() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_picture_from_real_studio_is_a_finished_capture() {
+    let world = World::new("capture=real").await;
+    let result = world.capture(here()).await;
+    let path = answer(&result)["picture"]["file"]["path"].as_str().unwrap();
+    let bytes = std::fs::read(world.project.path().join(path)).unwrap();
+    assert_eq!(bytes, fixture("real.jpg"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_picture_that_shows_nothing_is_never_a_finished_capture() {
     for (what, why) in [
         ("blank", "blank_picture"),

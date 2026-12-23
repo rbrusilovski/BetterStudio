@@ -1,6 +1,6 @@
 # Live check of `studio.capture` (roadmap 2A)
 
-What only a real Roblox Studio can show, in one sitting of about 30 minutes. Do it once on macOS and once on Windows. It was run once on macOS, on 2026-12-23. Studio has not yet been tried with what changed since: a hidden 3D view, another camera in a playtest, and a minimised window. Nothing here has been run on Windows.
+What only a real Roblox Studio can show, in one sitting of about 30 minutes. Do it once on macOS and once on Windows. It was run once on macOS, on 2026-12-23. Studio has not yet been tried with what changed since: a hidden 3D view, another camera in a playtest, and a minimised window. 2h and 2i passed on macOS later that day, before those changes. The tool's description has changed since, so do 2h again. Nothing here has been run on Windows.
 
 **Only a copy of the fixture place, and nothing private on screen.** A picture shows whatever Studio's 3D view does. Keep the pictures and the evidence folder outside the repo, which is public.
 

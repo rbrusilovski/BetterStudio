@@ -158,7 +158,8 @@ async fn another_camera_in_a_playtest_is_refused_before_anything_runs() {
     assert_eq!(log.count("tools/call screen_capture"), 0);
 }
 
-/// What real Studio gave with a script tab in front, made up: white, with only its view cube.
+/// Judged on real Studio's own pictures: the white one it gave with a script tab in front, and ones
+/// that show the view.
 #[tokio::test]
 async fn a_hidden_views_picture_shows_nothing() {
     let log = LogDir::new();
@@ -169,15 +170,15 @@ async fn a_hidden_views_picture_shows_nothing() {
     assert!(err.retriable);
     a.shutdown().await;
 
-    let survey = "../../docs/survey/2E-local-build/results-macos";
-    let survey = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(survey);
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for real in [
-        "1-build.jpg",
-        "4-edit.jpg",
-        "4-playtest-built-by-client.jpg",
+        "adapters/studio/tests/fixtures/pictures/real.jpg",
+        "docs/survey/2E-local-build/results-macos/1-build.jpg",
+        "docs/survey/2E-local-build/results-macos/4-edit.jpg",
+        "docs/survey/2E-local-build/results-macos/4-playtest-built-by-client.jpg",
     ] {
         let shot = Captured {
-            picture: std::fs::read(survey.join(real)).unwrap(),
+            picture: std::fs::read(repo.join(real)).unwrap(),
             ..shot.clone()
         };
         assert!(shot.check(STUDIO).is_ok(), "{real}, from real Studio");

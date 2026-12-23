@@ -359,9 +359,10 @@ async fn the_check_in_edit_runs_against_the_fake() {
     assert!(evidence.contains("capture_stopped"), "{evidence}");
 }
 
-/// With a script tab in front, a white picture must not pass as the view, here as in the tool.
+/// The live check judges real Studio's pictures as the tool does: the white one it gave with a script
+/// tab in front doesn't pass as the view, and one of the fixture place does.
 #[tokio::test]
-async fn a_hidden_view_fails_the_live_check_too() {
+async fn the_live_check_tells_a_hidden_view_from_a_shown_one() {
     let folder = tempfile::tempdir().unwrap();
     let adapter = fake_adapter(&["--scenario", "capture=hidden"]);
     let fake = Some("<studio-id-1>".to_string());
@@ -369,5 +370,12 @@ async fn a_hidden_view_fails_the_live_check_too() {
     let taken = live.take("script-tab", None).await;
     assert!(hidden(&taken), "{taken:?}");
     assert!(folder.path().join("01-script-tab.jpg").exists());
+    live.finish().await;
+
+    let adapter = fake_adapter(&["--scenario", "capture=real"]);
+    let fake = Some("<studio-id-1>".to_string());
+    let mut live = Live::with(adapter, fake, folder.path().into(), "shown").await;
+    let taken = live.take("view", None).await;
+    assert!(taken.is_ok(), "{taken:?}");
     live.finish().await;
 }

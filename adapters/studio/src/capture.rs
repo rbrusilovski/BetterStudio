@@ -188,9 +188,9 @@ pub struct Captured {
 
 impl Captured {
     /// Opens the picture, and fails if it shows nothing of the 3D view. With a script tab in front,
-    /// real Studio gave a white one with only its view cube. The cube sits in the view's top right
-    /// corner, and how big it gets isn't known, so nothing in that quarter counts as showing the view.
-    /// Not yet tried on that real picture.
+    /// real Studio gave a white one with only its view cube, which passed as the view. The cube was in
+    /// the top right corner, 166 pixels wide and 192 high with its margins, in a picture of 1366 by
+    /// 1080. Its size in a smaller view isn't known, so the whole quarter doesn't count.
     pub fn check(&self, studio_id: &str) -> Result<Picture, OperationError> {
         let judged = |(x, y), (width, height)| x < width / 2 || y >= height / 2;
         picture::check(&self.picture, judged).map_err(|why| match why {

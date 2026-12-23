@@ -4,14 +4,16 @@
 //!
 //! The answers' shape is `screen_capture`'s as the 0.2 spike saw it (one JPEG, no text). A picture
 //! shows one scene from where the camera starts and another from anywhere else, so a test can tell
-//! which camera it was taken with. Pictures and templates here are made up: no real Studio.
+//! which camera it was taken with. Pictures and templates here are made up, but for two pictures from
+//! real Studio: `hidden` and `real`.
 //!
 //! Logs `luau capture <step>`, `camera <x>, <y>, <z>` whenever a camera is somewhere else than
 //! before, and `picture <Edit or Client>`.
 //!
 //! `capture=<what>` (repeatable):
-//! - The picture: `hidden` (white, with only a view cube), `blank`, `truncated`, `garbage` (no picture at all), `bad_base64`, `png`, `none`,
-//!   `two`, `error`.
+//! - The picture: `hidden` (what real Studio 0.751 on macOS gave with a script tab in front: white,
+//!   with only the view cube), `real` (what it gave of the fixture place), `blank`, `truncated`,
+//!   `garbage` (no picture at all), `bad_base64`, `png`, `none`, `two`, `error`.
 //! - The view: `not_drawing`, `frames_unknown` (they can't be counted), `no_camera`, `other_view`
 //!   (a playtest showing the server's side), `ignores_aim` (the camera stays where it was),
 //!   `aim_errors` (the chunk moves the camera and then fails), `stuck` (it can't be put back), `silent_on_back` (`done` doesn't say whether it is),
@@ -30,6 +32,7 @@ const SCENE: &[u8] = include_bytes!("../fixtures/pictures/scene.jpg");
 const SCENE_PNG: &[u8] = include_bytes!("../fixtures/pictures/scene.png");
 const ELSEWHERE: &[u8] = include_bytes!("../fixtures/pictures/elsewhere.jpg");
 const HIDDEN: &[u8] = include_bytes!("../fixtures/pictures/hidden.jpg");
+const REAL: &[u8] = include_bytes!("../fixtures/pictures/real.jpg");
 const BLANK: &[u8] = include_bytes!("../fixtures/pictures/blank.jpg");
 
 /// Where both cameras start: `CFrame:GetComponents()`, looking along -z.
@@ -335,6 +338,7 @@ impl Fake {
         let shows = |what: &str| self.capture(what);
         let bytes = match home {
             _ if shows("hidden") => HIDDEN,
+            _ if shows("real") => REAL,
             _ if shows("blank") => BLANK,
             _ if shows("truncated") => &SCENE[..SCENE.len() / 2],
             _ if shows("garbage") => b"this is no picture".as_slice(),
