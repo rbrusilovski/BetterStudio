@@ -114,8 +114,7 @@ const STARTS_PROGRAMS: [(&str, usize, &str); 13] = [
     (
         "toolkit/src/blender/mod.rs",
         2,
-        "the person's Blender: for its version, and offline with BetterStudio's one script, which \
-         only measures a clean copy",
+        "the person's Blender: for its version, and with BLENDER_SCRIPT",
     ),
     (
         "toolkit/src/process/unix.rs",
@@ -148,6 +147,87 @@ const CURL_OPTIONS: [&str; 12] = [
     "--silent",
     "--url",
     "--write-out",
+];
+
+/// The one script the program runs in Blender. Blender doesn't keep a script from the web, not even with
+/// `--offline-mode`, which is for Blender's own features.
+const BLENDER_SCRIPT: &str = "toolkit/src/blender/mesh_inspect.py";
+
+/// The modules that script may import, and all it may use of each.
+const SCRIPT_USES: [(&str, &[&str]); 5] = [
+    ("json", &["JSONEncoder", "load"]),
+    ("math", &["degrees", "floor", "isfinite"]),
+    (
+        "os",
+        &[
+            "path.abspath",
+            "path.basename",
+            "path.dirname",
+            "path.join",
+            "path.splitext",
+        ],
+    ),
+    (
+        "bpy",
+        &[
+            "context.window.scene",
+            "data.objects",
+            "data.scenes",
+            "ops.wm.open_mainfile",
+            "types.Modifier",
+            "types.Object",
+        ],
+    ),
+    (
+        "numpy",
+        &[
+            "abs",
+            "add.reduceat",
+            "arange",
+            "array",
+            "bincount",
+            "cross",
+            "empty",
+            "flatnonzero",
+            "float32",
+            "float64",
+            "int32",
+            "isfinite",
+            "linalg.det",
+            "linalg.norm",
+            "maximum.reduceat",
+            "repeat",
+            "round",
+            "searchsorted",
+            "spacing",
+            "stack",
+            "unique",
+            "where",
+        ],
+    ),
+];
+
+/// Python's own ways to a module or to code that [`SCRIPT_USES`] wouldn't show.
+const NOT_IN_SCRIPT: [&str; 8] = [
+    "__import__",
+    "__builtins__",
+    "compile",
+    "eval",
+    "exec",
+    "getattr",
+    "globals",
+    "vars",
+];
+
+/// Everything Blender may be told. `--python-expr` and `--addons` would run other code.
+const BLENDER_OPTIONS: [&str; 7] = [
+    "--background",
+    "--disable-autoexec",
+    "--factory-startup",
+    "--offline-mode",
+    "--python",
+    "--python-exit-code",
+    "--version",
 ];
 
 /// Every library the workspace is built from, its tests included. One that isn't on the list has to
@@ -456,6 +536,62 @@ fn the_one_program_that_reaches_the_web_only_downloads() {
     );
 }
 
+/// Whether `code` has `name` as a whole word.
+fn has_word(code: &str, name: &str) -> bool {
+    code.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .any(|word| word == name)
+}
+
+#[test]
+fn the_script_in_blender_only_measures() {
+    let mut scripts = Vec::new();
+    for part in parts() {
+        files(&part, ".py", &mut scripts);
+    }
+    let paths: Vec<String> = scripts.iter().map(|path| from_root(path)).collect();
+    assert_eq!(paths, [BLENDER_SCRIPT], "look at what a new one does");
+    let code = std::fs::read_to_string(&scripts[0]).unwrap();
+
+    let imports: BTreeSet<&str> = code.lines().filter(|l| has_word(l, "import")).collect();
+    let known = SCRIPT_USES.map(|(module, _)| format!("import {module}"));
+    assert_eq!(imports, known.iter().map(String::as_str).collect());
+    for (module, uses) in SCRIPT_USES {
+        for (at, _) in code.match_indices(module) {
+            let in_name = |c: char| c.is_alphanumeric() || c == '_';
+            let (before, rest) = (&code[..at], &code[at + module.len()..]);
+            // Part of another name, as in `request.json`, or its import.
+            if before.ends_with(|c| in_name(c) || c == '.')
+                || rest.starts_with(in_name)
+                || before.ends_with("\nimport ")
+            {
+                continue;
+            }
+            let end = rest.find(|c| !in_name(c) && c != '.');
+            let used = &rest[..end.unwrap_or(rest.len())];
+            let known = used.strip_prefix('.').is_some_and(|u| uses.contains(&u));
+            assert!(known, "it uses {module}{used}: look at what that does");
+        }
+    }
+    for word in NOT_IN_SCRIPT {
+        assert!(!has_word(&code, word), "it uses {word}");
+    }
+
+    let rust = rust_files();
+    let given: Vec<&str> = (rust.iter())
+        .flat_map(|(_, code)| names_after(code, "blender::script("))
+        .collect();
+    assert_eq!(given, ["MESH_INSPECT"], "look at what a new script does");
+    let starts = rust
+        .iter()
+        .find(|(path, _)| path == "toolkit/src/blender/mod.rs");
+    let (_, starts) = starts.unwrap();
+    assert!(starts.contains("const MESH_INSPECT: &str = include_str!(\"mesh_inspect.py\");"));
+    let mut told = names_in_quotes(starts);
+    told.retain(|text| text.starts_with("--"));
+    let told: BTreeSet<&str> = told.into_iter().collect();
+    assert_eq!(told, BLENDER_OPTIONS.into(), "look at what a new one does");
+}
+
 /// Outside Studio, uploading takes a web request. The program has no library for one, no address of
 /// Roblox's that takes uploads and no key. Its one way to the web is the download in
 /// [`the_one_program_that_reaches_the_web_only_downloads`].
@@ -501,6 +637,7 @@ fn nothing_the_program_is_built_from_uploads() {
     for part in parts() {
         files(&part, ".rs", &mut sources);
         files(&part, ".luau", &mut sources);
+        files(&part, ".py", &mut sources);
     }
     assert!(sources.len() > 50, "{}", sources.len());
     for path in sources {

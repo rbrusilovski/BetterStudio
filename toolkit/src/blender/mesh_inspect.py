@@ -64,7 +64,7 @@ def rows(matrix):
 
 
 def read(items, name, kind, width=1):
-    """One property of every item, as a numpy array."""
+    """One property of every item, as an array."""
     values = numpy.empty(len(items) * width, dtype=kind)
     items.foreach_get(name, values)
     return values.reshape(-1, width) if width > 1 else values

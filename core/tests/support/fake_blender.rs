@@ -40,6 +40,8 @@ fn main() {
     };
     let killed_if = |name: &str| {
         if let Ok(signal) = fs::read_to_string(beside.join(name)) {
+            #[cfg(unix)]
+            stop_ignoring_signals();
             let itself = std::process::id().to_string();
             let _ = Command::new("kill").args(["-s", &signal, &itself]).status();
             // It gets there a moment later.
@@ -88,5 +90,22 @@ fn main() {
             script.with_file_name("names.json"),
         )
         .unwrap();
+    }
+}
+
+/// Lets SIGHUP and SIGINT end this program. One that a shell starts with `&` ignores the second, one
+/// started with `nohup` the first, and so does all that they start: such as tests, and this.
+#[cfg(unix)]
+fn stop_ignoring_signals() {
+    unsafe extern "C" {
+        fn signal(number: i32, handler: usize) -> usize;
+    }
+    const SIGHUP: i32 = 1;
+    const SIGINT: i32 = 2;
+    const SIG_DFL: usize = 0;
+    for number in [SIGHUP, SIGINT] {
+        // SAFETY: this is C's `signal`, whose handler is as wide as a pointer. The default one runs no
+        // code of this program.
+        unsafe { signal(number, SIG_DFL) };
     }
 }
