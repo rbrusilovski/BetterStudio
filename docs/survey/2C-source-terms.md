@@ -5,7 +5,7 @@ Evidence for [decision 0016](../decisions/0016-outside-sources.md). Numbers matc
 How it was read, on 2026-12-23 (UTC), by Rik's agent:
 
 - **Live** means the file or page itself was fetched that day.
-- **Copy** means a saved copy. This applies only to Roblox's Terms of Use: the live page answers programs with a browser check, which we did not try to get past. The copy is from **2026-12-22** and says it took effect on 2026-11-01. A page-reading tool gave us the excerpts, so **open the link in a browser and check those quotes** before accepting.
+- **Copy** means a saved copy. This applies only to Roblox's Terms of Use: the live page answers programs with a browser check, which we did not try to get past. The copy is from **2026-12-22** and says it took effect on 2026-11-01. A page-reading tool gave us the excerpts, some joined from pieces, so **open the link in a browser and check those six quotes** before accepting.
 
 ## Roblox's Terms of Use (rows 4, 5, 6, 8, 9 and the websites)
 

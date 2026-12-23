@@ -8,7 +8,7 @@
 
 ## Why
 
-Spec §16 wants source access, license and freshness checked before anything is imported. This assumes BetterStudio is public and may be sold. It is a careful reading by an agent, not legal advice. Quotes, links and dates are in [the evidence file](../survey/2C-source-terms.md), under the numbers below.
+Spec §16 wants every source's license checked before import. This assumes BetterStudio is public and may be sold. It is an agent's reading, not legal advice. Quotes, links and dates are in [the evidence file](../survey/2C-source-terms.md), under the same numbers.
 
 ## Decision
 
@@ -31,7 +31,7 @@ Rik or Tay can accept or refuse each row alone. **A source that isn't listed is 
 | 13 | `RobLe3/cc-blender-skill` | **Yes** | |
 | 14 | What BetterStudio found out itself in real Studio | **Yes**, in our own words | |
 
-Also **no**: the same docs on `create.roblox.com` and `luau.org` (no open license, and Roblox's terms bar harvesting content for AI; links are fine), images and logos in any row, and `luau-lang/rfcs` until it has a license file.
+Also **no**: the same docs on `create.roblox.com` (no open license, and Roblox's terms bar harvesting content for AI) and `luau.org` (terms not readable from here), though links are fine, images and logos in any row, and `luau-lang/rfcs` until it has a license file.
 
 ### What each yes allows
 
@@ -67,20 +67,19 @@ A program fetches `https://codeload.github.com/<repository>/tar.gz/refs/heads/<b
 
 **Gaps:**
 
-- **Missing isn't proof of absence.** The reference doesn't promise to be complete, so 2D may say "not in Roblox's reference", never "doesn't exist". This matters most for 2F.
+- **Missing isn't proof of absence.** 2D may say "not in Roblox's reference", never "doesn't exist". This matters for 2F.
 - **No engine version** in the files. Records give the snapshot date, not a Studio build.
 - **Security alone misleads.** `Script.Source` says security `None`, but its `capabilities` say `PluginOrOpenCloud`. Show both. Datatypes and libraries have no security field at all.
-- **No property defaults** on any of the 12 classes with properties we checked. Only real Studio can supply them.
-- **No history.** 2D can say two snapshots differ, not when something changed.
+- **No property defaults** in the classes we checked. Only real Studio has them.
+- **No history.** 2D can see that two snapshots differ, not when it changed.
 
 ## What we didn't choose
 
-- **Using the API list because everyone does.** Common use isn't permission, and row 3 answers the exact lookups.
-- **Reading the website instead.** It invites AI agents to read it, but that isn't a license to store and ship.
+Using the API list because everyone does, or the website because it invites AI agents to read it. Neither is a license to store and ship.
 
 ## What it costs
 
-- **Row 3 rests on a reading.** Roblox licenses "prose" and "code samples", and the fields are neither. We say yes because Roblox says of these files that we may "use them in your own projects". Refuse row 3 and 2D has no exact lookups.
-- We can't add terms or locks that stop people reusing the CC BY parts.
-- 0002 plans to use the rbx-dom library. Its file reader depends on the database in row 5, so check that before adding it.
-- Revisit if a license file changes, or if Roblox licenses rows 4 or 6.
+- **Row 3 rests on a reading.** Roblox licenses "prose" and "code samples", and the fields are neither. We say yes because Roblox says of these files that we may "use them in your own projects". Without row 3, 2D has no exact lookups.
+- We can't add terms or locks to the CC BY parts.
+- 0002 plans to use rbx-dom, whose file reader depends on the database in row 5. Settle that before adding it.
+- Revisit if a license changes.
