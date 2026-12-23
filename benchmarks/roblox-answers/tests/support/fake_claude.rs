@@ -70,6 +70,22 @@ fn main() {
         json!({"type": "system", "subtype": "init", "model": model, "tools": tools,
         "apiKeySource": "none"})
     );
+    let reply_event =
+        |event: Value| println!("{}", json!({"type": "stream_event", "event": event}));
+    println!(
+        "{}",
+        json!({"type": "system", "subtype": "status", "status": "requesting"})
+    );
+    reply_event(json!({"type": "message_start"}));
+    if mode == "cut" {
+        // The reply breaks off. The real one would ask for another.
+        reply_event(json!({"type": "message_stop"}));
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        std::fs::write(beside.join("went on"), "").unwrap();
+        return;
+    }
+    reply_event(json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}));
+    reply_event(json!({"type": "message_stop"}));
     println!(
         "{}",
         json!({"type": "assistant", "message": {"model": model,
@@ -79,7 +95,7 @@ fn main() {
         println!(
             "{}",
             json!({"type": "result", "subtype": "success", "is_error": false,
-            "total_cost_usd": if mode == "costly" { 2.5 } else { 0.01 }, "structured_output": reply})
+            "total_cost_usd": if mode == "costly" { 4.0 } else { 0.01 }, "structured_output": reply})
         );
     }
 }

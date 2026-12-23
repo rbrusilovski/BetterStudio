@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use betterstudio_toolkit::process::{self, Ended};
+use betterstudio_toolkit::process::{self, Ended, Stop};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -14,7 +14,7 @@ use serde_json::Value;
 const LIMIT: Duration = Duration::from_secs(600);
 
 /// What Claude Code is told to stop a call at, in dollars. It looks only after each reply of the
-/// model, so a call can cost this and one more reply. [`most_usd`] is what it can't pass.
+/// model, so a call can cost this and one more reply. [`most_usd`] adds that.
 const STOP_USD: f64 = 1.0;
 
 /// The most tokens the model may write in one reply, thinking included.
@@ -52,14 +52,18 @@ const PRICES: [Price; 2] = [
 
 /// The most any call can cost: with the lookup, on the dearest model.
 pub const MOST_CALL_USD: f64 =
-    STOP_USD + CONTEXT_TOKENS * PRICES[0].read + REPLY_TOKENS as f64 * PRICES[0].write;
+    STOP_USD + CONTEXT_TOKENS * PRICES[0].read + 2.0 * REPLY_TOKENS as f64 * PRICES[0].write;
 
 /// The most one call can cost, in dollars.
 ///
-/// Claude Code stops once a call has cost [`STOP_USD`], so before its last reply it cost less. That
-/// reply can write [`REPLY_TOKENS`]. With the lookup it can read a full context, because nothing
-/// else limits what a lookup returns. Without it, there is only the request, what Claude Code adds,
-/// and what the model wrote before, which cost less than [`STOP_USD`].
+/// Claude Code stops once it has counted [`STOP_USD`], so before its last reply it counted less.
+/// That reply can write [`REPLY_TOKENS`]. With the lookup it can read a full context, because
+/// nothing else limits what a lookup returns. Without it, there is only the request, what Claude
+/// Code adds, and what the model wrote before.
+///
+/// One thing Claude Code doesn't count: what a reply wrote before it broke off. It then asks for
+/// another one, any number of times. So this program ends it at the first broken reply ([`Replies`]),
+/// long before a next one can break too, and one whole reply is added here for the broken one.
 pub fn most_usd(model: &str, request: &Request, lookup: bool) -> Result<f64, String> {
     let price = PRICES.iter().find(|p| p.model == model).ok_or_else(|| {
         let known: Vec<_> = PRICES.iter().map(|p| p.model).collect();
@@ -72,9 +76,10 @@ pub fn most_usd(model: &str, request: &Request, lookup: bool) -> Result<f64, Str
     let read = if lookup {
         CONTEXT_TOKENS
     } else {
-        (ADDED_TOKENS + asked as f64 + STOP_USD / price.write).min(CONTEXT_TOKENS)
+        let written = STOP_USD / price.write + f64::from(REPLY_TOKENS);
+        (ADDED_TOKENS + asked as f64 + written).min(CONTEXT_TOKENS)
     };
-    Ok(STOP_USD + read * price.read + f64::from(REPLY_TOKENS) * price.write)
+    Ok(STOP_USD + read * price.read + 2.0 * f64::from(REPLY_TOKENS) * price.write)
 }
 
 /// The first Claude Code whose behavior [`most_usd`] was tested with.
@@ -311,7 +316,24 @@ impl ClaudeCode {
             command.arg("--allowedTools").arg(lookup.tools.join(","));
         }
         command.args(["--", &request.prompt]).current_dir(&empty);
-        let finished = process::run(command, limits(LIMIT))
+        // Once a reply breaks off, what is spent from then on isn't all counted.
+        let stop = Stop::default();
+        let (seen, mut replies, mut line) = (stop.clone(), Replies::default(), Vec::new());
+        let watch = move |piece: &[u8]| {
+            for part in piece.split_inclusive(|&b| b == b'\n') {
+                line.extend_from_slice(part);
+                if part.ends_with(b"\n") {
+                    if let Ok(event) = serde_json::from_slice(&line) {
+                        replies.see(&event);
+                    }
+                    line.clear();
+                }
+            }
+            if replies.broken {
+                seen.ask("reply_broke_off");
+            }
+        };
+        let finished = process::run_watched(command, limits(LIMIT), &stop, watch)
             .map_err(|e| unasked(format!("can't start {}: {e}", self.program.display())))?;
         let lost = |message: String| Failed {
             message,
@@ -325,7 +347,7 @@ impl ClaudeCode {
                 "no reply in {} minutes",
                 LIMIT.as_secs() / 60
             ))),
-            Ended::Stopped => Err(lost("Claude Code was stopped".to_owned())),
+            Ended::Stopped => Err(lost("a reply broke off".to_owned())),
             Ended::TooMuchOutput => Err(lost("Claude Code wrote far too much".to_owned())),
             Ended::Lost => Err(lost("Claude Code's reply was lost".to_owned())),
         }
@@ -339,26 +361,69 @@ fn limits(time: Duration) -> process::Limits {
     }
 }
 
-/// Whether Claude Code's cost holds all that was spent. When a reply breaks off, it leaves out some
-/// or all of that reply.
-fn counts_everything(result: &Value, events: &[Value]) -> bool {
-    if result["terminal_reason"] != "api_error" {
-        return match result["subtype"].as_str() {
-            Some("success") => result["is_error"] == false,
-            Some("error_max_budget_usd" | "error_max_structured_output_retries") => true,
-            _ => false,
-        };
+/// Follows the model's replies in Claude Code's events, to see whether each one came to its end.
+#[derive(Debug, Default)]
+struct Replies {
+    /// A reply was asked for and hasn't begun.
+    waiting: bool,
+    /// A reply has begun and hasn't come to its end.
+    open: bool,
+    /// Replies that came to their end.
+    whole: usize,
+    /// A reply broke off, or never came and another was asked for.
+    broken: bool,
+}
+
+impl Replies {
+    fn see(&mut self, event: &Value) {
+        if event["type"] == "system" && event["status"] == "requesting" {
+            self.broken |= self.waiting || self.open;
+            self.waiting = true;
+        }
+        if event["type"] != "stream_event" {
+            return;
+        }
+        let event = &event["event"];
+        match event["type"].as_str() {
+            Some("message_start") => {
+                self.broken |= self.open;
+                (self.waiting, self.open) = (false, true);
+            }
+            // Claude Code also writes this for a reply that broke off, but then without a reason.
+            Some("message_delta") if event["delta"]["stop_reason"].is_string() => {
+                self.whole += usize::from(self.open);
+                self.open = false;
+            }
+            Some("message_stop") => self.broken |= self.open,
+            _ => {}
+        }
     }
-    let begun = events
-        .iter()
-        .any(|e| e["type"] == "stream_event" && e["event"]["type"] == "message_start");
-    // Turned away, or never sent.
-    let refused = result["api_error_status"].is_number()
-        || events.iter().any(|e| {
-            let code = e["api_error_params"]["connection_code"].as_str();
-            e["api_error"] == "no_credential" || matches!(code, Some("ECONNREFUSED" | "ENOTFOUND"))
-        });
-    refused && !begun
+}
+
+/// Whether Claude Code's cost holds all that was spent.
+fn counts_everything(result: &Value, events: &[Value]) -> bool {
+    let mut replies = Replies::default();
+    events.iter().for_each(|e| replies.see(e));
+    if replies.broken || replies.open {
+        return false;
+    }
+    if replies.waiting {
+        // The first request was turned away, or never sent. After a reply, a failure can make
+        // Claude Code report less than it counted before.
+        let refused = result["api_error_status"].is_number()
+            || events.iter().any(|e| {
+                let code = e["api_error_params"]["connection_code"].as_str();
+                e["api_error"] == "no_credential"
+                    || matches!(code, Some("ECONNREFUSED" | "ENOTFOUND"))
+            });
+        return refused && replies.whole == 0;
+    }
+    let known = [
+        "success",
+        "error_max_budget_usd",
+        "error_max_structured_output_retries",
+    ];
+    replies.whole > 0 && known.iter().any(|k| result["subtype"] == *k)
 }
 
 /// Reads `--output-format stream-json`, and refuses a reply that another model gave, that had

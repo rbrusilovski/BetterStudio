@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use betterstudio_roblox_answers::model::{ClaudeCode, Lookup, Request, Settings};
-use betterstudio_roblox_answers::run::{Limits, Progress, Purse, RunFolder};
+use betterstudio_roblox_answers::run::{Limits, MOST_USD, Progress, Purse, RunFolder};
 use betterstudio_roblox_answers::set::{CheckedSet, Kind};
 use betterstudio_roblox_answers::{marker, model, score};
 use clap::{Args, Parser, Subcommand};
@@ -179,13 +179,17 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 .transpose()?;
             let settings = settings.settings();
             known_price(&settings)?;
-            let folder = RunFolder::start(&out, &set, pages.as_deref(), settings, runs, lookup)?;
+            let mut folder =
+                RunFolder::start(&out, &set, pages.as_deref(), settings, runs, lookup)?;
             let model = calls.model()?;
+            let lookup = folder.plan.lookup.is_some();
+            begin(&mut folder, lookup)?;
             Ok(tell("answers", &folder.ask(&model, calls.limits())?))
         }
         Command::Mark { out, calls } => {
-            let folder = RunFolder::open_to_mark(&out)?;
+            let mut folder = RunFolder::open_to_mark(&out)?;
             let model = calls.model()?;
+            begin(&mut folder, false)?;
             Ok(tell("marks", &folder.mark_all(&model, calls.limits())?))
         }
         Command::Report { out, json } => {
@@ -219,6 +223,19 @@ fn known_price(settings: &Settings) -> Result<(), String> {
     model::most_usd(&settings.model, &Request::default(), true).map(|_| ())
 }
 
+/// Says what stopping costs, and shows the progress from here on.
+fn begin(folder: &mut RunFolder, lookup: bool) -> Result<(), String> {
+    let most = model::most_usd(&folder.plan.settings.model, &Request::default(), lookup)?;
+    println!(
+        "A call can take minutes. Let it finish if you can: if you stop it, every call that is \
+         running counts as the most it can cost, about ${most:.2}."
+    );
+    folder.on_progress = Some(|done, wanted, counted| {
+        println!("{done} of {wanted} done, ${counted:.2} counted");
+    });
+    Ok(())
+}
+
 fn tell(what: &str, progress: &Progress) -> ExitCode {
     println!("{} of {} {what} are there.", progress.done, progress.wanted);
     if let Some(failure) = &progress.failure {
@@ -226,16 +243,27 @@ fn tell(what: &str, progress: &Progress) -> ExitCode {
     }
     if let Some(short) = progress.out_of_money {
         println!(
-            "Stopped at the money limit: ${:.2} is counted, and the next call can cost up to ${:.2}. \
-             That call needs a --max-usd of at least their sum.",
+            "Stopped at the money limit: ${:.2} is counted, and the next call can cost up to ${:.2}.",
             short.counted_usd, short.next_usd
         );
+        // Rounded up to a whole cent, so that it is enough.
+        let needed = ((short.counted_usd + short.next_usd) * 100.0).ceil() / 100.0;
+        if needed <= MOST_USD {
+            println!("That call needs a --max-usd of at least {needed:.2}.");
+        } else {
+            println!(
+                "Together that is over ${MOST_USD}, the most a run may have, so it ends here."
+            );
+        }
     }
     if progress.done == progress.wanted {
         return ExitCode::SUCCESS;
     }
     if progress.failure.is_some() && progress.out_of_money.is_none() {
-        println!("Run the same command again to go on.");
+        println!(
+            "Find out why first: a failed call can count as the most it can cost. Then run the same \
+             command again to go on."
+        );
     } else if progress.out_of_money.is_none() {
         println!("The rest have no answer to mark yet: run `ask` again first.");
     }
@@ -254,7 +282,11 @@ fn try_marker(
     known_price(settings)?;
     let mut purse = Purse::new(max_usd, 0.0)?;
     model.check()?;
-    println!("This can cost up to ${max_usd:.2}. If you stop it, count all of that as spent.");
+    println!(
+        "This marks {} answers one by one, which can take minutes, and shows them at the end. It \
+         can cost up to ${max_usd:.2}. If you stop it, count all of that as spent.",
+        known.len()
+    );
     let trial = marker::try_out(&set, &known, settings, &mut purse, model);
     print!("{}", trial.text());
     Ok(if trial.all_as_they_should_be() {

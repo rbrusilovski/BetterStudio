@@ -135,7 +135,7 @@ fn anything_but_a_plan_is_refused_before_any_call() {
 fn stopping_a_command_doesnt_hide_what_it_spent() {
     let place = Place::new("slow");
     let (set, out) = (practice("questions.json"), place.path("run"));
-    let ask = ["ask", &set, "--out", &out, "--max-usd", "13"];
+    let ask = ["ask", &set, "--out", &out, "--max-usd", "18"];
     let log = Path::new(&out).join("log.jsonl");
     let started = || std::fs::read_to_string(&log).map_or(0, |text| text.lines().count());
     for wanted in [4, 6] {
@@ -166,7 +166,7 @@ fn stopping_a_command_doesnt_hide_what_it_spent() {
 fn a_call_that_ends_early_counts_its_whole_limit() {
     let place = Place::new("no end");
     let (set, out) = (practice("questions.json"), place.path("run"));
-    let asked = place.run(&["ask", &set, "--out", &out, "--max-usd", "7"]);
+    let asked = place.run(&["ask", &set, "--out", &out, "--max-usd", "6"]);
     assert!(!asked.status.success());
     assert!(
         text(&asked).contains("Stopped at the money limit"),
@@ -175,7 +175,7 @@ fn a_call_that_ends_early_counts_its_whole_limit() {
     );
     let report = text(&place.run(&["report", &out]));
     assert!(
-        report.contains("3 calls whose cost isn't known"),
+        report.contains("2 calls whose cost isn't known"),
         "{report}"
     );
 }
@@ -201,15 +201,54 @@ fn a_call_that_cost_more_than_it_can_stops_the_command() {
     let (set, out) = (practice("questions.json"), place.path("run"));
     let ask = ["ask", &set, "--out", &out, "--max-usd", "50", "--jobs", "1"];
     let asked = text(&place.run(&ask));
-    assert!(asked.contains("a call cost $2.50, more than"), "{asked}");
+    assert!(asked.contains("a call cost $4.00, more than"), "{asked}");
     let report = text(&place.run(&["report", &out]));
-    assert!(report.contains("Cost: $2.50\n"), "{report}");
+    assert!(report.contains("Cost: $4.00\n"), "{report}");
     let known = practice("known-answers.json");
     let tried = text(&place.run(&["try-marker", &set, &known, "--max-usd", "50"]));
     assert!(
-        tried.contains("a call cost $2.50, more than") && tried.contains("Cost: $2.50\n"),
+        tried.contains("a call cost $4.00, more than") && tried.contains("Cost: $4.00\n"),
         "{tried}"
     );
+}
+
+/// Claude Code would ask for another reply after one that broke off, and not count all of the first.
+#[test]
+fn a_reply_that_breaks_off_ends_the_call_and_counts_in_full() {
+    let place = Place::new("cut");
+    let (set, out) = (practice("questions.json"), place.path("run"));
+    let ask = ["ask", &set, "--out", &out, "--max-usd", "50"];
+    let started = std::time::Instant::now();
+    let asked = text(&place.run(&[&ask[..], &["--jobs", "1"]].concat()));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(!Path::new(&place.path("went on")).exists());
+    assert!(asked.contains("a reply broke off"), "{asked}");
+    // Each counts in full, so it stops after three, and says to look before going on.
+    assert!(asked.contains("Find out why first"), "{asked}");
+    let report = text(&place.run(&["report", &out]));
+    assert!(
+        report.contains("3 calls whose cost isn't known (the limit counts them as $8."),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_run_shows_its_progress_and_what_stopping_costs() {
+    let place = Place::new("");
+    let (set, out) = (practice("questions.json"), place.path("run"));
+    let asked = text(&place.run(&["ask", &set, "--out", &out, "--max-usd", "9"]));
+    assert!(asked.contains("counts as the most it can cost"), "{asked}");
+    assert!(
+        asked.contains("14 of 42 done, $0.14 counted") && asked.contains("42 of 42 done, $0.42"),
+        "{asked}"
+    );
+    // Never a limit that would be refused.
+    let place = Place::new("no end");
+    let stopped = |max| {
+        let out = place.path(max);
+        text(&place.run(&["ask", &set, "--out", &out, "--max-usd", max]))
+    };
+    assert!(stopped("2").contains("needs a --max-usd of at least 2."));
 }
 
 /// Without a price, or with a Claude Code that wasn't tested, what a call can cost isn't known.

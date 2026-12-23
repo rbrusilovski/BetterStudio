@@ -379,7 +379,8 @@ fn is_quote(text: &str, quote: &str) -> bool {
 /// The answer without two traces of the lookup that can go without changing what it says:
 ///
 /// - A link to a page becomes the page's name (`roblox/creator-docs:studio/mcp`), so nothing shows
-///   which site or commit it was linked at. A link in quotes or backticks may be code, and stays.
+///   which site or commit it was linked at. Two different links to one page stay as they are,
+///   because the difference may be what the answer is about. So does a link in code or quotes.
 /// - The lookup's own tools become "the reference".
 ///
 /// Everything else stays, also words such as "snapshot" and build numbers: they can be what the
@@ -402,23 +403,70 @@ pub fn blind(question: &Question, answer: &str, tools: &[String]) -> String {
     if about("://") {
         return text;
     }
+    let links = links(&text);
     let mut out = String::with_capacity(text.len());
-    let mut rest = text.as_str();
-    while let Some(start) = rest.find("https://") {
-        let (before, link) = rest.split_at(start);
-        out.push_str(before);
-        let ends = |c: char| c.is_whitespace() || "\"'`<>()[]{}|\\".contains(c);
-        let link = &link[..link.find(ends).unwrap_or(link.len())];
-        let link = link.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_']);
-        let in_code = before.ends_with(['"', '\'', '`']);
-        match source::page(link).filter(|_| !in_code) {
-            Some(page) => {
-                out.push_str(&page);
-                out.push_str(&link[link.find(['#', '?']).unwrap_or(link.len())..]);
-            }
-            None => out.push_str(link),
+    let mut from = 0;
+    for link in &links {
+        let Some(page) = &link.page else { continue };
+        let differs = |other: &Link<'_>| {
+            other.page.as_ref() == Some(page) && other.address() != link.address()
+        };
+        if in_code(&text[..link.start]) || links.iter().any(differs) {
+            continue;
         }
-        rest = &rest[start + link.len()..];
+        out.push_str(&text[from..link.start]);
+        out.push_str(page);
+        out.push_str(&link.text[link.address().len()..]);
+        from = link.start + link.text.len();
     }
-    out + rest
+    out + &text[from..]
+}
+
+struct Link<'a> {
+    start: usize,
+    text: &'a str,
+    /// The page it names, in a source that counts.
+    page: Option<String>,
+}
+
+impl Link<'_> {
+    /// Without any `#part` or `?query`.
+    fn address(&self) -> &str {
+        &self.text[..self.text.find(['#', '?']).unwrap_or(self.text.len())]
+    }
+}
+
+fn links(text: &str) -> Vec<Link<'_>> {
+    text.match_indices("https://")
+        .map(|(start, _)| {
+            let ends = |c: char| c.is_whitespace() || "\"'`<>()[]{}|\\".contains(c);
+            let link = &text[start..];
+            let link = &link[..link.find(ends).unwrap_or(link.len())];
+            let link = link.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_']);
+            Link {
+                start,
+                text: link,
+                page: source::page(link),
+            }
+        })
+        .collect()
+}
+
+/// Whether what comes after `before` is in quotes, a Luau long string, backticks or a code block.
+fn in_code(before: &str) -> bool {
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    let fences = |fence: &str| {
+        before
+            .lines()
+            .filter(|l| l.trim_start().starts_with(fence))
+            .count()
+    };
+    before.ends_with(['"', '\'', '`'])
+        || before.ends_with("[[")
+        || before.ends_with("=[")
+        || line.starts_with("    ")
+        || line.starts_with('\t')
+        || line.matches('`').count() % 2 == 1
+        || fences("```") % 2 == 1
+        || fences("~~~") % 2 == 1
 }

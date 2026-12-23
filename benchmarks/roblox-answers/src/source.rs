@@ -232,6 +232,8 @@ mod tests {
             "https://create.roblox.com/docs/resources/battle-royale/the-storm",
             "https://create.roblox.com/docs/resources/weapons-kit",
             "https://create.roblox.com/docs/resources/npc-kit/a",
+            "https://create.roblox.com/docs/resources/limited-use-license",
+            "https://create.roblox.com/docs/resources/builder-font-license",
             "https://create.roblox.com/docs/reference/cloud/a",
             "https://create.roblox.com/docs/assets/a.png",
             "https://devforum.roblox.com/t/1",

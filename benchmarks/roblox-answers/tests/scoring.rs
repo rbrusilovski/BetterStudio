@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use betterstudio_protocol::digest::sha256_hex;
 use betterstudio_roblox_answers::marker;
 use betterstudio_roblox_answers::model::{
     Failed, Lookup, MOST_CALL_USD, Model, Reply, Request, Settings, most_usd, read_stream,
@@ -585,10 +586,25 @@ fn covering_traces_leaves_the_answer_alone() {
         "As of commit 0a1b2c3 it is on. The color is #ff88001.",
         "BetterStudio's test shows mcp__Roblox_Studio__script_read needs it.",
         "It is at https://devforum.roblox.com/t/1, (see https://example.com/a).",
+        // Two versions of one page, and one page on two sites.
+        "It is off at https://github.com/Roblox/creator-docs/blob/aaa1111/content/en-us/studio/mcp.md \
+         and on at https://github.com/Roblox/creator-docs/blob/bbb2222/content/en-us/studio/mcp.md#a.",
+        "https://create.roblox.com/docs/studio/mcp says so, and \
+         https://github.com/Roblox/creator-docs/blob/main/content/en-us/studio/mcp.md doesn't.",
+        "Use [[https://create.roblox.com/docs/studio/mcp]] or [=[https://create.roblox.com/docs/studio/mcp]=].",
+        "Run:\n```lua\n-- see https://create.roblox.com/docs/studio/mcp\n```",
+        "Run:\n~~~\nopen https://create.roblox.com/docs/studio/mcp\n~~~",
+        "Run:\n\n    open https://create.roblox.com/docs/studio/mcp",
+        "Run `open https://create.roblox.com/docs/studio/mcp` first.",
         "One line.\n\n- Two (lines).  Three\u{a0}\u{1f600} https://",
     ] {
         assert_eq!(blind(&q, text, &["mcp__look__find".to_owned()]), text);
     }
+    // After code, and for one page linked twice, a link is covered as anywhere else.
+    let link = "https://create.roblox.com/docs/studio/mcp";
+    let name = "roblox/creator-docs:studio/mcp";
+    let text = |link: &str| format!("Run `a`.\n```\nb\n```\nSee {link}, and [this]({link}#part).");
+    assert_eq!(blind(&q, &text(link), &[]), text(name));
     // What the question is about stays, whatever it is.
     let about = question(
         json!({"id": "q001", "kind": "exact", "ask": "What does mcp__look__find do?",
@@ -1045,7 +1061,7 @@ fn the_limit_holds_when_every_call_costs_all_it_can() {
         (16, 100.0, Some(1.0)),
         (16, 100.0, None),
         (16, 30.0, Some(1.0)),
-        (16, 7.0, Some(1.0)),
+        (16, 8.0, Some(1.0)),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let folder = full_folder(dir.path(), 1);
@@ -1077,10 +1093,10 @@ fn what_one_call_can_cost() {
         assert!((most - usd).abs() < 1e-3, "{model}: {most}");
         assert!(most <= MOST_CALL_USD);
     };
-    near("claude-opus-5-6", true, 6.64);
-    near("claude-opus-5-6", false, 1.995);
-    near("claude-sonnet-5-6", true, 3.82);
-    near("claude-sonnet-5-6", false, 1.6225);
+    near("claude-opus-5-6", true, 7.28);
+    near("claude-opus-5-6", false, 2.795);
+    near("claude-sonnet-5-6", true, 4.14);
+    near("claude-sonnet-5-6", false, 2.0225);
     assert!(most_usd("stand-in-1", &request, false).is_err());
 }
 
@@ -1206,6 +1222,19 @@ fn private_files_stay_out_of_git() {
     assert!(start(&around, &outside).unwrap().contains(why));
     assert!(!repo.join("run").exists());
     assert!(CheckedSet::read(&inside).is_err() && CheckedSet::read(&practice_inside).is_ok());
+    // Known answers follow their set.
+    std::fs::write(repo.join("known.json"), "[]").unwrap();
+    std::fs::write(dir.path().join("known.json"), "[]").unwrap();
+    let private = CheckedSet::read(&outside).unwrap();
+    let open = CheckedSet::read(&practice_inside).unwrap();
+    let known = |file: PathBuf, set| marker::read_answers(&file, set).err();
+    assert!(
+        known(repo.join("known.json"), &private)
+            .unwrap()
+            .contains("inside a Git repository")
+    );
+    assert!(known(dir.path().join("known.json"), &private).is_none());
+    assert!(known(repo.join("known.json"), &open).is_none());
     assert_eq!(start(&dir.path().join("b"), &outside), None);
     assert_eq!(start(&dir.path().join("c"), &practice_inside), None);
 }
@@ -1222,7 +1251,7 @@ fn a_run_goes_on_where_it_stopped_and_never_changes() {
     let error = start(settings(), 1, Some(lookup())).unwrap_err();
     assert!(error.contains("another command"));
 
-    // A lost connection stops it early. Those ten calls may have cost up to a dollar each.
+    // A lost connection stops it early. Those three calls may have cost up to a dollar each.
     let broken = StandIn {
         fails: true,
         ..StandIn::default()
@@ -1230,13 +1259,13 @@ fn a_run_goes_on_where_it_stopped_and_never_changes() {
     let one_by_one = |max_usd| Limits { jobs: 1, max_usd };
     let stopped = folder.ask(&broken, one_by_one(100.0)).unwrap();
     assert_eq!((stopped.done, stopped.wanted), (0, 200));
-    assert_eq!(broken.asked.lock().unwrap().len(), 10);
+    assert_eq!(broken.asked.lock().unwrap().len(), 3);
     let none = StandIn::default();
-    let stopped = folder.ask(&none, one_by_one(10.0)).unwrap();
+    let stopped = folder.ask(&none, one_by_one(3.0)).unwrap();
     assert!(stopped.out_of_money.is_some() && none.asked.lock().unwrap().is_empty());
 
     // Then only what is missing is asked, also after a crash cut the log's last line off.
-    let some = folder.ask(&StandIn::default(), one_by_one(11.095)).unwrap();
+    let some = folder.ask(&StandIn::default(), one_by_one(4.095)).unwrap();
     assert!(some.out_of_money.is_some() && some.done == 10);
     let log = out.join("log.jsonl");
     let text = std::fs::read(&log).unwrap();
@@ -1251,7 +1280,7 @@ fn a_run_goes_on_where_it_stopped_and_never_changes() {
             report.damaged_lines,
             report.unknown_costs
         ),
-        (10, 1, 12)
+        (3, 1, 5)
     );
     assert_eq!(report.runs[0].unfinished.len(), 100);
     assert!(matches!(report.verdict, Verdict::NotJudged(_)));
@@ -1269,6 +1298,11 @@ fn a_run_goes_on_where_it_stopped_and_never_changes() {
     ] {
         assert!(changed.unwrap_err().contains("new folder"));
     }
+    let whole = std::fs::read_to_string(&set).unwrap();
+    std::fs::write(&set, whole.replace("ask 7?", "ask seven?")).unwrap();
+    let changed = start(settings(), 1, Some(lookup())).unwrap_err();
+    assert!(changed.contains("new folder"));
+    std::fs::write(&set, whole).unwrap();
     let text = std::fs::read_to_string(&list).unwrap();
     std::fs::write(&list, format!("{text}# more\n")).unwrap();
     let changed = start(settings(), 1, Some(lookup())).unwrap_err();
@@ -1284,6 +1318,12 @@ fn a_run_goes_on_where_it_stopped_and_never_changes() {
     assert!(changed.contains("new folder"));
     assert!(RunFolder::open(&out).unwrap_err().contains("rules have"));
     std::fs::write(out.join("plan.json"), plan).unwrap();
+
+    // A log whose plan was taken away.
+    std::fs::rename(out.join("plan.json"), dir.path().join("plan")).unwrap();
+    let changed = start(settings(), 1, Some(lookup())).unwrap_err();
+    assert!(changed.contains("a log but no plan"));
+    std::fs::rename(dir.path().join("plan"), out.join("plan.json")).unwrap();
 
     start(settings(), 1, Some(lookup())).unwrap();
     std::fs::write(out.join("pages.txt"), format!("{text}# more\n")).unwrap();
@@ -1320,6 +1360,24 @@ fn a_reply_in_the_wrong_format_is_a_failed_call() {
     assert_eq!((report.failed_calls, report.used_lookup.n), (10, 0));
 }
 
+fn part(event: Value) -> Value {
+    json!({"type": "stream_event", "event": event})
+}
+
+fn asks() -> Value {
+    json!({"type": "system", "subtype": "status", "status": "requesting"})
+}
+
+/// The events of one reply that came to its end.
+fn whole_reply() -> [Value; 4] {
+    [
+        asks(),
+        part(json!({"type": "message_start"})),
+        part(json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}})),
+        part(json!({"type": "message_stop"})),
+    ]
+}
+
 /// Claude Code's own output, cut to the fields that are read.
 fn stream(change: impl Fn(&mut [Value; 3])) -> String {
     let mut events = [
@@ -1331,6 +1389,8 @@ fn stream(change: impl Fn(&mut [Value; 3])) -> String {
             "structured_output": {"a": 1}}),
     ];
     change(&mut events);
+    let [start, reply, end] = events;
+    let events = [&[start][..], &whole_reply(), &[reply, end]].concat();
     events.iter().map(|e| format!("{e}\n")).collect()
 }
 
@@ -1381,65 +1441,147 @@ fn a_reply_counts_only_from_the_right_model_and_tools() {
     assert!(with("").is_err());
 }
 
-/// Claude Code's cost leaves out a reply that broke off, so such a call counts in full. The shapes
-/// are Claude Code 2.1.357's own, recorded against a local stand-in for the API.
+/// Claude Code's cost leaves out some of a reply that broke off, so such a call counts in full, also
+/// when it went on and ended well. The shapes are Claude Code 2.1.357's own, recorded against a local
+/// stand-in for the API.
 #[test]
 fn a_cost_counts_only_when_it_is_all_of_it() {
-    let cost = |begun: bool, error: Value, end: Value| {
-        let mut events = vec![
-            json!({"type": "system", "subtype": "init", "model": "stand-in-1",
-                "apiKeySource": "none", "tools": ["StructuredOutput"]}),
-        ];
-        if begun {
-            events.push(json!({"type": "stream_event", "event": {"type": "message_start"}}));
-        }
-        let mut last = json!({"type": "result", "subtype": "success", "is_error": true,
-            "terminal_reason": "api_error", "api_error_status": null, "total_cost_usd": 0.004});
+    let cost = |events: &[Value], end: Value| {
+        let start = json!({"type": "system", "subtype": "init", "model": "stand-in-1",
+            "apiKeySource": "none", "tools": ["StructuredOutput"]});
+        let mut last = json!({"type": "result", "subtype": "success", "is_error": false,
+            "total_cost_usd": 0.5, "structured_output": {"a": 1}});
         for (key, value) in end.as_object().unwrap() {
             last[key] = value.clone();
         }
-        events.extend([error, last]);
+        let events = [&[start][..], events, &[last]].concat();
         let text: String = events.iter().map(|e| format!("{e}\n")).collect();
-        read_stream(&text, &settings(), None).unwrap_err().cost_usd
-    };
-    let error = |more: Value| {
-        let mut event = json!({"type": "assistant", "error": "server_error"});
-        for (key, value) in more.as_object().unwrap() {
-            event[key] = value.clone();
+        match read_stream(&text, &settings(), None) {
+            Ok(reply) => reply.cost_usd,
+            Err(failed) => failed.cost_usd,
         }
-        event
     };
+    let fine = json!({});
+    let error = json!({"is_error": true, "terminal_reason": "api_error", "total_cost_usd": 0});
+    let mut turned_away = error.clone();
+    turned_away["api_error_status"] = json!(529);
+    let whole = whole_reply();
+    let begins = part(json!({"type": "message_start"}));
+    let stops = part(json!({"type": "message_stop"}));
+    // What Claude Code writes when the service breaks a reply off.
+    let no_reason = part(json!({"type": "message_delta", "delta": {"stop_reason": null}}));
     let connection = |code: &str| {
-        error(json!({"api_error": "connection_failed", "api_error_params":
-            {"connection": "network", "connection_code": code}}))
+        json!({"type": "assistant", "error": "server_error", "api_error": "connection_failed",
+            "api_error_params": {"connection": "network", "connection_code": code}})
     };
-    let nothing = json!({"total_cost_usd": 0});
-    let status = json!({"total_cost_usd": 0, "api_error_status": 529});
 
-    // Turned away, or never sent: it cost what Claude Code says.
-    let plain = || error(json!({}));
-    assert_eq!(cost(false, plain(), status.clone()), Some(0.0));
-    for code in ["ECONNREFUSED", "ENOTFOUND"] {
-        assert_eq!(cost(false, connection(code), nothing.clone()), Some(0.0));
-    }
-    let signed_out = error(json!({"api_error": "no_credential"}));
-    assert_eq!(cost(false, signed_out, nothing.clone()), Some(0.0));
-
-    // The reply broke off, or may have been under way.
-    assert_eq!(cost(true, plain(), json!({})), None);
-    assert_eq!(cost(true, plain(), status), None);
-    assert_eq!(cost(false, connection("ECONNRESET"), nothing), None);
-
-    // Claude Code stopped it itself.
+    // Every reply came to its end.
+    assert_eq!(cost(&whole, fine.clone()), Some(0.5));
+    assert_eq!(
+        cost(&[&whole[..], &whole].concat(), fine.clone()),
+        Some(0.5)
+    );
     for (kind, known) in [
-        ("error_max_budget_usd", Some(1.2)),
-        ("error_max_structured_output_retries", Some(1.2)),
+        ("error_max_budget_usd", Some(0.5)),
+        ("error_max_structured_output_retries", Some(0.5)),
         ("error_during_execution", None),
     ] {
-        let end = json!({"subtype": kind, "terminal_reason": "other", "total_cost_usd": 1.2});
-        let fine = json!({"type": "assistant", "message": {"model": "stand-in-1"}});
-        assert_eq!(cost(true, fine, end), known, "{kind}");
+        assert_eq!(cost(&whole, json!({"subtype": kind})), known, "{kind}");
     }
+
+    // One broke off. The call went on and ended well, or it didn't.
+    let cut = [asks(), begins.clone(), stops.clone()];
+    let cut_by_service = [asks(), begins.clone(), no_reason, stops];
+    let never_stopped = [asks(), begins];
+    for broken in [&cut[..], &cut_by_service, &never_stopped] {
+        assert_eq!(cost(&[broken, &whole].concat(), fine.clone()), None);
+        assert_eq!(cost(&[&whole[..], broken].concat(), fine.clone()), None);
+        assert_eq!(cost(broken, error.clone()), None);
+        assert_eq!(cost(broken, turned_away.clone()), None);
+    }
+    // A reply that never came, and another was asked for.
+    assert_eq!(cost(&[&[asks()][..], &whole].concat(), fine.clone()), None);
+
+    // Turned away, or never sent: it cost what Claude Code says.
+    assert_eq!(cost(&[asks()], turned_away.clone()), Some(0.0));
+    for code in ["ECONNREFUSED", "ENOTFOUND"] {
+        assert_eq!(cost(&[asks(), connection(code)], error.clone()), Some(0.0));
+    }
+    let signed_out = json!({"type": "assistant", "error": "x", "api_error": "no_credential"});
+    assert_eq!(cost(&[asks(), signed_out], error.clone()), Some(0.0));
+    // It may have been under way, or an earlier reply's cost may be gone.
+    assert_eq!(cost(&[asks(), connection("ECONNRESET")], error), None);
+    assert_eq!(cost(&[&whole[..], &[asks()]].concat(), turned_away), None);
+    // A Claude Code that doesn't show its replies.
+    assert_eq!(cost(&[], fine), None);
+}
+
+/// Once a call cost more than was set aside for it, no later command spends anything.
+#[test]
+fn a_run_that_overspent_stays_closed_until_a_person_opens_it() {
+    // Costs three times what it should be able to, and is slow enough for four at a time.
+    struct Dear(AtomicUsize);
+    impl Model for Dear {
+        fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+            1.0
+        }
+
+        fn call(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> Result<Reply, Failed> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            Err(Failed {
+                message: "no".to_owned(),
+                cost_usd: Some(3.0),
+            })
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let folder = full_folder(dir.path(), 1);
+    let dear = Dear(AtomicUsize::new(0));
+    let error = folder.ask(&dear, LIMITS).unwrap_err();
+    assert!(error.contains("a call cost $3.00, more than"), "{error}");
+    let calls = dear.0.load(Ordering::Relaxed);
+    // What the calls at the same time cost is saved too.
+    let results = folder.results().unwrap();
+    assert_eq!(results.cost_usd, 3.0 * calls as f64);
+    assert_eq!((results.overspent, results.unknown_costs), (calls, 0));
+    assert!(score::report(&folder).unwrap().text().contains("WARNING"));
+
+    let good = StandIn::default();
+    let checked = dir.path().join("out/overspend-checked.txt");
+    for wrong in ["", "yes", "0"] {
+        std::fs::write(&checked, wrong).unwrap();
+        for error in [folder.ask(&good, LIMITS), folder.mark_all(&good, LIMITS)] {
+            assert!(error.unwrap_err().contains("overspend-checked.txt"));
+        }
+    }
+    assert!(good.asked.lock().unwrap().is_empty());
+    // A person looked into these, and into no later one.
+    std::fs::write(&checked, format!("{calls}\n")).unwrap();
+    folder.ask(&dear, Limits { jobs: 1, ..LIMITS }).unwrap_err();
+    assert!(folder.ask(&good, LIMITS).is_err());
+    std::fs::write(&checked, format!("{}\n", calls + 1)).unwrap();
+    assert_eq!(folder.ask(&good, LIMITS).unwrap().done, 200);
+}
+
+/// A run is judged by one set of rules, so everything that decides a score is in the fingerprint.
+#[test]
+fn the_fingerprint_covers_every_file_that_decides_a_score() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    // These only pass things on, or try the marker outside a run.
+    let left_out = ["lib.rs", "main.rs", "marker.rs"];
+    let mut names: Vec<String> = std::fs::read_dir(&src)
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !left_out.contains(&name.as_str()))
+        .collect();
+    names.sort();
+    let files: Vec<_> = names
+        .iter()
+        .map(|name| std::fs::read_to_string(src.join(name)).unwrap())
+        .collect();
+    assert_eq!(names.len(), 6);
+    assert_eq!(digest(), sha256_hex(json!(files).to_string().as_bytes()));
 }
 
 #[test]
