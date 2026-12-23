@@ -48,7 +48,8 @@ verification/                            the evidence store (decision 0012); sce
 toolkit/                                 what production tools share: running a program and stopping all it started, and working with Blender (Rust)
 native/ knowledge/ skills/               the other §26 folders, each with a README until work lands
 directives/ interface/
-benchmarks/ packaging/
+benchmarks/                              scoring for Roblox answers (Rust); more experiments later
+packaging/                               empty for now
 fixtures/                                shared test assets: the Roblox fixture place and Blender scenes
 docs/
   decisions/                             decision records, with a template

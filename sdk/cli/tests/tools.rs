@@ -640,6 +640,20 @@ fn ctrl_c_stops_the_tool_and_says_so() {
     let warnings = envelope["warnings"].as_array().unwrap();
     assert_eq!(warnings.len(), 1, "{envelope}");
 
+    // Also when the tool notices the cancel itself, with no program running any more: the first one
+    // is over after the 4 s in which the computer may confirm that all of it is gone.
+    let input = r#"{"first":"escape_quietly","mode":"wait"}"#;
+    let mut going = world.env.start(&world.args(input, &["--json"]));
+    std::thread::sleep(Duration::from_secs(6));
+    going.ctrl_c();
+    let envelope = going.end().json();
+    assert_eq!(ending(&envelope), "cancelled", "{envelope}");
+    let error = &envelope["errors"][0];
+    assert_eq!(error["details"]["all_gone"], false, "{envelope}");
+    // The tool's own answer, not the one given for it when it doesn't stop.
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("so it gives no result"), "{envelope}");
+
     // A second one doesn't wait for a tool that takes its time.
     let work = r#"{"mode":"work","seconds":10}"#;
     let mut going = world.env.start(&world.args(work, &["--json"]));

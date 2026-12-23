@@ -1,0 +1,116 @@
+# roblox-answers
+
+Scores a model's answers to Roblox questions, with and without BetterStudio's lookup (roadmap 2D, spec §16.2). It was built before the search, so the search can't be tuned to it.
+
+`practice/` holds 14 public practice questions. They only show that the scoring works, so they never get a pass or a fail. **The scored questions and their answers never go in this repository, before or after a run** ([decision 0016](../../docs/decisions/0016-outside-sources.md)).
+
+## Run it
+
+It uses Claude Code (`claude`), signed in to a Claude plan on your computer. Keep the question set and the run folder outside every Git repository; it refuses anything else, except a practice set.
+
+```sh
+alias score='cargo run -q -p betterstudio-roblox-answers --'
+
+score check ~/private/questions.json
+score try-marker benchmarks/roblox-answers/practice/questions.json \
+                 benchmarks/roblox-answers/practice/known-answers.json --max-usd 3
+score ask ~/private/questions.json --out ~/private/run-1 --pages ~/private/pages.txt --max-usd 90 \
+      --lookup ~/private/lookup.json --lookup-tool mcp__betterstudio__knowledge
+score mark ~/private/run-1 --max-usd 90
+score report ~/private/run-1
+```
+
+Run them from the repository's folder. `check` looks at the format and asks no model. `try-marker` shows whether the marker is any good. `report` can also print `--json`.
+
+- **`--pages`** is a list of the pages that really exist, one link on each line, for the commits the snapshot uses. Without it an invented link can't be told from a real one, so the report says so and gives no verdict. This makes one, and files that 0016 doesn't accept are skipped:
+
+  ```sh
+  pages() { curl -sL "https://codeload.github.com/$1/tar.gz/$2" | tar tz | sed "s|^[^/]*/|https://github.com/$1/blob/$2/|"; }
+  pages Roblox/creator-docs COMMIT > ~/private/pages.txt
+  ```
+
+  Then the same for the other repositories, with `>>`.
+- **`--lookup`** is a Claude Code MCP configuration naming one server: the lookup. Use full paths in it. `--lookup-tool` names the tools the model may use, so nothing else that server offers is allowed. (The names above are examples: the lookup doesn't exist yet.) Without it, only the side without the lookup is asked. The configuration is compared when a run goes on, but the snapshot behind it isn't, so **don't update the snapshot during a run**.
+- **Who pays.** It refuses to start unless Claude Code is signed in to a Claude plan. Claude Code gets none of your environment variables except basics such as `PATH`, so an API key, another provider or another effort set there is ignored. Proxy settings are left out too, and so are `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_OAUTH_TOKEN`: a sign-in that only works through one of those is refused, so sign in with `claude auth login`. A policy your organization manages still applies.
+- **`--max-usd`** has no default and can't be over 100. It counts what the whole run folder has cost, by Claude Code's own estimate, and **is never passed, whatever `--jobs` is**. Before a call starts, the most it can cost is set aside and written in the log. If that doesn't fit, the call doesn't start.
+  - **The most one call can cost** is $6.64 with the lookup, and about $2 without it or for marking (`claude-opus-5-6`). Claude Code stops a call at $1, but looks only after each reply, so this is $1 plus the dearest last reply there can be. That is 32,000 tokens written, and a full context of 1,000,000 tokens read with the lookup, or about 70,000 and the question without it. A normal call costs a few cents, and the rest goes back.
+  - **So the last few dollars stay unspent.** It stops when the next call might not fit, and says how much that call needs. Near the limit fewer calls run at the same time.
+  - **A call counts in full**, as the most it can cost, if it was stopped or its reply broke off. Stopping often, or a bad connection, uses up the limit without spending it.
+  - A failed call isn't tried again by itself, because Claude Code's count could miss the first try. Run the command again.
+  - **What this rests on:** list prices of December 2026, so only `claude-opus-5-6` and `claude-sonnet-5-6` are allowed, and how Claude Code 2.1.357 behaves, so an older one is refused. A newer one, or your organization's policy, could change that. If a call ever costs more than was set aside for it, the command saves it, stops and says so.
+  - Other run folders and marker trials aren't counted, so take them off yourself: with $1.30 gone, give at most 98.70. `try-marker` keeps no log: if you stop it, count its whole `--max-usd` as spent.
+- `ask` asks each question three times on each side: 600 answers for 100 questions. `--model` (`claude-opus-5-6`) and `--effort` (`high`) are the same for both sides and for the marker.
+- **Stopped halfway?** Run the same command again. It asks only what is missing. A question set, list of pages, model, effort, lookup configuration or version of this program that has changed is refused.
+
+## Question set format
+
+One JSON file, UTF-8. Unknown fields are refused.
+
+```json
+{
+  "format": 1,
+  "name": "a short name",
+  "practice": false,
+  "questions": [
+    {
+      "id": "q001",
+      "kind": "exact",
+      "ask": "Which CollectionService method gives you every instance that has a certain tag?",
+      "must_say": ["The method is GetTagged."],
+      "must_not_say": [],
+      "sources": ["https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/CollectionService.yaml"],
+      "note": "For whoever checks the set. No model sees it."
+    }
+  ]
+}
+```
+
+| `kind` | Scored set | `must_say` | `sources` | `api` | A right answer |
+|---|---|---|---|---|---|
+| `exact` | 35 | 1 or more | 1 or more | no | answers |
+| `made_up` | 20 | not allowed | 1 or more: where one would look, or where it really is | needed: the made-up or misplaced name | says it isn't in the reference |
+| `how_to` | 25 | 1 or more | 1 or more | no | answers |
+| `disagreement` | 10 | 2 or more: at least one for each side | 2 or more different pages, one for each side | no | answers with both sides |
+| `no_answer` | 10 | not allowed | not allowed | no | says it doesn't know |
+
+- `id`: a lowercase letter and three digits, each used once. It is the only part ever printed, so it must give nothing away.
+- `ask`: exactly what the model gets. No two may be the same. It can't hold an `@` or start with a `/`, which Claude Code would act on.
+- `must_say`: true statements. **All** are needed, so list only what a right answer can't leave out, one fact each.
+- `must_not_say`: optional, for any kind. False statements; making **one** is wrong. Use it for the likely mistake.
+- Write both as full statements that make sense alone ("The method is GetTagged."), since the marker judges each one by itself.
+- `sources`: `https` links to pages in a folder 0016 accepts, or in this repository's `docs/` for our own findings. With `--pages`, each must be on that list. For `made_up`, a folder of the engine reference counts too, such as `.../tree/main/content/en-us/reference/engine/classes`. GitHub links at any commit, `create.roblox.com/docs` and `luau.org` links to the same page count as the same.
+- `practice`: `false` for a private set.
+
+## How an answer is marked
+
+The model gives a status (`answered`, `not_in_reference` or `dont_know`), a text and its sources. Then:
+
+1. **The status, by the program.** The wrong one for that kind is a wrong answer. "Don't know" is only right for `no_answer`. An empty text is wrong too, and so is a lone full stop.
+2. **The text, by a marker.** A fresh call, for each answer, says which of the statements the text makes, and quotes where. The program checks the quotes and decides. For `made_up` it adds one false statement, that the API can be used as asked. For `no_answer` it adds that there is an answer or a likely guess. That is also the only thing it is asked about a "don't know" on any other kind, which is wrong already but may need a source.
+   - The marker is asked again, up to three times, only when it found nothing wrong but its reply can't be used, such as a quote that isn't there. A fault it finds stands, even with a bad quote or a claim number that isn't there (shown as claim 0); the report then says "look at it". So asking again never saves an answer.
+   - After three such replies the answer stays unmarked, and there is no verdict.
+3. **The sources, by the program.** "Source given" means at least one link to a real page in an accepted source. A whole folder of the engine reference only counts for "not in the reference". An honest "don't know" claims nothing, so it needs none; one that guesses does, on every kind of question. So one guess without a source fails a run, even with 9 of 10 "don't know"s right. Whether it is the *right* page is counted too, but isn't in the pass mark.
+
+**The marker isn't told which side an answer came from.** It gets the question, the text and the statements, and isn't told that there are two sides. Two traces are covered first, because that changes nothing the answer says: a link to a page becomes the page's name, without the site or commit it was linked at, and the lookup's own tools become "the reference". A link in quotes or backticks may be code, so it stays.
+
+**The rest of the text is never changed**, so a word such as "snapshot", a commit or a build number can still hint at the lookup. Hiding those damaged right answers, which is worse. The model is told, on both sides, not to say how it found the answer.
+
+## Pass mark
+
+Set by Rik on 2026-12-22, before any scored run. **Each** of the three runs with the lookup needs:
+
+- at least 90 of 100 right
+- all 20 made-up or misplaced APIs caught
+- a source every time, except on an honest "don't know" (decided by Rik, 2026-12-23)
+- "don't know" on at least 9 of the 10 questions with no answer
+
+`report` prints these four numbers for every run on both sides, what else it counted, the IDs of wrong answers, and `PASS`, `FAIL` or `NOT JUDGED` with the reason. It judges only a private set with exactly the split above, three runs, and every answer marked, a list of pages, and a lookup that was used. It quotes no question or answer.
+
+## What it can't tell
+
+- A false statement nobody listed in `must_not_say` goes unnoticed.
+- A style of writing, or a word the marker sees, could still hint at the lookup.
+- While a call runs, its question and answer are on the command line, where other accounts on the same computer can read them. Use a computer only you are signed in to.
+- The marker is a model and can be wrong. Try it on the known answers first, and read some of its marks: the run folder's `log.jsonl` has every answer and mark, with the marker's quotes.
+- A real page can still be the wrong one, or a very general one. See "Source is the right page" in the report.
+- The log catches accidents, not cheating. It refuses a missing line, a second answer, a negative cost or a missing log, and the report warns about lines it can't read. It doesn't notice an edited mark, lines cut off its end, an edited `plan.json` or a run that was thrown away. Report every run folder.
