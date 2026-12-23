@@ -122,3 +122,17 @@ fn a_page_made_to_be_costly_is_read_like_any_other() {
         assert_eq!(refused.reason, Reason::Broken);
     }
 }
+
+/// Looking for headings in such a page took 4 s in a release build and 30 in a debug one.
+#[test]
+fn a_page_far_over_its_limit_is_refused_at_once() {
+    let copy = Copy::new();
+    let mut page = "- ".repeat(16_000) + "```\n";
+    page.push_str(&"\n".repeat(MOST_FILE_BYTES - page.len()));
+    copy.write("SKILL.md", page);
+    let started = std::time::Instant::now();
+    let refused = copy.check().unwrap_err();
+    let took = started.elapsed();
+    assert!(refused.to_string().contains("may have at most 1700"));
+    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+}

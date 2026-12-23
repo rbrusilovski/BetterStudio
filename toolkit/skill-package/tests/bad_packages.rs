@@ -234,6 +234,9 @@ fn the_pages_command_finds_a_file_by_its_number() {
         "knowledge/Zqx.md",
         "knowledge.b.md",
         ".zqx/A b",
+        // By its bytes the wide letter comes first, and by Windows's own order the emoji does.
+        "\u{ff21}zqx.md",
+        "\u{1f600}zqx.md",
     ] {
         copy.write(path, "");
     }
@@ -251,7 +254,11 @@ fn the_pages_command_finds_a_file_by_its_number() {
         .current_dir(copy.path())
         .output()
         .unwrap();
-    numbers_fit(&copy, listed, 4);
+    assert!(listed.stdout.is_ascii());
+    let shown = String::from_utf8_lossy(&listed.stdout).to_lowercase();
+    let at = |name: &str| shown.find(name).unwrap_or_else(|| panic!("{shown}"));
+    assert!(at("\\uff21zqx.md") < at("\\ud83d\\ude00zqx.md"), "{shown}");
+    numbers_fit(&copy, listed, 6);
 }
 
 /// Names that Windows itself won't write.
@@ -1769,6 +1776,13 @@ fn an_entry_page_without_its_headings() {
     assert_eq!(refused.findings[0].line, Some(17));
     let says = "has `## Steps` only where it is no heading";
     assert!(refused.to_string().contains(says), "{refused}");
+    // So does one straight under HTML, and the way out it names works.
+    let copy = Copy::new();
+    copy.edit("SKILL.md", "## Steps", "</details>\n## Steps");
+    let refused = copy.check().unwrap_err().to_string();
+    assert!(refused.contains("leave an empty line above it"), "{refused}");
+    copy.edit("SKILL.md", "</details>\n", "</details>\n\n");
+    assert_eq!(copy.check(), Ok(vec![]));
     // An example of a page inside the page counts for nothing.
     let copy = Copy::new();
     copy.edit(

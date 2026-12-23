@@ -105,6 +105,11 @@ impl Package {
 
     fn check_headings(&self, found: &mut Findings) {
         let page = self.text(ENTRY_FILE).unwrap_or_default();
+        // A page far over its limit can be made to keep the Markdown reader busy for seconds, and it
+        // is refused for its length already.
+        if tokens::count(page) > ENTRY_TOKENS {
+            return;
+        }
         let headings = heading_lines(page);
         let mut last = 0;
         for heading in HEADINGS {
@@ -117,7 +122,8 @@ impl Package {
                 [] if !hidden.is_empty() => {
                     let message = format!(
                         "has `## {heading}` only where it is no heading, as in a code block that \
-                         isn't closed or a comment"
+                         isn't closed or a comment. Straight under a line of HTML such as \
+                         `</details>` it is none either: leave an empty line above it"
                     );
                     found.line(ENTRY_FILE, hidden[0], message);
                 }

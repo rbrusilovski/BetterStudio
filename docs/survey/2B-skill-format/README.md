@@ -116,8 +116,9 @@ Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-packag
   ```powershell
   function Files($in) { Get-ChildItem -LiteralPath ".\$in" -Force | ForEach-Object { if ($_.PSIsContainer -and !$_.LinkType) { Files "$in$($_.Name)/" } else { "$in$($_.Name)" } } }
   $paths = [string[]](Files '')
-  [Array]::Sort($paths, [StringComparer]::Ordinal)
-  $paths[3 - 1]
+  $bytes = [string[]]($paths | ForEach-Object { [BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($_)) })
+  [Array]::Sort($bytes, $paths, [StringComparer]::Ordinal)
+  $paths[3 - 1] | ForEach-Object { -join ($_.ToCharArray() | ForEach-Object { if ([int]$_ -ge 32 -and [int]$_ -le 126) { $_ } else { '\u{0:x4}' -f [int]$_ } }) }
   ```
 
 - **A folder that couldn't be read** is given the same way, by the length of its path and that character.
@@ -130,7 +131,7 @@ Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-packag
 
 - **A newer `format_version`** in `skill.toml` or `licenses.json` is looked for before anything else. If the file is an ordinary one of at most 64 KB and our reader takes it as TOML or JSON, "update BetterStudio" is the only finding, whatever else is in the folder. What we would call broken may be right in the newer format. The number must fit in 64 bits, and the reader stops at about 80 levels of TOML or 127 of JSON.
 - **Hidden characters are refused in comments too (for Rik to confirm).** The rule on characters also covers the text of `skill.toml` and `licenses.json` as it stands, apart from the line feeds and tabs that lay it out. This page says "the values as they are read", so it is stricter: a comment could otherwise mislead the person who reads the file.
-- **The entry page's six headings** are each there once, written `## When to use` and so on, in the order above. Other headings are fine. What counts as a heading is CommonMark's rule, so a line in a code block or a comment doesn't.
+- **The entry page's six headings** are each there once, written `## When to use` and so on, in the order above. Other headings are fine. What counts as a heading is CommonMark's rule, so a line in a code block or a comment doesn't, and neither does one straight under a line of HTML. They are only looked for in a page within its token limit.
 - **Refused as contradictions:** an entry that repeats an earlier one of its list, blank text, a tool without a version, a need in both `requires` and `optional`, a `below` that isn't later than `from`, and a skill that needs itself, conflicts with itself or conflicts with one it needs.
 - **An optional tool's needs** must be in `requires` or `optional`.
 - **A tool this BetterStudio has only in versions the skill doesn't list** is reported, not refused. Its needs and changes can't be checked then. Also only reported: a name in `mentions` that no part has, and a part that `SKILL.md` doesn't name.
