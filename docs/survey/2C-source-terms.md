@@ -5,9 +5,9 @@ Evidence for [decision 0016](../decisions/0016-outside-sources.md). Numbers matc
 How it was read, on 2026-12-23 (UTC), by Rik's agent:
 
 - **Live** means the file or page itself was fetched that day.
-- **Copy** means a saved copy. This applies only to Roblox's Terms of Use: the live page answers programs with a browser check, which we did not try to get past. The copy is from **2026-12-22** and says it took effect on 2026-11-01. A page-reading tool gave us the excerpts, some joined from pieces, so **open the link in a browser and check those quotes** before accepting. "…" marks where we cut a sentence.
+- **Copy** means a saved copy. We used one for two Roblox pages: its Terms of Use, and its Name and Logo Guidelines (copy of 2026-12-20). The live Terms page answers programs with a browser check, which we did not try to get past. The Terms copy is from **2026-12-22** and says it took effect on 2026-11-01. A page-reading tool gave us the excerpts, some joined from pieces, so **open the link in a browser and check those quotes** before accepting. "…" marks where we cut a sentence.
 
-## Roblox's Terms of Use (rows 3b, 4, 5, 6, 8, 9 and the websites)
+## Roblox's Terms of Use (every row that uses Roblox's content: 1 to 10, and the websites)
 
 [Terms of Use](https://en.help.roblox.com/hc/en-us/articles/115004647846-Roblox-Terms-of-Use), copy of 2026-12-22. `devforum.roblox.com/tos` and the "Terms" link on `create.roblox.com` both lead to this page.
 
@@ -15,11 +15,15 @@ What they cover, User Terms section 1:
 
 > applications, forums, content, functionality, products, and services (together with the Platform, "Services")
 
-What they forbid, section 9.2, items 4 and 5:
+What they forbid, section 9.2, items 1, 4, 5 and 8:
+
+> access, reproduce, download, distribute, display, publicly perform, sell, license, alter, modify or otherwise use any part of the Service (including the source code of any proprietary software used to deliver the Service) or any Content except: … as expressly authorized by the Service; or … with prior written permission from Roblox and, if applicable, the respective rights holders;
 
 > access the Services using any means (for example, through data mining, robots, crawlers, scrapers or other automated data gathering and extraction tools) in connection with the training, development, or use of machine learning models or AI;
 
 > harvest any Content or data on the Services for any purpose including in connection with the training, development, or use of machine learning models or AI;
+
+> use Roblox-Owned Content outside the Services or in connection with any off-Services merchandise, film, publication, or other derivative work.
 
 Roblox's own content, section 3.4.1:
 
@@ -31,7 +35,7 @@ APIs and Documentation, Creator Terms section 4.3:
 
 > … you may not access or use the APIs or Documentation except as set forth in these Creator Terms.
 
-"Documentation" includes "the documentation on Creator Hub".
+"Documentation" means "any applicable documentation Roblox makes available for use with Roblox Creator Platform", "including the documentation on Creator Hub".
 
 Open source software, User Terms section 9.5:
 
@@ -81,26 +85,37 @@ Users' own posts, User Terms section 3.1:
 
 ### Do GitHub's licenses hold beside Roblox's Terms?
 
-This decides rows 1, 2 and 3a, and also 7 and 10, which are Roblox's too. We think they hold, but Roblox doesn't say so outright.
+This decides rows 1, 2 and 3a, and also 7 and 10, which are Roblox's too.
 
-**What Roblox does say.** Sections 9.5 and 4.4 let an open source license win only where it "expressly supersedes" the Terms, and only for software. Neither CC BY 4.0 nor MIT mentions Roblox's Terms, so we don't rely on that clause to make them win. We rely on the licenses standing beside the Terms, as follows.
+**Why these rows are a yes.** Roblox itself published an open license on these files. The licenses allow copying, changing and selling. Two of the Terms' bans have an exception for permission: 9.2 item 1 for "prior written permission from Roblox", and 3.4.1 for use "expressly authorized by Roblox". We read a license that Roblox wrote into its own repository as that permission. This is our reading. Roblox doesn't say it.
 
-**Both kinds.** The Terms' limits are about content "on the Services" (9.2) and documentation Roblox makes available "to access the Services" (4.3). We take neither. We take the copy Roblox put on GitHub for anyone, with no Roblox account, under a license it chose. Section 3.4.1 asks two things of any use elsewhere:
+**What counts against us:**
 
-- *(a) "expressly authorized by Roblox".* The license is that.
-- *(b) in line with its [Name and Logo Guidelines](https://en.help.roblox.com/hc/articles/115001708126)* (copy of 2026-12-20). These limit the name and logos, not docs text. They forbid commercial use of the name and implying endorsement. We take no logos, use the name only to say whose work it is, and the credit says "Not endorsed by Roblox". CC BY and MIT both require that credit. Naming or advertising the product with "Roblox" is a separate question this record doesn't answer.
+- **The Terms may cover the GitHub copy.** Their definition of Documentation isn't limited to the website, and 4.3 allows using Documentation only "as set forth in these Creator Terms".
+- **Section 9.2 item 8 bans use outside Roblox's services and, as we read it, has no exception.** If it applies here, it conflicts with the open licenses.
+- **Sections 9.5 and 4.4 don't rescue us.** They let an open source license win only where it "expressly supersedes" the Terms, and only for software. Neither CC BY 4.0 nor MIT mentions Roblox's Terms.
+- **Section 3.4.1 also asks that use fits the [Name and Logo Guidelines](https://en.help.roblox.com/hc/articles/115001708126).** Under "DON'Ts" they list:
 
-**Prose (rows 1 and 3a), CC BY 4.0.** It is given to everyone who receives the files, "irrevocable", and other agreements don't change it. Sections 2(a)(5)(a) and 7(b):
+  > Use the Roblox name, logos, badge, or “Classic Roblox Avatars” in commercial uses including physical products
+
+  > Imply official Roblox partnership or endorsement.
+
+  We take no logos, and the credits say "Not endorsed by Roblox". But the credits must name Roblox, even in a product we sell. How the product itself may use the name is a separate question this record doesn't answer.
+- **Anyone with a Roblox account has agreed to the Terms,** so Roblox could hold that person to them.
+
+**If Roblox's Terms outweigh its licenses,** these five yeses fail, and we would have to remove that content.
+
+**Prose (rows 1 and 3a) is the weakest,** because 9.5 and 4.4 speak only of software. In its favor, CC BY 4.0 is "irrevocable" and says, in sections 2(a)(5)(a) and 7(b):
 
 > Every recipient of the Licensed Material automatically receives an offer from the Licensor to exercise the Licensed Rights under the terms and conditions of this Public License.
 
 > Any arrangements, understandings, or agreements regarding the Licensed Material not stated herein are separate from and independent of the terms and conditions of this Public License.
 
-**Code (row 2) and the MIT repositories (rows 7 and 10).** Section 9.5 itself calls open source software licenses "separate agreements". MIT allows use "without restriction", and names the rights to:
+**MIT material (rows 2, 7 and 10) is stronger.** Section 9.5 calls open source software licenses "separate agreements", and MIT names the rights to:
 
 > use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software
 
-**What is left.** Sections 9.5 and 4.4 speak of software, so nothing in the Terms makes room for a license on prose. That makes rows 1 and 3a weaker than row 2. Someone with a Roblox account has also agreed to the Terms, and Roblox could argue they bind that person more tightly. A line from Roblox saying the repository's licenses apply whatever the Terms say would settle it.
+A written line from Roblox, saying the repository's licenses apply whatever the Terms say, would settle all of this.
 
 ### The website
 
@@ -116,8 +131,8 @@ This decides rows 1, 2 and 3a, and also 7 and 10, which are Roblox's too. We thi
 
 > We provide the generated YAML files in these directories so that you can view the source or use them in your own projects.
 
-- **3a, the written text** (`summary`, `description`, `deprecation_message`) is prose, so CC BY 4.0 covers it. We also keep each class, member and enum name. The prose uses those names itself, and a summary has to say what it is about.
-- **3b, every other field**, `inherits` included, is neither prose nor code samples, so neither license clearly names it. The two sentences above allow use in our own projects. They don't mention redistributing or selling. That is also why credit C names no license. By the stage's rule, unclear is a no. For a yes: the repository's `LICENSE` file sits at its root with no exception for these files, and Roblox invites their use. We found nothing that forbids shipping them except the Terms above.
+- **3a, the written text** (`summary`, `description`, `deprecation_message`) is prose, so CC BY 4.0 covers it. We also keep the names of classes, members, enums and their items, datatypes, libraries and globals. The prose uses those names itself, and a summary has to say what it is about. Parameter names belong to 3b.
+- **3b, every other field**, `inherits` included, is neither prose nor code samples, so neither license clearly names it. That is also why credit C names no license. The starting point is a ban: the Terms above bar use outside Roblox's services unless Roblox expressly authorized it. The only permission we found is the two sentences above. They allow use in our own projects, and don't mention passing the files on or selling them. That may not be enough, so it is a no. In favor of a yes, the repository's `LICENSE` file makes no exception for these files.
 
 What the files hold, checked across all 1,233 on 2026-12-23:
 
@@ -210,7 +225,7 @@ License files, all live. Each has the full MIT text, starting:
 
 > internally reproduced findings
 
-We ran the tests and write the results, so no one else's license applies. This excludes Studio's own text (row 9). Whether a full class listing read out of Studio, for example with `ReflectionService`, is a finding or a copy of the API list is unclear, so it is a no.
+We ran the tests and write the results, so no one else's license applies. They come from this repository and BetterStudio's evidence store. Each one carries its own date, its test and the Studio build it was seen on, and that date is how fresh it is. This excludes Studio's own text (row 9). Whether a full class listing read out of Studio, for example with `ReflectionService`, is a finding or a copy of the API list is unclear, so it is a no.
 
 ## Rules for 2D's importer
 
