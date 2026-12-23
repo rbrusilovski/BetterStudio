@@ -1,0 +1,9 @@
+{"type": "system", "subtype": "init", "model": "claude-opus-5-6", "tools": ["StructuredOutput", "mcp__look__find"], "apiKeySource": "none", "claude_code_version": "2.1.357"}
+{"type": "system", "subtype": "status", "status": "requesting"}
+{"type": "stream_event", "event": {"type": "message_start"}}
+{"type": "assistant", "message": {"model": "claude-opus-5-6", "content": [{"type": "tool_use", "name": "mcp__look__find"}]}}
+{"type": "assistant", "message": {"model": "claude-opus-5-6", "content": [{"type": "tool_use", "name": "mcp__look__find"}]}}
+{"type": "assistant", "message": {"model": "claude-opus-5-6", "content": [{"type": "tool_use", "name": "mcp__look__find"}]}}
+{"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "tool_use"}}}
+{"type": "stream_event", "event": {"type": "message_stop"}}
+{"type": "result", "subtype": "error_max_budget_usd", "is_error": true, "terminal_reason": "budget_exhausted", "total_cost_usd": 0.006}

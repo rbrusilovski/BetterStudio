@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -33,7 +34,13 @@ use crate::set::{CheckedSet, Question, in_git};
 use crate::source::Pages;
 
 /// Failed calls after which a command stops, so a lost sign-in doesn't run through every question.
-const TOO_MANY_FAILURES: usize = 10;
+pub(crate) const TOO_MANY_FAILURES: usize = 10;
+
+/// The same for calls whose cost isn't known, because each counts as the most it can cost.
+pub(crate) const TOO_MANY_UNKNOWN: usize = 3;
+
+/// Where a person writes how many calls that cost too much they have looked into.
+const CHECKED: &str = "overspend-checked.txt";
 
 /// The most any command may be allowed to spend, in dollars: Rik's limit for all of 2D.
 pub const MOST_USD: f64 = 100.0;
@@ -128,6 +135,8 @@ pub enum Outcome {
 #[derive(Debug, Clone)]
 pub struct Purse {
     left: f64,
+    /// Taken out for calls that aren't settled.
+    held: f64,
     /// Calls that took their money and aren't settled.
     open: usize,
 }
@@ -142,15 +151,18 @@ impl Purse {
         }
         Ok(Self {
             left: max_usd - spent,
+            held: 0.0,
             open: 0,
         })
     }
 
     /// Takes out the most a call can cost, if there is that much.
     pub fn take(&mut self, most_usd: f64) -> bool {
-        let enough = most_usd > 0.0 && self.left >= most_usd;
+        // Sums of cents aren't exact.
+        let enough = most_usd > 0.0 && self.left + 1e-9 >= most_usd;
         if enough {
             self.left -= most_usd;
+            self.held += most_usd;
             self.open += 1;
         }
         enough
@@ -166,11 +178,12 @@ impl Purse {
     pub fn settle(&mut self, most_usd: f64, cost_usd: Option<f64>) -> Result<(), String> {
         let cost = cost_usd.unwrap_or(most_usd);
         self.left += most_usd - cost;
+        self.held -= most_usd;
         self.open = self.open.saturating_sub(1);
         if cost > most_usd {
             return Err(format!(
-                "a call cost ${cost:.2}, more than the ${most_usd:.2} it can cost, so the money \
-                 limit can't be held. Don't go on before that is explained"
+                "a call cost ${cost:.2}, more than the ${most_usd:.2} it should be able to, so the \
+                 money limit can't be held. Find out why before you make any other call"
             ));
         }
         Ok(())
@@ -230,8 +243,19 @@ pub struct Results {
     pub unknown_costs: usize,
     /// The most those calls can have cost together.
     pub unknown_usd: f64,
+    /// Calls that cost more than was set aside for them.
+    pub overspent: usize,
     /// Answers that had the lookup and used it.
     pub used_lookup: usize,
+}
+
+impl Short {
+    /// The smallest limit that is enough for the next call, in whole cents.
+    pub fn needed_usd(&self) -> f64 {
+        // Sums of cents aren't exact, so a hair over a cent isn't another one. `Purse::take` allows
+        // for more than this hair.
+        ((self.counted_usd + self.next_usd) * 100.0 - 1e-8).ceil() / 100.0
+    }
 }
 
 impl Results {
@@ -289,7 +313,10 @@ impl Results {
             }
             match (&entry.result, entry.cost_usd) {
                 (Outcome::Started(_), _) => {}
-                (_, Some(cost)) => out.cost_usd += cost,
+                (_, Some(cost)) => {
+                    out.cost_usd += cost;
+                    out.overspent += usize::from(cost > held);
+                }
                 (_, None) => {
                     out.unknown_costs += 1;
                     out.unknown_usd += held;
@@ -334,6 +361,9 @@ pub struct RunFolder {
     pub set: CheckedSet,
     /// The pages that really exist.
     pub pages: Option<Pages>,
+    /// Called after each question with how many are done, how many there should be, and what the
+    /// money limit counts, without the calls that are still running.
+    pub on_progress: Option<fn(usize, usize, f64)>,
     /// Held while the folder is open for calls, so two commands can't ask the same question.
     _lock: Option<File>,
 }
@@ -361,8 +391,17 @@ struct Shared {
     lines: usize,
     max_usd: f64,
     purse: Purse,
+    /// Questions that are done.
+    done: usize,
     failures: usize,
+    /// Calls of this command whose cost isn't known.
+    unknown: usize,
+    /// Whether the last call to end had a known cost. Until then only one call runs at a time, so
+    /// if none ever has, many jobs don't use up the limit together.
+    known: bool,
     failure: Option<String>,
+    /// Set when a call cost more than was set aside for it.
+    overspent: Option<String>,
     out_of_money: Option<Short>,
     broken: Option<String>,
 }
@@ -442,6 +481,7 @@ impl RunFolder {
             plan,
             set,
             pages,
+            on_progress: None,
             _lock: Some(lock),
         })
     }
@@ -480,6 +520,7 @@ impl RunFolder {
             plan,
             set,
             pages: pages.as_deref().map(Pages::read).transpose()?,
+            on_progress: None,
             _lock: None,
         })
     }
@@ -521,6 +562,7 @@ impl RunFolder {
 
     fn work(&self, step: Step, model: &dyn Model, limits: Limits) -> Result<Progress, String> {
         let results = self.results()?;
+        self.check_overspent(&results)?;
         let items = self.items();
         let is_done = |results: &Results, i: &Item<'_>| match step {
             Step::Ask => results.answer(i.side, i.run, &i.question.id).is_some(),
@@ -540,7 +582,11 @@ impl RunFolder {
                 log: self.open_log()?,
                 lines: results.lines,
                 max_usd: limits.max_usd,
+                done: items.iter().filter(|i| is_done(&results, i)).count(),
                 failures: 0,
+                unknown: 0,
+                known: false,
+                overspent: None,
                 failure: None,
                 out_of_money: None,
                 broken: None,
@@ -552,22 +598,26 @@ impl RunFolder {
             for _ in 0..limits.jobs.max(1).min(todo.len()) {
                 scope.spawn(|| {
                     while let Some(item) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        let failed = match step {
+                        let finished = match step {
                             Step::Ask => self.ask_one(item, model, &shared),
                             Step::Mark => {
                                 let answer = results.answer(item.side, item.run, &item.question.id);
-                                answer.map_or(Ok(()), |a| self.mark_one(item, a, model, &shared))
+                                answer.map_or(Ok(false), |a| self.mark_one(item, a, model, &shared))
                             }
                         };
                         let mut now = shared.lock();
-                        if let Err(message) = failed {
-                            now.failures += 1;
-                            now.failure = Some(format!("{}: {message}", item.question.id));
+                        match finished {
+                            Ok(done) => now.done += usize::from(done),
+                            Err(message) => {
+                                now.failures += 1;
+                                now.failure = Some(format!("{}: {message}", item.question.id));
+                            }
                         }
-                        if now.out_of_money.is_some()
-                            || now.failures >= TOO_MANY_FAILURES
-                            || now.broken.is_some()
-                        {
+                        if let Some(show) = self.on_progress {
+                            let counted = now.max_usd - now.purse.left - now.purse.held;
+                            show(now.done, items.len(), counted);
+                        }
+                        if now.out_of_money.is_some() || now.must_stop() {
                             return;
                         }
                     }
@@ -576,16 +626,48 @@ impl RunFolder {
         });
 
         let shared = shared.state.into_inner().unwrap_or_else(|e| e.into_inner());
-        if let Some(broken) = shared.broken {
+        if let Some(broken) = shared.why_broken() {
             return Err(broken);
         }
         let results = self.results()?;
+        if let Some(passed) = shared.overspent {
+            let closed = self.check_overspent(&results).err().unwrap_or_default();
+            return Err(format!("{passed}. {closed}"));
+        }
         Ok(Progress {
             done: items.iter().filter(|i| is_done(&results, i)).count(),
             wanted: items.len(),
             failure: shared.failure,
             out_of_money: shared.out_of_money,
         })
+    }
+
+    /// Refuses to spend more after a call cost more than was set aside for it, until a person has
+    /// looked into every such call.
+    fn check_overspent(&self, results: &Results) -> Result<(), String> {
+        let n = results.overspent;
+        if n == 0 {
+            return Ok(());
+        }
+        let mut wrong = "";
+        if let Ok(mut bytes) = std::fs::read(self.path.join(CHECKED)) {
+            // Some Windows programs save text with a mark in front, or two bytes for each letter.
+            bytes.retain(|b| !matches!(b, 0 | 0xef | 0xbb | 0xbf | 0xff | 0xfe));
+            let number = String::from_utf8_lossy(&bytes).trim().parse();
+            if number == Ok(n) {
+                return Ok(());
+            }
+            wrong = if number.is_ok() {
+                ". The number there now is another one"
+            } else {
+                ". What is there now isn't a number"
+            };
+        }
+        Err(format!(
+            "{n} calls in this run cost more than they should be able to, so the money limit can't \
+             be held and nothing more is asked. Once a person knows why, and it can't happen again, \
+             they can write {n} in {CHECKED} in the run folder to go on{wrong}"
+        ))
     }
 
     /// Opens the log to add to it. A line a crash cut off is closed first, so it stays one line.
@@ -603,7 +685,8 @@ impl RunFolder {
         Ok(log)
     }
 
-    fn ask_one(&self, item: &Item<'_>, model: &dyn Model, shared: &Desk) -> Result<(), String> {
+    /// Says whether there is an answer now.
+    fn ask_one(&self, item: &Item<'_>, model: &dyn Model, shared: &Desk) -> Result<bool, String> {
         let lookup = match item.side {
             Side::With => self.plan.lookup.as_ref(),
             Side::Without => None,
@@ -614,26 +697,28 @@ impl RunFolder {
             Err(message) => Outcome::Failed(message),
         };
         self.call(item, &request, lookup, model, shared, &read)
-            .map(|_| ())
+            .map(|outcome| outcome.is_some())
     }
 
+    /// Says whether there is a mark now.
     fn mark_one(
         &self,
         item: &Item<'_>,
         answer: &Answer,
         model: &dyn Model,
         shared: &Desk,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         // The same names for both sides, so they can't tell them apart.
         let tools = self.plan.lookup.as_ref().map_or(&[][..], |l| &l.tools);
         let judged = judge(item.question, answer, tools, |request, read| {
             self.call(item, request, None, model, shared, read)
         })?;
+        let done = judged != Judged::NoMoney;
         if let Judged::ByProgram(mark) = judged {
             let mut now = shared.lock();
             now.save(item, None, Some(0.0), 0, Outcome::Mark(mark));
         }
-        Ok(())
+        Ok(done)
     }
 
     /// Makes one call, and logs that it starts and what came of it. Every model call of a run goes
@@ -653,10 +738,12 @@ impl RunFolder {
         let started = {
             let mut now = shared.lock();
             loop {
-                if now.broken.is_some() || now.failures >= TOO_MANY_FAILURES {
+                // Once one call has no money, a cheaper one that waited doesn't start either.
+                if now.must_stop() || now.out_of_money.is_some() {
                     return Ok(None);
                 }
-                if now.purse.take(most_usd) {
+                let my_turn = now.known || !now.purse.may_grow();
+                if my_turn && now.purse.take(most_usd) {
                     break;
                 }
                 if !now.purse.may_grow() {
@@ -678,8 +765,7 @@ impl RunFolder {
             }
             line
         };
-        let result = model.call(settings, request, lookup);
-        let (cost_usd, lookups, outcome) = match result {
+        let call = || match model.call(settings, request, lookup) {
             Ok(Reply {
                 value,
                 cost_usd,
@@ -687,12 +773,22 @@ impl RunFolder {
             }) => (cost_usd, lookups, read(&value)),
             Err(Failed { message, cost_usd }) => (cost_usd, 0, Outcome::Failed(message)),
         };
+        // A crash here must not leave the other calls waiting for this one's money.
+        let crashed = |_| (None, 0, Outcome::Failed("this program crashed".to_owned()));
+        let (cost_usd, lookups, outcome) =
+            catch_unwind(AssertUnwindSafe(call)).unwrap_or_else(crashed);
         {
             let mut now = shared.lock();
             let within = now.purse.settle(most_usd, cost_usd);
             now.save(item, Some(started), cost_usd, lookups, outcome.clone());
             if let Err(passed) = within {
-                now.broken.get_or_insert(passed);
+                now.overspent.get_or_insert(passed);
+            }
+            now.known = cost_usd.is_some();
+            if cost_usd.is_none() {
+                now.unknown += 1;
+                let id = &item.question.id;
+                now.failure = Some(format!("{id}: Claude Code didn't say all that it cost"));
             }
             shared.settled.notify_all();
         }
@@ -711,6 +807,26 @@ impl Desk {
 }
 
 impl Shared {
+    fn must_stop(&self) -> bool {
+        self.broken.is_some()
+            || self.overspent.is_some()
+            || self.failures >= TOO_MANY_FAILURES
+            || self.unknown >= TOO_MANY_UNKNOWN
+    }
+
+    /// Why the log can't be written, if it can't. Without its line there, the folder can't know that
+    /// a call cost too much, so this says that too.
+    fn why_broken(&self) -> Option<String> {
+        let broken = self.broken.as_ref()?;
+        Some(match &self.overspent {
+            Some(passed) => format!(
+                "{broken}. Also, {passed}. That may not be in the log, so don't use this run \
+                 folder again"
+            ),
+            None => broken.clone(),
+        })
+    }
+
     /// Adds a line to the log. After a line that couldn't be written, nothing more is: the next one
     /// would land on half a line.
     fn save(
@@ -813,4 +929,50 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
     let bytes = std::fs::read(path).map_err(|e| problem("read", path, &e))?;
     // serde's own message can quote the file.
     serde_json::from_slice(&bytes).map_err(|_| format!("{} is damaged", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// After a line that couldn't be written, the next one could land on half of it.
+    #[test]
+    fn nothing_is_written_after_a_write_that_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        std::fs::write(&path, "").unwrap();
+        let question =
+            serde_json::from_value(serde_json::json!({"id": "q001", "kind": "no_answer",
+            "ask": "a?"}))
+            .unwrap();
+        let item = Item {
+            side: Side::With,
+            run: 1,
+            question: &question,
+        };
+        let mut shared = Shared {
+            // Opened only to read, so writing fails.
+            log: File::open(&path).unwrap(),
+            lines: 0,
+            max_usd: 1.0,
+            purse: Purse::new(1.0, 0.0).unwrap(),
+            done: 0,
+            failures: 0,
+            unknown: 0,
+            known: false,
+            failure: None,
+            overspent: None,
+            out_of_money: None,
+            broken: None,
+        };
+        shared.save(&item, None, None, 0, Outcome::Started(1.0));
+        assert!(shared.must_stop());
+        assert!(!shared.why_broken().unwrap().contains("Also"));
+        shared.overspent = Some("a call cost $9.00".to_owned());
+        let why = shared.why_broken().unwrap();
+        assert!(why.contains("a call cost $9.00") && why.contains("don't use this run folder"));
+        shared.log = OpenOptions::new().append(true).open(&path).unwrap();
+        shared.save(&item, None, None, 0, Outcome::Started(1.0));
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+    }
 }
