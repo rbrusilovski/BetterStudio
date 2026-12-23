@@ -32,6 +32,7 @@ pub mod mesh_inspect;
 pub mod mesh_report;
 mod reader;
 mod reuse;
+pub mod studio_capture;
 #[cfg(feature = "test-support")]
 pub mod test_tool;
 #[cfg(test)]

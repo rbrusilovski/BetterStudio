@@ -7,6 +7,7 @@ So far it holds:
 - `process::run`, in this folder's own crate: runs another program with a limit on its time and memory, and stops everything that program started.
 - `blend`, in the same crate: reads `.blend` files itself, and makes the clean copies that Blender is given.
 - `blender`, in the same crate: finds Blender and runs BetterStudio's own scripts in it.
+- `picture`, in the same crate: opens a PNG or JPEG all the way, refuses a damaged one, and tells one flat colour from a picture that shows something.
 - [`model-file/`](model-file/README.md): reads a `.glb` model file into plain data, and lists what Studio can't take (roadmap 2E).
 - [`skill-package/`](skill-package/README.md): reads and checks skill packages and a project's lock file (roadmap 2B).
 
@@ -75,6 +76,48 @@ A Blender, or a saved choice, inside the project folder is refused. `details.rea
 A Blender that breaks down gives `blender_crashed`. Running the same file again won't help then.
 
 The copies are in private folders, `betterstudio-…` in the system's temporary folder, which only the person's own account can open. On Windows that is because the temporary folder is theirs. They go when the run ends. They stay if the daemon itself is killed or breaks down during a run, or if it is told to stop and a run doesn't end within the time it waits.
+
+### `studio.capture`
+
+Takes a picture of the 3D view of the place open in Studio, in Edit mode or in a playtest, and saves it in `.betterstudio/answers/`. It needs Studio, with its 3D view showing, and takes at most 60 s; usually a second or two. Put its input in a file, such as `capture.json`:
+
+```json
+{ "studio_id": "<from studio.probe>", "camera": { "position": [60, 45, 60], "look_at": [0, 5, 0] } }
+```
+
+```sh
+betterstudio tool run studio.capture --input "@capture.json" --json
+```
+
+Leave out `camera` to take the picture from where the person's camera is. Otherwise it moves for a second or two and is put back. Positions are in studs, y is up.
+
+The answer names the Studio, the place, `edit` or `play`, the camera's position and direction, the picture's size and file, and the time. BetterStudio reads what the picture is of before and after it is taken, and only says what was the same both times.
+
+| `details.reason` | Because |
+|---|---|
+| `not_drawing`, `drawing_unknown` | Studio wasn't seen drawing the view, so a picture could be an old one: it is minimised, or a script tab is in front |
+| `no_camera`, `other_view` | The place has no camera now, or a playtest shows the server's side |
+| `camera_not_kept`, `earlier_camera_not_back` | The camera wasn't moved, because Studio can't keep where it was, or because an earlier capture's camera can't be put back |
+| `blank_picture`, `unreadable_picture`, `no_picture`, `several_pictures` | Studio's answer is no whole picture that shows something. Blank means one flat colour |
+| `camera_not_taken`, `camera_moved` | The picture isn't, or may not be, from the camera asked for |
+| `view_changed` | A playtest began or ended, or another place opened, meanwhile |
+| `camera_lost` | Where the camera was after the picture couldn't be read |
+| `camera_not_back`, or `details.camera` `maybe_moved` beside any reason | BetterStudio couldn't confirm that it put the person's camera back. Tell them |
+
+A failure is a refusal (`capability_unavailable`) only if nothing had been moved and no picture asked for. After that it is `internal`, `not_connected`, `timeout` or `cancelled`.
+
+What it can't tell:
+
+- **What the picture shows.** Look at it. It can be of something BetterStudio doesn't expect, and a view of only sky, or of one plain wall, counts as blank.
+- **Whether the picture is new,** other than by counting the frames Studio draws just before it.
+- **What a playtest's own scripts do** to the view between two looks at the camera.
+- **Some damage.** A JPEG with a part missing is refused, but not one whose colours are wrong. A progressive JPEG is always refused, since a missing part can't be seen in one; Studio's are of the ordinary kind.
+
+**The person's camera.** Studio itself keeps where it was until it is back. If BetterStudio is killed while it is moved, Studio puts it back by the end of the 60 s, or the next capture does. If the camera was moved again meanwhile, it is left where it is. A warning says which. Should a playtest's own scripts be able to reach what Studio keeps, which isn't known, they could make the answer about their own camera wrong, but not run code in BetterStudio's step.
+
+**What it leaves.** Each capture adds two "Assistant" steps to that Studio's undo history, or four with a camera, and one more if an answer is lost. They change nothing in the place, but empty Studio's Redo. Nothing removes old pictures, and they show whatever the 3D view did, so look before you share one.
+
+Whether real Studio does all of this is checked by hand: [`LIVE_CAPTURE.md`](../adapters/studio/tests/LIVE_CAPTURE.md).
 
 ## What a tool says about itself
 
@@ -176,7 +219,7 @@ If the computer doesn't confirm within 4 s that all of it is gone, the result sa
 
 ## Tests
 
-`cargo test -p betterstudio-toolkit --locked` stops a program that ignores a polite stop and has started a second one (`tests/support/stubborn.rs`). `core/src/tools/tests.rs` covers the checks and saved answers, and `sdk/cli/tests/tools.rs` a tool from both front doors on a real daemon.
+`cargo test -p betterstudio-toolkit --locked` stops a program that ignores a polite stop and has started a second one (`tests/support/stubborn.rs`). `core/src/tools/tests.rs` covers the checks and saved answers, and `sdk/cli/tests/tools.rs` a tool from both front doors on a real daemon. `studio.capture` is tested against a stand-in for Studio, in `core/tests/studio_capture.rs` and `adapters/studio/tests/adapter/capture.rs`, and its Luau in the real Luau, in `adapters/studio/src/capture/template_tests.rs`. Those tests build Luau, so on Linux `cargo test --workspace` needs a C++ compiler (`g++` or `clang++`); on Windows and macOS the tools in [`docs/setup.md`](../docs/setup.md) include one. Building and installing BetterStudio doesn't need it.
 
 `src/blend/tests.rs` tests the clean copies with files that are cut short, broken or made to do harm. No Blender opens those. `blend::made` puts such files together, so none has to be in the repo.
 
