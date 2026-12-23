@@ -325,6 +325,7 @@ impl ClaudeCode {
                 "no reply in {} minutes",
                 LIMIT.as_secs() / 60
             ))),
+            Ended::Stopped => Err(lost("Claude Code was stopped".to_owned())),
             Ended::TooMuchOutput => Err(lost("Claude Code wrote far too much".to_owned())),
             Ended::Lost => Err(lost("Claude Code's reply was lost".to_owned())),
         }
