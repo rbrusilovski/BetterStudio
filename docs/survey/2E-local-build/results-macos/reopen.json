@@ -1,0 +1,225 @@
+{
+ "step": "reopen",
+ "place": "fixture-run-2e.rbxlx",
+ "studio": "0.751.0.7511598",
+ "os": "darwin",
+ "date": "2026-12-23T04:01:25.209Z",
+ "result": {
+  "build": {
+   "ms": 233,
+   "value": {
+    "built": "Kept"
+   }
+  },
+  "before": {
+   "ms": 133,
+   "value": {
+    "running": false,
+    "both": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "ColorMap": "Object 220,40,40",
+     "triangles": 36,
+     "position": [
+      12,
+      100,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "editable": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "ColorMap": "Object 220,40,40",
+     "triangles": 36,
+     "position": [
+      -12,
+      100,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "Object",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "color": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "triangles": 36,
+     "position": [
+      4,
+      100,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "client": true,
+    "content": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "ColorMap": "Object 220,40,40",
+     "triangles": 36,
+     "position": [
+      -4,
+      100,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "server": true
+   }
+  },
+  "save": "Saved: Saved to the local place file.\n{\"status\":\"Saved\",\"location\":\"LocalFile\",\"filePath\":\"/tmp/bs-fixture/fixture-run-2e.rbxlx\",\"message\":\"Saved to the local place file.\"}",
+  "file": {
+   "mesh_parts": 22,
+   "mesh_content_saved_as": [
+    "<null></null>"
+   ]
+  },
+  "close": "{\"closed\":true}",
+  "opened": true,
+  "after": {
+   "ms": 98,
+   "value": {
+    "running": false,
+    "both": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "None Failed to load texture ",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "None Failed to load texture ",
+     "MetalnessMap": "None Failed to load texture ",
+     "ColorMap": "None Failed to load texture ",
+     "triangles": "Failed to load mesh ",
+     "position": [
+      12,
+      100,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "None",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "editable": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "None Failed to load texture ",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "None Failed to load texture ",
+     "MetalnessMap": "None Failed to load texture ",
+     "ColorMap": "None Failed to load texture ",
+     "triangles": "Failed to load mesh ",
+     "position": [
+      -12,
+      100,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "None",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "color": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "triangles": "Failed to load mesh ",
+     "position": [
+      4,
+      100,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "None",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "client": true,
+    "content": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "None Failed to load texture ",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "None Failed to load texture ",
+     "MetalnessMap": "None Failed to load texture ",
+     "ColorMap": "None Failed to load texture ",
+     "triangles": "Failed to load mesh ",
+     "position": [
+      -4,
+      100,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "None",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "server": true
+   }
+  },
+  "picture": "6-reopened.jpg"
+ }
+}

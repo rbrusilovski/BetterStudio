@@ -1,0 +1,418 @@
+{
+ "step": "build",
+ "place": "fixture-run-2e.rbxlx",
+ "studio": "0.751.0.7511598",
+ "os": "darwin",
+ "date": "2026-12-23T03:57:58.914Z",
+ "result": {
+  "probe": {
+   "ms": 2000,
+   "value": {
+    "textures": {
+     "Nothing": {
+      "ms": 0.76,
+      "heartbeats": 0,
+      "waited": false,
+      "error": "AssetService:CreateSurfaceAppearance: No Content Maps provided",
+      "ok": false
+     },
+     "OnlyEmissive": {
+      "ok": true,
+      "NormalMap": "None",
+      "RoughnessMap": "None",
+      "waited": false,
+      "EmissiveMask": "Object:same image",
+      "MetalnessMap": "None",
+      "heartbeats": 0,
+      "ms": 0.09,
+      "ColorMap": "None"
+     },
+     "OnlyMetalness": {
+      "ok": true,
+      "NormalMap": "None",
+      "RoughnessMap": "None",
+      "waited": false,
+      "EmissiveMask": "None",
+      "MetalnessMap": "Object:same image",
+      "heartbeats": 0,
+      "ms": 0.13,
+      "ColorMap": "None"
+     },
+     "OnlyRoughness": {
+      "ok": true,
+      "NormalMap": "None",
+      "RoughnessMap": "Object:same image",
+      "waited": false,
+      "EmissiveMask": "None",
+      "MetalnessMap": "None",
+      "heartbeats": 0,
+      "ms": 0.11,
+      "ColorMap": "None"
+     },
+     "OnlyColor": {
+      "ok": true,
+      "NormalMap": "None",
+      "RoughnessMap": "None",
+      "waited": false,
+      "EmissiveMask": "None",
+      "MetalnessMap": "None",
+      "heartbeats": 0,
+      "ms": 0.08,
+      "ColorMap": "Object:same image"
+     },
+     "OnlyNormal": {
+      "ok": true,
+      "NormalMap": "Object:same image",
+      "RoughnessMap": "None",
+      "waited": false,
+      "EmissiveMask": "None",
+      "MetalnessMap": "None",
+      "heartbeats": 0,
+      "ms": 0.05,
+      "ColorMap": "None"
+     },
+     "All": {
+      "ok": true,
+      "NormalMap": "Object:same image",
+      "RoughnessMap": "Object:same image",
+      "waited": false,
+      "EmissiveMask": "None",
+      "MetalnessMap": "Object:same image",
+      "heartbeats": 0,
+      "ms": 0.11,
+      "ColorMap": "Object:same image"
+     },
+     "Metal": {
+      "ok": true,
+      "NormalMap": "None",
+      "RoughnessMap": "Object",
+      "waited": false,
+      "EmissiveMask": "None",
+      "MetalnessMap": "Object:same image",
+      "heartbeats": 0,
+      "ms": 0.11,
+      "ColorMap": "Object"
+     }
+    },
+    "edit": true,
+    "steps": {
+     "create_mesh": {
+      "ok": true,
+      "heartbeats": 0,
+      "waited": false,
+      "ms": 0.23
+     }
+    },
+    "running": false,
+    "version": "0.751.0.7511598",
+    "pyramid": [
+     {
+      "asked": "Default",
+      "after_setting_box": {
+       "height": 1,
+       "reads": "Default"
+      },
+      "position": [
+       0,
+       300,
+       0
+      ],
+      "height": 1,
+      "offset": [
+       0,
+       0,
+       0
+      ],
+      "middle": [
+       0,
+       302,
+       0
+      ],
+      "reads": "Default"
+     },
+     {
+      "asked": "Box",
+      "position": [
+       0,
+       300,
+       0
+      ],
+      "height": 4,
+      "offset": [
+       0,
+       0,
+       0
+      ],
+      "middle": [
+       0,
+       302,
+       0
+      ],
+      "reads": "Hull"
+     },
+     {
+      "asked": "Hull",
+      "position": [
+       0,
+       300,
+       0
+      ],
+      "height": 1,
+      "offset": [
+       0,
+       0,
+       0
+      ],
+      "middle": [
+       0,
+       302,
+       0
+      ],
+      "reads": "Hull"
+     },
+     {
+      "asked": "Default",
+      "after_setting_box": {
+       "height": 1,
+       "reads": "Default"
+      },
+      "position": [
+       0,
+       300,
+       0
+      ],
+      "height": 1,
+      "offset": [
+       0,
+       -2,
+       0
+      ],
+      "middle": [
+       0,
+       300,
+       0
+      ],
+      "reads": "Default"
+     },
+     {
+      "asked": "Box",
+      "position": [
+       0,
+       300,
+       0
+      ],
+      "height": 4,
+      "offset": [
+       0,
+       -2,
+       0
+      ],
+      "middle": [
+       0,
+       300,
+       0
+      ],
+      "reads": "Box"
+     },
+     {
+      "asked": "Hull",
+      "position": [
+       0,
+       300,
+       0
+      ],
+      "height": 1,
+      "offset": [
+       0,
+       -2,
+       0
+      ],
+      "middle": [
+       0,
+       300,
+       0
+      ],
+      "reads": "Hull"
+     },
+     {
+      "asked": "Default",
+      "after_setting_box": {
+       "height": 1,
+       "reads": "Default"
+      },
+      "position": [
+       0,
+       300,
+       0
+      ],
+      "height": 1,
+      "offset": [
+       10,
+       0,
+       0
+      ],
+      "middle": [
+       10,
+       302,
+       0
+      ],
+      "reads": "Default"
+     },
+     {
+      "asked": "Box",
+      "position": [
+       0,
+       300,
+       0
+      ],
+      "height": 4,
+      "offset": [
+       10,
+       0,
+       0
+      ],
+      "middle": [
+       10,
+       302,
+       0
+      ],
+      "reads": "Hull"
+     },
+     {
+      "asked": "Hull",
+      "position": [
+       0,
+       300,
+       0
+      ],
+      "height": 1,
+      "offset": [
+       10,
+       0,
+       0
+      ],
+      "middle": [
+       10,
+       302,
+       0
+      ],
+      "reads": "Hull"
+     }
+    ],
+    "mesh": {
+     "vertices": 72,
+     "center": [
+      0,
+      2,
+      0
+     ],
+     "faces": 36,
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "collision": {
+     "Hull": {
+      "ok": true,
+      "waited": true,
+      "upright_hit_y": 4,
+      "mesh_id": "",
+      "ms": 16.6,
+      "heartbeats": 1,
+      "mesh_size": [
+       6,
+       4,
+       2
+      ],
+      "no_collide_hit": false,
+      "gap_hit_y": 4,
+      "content": "Object",
+      "fidelity": "Hull",
+      "size": [
+       6,
+       4,
+       2
+      ]
+     },
+     "PreciseConvexDecomposition": {
+      "ok": true,
+      "waited": true,
+      "upright_hit_y": 4,
+      "mesh_id": "",
+      "ms": 16.45,
+      "heartbeats": 1,
+      "mesh_size": [
+       6,
+       4,
+       2
+      ],
+      "no_collide_hit": false,
+      "gap_hit_y": 1,
+      "content": "Object",
+      "fidelity": "PreciseConvexDecomposition",
+      "size": [
+       6,
+       4,
+       2
+      ]
+     },
+     "Default": {
+      "ok": true,
+      "waited": false,
+      "upright_hit_y": 4,
+      "mesh_id": "",
+      "ms": 12.44,
+      "heartbeats": 0,
+      "mesh_size": [
+       6,
+       4,
+       2
+      ],
+      "no_collide_hit": false,
+      "gap_hit_y": 1,
+      "content": "Object",
+      "fidelity": "Default",
+      "size": [
+       6,
+       4,
+       2
+      ]
+     },
+     "Box": {
+      "ok": true,
+      "waited": false,
+      "upright_hit_y": 4,
+      "mesh_id": "",
+      "ms": 0.31,
+      "heartbeats": 0,
+      "mesh_size": [
+       6,
+       4,
+       2
+      ],
+      "no_collide_hit": false,
+      "gap_hit_y": 4,
+      "content": "Object",
+      "fidelity": "Hull",
+      "size": [
+       6,
+       4,
+       2
+      ]
+     }
+    },
+    "map_from_content": {
+     "MetalnessMap": "Success: AssetService:CreateSurfaceAppearance: MetalnessMap value should be an EditableImage Content",
+     "NormalMap": "Success: AssetService:CreateSurfaceAppearance: NormalMap value should be an EditableImage Content",
+     "RoughnessMap": "Success: AssetService:CreateSurfaceAppearance: RoughnessMap value should be an EditableImage Content",
+     "EmissiveMask": "Success: AssetService:CreateSurfaceAppearance: EmissiveMask value should be an EditableImage Content",
+     "ColorMap": "Success: AssetService:CreateSurfaceAppearance: ColorMap value should be an EditableImage Content"
+    }
+   }
+  },
+  "picture": "1-build.jpg",
+  "picture_lit": "1-build-lit.jpg"
+ }
+}

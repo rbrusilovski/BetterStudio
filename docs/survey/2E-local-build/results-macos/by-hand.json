@@ -1,0 +1,95 @@
+{
+ "step": "by hand",
+ "studio": "0.751.0.7511598",
+ "place": "fixture-run-2e.rbxlx",
+ "os": "darwin",
+ "date": "2026-12-22",
+ "how": "FixtureLab.Awkward was selected, a build with a 13.8 s wait was started, and Edit > Duplicate was pressed in Studio's own menu about 3 s in (by the agent, through computer use). Each row is the place after one more undo.",
+ "early": {
+  "build": {
+   "start": {
+    "recording": true,
+    "t": 83872.85742866667,
+    "transparency": 0
+   },
+   "mode": "early",
+   "after_wait": {
+    "recording": true,
+    "t": 83886.72366625,
+    "transparency": 0
+   },
+   "wait": {
+    "ok": true,
+    "heartbeats": 832,
+    "waited": true,
+    "ms": 13857.97
+   }
+  },
+  "undo_from_newest": [
+   {
+    "copies_of_Awkward": 2,
+    "model_there": true,
+    "next_undo": "Assistant 68"
+   },
+   {
+    "copies_of_Awkward": 2,
+    "model_there": true,
+    "next_undo": "DuplicateSelectionAction"
+   },
+   {
+    "copies_of_Awkward": 1,
+    "model_there": false,
+    "next_undo": "Assistant 67"
+   },
+   {
+    "copies_of_Awkward": 1,
+    "model_there": false,
+    "next_undo": "Assistant 64"
+   }
+  ]
+ },
+ "late": {
+  "build": {
+   "start": {
+    "recording": true,
+    "t": 83898.092733,
+    "transparency": 0
+   },
+   "mode": "late",
+   "after_wait": {
+    "recording": true,
+    "t": 83911.756261375,
+    "transparency": 0
+   },
+   "wait": {
+    "ok": true,
+    "heartbeats": 820,
+    "waited": true,
+    "ms": 13654.42
+   }
+  },
+  "undo_from_newest": [
+   {
+    "copies_of_Awkward": 3,
+    "model_there": true,
+    "next_undo": "Assistant 73"
+   },
+   {
+    "copies_of_Awkward": 3,
+    "model_there": false,
+    "next_undo": "DuplicateSelectionAction"
+   },
+   {
+    "copies_of_Awkward": 2,
+    "model_there": false,
+    "next_undo": "Assistant 72"
+   },
+   {
+    "copies_of_Awkward": 2,
+    "model_there": false,
+    "next_undo": "Assistant 68"
+   }
+  ]
+ },
+ "menu_undo_redo": "A late build of 500 triangles, then Edit > Undo and Edit > Redo from the menu: the model was back with 500 triangles. In a separate try, one Edit > Undo removed the model and kept the duplicate. Running any execute_luau call after an undo, even one that only reads, emptied Redo."
+}
