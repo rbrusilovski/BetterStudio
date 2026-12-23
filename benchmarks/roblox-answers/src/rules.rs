@@ -436,11 +436,15 @@ impl Link<'_> {
     }
 }
 
+/// The links in a text, in order. One ends where the next begins, so no two share a part.
 fn links(text: &str) -> Vec<Link<'_>> {
-    text.match_indices("https://")
+    const START: &str = "https://";
+    text.match_indices(START)
         .map(|(start, _)| {
             let ends = |c: char| c.is_whitespace() || "\"'`<>()[]{}|\\".contains(c);
-            let link = &text[start..];
+            let next = text[start + START.len()..].find(START);
+            let end = next.map_or(text.len(), |next| start + START.len() + next);
+            let link = &text[start..end];
             let link = &link[..link.find(ends).unwrap_or(link.len())];
             let link = link.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_']);
             Link {

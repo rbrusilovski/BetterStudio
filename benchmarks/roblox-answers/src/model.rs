@@ -2,7 +2,6 @@
 //! the user's settings, a clean environment and an empty folder to start in, so the only thing that
 //! differs between the two sides is the lookup.
 
-use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -326,7 +325,7 @@ impl ClaudeCode {
             for part in piece.split_inclusive(|&b| b == b'\n') {
                 line.extend_from_slice(part);
                 if part.ends_with(b"\n") {
-                    if let Ok(event) = serde_json::from_slice(&line) {
+                    if let Some(event) = event(&String::from_utf8_lossy(&line)) {
                         replies.see(&event);
                     }
                     line.clear();
@@ -336,17 +335,9 @@ impl ClaudeCode {
                 seen.ask("reply_broke_off");
             }
         };
-        let finished = process::run_watched(command, limits(LIMIT), &stop, watch).map_err(|e| {
-            let message = format!("can't start {}: {e}", self.program.display());
-            match e.kind() {
-                ErrorKind::NotFound | ErrorKind::PermissionDenied => unasked(message),
-                // It may have run for a moment.
-                _ => Failed {
-                    message,
-                    cost_usd: None,
-                },
-            }
-        })?;
+        let finished = process::run_watched(command, limits(LIMIT), &stop, watch)
+            // An error means that it never ran.
+            .map_err(|e| unasked(format!("can't start {}: {e}", self.program.display())))?;
         let output = String::from_utf8_lossy(&finished.stdout).into_owned();
         let cost_usd = reported(&events(&output)).filter(|&cost| cost > most_usd);
         let lost = |message: String| Failed { message, cost_usd };
@@ -415,10 +406,40 @@ impl Replies {
 
 /// The events in what Claude Code wrote.
 fn events(output: &str) -> Vec<Value> {
-    output
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect()
+    output.lines().filter_map(event).collect()
+}
+
+/// One line of it. A model can write half of a character that JSON spells in two halves. That mustn't
+/// hide the rest of the line, such as what the call cost, so such a half becomes the sign for a
+/// character that can't be shown.
+fn event(line: &str) -> Option<Value> {
+    if let Ok(event) = serde_json::from_str(line) {
+        return Some(event);
+    }
+    let half = |text: &str| {
+        let digits = text.strip_prefix("\\u")?.get(..4)?;
+        u16::from_str_radix(digits, 16).ok()
+    };
+    let mut whole = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find('\\') {
+        whole.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let second = || rest.get(6..).and_then(half);
+        let length = match half(rest) {
+            Some(0xd800..=0xdbff) if matches!(second(), Some(0xdc00..=0xdfff)) => 12,
+            Some(0xd800..=0xdfff) => {
+                whole.push_str("\\ufffd");
+                rest = &rest[6..];
+                continue;
+            }
+            // The backslash and the character after it.
+            _ => 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
+        };
+        whole.push_str(&rest[..length]);
+        rest = &rest[length..];
+    }
+    serde_json::from_str(&(whole + rest)).ok()
 }
 
 /// The most that Claude Code says the call cost. Each result counts from the call's start, and a

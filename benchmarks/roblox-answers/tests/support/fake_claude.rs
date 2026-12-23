@@ -88,13 +88,14 @@ fn main() {
     if let Some((how, cost)) = mode.strip_prefix("ends ").and_then(|m| m.rsplit_once(' ')) {
         let mut result = json!({"type": "result", "subtype": "success", "is_error": false,
             "total_cost_usd": cost.parse::<f64>().unwrap(), "structured_output": reply});
-        ends(how, &mut result);
-        println!("{result}");
-        match how {
-            "late reply" => whole_reply(),
-            // It is still running when the program ends it.
-            "stopped" => std::thread::sleep(std::time::Duration::from_secs(60)),
-            _ => {}
+        let mut said = ends(how, &mut result).into_bytes();
+        if how == "not text" {
+            said.extend(b"\xff\n");
+        }
+        // All at once, so that it is there even if the program stops this one right away.
+        std::io::stdout().write_all(&said).unwrap();
+        if how == "stopped" {
+            std::thread::sleep(std::time::Duration::from_secs(60));
         }
         return;
     }
@@ -126,31 +127,31 @@ fn main() {
     }
 }
 
-fn asks() {
-    println!(
-        "{}",
-        json!({"type": "system", "subtype": "status", "status": "requesting"})
-    );
+fn asks() -> Value {
+    json!({"type": "system", "subtype": "status", "status": "requesting"})
 }
 
-fn part(event: &Value) {
-    println!("{}", json!({"type": "stream_event", "event": event}));
+fn part(event: Value) -> Value {
+    json!({"type": "stream_event", "event": event})
 }
 
-fn whole_reply() {
-    asks();
-    part(&json!({"type": "message_start"}));
-    part(&json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}));
-    part(&json!({"type": "message_stop"}));
+fn whole_reply() -> [Value; 4] {
+    [
+        asks(),
+        part(json!({"type": "message_start"})),
+        part(json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}})),
+        part(json!({"type": "message_stop"})),
+    ]
 }
 
-/// Writes the replies of a call that ends in this way, and changes its result to fit.
-fn ends(how: &str, result: &mut Value) {
+/// What a call that ends in this way writes, with its result changed to fit.
+fn ends(how: &str, result: &mut Value) -> String {
+    let mut events = Vec::new();
     if !["no reply", "turned away", "timed out"].contains(&how) {
-        whole_reply();
+        events.extend(whole_reply());
     }
     match how {
-        "well" | "late reply" | "no reply" => {}
+        "well" | "late reply" | "no reply" | "not text" => {}
         "at its limit" => {
             result["subtype"] = json!("error_max_budget_usd");
             result["is_error"] = json!(true);
@@ -162,19 +163,23 @@ fn ends(how: &str, result: &mut Value) {
         "error" => result["is_error"] = json!(true),
         "service error" => result["terminal_reason"] = json!("api_error"),
         "own error" => result["subtype"] = json!("error_during_execution"),
-        "still asking" => asks(),
+        "still asking" => events.push(asks()),
         "broke off" | "stopped" | "never ended" => {
-            asks();
-            part(&json!({"type": "message_start"}));
+            events.extend([asks(), part(json!({"type": "message_start"}))]);
             if how != "never ended" {
-                part(&json!({"type": "message_stop"}));
+                events.push(part(json!({"type": "message_stop"})));
             }
         }
         "turned away" | "timed out" => {
-            asks();
+            events.push(asks());
             result["is_error"] = json!(true);
             result["api_error_status"] = json!(if how == "timed out" { 504 } else { 529 });
         }
         _ => panic!("no such end: {how}"),
     }
+    events.push(result.clone());
+    if how == "late reply" {
+        events.extend(whole_reply());
+    }
+    events.iter().map(|event| format!("{event}\n")).collect()
 }

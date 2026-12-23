@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use betterstudio_protocol::digest::sha256_hex;
 use betterstudio_roblox_answers::marker;
 use betterstudio_roblox_answers::model::{
-    Failed, Lookup, MOST_CALL_USD, Model, Reply, Request, Settings, most_usd, read_stream,
+    ClaudeCode, Failed, Lookup, MOST_CALL_USD, Model, Reply, Request, Settings, most_usd,
+    read_stream,
 };
 use betterstudio_roblox_answers::rules::{
     ANSWER_RULES, Answer, MARKER_RULES, Status, answer_request, blind, digest, marker_request,
@@ -633,6 +634,154 @@ fn covering_traces_leaves_the_answer_alone() {
     );
     let text = "mcp__look__find is on https://create.roblox.com/docs/studio/mcp";
     assert_eq!(blind(&about, text, &["mcp__look__find".to_owned()]), text);
+}
+
+/// Links that touch are each covered, and nothing is lost between them.
+#[test]
+fn links_that_touch_are_each_covered() {
+    let q = question(
+        json!({"id": "q001", "kind": "exact", "ask": "a?", "must_say": ["one"],
+        "sources": [PAGE]}),
+    );
+    let link = "https://create.roblox.com/docs/studio/mcp";
+    let name = "roblox/creator-docs:studio/mcp";
+    for shape in [
+        "L#a,L#b", "L?L", "LL", "L,L", "L#aL", "L", " L", "L\n", "(L)(L)", "[L](L)", "L?a=L#b",
+    ] {
+        let text = shape.replace('L', link);
+        assert_eq!(blind(&q, &text, &[]), shape.replace('L', name), "{shape}");
+    }
+    let inside = format!("https://example.com/see/{link}#a");
+    assert_eq!(
+        blind(&q, &inside, &[]),
+        format!("https://example.com/see/{name}#a")
+    );
+}
+
+/// Whatever an answer says, it can be marked.
+#[test]
+fn no_answer_text_stops_the_marking() {
+    let pieces = [
+        "https://create.roblox.com/docs/studio/mcp",
+        "https://github.com/Roblox/creator-docs/blob/aaa1111/content/en-us/studio/mcp.md",
+        "https://luau.org/types",
+        "https://example.com/",
+        "https://",
+        "http",
+        "#a",
+        "?b=",
+        ",",
+        ".",
+        "/",
+        " ",
+        "\n",
+        "\n\n",
+        "\r\n",
+        "\t",
+        "    ",
+        "`",
+        "``",
+        "```",
+        "~~~",
+        "\"",
+        "'",
+        "\\",
+        "[[",
+        "]]",
+        "[",
+        "](",
+        ")",
+        "<",
+        ">",
+        "- ",
+        "1. ",
+        "%",
+        "@",
+        "*",
+        "\u{e9}",
+        "\u{1f600}",
+        "\u{a0}",
+        "\u{feff}",
+        "\u{130}",
+        "\0",
+        "one",
+        "mcp__look__find",
+    ];
+    let tools = ["mcp__look__find".to_owned()];
+    let q = question(
+        json!({"id": "q001", "kind": "exact", "ask": "a?", "must_say": ["one"],
+        "sources": [PAGE]}),
+    );
+    // Always the same numbers, so a failure can be repeated.
+    let mut seed = 1u64;
+    let mut next = |below: usize| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % below
+    };
+    for _ in 0..30_000 {
+        let mut some = || -> String {
+            let many = 1 + next(9);
+            (0..many).map(|_| pieces[next(pieces.len())]).collect()
+        };
+        let answer = Answer {
+            status: Status::Answered,
+            answer: some(),
+            sources: vec![some()],
+        };
+        let quote = some();
+        let marked = std::panic::catch_unwind(|| {
+            let _ = judge(&q, &answer, &tools, |_, read| {
+                let claim = json!({"claim": 1, "says": true, "quote": quote});
+                Ok(Some(read(&json!({ "marks": [claim] }))))
+            });
+        });
+        assert!(marked.is_ok(), "{answer:?}");
+    }
+}
+
+/// A program that can't be started never ran, so it cost nothing.
+#[test]
+fn a_call_that_never_started_costs_nothing() {
+    let program = std::env::current_exe().unwrap();
+    // No program can be given such a text, and that isn't "not found".
+    for (program, prompt) in [(program, "a\0b"), (PathBuf::from("no-such-program"), "a")] {
+        let request = Request {
+            prompt: prompt.to_owned(),
+            ..Request::default()
+        };
+        let failed = ClaudeCode { program }
+            .call(&settings(), &request, None)
+            .unwrap_err();
+        assert_eq!(failed.cost_usd, Some(0.0));
+        assert!(failed.message.contains("can't start"), "{}", failed.message);
+    }
+}
+
+/// Half of a character doesn't hide what the call cost, and the rest of the reply stays as it is.
+#[test]
+fn half_a_character_doesnt_hide_the_cost() {
+    let say = |cost: f64, text: &str| {
+        let whole = stream(|events| {
+            events[2]["total_cost_usd"] = json!(cost);
+            events[2]["structured_output"] = json!({"a": "TEXT"});
+        });
+        let look = lookup();
+        read_stream(&whole.replace("TEXT", text), &settings(), Some(&look), 1.0).unwrap()
+    };
+    let half = r"\ud83d";
+    for (text, read) in [
+        (r"\ud83d", "\u{fffd}"),
+        (r"\ude00 x", "\u{fffd} x"),
+        (r"\ud83d\ud83d\ude00", "\u{fffd}\u{1f600}"),
+        (r"\\ud83d \ud83d\n", "\\ud83d \u{fffd}\n"),
+    ] {
+        let reply = say(40.0, text);
+        assert_eq!(reply.cost_usd, Some(40.0));
+        assert_eq!(reply.value["a"], read, "{text}");
+    }
+    assert_eq!(say(0.25, half).cost_usd, Some(0.25));
 }
 
 /// The sign that would make Claude Code attach a file never reaches it as a sign.
@@ -1570,6 +1719,21 @@ fn a_cost_counts_only_when_it_is_all_of_it() {
 
     // Turned away, or never sent: it cost what Claude Code says.
     assert_eq!(cost(&[asks()], turned_away.clone()), Some(0.0));
+    for (status, known) in [
+        (400, Some(0.0)),
+        (401, Some(0.0)),
+        (429, Some(0.0)),
+        // The model may have been at work.
+        (408, None),
+        (500, None),
+        (502, None),
+        (503, None),
+        (504, None),
+    ] {
+        let mut end = error.clone();
+        end["api_error_status"] = json!(status);
+        assert_eq!(cost(&[asks()], end), known, "{status}");
+    }
     for code in ["ECONNREFUSED", "ENOTFOUND"] {
         assert_eq!(cost(&[asks(), connection(code)], error.clone()), Some(0.0));
     }

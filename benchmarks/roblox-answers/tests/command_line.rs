@@ -213,6 +213,7 @@ fn however_a_call_ends_enough_is_counted() {
         ("still asking", false, false),
         ("no reply", false, false),
         ("late reply", false, false),
+        ("not text", false, false),
     ];
     let (set, known) = (practice("questions.json"), practice("known-answers.json"));
     for (how, zero, half) in ends {
