@@ -22,9 +22,39 @@ struct Camera {
     height: f64,
 }
 
+/// A choice between forms, as `studio.capture`'s camera will be.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[allow(dead_code)]
+enum Aim {
+    /// From a point.
+    From {
+        point: Camera,
+        #[serde(default)]
+        zoom: Option<u8>,
+    },
+    /// Along an axis.
+    Along { axis: Axis },
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Axis {
+    /// Up.
+    Y,
+    /// Ahead.
+    Z,
+}
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct Input {
+    #[allow(dead_code)]
+    aim: Option<Aim>,
+    #[allow(dead_code)]
+    points: Vec<Camera>,
+    /// How long to work without looking at the clock.
+    work_ms: u64,
     file: Option<String>,
     letters: usize,
     camera: Option<Camera>,
@@ -37,7 +67,7 @@ struct Answer {
 }
 
 /// Answers with as many letters as asked, and counts how often it really ran.
-struct Letters(Arc<AtomicUsize>);
+struct Letters(Arc<AtomicUsize>, ToolInfo);
 
 fn info() -> ToolInfo {
     ToolInfo {
@@ -58,7 +88,7 @@ impl Tool for Letters {
     type Output = Answer;
 
     fn info(&self) -> ToolInfo {
-        info()
+        self.1.clone()
     }
 
     fn check(&self, input: &Input) -> Result<(), OperationError> {
@@ -75,6 +105,7 @@ impl Tool for Letters {
     fn run(&self, run: &ToolRun<'_>, input: Input) -> Result<Answer, OperationError> {
         self.0.fetch_add(1, Ordering::SeqCst);
         assert_eq!(run.files().len(), usize::from(input.file.is_some()));
+        std::thread::sleep(Duration::from_millis(input.work_ms));
         for _ in 0..input.warnings {
             run.warn(&"\u{1}é".repeat(5000));
         }
@@ -97,6 +128,10 @@ impl World {
     }
 
     fn scoped(scope: Vec<ResourceRef>) -> Self {
+        Self::with(scope, info())
+    }
+
+    fn with(scope: Vec<ResourceRef>, info: ToolInfo) -> Self {
         // `src/main.luau` in it is 8 bytes.
         let (dir, project) = project(AccessLevel::ReadOnly);
         let sessions = Arc::new(SessionTable::new());
@@ -105,7 +140,7 @@ impl World {
             .unwrap();
         let ran = Arc::new(AtomicUsize::new(0));
         let mut registry = Registry::new();
-        registry.add_tool(Letters(Arc::clone(&ran)));
+        registry.add_tool(Letters(Arc::clone(&ran), info));
         Self {
             dir,
             session,
@@ -181,50 +216,257 @@ fn a_tool_says_what_it_needs_changes_and_may_use() {
     }
 }
 
+/// A tool with this description and input, which never runs.
+struct Said<I>(ToolInfo, std::marker::PhantomData<fn() -> I>);
+
+impl<I: serde::de::DeserializeOwned + JsonSchema + 'static> Tool for Said<I> {
+    type Input = I;
+    type Output = Answer;
+    fn info(&self) -> ToolInfo {
+        self.0.clone()
+    }
+    fn run(&self, _: &ToolRun<'_>, _: I) -> Result<Answer, OperationError> {
+        unreachable!()
+    }
+}
+
+/// Why the daemon wouldn't start with this tool.
+fn unfit<I: serde::de::DeserializeOwned + JsonSchema + 'static>(info: ToolInfo) -> String {
+    let add = || Registry::new().add_tool(Said::<I>(info, std::marker::PhantomData));
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(add)).unwrap_err();
+    panic.downcast_ref::<String>().unwrap().clone()
+}
+
 #[test]
-#[should_panic(expected = "1 to 120 seconds")]
-fn no_tool_may_take_longer_than_two_minutes() {
-    struct Slow;
-    impl Tool for Slow {
-        type Input = Input;
-        type Output = Answer;
-        fn info(&self) -> ToolInfo {
+fn a_tool_that_describes_itself_wrongly_is_never_offered() {
+    const NAME: &[(&str, &str)] = &[("Bad Name!", "It.")];
+    const TWICE: &[(&str, &str)] = &[("disk", "It."), ("disk", "It again.")];
+    const OURS: &[(&str, &str)] = &[(SAVED_ANSWERS, "It.")];
+    const SILENT: &[(&str, &str)] = &[("disk", " ")];
+    let cases = [
+        (
             ToolInfo {
                 time_seconds: 121,
                 ..info()
-            }
-        }
-        fn run(&self, _: &ToolRun<'_>, _: Input) -> Result<Answer, OperationError> {
-            unreachable!()
-        }
+            },
+            "1 to 120 seconds",
+        ),
+        (
+            ToolInfo {
+                time_seconds: 0,
+                ..info()
+            },
+            "1 to 120 seconds",
+        ),
+        (
+            ToolInfo {
+                file_bytes: Some(0),
+                ..info()
+            },
+            "file_bytes",
+        ),
+        (
+            ToolInfo {
+                description: "",
+                ..info()
+            },
+            "a description",
+        ),
+        (
+            ToolInfo {
+                needs: NAME,
+                ..info()
+            },
+            "isn't snake_case",
+        ),
+        (
+            ToolInfo {
+                needs: TWICE,
+                ..info()
+            },
+            "given twice",
+        ),
+        (
+            ToolInfo {
+                changes: OURS,
+                ..info()
+            },
+            "given twice",
+        ),
+        (
+            ToolInfo {
+                changes: SILENT,
+                ..info()
+            },
+            "needs a description",
+        ),
+    ];
+    for (info, why) in cases {
+        let said = unfit::<Input>(info);
+        assert!(said.contains(why), "{why}: {said}");
     }
-    Registry::new().add_tool(Slow);
+}
+
+/// serde ignores a misspelled field in a type that doesn't refuse it, so such a type is refused.
+#[test]
+fn every_type_in_an_input_refuses_unknown_fields() {
+    #[derive(Deserialize, JsonSchema)]
+    #[allow(dead_code)]
+    struct Loose {
+        height: f64,
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(tag = "kind")]
+    #[allow(dead_code)]
+    enum LooseChoice {
+        One { height: f64 },
+    }
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Holds<T> {
+        inner: Vec<Option<T>>,
+    }
+    for said in [
+        unfit::<Holds<Loose>>(info()),
+        unfit::<Holds<LooseChoice>>(info()),
+    ] {
+        assert!(said.contains("deny_unknown_fields"), "{said}");
+    }
 }
 
 #[test]
 fn input_that_doesnt_fit_is_refused_by_field() {
     let world = World::new();
+    let aim = |aim: Value| json!({ "aim": aim });
     for (input, field, reason) in [
-        (json!({ "leters": 1 }), "leters", "unknown field"),
-        (json!({ "letters": "many" }), "letters", "invalid type"),
-        (json!({ "letters": -1 }), "letters", "invalid value"),
+        (json!({ "leters": 1 }), "leters", "unknown_field"),
+        (json!({ "letters": "many" }), "letters", "wrong_type"),
+        (json!({ "letters": 1.5 }), "letters", "wrong_type"),
+        (json!({ "letters": -1 }), "letters", "bad_value"),
         (json!({ "letters": 13 }), "letters", "bad_value"),
-        (json!({ "camera": {} }), "camera.height", "missing field"),
+        (json!({ "camera": {} }), "camera.height", "missing"),
         (
             json!({ "camera": { "height": 1, "tilt": 2 } }),
             "camera.tilt",
-            "unknown field",
+            "unknown_field",
         ),
         (
             json!({ "camera": { "height": "secret" } }),
             "camera.height",
-            "invalid type",
+            "wrong_type",
+        ),
+        // serde would take a list for an object.
+        (json!({ "camera": [1.0] }), "camera", "wrong_type"),
+        (
+            json!({ "points": [{ "height": 1 }, { "heigth": 2 }] }),
+            "points[1].heigth",
+            "unknown_field",
+        ),
+        // Inside a choice, serde can't say which field it is.
+        (aim(json!({})), "aim.kind", "missing"),
+        (aim(json!({ "kind": "secret" })), "aim.kind", "bad_value"),
+        (aim(json!([])), "aim", "wrong_type"),
+        (aim(json!({ "kind": "from" })), "aim.point", "missing"),
+        (
+            aim(json!({ "kind": "from", "point": { "height": true } })),
+            "aim.point.height",
+            "wrong_type",
+        ),
+        (
+            aim(json!({ "kind": "from", "point": { "height": 1 }, "zoom": 256 })),
+            "aim.zoom",
+            "bad_value",
+        ),
+        (
+            aim(json!({ "kind": "along", "axis": "secret" })),
+            "aim.axis",
+            "bad_value",
+        ),
+        (
+            aim(json!({ "kind": "along", "axis": "y", "zoom": 1 })),
+            "aim.zoom",
+            "unknown_field",
         ),
     ] {
         let result = world.run(input);
         world.refused(&result, InvalidRequest, field, reason);
-        assert!(!result.errors[0].message.contains("secret"));
+        let message = &result.errors[0].message;
+        assert!(!message.contains("secret"), "{message}");
+        assert!(!message.contains("details"), "it says it itself: {message}");
     }
+    for fine in [
+        aim(Value::Null),
+        aim(json!({ "kind": "from", "point": { "height": 1.5 }, "zoom": null })),
+        aim(json!({ "kind": "along", "axis": "z" })),
+        json!({ "points": [], "camera": { "height": 3 } }),
+    ] {
+        let result = world.run(fine);
+        assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    }
+}
+
+/// How `result` ended badly: its code and `details.reason`.
+fn failed(result: &OperationResult) -> (ErrorCode, &str) {
+    assert_eq!(result.status, Status::Failed, "{result:#?}");
+    assert!(result.output.is_none(), "{result:#?}");
+    let error = &result.errors[0];
+    let reason = error.details.as_ref().unwrap()["reason"].as_str();
+    (error.code, reason.unwrap())
+}
+
+#[test]
+fn work_that_ends_after_the_limit_is_never_a_success() {
+    let world = World::with(
+        vec![],
+        ToolInfo {
+            time_seconds: 1,
+            ..info()
+        },
+    );
+    let late = world.run(json!({ "work_ms": 1200, "letters": 100_000 }));
+    assert_eq!(failed(&late), (ErrorCode::Timeout, "time_limit"));
+    let answers = world.dir.path().join(".betterstudio/answers");
+    assert!(!answers.exists(), "a late answer isn't saved either");
+    let in_time = world.run(json!({ "work_ms": 10 }));
+    assert_eq!(in_time.status, Status::Succeeded, "{in_time:#?}");
+}
+
+#[test]
+fn one_run_too_many_is_refused_until_another_ends() {
+    let world = World::new();
+    std::thread::scope(|scope| {
+        for _ in 0..MOST_RUNS {
+            scope.spawn(|| world.run(json!({ "work_ms": 1500 })));
+        }
+        while world.ran.load(Ordering::SeqCst) < MOST_RUNS {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let refused = world.run(json!({}));
+        let expected = (ErrorCode::CapabilityUnavailable, "too_many_runs");
+        assert_eq!(failed(&refused), expected);
+        assert!(refused.errors[0].retriable);
+    });
+    let after = world.run(json!({}));
+    assert_eq!(after.status, Status::Succeeded, "{after:#?}");
+}
+
+#[test]
+fn a_tool_that_forgot_its_file_limit_breaks_without_a_crash() {
+    let info = ToolInfo {
+        file_bytes: None,
+        ..info()
+    };
+    let result = World::with(vec![], info).run(json!({ "file": "src/main.luau" }));
+    assert_eq!(failed(&result), (ErrorCode::Internal, "no_file_limit"));
+}
+
+#[test]
+fn an_answer_far_too_big_to_save_isnt_saved() {
+    let world = World::new();
+    let result = world.run(json!({ "letters": answer::MOST_SAVED }));
+    assert_eq!(failed(&result), (ErrorCode::Internal, "not_saved"));
+    assert!(!world.dir.path().join(".betterstudio/answers").exists());
 }
 
 #[test]
@@ -345,7 +587,7 @@ fn a_refusal_that_quotes_a_huge_input_still_fits() {
     let result = world.run(json!({ "file": path }));
     assert_eq!(result.errors[0].code, PathOutsideProject);
     let result = world.run(json!({ "letters": huge }));
-    world.refused(&result, InvalidRequest, "letters", "invalid type");
+    world.refused(&result, InvalidRequest, "letters", "wrong_type");
     let result = world.run(json!({ huge.as_str(): 1 }));
     assert_eq!(result.errors[0].code, InvalidRequest);
 }

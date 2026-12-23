@@ -12,6 +12,7 @@
 //! (`setsid`, `setpgid`), and then it isn't found. The programs run here are BetterStudio's own
 //! choice, and none of them does that. On Windows nothing can leave the job.
 
+use std::ffi::OsString;
 use std::io::{self, Read};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -61,6 +62,10 @@ pub enum Ended {
     TimedOut,
     /// It wrote more to stdout than it may, so it was stopped.
     TooMuchOutput,
+    /// It ran, but how it ended or all it wrote to stdout couldn't be learned, so there is no
+    /// result to rely on. Something that isn't in its group holds its stdout open: a program that
+    /// left the group or, rarely on macOS, one this process started elsewhere at the same instant.
+    Lost,
 }
 
 /// A program that has ended.
@@ -68,7 +73,8 @@ pub enum Ended {
 pub struct Finished {
     /// How it ended.
     pub ended: Ended,
-    /// What it wrote to stdout, up to the limit.
+    /// What it wrote to stdout, up to the limit. All of it when it [exited](Ended::Exited); it can
+    /// be empty when it was stopped or its output was lost.
     pub stdout: Vec<u8>,
     /// The last 8 KiB of what it wrote to stderr.
     pub stderr: Vec<u8>,
@@ -80,7 +86,12 @@ pub struct Finished {
 /// Runs `command` until it exits or reaches a limit, then kills whatever it left running. Its
 /// stdin is empty, and its stdout and stderr are captured. Returns by `limits.ends` plus
 /// [`STOP_TIME`]. An error means the program never started.
+///
+/// Of this process's environment it gets only the variables in [`PASSED_ON`], because the rest can
+/// hold secrets such as tokens. `command`'s own `env` calls count on top of that. Unless `command`
+/// sets one, it runs in the system's folder, not in whatever folder this process was started in.
 pub fn run(mut command: Command, limits: Limits) -> io::Result<Finished> {
+    clean_start(&mut command);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -97,7 +108,9 @@ pub fn run(mut command: Command, limits: Limits) -> io::Result<Finished> {
         if too_much.try_recv().is_ok() {
             break Ended::TooMuchOutput;
         }
-        let status = group.child().try_wait()?;
+        let Ok(status) = group.child().try_wait() else {
+            break Ended::Lost;
+        };
         if Instant::now() >= limits.ends {
             break status
                 .filter(ExitStatus::success)
@@ -120,6 +133,7 @@ pub fn run(mut command: Command, limits: Limits) -> io::Result<Finished> {
     // It may have exited between writing too much and being seen to.
     let ended = match ended {
         Ended::Exited(_) if too_much.try_recv().is_ok() => Ended::TooMuchOutput,
+        Ended::Exited(status) if status.success() && stdout.is_none() => Ended::Lost,
         ended => ended,
     };
     Ok(Finished {
@@ -128,6 +142,72 @@ pub fn run(mut command: Command, limits: Limits) -> io::Result<Finished> {
         stdout: stdout.unwrap_or_default(),
         stderr: stderr.unwrap_or_default(),
     })
+}
+
+/// The environment variables a program gets from this process: what programs need to find their own
+/// files and folders and to show text. Compared without case on Windows.
+pub const PASSED_ON: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    // Windows.
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "ComSpec",
+    "PATHEXT",
+    "USERNAME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ProgramData",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "CommonProgramFiles",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+];
+
+fn clean_start(command: &mut Command) {
+    let own = command.get_envs();
+    let own: Vec<(OsString, Option<OsString>)> = own
+        .map(|(name, value)| (name.to_owned(), value.map(ToOwned::to_owned)))
+        .collect();
+    command.env_clear();
+    command.envs(std::env::vars_os().filter(|(name, _)| {
+        PASSED_ON.iter().any(|passed| {
+            if cfg!(windows) {
+                name.eq_ignore_ascii_case(passed)
+            } else {
+                name == passed
+            }
+        })
+    }));
+    for (name, value) in own {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    if command.get_current_dir().is_none() {
+        if cfg!(windows) {
+            if let Some(system) = std::env::var_os("SystemRoot") {
+                command.current_dir(system);
+            }
+        } else {
+            command.current_dir("/");
+        }
+    }
 }
 
 /// Reads `from` to its end on a thread, keeping at most `most` bytes. The second channel hears

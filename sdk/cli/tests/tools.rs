@@ -69,17 +69,28 @@ impl World {
     }
 }
 
-/// How a run ended, told from its envelope alone, as `toolkit/README.md` says.
-fn ending(envelope: &Value) -> &'static str {
-    match (
-        envelope["status"].as_str().unwrap(),
-        envelope["errors"][0]["code"].as_str(),
-    ) {
-        ("succeeded", None) => "finished",
-        ("failed", Some("timeout")) => "timed out",
-        ("failed", Some("internal")) => "broke",
-        ("failed", Some(_)) => "refused",
-        other => panic!("{other:?}"),
+/// How a run ended, told from what a front door gave alone, as `toolkit/README.md` says.
+fn ending(given: &Value) -> &'static str {
+    // A front door that got no envelope gives an object with its one error.
+    let error = &given["errors"][0]["code"];
+    let error = error.as_str().or(given["error"]["code"].as_str());
+    match (given["status"].as_str(), error) {
+        (Some("succeeded"), None) => "finished",
+        (Some("failed"), Some("timeout")) => "timed out",
+        (Some("failed"), Some("internal")) => "broke",
+        (
+            Some("failed"),
+            Some(
+                "invalid_request"
+                | "path_outside_project"
+                | "permission_denied"
+                | "approval_required"
+                | "capability_unavailable"
+                | "unknown_operation"
+                | "unsupported_version",
+            ),
+        ) => "refused",
+        _ => "not known",
     }
 }
 
@@ -107,7 +118,7 @@ fn tools_are_listed_and_described_on_both_sides() {
         "stubborn_program: The test's own program.",
         "test_pids: The program writes its process IDs to a file.",
         "saved_answers:",
-        "at most 3 s; files up to 1000 bytes; answers up to 32768 bytes",
+        "3 s to finish; files up to 1000 bytes; answers up to 32768 bytes",
         "input schema:",
         "output schema:",
     ] {
@@ -137,7 +148,7 @@ fn tools_are_listed_and_described_on_both_sides() {
             "test.tool (version 7)",
             "stubborn_program",
             "saved_answers",
-            "at most 3 s",
+            "3 s to finish",
         ] {
             assert!(description.contains(said), "{said}: {description}");
         }
@@ -182,7 +193,7 @@ fn both_sides_give_the_same_answer_and_say_how_it_ended() {
             2,
             "`file` names a file of 1001 bytes",
         ),
-        (json!({ "mode": "crash" }), "broke", 1, "failed (exit"),
+        (json!({ "mode": "crash" }), "broke", 1, "it broke"),
         (json!({ "mode": "hang" }), "timed out", 1, "3 s limit"),
         (
             json!({ "mode": "say", "letters": 500_000 }),
@@ -262,6 +273,82 @@ fn both_sides_give_the_same_answer_and_say_how_it_ended() {
     );
 }
 
+/// Programs are stopped at the limit; a tool's own work in the daemon can't be. It still never
+/// comes back as finished, and nobody waits for it for long.
+#[test]
+fn a_tool_that_works_past_its_limit_is_timed_out() {
+    let world = World::new();
+    let _daemon = Foreground::start(&world.env);
+    // The first ends by itself a little late, the second long after anyone waits.
+    for seconds in [4, 20] {
+        let started = Instant::now();
+        let run = world.run(&json!({ "mode": "work", "seconds": seconds }));
+        let took = started.elapsed();
+        assert_eq!(run.code, 1, "{run:?}");
+        assert_eq!(ending(&run.json()), "timed out", "{run:?}");
+        let slack = Duration::from_secs(3);
+        assert!(took < LIMIT + GONE_WITHIN + slack, "{seconds}: {took:?}");
+    }
+    let next = world.run(&json!({ "mode": "say", "letters": 1 }));
+    assert_eq!(ending(&next.json()), "finished", "{next:?}");
+}
+
+/// What a program left behind where nothing finds it: an answer that may be cut short is no answer,
+/// and a whole one says that something may still run, whatever else there is to say.
+#[cfg(unix)]
+#[test]
+fn a_program_that_leaves_its_group_is_reported() {
+    let world = World::new();
+    let _daemon = Foreground::start(&world.env);
+    let lost = world.run(&json!({ "mode": "escape" }));
+    assert_eq!(lost.code, 1, "{lost:?}");
+    let lost = lost.json();
+    assert_eq!(ending(&lost), "broke", "{lost}");
+    let details = &lost["errors"][0]["details"];
+    assert_eq!(details["reason"], "result_lost");
+    assert_eq!(details["all_gone"], false);
+
+    let whole = world.run(&json!({ "mode": "escape_quietly", "warnings": 30 }));
+    let whole = whole.json();
+    assert_eq!(whole["output"]["answer"]["said"], "whole", "{whole}");
+    let first = whole["warnings"][0]["message"].as_str().unwrap();
+    assert!(first.contains("may still be running"), "{whole}");
+}
+
+/// Spec §13.3 writes `--input request.json`.
+#[test]
+fn the_input_can_be_a_file() {
+    let world = World::new();
+    let _daemon = Foreground::start(&world.env);
+    let file = world.env.base().join("my request é.json");
+    std::fs::write(&file, r#"{"mode":"say","letters":3}"#).unwrap();
+    let file = file.to_str().unwrap();
+    for input in [file, &format!("@{file}")] {
+        let run = world.env.cli(&world.args(input, &[]));
+        assert_eq!(run.code, 0, "{run:?}");
+        assert!(run.stdout.contains("xxx"), "{run:?}");
+        assert!(!run.stdout.contains("--write"), "it has none: {run:?}");
+    }
+    let run = world.env.cli(&world.args("no-such-file.json", &["--json"]));
+    assert_eq!(run.code, 2, "{run:?}");
+}
+
+/// What ships until the first real tool: nothing is wrong with the daemon, and nothing says so.
+#[test]
+fn a_daemon_without_tools_says_so() {
+    let env = Env::new();
+    let project = project(AccessLevel::ReadOnly);
+    let _daemon = Foreground::start(&env);
+    let list = env.cli(&["tool", "list"]);
+    assert_eq!(list.code, 0, "{list:?}");
+    assert!(list.stdout.contains("no tools"), "{list:?}");
+    runtime().block_on(async {
+        let mcp = env.mcp(project.path(), &[]).await;
+        assert!(mcp.tools().await.iter().all(|tool| tool.name != "tools"));
+        mcp.close().await;
+    });
+}
+
 /// The daemon's death is the one ending it can't clean up after itself.
 #[test]
 fn a_killed_daemon_leaves_no_program_running() {
@@ -270,18 +357,18 @@ fn a_killed_daemon_leaves_no_program_running() {
     std::thread::scope(|scope| {
         let running = scope.spawn(|| world.run(&json!({ "mode": "hang" })));
         let pids = world.pids();
-        let started = Instant::now();
         assert!(pids.iter().all(|pid| process_exists(*pid)));
+        let started = Instant::now();
         daemon.kill();
+        // At once, not when the guard's own time is up, some seconds after the limit.
         while pids.iter().any(|pid| process_exists(*pid)) {
-            assert!(
-                started.elapsed() < LIMIT + GONE_WITHIN,
-                "still running: {pids:?}"
-            );
+            assert!(started.elapsed() < LIMIT, "still running: {pids:?}");
             std::thread::sleep(Duration::from_millis(20));
         }
-        // A read whose daemon is gone: exit 3, and it may be run again.
-        assert_eq!(running.join().unwrap().code, 3);
+        // It was under way, so it must not read as refused. Exit 3: it may be run again.
+        let run = running.join().unwrap();
+        assert_eq!(run.code, 3, "{run:?}");
+        assert_eq!(ending(&run.json()), "not known", "{run:?}");
     });
 }
 

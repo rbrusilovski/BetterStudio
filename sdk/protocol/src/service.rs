@@ -106,7 +106,8 @@ pub enum DurationClass {
 pub struct OperationDescriptor {
     /// The operation's name, such as `project.info`.
     pub name: OperationName,
-    /// The version of its input and output.
+    /// The version of its input and output. A tool's goes up whenever the same input could give
+    /// another answer, also when neither shape changed: a changed measurement, or a fixed mistake.
     pub version: OperationVersion,
     /// What it does, in one line.
     pub description: String,
@@ -159,8 +160,9 @@ pub struct ToolFacts {
 /// One thing a tool needs or changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolFact {
-    /// Its name in snake_case, for programs to compare. New names can be added, so a reader must
-    /// treat one it doesn't know as something it can't provide or allow.
+    /// Its name in snake_case, for programs to compare. New names can be added. A reader accepts a
+    /// description that has a name it doesn't know, but not the thing itself: an unknown need
+    /// counts as not available, and an unknown change as not allowed. It never counts as nothing.
     pub name: String,
     /// What it means for this tool, for people.
     pub description: String,
@@ -169,8 +171,8 @@ pub struct ToolFact {
 /// How far a tool's run may go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ToolLimits {
-    /// The longest a run may work, in seconds. Whatever it started is then stopped and gone
-    /// within 5 seconds.
+    /// The longest a run may work, in seconds. One that isn't finished by then fails with
+    /// `timeout`, answered within 5 more seconds, and the programs it started are stopped.
     pub time_seconds: u32,
     /// The largest file it reads, in bytes. Left out when it reads none.
     #[serde(default, skip_serializing_if = "Option::is_none")]

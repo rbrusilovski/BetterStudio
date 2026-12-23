@@ -1,0 +1,362 @@
+//! Checks a tool's input against the schema the tool publishes, at every depth.
+//!
+//! serde alone lets some things through (a list where an object belongs, an unknown field in a
+//! nested type that doesn't refuse them), and inside a choice between forms it can't say which
+//! field is wrong. So the schema decides first, and serde only turns what fits into the type.
+//!
+//! [`checkable`] refuses, when the daemon starts, a schema with anything in it that [`check`]
+//! wouldn't look at, so what a tool publishes is what is checked.
+
+use betterstudio_protocol::OperationError;
+use betterstudio_protocol::text::one_line;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+
+use super::refuse_field;
+
+/// Reads `input` as a `T`, whose schema is `schema`, or says which field doesn't fit and why.
+pub(crate) fn parse<T: DeserializeOwned>(
+    schema: &Value,
+    input: Value,
+) -> Result<T, OperationError> {
+    check(schema, &input)?;
+    serde_path_to_error::deserialize(input).map_err(|err| {
+        // Only what a schema can't say, such as a type's own rule for a text. serde's words may
+        // quote the value, which is what the agent itself just sent.
+        let words = one_line(&err.inner().to_string());
+        let words: String = words.chars().take(200).collect();
+        refuse_field(
+            &err.path().to_string(),
+            "bad_value",
+            &format!(" can't be used: {words}"),
+        )
+    })
+}
+
+/// Refuses an input that doesn't fit `schema`, naming the first field that doesn't.
+pub(super) fn check(schema: &Value, input: &Value) -> Result<(), OperationError> {
+    misfit(schema, schema, input, "").map_or(Ok(()), |m| {
+        let field = if m.field.is_empty() {
+            "input"
+        } else {
+            &m.field
+        };
+        Err(refuse_field(field, m.reason, &m.problem))
+    })
+}
+
+struct Misfit {
+    field: String,
+    reason: &'static str,
+    /// Completes the sentence that starts with the field. Never quotes the input.
+    problem: String,
+}
+
+fn bad(field: &str, reason: &'static str, problem: impl Into<String>) -> Option<Misfit> {
+    Some(Misfit {
+        field: field.to_string(),
+        reason,
+        problem: problem.into(),
+    })
+}
+
+/// The path of `name` inside `at`, written as `camera.position` or `points[2].x`.
+fn inside(at: &str, name: &str) -> String {
+    if at.is_empty() {
+        name.to_string()
+    } else {
+        format!("{at}.{name}")
+    }
+}
+
+fn resolve<'s>(root: &'s Value, mut schema: &'s Value) -> &'s Value {
+    while let Some(to) = schema.get("$ref").and_then(Value::as_str) {
+        schema = to
+            .strip_prefix('#')
+            .and_then(|pointer| root.pointer(pointer))
+            .expect("checkable() follows every $ref");
+    }
+    schema
+}
+
+fn misfit(root: &Value, schema: &Value, value: &Value, at: &str) -> Option<Misfit> {
+    let Some(rules) = resolve(root, schema).as_object() else {
+        return None; // `true`: anything fits.
+    };
+    if let Some(only) = rules.get("const")
+        && value != only
+    {
+        return bad(at, "bad_value", format!(" must be {only}"));
+    }
+    if let Some(Value::Array(allowed)) = rules.get("enum")
+        && !allowed.contains(value)
+    {
+        return bad(
+            at,
+            "bad_value",
+            format!(" must be one of {}", listed(allowed)),
+        );
+    }
+    if let Some(kinds) = rules.get("type") {
+        let kinds = types(kinds);
+        if !kinds.iter().any(|kind| is_a(value, kind)) {
+            let wanted: Vec<&str> = kinds.iter().map(|kind| said(kind)).collect();
+            let problem = format!(
+                " must be {}, not {}",
+                wanted.join(" or "),
+                said(type_of(value))
+            );
+            return bad(at, "wrong_type", problem);
+        }
+    }
+    let found = match value {
+        Value::Object(fields) => in_object(root, rules, fields, at),
+        Value::Array(items) => in_array(root, rules, items, at),
+        Value::Number(number) => in_number(rules, number.as_f64()?, at),
+        _ => None,
+    };
+    found.or_else(|| {
+        ["oneOf", "anyOf"]
+            .iter()
+            .filter_map(|name| rules.get(*name)?.as_array())
+            .find_map(|forms| in_choice(root, forms, value, at))
+    })
+}
+
+fn in_object(
+    root: &Value,
+    rules: &Map<String, Value>,
+    fields: &Map<String, Value>,
+    at: &str,
+) -> Option<Misfit> {
+    let none = Map::new();
+    let known = rules
+        .get("properties")
+        .and_then(Value::as_object)
+        .unwrap_or(&none);
+    let others = rules.get("additionalProperties");
+    // An unknown field comes first: it is often the misspelling of a missing one.
+    for (name, value) in fields {
+        let found = match (known.get(name), others) {
+            (Some(schema), _) => misfit(root, schema, value, &inside(at, name)),
+            (None, Some(Value::Bool(false))) => {
+                let names: Vec<&str> = known.keys().map(String::as_str).collect();
+                let problem = format!(" isn't a known field; known here: {}", names.join(", "));
+                bad(&inside(at, name), "unknown_field", problem)
+            }
+            (None, Some(schema)) => misfit(root, schema, value, &inside(at, name)),
+            (None, None) => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    let required = rules.get("required").and_then(Value::as_array)?;
+    let mut required = required.iter().filter_map(Value::as_str);
+    let missing = required.find(|name| !fields.contains_key(*name))?;
+    bad(&inside(at, missing), "missing", " is missing")
+}
+
+fn in_array(root: &Value, rules: &Map<String, Value>, items: &[Value], at: &str) -> Option<Misfit> {
+    let count = items.len() as u64;
+    let bound = |name| rules.get(name).and_then(Value::as_u64);
+    if let Some(least) = bound("minItems").filter(|least| count < *least) {
+        return bad(
+            at,
+            "bad_value",
+            format!(" must have at least {least} items"),
+        );
+    }
+    if let Some(most) = bound("maxItems").filter(|most| count > *most) {
+        return bad(at, "bad_value", format!(" must have at most {most} items"));
+    }
+    let first = rules.get("prefixItems").and_then(Value::as_array);
+    let first = first.map(Vec::as_slice).unwrap_or_default();
+    items.iter().enumerate().find_map(|(n, item)| {
+        let schema = first.get(n).or_else(|| rules.get("items"))?;
+        misfit(root, schema, item, &format!("{at}[{n}]"))
+    })
+}
+
+fn in_number(rules: &Map<String, Value>, number: f64, at: &str) -> Option<Misfit> {
+    let bound = |name| rules.get(name).and_then(Value::as_f64);
+    if let Some(least) = bound("minimum").filter(|least| number < *least) {
+        return bad(at, "bad_value", format!(" must be at least {least}"));
+    }
+    if let Some(most) = bound("maximum").filter(|most| number > *most) {
+        return bad(at, "bad_value", format!(" must be at most {most}"));
+    }
+    None
+}
+
+/// Whether `value` has one of the `forms`. When it doesn't, the form it means to have is the one
+/// whose fixed fields it has (serde's tag, such as `kind`), and what is wrong is looked for there.
+fn in_choice(root: &Value, forms: &[Value], value: &Value, at: &str) -> Option<Misfit> {
+    let mut problems: Vec<(&Value, Misfit)> = Vec::new();
+    for form in forms {
+        let problem = misfit(root, form, value, at)?;
+        problems.push((resolve(root, form), problem));
+    }
+    // `null` is the form of an `Option` that nobody means by giving something else.
+    problems.retain(|(form, _)| form.get("type") != Some(&Value::from("null")));
+    let tags = |form: &Value| -> Vec<(String, Value)> {
+        let fields = form.get("properties").and_then(Value::as_object);
+        let fields = fields.into_iter().flatten();
+        let fixed = fields.filter_map(|(name, rule)| Some((name.clone(), rule.get("const")?)));
+        fixed.map(|(name, only)| (name, only.clone())).collect()
+    };
+    let has_tags = |form: &Value| {
+        let tags = tags(form);
+        !tags.is_empty()
+            && tags
+                .iter()
+                .all(|(name, only)| value.get(name) == Some(only))
+    };
+    if let Some(meant) = problems.iter().position(|(form, _)| has_tags(form)) {
+        return Some(problems.swap_remove(meant).1);
+    }
+    if problems.len() == 1 {
+        return problems.pop().map(|(_, problem)| problem);
+    }
+    if value.is_object()
+        && let Some((tag, _)) = problems.first().and_then(|(form, _)| tags(form).pop())
+    {
+        let all = problems.iter().flat_map(|(form, _)| tags(form));
+        let allowed: Vec<Value> = all.filter(|(name, _)| *name == tag).map(|t| t.1).collect();
+        let field = inside(at, &tag);
+        let one_of = listed(&allowed);
+        return match value.get(&tag) {
+            None => bad(
+                &field,
+                "missing",
+                format!(" is missing; it is one of {one_of}"),
+            ),
+            Some(_) => bad(&field, "bad_value", format!(" must be one of {one_of}")),
+        };
+    }
+    let fixed: Option<Vec<Value>> = problems
+        .iter()
+        .map(|(form, _)| form.get("const").cloned())
+        .collect();
+    match fixed {
+        Some(fixed) => bad(
+            at,
+            "bad_value",
+            format!(" must be one of {}", listed(&fixed)),
+        ),
+        None => bad(at, "wrong_type", " has none of the forms the schema allows"),
+    }
+}
+
+fn listed(values: &[Value]) -> String {
+    let texts: Vec<String> = values.iter().map(Value::to_string).collect();
+    texts.join(", ")
+}
+
+fn types(kinds: &Value) -> Vec<&str> {
+    match kinds {
+        Value::String(kind) => vec![kind],
+        Value::Array(kinds) => kinds.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn type_of(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn is_a(value: &Value, kind: &str) -> bool {
+    match kind {
+        "integer" => value.is_i64() || value.is_u64(),
+        kind => type_of(value) == kind,
+    }
+}
+
+fn said(kind: &str) -> &str {
+    match kind {
+        "null" => "null",
+        "boolean" => "true or false",
+        "integer" => "a whole number",
+        "number" => "a number",
+        "string" => "a text",
+        "array" => "a list",
+        "object" => "an object",
+        other => other,
+    }
+}
+
+/// Says what in a tool's input schema [`check`] wouldn't look at, if anything: a rule it doesn't
+/// know, or an object that doesn't say whether it takes unknown fields.
+pub(super) fn checkable(root: &Value) -> Result<(), String> {
+    let defs = root.get("$defs").and_then(Value::as_object);
+    std::iter::once(root)
+        .chain(defs.into_iter().flatten().map(|(_, schema)| schema))
+        .try_for_each(|schema| known(root, schema))
+}
+
+fn known(root: &Value, schema: &Value) -> Result<(), String> {
+    let Some(rules) = schema.as_object() else {
+        return Ok(());
+    };
+    const SAID_ONLY: [&str; 8] = [
+        "$schema",
+        "$defs",
+        "title",
+        "description",
+        "default",
+        "examples",
+        "format",
+        "deprecated",
+    ];
+    let checked: Vec<(&String, &Value)> = rules
+        .iter()
+        .filter(|(rule, _)| !SAID_ONLY.contains(&rule.as_str()))
+        .collect();
+    for (rule, value) in &checked {
+        match rule.as_str() {
+            "$ref" => {
+                let found = value.as_str().and_then(|to| to.strip_prefix('#'));
+                if found.and_then(|pointer| root.pointer(pointer)).is_none() {
+                    return Err(format!("{value} isn't in the schema"));
+                }
+                // `resolve` drops what stands beside it.
+                if checked.len() > 1 {
+                    return Err(format!("{value} has other rules beside it"));
+                }
+            }
+            "properties" => {
+                if !rules.contains_key("additionalProperties") {
+                    let names: Vec<&String> = value
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(|f| f.0)
+                        .collect();
+                    return Err(format!(
+                        "the type with the fields {names:?} needs #[serde(deny_unknown_fields)]"
+                    ));
+                }
+                for (_, field) in value.as_object().into_iter().flatten() {
+                    known(root, field)?;
+                }
+            }
+            "oneOf" | "anyOf" | "prefixItems" => {
+                for form in value.as_array().into_iter().flatten() {
+                    known(root, form)?;
+                }
+            }
+            "items" | "additionalProperties" => known(root, value)?,
+            "type" | "required" | "const" | "enum" | "minimum" | "maximum" | "minItems"
+            | "maxItems" => {}
+            other => return Err(format!("the rule `{other}` isn't one BetterStudio checks")),
+        }
+    }
+    Ok(())
+}

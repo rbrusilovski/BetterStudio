@@ -118,3 +118,64 @@ fn a_program_that_isnt_there_is_an_error() {
     let err = run(Command::new("betterstudio-no-such-program"), limits).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
 }
+
+/// The answer must never be the half that came through, or nothing, and look whole.
+#[cfg(unix)]
+#[test]
+fn output_that_isnt_read_to_its_end_is_not_a_result() {
+    let started = Instant::now();
+    let finished = within(LONG, &["escape"]);
+    assert_eq!(finished.ended, Ended::Lost, "{finished:?}");
+    assert!(!finished.all_gone, "what holds the output still runs");
+    assert!(started.elapsed() < STOP_TIME, "{:?}", started.elapsed());
+}
+
+/// Each round kills a group in which something is just starting something else, at another moment.
+/// A program that slipped through would go on adding to its file.
+#[test]
+fn programs_that_keep_starting_others_are_all_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<_> = (0..40)
+        .map(|n| dir.path().join(format!("round-{n}")))
+        .collect();
+    for (n, file) in files.iter().enumerate() {
+        let ms = (n * 3 + 20).to_string();
+        let finished = within(LONG, &["relay", &ms, file.to_str().unwrap()]);
+        assert!(
+            matches!(finished.ended, Ended::Exited(status) if status.success()),
+            "{finished:?}"
+        );
+        assert!(finished.all_gone, "round {n}");
+    }
+    let sizes = || -> Vec<u64> {
+        let size = |file| std::fs::metadata(file).map_or(0, |found| found.len());
+        files.iter().map(size).collect()
+    };
+    let before = sizes();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(sizes(), before, "something still runs");
+    assert!(
+        before.iter().sum::<u64>() > 40,
+        "the relays ran: {before:?}"
+    );
+}
+
+#[test]
+fn a_program_gets_no_secrets_and_no_folder_from_this_process() {
+    // What cargo sets for this test stands in for a secret.
+    assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+    let mut command = stubborn(&["env"]);
+    command.env("GIVEN_BY_THE_TOOL", "1");
+    let limits = Limits {
+        ends: Instant::now() + LONG,
+        stdout_bytes: 100_000,
+    };
+    let finished = run(command, limits).unwrap();
+    let said = String::from_utf8(finished.stdout).unwrap();
+    let mut lines: Vec<&str> = said.lines().collect();
+    let folder = lines.pop().unwrap();
+    assert_ne!(Path::new(folder), std::env::current_dir().unwrap());
+    let has = |name: &str| lines.iter().any(|line| line.eq_ignore_ascii_case(name));
+    assert!(has("PATH") && has("GIVEN_BY_THE_TOOL"), "{lines:?}");
+    assert!(!has("CARGO_MANIFEST_DIR"), "{lines:?}");
+}

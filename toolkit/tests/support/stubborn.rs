@@ -7,6 +7,13 @@
 //! - `leave <pids file>`: as `hang`, but it exits at once and leaves the second one running.
 //! - `crash`: complains on stderr and exits 3.
 //! - `flood`: writes to stdout without end.
+//! - `escape`: says `half`, leaves its group in a way nothing finds, and exits while that one still
+//!   holds stdout open for some seconds. Not on Windows, where nothing can leave.
+//! - `escape-quietly`: the same, but that one holds only stderr.
+//! - `relay <ms> <file>`: starts three programs that each start a next one and exit, without end,
+//!   and add a byte to the file each time; it exits itself after `ms`. So at any instant something
+//!   is just starting something else.
+//! - `env`: writes the names of its environment variables, one on each line, and then its folder.
 //!
 //! Whatever happens, no copy lives longer than a minute, so a failing test leaves nothing behind.
 
@@ -45,9 +52,63 @@ fn main() {
             exit(3);
         }
         "flood" => while stdout.write_all(&[b'x'; 4096]).is_ok() {},
+        "escape" => {
+            print!("half");
+            escape(Stdio::inherit());
+        }
+        "escape-quietly" => {
+            print!("whole");
+            escape(Stdio::null());
+        }
+        "relay" => {
+            for _ in 0..3 {
+                next_in_relay(arg(2), "0");
+            }
+            std::thread::sleep(Duration::from_millis(arg(1).parse().expect("a number")));
+        }
+        "relay-next" => {
+            let mut options = std::fs::OpenOptions::new();
+            let mut file = options.append(true).create(true).open(arg(1)).unwrap();
+            file.write_all(b".").unwrap();
+            // An end, so that a failing test leaves nothing behind.
+            let turn: u32 = arg(2).parse().expect("a number");
+            if turn < 20_000 {
+                next_in_relay(arg(1), &(turn + 1).to_string());
+            }
+        }
+        "env" => {
+            for (name, _) in std::env::vars_os() {
+                println!("{}", name.to_string_lossy());
+            }
+            println!("{}", std::env::current_dir().unwrap().display());
+        }
         other => panic!("unknown mode {other:?}"),
     }
 }
+
+#[allow(clippy::zombie_processes)] // Nobody waits for it on purpose.
+fn next_in_relay(file: &str, turn: &str) {
+    Command::new(std::env::current_exe().unwrap())
+        .args(["relay-next", file, turn])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+}
+
+/// Starts a program in a group of its own, which holds this one's stderr, and `stdout`, for 5
+/// seconds.
+#[cfg(unix)]
+#[allow(clippy::zombie_processes)] // Leaving it behind is the point.
+fn escape(stdout: Stdio) {
+    use std::os::unix::process::CommandExt;
+    let mut sleep = Command::new("/bin/sleep");
+    sleep.arg("5").stdout(stdout).process_group(0);
+    sleep.spawn().unwrap();
+}
+
+#[cfg(windows)]
+fn escape(_stdout: Stdio) {}
 
 fn hang() -> ! {
     loop {

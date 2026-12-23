@@ -15,13 +15,14 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::dispatch::schema_mismatch;
 use crate::evidence::EvidenceDraft;
 use crate::paths::{ProjectRoots, ScopedPath};
 use crate::permissions;
 use crate::project::Project;
 use crate::session::{ControlConnection, Session};
 use crate::state::DaemonState;
-use crate::tools::{Tool, ToolHandler};
+use crate::tools::{Runs, Tool, ToolHandler};
 use crate::turns::{NoTurn, Turn};
 
 /// What an operation says about itself; the registry adds the schemas and the derived fields to
@@ -328,16 +329,8 @@ pub(crate) trait Registered: Send + Sync {
     fn descriptor(&self) -> &OperationDescriptor;
     /// [`Handler::reports_changes`].
     fn reports_changes(&self) -> bool;
-    /// Parses the input into the handler's type, or says what doesn't fit.
-    fn prepare(&self, input: Value) -> Result<Prepared<'_>, BadInput>;
-}
-
-/// Why an input doesn't fit its operation's type.
-pub(crate) struct BadInput {
-    /// serde's reason, which may quote what the caller sent.
-    pub(crate) reason: String,
-    /// Where in the input it is, such as `camera.position`. Only for a tool.
-    pub(crate) field: Option<String>,
+    /// Parses the input into the handler's type, or refuses it.
+    fn prepare(&self, input: Value) -> Result<Prepared<'_>, OperationError>;
 }
 
 struct Typed<H: Handler> {
@@ -354,14 +347,11 @@ impl<H: Handler> Registered for Typed<H> {
         self.handler.reports_changes()
     }
 
-    fn prepare(&self, input: Value) -> Result<Prepared<'_>, BadInput> {
+    fn prepare(&self, input: Value) -> Result<Prepared<'_>, OperationError> {
         let input: H::Input = if self.descriptor.tool.is_some() {
-            crate::tools::parse(input)?
+            crate::tools::parse(&self.descriptor.input_schema, input)?
         } else {
-            serde_json::from_value(input).map_err(|err| BadInput {
-                reason: err.to_string(),
-                field: None,
-            })?
+            serde_json::from_value(input).map_err(|err| schema_mismatch(&err.to_string()))?
         };
         Ok(Box::new(move |ctx| {
             self.handler.run(ctx, input)?.try_map(|output| {
@@ -389,6 +379,8 @@ pub(crate) enum Lookup<'a> {
 #[derive(Default)]
 pub struct Registry {
     operations: BTreeMap<(OperationName, OperationVersion), Box<dyn Registered>>,
+    /// The tool runs going on, which every tool shares.
+    runs: Runs,
 }
 
 impl std::fmt::Debug for Registry {
@@ -480,10 +472,12 @@ impl Registry {
     ///
     /// # Panics
     ///
-    /// As [`Registry::add`], and if the tool's time limit isn't 1 to
-    /// [`MOST_SECONDS`](crate::tools::MOST_SECONDS) seconds.
+    /// As [`Registry::add`], and if the tool describes itself wrongly: a time limit that isn't 1 to
+    /// [`MOST_SECONDS`](crate::tools::MOST_SECONDS) seconds, a need or change whose name isn't
+    /// snake_case or is given twice, or an input type that takes unknown fields at any depth.
     pub fn add_tool<T: Tool>(&mut self, tool: T) {
-        self.add(ToolHandler::new(tool));
+        let handler = ToolHandler::new(tool, self.runs.clone());
+        self.add(handler);
     }
 
     /// Every operation's descriptor, sorted by name, then version.

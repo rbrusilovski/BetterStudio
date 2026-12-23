@@ -344,9 +344,9 @@ pub enum ToolCommand {
     /// [read-only] Show one tool: what it does, its version, what it needs and can leave behind,
     /// its time and size limits, and its input and output schemas.
     Describe(DescribeArgs),
-    /// [read-only] Run one tool, in a read-only session. It ends by its time limit, and leaves no
-    /// program running. An answer over 32 KB is saved in the project's .betterstudio/answers/, and
-    /// the result says where.
+    /// [read-only] Run one tool, in a read-only session. A run that isn't finished at its time limit
+    /// fails with `timeout`, and any program it started is stopped. An answer over 32 KB is saved in
+    /// the project's .betterstudio/answers/, and the result says where.
     Run(ToolRunArgs),
 }
 
@@ -358,10 +358,10 @@ pub struct ToolRunArgs {
     /// Which version (default: the newest the daemon offers).
     #[arg(long, value_name = "N")]
     pub version: Option<u32>,
-    /// The input: a JSON object, `@file` to read one from a file, or `@-` for stdin
+    /// The input: a JSON object, a file that holds one (`file` or `@file`), or `@-` for stdin
     /// (default: {}). A studio_id left out is filled from .betterstudio/studio.json when the tool
     /// requires one.
-    #[arg(long, value_name = "JSON|@FILE")]
+    #[arg(long, value_name = "JSON|FILE")]
     pub input: Option<String>,
     /// Only check the input and its files, and run nothing.
     #[arg(long)]

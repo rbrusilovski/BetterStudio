@@ -14,7 +14,7 @@ use std::thread;
 use std::time::Instant;
 
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
+use rustix::process::{Pid, Signal, kill_process_group};
 
 use super::{GONE_WAIT, POLL};
 
@@ -79,33 +79,84 @@ impl Group {
 
     /// Kills everything in the group and waits until it is gone. `false` if that couldn't be
     /// confirmed in time.
+    ///
+    /// It kills again on every pass: macOS signals a copy of the group's list, so a program that is
+    /// just then starting another can be missed. That is safe because the guard isn't waited for
+    /// until the end: dead or not, it keeps the group's ID from passing to anyone else.
     pub(super) fn end(&mut self) -> bool {
         if self.ended {
             return true;
         }
         self.ended = true;
-        let _ = kill_process_group(self.id, Signal::KILL);
         let deadline = Instant::now() + GONE_WAIT;
-        loop {
-            let reaped = [&mut self.child, &mut self.guard]
-                .into_iter()
-                .all(|child| matches!(child.try_wait(), Ok(Some(_))));
-            let group = test_kill_process_group(self.id);
-            if reaped && group == Err(Errno::SRCH) {
-                return true;
+        let gone = loop {
+            let killed = kill_process_group(self.id, Signal::KILL);
+            if all_dead(self.id, killed) {
+                break true;
             }
             if Instant::now() >= deadline {
-                // macOS answers "not permitted" for a group of only dead processes nobody has
-                // waited for yet.
-                return reaped && group == Err(Errno::PERM);
+                break false;
             }
             thread::sleep(POLL);
+        };
+        for child in [&mut self.child, &mut self.guard] {
+            let _ = child.try_wait();
         }
+        gone
     }
+}
+
+/// Whether nothing in the group runs any more. The dead nobody has waited for yet still belong to
+/// it: the guard always, and whatever a program left behind until the system gets to it, which in
+/// some containers is seconds later or never.
+#[cfg(target_os = "linux")]
+fn all_dead(group: Pid, _killed: Result<(), Errno>) -> bool {
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    let group = group.as_raw_nonzero().to_string();
+    !processes.flatten().any(|process| {
+        let is_process = process.file_name().as_encoded_bytes()[0].is_ascii_digit();
+        // "<pid> (<name>) <state> <parent> <group> …", where the name can hold anything.
+        let stat = is_process.then(|| std::fs::read(process.path().join("stat")));
+        let Some(Ok(stat)) = stat else { return false };
+        let stat = String::from_utf8_lossy(&stat);
+        let mut fields = stat.rsplit(')').next().unwrap_or_default().split(' ');
+        let state = fields.nth(1).unwrap_or_default();
+        fields.nth(1) == Some(&group) && !matches!(state, "Z" | "X")
+    })
+}
+
+/// Whether nothing in the group runs any more: macOS answers "not permitted" when all that is left
+/// is dead and waits for its parent.
+#[cfg(not(target_os = "linux"))]
+fn all_dead(_group: Pid, killed: Result<(), Errno>) -> bool {
+    matches!(killed, Err(Errno::PERM | Errno::SRCH))
 }
 
 impl Drop for Group {
     fn drop(&mut self) {
         self.end();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// The guard's second half: the pipe is still open, but nobody ends the group at its limit.
+    #[test]
+    fn the_guard_ends_the_group_by_itself_a_little_after_the_limit() {
+        let mut program = Command::new("/bin/sleep");
+        program.arg("60");
+        let started = Instant::now();
+        let mut group = Group::start(program, started).unwrap();
+        while group.child().try_wait().unwrap().is_none() {
+            assert!(started.elapsed() < Duration::from_secs(10), "still running");
+            thread::sleep(POLL);
+        }
+        assert!(started.elapsed() >= Duration::from_secs(GUARD_LATER));
+        assert!(group.end());
     }
 }

@@ -28,7 +28,7 @@ It is in the operation's descriptor (`sdk/schemas/operation-descriptor.schema.js
 | `tool.limits` | `time_seconds`, `file_bytes` (the largest file it reads, if it reads any), `answer_bytes` |
 | `deadline_seconds` | The time limit plus 5 s, in which its programs are stopped |
 
-The names in `needs` and `changes` are an open list: a program that reads them must accept one it doesn't know.
+New names can be added to `needs` and `changes`. A reader accepts a description that has a name it doesn't know, but not the thing itself: an unknown need counts as not available, and an unknown change as not allowed. It never counts as "needs nothing" or "changes nothing".
 
 ## How a run ends
 
@@ -37,18 +37,21 @@ A program can tell from `status` and the first error's `code`, without reading a
 | Ending | `status` | `code` | `op run`/`tool run` exit |
 |---|---|---|---|
 | Finished | `succeeded` | none | 0 |
-| Timed out: it reached its limit and was stopped | `failed` | `timeout` | 1 |
-| The tool broke | `failed` | `internal` (`program_failed`, `too_much_output`, `program_not_started`, `not_saved`) | 1 |
-| Refused before it did its work | `failed` | any other: `invalid_request`, `path_outside_project`, `permission_denied`, `capability_unavailable`, … | 2, 5 or 7 |
+| Timed out: it wasn't finished at its limit | `failed` | `timeout` | 1 |
+| The tool broke | `failed` | `internal` (`program_failed`, `too_much_output`, `result_lost`, `program_not_started`, `not_saved`, …) | 1 |
+| Refused: it can't be done as asked, or not here or now | `failed` | `invalid_request`, `path_outside_project`, `permission_denied`, `approval_required`, `capability_unavailable`, `unknown_operation`, `unsupported_version` | 2, 5 or 7 |
+| Not known: the answer never came, for example because the daemon died | `failed`, or no envelope at all | `not_connected`, or any code not named above | 3, or another |
 
-A refusal about the input names the field in its message and in `details.field`. Cancelled comes with 2A's second pull request.
+A run whose ending isn't known was **not** refused: it may have been under way. A tool changes nothing in the project or the place, so it can be run again. A code this table doesn't name belongs in that last row, never with the refusals. Cancelled comes with 2A's second pull request.
+
+A refusal of one input field names it in the message and in `details.field`. Other refusals have no `details.field`: a program that isn't installed (`program_missing`), or eight tools already running (`too_many_runs`, with `retriable: true`).
 
 ## Its answer
 
 `output` holds one of two things:
 
 - `answer`: the answer itself.
-- `saved`: the `path` (from the project folder), `bytes` and `sha256` of a JSON file with the whole answer, when the result would be over 32 KB (32,768 bytes). It is in `.betterstudio/answers/`. The same answer always gives the same file. Nothing removes old ones yet.
+- `saved`: the `path` (from the project folder), `bytes` and `sha256` of a JSON file with the whole answer, when the result would be over 32 KB (32,768 bytes). It is in `.betterstudio/answers/`. The same answer always gives the same file. One over 64 MB isn't saved, and the run fails (`not_saved`). Nothing removes old ones yet.
 
 The limit is on the result, as `--json` prints it. An MCP result carries it twice, as `structuredContent` and as text, each within the limit.
 
@@ -57,12 +60,15 @@ The limit is on the result, as `--json` prints it. An MCP result carries it twic
 1. In `core/src/tools/`, write a type that implements `Tool`: `info` (the table above), `run`, and `files` and `check` if it needs them. `test_tool.rs` there is a small example.
 2. Add it with `registry.add_tool(...)` in `core/src/daemon.rs`. Both front doors list it by themselves.
 
-The rest is done for it: the input is checked against its type, the files `files` names are checked (inside the project after links are followed, in scope, not too big), its time is limited, and a big answer is saved.
+The rest is done for it: the input is checked against the schema the tool publishes, at every depth; the files `files` names are checked (inside the project after links are followed, in scope, not too big); its time is limited; at most eight tools run at once; and a big answer is saved. A tool that describes itself wrongly (a name that isn't snake_case or is given twice, an input type that would let an unknown field pass) stops the daemon from starting, so any test finds it.
 
 What the tool must do itself:
 
 - **Choose the program.** Which program runs comes from the person's own setup or the code, never from the input or a project file. Pass the input as arguments or a file, never through a shell. An argument that starts with `-` can be read as an option.
-- **Run it with `ToolRun::program`**, not `Command::spawn`: only then is it stopped. Work done in Rust isn't stopped, so check `ToolRun::ends` in long loops and give error code `timeout`.
+- **Run it with `ToolRun::program`**, not `Command::spawn`: only then is it stopped.
+- **Give it what it needs.** Of the daemon's environment a program gets only the variables in `process::PASSED_ON`, such as `PATH`, `HOME` and `TEMP`, because the rest can hold tokens. Add others with `Command::env`. It runs in the system's folder unless the tool sets another, so pass whole paths.
+- **Watch the clock in its own work.** Rust code in the daemon can't be stopped from outside, so call `ToolRun::check_time` in long loops. A run that finishes late is a timeout either way, and 5 s after the limit the agent gets its `timeout` without waiting. But work that never looks at the clock goes on, and keeps one of the eight places.
+- **Name the ending truthfully.** Something lost halfway, such as Studio closing, isn't a refusal: give `internal` or `not_connected`.
 - **Read at most `file_bytes`** of a file: it can grow after the check.
 - **Treat text in files as data.** It can go in an answer, not in an instruction.
 
@@ -70,10 +76,10 @@ What the tool must do itself:
 
 At the limit the program is killed at once, with everything it started; it isn't asked first. What it left running when it exits by itself is killed too. If the daemon itself is killed, so are the programs.
 
-- **macOS and Linux:** they share a process group with a small guard, `/bin/sh`, which kills the group when the daemon is gone. A program that deliberately leaves the group (`setsid`) isn't found.
+- **macOS and Linux:** they share a process group with a small guard, `/bin/sh`, which kills the group when the daemon is gone. A program that deliberately leaves the group (`setsid`) isn't found, so never choose one that does. If it still holds the output open, the run fails (`result_lost`). The guard kills once: on macOS, a program that starts another in the very instant the daemon is killed might leave that one behind.
 - **Windows:** they are in a job object that Windows closes with the daemon. A daemon killed in the instant between starting a program and adding it to the job leaves that program behind, suspended, so it never does anything.
 
-If the computer doesn't confirm within 4 s that all of it is gone, the result says so (`all_gone: false`).
+If the computer doesn't confirm within 4 s that all of it is gone, the result says so: a failed run in `details.all_gone` (`false`), a finished one in its first warning.
 
 ## Tests
 

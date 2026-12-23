@@ -63,7 +63,7 @@
       ]
     },
     "version": {
-      "description": "The version of its input and output.",
+      "description": "The version of its input and output. A tool's goes up whenever the same input could give\nanother answer, also when neither shape changed: a changed measurement, or a fixed mistake.",
       "$ref": "#/$defs/OperationVersion"
     }
   },
@@ -169,7 +169,7 @@
           "type": "string"
         },
         "name": {
-          "description": "Its name in snake_case, for programs to compare. New names can be added, so a reader must\ntreat one it doesn't know as something it can't provide or allow.",
+          "description": "Its name in snake_case, for programs to compare. New names can be added. A reader accepts a\ndescription that has a name it doesn't know, but not the thing itself: an unknown need\ncounts as not available, and an unknown change as not allowed. It never counts as nothing.",
           "type": "string"
         }
       },
@@ -227,7 +227,7 @@
           "minimum": 0
         },
         "time_seconds": {
-          "description": "The longest a run may work, in seconds. Whatever it started is then stopped and gone\nwithin 5 seconds.",
+          "description": "The longest a run may work, in seconds. One that isn't finished by then fails with\n`timeout`, answered within 5 more seconds, and the programs it started are stopped.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0

@@ -45,6 +45,12 @@ enum Mode {
     Leave,
     /// Fail.
     Crash,
+    /// Leave something running that nothing finds and that holds the output open.
+    Escape,
+    /// The same, but the output is whole.
+    EscapeQuietly,
+    /// Run no program, but work for `seconds` in the daemon without watching the clock.
+    Work,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -53,6 +59,10 @@ struct TestInput {
     mode: Mode,
     #[serde(default)]
     letters: u32,
+    #[serde(default)]
+    seconds: u8,
+    #[serde(default)]
+    warnings: u8,
     /// A file in the project.
     #[serde(default)]
     file: Option<String>,
@@ -102,7 +112,19 @@ impl Tool for TestTool {
             Mode::Hang => command.arg("hang").arg(pids),
             Mode::Leave => command.arg("leave").arg(pids),
             Mode::Crash => command.arg("crash"),
+            Mode::Escape => command.arg("escape"),
+            Mode::EscapeQuietly => command.arg("escape-quietly"),
+            Mode::Work => {
+                std::thread::sleep(std::time::Duration::from_secs(input.seconds.into()));
+                return Ok(TestAnswer {
+                    said: "worked".into(),
+                    file_bytes: None,
+                });
+            }
         };
+        for n in 0..input.warnings {
+            run.warn(&format!("Warning {n}."));
+        }
         let output = run.program(command)?;
         Ok(TestAnswer {
             said: String::from_utf8_lossy(&output.stdout).into_owned(),

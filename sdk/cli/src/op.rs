@@ -302,7 +302,7 @@ pub fn tool_text(d: &OperationDescriptor) -> String {
         .map(|bytes| format!("; files up to {bytes} bytes"))
         .unwrap_or_default();
     format!(
-        "  needs:{}\n  can leave behind:{}\n  limits: works for at most {time_seconds} s{files}; \
+        "  needs:{}\n  can leave behind:{}\n  limits: {time_seconds} s to finish{files}; \
          answers up to {answer_bytes} bytes, bigger ones are saved to a file\n",
         each(&tool.needs),
         each(&tool.changes),
@@ -319,11 +319,15 @@ pub fn deadline_text(d: &OperationDescriptor) -> String {
 
 /// Reads `--input`: a JSON object, `@file`, or `@-` for stdin; `{}` when absent. A byte-order mark
 /// at the start is skipped: Windows PowerShell 5.1 writes one into a UTF-8 file.
-fn read_input(given: Option<&str>) -> Result<Value, FrontDoorError> {
+///
+/// `tool run` also takes a file's name without the `@`, as spec §13.3 writes it. No JSON object can
+/// be mistaken for one: it starts with `{`.
+fn read_input(given: Option<&str>, only_tools: bool) -> Result<Value, FrontDoorError> {
     let Some(given) = given else {
         return Ok(json!({}));
     };
-    let text = match given.strip_prefix('@') {
+    let bare_file = only_tools && !given.starts_with('@') && std::path::Path::new(given).is_file();
+    let text = match given.strip_prefix('@').or(bare_file.then_some(given)) {
         Some("-") => {
             let mut text = String::new();
             std::io::stdin()
@@ -372,7 +376,7 @@ pub async fn run_tool(out: Output, args: ToolRunArgs) -> u8 {
 }
 
 async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, FrontDoorError> {
-    let input = read_input(args.input.as_deref())?;
+    let input = read_input(args.input.as_deref(), only_tools)?;
     // Without --version, the newest version the daemon lists (decision 0010 rule 8, Rik's call
     // 2026-12-17), as `op describe` does; 1 only until the list says otherwise.
     let mut invocation = Invocation::new(&args.name, args.version.unwrap_or(1), input)?
@@ -507,6 +511,10 @@ fn print_result(
     let mut text = String::new();
     if let Some(access) = granted {
         text.push_str(match access {
+            // Every tool is read-only, and `tool run` has no --write.
+            AccessLevel::ReadOnly if descriptor.is_some_and(|d| d.tool.is_some()) => {
+                "session: read_only\n"
+            }
             AccessLevel::ReadOnly => "session: read_only (pass --write to change anything)\n",
             AccessLevel::ReadWrite => "session: read_write\n",
         });

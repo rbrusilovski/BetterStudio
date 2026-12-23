@@ -20,6 +20,10 @@ const ANSWERS_DIR: &str = "answers";
 /// Room kept in the result envelope for everything but the answer and the warnings.
 const ENVELOPE_ROOM: u64 = 1024;
 
+/// The biggest file a tool may save. No agent reads more, and it bounds what one run can add to the
+/// project folder.
+pub(super) const MOST_SAVED: usize = 64 * 1024 * 1024;
+
 /// How long a text in a result that is too big may stay.
 const CUT_BYTES: usize = 1000;
 
@@ -83,6 +87,12 @@ pub(super) fn save(
     extension: &str,
     bytes: &[u8],
 ) -> Result<SavedFile, OperationError> {
+    if bytes.len() > MOST_SAVED {
+        return Err(cant_save(&format!(
+            "it is {} bytes, and the most is {MOST_SAVED}",
+            bytes.len()
+        )));
+    }
     let sha256 = sha256_hex(bytes);
     let name = format!("{tool}-{}.{extension}", &sha256[..16]);
     let folder = answers_folder(project.folder()).map_err(|err| cant_save(&err.to_string()))?;
