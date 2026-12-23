@@ -233,8 +233,13 @@ fn a_lock_file_that_changes_meanwhile_is_left_alone() {
         steps += 1;
     }
     assert!(refused > 5);
-    let expected = if cfg!(windows) { (1, 0) } else { (0, 1) };
-    assert_eq!((kept_out, lost), expected);
+    if cfg!(windows) {
+        // A virus scanner can make us try again, which keeps the other program out once more.
+        assert_eq!(lost, 0);
+        assert!(kept_out >= 1);
+    } else {
+        assert_eq!((kept_out, lost), (0, 1));
+    }
 }
 
 /// A change that hangs doesn't hold up the others for ever.
