@@ -1053,7 +1053,9 @@ async fn a_cancelled_import_names_every_server_it_leaves_running() {
     let starts = || s.log.count("initialize") == 1;
     let out = s.import_until("Prop", starts).await;
     assert_refused(&out, ErrorCode::Cancelled, "cancel_requested");
-    let pids = s.log.pids();
+    let mut pids = s.log.pids();
+    // Named in order, and Windows doesn't give out process IDs in order.
+    pids.sort_unstable();
     assert_eq!(pids.len(), 2);
     assert!(pids.iter().all(|pid| s.log.runs(*pid)));
     assert_eq!(s.adapter.servers_slow_to_exit(), pids);
