@@ -1,0 +1,72 @@
+format_version = 1
+id = "full-fixture"
+version = "1.4.0"
+status = "preview"
+use_when = "Only in BetterStudio's own tests."
+not_when = "Always, outside those tests."
+description = "Has every field and every kind of part."
+outputs = "Nothing, in several files."
+tags = ["fixture", "test-only", "3d"]
+requires = ["blender"]
+optional = ["studio"]
+changes = ["saved_answers"]
+conflicts = ["other-fixture"]
+mentions = ["studio.read"]
+
+[[tools]]
+name = "mesh.inspect"
+versions = [1, 2]
+optional = false
+
+[[tools]]
+name = "studio.look"
+versions = [1]
+optional = true
+
+[[skills]]
+id = "small-fixture"
+from = "0.1.0"
+below = "0.2.0"
+optional = true
+
+[[parts]]
+path = "SKILL.md"
+kind = "entry"
+summary = "Where to start."
+sources = []
+
+[[parts]]
+path = "workflows/one.md"
+kind = "workflow"
+summary = "Steps that do nothing."
+sources = ["made-up-source"]
+
+[[parts]]
+path = "knowledge/facts.csv"
+kind = "knowledge"
+summary = "Two facts."
+sources = []
+
+[[parts]]
+path = "examples/hello.luau"
+kind = "example"
+summary = "Code to read. Nothing runs it."
+sources = []
+
+[[parts]]
+path = "templates/report.json"
+kind = "template"
+summary = "A report to fill in."
+sources = []
+
+[[parts]]
+path = "templates/settings.toml"
+kind = "template"
+summary = "Settings to fill in."
+sources = []
+
+[[parts]]
+path = "notices/made-up.txt"
+kind = "notice"
+summary = "The made-up source's license."
+sources = ["made-up-source"]
