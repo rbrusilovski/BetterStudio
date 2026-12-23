@@ -166,7 +166,8 @@ impl Drop for Unfinished {
 pub(crate) fn remove(path: &Path) {
     let _ = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
+        // Windows removes a link to a folder as a folder. That takes the link, never what it leads to.
+        Ok(_) => fs::remove_file(path).or_else(|_| fs::remove_dir(path)),
         Err(_) => return,
     };
 }
