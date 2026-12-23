@@ -14,6 +14,8 @@ mod support;
 use std::time::{Duration, Instant};
 
 use betterstudio_adapter_filesystem::file_revision;
+use betterstudio_adapter_studio::StudioTool;
+use betterstudio_adapter_studio::test_support::cut_next_call;
 use betterstudio_core::registry::Registry;
 use betterstudio_protocol::{ChangeState, ErrorCode, OperationResult, Status};
 use serde_json::{Value, json};
@@ -275,29 +277,37 @@ fn deadline_every_builtin_operation_declares_one() {
     assert_eq!(declared("daemon.shutdown"), Some(15));
 }
 
-/// Checks that `result` says that the one server stopped so far may still be running, that it
-/// does, and that later answers say so too, until it has gone.
-fn says_what_still_runs(h: &Harness, result: &OperationResult) {
-    let says = |result: &OperationResult| {
-        let mut warnings = result.warnings.iter();
-        warnings.any(|w| w.message.contains("hasn't exited yet"))
-    };
-    let slow = || {
-        h.dispatcher
-            .state()
-            .studio()
-            .adapter()
-            .servers_slow_to_exit()
-    };
-    assert!(says(result), "{result:#?}");
-    assert_eq!(slow().len(), 1);
-    assert!(says(&h.run("daemon.status", json!({})).0));
+/// Whether `result` says that a server may still be running.
+fn says_one_still_runs(result: &OperationResult) -> bool {
+    let mut warnings = result.warnings.iter();
+    warnings.any(|w| w.message.contains("hasn't exited yet"))
+}
+
+fn slow_to_exit(h: &Harness) -> Vec<u32> {
+    h.dispatcher
+        .state()
+        .studio()
+        .adapter()
+        .servers_slow_to_exit()
+}
+
+fn wait_until_none_runs(h: &Harness) {
     let until = Instant::now() + Duration::from_secs(20);
-    while !slow().is_empty() {
+    while !slow_to_exit(h).is_empty() {
         assert!(Instant::now() < until, "it never went");
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(!says(&h.run("daemon.status", json!({})).0));
+}
+
+/// Checks that `result` says that the one server stopped so far may still be running, that it
+/// does, and that later answers say so too, until it has gone.
+fn says_what_still_runs(h: &Harness, result: &OperationResult) {
+    let status = || h.run("daemon.status", json!({})).0;
+    assert!(says_one_still_runs(result), "{result:#?}");
+    assert_eq!(slow_to_exit(h).len(), 1);
+    assert!(says_one_still_runs(&status()));
+    wait_until_none_runs(h);
+    assert!(!says_one_still_runs(&status()));
 }
 
 /// How much longer than its deadline a server that is slow to exit runs in the tests below: more
@@ -352,5 +362,41 @@ fn deadline_sync_write_script_isnt_late_for_a_server_slow_to_exit() {
     h.in_time("sync.write_script", took, deadline);
     assert_eq!(result.changes[0].state, ChangeState::Written, "{result:#?}");
     says_what_still_runs(&h, &result);
+    h.finish();
+}
+
+#[test]
+fn deadline_a_repeated_request_says_what_still_runs_now() {
+    // The MCP server repeats a request, with its key, when its connection to the daemon broke
+    // (decision 0010 rule 19). It gets the first result back, but with the servers that are slow to
+    // exit now, not those that were then.
+    let h = harness(
+        "write_hang",
+        &[
+            ("studio.set_properties", Duration::from_secs(4)),
+            ("studio.read", Duration::from_secs(2)),
+        ],
+    );
+    let write = || {
+        let input = json!({
+            "studio_id": STUDIO, "path": ROUND_TRIP, "properties": { "Transparency": 0.5 }
+        });
+        let request = json!({ "idempotency_key": "slow-to-exit", "input": input });
+        let (result, _) = h.run_with("studio.set_properties", request);
+        assert_eq!(result.changes[0].state, ChangeState::Unknown, "{result:#?}");
+        result
+    };
+    h.run("studio.read", read_input());
+    h.linger(LINGERS);
+    assert!(says_one_still_runs(&write()));
+    wait_until_none_runs(&h);
+    assert!(!says_one_still_runs(&write()), "it has gone since");
+    // Another server is lost, and is slow to exit too.
+    let adapter = h.dispatcher.state().studio().adapter();
+    cut_next_call(adapter, StudioTool::InspectInstance, Duration::ZERO);
+    h.run("studio.read", read_input());
+    assert!(says_one_still_runs(&write()), "one runs now");
+    wait_until_none_runs(&h);
+    assert_eq!(h.log.count("luau set_properties"), 1, "never sent twice");
     h.finish();
 }

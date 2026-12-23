@@ -130,7 +130,7 @@ impl Dispatcher {
     /// As [`Dispatcher::handle`], for a request that `stop` can end early if it runs a tool
     /// (decision 0017). Any other request runs to its end.
     pub fn handle_until(&self, session: &Session, bytes: &[u8], stop: &Stop) -> OperationResult {
-        let result = finalize(self.run(Caller::Session(session), bytes, stop));
+        let result = self.answer(Caller::Session(session), bytes, stop);
         match self.registry.descriptor(&result.operation) {
             Some(descriptor) if descriptor.tool.is_some() => tools::fit(result),
             _ => result,
@@ -154,7 +154,20 @@ impl Dispatcher {
     /// operations ([`permissions::check_control`]) and, having no project, sends no idempotency
     /// key. Otherwise as [`Dispatcher::handle`].
     pub fn handle_control(&self, control: &ControlConnection, bytes: &[u8]) -> OperationResult {
-        finalize(self.run(Caller::Control(control), bytes, &Stop::default()))
+        self.answer(Caller::Control(control), bytes, &Stop::default())
+    }
+
+    /// The final answer to one request. An operation doesn't wait past its deadline for a Studio
+    /// server that is to go, so every answer until that server has gone says that it may still be
+    /// running. That is about now, not about what the operation did, so it isn't kept with the
+    /// result for its idempotency key: a repeated request says what is true then.
+    fn answer(&self, caller: Caller<'_>, bytes: &[u8], stop: &Stop) -> OperationResult {
+        let mut result = self.run(caller, bytes, stop);
+        let slow = self.state.studio().adapter().servers_slow_to_exit();
+        result
+            .warnings
+            .extend(slow.into_iter().map(server_still_running));
+        finalize(result)
     }
 
     fn run(&self, caller: Caller<'_>, bytes: &[u8], stop: &Stop) -> OperationResult {
@@ -317,7 +330,7 @@ impl Dispatcher {
                 }))
             })
         });
-        let mut result = match attached {
+        let result = match attached {
             Ok(Ok(Ok(result))) => result,
             Ok(Err(err)) => {
                 // A handler's error is a result with no change (0005): its note goes.
@@ -346,12 +359,6 @@ impl Dispatcher {
                 failed
             }
         };
-        // An operation doesn't wait past its deadline for a Studio server it had stopped, so its
-        // answer, and every other until that server has gone, says that it may still be running.
-        let slow = self.state.studio().adapter().servers_slow_to_exit();
-        result
-            .warnings
-            .extend(slow.into_iter().map(server_still_running));
         if let (Some(key), Some(fingerprint), Some(session)) = (key, fingerprint, session) {
             self.idempotency
                 .finish(session.project_id(), key, fingerprint, &result);
@@ -383,9 +390,9 @@ impl ToolCall {
 fn server_still_running(pid: u32) -> Warning {
     Warning {
         message: format!(
-            "BetterStudio stopped a Studio MCP server that didn't answer (process {pid}), but it \
-             hasn't exited yet, so it may still be running, and a change sent through it may still \
-             reach Studio. The next request uses a new one."
+            "BetterStudio no longer uses one of the Studio MCP servers it started (process {pid}), \
+             but that server hasn't exited yet, so it may still be running. A change that was cut \
+             off while using it may still reach Studio."
         ),
         resource: None,
     }

@@ -7,11 +7,11 @@ use betterstudio_adapter_studio::connection::{
     CallError, Connection, ConnectionConfig, LaunchCommand, LaunchPlan, Stage, deadline,
 };
 use betterstudio_adapter_studio::errors::from_call_error;
-use betterstudio_adapter_studio::test_support::{call, linger};
+use betterstudio_adapter_studio::test_support::{self, call, cut_next_call, linger};
 use betterstudio_protocol::ErrorCode;
 use serde_json::Map;
 
-use crate::support::{LogDir, fake_args, fake_bin};
+use crate::support::{LogDir, adapter, fake_args, fake_bin};
 
 pub fn connection(scenario: &str, log: &LogDir) -> Connection {
     let mut config = ConnectionConfig::new(LaunchPlan::Command(
@@ -381,4 +381,26 @@ async fn shutdown_waits_for_a_server_slow_to_exit_and_names_one_that_doesnt() {
         assert_eq!(log.runs(pid), left);
         assert_eq!(report.left_running, if left { vec![pid] } else { vec![] });
     }
+}
+
+#[tokio::test]
+async fn shutdown_gives_the_live_server_and_the_earlier_ones_the_same_time() {
+    // One server is still going after it was given up on, and the live one ignores its stdin
+    // closing for the 5 s it gets: together they take no longer than the live one alone.
+    let log = LogDir::new();
+    let a = adapter("ignore_stdin_close", &log);
+    let c = test_support::connection(&a);
+    c.server_info().await.unwrap();
+    linger(c, Duration::from_secs(60));
+    let pid = c.pid().await.unwrap();
+    cut_next_call(&a, StudioTool::ListRobloxStudios, Duration::ZERO);
+    let end = Instant::now() + Duration::from_millis(1500);
+    deadline::within(end, list(c)).await.unwrap_err();
+    c.server_info().await.unwrap();
+    let started = Instant::now();
+    let report = c.shutdown().await;
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(8), "took {took:?}");
+    assert!(report.killed && report.exited);
+    assert_eq!(report.left_running, [pid]);
 }

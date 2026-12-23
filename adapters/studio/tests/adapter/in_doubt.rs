@@ -257,6 +257,7 @@ async fn in_doubt_read_settles_nothing_while_the_old_server_is_slow_to_exit() {
     assert!(warnings[0].message.contains("in doubt"), "{warnings:?}");
     assert!(in_doubt(&a));
     while !a.servers_slow_to_exit().is_empty() {
+        assert!(cut.elapsed() < Duration::from_secs(40), "it never went");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     tokio::time::sleep(Duration::from_millis(200)).await;

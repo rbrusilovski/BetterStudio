@@ -14,7 +14,7 @@ use betterstudio_adapter_studio::connection::{
 };
 use betterstudio_adapter_studio::errors::from_call_error;
 use betterstudio_adapter_studio::probe::PROBE_LUAU;
-use betterstudio_adapter_studio::test_support::call;
+use betterstudio_adapter_studio::test_support::{call, linger};
 use betterstudio_adapter_studio::{ReadRequest, StudioAdapter, StudioTool, ToolReply};
 use betterstudio_protocol::{ErrorCode, Status};
 use serde_json::{Map, json};
@@ -374,4 +374,45 @@ async fn side_by_side_shutdown_cuts_every_call_short() {
     }
     assert!(list(&c).await.is_err());
     assert_eq!(c.starts(), 2, "nothing starts again");
+}
+
+#[tokio::test]
+async fn side_by_side_the_last_call_on_a_server_slow_to_exit_says_that_it_still_runs() {
+    // Rule 2: agent A's call runs out of time while agent B's still waits on the same server, so
+    // the server stays for B. When B's call ends too, out of time or with its answer, the server is
+    // to go, but it is slow to exit: B's answer comes in time all the same, and says that it still runs.
+    for answered in [false, true] {
+        let log = LogDir::new();
+        let b_gets = if answered {
+            "answer_late=2:list_roblox_studios:cue"
+        } else {
+            "never_answer=2:list_roblox_studios"
+        };
+        let scenario = format!("normal,never_answer=1:list_roblox_studios,{b_gets}");
+        let c = connection(&scenario, &log);
+        c.server_info().await.unwrap();
+        linger(&c, Duration::from_secs(4));
+        let pid = log.pids()[0];
+        let a = async {
+            ran_out(hurried(list(&c)).await);
+            assert!(c.slow_to_exit().is_empty(), "B still uses it");
+            if answered {
+                log.cue();
+            }
+        };
+        let b = async {
+            logged(&log, LIST, 1).await;
+            let end = Instant::now() + Duration::from_secs(2);
+            let answer = deadline::within(end, list(&c)).await;
+            assert_eq!(c.slow_to_exit(), [pid], "said with B's answer");
+            assert!(log.runs(pid));
+            assert!(Instant::now() < end + Duration::from_millis(800));
+            answer
+        };
+        let ((), b) = tokio::join!(a, b);
+        assert_eq!(b.is_ok(), answered, "{b:?}");
+        gone(&log, 1).await;
+        assert!(c.shutdown().await.left_running.is_empty());
+        log.assert_all_gone();
+    }
 }
