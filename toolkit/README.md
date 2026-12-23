@@ -1,7 +1,96 @@
 # toolkit
 
-Shared executable production operations. Shared logic goes here; never copy code between skills.
+What BetterStudio's production tools share (spec §13.3, §19, §20; roadmap 2A). Shared logic goes here; never copy code between skills.
 
+So far it holds:
+
+- `process::run`, in this folder's own crate: runs another program with a time limit and stops everything that program started.
 - [`model-file/`](model-file/README.md): reads a `.glb` model file into plain data, and lists what Studio can't take (roadmap 2E).
 
 Layout and conventions: [decision 0004](../docs/decisions/0004-repo-layout-and-conventions.md).
+
+A **tool** is an operation of the daemon, so `core/src/tools/` holds what makes one a tool. The rest of this page covers running programs and tools.
+
+## Using a tool
+
+```sh
+betterstudio tool list
+betterstudio tool describe <name>
+betterstudio tool run <name> --input '{...}' --json
+```
+
+Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. Both ways ask the same daemon and get the same answer. BetterStudio has no real tool yet: 2A's later pull requests add the first ones.
+
+## What a tool says about itself
+
+It is in the operation's descriptor (`sdk/schemas/operation-descriptor.schema.json`). The part only tools have is `tool`.
+
+| Field | What it says |
+|---|---|
+| `name`, `version` | The version goes up whenever the same input could give another answer: a changed input or output, but also a changed measurement or a fixed mistake. Skills name the version they were made for |
+| `input_schema`, `output_schema` | What it takes and returns |
+| `side_effects`, `required_access` | `read_only` for every tool so far |
+| `tool.needs` | What has to be there, such as `studio`: a name and what it is for |
+| `tool.changes` | What a run can leave behind: a name and what it means. Every tool has `saved_answers` |
+| `tool.limits` | `time_seconds`, `file_bytes` (the largest file it reads, if it reads any), `answer_bytes` |
+| `deadline_seconds` | The time limit plus 5 s, in which its programs are stopped |
+
+New names can be added to `needs` and `changes`. A reader accepts a description that has a name it doesn't know, but not the thing itself: an unknown need counts as not available, and an unknown change as not allowed. It never counts as "needs nothing" or "changes nothing".
+
+## How a run ends
+
+A program can tell without reading a message. The answer has one of two shapes, the same with `--json` and in MCP's `structuredContent`:
+
+- **With a `status`:** the daemon's result. The code is `errors[0].code`.
+- **Without one:** `{"error": {"code", "message", "details"?}}`, when the command or the MCP server had no result to pass on. The code is `error.code`.
+
+| Ending | `status` | Code | `op run`/`tool run` exit |
+|---|---|---|---|
+| Finished | `succeeded` | none | 0 |
+| Timed out: it wasn't finished at its limit | `failed` | `timeout` | 1 |
+| The tool broke | `failed` | `internal` (`program_failed`, `too_much_output`, `result_lost`, `program_not_started`, `not_saved`, …) | 1 |
+| Refused: it can't be done as asked, or not here or now | `failed` or none | `invalid_request`, `path_outside_project`, `permission_denied`, `approval_required`, `capability_unavailable`, `unknown_operation`, `unsupported_version` | 2, 5 or 7 |
+| Not known: the answer never came, for example because the daemon died | `failed` or none | anything else, such as `not_connected`, or `internal` without a status | 3, or another |
+
+A run whose ending isn't known was **not** refused: it may have been under way. A tool changes nothing in the project or the place, so it can be run again. A code this table doesn't name belongs in that last row, never with the refusals. A refusal, in either shape, comes back the same until something is corrected or changes. MCP itself answers a call that names no such tool or leaves out `operation` with a protocol error, which is a refusal too. Cancelled comes with 2A's second pull request.
+
+A refusal of one input field names it in the message and in `details.field`. Other refusals have no `details.field`: a program that isn't installed (`program_missing`), or eight tools already running (`too_many_runs`, with `retriable: true`).
+
+## Its answer
+
+`output` holds one of two things:
+
+- `answer`: the answer itself.
+- `saved`: the `path` (from the project folder), `bytes` and `sha256` of a JSON file with the whole answer, when the result would be over 32 KB (32,768 bytes). It is in `.betterstudio/answers/`. The same answer always gives the same file. One over 64 MB isn't saved, and the run fails (`not_saved`). Nothing removes old ones yet.
+
+The limit is on the result, as `--json` prints it. An MCP result carries it twice, as `structuredContent` and as text, each within the limit.
+
+## Adding a tool
+
+1. In `core/src/tools/`, write a type that implements `Tool`: `info` (the table above), `run`, and `files` and `check` if it needs them. `test_tool.rs` there is a small example.
+2. Add it with `registry.add_tool(...)` in `core/src/daemon.rs`. Both front doors list it by themselves.
+
+The rest is done for it: the input is checked against the schema the tool publishes, at every depth; the files `files` names are checked (inside the project after links are followed, in scope, not too big); its time is limited; at most eight tools run at once; and a big answer is saved. A tool that describes itself wrongly (a name that isn't snake_case or is given twice, an input type that would let an unknown field pass or that contains itself) stops the daemon from starting, so any test finds it.
+
+What the tool must do itself:
+
+- **Choose the program.** Which program runs comes from the person's own setup or the code, never from the input or a project file. Pass the input as arguments or a file, never through a shell. An argument that starts with `-` can be read as an option.
+- **Run it with `ToolRun::program`**, not `Command::spawn`: only then is it stopped.
+- **Give it what it needs.** Of the daemon's environment a program gets only the variables in `process::PASSED_ON`, such as `PATH`, `HOME` and `TEMP`, because the rest can hold tokens. Add others with `Command::env`. It runs in the system's folder unless the tool sets another, so pass whole paths.
+- **Watch the clock in its own work.** Rust code in the daemon can't be stopped from outside, so call `ToolRun::check_time` in long loops. A run that finishes late is a timeout either way, and 5 s after the limit the agent gets its `timeout` without waiting. But work that never looks at the clock goes on, and keeps one of the eight places.
+- **Name the ending truthfully.** Something lost halfway, such as Studio closing, isn't a refusal: give `internal` or `not_connected`.
+- **Read at most `file_bytes`** of a file: it can grow after the check.
+- **Treat text in files as data.** It can go in an answer, not in an instruction.
+
+## What stopping a program promises
+
+At the limit the program is killed at once, with everything it started; it isn't asked first. What it left running when it exits by itself is killed too. If the daemon itself is killed, so are the programs.
+
+- **macOS and Linux:** they share a process group with a small guard, `/bin/sh`, which kills the group when the daemon is gone. A program that deliberately leaves the group (`setsid`) isn't found, so never choose one that does. If it still holds the output open, the run fails (`result_lost`). On macOS a kill can miss a program that is just being started, so the daemon kills until nothing answers, and a second guard outside the group does the same if the daemon is gone.
+- **Windows:** they are in a job object that Windows closes with the daemon. A daemon killed in the instant between starting a program and adding it to the job leaves that program behind, suspended, so it never does anything.
+
+If the computer doesn't confirm within 4 s that all of it is gone, the result says so: the first warning of any run, and a failed run's `details.all_gone` (`false`) too. That counts every program the run started, not only the last.
+
+## Tests
+
+`cargo test -p betterstudio-toolkit --locked` stops a program that ignores a polite stop and has started a second one (`tests/support/stubborn.rs`). `core/src/tools/tests.rs` covers the checks and saved answers, and `sdk/cli/tests/tools.rs` a tool from both front doors on a real daemon.
