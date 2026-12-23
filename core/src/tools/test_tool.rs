@@ -49,7 +49,8 @@ enum Mode {
     Escape,
     /// The same, but the output is whole.
     EscapeQuietly,
-    /// Run no program, but work for `seconds` in the daemon without watching the clock.
+    /// Run no program. In every mode the tool then works for `seconds` in the daemon, without
+    /// watching the clock.
     Work,
 }
 
@@ -126,6 +127,7 @@ impl Tool for TestTool {
             run.warn(&format!("Warning {n}."));
         }
         let output = run.program(command)?;
+        std::thread::sleep(std::time::Duration::from_secs(input.seconds.into()));
         Ok(TestAnswer {
             said: String::from_utf8_lossy(&output.stdout).into_owned(),
             file_bytes: run.files().first().map(|file| file.bytes),

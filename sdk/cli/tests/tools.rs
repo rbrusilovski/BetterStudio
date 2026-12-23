@@ -315,6 +315,12 @@ fn a_program_that_leaves_its_group_is_reported() {
     assert_eq!(whole["output"]["answer"]["said"], "whole", "{whole}");
     let first = whole["warnings"][0]["message"].as_str().unwrap();
     assert!(first.contains("may still be running"), "{whole}");
+
+    // The same program, and then the tool itself works past its limit.
+    let late = world.run(&json!({ "mode": "escape_quietly", "seconds": 4 }));
+    let late = late.json();
+    assert_eq!(ending(&late), "timed out", "{late}");
+    assert_eq!(late["errors"][0]["details"]["all_gone"], false, "{late}");
 }
 
 /// A front door refuses some runs itself, in its own shape. Run again, they are refused again, so

@@ -31,14 +31,17 @@ kill -KILL 0";
 /// Waits outside group `$1` for its own pipe to close, and then kills the group until nothing in it
 /// answers. The guard inside can kill only once, since it dies of it too, and macOS can miss a
 /// program that is just being started. The dead nobody waits for can answer for ever on Linux, so
-/// it stops trying after some seconds.
+/// it stops trying after some seconds. After `$2` seconds it gives up without killing anything but
+/// itself: by then the first guard has ended the group, and its ID could pass to another program.
 const SECOND_GUARD: &str = "trap '' HUP INT TERM
+(/bin/sleep \"$2\"; kill -KILL 0) &
 read -r line
 tries=0
 while [ \"$tries\" -lt 100 ] && kill -KILL \"-$1\" 2>/dev/null; do
   tries=$((tries + 1))
   /bin/sleep 0.05
-done";
+done
+kill -KILL 0";
 
 /// How long after the time limit the guard acts by itself, in seconds. [`super::run`] kills the
 /// group at the limit, so this is only for when it can't.
@@ -58,9 +61,10 @@ struct Running {
 }
 
 /// Starts one of the guards, in a new group that it leads.
-fn start_guard(script: &str, value: &str) -> io::Result<Child> {
+fn start_guard(script: &str, values: &[&str]) -> io::Result<Child> {
     Command::new("/bin/sh")
-        .args(["-c", script, "betterstudio-guard", value])
+        .args(["-c", script, "betterstudio-guard"])
+        .args(values)
         .env_clear()
         .current_dir("/")
         .stdin(Stdio::piped())
@@ -75,17 +79,18 @@ impl Group {
     pub(super) fn start(mut command: Command, ends: Instant) -> io::Result<Self> {
         // On macOS a new pipe can be inherited by a program another thread starts at that moment,
         // which would keep a guard's pipe open. One start at a time keeps that from happening
-        // between two tools; the guard's own time limit covers the rest.
+        // between two tools; each guard's own time limit covers the rest.
         static STARTS: Mutex<()> = Mutex::new(());
         let _one = STARTS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         let seconds = ends.saturating_duration_since(Instant::now()).as_secs() + 1 + GUARD_LATER;
-        let mut guard = start_guard(GUARD, &seconds.to_string())?;
+        let seconds = seconds.to_string();
+        let mut guard = start_guard(GUARD, &[&seconds])?;
         let id = Pid::from_child(&guard);
         let number = id.as_raw_nonzero();
-        let mut second_guard = match start_guard(SECOND_GUARD, &number.to_string()) {
+        let mut second_guard = match start_guard(SECOND_GUARD, &[&number.to_string(), &seconds]) {
             Ok(second_guard) => second_guard,
             Err(err) => {
                 let _ = kill_process_group(id, Signal::KILL);
@@ -153,8 +158,9 @@ impl Group {
     }
 }
 
+/// Ends the second guard, with what it started, in the group it leads.
 fn stop(guard: &mut Child) {
-    let _ = guard.kill();
+    let _ = kill_process_group(Pid::from_child(guard), Signal::KILL);
     let _ = guard.wait();
 }
 
@@ -213,6 +219,38 @@ mod tests {
         }
         assert!(started.elapsed() >= Duration::from_secs(GUARD_LATER));
         assert!(group.end());
+    }
+
+    /// Its pipe can be held open by a program this process started elsewhere. It must not wait on
+    /// and then kill by a number that has passed to someone else.
+    #[test]
+    fn the_second_guard_gives_up_a_little_after_the_limit() {
+        let mut program = Command::new("/bin/sleep");
+        program.arg("60");
+        let started = Instant::now();
+        let mut group = Group::start(program, started).unwrap();
+        let second_guard = &mut group.running.as_mut().unwrap().second_guard;
+        while second_guard.try_wait().unwrap().is_none() {
+            assert!(started.elapsed() < Duration::from_secs(10), "still waiting");
+            thread::sleep(POLL);
+        }
+        assert!(started.elapsed() >= Duration::from_secs(GUARD_LATER));
+    }
+
+    #[test]
+    fn a_group_that_ends_leaves_no_guard_behind() {
+        let mut program = Command::new("/bin/sleep");
+        program.arg("60");
+        let started = Instant::now();
+        let mut group = Group::start(program, started + Duration::from_secs(50)).unwrap();
+        // Time for the guards to start what they start.
+        thread::sleep(Duration::from_millis(500));
+        let second = Pid::from_child(&group.running.as_ref().unwrap().second_guard);
+        assert!(group.end());
+        while !all_dead(second, kill_process_group(second, Signal::KILL)) {
+            assert!(started.elapsed() < Duration::from_secs(10), "still running");
+            thread::sleep(POLL);
+        }
     }
 
     /// When this process dies, each guard sees its pipe close and is enough by itself. The second

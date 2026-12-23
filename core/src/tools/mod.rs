@@ -27,7 +27,7 @@ pub mod test_tool;
 #[cfg(test)]
 mod tests;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
@@ -150,6 +150,8 @@ pub struct ToolRun<'a> {
     ends: Instant,
     files: Vec<CheckedFile>,
     warnings: RefCell<Vec<Warning>>,
+    /// Whether every program it ran so far was seen to be gone.
+    all_gone: Cell<bool>,
 }
 
 impl ToolRun<'_> {
@@ -189,13 +191,15 @@ impl ToolRun<'_> {
             return Ok(());
         }
         let seconds = self.info.time_seconds;
+        let all_gone = self.all_gone.get();
+        let left = if all_gone { "" } else { NOT_SEEN_GONE };
         Err(failure(
             ErrorCode::Timeout,
             format!(
-                "{} wasn't finished at its {seconds} s limit, so it gives no result",
+                "{} wasn't finished at its {seconds} s limit, so it gives no result{left}",
                 self.info.name
             ),
-            json!({ "reason": "time_limit", "limit_seconds": seconds, "all_gone": true }),
+            json!({ "reason": "time_limit", "limit_seconds": seconds, "all_gone": all_gone }),
         ))
     }
 
@@ -240,6 +244,7 @@ impl ToolRun<'_> {
             )
         })?;
         let all_gone = finished.all_gone;
+        self.all_gone.set(self.all_gone.get() && all_gone);
         let left = if all_gone { "" } else { NOT_SEEN_GONE };
         let stderr = String::from_utf8_lossy(&finished.stderr);
         let broke = |reason: &str, what: String| {
@@ -291,7 +296,8 @@ impl ToolRun<'_> {
     }
 }
 
-const NOT_SEEN_GONE: &str = ", but the computer didn't confirm in time that all of it is gone";
+const NOT_SEEN_GONE: &str =
+    "; the computer didn't confirm in time that everything it started is gone";
 
 fn warning(message: &str) -> Warning {
     Warning {
@@ -596,6 +602,7 @@ impl<T: Tool> Handler for ToolHandler<T> {
             ends,
             files,
             warnings: RefCell::default(),
+            all_gone: Cell::new(true),
         };
         let mut outcome = Outcome::empty();
         if ctx.dry_run() {
