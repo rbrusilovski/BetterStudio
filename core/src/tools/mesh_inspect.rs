@@ -108,10 +108,10 @@ impl Tool for MeshInspect {
         ToolInfo {
             name: "mesh.inspect",
             version: 1,
-            description: "Describes the meshes in a .blend file (size, position, faces, materials, \
-                          UVs) and names what is wrong with them.",
+            description: "Describes a .blend file's meshes (size, place, faces, materials, UVs) and \
+                          their faults.",
             duration: DurationClass::Seconds,
-            cost: "Starts Blender without a window for a few seconds. Free.",
+            cost: "A few seconds of Blender. Free.",
             needs: &[BLENDER],
             changes: &[],
             time_seconds: 120,

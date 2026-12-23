@@ -14,8 +14,7 @@ use crate::paths::display_path;
 /// What a tool that runs Blender says it needs.
 pub(super) const BLENDER: (&str, &str) = (
     "blender",
-    "Blender 5.2 or later on this computer. The person installs it, or chooses one with \
-     `betterstudio blender use`.",
+    "Blender 5.2 or later. The person installs or picks it (`betterstudio blender use`).",
 );
 
 /// How to put a missing or unsuitable Blender right, for the person.
