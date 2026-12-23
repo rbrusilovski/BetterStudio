@@ -5,7 +5,7 @@
   "type": "object",
   "properties": {
     "clean": {
-      "description": "Whether nothing was found and nothing was missed: every file could be read, and the\nsnapshot is from the pinned commits and has its engine data.",
+      "description": "Whether nothing was found and nothing was missed: every file could be read, and the\nsnapshot is up to date and has its engine data. Never when there was nothing to look at.",
       "type": "boolean"
     },
     "engine_data_compared": {
@@ -20,7 +20,7 @@
       }
     },
     "looked_through": {
-      "description": "How many files, commit messages and inputs were looked through.",
+      "description": "How many files, commit messages and inputs with words in them were looked through.",
       "type": "integer",
       "format": "uint",
       "minimum": 0
@@ -32,8 +32,8 @@
         "type": "string"
       }
     },
-    "pinned_commits": {
-      "description": "Whether the snapshot is from the commits this BetterStudio pins.",
+    "up_to_date": {
+      "description": "Whether the snapshot is what this BetterStudio would fetch now.",
       "type": "boolean"
     }
   },
@@ -43,7 +43,7 @@
     "looked_through",
     "not_looked_inside",
     "engine_data_compared",
-    "pinned_commits"
+    "up_to_date"
   ],
   "$defs": {
     "KnowledgeLeak": {
@@ -51,7 +51,7 @@
       "type": "object",
       "properties": {
         "engine_data": {
-          "description": "Whether it is engine data (decision 0016 row 3b), which may never be public.",
+          "description": "Whether it looks like engine data (decision 0016 row 3b), which may never be public.\nOrdinary code can look like it too, so a person has to judge.",
           "type": "boolean"
         },
         "last_line": {

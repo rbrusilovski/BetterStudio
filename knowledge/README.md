@@ -23,18 +23,27 @@ A person runs these in a terminal. No daemon operation or MCP tool starts a down
 ## Before you commit or publish
 
 1. `betterstudio knowledge leaks --since origin/main` before each commit.
-2. Pipe the pull request's text, and any test output you paste, through `betterstudio knowledge leaks -`.
-3. Say in the pull request that you did.
+2. The same again after the last commit and before you push, because only then is that commit's message checked.
+3. Pipe the pull request's text, and any test output you paste, through `betterstudio knowledge leaks -`.
+4. Say in the pull request that you did.
 
-**It says "Nothing copied" and exits 0 only when it read everything.** If there was a file it couldn't read (a picture, an archive, a submodule), if the snapshot has no engine data, or if it isn't from the pinned commits, it says so and exits 1. Look at the files it names yourself. A damaged snapshot is refused.
+**It says "Nothing copied" and exits 0 only when it read everything.** If there was a file it couldn't read all of (a picture, an archive, a submodule, a file that is part UTF-16 and part UTF-8), nothing to look through, no engine data in the snapshot, or a snapshot that is out of date, it says so and exits 1. Look at the files it names yourself. Empty input, an empty `--since` and a damaged snapshot are refused.
 
-**Use `--since` for your own work.** Without it, the whole repository is searched, and that always exits 1 here: 13 passages are older than this check (Studio's own tool descriptions, credited quotes and the like), two lines of ordinary code happen to look like engine data, and the pictures and Blender files can't be read.
+**"Looks like engine data" needs somebody to look at that line.** Ordinary code can look the same, mostly in these ways:
+
+- a call whose variables are named like Roblox's own parameters (`Class:Method(player, amount)`);
+- a function written with a Roblox callback's name and its parameters;
+- a list of four or more fields named like one class's members, each beside its type.
+
+If the line states what a member takes, returns or is, take it out. If it is code that only uses it, keep it, and name the line in the pull request so that the reviewer looks too. The check keeps failing on it until the branch is merged. Don't rename things only to make it pass.
+
+**Use `--since` for your own work.** Without it, the whole repository is searched, and that always exits 1 here: 12 passages are older than this check (Studio's own tool descriptions, credited quotes and the like), and the pictures and Blender files can't be read.
 
 What it finds, on the real sources:
 
 | Written as | Found |
 |---|---|
-| 12 or more words in a row, whatever the case, punctuation, line breaks or comment marks | all |
+| 12 or more words in a row with at least seven different ones, whatever the case, punctuation, line breaks or comment marks | all |
 | A signature with the full name (`Class:Method(name: Type)`) | 98% with one parameter, all with more |
 | A signature with the short name | 99% with two or more parameters, almost none with one |
 | Full name and return type | 98% |
@@ -42,18 +51,23 @@ What it finds, on the real sources:
 | Full name and security level, capability or thread safety | 99% or more |
 | Full name and tag | 72%; a class's own tags only beside the word `tag` or `tags` |
 | A class and its parent (`inherits`, `extends`, `:`, "is a subclass of") | all |
-| A table of one class's short names with their types | from four rows |
+| A table or JSON list of one class's short names with their types | from four different names, 99% or more |
 
 **What it can't find:**
 
-- Reworded text and quotes under 12 words.
-- One or a few short names with a type (`Shape: Type`), and a signature of a global function with one parameter.
+- Reworded text, quotes under 12 words, and longer ones with fewer than seven different words.
+- Text with something of its own in every few words, such as short lines with line numbers in front.
+- Up to three short names with a type (`Shape: Type`), and a signature of a global function with one parameter.
+- Most signatures that give only the types, and a type written before the name.
+- Tables with another column between the name and the type, and `---@param` lines.
+- An enum item without the enum's name, and a capability named in a sentence.
+- Signatures whose only parameters have names of one or two letters, such as `x` and `y`, without their types.
 - That a member has no security level, takes no parameters or returns nothing.
 - Default values, categories, serialization, memory categories, and what a math operator takes and gives.
 - Engine data written with other words between the name and the fact.
 - Text that is encoded or escaped, such as base64.
 
-It can also be wrong about ordinary code, because `Class:Method(thing)` looks like a signature. Read your diff too.
+Read your diff too.
 
 CI can't run it, because CI has no snapshot. What CI does check (`tests/leaks.rs`) is that no file in the repository is a snapshot, its notices or a file of Roblox's engine reference.
 
@@ -78,9 +92,9 @@ A fetch builds a new snapshot beside the one in use and switches to it in one st
 - **record:** one file of a source: its text, link at the exact commit, whether it is Roblox's words or the community's, and which row of 0016 it falls under. Its source has the commit, its date and the date fetched.
 - **credit:** each license and credit line a record needs, and what it covers.
 - **symbol:** one class, member, enum, item, type or library function: its name and Roblox's written text about it (row 3a).
-- **engine_data:** every other field of the engine reference, one row each. All of row 3b is in this one table, so removing it is emptying the table and its credit lines, dropping lists that only say how many parameters there were, and rewriting the file so nothing is left in it. A field this code doesn't know goes here too.
+- **engine_data:** every other field of the engine reference, one row each. All of row 3b is in this one table, so removing it is emptying the table and its credit lines, dropping lists without text, which only say how many parameters there were, and rewriting the file so nothing is left in it. A field this code doesn't know goes here too.
 
-`content_id` is a hash of everything but the dates fetched, so two computers with the same commits show the same one.
+`content_id` is a hash of everything but the dates fetched, so two computers with the same commits and the same BetterStudio show the same one. A newer BetterStudio can read the same commits differently. `REVISION` in [`src/store.rs`](src/store.rs) counts those changes, and `status` says "out of date" until the next fetch.
 
 Source text is data. Some of it is written as instructions to an agent. Whatever shows it must show it as a quote, with its source.
 

@@ -362,15 +362,17 @@ fn snapshot_id(name: &str) -> Option<Uuid> {
     name.strip_prefix(SNAPSHOT)?.parse().ok()
 }
 
-/// Deletes a snapshot's own files and then its folder, which stays if anything else is in it.
+/// Deletes a snapshot's own files and then its folder, which stays if a person put something in
+/// it. Fails only when a file of the snapshot is still there.
 fn delete_snapshot(folder: &Path) -> io::Result<()> {
-    for name in SNAPSHOT_FILES {
+    for name in SNAPSHOT_FILES.iter().chain(&CLUTTER) {
         match fs::remove_file(folder.join(name)) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
             _ => {}
         }
     }
-    fs::remove_dir(folder)
+    let _ = fs::remove_dir(folder);
+    Ok(())
 }
 
 /// Renames over a file. On Windows a reader can hold the old one for a moment.

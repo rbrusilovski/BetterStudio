@@ -71,6 +71,13 @@ impl Download for Curl {
                     format!("there is nothing at {url} any more"),
                 ));
             }
+            // curl's own number for a file it couldn't write.
+            if output.status.code() == Some(23) {
+                return Err(Error::new(
+                    ErrorKind::Io,
+                    "couldn't save a download. Is the disk full?",
+                ));
+            }
             let said = String::from_utf8_lossy(&output.stderr);
             let last = said.trim().lines().last().unwrap_or("curl gave no reason");
             return Err(failed(last));

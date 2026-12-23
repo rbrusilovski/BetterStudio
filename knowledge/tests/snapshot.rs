@@ -650,7 +650,8 @@ fn without_engine_data_no_list_tells_how_many_there_were() {
     let (_dir, place) = place();
     let mut world = World::new();
     let widget = "content/en-us/reference/engine/classes/Widget.yaml";
-    // One method's parameters and returned value have no text about them.
+    // One method's parameters and returned value have no text about them, and another's have
+    // empty text, which is how Roblox mostly writes it.
     let text = betterstudio_knowledge::testing::WIDGET
         .replace("        summary: |\n          The spindle to turn.\n", "")
         .replace("        summary: |\n          How often to turn it.\n", "")
@@ -658,20 +659,22 @@ fn without_engine_data_no_list_tells_how_many_there_were() {
     world.put("docs", widget, &text);
     world.publish();
     world.fetch(&place).unwrap();
-    let lists = |place: &Place| {
+    let lists = |place: &Place, name: &str| {
         let db = folders(place)[0].join(DATABASE);
         let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
         let db = rusqlite::Connection::open_with_flags(db, flags).unwrap();
         db.query_row(
-            "SELECT parameter_text || return_text FROM symbol WHERE name = 'Widget:Assemble'",
-            [],
+            "SELECT parameter_text || return_text FROM symbol WHERE name = ?1",
+            [name],
             |row| row.get::<_, String>(0),
         )
         .unwrap()
     };
-    assert_eq!(lists(&place), "[null,null][null]");
+    assert_eq!(lists(&place, "Widget:Assemble"), "[null,null][null]");
+    assert_eq!(lists(&place, "Widget:Polish"), r#"[""][""]"#);
     remove_engine_data(&place).unwrap();
-    assert_eq!(lists(&place), "[][]");
+    assert_eq!(lists(&place, "Widget:Assemble"), "[][]");
+    assert_eq!(lists(&place, "Widget:Polish"), "[][]");
     place.open_checked().unwrap();
     let removed = place.open().unwrap().manifest().content_id.clone();
     assert_eq!(world.fetch(&place).unwrap().manifest.content_id, removed);
@@ -693,6 +696,50 @@ fn a_page_that_took_its_facts_from_refused_api_data_is_marked_but_whole() {
     let gone = record("skills:skills/gone/SKILL.md");
     assert_eq!((gone.leads, gone.text), (vec![data.to_string()], took));
     assert_eq!(record("skills:skills/tools/SKILL.md").leads, [""; 0]);
+}
+
+#[test]
+fn what_the_computer_adds_to_a_folder_doesnt_stop_a_removal() {
+    let (_dir, place) = place();
+    World::new().fetch(&place).unwrap();
+    for name in [".DS_Store", "Thumbs.db"] {
+        fs::write(folders(&place)[0].join(name), "x").unwrap();
+    }
+    assert!(matches!(
+        remove_engine_data(&place).unwrap(),
+        Removed::Done(_)
+    ));
+    assert_eq!(folders(&place).len(), 1);
+    // A person's own file stays, and doesn't make it fail either: the data is gone.
+    allow_engine_data(&place).unwrap();
+    World::new().fetch(&place).unwrap();
+    let old = folders(&place).remove(0);
+    fs::write(old.join("notes.txt"), "mine").unwrap();
+    assert!(matches!(
+        remove_engine_data(&place).unwrap(),
+        Removed::Done(_)
+    ));
+    assert_eq!(fs::read_dir(&old).unwrap().count(), 1);
+    assert!(matches!(
+        remove_engine_data(&place).unwrap(),
+        Removed::AlreadyGone(_)
+    ));
+}
+
+/// `status` compares the revision, so it must change whenever the rows do.
+#[test]
+fn the_same_sources_give_the_same_rows_until_the_revision_is_raised() {
+    let (_dir, place) = place();
+    let manifest = World::new().fetch(&place).unwrap().manifest;
+    assert_eq!(
+        (manifest.revision, &*manifest.content_id),
+        (
+            1,
+            "83fd9c8ca25ef007b94959cfbd0796fb97e627898a1beaa605aee0db0a7b1a2e"
+        ),
+        "if the made-up sources changed, only put the new id here. If the code gives other rows \
+         for the same sources, raise store::REVISION too"
+    );
 }
 
 #[test]

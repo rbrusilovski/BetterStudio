@@ -290,7 +290,8 @@ pub struct KnowledgeLeak {
     pub last_line: usize,
     /// The record it matches.
     pub matches: String,
-    /// Whether it is engine data (decision 0016 row 3b), which may never be public.
+    /// Whether it looks like engine data (decision 0016 row 3b), which may never be public.
+    /// Ordinary code can look like it too, so a person has to judge.
     pub engine_data: bool,
 }
 
@@ -298,18 +299,18 @@ pub struct KnowledgeLeak {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KnowledgeLeaksReport {
     /// Whether nothing was found and nothing was missed: every file could be read, and the
-    /// snapshot is from the pinned commits and has its engine data.
+    /// snapshot is up to date and has its engine data. Never when there was nothing to look at.
     pub clean: bool,
     /// What was found.
     pub leaks: Vec<KnowledgeLeak>,
-    /// How many files, commit messages and inputs were looked through.
+    /// How many files, commit messages and inputs with words in them were looked through.
     pub looked_through: usize,
     /// What it couldn't read, such as pictures, archives and submodules. A person has to look.
     pub not_looked_inside: Vec<String>,
     /// Whether engine data was compared too. Not when it was removed from the snapshot.
     pub engine_data_compared: bool,
-    /// Whether the snapshot is from the commits this BetterStudio pins.
-    pub pinned_commits: bool,
+    /// Whether the snapshot is what this BetterStudio would fetch now.
+    pub up_to_date: bool,
 }
 
 /// One part of `studio.probe`'s output: its value, or why it is missing.

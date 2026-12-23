@@ -13,7 +13,7 @@ use betterstudio_knowledge::fetch::{self, Removed};
 use betterstudio_knowledge::leaks::{Contents, Index};
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::sources::Sources;
-use betterstudio_knowledge::store::{MISSING_WITHOUT_ENGINE_DATA, Manifest};
+use betterstudio_knowledge::store::{MISSING_WITHOUT_ENGINE_DATA, Manifest, REVISION};
 use betterstudio_protocol::ErrorCode;
 use betterstudio_sdk::frontdoor::reports::{
     KnowledgeCommand, KnowledgeLeak, KnowledgeLeaksReport, KnowledgeReport, KnowledgeSnapshot,
@@ -60,10 +60,10 @@ pub fn status(out: Output) -> u8 {
         let snapshot = place.open_checked()?;
         let mut notes = vec!["Checked: nothing in it is damaged.".to_string()];
         let manifest = snapshot.manifest().clone();
-        if !same_commits(&manifest) {
+        if !up_to_date(&manifest) {
             notes.push(
-                "This BetterStudio pins other commits. Run `betterstudio knowledge fetch` in a \
-                 terminal to get them."
+                "It is out of date: this BetterStudio pins other commits or reads them in another \
+                 way. Run `betterstudio knowledge fetch` in a terminal."
                     .into(),
             );
         }
@@ -74,10 +74,12 @@ pub fn status(out: Output) -> u8 {
     })
 }
 
-/// Whether a snapshot is from the commits this build pins.
-fn same_commits(manifest: &Manifest) -> bool {
+/// Whether a snapshot is what a fetch would make now: from the commits this build pins, and
+/// turned into rows the same way.
+fn up_to_date(manifest: &Manifest) -> bool {
     let pinned = Sources::pinned().repositories;
-    pinned.len() == manifest.sources.len()
+    manifest.revision == REVISION
+        && pinned.len() == manifest.sources.len()
         && pinned
             .iter()
             .zip(&manifest.sources)
@@ -245,11 +247,17 @@ fn look_for_leaks(args: &LeaksArgs) -> Result<KnowledgeLeaksReport, FrontDoorErr
             looked_through: 0,
             not_looked_inside: Vec::new(),
             engine_data_compared: index.knows_engine_data(),
-            pinned_commits: same_commits(snapshot.manifest()),
+            up_to_date: up_to_date(snapshot.manifest()),
         },
         index,
     };
     if let Some(since) = &args.since {
+        // Git reads an empty name as "nothing", so no commit would be looked at.
+        if since.trim().is_empty() {
+            return Err(FrontDoorError::invalid(
+                "--since needs a commit, such as origin/main, and got an empty one",
+            ));
+        }
         search.since(&Repository::here()?, since)?;
     } else if args.paths.is_empty() {
         search.repository(&Repository::here()?)?;
@@ -260,21 +268,43 @@ fn look_for_leaks(args: &LeaksArgs) -> Result<KnowledgeLeaksReport, FrontDoorErr
             std::io::stdin()
                 .read_to_end(&mut bytes)
                 .map_err(|err| FrontDoorError::local(format!("couldn't read the input: {err}")))?;
+            if bytes.trim_ascii().is_empty() {
+                return Err(FrontDoorError::invalid(
+                    "nothing came in on standard input. Did the command before this one fail?",
+                ));
+            }
             search.look("standard input", Some(&bytes), None);
         } else {
             search.path(path)?;
         }
     }
     let mut report = search.report;
-    report.clean = report.leaks.is_empty()
+    // Nothing to look at isn't a clean answer: whatever should have been here is missing.
+    report.clean = report.looked_through > 0
+        && report.leaks.is_empty()
         && report.not_looked_inside.is_empty()
         && report.engine_data_compared
-        && report.pinned_commits;
+        && report.up_to_date;
     Ok(report)
 }
 
-/// The lines a change adds to a file, from 1.
-type Added = HashSet<usize>;
+/// What a change adds to a file.
+#[derive(Default)]
+struct Added {
+    /// The new or changed lines, from 1.
+    lines: HashSet<usize>,
+    /// Lines that now follow each other because what stood between them is gone: the first of
+    /// each two.
+    joined: HashSet<usize>,
+}
+
+impl Added {
+    /// Whether the change has a part in something on these lines.
+    fn touches(&self, first: usize, last: usize) -> bool {
+        (first..=last).any(|line| self.lines.contains(&line))
+            || (first..last).any(|line| self.joined.contains(&line))
+    }
+}
 
 /// A search for copies. Whatever it can't read goes into the report, never past it.
 struct Search {
@@ -291,27 +321,29 @@ impl Search {
             self.report.not_looked_inside.push(place.into());
             return;
         };
-        let (text, added, readable) = match Contents::of(bytes) {
-            Contents::Text(text) => (text, added, true),
-            // Git counts these files' lines another way, so all of it counts as added.
-            Contents::Utf16(text) => (text, None, true),
-            Contents::Unreadable(text) => (text, None, false),
-        };
-        if readable {
-            self.report.looked_through += 1;
-        } else {
+        let contents = Contents::of(bytes);
+        if !contents.understood {
             self.report.not_looked_inside.push(place.into());
+        } else if contents
+            .readings
+            .iter()
+            .any(|text| text.contains(char::is_alphanumeric))
+        {
+            self.report.looked_through += 1;
         }
-        for finding in self.index.scan(&text) {
-            let mut lines = finding.line..=finding.last_line;
-            if added.is_none_or(|added| lines.any(|line| added.contains(&line))) {
-                self.report.leaks.push(KnowledgeLeak {
-                    place: place.into(),
-                    line: finding.line,
-                    last_line: finding.last_line,
-                    matches: finding.matches,
-                    engine_data: finding.engine_data,
-                });
+        // Where Git counts lines another way, all of the file counts as added.
+        let added = added.filter(|_| contents.lines_as_in_git);
+        for text in &contents.readings {
+            for finding in self.index.scan(text) {
+                if added.is_none_or(|added| added.touches(finding.line, finding.last_line)) {
+                    self.report.leaks.push(KnowledgeLeak {
+                        place: place.into(),
+                        line: finding.line,
+                        last_line: finding.last_line,
+                        matches: finding.matches,
+                        engine_data: finding.engine_data,
+                    });
+                }
             }
         }
     }
@@ -431,6 +463,7 @@ impl Repository {
             "diff.relative=false",
             "diff.interHunkContext=0",
             "log.showSignature=false",
+            "log.showRoot=true",
         ] {
             command.args(["-c", setting]);
         }
@@ -488,11 +521,15 @@ impl Repository {
         ];
         let patch = self.text(&[change, &how].concat())?;
         // A line of the file itself starts with a plus or a minus sign.
-        Ok(patch
-            .split('\n')
-            .filter_map(hunk)
-            .flat_map(|(start, count)| start..start + count)
-            .collect())
+        let mut added = Added::default();
+        for (start, count) in patch.split('\n').filter_map(hunk) {
+            if count == 0 {
+                added.joined.insert(start);
+            } else {
+                added.lines.extend(start..start + count);
+            }
+        }
+        Ok(added)
     }
 
     /// A file as Git holds it, or nothing for what isn't a file, such as a submodule.
@@ -593,7 +630,7 @@ fn leaks_text(report: &KnowledgeLeaksReport) -> String {
         .iter()
         .map(|leak| {
             let what = if leak.engine_data {
-                "engine data, which may never be public"
+                "looks like engine data"
             } else {
                 "copied text"
             };
@@ -611,17 +648,25 @@ fn leaks_text(report: &KnowledgeLeaksReport) -> String {
     let looked = format!("{} files and messages", report.looked_through);
     lines.push(if !report.leaks.is_empty() {
         format!(
-            "{} possible copies in {looked}. Take them out, or rewrite them in your own words, \
+            "{} possible copies in {looked}. Take out what is copied, or say it in your own words, \
              before you commit or publish.",
             report.leaks.len()
         )
-    } else if !report.clean {
+    } else if report.looked_through > 0 && !report.clean {
         format!("Found nothing in {looked}, but that isn't everything:")
     } else if report.looked_through == 0 {
-        "There was nothing to look through.".into()
+        "There was nothing to look through, so this says nothing.".into()
     } else {
         format!("Nothing copied. Looked through {looked}.")
     });
+    if report.leaks.iter().any(|leak| leak.engine_data) {
+        lines.push(
+            "Engine data may never be public, and ordinary code can look like it. Somebody must \
+             look at each of those lines: take it out if it states a type, a signature or the \
+             like, and otherwise name the line in the pull request as ordinary code."
+                .into(),
+        );
+    }
     if !report.not_looked_inside.is_empty() {
         lines.push(format!(
             "{} can't be read by this check, such as pictures and archives. Look at them yourself:",
@@ -637,10 +682,10 @@ fn leaks_text(report: &KnowledgeLeaksReport) -> String {
                 .into(),
         );
     }
-    if !report.pinned_commits {
+    if !report.up_to_date {
         lines.push(
-            "The snapshot isn't from the commits this BetterStudio pins. Run `betterstudio \
-             knowledge fetch` in a terminal and check again."
+            "The snapshot is out of date: this BetterStudio pins other commits or reads them in \
+             another way. Run `betterstudio knowledge fetch` in a terminal and check again."
                 .into(),
         );
     }

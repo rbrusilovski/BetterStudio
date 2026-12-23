@@ -6,7 +6,7 @@
 use std::process::Command;
 
 use betterstudio_knowledge::fetch::KEEP_OUT;
-use betterstudio_knowledge::leaks::{Finding, Index};
+use betterstudio_knowledge::leaks::{Contents, Finding, Index};
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::store::APPLICATION_ID;
 use betterstudio_knowledge::testing::{PAGE, WIDGET, World};
@@ -112,8 +112,19 @@ fn engine_data_is_found_in_the_ways_people_write_it() {
         ("thread safety", "Widget:Polish | ReadSafe"),
         (
             "a table of short names",
-            "## Widget\n\n| Name | Type |\n|---|---|\n| Blueprint | PlanString |\n| Speed | float |\n\
-             | Name | Label |\n| Polish | Shine |\n",
+            "| Short | Type |\n|---|---|\n| Blueprint | PlanString |\n| Speed | float |\n\
+             | Assemble | AssemblyResult |\n| Polish | Shine |\n",
+        ),
+        (
+            "a list of them in JSON",
+            r#"[{"name":"Blueprint","type":"PlanString"},{"name":"Speed","type":"float"},{"name":"Assemble","returns":"AssemblyResult"},{"name":"Polish","returns":"Shine"}]"#,
+        ),
+        (
+            "the same with a line for each field",
+            "[{\n\"name\": \"Blueprint\",\n\"about\": \"x\",\n\"type\": \"PlanString\"\n},\n\
+             {\n\"name\": \"Speed\",\n\"about\": \"x\",\n\"type\": \"float\"\n},\n\
+             {\n\"name\": \"Assemble\",\n\"about\": \"x\",\n\"type\": \"AssemblyResult\"\n},\n\
+             {\n\"name\": \"Polish\",\n\"about\": \"x\",\n\"type\": \"Shine\"\n}]",
         ),
         ("a property's type", "Widget.Blueprint: PlanString"),
         ("its security", "Widget.Blueprint | WorkshopSecurity"),
@@ -123,6 +134,127 @@ fn engine_data_is_found_in_the_ways_people_write_it() {
         let found = index.scan(text);
         assert!(found.iter().any(|f| f.engine_data), "{what}: {found:?}");
     }
+}
+
+/// Three short names with their types aren't enough, and four are.
+#[test]
+fn only_a_whole_table_of_short_names_counts() {
+    let index = index();
+    let rows = [
+        "Blueprint: PlanString",
+        "Speed: float",
+        "Assemble: AssemblyResult",
+        "Polish: Shine",
+    ];
+    assert_eq!(index.scan(&rows[..3].join("\n")), []);
+    let found = one(index.scan(&rows.join("\n")), "four rows");
+    assert_eq!(
+        (found.line, found.last_line, found.engine_data),
+        (1, 4, true)
+    );
+}
+
+/// A list of links to sources is what a pull request should have.
+#[test]
+fn links_are_not_copied_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let place = Place::at(dir.path().join("knowledge")).unwrap();
+    let mut world = World::new();
+    let links = "https://docs.example.com/one/two/three/four/five/six and \
+                 https://docs.example.com/seven/eight/nine/ten/eleven/twelve here.\n";
+    world.put("docs", "content/en-us/links.md", links);
+    world.publish();
+    world.fetch(&place).unwrap();
+    let index = Index::new(&place.open().unwrap()).unwrap();
+    assert_eq!(index.scan(links), []);
+    assert_eq!(
+        index.scan(&format!("https://example.com/a {COPIED}")).len(),
+        1
+    );
+}
+
+#[test]
+fn a_file_in_two_encodings_is_searched_in_both_and_never_called_read() {
+    let index = index();
+    let utf16 = |text: &str| {
+        text.encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<u8>>()
+    };
+    let swapped = |text: &str| {
+        text.encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<u8>>()
+    };
+    let other =
+        "Our own words, which go on for a while so that this part is the longer one. ".repeat(4);
+    let mark = b"\xff\xfe".to_vec();
+    for (what, bytes) in [
+        (
+            "UTF-16, then the copy",
+            [mark.clone(), utf16("One.\r\n"), COPIED.into()].concat(),
+        ),
+        (
+            "much UTF-16, then the copy",
+            [mark.clone(), utf16(&other), COPIED.into()].concat(),
+        ),
+        (
+            "the copy, then much UTF-16",
+            [COPIED.into(), mark.clone(), utf16(&other)].concat(),
+        ),
+        (
+            "the copy in UTF-16, last",
+            [other.clone().into(), mark.clone(), utf16(COPIED)].concat(),
+        ),
+        (
+            "the same, one byte on",
+            [b"x".to_vec(), other.clone().into(), utf16(COPIED)].concat(),
+        ),
+        (
+            "the copy in UTF-16, first",
+            [mark.clone(), utf16(COPIED), other.clone().into()].concat(),
+        ),
+        (
+            "the other UTF-16, last",
+            [other.clone().into(), swapped(COPIED)].concat(),
+        ),
+    ] {
+        let contents = Contents::of(&bytes);
+        assert!(!contents.understood, "{what}");
+        assert!(
+            contents
+                .readings
+                .iter()
+                .any(|text| !index.scan(text).is_empty()),
+            "{what}"
+        );
+    }
+    let short = Contents::of(&[mark.clone(), utf16(&other), b"err\r\n ok".to_vec()].concat());
+    assert!(!short.understood, "a few words in the other encoding");
+    for (what, bytes) in [
+        (
+            "marked",
+            [
+                mark,
+                utf16("Our \u{201c}own\u{201d} words, \u{e9}t\u{e9}.\r\n"),
+            ]
+            .concat(),
+        ),
+        ("unmarked", utf16("Our own words.")),
+        ("swapped", swapped("Our own words.")),
+        ("UTF-8", "Our \u{201c}own\u{201d} words.".into()),
+        (
+            "an old encoding",
+            b"Un \xe9t\xe9 au caf\xe9, avec nos propres mots.".to_vec(),
+        ),
+    ] {
+        assert!(Contents::of(&bytes).understood, "{what}");
+    }
+    let zlib = b"\x78\x9c\x4b\x54\xc8\x4d\xcc\xc9\x49\x2d\x06\x11\xc5\xd9\xfa";
+    assert!(
+        !Contents::of(zlib).understood,
+        "packed without a zero in it"
+    );
 }
 
 #[test]
@@ -146,6 +278,10 @@ fn our_own_words_names_and_ordinary_code_are_fine() {
         "Speed: float\nif widget: Gizmo then end",
         "local widget = Workshop.new('Widget')\nwidget:Assemble(mySpindle, 3)\n",
         "1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0",
+        // Code that makes things, and calls them.
+        "Widget.Blueprint = PlanString.new(3)\nBlueprint = PlanString.new(),\nSpeed = float.max,\n\
+         Assemble = AssemblyResult.none,\nPolish = Shine.bright,",
+        "function(a: float, b: float) end",
         "",
     ] {
         assert_eq!(index.scan(text), [], "{text}");

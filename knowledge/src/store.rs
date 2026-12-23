@@ -23,6 +23,10 @@ pub const NOTICES: &str = "NOTICES.txt";
 /// The manifest's file name.
 pub const MANIFEST: &str = "manifest.json";
 
+/// Which way of turning sources into rows built a snapshot. Raise it with every change that gives
+/// other rows for the same commits, so that `status` can say to fetch again. A test notices.
+pub const REVISION: u32 = 1;
+
 const SCHEMA: &str = include_str!("schema.sql");
 
 /// Every table with the order its rows are hashed in.
@@ -58,6 +62,9 @@ pub struct SnapshotSource {
 pub struct Manifest {
     /// [`FORMAT`].
     pub format: u32,
+    /// The [`REVISION`] that built it; 0 for a snapshot from before there was one.
+    #[serde(default)]
+    pub revision: u32,
     /// SHA-256 over the content. Two computers with the same one hold the same snapshot.
     pub content_id: String,
     /// The Studio build the engine reference is for.
@@ -171,13 +178,13 @@ pub fn write(folder: &Path, content: Content<'_>) -> Result<Manifest> {
     let path = folder.join(DATABASE);
     let mut db = Connection::open(&path).map_err(unwritable)?;
     fill(&mut db, &content).map_err(unwritable)?;
-    finish(db, folder, content)
+    finish(db, folder, content, REVISION)
 }
 
 /// The list to store. Without any text in it, a list only says how many parameters or returned
 /// values there are, which is row 3b.
 fn written(list: &[Option<String>], engine_data: bool) -> &[Option<String>] {
-    if engine_data || list.iter().any(Option::is_some) {
+    if engine_data || list.iter().flatten().any(|text| !text.trim().is_empty()) {
         list
     } else {
         &[]
@@ -260,7 +267,7 @@ fn fill(db: &mut Connection, content: &Content<'_>) -> rusqlite::Result<()> {
 }
 
 /// Closes the database, writes the notices and then the manifest, each safely on disk.
-fn finish(db: Connection, folder: &Path, content: Content<'_>) -> Result<Manifest> {
+fn finish(db: Connection, folder: &Path, content: Content<'_>, revision: u32) -> Result<Manifest> {
     let mut sources = content.sources;
     for source in &mut sources {
         source.records =
@@ -268,6 +275,7 @@ fn finish(db: Connection, folder: &Path, content: Content<'_>) -> Result<Manifes
     }
     let mut manifest = Manifest {
         format: FORMAT,
+        revision,
         content_id: content_id(&db).map_err(unwritable)?,
         studio_build: content.studio_build.into(),
         sources,
@@ -559,7 +567,7 @@ impl Snapshot {
                 db.execute(
                     &format!(
                         "UPDATE main.symbol SET {column} = '[]' WHERE NOT EXISTS
-                         (SELECT 1 FROM json_each({column}) WHERE type <> 'null')"
+                         (SELECT 1 FROM json_each({column}) WHERE trim(value, char(9, 10, 13, 32)) <> '')"
                     ),
                     [],
                 )?;
@@ -579,6 +587,7 @@ impl Snapshot {
                 notices: &notices,
                 engine_data: false,
             },
+            self.manifest.revision,
         )
     }
 }

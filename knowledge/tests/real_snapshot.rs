@@ -101,7 +101,7 @@ fn engine_facts_are_found_as_often_as_the_readme_says() {
     let index = Index::new(&snapshot).unwrap();
     // For each way of writing: how many there are, and how many were found.
     let mut ways: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
-    let mut tables: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut tables: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let ids = strings(&db, "SELECT id FROM symbol WHERE kind <> 'math_operation'");
     let names = strings(
         &db,
@@ -160,10 +160,8 @@ fn engine_facts_are_found_as_often_as_the_readme_says() {
             write("full name and type", format!("{name}: {kind}"));
             write("short name and type alone", format!("{member}: {kind}"));
             let class = id.split('#').next().unwrap().to_string();
-            tables
-                .entry(class)
-                .or_default()
-                .push(format!("| {member} | {kind} |\n"));
+            let names = tables.entry(class).or_default();
+            names.insert(member.to_lowercase(), kind.to_string());
         }
         if let Some(value) = fields.get("value").and_then(|v| v.as_str()) {
             let class = id.split('#').next().unwrap();
@@ -194,12 +192,31 @@ fn engine_facts_are_found_as_often_as_the_readme_says() {
             }
         }
     }
-    for rows in tables.values().filter(|rows| rows.len() >= 4) {
-        let found = !index.scan(&rows.concat()).is_empty();
-        let counts = ways
-            .entry("table of a class's types, four rows or more")
-            .or_default();
+    let mut lists = |way, text: String| {
+        let found = index.scan(&text).iter().any(|f| f.engine_data);
+        let counts = ways.entry(way).or_default();
         *counts = (counts.0 + 1, counts.1 + u32::from(found));
+    };
+    for rows in tables.values().filter(|rows| rows.len() >= 4) {
+        let write = |row: fn(&str, &str) -> String| -> String {
+            rows.iter().map(|(name, kind)| row(name, kind)).collect()
+        };
+        lists(
+            "short names, in a table",
+            write(|name, kind| format!("| {name} | {kind} |\n")),
+        );
+        lists(
+            "short names, in JSON on one line",
+            write(|name, kind| format!(r#"{{"name":"{name}","type":"{kind}"}},"#)),
+        );
+        lists(
+            "short names, in JSON with a line for each field",
+            write(|name, kind| {
+                format!(
+                    "{{\n  \"name\": \"{name}\",\n  \"about\": \"x\",\n  \"type\": \"{kind}\"\n}},\n"
+                )
+            }),
+        );
     }
     for (way, (all, found)) in &ways {
         println!("{way}: {found} of {all}");

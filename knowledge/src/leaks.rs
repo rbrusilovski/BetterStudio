@@ -62,14 +62,14 @@ const FIELD_WORDS: [&str; 30] = [
 
 /// What a file's bytes hold, as far as this check can tell.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Contents {
-    /// Text, read properly.
-    Text(String),
-    /// Text in UTF-16, which older Windows programs write.
-    Utf16(String),
-    /// A picture, an archive or something else whose words can't be read. Whatever can be made of
-    /// it is still worth a look, but finding nothing there says nothing.
-    Unreadable(String),
+pub struct Contents {
+    /// Every way of reading it that could show words. Search all of them.
+    pub readings: Vec<String>,
+    /// Whether that is all of it. Not for a picture, an archive or a file in two encodings:
+    /// finding nothing there says nothing.
+    pub understood: bool,
+    /// Whether its lines are the ones Git counts.
+    pub lines_as_in_git: bool,
 }
 
 impl Contents {
@@ -90,41 +90,75 @@ impl Contents {
             b"%PDF",             // pdf
             b"<roblox!",         // rbxl and rbxm
         ];
-        let lossy = || String::from_utf8_lossy(bytes).into_owned();
-        let utf16 = |bytes: &[u8], read: fn([u8; 2]) -> u16| {
-            let units: Vec<u16> = bytes.as_chunks().0.iter().map(|b| read(*b)).collect();
-            Contents::Utf16(String::from_utf16_lossy(&units))
-        };
-        if PACKED.iter().any(|start| bytes.starts_with(start)) {
-            return Contents::Unreadable(lossy());
-        }
+        let as_utf8 = String::from_utf8_lossy(bytes).into_owned();
+        let packed = PACKED.iter().any(|start| bytes.starts_with(start));
         // SQLite, such as an evidence store, keeps text as it is unless it is in UTF-16. So does
         // the log of changes beside it.
-        let sqlite =
-            bytes.starts_with(b"SQLite format 3\0") && bytes.get(56..60) == Some(&[0, 0, 0, 1]);
-        let sqlite_log = bytes.starts_with(&[0x37, 0x7f, 0x06]);
-        if !bytes.contains(&0) || sqlite || sqlite_log {
-            return Contents::Text(lossy());
+        let sqlite = (bytes.starts_with(b"SQLite format 3\0")
+            && bytes.get(56..60) == Some(&[0, 0, 0, 1]))
+            || bytes.starts_with(&[0x37, 0x7f, 0x06]);
+        if packed || sqlite || !bytes.contains(&0) {
+            return Self {
+                understood: !packed && (sqlite || is_text(bytes, &as_utf8)),
+                lines_as_in_git: !packed,
+                readings: vec![as_utf8],
+            };
         }
-        match bytes {
-            // UTF-32 starts like UTF-16.
-            [0xff, 0xfe, 0, 0, ..] => Contents::Unreadable(lossy()),
-            [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
-            [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
-            _ => {
-                // Without a mark at the start: mostly-English UTF-16 has a zero in every pair.
-                let zeros = |odd: usize| {
-                    let every_other = bytes.iter().skip(odd).step_by(2);
-                    every_other.filter(|b| **b == 0).count() * 10 >= bytes.len() * 4
-                };
-                match (zeros(1), zeros(0)) {
-                    (true, false) => utf16(bytes, u16::from_le_bytes),
-                    (false, true) => utf16(bytes, u16::from_be_bytes),
-                    _ => Contents::Unreadable(lossy()),
-                }
-            }
+        // UTF-16 has a zero in nearly every pair of bytes. A file can be part UTF-16 and part
+        // UTF-8, when two programs wrote to it, and then either part can start in the middle of
+        // a pair. So it is read every way, and only counts as understood when all of it is one.
+        let utf16 = |read: fn([u8; 2]) -> u16| {
+            let units: Vec<u16> = bytes.as_chunks().0.iter().map(|b| read(*b)).collect();
+            String::from_utf16_lossy(&units)
+        };
+        Self {
+            understood: is_utf16(bytes),
+            lines_as_in_git: false,
+            readings: vec![
+                as_utf8,
+                utf16(u16::from_le_bytes),
+                utf16(u16::from_be_bytes),
+            ],
         }
     }
+}
+
+/// Whether bytes without a zero are text: UTF-8, or an old encoding with a few other letters.
+fn is_text(bytes: &[u8], as_utf8: &str) -> bool {
+    if std::str::from_utf8(bytes).is_ok() {
+        return true;
+    }
+    let control = |c: char| c.is_control() && !"\t\n\r\u{c}\u{1b}".contains(c);
+    let odd = as_utf8.matches('\u{fffd}').count();
+    !as_utf8.contains(control) && odd * 4 <= bytes.len()
+}
+
+/// Whether bytes with a zero among them are UTF-16 from start to end.
+fn is_utf16(bytes: &[u8]) -> bool {
+    let (pairs, rest) = bytes.as_chunks::<2>();
+    if !rest.is_empty() {
+        return false;
+    }
+    let low_first = match pairs.first() {
+        Some([0xff, 0xfe]) => true,
+        Some([0xfe, 0xff]) => false,
+        // Without a mark: mostly-English text has its zeros on one side.
+        _ => pairs.iter().filter(|b| b[1] == 0).count() * 10 >= pairs.len() * 8,
+    };
+    let read = if low_first {
+        u16::from_le_bytes
+    } else {
+        u16::from_be_bytes
+    };
+    let units: Vec<u16> = pairs.iter().map(|b| read(*b)).collect();
+    // UTF-8 text in it shows as pairs of two plain characters. So can a letter of another
+    // script, but a few of those are enough for a person to have a look.
+    let plain = |byte: u8| b"\t\r\n".contains(&byte) || (b' '..=b'~').contains(&byte);
+    let mixed = pairs
+        .windows(3)
+        .any(|run| run.iter().flatten().all(|byte| plain(*byte)));
+    let control = |unit: u16| unit < 32 && !matches!(unit, 9 | 10 | 12 | 13 | 27);
+    !mixed && !units.iter().any(|unit| control(*unit)) && String::from_utf16(&units).is_ok()
 }
 
 /// Where and what was found. Never the text.
@@ -187,6 +221,8 @@ struct Pair {
     class: u32,
     /// The member's own.
     member: u32,
+    /// Its name's hash. A class can have two members with one name.
+    name: u64,
 }
 
 pub(crate) fn hash(value: impl Hash) -> u64 {
@@ -196,16 +232,20 @@ pub(crate) fn hash(value: impl Hash) -> u64 {
     hasher.finish()
 }
 
-/// One word: its hash, its line and whether it has a letter in it.
+/// One word of a text.
 #[derive(Clone, Copy)]
 struct Word {
     hash: u64,
     /// The hash with its capitals as written.
     exact: u64,
     line: usize,
-    letters: bool,
+    /// Whether it says something: it has a letter in it and isn't part of a web address, which
+    /// anyone may give.
+    telling: bool,
     /// Whether nothing but a colon, spaces and quote marks stands between it and the word before.
     after_colon: bool,
+    /// Whether it starts a value and so can't be a type: `Gizmo.new` and `function(`.
+    is_value: bool,
 }
 
 /// Each word of a text. Escapes such as `\n` and `\"` in JSON count as white space.
@@ -222,6 +262,8 @@ fn words(text: &str) -> Words {
     let mut all: Vec<Word> = Vec::new();
     // What stands between two words, as far as a colon goes.
     let (mut colons, mut other) = (0, false);
+    // How much of a web address's `://` was seen. All of it, until the address ends.
+    let mut link = String::new();
     let mut word = String::new();
     let mut line = 1;
     let mut chars = text.chars().peekable();
@@ -239,11 +281,24 @@ fn words(text: &str) -> Words {
                 hash: hash(word.to_lowercase().as_str()),
                 exact: hash(word.as_str()),
                 line,
-                letters: word.contains(char::is_alphabetic),
+                telling: word.contains(char::is_alphabetic) && !link.ends_with("://"),
                 after_colon: colons == 1 && !other,
+                is_value: match c {
+                    Some('.') => chars.peek().is_some_and(|c| c.is_alphabetic()),
+                    Some('(') => word == "function",
+                    _ => false,
+                },
             });
             word.clear();
             (colons, other) = (0, false);
+        }
+        if !link.ends_with("://") {
+            match c {
+                Some(c @ (':' | '/')) => link.push(c),
+                _ => link.clear(),
+            }
+        } else if c.is_none_or(|c| c.is_whitespace() || "\\\"'`<>()[]|,;".contains(c)) {
+            link.clear();
         }
         match c {
             Some(':') => colons += 1,
@@ -288,7 +343,7 @@ fn run_hash(run: &[Word]) -> u64 {
 fn is_telling(run: &[Word]) -> bool {
     let different: HashSet<u64> = run
         .iter()
-        .filter(|word| word.letters)
+        .filter(|word| word.telling)
         .map(|word| word.hash)
         .collect();
     different.len() >= DIFFERENT_WORDS
@@ -423,7 +478,11 @@ impl Index {
                     self.pair_lengths.push(pair.len());
                 }
                 let known = self.pairs.entry(run_hash(&pair)).or_default();
-                known.push(Pair { class, member: id });
+                known.push(Pair {
+                    class,
+                    member: id,
+                    name: hash(entry.member().to_lowercase()),
+                });
             }
         }
     }
@@ -458,6 +517,8 @@ impl Index {
         }
         self.scan_entries(text, &mut data);
         self.scan_tables(&words.all, &mut data);
+        // The same without the words `name` and `type`, as a list in JSON has them.
+        self.scan_tables(&words.plain, &mut data);
         // One fact can be recognised in several ways, and a line can hold several facts. The line
         // is what a person needs.
         data.sort_by_key(|finding| (finding.line, finding.last_line));
@@ -488,6 +549,7 @@ impl Index {
         // The names the line is under, each with how far in it is written.
         let mut names: Vec<(usize, &str)> = Vec::new();
         let mut key = "";
+        let mut table = Vec::new();
         for (at, line) in text.lines().enumerate() {
             let content = line.trim_start_matches(|c: char| !c.is_alphanumeric());
             let column = line.len() - content.len();
@@ -514,6 +576,11 @@ impl Index {
                 // An item of the list that `key` names.
                 None => content,
             };
+            if let Some((_, name)) = names.last() {
+                self.pairs_in(&words(&format!("{name} {value}")).all, |_, pair| {
+                    table.push((at, at + 1, pair));
+                });
+            }
             for start in 0..names.len() {
                 let name: Vec<&str> = names[start..].iter().map(|(_, name)| *name).collect();
                 let name = name.join(" ");
@@ -533,25 +600,40 @@ impl Index {
                 }
             }
         }
+        self.tables(table, TABLE_LINES, found);
+    }
+
+    /// Calls `hit` with the place of each short name that its type, security or so on follows.
+    fn pairs_in(&self, words: &[Word], mut hit: impl FnMut(usize, Pair)) {
+        for length in &self.pair_lengths {
+            for (at, run) in words.windows(*length).enumerate() {
+                // On one line: in a list with a line for each, one entry's name isn't followed by
+                // its own type but by the next entry.
+                if !run[length - 1].is_value && run[0].line == run[length - 1].line {
+                    let known = self.pairs.get(&run_hash(run)).into_iter().flatten();
+                    known.for_each(|pair| hit(at, *pair));
+                }
+            }
+        }
     }
 
     /// Finds a table or a list of one class's members by their short names, each with its type,
     /// security and so on. One such pair says nothing about a class; [`TABLE`] close together do.
     fn scan_tables(&self, words: &[Word], found: &mut Vec<Finding>) {
-        let mut hits: Vec<(usize, usize, Pair)> = Vec::new();
-        for length in &self.pair_lengths {
-            for (at, run) in words.windows(*length).enumerate() {
-                for pair in self.pairs.get(&run_hash(run)).into_iter().flatten() {
-                    hits.push((at, run[length - 1].line, *pair));
-                }
-            }
-        }
+        let mut hits = Vec::new();
+        self.pairs_in(words, |at, pair| hits.push((at, words[at].line, pair)));
+        self.tables(hits, TABLE_GAP, found);
+    }
+
+    /// The tables among `hits`: each one's place, line and names. `gap` is how many places apart
+    /// two of a table can be.
+    fn tables(&self, mut hits: Vec<(usize, usize, Pair)>, gap: usize, found: &mut Vec<Finding>) {
         hits.sort_unstable_by_key(|(at, _, pair)| (pair.class, *at));
-        for group in hits.chunk_by(|a, b| a.2.class == b.2.class && b.0 - a.0 <= TABLE_GAP) {
-            let members: HashSet<u32> = group.iter().map(|(_, _, pair)| pair.member).collect();
+        for group in hits.chunk_by(|a, b| a.2.class == b.2.class && b.0 - a.0 <= gap) {
+            let members: HashSet<u64> = group.iter().map(|(_, _, pair)| pair.name).collect();
             if members.len() >= TABLE {
                 let (first, last) = (group[0], group[group.len() - 1]);
-                found.push(self.fact(words[first.0].line, last.1, first.2.member));
+                found.push(self.fact(first.1, last.1, first.2.member));
             }
         }
     }
@@ -570,7 +652,12 @@ impl Index {
             let Some(id) = find(list, run_hash(run)) else {
                 continue;
             };
-            let last_line = run[length - 1].line;
+            let last = run[length - 1];
+            // A longer signature is cut off there, so its last word can be anything.
+            if engine_data && last.is_value && length < MAX_FACT {
+                continue;
+            }
+            let last_line = last.line;
             if open.is_some_and(|end| at <= end)
                 && let Some(finding) = found.last_mut()
             {
@@ -595,6 +682,8 @@ const MAX_FACT: usize = 6;
 /// them can be.
 const TABLE: usize = 4;
 const TABLE_GAP: usize = 30;
+/// The same in lines, where each field has its own.
+const TABLE_LINES: usize = 15;
 
 /// The ways to say what a class's parent is. A colon has its own search, [`Index::parents`].
 const PARENT_WORDS: [&str; 8] = [
@@ -671,13 +760,17 @@ impl Entry {
             .zip(types)
             .map(|(name, kind)| format!("{name} {kind}"))
             .collect();
+        // `Gizmo.new(x, y)` is how anyone would call it.
+        let telling_names = names.iter().any(|name| name.len() > 2);
         let (names, both, returns) = (names.join(" "), both.join(" "), self.returns());
         if !both.is_empty() {
             facts.push((format!("{member} {both}"), 5));
             facts.push((format!("{member} {both} {returns}"), 5));
             facts.push((format!("{full} {both}"), 4));
-            facts.push((format!("{full} {names}"), 4));
-            facts.push((format!("{full} {names} {returns}"), 4));
+            if telling_names {
+                facts.push((format!("{full} {names}"), 4));
+                facts.push((format!("{full} {names} {returns}"), 4));
+            }
         }
         facts.push((format!("{full} {returns}"), 3));
         for parent in self.list("inherits") {
@@ -685,8 +778,8 @@ impl Entry {
                 facts.push((format!("{} {word} {parent}", self.owner), 3));
             }
         }
-        // `Workshop.Lathe` being a `Lathe` tells nobody anything, and code is full of rows such as
-        // `Vector3.zero, Vector3.one`.
+        // `Workshop.Lathe` being a `Lathe` tells nobody anything. A `Gizmo.large` that is a
+        // `Gizmo` looks like any row of them in code: `Gizmo.large, Gizmo.small`.
         let owner = self.owner.as_str();
         let kind = self.list("type").into_iter();
         let kind = kind.filter(|kind| *kind != member && *kind != owner);

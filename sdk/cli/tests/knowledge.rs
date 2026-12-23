@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use betterstudio_knowledge::fetch::allow_engine_data;
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::testing::{PAGE, World};
 use serde_json::Value;
@@ -145,6 +146,7 @@ fn planted_copies_are_caught_in_git_and_in_text() {
     setup.git(&["add", "."]);
     setup.git(&["commit", "-qm", "Start"]);
     setup.git(&["tag", "start"]);
+    setup.write("clean.md", "Our own words about how a widget rings.\n");
     let (exit, clean) = setup.json(&["leaks", "--since", "start"]);
     assert_eq!((exit, &clean["clean"]), (0, &true.into()), "{clean}");
     assert_eq!(setup.json(&["leaks"]).0, 0);
@@ -227,6 +229,9 @@ fn a_pull_requests_text_and_a_folder_can_be_checked() {
     };
     assert_eq!(pipe(&format!("## Evidence\n\n{COPIED}\n")), 1);
     assert_eq!(pipe("## Evidence\n\nAll good.\n"), 0);
+    // The command before it failed and sent nothing.
+    assert_eq!(pipe(""), 2);
+    assert_eq!(pipe("\r\n"), 2);
 
     // An evidence folder, with something in it that can't be looked inside.
     let evidence = setup.dir.path().join("evidence");
@@ -286,7 +291,12 @@ fn since(setup: &Setup) -> (Vec<String>, Vec<String>) {
     };
     let leaks = found["leaks"].as_array().unwrap();
     let skipped = found["not_looked_inside"].as_array().unwrap();
-    assert_eq!(exit == 0, leaks.is_empty() && skipped.is_empty(), "{found}");
+    let nothing = found["looked_through"] == 0;
+    assert_eq!(
+        exit == 0,
+        leaks.is_empty() && skipped.is_empty() && !nothing,
+        "{found}"
+    );
     (
         leaks.iter().map(|leak| short(&leak["place"])).collect(),
         skipped.iter().map(short).collect(),
@@ -387,6 +397,43 @@ fn utf_16_is_read() {
 }
 
 #[test]
+fn a_copy_made_by_taking_a_line_out_is_found() {
+    let setup = started();
+    let (first, second) = COPIED.split_at(COPIED.find("which").unwrap());
+    setup.write(
+        "clean.md",
+        &format!("One.\n{first}\nOur own line between them.\n{second}\nTwo.\n"),
+    );
+    setup.git(&["commit", "-qam", "Two halves"]);
+    setup.git(&["tag", "-f", "start"]);
+    setup.write("clean.md", &format!("One.\n{first}\n{second}\nTwo.\n"));
+    assert_eq!(since(&setup).0, ["not staged, clean.md"]);
+    // Taking out another line near it isn't what made it.
+    setup.git(&["commit", "-qam", "Join"]);
+    setup.git(&["tag", "-f", "start"]);
+    setup.write("clean.md", &format!("{first}\n{second}\nTwo.\n"));
+    assert_eq!(since(&setup).0.len(), 0);
+}
+
+#[test]
+fn nothing_to_look_at_is_never_clean() {
+    let setup = started();
+    for (args, exit) in [
+        (&["leaks", "--since", ""][..], 2),
+        (&["leaks", "--since", "start"], 1),
+    ] {
+        let output = setup.command(args).output().unwrap();
+        let said = format!("{output:?}");
+        assert_eq!(code(&output), exit, "{said}");
+        assert!(!said.contains("Nothing copied"), "{said}");
+    }
+    // A file a failed command left empty.
+    setup.write("output.txt", "");
+    let (exit, found) = setup.json(&["leaks", "output.txt"]);
+    assert_eq!((exit, &found["clean"]), (1, &false.into()));
+}
+
+#[test]
 fn a_persons_git_settings_hide_nothing() {
     let setup = started();
     for (setting, value) in [
@@ -397,6 +444,7 @@ fn a_persons_git_settings_hide_nothing() {
         ("diff.renames", "copies"),
         ("core.quotePath", "true"),
         ("color.ui", "always"),
+        ("log.showRoot", "false"),
     ] {
         setup.git(&["config", setting, value]);
     }
@@ -456,7 +504,28 @@ fn a_snapshot_that_cannot_tell_never_gives_a_clean_answer() {
     says(&setup, "no engine data");
     // From other commits.
     World::new().fetch(&setup.place()).unwrap();
-    says(&setup, "isn't from the commits");
+    says(&setup, "out of date");
+    // From the right commits, by an older version.
+    World::as_pinned().fetch(&setup.place()).unwrap();
+    allow_engine_data(&setup.place()).unwrap();
+    World::as_pinned().fetch(&setup.place()).unwrap();
+    assert_eq!(setup.json(&["leaks"]).0, 0);
+    let folder = std::fs::read_dir(setup.dir.path().join("knowledge")).unwrap();
+    let mut folder = folder.map(|entry| entry.unwrap().path());
+    let manifest = folder
+        .find(|path| path.is_dir())
+        .unwrap()
+        .join("manifest.json");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    assert!(text.contains("\"revision\":1,"));
+    std::fs::write(&manifest, text.replace("\"revision\":1,", "")).unwrap();
+    says(&setup, "out of date");
+    let status = setup.command(&["status"]).output().unwrap();
+    assert!(
+        String::from_utf8(status.stdout)
+            .unwrap()
+            .contains("out of date")
+    );
     // Damaged: a changed word in the database.
     let setup = started();
     let folder = std::fs::read_dir(setup.dir.path().join("knowledge")).unwrap();
