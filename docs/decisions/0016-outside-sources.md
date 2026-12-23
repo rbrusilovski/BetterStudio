@@ -8,7 +8,7 @@
 
 ## Why
 
-Spec §16 wants licenses checked before import. We assume BetterStudio is public and may be sold. This isn't legal advice. Quotes and 2D's import rules are in [the evidence file](../survey/2C-source-terms.md).
+Spec §16 wants licenses checked before import. Rik says BetterStudio won't be sold and is an internal tool for the team. But this repository is public, so committing something here publishes it. This isn't legal advice. Quotes and 2D's import rules are in [the evidence file](../survey/2C-source-terms.md).
 
 ## Decision
 
@@ -30,14 +30,15 @@ Rik or Tay can accept or refuse each row alone. Anything not listed is a no.
 
 Also no, until an open license names them: the docs websites (links are fine), `luau-lang/rfcs`, docs pages with their own license, images, other file types, and bulk class listings from Studio.
 
-**The risk in 3b.** Roblox's Terms ban using its content outside its services unless it "expressly authorized" that. For these fields, all we have is Roblox saying people may use the files "in your own projects". That may not cover passing them on or selling them. We suggested a no until Roblox answers. On 2026-12-23 Rik accepted the risk instead, so we store and ship them with credit C.
+**The risk in 3b.** Roblox's Terms ban using its content outside its services unless it "expressly authorized" that. For these fields, all we have is Roblox saying people may use the files "in your own projects". That may not cover publishing them. We suggested a no until Roblox answers. On 2026-12-23 Rik accepted the risk instead, with credit C.
 
 **Answers so far.** On 2026-12-23 Rik accepted 1, 2, 3a, 7 and 10 on this assumption: "Let's just assume that the open license wins over Roblox terms moving forward". Rik accepted 3b and 11 to 14 separately, so every yes is accepted. The noes and the record as a whole are not yet.
 
 ### What each yes allows
 
-- **Store:** the text and code in the folders below, on our machines. Committing it here counts as shipping.
-- **Ship:** our own short summaries plus links, short code samples (none from row 11), and row 3b's fields. Row 14 comes from this repository and the evidence store, and ships whole with each finding's date, test and Studio build, uncredited.
+- **Team's machines only:** full copies of rows 1 to 3b, 7 and 10 to 13, and anything built from them, such as 2D's snapshot. Each machine fetches its own. None of it is committed.
+- **Public repository:** our own short summaries plus links, and short code samples, from rows 1, 2, 3a, 7, 10, 12 and 13. From row 11, summaries only. From 3b, nothing.
+- **Row 14** is already in this repository and the evidence store. It stays public, with each finding's date, test and Studio build, uncredited.
 
 | # | Repository and folder | Last change | Credit |
 |---|---|---|---|
@@ -52,7 +53,7 @@ Also no, until an open license names them: the docs websites (links are fine), `
 Fetch `https://codeload.github.com/<repository>/tar.gz/refs/heads/main` (`master` for row 7). Dates (UTC) are the files' in rows 1 to 3b, the branch's elsewhere.
 
 - **A**, on each record: `Based on "<title>" (<link>) by Roblox Corporation, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changed by BetterStudio. Not endorsed by Roblox.`
-- **B**, in a notices file we ship: the link, `Copyright (c)` and the words above, and the full MIT text. Row 7 adds `Luau is a trademark of Roblox Corporation.`
+- **B**, in a notices file: the link, `Copyright (c)` and the words above, and the full MIT text. Row 7 adds `Luau is a trademark of Roblox Corporation.`
 - **C**, on each record: `API data from Roblox's engine reference (<link>). Changed by BetterStudio. Not endorsed by Roblox.`
 
 ## What 2D can answer with only the yeses

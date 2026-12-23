@@ -100,7 +100,7 @@ This decides rows 1, 2 and 3a, and also 7 and 10, which are Roblox's too.
 
   > Imply official Roblox partnership or endorsement.
 
-  We take no logos, and the credits say "Not endorsed by Roblox". But the credits must name Roblox, even in a product we sell. How the product itself may use the name is a separate question this record doesn't answer.
+  We take no logos, and the credits say "Not endorsed by Roblox". But the credits must name Roblox, even in our own tool. How the product itself may use the name is a separate question this record doesn't answer.
 - **Anyone with a Roblox account has agreed to the Terms,** so Roblox could hold that person to them.
 
 **If Roblox's Terms outweigh its licenses,** these five yeses fail, and we would have to remove that content.
@@ -118,6 +118,17 @@ This decides rows 1, 2 and 3a, and also 7 and 10, which are Roblox's too.
 A written line from Roblox, saying the repository's licenses apply whatever the Terms say, would settle all of this.
 
 **Rik's decision, 2026-12-23.** "Let's just assume that the open license wins over Roblox terms moving forward". He wrote it when accepting the written docs (1 and 3a). We read it as accepting rows 2, 7 and 10 too, because this is the only doubt on them. It is an assumption, not a finding: everything above still stands as the risk.
+
+**No sale, but a public repository.** On 2026-12-23 Rik said: "Better Studios isn't going to be sold. It's just going to be an internal dev tool for me and my team." The rows were judged as if it might be sold, and were not judged again. Most of the risk left is in publishing, because this repository is public:
+
+| Rows | Full copy and anything built from it | In the public repository |
+|---|---|---|
+| 1, 2, 3a, 7, 10, 12, 13 | Team's machines only | Our summaries, links and short code samples, credited |
+| 3b | Team's machines only | Nothing. It is the weakest yes, and Roblox's words cover "your own projects" |
+| 11 | Team's machines only | Our summaries and links, credited. No code |
+| 14 | Already here and in the evidence store | All of it |
+
+Rik accepted publishing 3b too. Keeping it off the repository is our plan, because nothing needs it there.
 
 ### The website
 
@@ -231,7 +242,7 @@ We ran the tests and write the results, so no one else's license applies. They c
 
 ## Rules for 2D's importer
 
-1. Take `.md`, `.mdx`, `.yaml` and code files, plus `STUDIO_VERSION`. From the engine reference, keep rows 3a and 3b, marking which fields are 3b so they can be removed if Roblox objects.
+1. Take `.md`, `.mdx`, `.yaml` and code files, plus `STUDIO_VERSION`. From the engine reference, keep rows 3a and 3b, marking which fields are 3b so they can be removed if Roblox objects. Never commit the copies or the snapshot built from them.
 2. Skip any page that names its own license. A notice on an `index.md` covers its whole folder. Today's pages are listed under rows 1 and 2.
 3. Skip any `tests/` and `evals/` folder in rows 10 to 13.
 4. In rows 10 to 13, anything taken from another source follows that source's row for storing, shipping and credit. If that source is a no, the claim is only a lead to test.
