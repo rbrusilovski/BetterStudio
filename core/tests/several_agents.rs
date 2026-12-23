@@ -134,12 +134,18 @@ fn landed(result: &OperationResult) -> Revision {
     result.revision_after.clone().expect("a new revision")
 }
 
+/// What an edit that landed says when `evidence.db` was in use for all of the 2 s it waits.
+const UNSAVED: &str = "The evidence for this change couldn't be saved (.betterstudio/evidence.db is \
+                       busy: something else was using it for the 2 s this call waits), so nothing \
+                       here is reported as verified. The change itself was made.";
+
 /// [`landed`], but the edit's evidence may not have been saved, which leaves it `synced`: on a slow
 /// disk a use of `evidence.db` can wait over 2 s for its turn, and the change still stands
-/// (decision 0012 rules 7 and 8). For tests that aren't about evidence and that check in Studio that
-/// every edit landed.
+/// (decision 0012 rules 7 and 8). For edits that run while another agent's call uses the store too,
+/// in tests that aren't about evidence. The readback must still have found what was written: when it
+/// didn't, the edit is `synced` as well, but a warning says so.
 fn landed_maybe_unsaved(result: &OperationResult) -> Revision {
-    if warned(result, "The evidence for this change couldn't be saved").is_empty() {
+    if !result.warnings.iter().any(|w| w.message == UNSAVED) {
         return landed(result);
     }
     assert_eq!(result.status, Status::Succeeded, "{result:#?}");
@@ -147,6 +153,9 @@ fn landed_maybe_unsaved(result: &OperationResult) -> Revision {
     assert!(!result.changes.is_empty(), "{result:#?}");
     assert!(result.changes.iter().all(synced), "{result:#?}");
     assert!(result.evidence_ids.is_empty(), "{result:#?}");
+    for unlike in [" was written, but ", "The independent read of "] {
+        assert!(warned(result, unlike).is_empty(), "{result:#?}");
+    }
     result.revision_after.clone().expect("a new revision")
 }
 
@@ -239,8 +248,8 @@ fn edits_to_different_properties_at_once_both_land_in_turn() {
         h.log.cue();
         (first.join().unwrap(), second.join().unwrap())
     });
-    let left = landed(&first);
-    landed(&second);
+    let left = landed_maybe_unsaved(&first);
+    landed_maybe_unsaved(&second);
     assert_eq!(second.revision_before, Some(left), "it started from there");
     let output = second.output.as_ref().unwrap();
     assert_eq!(output["rebased_from"], json!(shared));
@@ -268,7 +277,7 @@ fn edits_to_one_property_at_once_end_in_one_edit_and_one_conflict() {
         h.log.cue();
         (first.join().unwrap(), second.join().unwrap())
     });
-    let left = landed(&first);
+    let left = landed_maybe_unsaved(&first);
     let report = stopped(&second);
     assert_eq!(report.current_revision, Some(left));
     assert_eq!(report.properties[0].baseline, Some(json!(0)));
@@ -296,7 +305,7 @@ fn edits_that_name_no_revision_dont_overwrite_each_other() {
             h.log.cue();
             (first.join().unwrap(), second.join().unwrap())
         });
-        landed(&first);
+        landed_maybe_unsaved(&first);
         assert_eq!(stopped(&second).properties[0].live, Some(json!(0.25)));
         one_at_a_time(&h, 1);
         // Long after the first edit, too: B only knows what it was told.
@@ -571,9 +580,9 @@ fn a_test_run_takes_its_turn_and_then_has_studio_to_itself() {
         let [first, tests, last] = [first, tests, last].map(|t| t.join().unwrap());
         (first, tests, last, seen)
     });
-    landed(&first);
+    landed_maybe_unsaved(&first);
     passed(&tests);
-    landed(&last);
+    landed_maybe_unsaved(&last);
     assert_eq!(seen["properties"]["Transparency"], 0.5);
     alone(&h, 1);
     let lines = h.log.lines();
@@ -596,7 +605,7 @@ fn two_test_runs_at_once_go_one_after_the_other() {
         let runs = [&b, &c].map(|agent| s.spawn(|| agent.test(false)));
         in_line(&h, 3);
         h.log.cue();
-        landed(&first.join().unwrap());
+        landed_maybe_unsaved(&first.join().unwrap());
         for run in runs {
             passed(&run.join().unwrap());
         }
