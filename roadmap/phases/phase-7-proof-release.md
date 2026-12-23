@@ -33,7 +33,7 @@ Fresh-machine install works, comparative runs are repeatable, and limitations, b
 
 **Done when:**
 
-- On Windows and macOS, a newcomer gets to an agent reading a real place. Everything it ships works offline.
+- On Windows and macOS, a newcomer gets to an agent reading a test place. Everything it ships works offline.
 - It asks before changing any settings, and removing it puts them back.
 - An install or update that stops halfway leaves nothing broken, and an update can be undone.
 - A person can tell the installer really came from us.
@@ -88,7 +88,7 @@ Fresh-machine install works, comparative runs are repeatable, and limitations, b
 - A newcomer can follow the steps to go back to an earlier version.
 - Someone outside the project can open all of it.
 
-**Limits:** Nothing is published before that yes.
+**Limits:** Nothing is published until Rik approves it.
 
 **Needs:** 7B, 7C. **Risky:** Yes. Publishing can't be fully undone. **Only Rik or Tay:** Rik approves publishing it and the release.
 

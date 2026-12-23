@@ -31,8 +31,8 @@ cargo test --workspace --locked
 ```
 
 - Tests marked `#[ignore = "needs live Studio"]` run with `-- --ignored`, against a fixture place, never a real project.
-- Anything that touches Studio gets tried in real Studio, on macOS and Windows, before its stage is Complete.
-- Unseen tasks, scored questions and planted faults come from someone who isn't building the stage, and stay out of the repo until the scored run. Set the pass mark beforehand, and report every run.
+- Anything that touches Studio gets tried in real Studio, on macOS and Windows, before its stage is Complete. "Nothing extra" in a stage means Rik or Tay do nothing beyond that usual check.
+- When a stage is judged on planted faults, unseen questions or unseen tasks, someone other than its builder writes them, and the builder doesn't see them before the scored run. Keep them out of the repo until then. Set the pass mark beforehand, and report every run.
 - After changing a type in the schema registry, run `cargo run -p betterstudio-sdk --bin gen-schemas` and commit `sdk/schemas/`.
 - The Python tests for `fixtures/` are listed in the READMEs there.
 - Mark each check PASS, FAIL or NOT RUN, with evidence. Never report a check you didn't run as passed, and never skip or weaken a test to make it pass.

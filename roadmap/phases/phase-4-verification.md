@@ -39,7 +39,7 @@ Deliberately broken fixtures are caught at the stated coverage, failed or missin
 - Whatever happens, the playtest is stopped, or the next run refuses to start until it is.
 - Results are saved with what they covered, and survive a restart.
 
-**Limits:** Test places only, until that decision. It never touches live player data, purchases or publishing.
+**Limits:** Test places only, unless Rik or Tay decide otherwise. It never touches live player data, purchases or publishing.
 
 **Needs:** Phase 3. **Risky:** Yes. A wrong pass misleads everything after it. **Only Rik or Tay:** Decide what may ever run in a real game.
 
