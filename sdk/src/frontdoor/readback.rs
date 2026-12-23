@@ -173,7 +173,7 @@ pub fn conflict_hints(result: &OperationResult) -> Vec<String> {
 }
 
 /// A value as compact JSON, cut at 200 characters.
-fn short(value: &Value) -> String {
+pub fn short(value: &Value) -> String {
     let text = value.to_string();
     if text.chars().count() <= 200 {
         return text;

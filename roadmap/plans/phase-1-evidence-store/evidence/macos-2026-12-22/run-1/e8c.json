@@ -1,0 +1,60 @@
+{
+  "envelope_version": 1,
+  "operation": {
+    "name": "sync.status",
+    "version": 2
+  },
+  "status": "succeeded",
+  "dry_run": false,
+  "acknowledgement": "none",
+  "changes": [],
+  "output": {
+    "daemon_run": "2aaee07e46c04da29b9715a962dcbc1e",
+    "daemon_started": "2026-12-22T07:01:44.591Z",
+    "in_doubt": [],
+    "instances": [],
+    "lost": [],
+    "project": "<unique-id>",
+    "scripts": {
+      "files": [
+        {
+          "class_name": "Script",
+          "git_state": "untracked",
+          "path": "scripts/ServerScriptService/FixtureDoor.legacy.luau",
+          "revision": "file:sha256:f559ca371b39dcf99561d3ebf5901073f4d052b35d6ebde10279206d6762493a",
+          "run_context": "Legacy",
+          "studio_path": "ServerScriptService.FixtureDoor"
+        },
+        {
+          "class_name": "ModuleScript",
+          "git_state": "untracked",
+          "path": "scripts/ServerScriptService/FixtureDoorLogic.luau",
+          "revision": "file:sha256:3bea2856cc06f0f4944d73b9dcc75e8d569fdd33f93692d3e603fd1f14125f08",
+          "studio_path": "ServerScriptService.FixtureDoorLogic"
+        },
+        {
+          "class_name": "Script",
+          "git_state": "untracked",
+          "path": "scripts/ServerScriptService/UnitTestRunner.legacy.luau",
+          "revision": "file:sha256:018a4466c297257084fe996b7aa0e61110959938f12521944bfacb471b292f22",
+          "run_context": "Legacy",
+          "studio_path": "ServerScriptService.UnitTestRunner"
+        }
+      ],
+      "mapping_source": ".betterstudio/sync.json",
+      "state": "available",
+      "tool": "script_sync",
+      "warnings": []
+    },
+    "studio_id": "<studio-id>",
+    "unknown_outcomes": {
+      "count": 1,
+      "newest": [
+        "ev-75bb75a338ed4789b5c38bb4d45c7a85"
+      ]
+    }
+  },
+  "warnings": [],
+  "evidence_ids": [],
+  "errors": []
+}

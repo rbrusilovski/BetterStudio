@@ -24,6 +24,12 @@ use crate::output::{Output, client_name};
 pub const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long `daemon stop` waits for the address to stop answering.
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a start waits for a daemon that holds the address without answering. One that is
+/// stopping may take 10 s for its last requests, 12 s for a playtest and 5 s for Studio's MCP
+/// server (decision 0006 rule 5).
+const HELD_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a start waits before it tries a held address again.
+const HELD_RETRY: Duration = Duration::from_millis(500);
 /// How often both poll the address.
 const POLL: Duration = Duration::from_millis(50);
 /// How long one poll waits for the daemon's answer.
@@ -65,8 +71,9 @@ pub struct Ensured {
 /// stdin and stdout closed and stderr appended to the log file, then polls the address every
 /// 50 ms for up to 10 seconds with a `control_hello`. Starters take a lock file beside the log
 /// first, so two `betterstudio` processes never both spawn one. A started daemon that still
-/// exits 3 lost a race with a daemon started some other way; this then connects to the winner.
-/// Any other exit, or no answer in time, fails with exit 3 and the log's last lines.
+/// exits 3 found another one holding the address: one started some other way, which this then
+/// connects to, or one that is still shutting down, so this spawns another every 500 ms for up to
+/// 30 seconds. Any other exit, or no answer in time, fails with exit 3 and the log's last lines.
 ///
 /// For the CLI's own commands only: it opens control connections, which the MCP server must
 /// never do (decision 0006 rule 4). The MCP server calls [`ensure_session`].
@@ -151,37 +158,48 @@ where
     if let Ok(value) = probe().await {
         return Ok((value, None));
     }
+    let held_until = Instant::now() + HELD_TIMEOUT;
     let mut child = spawn_daemon(&log).map_err(Failure::Front)?;
-    let pid = child.id();
-    let deadline = Instant::now() + START_TIMEOUT;
-    let mut lost_race = false;
+    let mut answer_by = Instant::now() + START_TIMEOUT;
+    // Set while no daemon of ours runs, because another holds the address: when to try again.
+    let mut retry_at: Option<Instant> = None;
     loop {
         let answer = tokio::time::timeout(POLL_TIMEOUT, probe())
             .await
             .unwrap_or(Err(ClientError::Timeout));
         match answer {
-            Ok(value) => return Ok((value, (!lost_race).then_some(pid))),
+            Ok(value) => return Ok((value, retry_at.is_none().then(|| child.id()))),
             Err(err) if still_starting(&err) => {}
             Err(err) => return Err(Failure::Client(err)),
         }
-        if !lost_race
-            && let Some(status) = child.try_wait().map_err(|err| Failure::Front(local(err)))?
-        {
-            if status.code() == Some(DAEMON_ALREADY_RUNNING) {
-                // Another starter's daemon holds the address: connect to it.
-                lost_race = true;
-            } else {
+        let now = Instant::now();
+        if let Some(at) = retry_at {
+            if now >= held_until {
+                return Err(Failure::Front(start_failed(
+                    &format!(
+                        "another daemon holds the address, but didn't answer or stop within {} \
+                         seconds",
+                        HELD_TIMEOUT.as_secs()
+                    ),
+                    &log,
+                )));
+            }
+            if now >= at {
+                child = spawn_daemon(&log).map_err(Failure::Front)?;
+                answer_by = Instant::now() + START_TIMEOUT;
+                retry_at = None;
+            }
+        } else if let Some(status) = child.try_wait().map_err(|err| Failure::Front(local(err)))? {
+            if status.code() != Some(DAEMON_ALREADY_RUNNING) {
                 return Err(Failure::Front(start_failed(
                     &format!("the daemon exited with {status} before it answered"),
                     &log,
                 )));
             }
-        }
-        if Instant::now() >= deadline {
-            if !lost_race {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+            retry_at = Some(now + HELD_RETRY);
+        } else if now >= answer_by {
+            let _ = child.kill();
+            let _ = child.wait();
             return Err(Failure::Front(start_failed(
                 &format!(
                     "the daemon didn't answer within {} seconds",
@@ -198,8 +216,8 @@ where
 const START_LOCK_FILE: &str = "daemon-start.lock";
 
 /// Takes the start lock beside `log`, waiting for another starter at most
-/// [`START_TIMEOUT`] plus a little. Released when the file is dropped. A starter that crashed
-/// releases it too: the OS drops a lock with its process.
+/// [`HELD_TIMEOUT`] and [`START_TIMEOUT`] plus a little. Released when the file is dropped. A
+/// starter that crashed releases it too: the OS drops a lock with its process.
 async fn start_lock(log: &Path) -> Result<File, FrontDoorError> {
     let path = log.with_file_name(START_LOCK_FILE);
     let mut options = OpenOptions::new();
@@ -212,7 +230,7 @@ async fn start_lock(log: &Path) -> Result<File, FrontDoorError> {
     let file = options
         .open(&path)
         .map_err(|err| FrontDoorError::local(format!("couldn't open the start lock: {err}")))?;
-    let deadline = Instant::now() + START_TIMEOUT + Duration::from_secs(5);
+    let deadline = Instant::now() + HELD_TIMEOUT + START_TIMEOUT + Duration::from_secs(5);
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
@@ -465,7 +483,8 @@ pub async fn start(out: Output) -> u8 {
 }
 
 /// `betterstudio daemon stop`: `daemon.shutdown` over a control connection (decision 0006 rule
-/// 4), then waits until the address stops answering.
+/// 4), then waits until the address stops answering. The daemon may still be shutting down then;
+/// a start waits for it ([`ensure_daemon`]).
 pub async fn stop(out: Output) -> u8 {
     let command = DaemonCommand::Stop;
     let address = match address().await {

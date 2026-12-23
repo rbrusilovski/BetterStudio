@@ -195,8 +195,9 @@ impl SessionTable {
             return Err(OperationError {
                 code: ErrorCode::InvalidRequest,
                 message: "another folder with the same project ID is already open; this folder \
-                          is probably a copy: delete its .betterstudio/project.json and \
-                          initialise it again to give it its own ID"
+                          is probably a copy: delete its .betterstudio/project.json and its \
+                          .betterstudio/evidence.db (the original's evidence), and initialise it \
+                          again to give it its own ID"
                     .to_string(),
                 resource: None,
                 details: None,
@@ -429,6 +430,11 @@ pub(crate) mod tests {
             )
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidRequest);
+        // Deleting only project.json would leave the original's evidence, which the store refuses
+        // once the copy has its own ID (decision 0012 rule 8).
+        for file in [".betterstudio/project.json", ".betterstudio/evidence.db"] {
+            assert!(err.message.contains(file), "{file}: {}", err.message);
+        }
 
         // Once the original's sessions end, the copy may open.
         table.close(first.id());

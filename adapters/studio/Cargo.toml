@@ -20,11 +20,10 @@ uuid.workspace = true
 
 [features]
 # Test-only (spec §24): builds the fake Studio MCP server and the hidden `test_support` module.
-# Only the dev-dependency on this crate below turns it on, for `cargo test`, `cargo clippy
-# --all-targets` and the like, so `cargo build`, `cargo install` and every shipped (release)
-# build leave out the fake and the test hooks. Test builds of the whole workspace (`cargo test
-# --workspace`) unify the feature, so there the daemon's test binaries do include them; CI's
-# clippy step without --all-targets checks the feature-off build.
+# Only the dev-dependency on this crate below and core's own test-support feature turn it on, for
+# `cargo test`, `cargo clippy --all-targets` and the like, so `cargo build`, `cargo install` and
+# every shipped (release) build leave out the fake and the test hooks. The daemon's test binaries
+# do include them; CI's clippy step without --all-targets checks the feature-off build.
 test-support = []
 
 [dev-dependencies]

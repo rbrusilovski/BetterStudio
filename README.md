@@ -45,8 +45,9 @@ sdk/                                     CLI, MCP, client integration (Rust)
 adapters/
   studio/                                supported Studio operations, capability probing (Rust)
   blender/ threejs/ filesystem/          the other adapters, empty for now
+verification/                            the evidence store (decision 0012); scenarios and evaluators later (Rust)
 native/ knowledge/ skills/ toolkit/      the other §26 folders, each with a README until work lands
-directives/ verification/ interface/
+directives/ interface/
 benchmarks/ packaging/
 fixtures/                                shared test assets: the Roblox fixture place and Blender scenes
 docs/

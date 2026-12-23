@@ -6,9 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use betterstudio_protocol::{OperationError, SessionId};
+use betterstudio_verification::EvidenceStore;
 
 use crate::ops::studio::StudioHost;
 use crate::ops::sync::memory::ScriptMemory;
+use crate::project::{CONFIG_DIR, Project};
 use crate::session::SessionTable;
 use crate::turns::Turns;
 
@@ -131,6 +133,12 @@ impl DaemonState {
         &self.scripts
     }
 
+    /// `project`'s evidence store, `.betterstudio/evidence.db` in its folder, for its ID
+    /// (decision 0012 rule 1). Touches nothing: each use of the store opens the file and closes it.
+    pub fn evidence(&self, project: &Project) -> EvidenceStore {
+        EvidenceStore::at(&project.folder().join(CONFIG_DIR), project.id())
+    }
+
     /// Whose turn it is to edit in each Studio, by `studio_id` (decision 0014 rule 4). An
     /// operation takes its turn with [`Context::edit_turn`](crate::registry::Context::edit_turn).
     pub fn edit_turns(&self) -> &Turns<String> {
@@ -159,8 +167,9 @@ impl DaemonState {
     }
 
     /// The daemon's run (decision 0010 rule 17): a v4 UUID as 32 lowercase hex digits, made
-    /// when it starts, never persisted. It is the Studio adapter's run, so it is also the
-    /// `<run>` of every Studio revision this daemon issues.
+    /// when it starts and never reused. It is the Studio adapter's run, so it is also the
+    /// `<run>` of every Studio revision this daemon issues. Evidence records and running notes
+    /// keep it, so another run can tell which run made them (decision 0012 rules 2 and 12).
     pub fn daemon_run(&self) -> &str {
         &self.daemon_run
     }

@@ -1,0 +1,5 @@
+PASS  readback  2026-12-22T06:38:55.022Z  studio.set_properties
+Record: ev-63a434b0159e4ccd9b18c60d11075760
+Transparency: PASS, expected 0.5, measured 0.5
+Tested: Workspace.FixtureLab.RoundTrip at studio:7a1301e52cfc4047a0bd4debf48bf7ac:2
+Now: CURRENT

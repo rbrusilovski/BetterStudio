@@ -582,7 +582,8 @@ impl McpClient {
 
 impl Drop for McpClient {
     fn drop(&mut self) {
-        if process_exists(self.pid) {
+        // Once closed, the server has exited and its ID may already be another process's.
+        if self.service.is_some() && process_exists(self.pid) {
             kill(self.pid);
         }
     }
@@ -615,7 +616,7 @@ pub fn text(result: &rmcp::model::CallToolResult) -> String {
 }
 
 /// A daemon started by the CLI itself (`daemon start`, `connect`): not this test's child. On
-/// drop, `daemon stop`, then the recorded process IDs are killed if they still run.
+/// drop, `daemon stop`; only if that fails are the recorded process IDs killed if they still run.
 pub struct Started<'a> {
     env: &'a Env,
     pub pids: Vec<u32>,
@@ -632,7 +633,10 @@ impl<'a> Started<'a> {
 
 impl Drop for Started<'_> {
     fn drop(&mut self) {
-        let _ = self.env.cli(&["daemon", "stop"]);
+        // 0 is stopped and 3 is not running: the recorded IDs may already be other processes'.
+        if matches!(self.env.cli(&["daemon", "stop"]).code, 0 | 3) {
+            return;
+        }
         for pid in &self.pids {
             if process_exists(*pid) {
                 kill(*pid);
@@ -676,12 +680,25 @@ impl FakeLog {
             .filter_map(|l| l.strip_prefix("pid ")?.parse().ok())
             .collect()
     }
+
+    /// Whether the fake with this ID from [`Self::pids`] still runs: it locks its `.alive` file
+    /// until it exits. Its ID alone can't tell, because Windows soon gives a finished process's
+    /// ID to a new one, such as another test's `betterstudio`.
+    pub fn runs(&self, pid: u32) -> bool {
+        let alive = format!("{}.{pid}.alive", self.path().display());
+        let alive = std::fs::File::open(alive).expect("the fake made its .alive file");
+        match alive.try_lock() {
+            Ok(()) => false,
+            Err(std::fs::TryLockError::WouldBlock) => true,
+            Err(std::fs::TryLockError::Error(err)) => panic!("check the .alive file: {err}"),
+        }
+    }
 }
 
 impl Drop for FakeLog {
     fn drop(&mut self) {
         for pid in self.pids() {
-            if process_exists(pid) {
+            if self.runs(pid) {
                 kill(pid);
             }
         }
@@ -835,14 +852,32 @@ pub fn file_revision_of(bytes: &[u8]) -> String {
 
 /// Removes the fields decision 0008 rule 14 lets differ between the two front doors' envelopes
 /// for the same request, and nothing else: revisions issued by different reads,
-/// `daemon.status`' uptime, session count and clients, `project.info`'s session and access, and
-/// `sync.status` entries' revisions.
+/// `daemon.status`' uptime, session count and clients, `project.info`'s session and access,
+/// `sync.status` entries' revisions, and the evidence IDs on the result and its changes, which
+/// name each run's own records (decision 0012 rule 14).
 pub fn normalize_envelope(operation: &str, mut envelope: Value) -> Value {
     let top = envelope.as_object_mut().expect("an envelope is an object");
     top.remove("revision_before");
     top.remove("revision_after");
+    top.remove("evidence_ids");
+    for change in top
+        .get_mut("changes")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(change) = change.as_object_mut() {
+            change.remove("evidence_ids");
+        }
+    }
     if let Some(output) = top.get_mut("output").and_then(Value::as_object_mut) {
         output.remove("revision");
+        // The time of the look differs between two calls (decision 0012 rule 14).
+        if operation.starts_with("evidence.")
+            && let Some(freshness) = output.get_mut("freshness").and_then(Value::as_object_mut)
+        {
+            freshness.remove("checked_at");
+        }
         match operation {
             "daemon.status" => {
                 output.remove("uptime_seconds");

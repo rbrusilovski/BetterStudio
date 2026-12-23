@@ -7,6 +7,8 @@
 //!   runs (0006 rule 8).
 //! - [`registry`] and [`ops`]: the operation registry and the built-in operations (0006 rule 9).
 //! - [`dispatch`]: the one entry point from request bytes to a valid result (0006 rules 4 and 10).
+//! - [`evidence`]: the record the dispatcher saves for every change, and the check that a
+//!   `verified` change has a passing one (decision 0012 rules 4 to 7).
 //! - [`channel`]: the daemon's side of the channel: socket or named pipe, handshake, frames
 //!   (0006 rules 2–5).
 //! - [`state`]: daemon-wide state, including the shutdown flag (0006 rule 5).
@@ -23,6 +25,7 @@ pub mod channel;
 pub mod daemon;
 pub mod deadline;
 pub mod dispatch;
+pub mod evidence;
 pub mod ops;
 pub mod paths;
 pub mod permissions;

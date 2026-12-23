@@ -1,0 +1,47 @@
+{
+  "envelope_version": 1,
+  "operation": {
+    "name": "studio.set_properties",
+    "version": 2
+  },
+  "status": "succeeded",
+  "dry_run": false,
+  "revision_before": "studio:6dc716352dd94760bfb8635a4b0ea0e7:1",
+  "revision_after": "studio:6dc716352dd94760bfb8635a4b0ea0e7:2",
+  "acknowledgement": "readback",
+  "changes": [
+    {
+      "resource": {
+        "kind": "studio_property",
+        "id": "<studio-id>:<unique-id>#Transparency"
+      },
+      "kind": "modified",
+      "state": "verified",
+      "evidence_ids": [
+        "ev-3a14ca587edd4e58b635245854f12236"
+      ]
+    }
+  ],
+  "output": {
+    "path": "Workspace.FixtureLab.RoundTrip",
+    "properties": [
+      {
+        "property": "Transparency",
+        "readback": 0.25,
+        "state": "verified",
+        "step": "applied"
+      }
+    ],
+    "resource": {
+      "id": "<studio-id>:<unique-id>",
+      "kind": "studio_instance"
+    },
+    "studio_id": "<studio-id>",
+    "unique_id": "<unique-id>"
+  },
+  "warnings": [],
+  "evidence_ids": [
+    "ev-3a14ca587edd4e58b635245854f12236"
+  ],
+  "errors": []
+}

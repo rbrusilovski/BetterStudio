@@ -1,5 +1,6 @@
 //! What the daemon remembers about script files between operations, in memory only (decision
-//! 0009 rules 8, 9 and 11; nothing is persisted, 1.8 decides what to keep).
+//! 0009 rules 8, 9 and 11): nothing here is persisted, and a restart forgets it (decision 0012
+//! rule 13).
 //!
 //! Per project:
 //! - each file's **last observed state**, with the file revision it was seen at and when, for
@@ -16,13 +17,15 @@
 //! while writes to other files go on. The wait for Studio runs outside it.
 //!
 //! Paths are relative to the project folder, with `/`; on Windows and macOS, whose usual file
-//! systems ignore case, they are compared without case.
+//! systems ignore case, they are compared without case, by the evidence store's one rule
+//! (`betterstudio_verification::fold_file`, decision 0012 rule 9).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Instant, SystemTime};
 
 use betterstudio_protocol::{ProjectId, Revision};
+use betterstudio_verification::fold_file;
 
 use crate::turns::{NoTurn, Turn, Turns};
 
@@ -96,15 +99,6 @@ pub struct ScriptMemory {
     file_turns: Turns<(ProjectId, String)>,
 }
 
-/// How a path is compared on this OS.
-fn key(path: &str) -> String {
-    if cfg!(any(windows, target_os = "macos")) {
-        path.to_lowercase()
-    } else {
-        path.to_string()
-    }
-}
-
 impl ScriptMemory {
     fn projects(&self) -> MutexGuard<'_, HashMap<ProjectId, ProjectScripts>> {
         self.projects.lock().unwrap_or_else(|e| e.into_inner())
@@ -119,7 +113,7 @@ impl ScriptMemory {
         until: Instant,
     ) -> Result<Turn<'_, (ProjectId, String)>, NoTurn> {
         self.file_turns
-            .take((project.clone(), key(path)), Some(until))
+            .take((project.clone(), fold_file(path)), Some(until))
     }
 
     /// Ends every wait for a file's turn: the daemon is stopping (decision 0014 rule 9).
@@ -130,7 +124,7 @@ impl ScriptMemory {
     /// How many are in line to write `path`, the one whose turn it is included.
     #[cfg(any(test, feature = "test-support"))]
     pub fn in_line(&self, project: &ProjectId, path: &str) -> usize {
-        self.file_turns.in_line(&(project.clone(), key(path)))
+        self.file_turns.in_line(&(project.clone(), fold_file(path)))
     }
 
     /// Records the state `path` was seen in.
@@ -139,7 +133,7 @@ impl ScriptMemory {
             .entry(project.clone())
             .or_default()
             .seen
-            .insert(key(path), (path.to_string(), seen));
+            .insert(fold_file(path), (path.to_string(), seen));
     }
 
     /// The last state `path` was seen in, if any.
@@ -147,7 +141,7 @@ impl ScriptMemory {
         self.projects()
             .get(project)?
             .seen
-            .get(&key(path))
+            .get(&fold_file(path))
             .map(|(_, seen)| seen.clone())
     }
 
@@ -157,7 +151,7 @@ impl ScriptMemory {
             .entry(project.clone())
             .or_default()
             .written
-            .insert(key(path), written);
+            .insert(fold_file(path), written);
     }
 
     /// The write this daemon made to `path` that Studio hasn't been seen to have, if any.
@@ -165,7 +159,7 @@ impl ScriptMemory {
         self.projects()
             .get(project)?
             .written
-            .get(&key(path))
+            .get(&fold_file(path))
             .cloned()
     }
 
@@ -175,7 +169,7 @@ impl ScriptMemory {
     /// so a `sync.check` or a write finishing its wait can't erase a later write's prior texts.
     pub fn clear_write(&self, project: &ProjectId, path: &str, revision: &Revision) {
         if let Some(project) = self.projects().get_mut(project) {
-            let key = key(path);
+            let key = fold_file(path);
             if project
                 .written
                 .get(&key)

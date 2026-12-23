@@ -1,0 +1,49 @@
+betterstudio: starting the daemon (0.0.0)
+betterstudio-daemon: 0.0.0 listening on <temp>/betterstudio/daemon.sock (from the default address)
+betterstudio-daemon: stopping
+betterstudio-daemon: Studio's MCP server (pid 32309) exited
+betterstudio-daemon: stopped
+betterstudio: starting the daemon (0.0.0)
+betterstudio-daemon: 0.0.0 listening on <temp>/betterstudio/daemon.sock (from the default address)
+betterstudio-daemon: stopping
+betterstudio: starting the daemon (0.0.0)
+betterstudio-daemon: couldn't listen on <temp>/betterstudio/daemon.sock (from the default address): a daemon is already running at this address
+betterstudio-daemon: Studio's MCP server (pid 52811) exited
+betterstudio-daemon: stopped
+betterstudio: starting the daemon (0.0.0)
+betterstudio-daemon: 0.0.0 listening on <temp>/betterstudio/daemon.sock (from the default address)
+betterstudio: starting the daemon (0.0.0)
+betterstudio-daemon: 0.0.0 listening on <temp>/betterstudio/daemon.sock (from the default address)
+betterstudio-daemon: stopping
+betterstudio-daemon: Studio's MCP server (pid 37366) exited
+betterstudio-daemon: stopped
+betterstudio: starting the daemon (0.0.0)
+betterstudio-daemon: 0.0.0 listening on <temp>/betterstudio/daemon.sock (from the default address)
+betterstudio-daemon: stopping
+betterstudio: starting the daemon (0.0.0)
+betterstudio-daemon: couldn't listen on <temp>/betterstudio/daemon.sock (from the default address): a daemon is already running at this address
+betterstudio-daemon: Studio's MCP server (pid 79525) exited
+betterstudio-daemon: stopped
+betterstudio: starting the daemon (0.0.0)
+betterstudio-daemon: 0.0.0 listening on <temp>/betterstudio/daemon.sock (from the default address)
+betterstudio-daemon: stopping
+betterstudio: starting the daemon (0.0.0)
+betterstudio-daemon: couldn't listen on <temp>/betterstudio/daemon.sock (from the default address): a daemon is already running at this address
+betterstudio-daemon: Studio's MCP server (pid 79665) exited
+betterstudio-daemon: stopped
+betterstudio: starting the daemon (0.0.0)
+betterstudio-daemon: 0.0.0 listening on <temp>/betterstudio/daemon.sock (from the default address)
+betterstudio-daemon: stopping
+betterstudio: starting the daemon (0.0.0)
+betterstudio-daemon: couldn't listen on <temp>/betterstudio/daemon.sock (from the default address): a daemon is already running at this address
+betterstudio-daemon: Studio's MCP server (pid 79696) exited
+betterstudio-daemon: stopped
+betterstudio: starting the daemon (0.0.0)
+betterstudio-daemon: 0.0.0 listening on <temp>/betterstudio/daemon.sock (from the default address)
+betterstudio-daemon: stopping
+betterstudio: starting the daemon (0.0.0)
+betterstudio-daemon: couldn't listen on <temp>/betterstudio/daemon.sock (from the default address): a daemon is already running at this address
+betterstudio-daemon: Studio's MCP server (pid 79708) exited
+betterstudio-daemon: stopped
+betterstudio: starting the daemon (0.0.0)
+betterstudio-daemon: 0.0.0 listening on <temp>/betterstudio/daemon.sock (from the default address)

@@ -61,10 +61,16 @@ pub enum RuleViolation {
     /// R7: a `verified` change needs `acknowledgement` `readback` or at least one evidence ID
     /// (spec §23: verified means an independent read or a test confirmed it, not just that it
     /// was written; a test's record is evidence, §24). The evidence that lets a change count as
-    /// `verified` must be a test or readback record of that change. Today this rule only checks
-    /// that `evidence_ids` is not empty; 1.8 checks what the evidence actually is once evidence
-    /// records have real contents.
+    /// `verified` must be a test or readback record of that change. This rule can't see records, so
+    /// it checks no more than the above; the daemon checks the record itself before it sends the
+    /// result (`verified_without_evidence`, decision 0012 rule 6).
     VerifiedWithoutConfirmation,
+    /// R13: an evidence ID listed on a change is also listed on the result's `evidence_ids`
+    /// (decision 0012 rule 6).
+    UnlistedChangeEvidence {
+        /// The ID listed on a change but not on the result.
+        id: EvidenceId,
+    },
     /// R8: `evidence_ids` has no duplicates (spec §24).
     DuplicateEvidenceId {
         /// The ID listed more than once.
@@ -107,6 +113,7 @@ impl RuleViolation {
             RuleViolation::UnacknowledgedRevision => "unacknowledged_revision",
             RuleViolation::VerifiedWithoutConfirmation => "verified_without_confirmation",
             RuleViolation::DuplicateEvidenceId { .. } => "duplicate_evidence_id",
+            RuleViolation::UnlistedChangeEvidence { .. } => "unlisted_change_evidence",
             RuleViolation::StaleRevisionNotStopped => "stale_revision_not_stopped",
             RuleViolation::AcknowledgedWithoutAppliedChange => {
                 "acknowledged_without_applied_change"
@@ -157,6 +164,10 @@ impl fmt::Display for RuleViolation {
             RuleViolation::VerifiedWithoutConfirmation => write!(
                 f,
                 "a verified change needs acknowledgement readback or at least one evidence ID"
+            ),
+            RuleViolation::UnlistedChangeEvidence { id } => write!(
+                f,
+                "a change lists evidence {id} that the result's evidence_ids doesn't"
             ),
             RuleViolation::DuplicateEvidenceId { id } => {
                 write!(f, "evidence_ids lists {id} more than once")
@@ -335,6 +346,14 @@ impl OperationResult {
         if any_in(ChangeState::Unknown) && self.revision_after.is_some() {
             violations.push(RuleViolation::RevisionAfterWithUnknownChange);
         }
+        // R13: evidence on a change is listed on the result too.
+        for change in &self.changes {
+            for id in &change.evidence_ids {
+                if !self.evidence_ids.contains(id) {
+                    violations.push(RuleViolation::UnlistedChangeEvidence { id: id.clone() });
+                }
+            }
+        }
         into_result(violations)
     }
 
@@ -461,6 +480,7 @@ mod result {
                 .unwrap(),
             kind: ChangeKind::Created,
             state,
+            evidence_ids: Vec::new(),
         }
     }
 
@@ -477,6 +497,33 @@ mod result {
     /// Asserts that `result` breaks exactly `expected`.
     fn assert_breaks(result: &OperationResult, expected: RuleViolation) {
         assert_eq!(result.validate(), Err(vec![expected]));
+    }
+
+    #[test]
+    fn r13_a_changes_evidence_is_listed_on_the_result() {
+        let mut result = succeeded();
+        result.changes[0].evidence_ids = vec![EvidenceId::parse("ev-2").unwrap()];
+        assert_breaks(
+            &result,
+            RuleViolation::UnlistedChangeEvidence {
+                id: EvidenceId::parse("ev-2").unwrap(),
+            },
+        );
+        result.changes[0].evidence_ids = vec![EvidenceId::parse("ev-1").unwrap()];
+        assert_eq!(result.validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_change_without_evidence_reads_as_before() {
+        let json =
+            r#"{"resource":{"kind":"file","id":"src/a.luau"},"kind":"modified","state":"synced"}"#;
+        let change: Change = serde_json::from_str(json).unwrap();
+        assert!(change.evidence_ids.is_empty());
+        assert!(
+            !serde_json::to_string(&change)
+                .unwrap()
+                .contains("evidence_ids")
+        );
     }
 
     // Valid results, one per status, plus a dry run.

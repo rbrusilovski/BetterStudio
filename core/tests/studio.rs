@@ -963,6 +963,8 @@ async fn run_tests_reports_the_fixtures_tests_and_changes_nothing() {
     assert_eq!(result.acknowledgement, Acknowledgement::None);
     assert!(result.revision_after.is_none());
     assert_eq!(log.count("play stopped"), 1);
+    // So a crash in the middle couldn't leave a note of a change either (decision 0012 rule 12).
+    assert!(!project.path().join(".betterstudio/evidence.db").exists());
 
     // A dry run says what it is, and starts nothing.
     let mut request = c.request("studio.run_tests", 1, input);

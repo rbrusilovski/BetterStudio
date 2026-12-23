@@ -76,6 +76,41 @@ fn daemon_two_concurrent_starts_end_with_exactly_one_daemon() {
     wait_gone(pids[0]);
 }
 
+/// The 1.8 live run on macOS (2026-12-21): `daemon stop` returns once the address stops answering,
+/// while the daemon may still be closing Studio's MCP server, and on macOS and Linux it holds its
+/// lock until that's done. Here the server ignores its closed stdin, so that takes 5 seconds.
+#[test]
+fn daemon_start_right_after_stop_waits_for_a_daemon_that_is_slow_to_shut_down() {
+    let env = Env::with_scenario("ignore_stdin_close");
+    let mut guard = Started::new(&env);
+    let project = tempfile::tempdir().unwrap();
+    let run = env.cli(&["daemon", "start", "--json"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let old = run.json()["pid"].as_u64().expect("the daemon's pid") as u32;
+    guard.pids.push(old);
+    // `connect` probes Studio, which starts the server.
+    let run = env.cli_in(
+        Some(project.path()),
+        &["connect", "--init", "--studio", STUDIO, "--json"],
+    );
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(env.fake.pids().len(), 1, "one server runs");
+
+    let run = env.cli(&["daemon", "stop", "--json"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(process_exists(old), "the old daemon is still shutting down");
+
+    let run = env.cli(&["daemon", "start", "--json"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.json()["outcome"], "started");
+    let pid = run.json()["pid"].as_u64().expect("the new daemon's pid") as u32;
+    guard.pids.push(pid);
+    assert!(process_exists(pid));
+    assert!(env.answers());
+    env.stop_and_check();
+    wait_gone(pid);
+}
+
 #[test]
 fn daemon_status_and_stop_with_nothing_running_exit_3_and_start_nothing() {
     let env = Env::new();
@@ -193,4 +228,27 @@ fn daemon_start_that_cannot_make_its_log_folder_exits_1_and_starts_nothing() {
     assert_eq!(run.json()["outcome"], "failed");
     assert_eq!(run.json()["error"]["code"], "internal");
     assert!(!env.answers(), "nothing was started");
+}
+
+/// Windows soon gives a finished process's ID to a new one, so a finished fake's ID in one test's
+/// log can be another test's `betterstudio` by the time that log's guard runs.
+#[test]
+fn a_fakes_guard_leaves_another_process_with_the_same_id_running() {
+    let env = Env::new();
+    let mut guard = Started::new(&env);
+    let run = env.cli(&["daemon", "start", "--json"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let pid = run.json()["pid"].as_u64().expect("the daemon's pid") as u32;
+    guard.pids.push(pid);
+
+    // Another test's fake had this ID and has exited: its `.alive` file is there, unlocked.
+    let other = Env::new();
+    let log = other.fake.path();
+    std::fs::write(format!("{}.{pid}.alive", log.display()), "").unwrap();
+    std::fs::write(&log, format!("started\npid {pid}\n")).unwrap();
+    drop(other);
+
+    assert!(process_exists(pid), "the guard killed another process");
+    assert!(env.answers());
+    env.stop_and_check();
 }

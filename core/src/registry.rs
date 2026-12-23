@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use betterstudio_protocol::schema::{input_schema, output_schema};
 use betterstudio_protocol::{
-    Acknowledgement, Change, DurationClass, ErrorCode, EvidenceId, Operation, OperationDescriptor,
+    Acknowledgement, Change, DurationClass, ErrorCode, Operation, OperationDescriptor,
     OperationError, OperationName, OperationVersion, Request, Revision, SideEffects, Warning,
 };
 use schemars::JsonSchema;
@@ -14,6 +14,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::evidence::EvidenceDraft;
 use crate::paths::{ProjectRoots, ScopedPath};
 use crate::permissions;
 use crate::project::Project;
@@ -58,6 +59,12 @@ pub trait Handler: Send + Sync + 'static {
     /// The operation's name, version and other descriptor fields.
     fn info(&self) -> OperationInfo;
 
+    /// Whether this operation can report a change. One that never does gets no running note, which
+    /// a crash would turn into the record of a change that was never made (decision 0012 rule 12).
+    fn reports_changes(&self) -> bool {
+        true
+    }
+
     /// Runs the operation, or only plans it when [`Context::dry_run`] is true: then every change
     /// it reports must be `planned`. An `Err` becomes a `failed` result with that error and no
     /// changes.
@@ -86,8 +93,10 @@ pub struct Outcome<T> {
     pub revision_after: Option<Revision>,
     /// How the changes were confirmed.
     pub acknowledgement: Acknowledgement,
-    /// Evidence records the operation produced.
-    pub evidence_ids: Vec<EvidenceId>,
+    /// What the operation checked for each change it applied or left `unknown`: the dispatcher
+    /// turns these into evidence records and gives each change its record's ID (decision 0012
+    /// rules 4 to 6). A handler never names evidence IDs itself.
+    pub evidence: Vec<EvidenceDraft>,
 }
 
 impl<T> Outcome<T> {
@@ -109,7 +118,7 @@ impl<T> Outcome<T> {
             revision_before: None,
             revision_after: None,
             acknowledgement: Acknowledgement::None,
-            evidence_ids: Vec::new(),
+            evidence: Vec::new(),
         }
     }
 
@@ -122,7 +131,7 @@ impl<T> Outcome<T> {
             revision_before: self.revision_before,
             revision_after: self.revision_after,
             acknowledgement: self.acknowledgement,
-            evidence_ids: self.evidence_ids,
+            evidence: self.evidence,
         })
     }
 }
@@ -309,6 +318,8 @@ pub(crate) type Prepared<'r> =
 /// A [`Handler`] with its types erased, so handlers of different types sit in one map.
 pub(crate) trait Registered: Send + Sync {
     fn descriptor(&self) -> &OperationDescriptor;
+    /// [`Handler::reports_changes`].
+    fn reports_changes(&self) -> bool;
     /// Parses the input into the handler's type, or gives serde's reason.
     fn prepare(&self, input: Value) -> Result<Prepared<'_>, serde_json::Error>;
 }
@@ -321,6 +332,10 @@ struct Typed<H: Handler> {
 impl<H: Handler> Registered for Typed<H> {
     fn descriptor(&self) -> &OperationDescriptor {
         &self.descriptor
+    }
+
+    fn reports_changes(&self) -> bool {
+        self.handler.reports_changes()
     }
 
     fn prepare(&self, input: Value) -> Result<Prepared<'_>, serde_json::Error> {
@@ -369,7 +384,8 @@ impl Registry {
     /// `daemon.shutdown` (decision 0006 rule 9), 1.3's `studio.probe`, `studio.read` and
     /// `studio.set_properties` (decision 0007 rule 12), 1.4's `daemon.operations` (decision 0008
     /// rule 11) and `sync.status` (decision 0008 rules 10 and 11), 1.6's and 1.7's other `sync.*`
-    /// operations, and 1.9's `studio.run_tests` (decision 0013 rule 2).
+    /// operations, 1.8's `evidence.list` and `evidence.inspect` (decision 0012 rule 10), and 1.9's
+    /// `studio.run_tests` (decision 0013 rule 2).
     pub fn builtin() -> Self {
         let mut registry = Self::new();
         crate::ops::register(&mut registry);
@@ -473,6 +489,7 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ops::evidence::{InspectInput, InspectOutput, ListInput, ListOutput};
     use crate::ops::studio::ProbeInput;
     use crate::ops::sync::{
         ReadScriptInput, ReadScriptOutput, SyncCheckInput, SyncCheckOutput, SyncStatusInput,
@@ -502,6 +519,8 @@ mod tests {
                 ("daemon.operations".to_string(), 1, SideEffects::ReadOnly),
                 ("daemon.shutdown".to_string(), 1, SideEffects::ChangesDaemon),
                 ("daemon.status".to_string(), 1, SideEffects::ReadOnly),
+                ("evidence.inspect".to_string(), 1, SideEffects::ReadOnly),
+                ("evidence.list".to_string(), 1, SideEffects::ReadOnly),
                 ("project.info".to_string(), 1, SideEffects::ReadOnly),
                 ("studio.probe".to_string(), 1, SideEffects::ReadOnly),
                 ("studio.read".to_string(), 2, SideEffects::ReadOnly),
@@ -542,6 +561,8 @@ mod tests {
             let (duration, editor) = match name {
                 "studio.probe" => (DurationClass::Seconds, false),
                 "studio.read" | "studio.set_properties" => (DurationClass::Instant, true),
+                // Decision 0012 rule 10: inspect reads Studio again, and answers without it.
+                "evidence.inspect" => (DurationClass::Seconds, false),
                 // 0013 rule 2: a playtest starts, runs and stops.
                 "studio.run_tests" => (DurationClass::Seconds, true),
                 // 0009 rule 11: one readback per script, and a write waits for Studio.
@@ -657,6 +678,16 @@ mod tests {
                 "daemon.status",
                 schemas::input_schema::<NoInput>(),
                 schemas::output_schema::<StatusOutput>(),
+            ),
+            (
+                "evidence.inspect",
+                schemas::input_schema::<InspectInput>(),
+                schemas::output_schema::<InspectOutput>(),
+            ),
+            (
+                "evidence.list",
+                schemas::input_schema::<ListInput>(),
+                schemas::output_schema::<ListOutput>(),
             ),
             (
                 "project.info",

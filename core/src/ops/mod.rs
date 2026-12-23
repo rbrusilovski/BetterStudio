@@ -1,9 +1,11 @@
 //! The built-in operations (decision 0006 rule 9): 1.2's `daemon.status`, `project.info` and
 //! `daemon.shutdown`, 1.3's `studio.*` operations and 1.9's `studio.run_tests` in [`studio`]
-//! (decision 0007 rule 12, decision 0013 rule 2), and 1.4's `daemon.operations` and `sync.status`
-//! and 1.6's `sync.check` and `sync.write_script` in [`sync`] (decision 0008 rule 11, decision 0009
-//! rule 11).
+//! (decision 0007 rule 12, decision 0013 rule 2), 1.4's `daemon.operations` and `sync.status` and
+//! 1.6's `sync.check` and `sync.write_script` in [`sync`] (decision 0008 rule 11, decision 0009
+//! rule 11), and 1.8's `evidence.list` and `evidence.inspect` in [`evidence`] (decision 0012 rules
+//! 10 and 11).
 
+pub mod evidence;
 pub mod studio;
 pub mod sync;
 
@@ -27,6 +29,7 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.add(DaemonOperations);
     studio::register(registry);
     sync::register(registry);
+    evidence::register(registry);
 }
 
 /// The input of an operation that takes none: `{}`, refusing any field.
@@ -255,21 +258,23 @@ impl Handler for DaemonOperations {
 mod tests {
     use std::sync::Arc;
 
-    use betterstudio_protocol::{ErrorCode, OperationResult, Status};
+    use betterstudio_protocol::{ErrorCode, Operation, OperationResult, Status};
     use serde_json::{Value, json};
 
     use crate::dispatch::{DEFAULT_IDEMPOTENCY_CAP, Dispatcher};
-    use crate::registry::Registry;
+    use crate::registry::{Lookup, Registry};
     use crate::session::tests::{client, project};
     use crate::session::{ControlConnection, SessionTable};
 
     use super::*;
 
     /// Every built-in operation, as `daemon.operations` must list them.
-    const BUILTIN: [&str; 12] = [
+    const BUILTIN: [&str; 14] = [
         "daemon.operations",
         "daemon.shutdown",
         "daemon.status",
+        "evidence.inspect",
+        "evidence.list",
         "project.info",
         "studio.probe",
         "studio.read",
@@ -339,6 +344,27 @@ mod tests {
             }
         }
         assert_eq!(from_session.output, from_control.output);
+    }
+
+    #[test]
+    fn only_a_test_run_changes_the_project_without_reporting_a_change() {
+        let registry = Registry::builtin();
+        let silent: Vec<String> = registry
+            .list()
+            .into_iter()
+            .filter(|d| {
+                let operation = Operation {
+                    name: d.name.clone(),
+                    version: d.version,
+                };
+                match registry.lookup(&operation) {
+                    Lookup::Found(found) => !found.reports_changes(),
+                    _ => unreachable!("a listed operation is registered"),
+                }
+            })
+            .map(|d| d.name.to_string())
+            .collect();
+        assert_eq!(silent, ["studio.run_tests"]);
     }
 
     #[test]
