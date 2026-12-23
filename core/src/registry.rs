@@ -23,7 +23,7 @@ use crate::permissions;
 use crate::project::Project;
 use crate::session::{ControlConnection, Session};
 use crate::state::DaemonState;
-use crate::tools::{self, Runs, Tool, ToolHandler};
+use crate::tools::{self, ChangeGate, Runs, Tool, ToolHandler};
 use crate::turns::{NoTurn, Turn};
 
 /// What an operation says about itself; the registry adds the schemas and the derived fields to
@@ -165,9 +165,22 @@ pub struct Context<'a> {
     pub(crate) registry: &'a Registry,
     /// Whether to stop before it is done. Only tools look at it (decision 0017 rule 4).
     pub(crate) stop: &'a Stop,
+    /// Whether the change of a tool that changes something is on its way.
+    pub(crate) gate: &'a ChangeGate,
 }
 
 impl Context<'_> {
+    /// A tool that changes something calls this right before it sends its change, and doesn't send it
+    /// when this fails: the client was already told that nothing changed.
+    pub(crate) fn sends_change(&self) -> Result<(), OperationError> {
+        if self.gate.send() {
+            return Ok(());
+        }
+        let name = self.request.operation.name.as_str();
+        let why = self.stop.asked().unwrap_or(tools::CANCEL_REQUESTED);
+        Err(tools::cancelled(name, why, true))
+    }
+
     /// Who sent the request.
     pub fn caller(&self) -> Caller<'_> {
         self.caller
@@ -496,6 +509,11 @@ impl Registry {
     pub fn add_tool<T: Tool>(&mut self, tool: T) {
         let handler = ToolHandler::new(tool, self.runs.clone());
         self.add(handler);
+    }
+
+    /// The runs of every tool, for a tool that is a [`Handler`] of its own.
+    pub(crate) fn runs(&self) -> Runs {
+        self.runs.clone()
     }
 
     /// Every operation's descriptor, sorted by name, then version.

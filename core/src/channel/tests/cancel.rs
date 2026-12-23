@@ -1,6 +1,7 @@
 //! Cancelling a tool over the channel (decision 0017), with a tool that runs no program. That the
 //! programs of a cancelled tool are gone is tested in `sdk/cli/tests/tools.rs`.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
@@ -271,8 +272,13 @@ async fn a_daemon_told_to_stop_cancels_every_run() {
     assert!(started.elapsed() < Duration::from_secs(2));
 }
 
-/// A tool that changes something, and is deaf to a cancel until its gate opens.
-struct Changes(Arc<Gate>);
+/// A tool that changes something, and is deaf to a cancel until its gate opens: once its change is
+/// sent, or before that. It notes whether it could send it.
+struct Changes {
+    gate: Arc<Gate>,
+    sends_first: bool,
+    sent: Arc<Mutex<Vec<bool>>>,
+}
 
 impl Handler for Changes {
     type Input = Empty;
@@ -292,39 +298,75 @@ impl Handler for Changes {
     }
 
     fn tool(&self) -> Option<betterstudio_protocol::ToolFacts> {
-        let tool = Long(Arc::clone(&self.0), Arc::default());
+        let tool = Long(Arc::clone(&self.gate), Arc::default());
         Some(tool.info().facts())
     }
 
-    fn run(&self, _: &Context<'_>, _: Empty) -> Result<Outcome<()>, OperationError> {
-        self.0.enter();
+    fn run(&self, ctx: &Context<'_>, _: Empty) -> Result<Outcome<()>, OperationError> {
+        if !self.sends_first {
+            self.gate.enter();
+        }
+        let may = ctx.sends_change();
+        self.sent.lock().unwrap().push(may.is_ok());
+        may?;
+        if self.sends_first {
+            self.gate.enter();
+        }
         Ok(Outcome::empty())
     }
 }
 
-/// Only its own answer says what became of the change, so nobody answers in its place: not when it
-/// is cancelled, and not when it is late.
+/// Once its change is sent, only its own answer says what became of it, so nobody answers in its
+/// place: not when it is cancelled, and not when it is late. Before that it is given up as any tool
+/// is, and then its change is never sent.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_tool_that_changes_something_is_never_given_up() {
-    let gate = Arc::new(Gate::default());
-    let _release = ReleaseOnDrop(Arc::clone(&gate));
-    let mut registry = Registry::builtin();
-    registry.add(Changes(Arc::clone(&gate)));
-    let server = TestServer::start_with(registry, ChannelOptions::default()).await;
-    let project = project_dir(AccessLevel::ReadWrite);
-    let mut client = connect(&server, &hello(&project, AccessLevel::ReadWrite))
-        .await
-        .unwrap();
-    let request = client.request("test.changes", 1, json!({}));
-    let request = serde_json::to_value(request).unwrap();
-    send(&mut client, &[request, cancel()]).await;
-    gate.wait_entered().await;
-    let most = Duration::from_secs(STOP_SECONDS.into());
-    let early = client.connection().read_frame_within(TIMEOUT);
-    let early = tokio::time::timeout(most + Duration::from_secs(1), early).await;
-    assert!(early.is_err(), "it is still at work");
-    gate.release();
-    succeeded(&answer(&mut client).await);
+async fn a_tool_that_changes_something_is_given_up_only_before_it_does() {
+    for (sends_first, cancels) in [(true, true), (false, true), (false, false)] {
+        let gate = Arc::new(Gate::default());
+        let _release = ReleaseOnDrop(Arc::clone(&gate));
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let mut registry = Registry::builtin();
+        registry.add(Changes {
+            gate: Arc::clone(&gate),
+            sends_first,
+            sent: Arc::clone(&sent),
+        });
+        let server = TestServer::start_with(registry, ChannelOptions::default()).await;
+        let project = project_dir(AccessLevel::ReadWrite);
+        let mut client = connect(&server, &hello(&project, AccessLevel::ReadWrite))
+            .await
+            .unwrap();
+        let request = client.request("test.changes", 1, json!({}));
+        let request = serde_json::to_value(request).unwrap();
+        let frames = [request, cancel()];
+        send(&mut client, &frames[..1 + usize::from(cancels)]).await;
+        gate.wait_entered().await;
+        let most = Duration::from_secs(u64::from(STOP_SECONDS) + 1);
+        let early = client.connection().read_result();
+        let early = tokio::time::timeout(most, early).await;
+        if sends_first {
+            assert!(early.is_err(), "it is still at work");
+            gate.release();
+            succeeded(&answer(&mut client).await);
+            assert_eq!(*sent.lock().unwrap(), [true]);
+            continue;
+        }
+        let result = early.expect("an answer in time").unwrap();
+        let code = if cancels {
+            ErrorCode::Cancelled
+        } else {
+            ErrorCode::Timeout
+        };
+        assert_eq!(first_error(&result), code, "{result:?}");
+        assert!(result.errors[0].message.contains("changed nothing"));
+        gate.release();
+        let started = Instant::now();
+        while sent.lock().unwrap().is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(5), "it never ended");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(*sent.lock().unwrap(), [false], "it must not change it now");
+    }
 }
 
 /// Whatever a client sends while its tool runs, little of it is kept, and it can't keep the tool

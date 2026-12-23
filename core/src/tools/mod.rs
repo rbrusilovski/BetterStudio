@@ -14,13 +14,16 @@
 //!   everything that program started, and a run that goes past it is never a success.
 //! - It can be cancelled (decision 0017), and then its programs are gone just as soon.
 //! - At most [`MOST_RUNS`] runs go on at once in the daemon.
+//! - If its own work goes on too long after its time limit or a cancel, the channel answers without
+//!   it.
 //! - Its answer never takes more than [`TOOL_ANSWER_BYTES`]. A bigger one is saved in the
 //!   project's `.betterstudio/answers/`.
 //!
 //! Every [`Tool`] is `read_only`: it changes nothing in the project or the place, so a read-only
 //! session can run it. An operation that changes something reports its changes as any other
 //! [`Handler`] does. `asset.import` (roadmap 2E) is one that is a tool too: it gives its own
-//! [`ToolFacts`], made with [`ToolInfo::facts`].
+//! [`ToolFacts`], made with [`ToolInfo::facts`], takes one of the [`Runs`], and calls
+//! `Context::sends_change` right before it sends its change.
 
 mod answer;
 mod input;
@@ -33,8 +36,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use betterstudio_protocol::text::one_line;
@@ -229,17 +232,7 @@ impl ToolRun<'_> {
         if Instant::now() < self.ends {
             return Ok(());
         }
-        let seconds = self.info.time_seconds;
-        let all_gone = self.all_gone.get();
-        let left = if all_gone { "" } else { NOT_SEEN_GONE };
-        Err(failure(
-            ErrorCode::Timeout,
-            format!(
-                "{} wasn't finished at its {seconds} s limit, so it gives no result{left}",
-                self.info.name
-            ),
-            json!({ "reason": "time_limit", "limit_seconds": seconds, "all_gone": all_gone }),
-        ))
+        Err(out_of_time(self.info, self.all_gone.get()))
     }
 
     /// Checks a file as those of [`Tool::files`] are, for one the tool only learns of while it
@@ -348,6 +341,20 @@ fn last(text: &str, most: usize) -> String {
     let text = text.trim();
     let skip = text.chars().count().saturating_sub(most);
     text.chars().skip(skip).collect()
+}
+
+/// The error of a run whose own work reached the time limit.
+pub(crate) fn out_of_time(info: &ToolInfo, all_gone: bool) -> OperationError {
+    let seconds = info.time_seconds;
+    let left = if all_gone { "" } else { NOT_SEEN_GONE };
+    failure(
+        ErrorCode::Timeout,
+        format!(
+            "{} wasn't finished at its {seconds} s limit, so it gives no result{left}",
+            info.name
+        ),
+        json!({ "reason": "time_limit", "limit_seconds": seconds, "all_gone": all_gone }),
+    )
 }
 
 /// The error of a run whose program was stopped at the time limit.
@@ -503,15 +510,40 @@ pub(crate) fn check_file(
     })
 }
 
+/// Whether the change of a tool that changes something is on its way (decision 0017 rules 4 and 6).
+/// Its run says so right before it sends the change. Until then the channel can answer in its
+/// place, as for any tool, and the change is then never sent. From then on only the run itself can
+/// say what is there, so the channel waits for it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ChangeGate(Arc<OnceLock<GateSide>>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GateSide {
+    Sent,
+    GivenUp,
+}
+
+impl ChangeGate {
+    /// Whether the change may be sent: not once the run was given up.
+    pub(crate) fn send(&self) -> bool {
+        *self.0.get_or_init(|| GateSide::Sent) == GateSide::Sent
+    }
+
+    /// Whether the run may be given up: not once its change was sent.
+    pub(crate) fn give_up(&self) -> bool {
+        *self.0.get_or_init(|| GateSide::GivenUp) == GateSide::GivenUp
+    }
+}
+
 /// The tool runs going on in the daemon.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Runs(Arc<AtomicUsize>);
 
 /// One of the [`MOST_RUNS`] places, given back when dropped.
-struct Place(Arc<AtomicUsize>);
+pub(crate) struct Place(Arc<AtomicUsize>);
 
 impl Runs {
-    fn take(&self) -> Result<Place, OperationError> {
+    pub(crate) fn take(&self) -> Result<Place, OperationError> {
         let place = Place(Arc::clone(&self.0));
         if self.0.fetch_add(1, Ordering::SeqCst) < MOST_RUNS {
             return Ok(place);

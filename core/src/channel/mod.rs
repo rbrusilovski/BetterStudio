@@ -435,7 +435,7 @@ impl Inbox {
 /// Runs a request that runs a tool, reading the connection meanwhile (decision 0017 rules 5 to 7).
 /// Its result comes at most [`STOP_SECONDS`] after it is asked to stop, and otherwise by its
 /// deadline: if the tool's own work goes on after that, it does so by itself, and its result is
-/// dropped. A tool that changes something is waited for, since only it can say what is there now.
+/// dropped. Once a tool has sent a change it is waited for, since only it can say what is there now.
 async fn run_tool<S: AsyncRead + Unpin>(
     stream: &mut S,
     inbox: &mut Inbox,
@@ -446,6 +446,7 @@ async fn run_tool<S: AsyncRead + Unpin>(
 ) -> Result<OperationResult, tokio::task::JoinError> {
     let mut give_up = tokio::time::Instant::now() + call.deadline;
     let mut asked = false;
+    let mut may_give_up = true;
     loop {
         if !asked && stop.asked().is_some() {
             asked = true;
@@ -455,7 +456,12 @@ async fn run_tool<S: AsyncRead + Unpin>(
         tokio::select! {
             biased;
             ran = &mut run => return ran,
-            () = tokio::time::sleep_until(give_up), if !call.changes => return Ok(call.given_up(stop)),
+            () = tokio::time::sleep_until(give_up), if may_give_up => {
+                may_give_up = call.gate.give_up();
+                if may_give_up {
+                    return Ok(call.given_up(stop));
+                }
+            }
             () = stopped(daemon_stop), if !asked => stop.ask(DAEMON_STOPPING),
             () = inbox.read(stream), if inbox.ended.is_none() => {}
         }
@@ -625,8 +631,9 @@ async fn connection<S>(
                             let session = Arc::clone(&guard.session);
                             let tool = dispatcher.tool_run(&frame);
                             let asked = halt.clone();
+                            let gate = tool.as_ref().map(|t| t.gate.clone()).unwrap_or_default();
                             let run = tokio::task::spawn_blocking(move || {
-                                dispatcher.handle_until(&session, &frame, &asked)
+                                dispatcher.handle_tool(&session, &frame, &asked, &gate)
                             });
                             match tool {
                                 Some(call) => {

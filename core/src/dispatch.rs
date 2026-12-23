@@ -26,7 +26,7 @@ use crate::permissions;
 use crate::registry::{Caller, Context, Lookup, Outcome, Registry};
 use crate::session::{ControlConnection, Session, SessionTable};
 use crate::state::DaemonState;
-use crate::tools;
+use crate::tools::{self, ChangeGate};
 
 /// How many idempotency keys are kept per project before the oldest is dropped (decision 0006
 /// rule 10).
@@ -116,7 +116,18 @@ impl Dispatcher {
     /// As [`Dispatcher::handle`], for a request that `stop` can end early if it runs a tool
     /// (decision 0017). Any other request runs to its end.
     pub fn handle_until(&self, session: &Session, bytes: &[u8], stop: &Stop) -> OperationResult {
-        let result = finalize(self.run(Caller::Session(session), bytes, stop));
+        self.handle_tool(session, bytes, stop, &ChangeGate::default())
+    }
+
+    /// As [`Dispatcher::handle_until`], for the channel, which may give the run up at `gate`.
+    pub(crate) fn handle_tool(
+        &self,
+        session: &Session,
+        bytes: &[u8],
+        stop: &Stop,
+        gate: &ChangeGate,
+    ) -> OperationResult {
+        let result = finalize(self.run(Caller::Session(session), bytes, stop, gate));
         match self.registry.descriptor(&result.operation) {
             Some(descriptor) if descriptor.tool.is_some() => tools::fit(result),
             _ => result,
@@ -132,6 +143,7 @@ impl Dispatcher {
             deadline: self.deadline_of(descriptor),
             limit_seconds: tool.limits.time_seconds,
             changes: descriptor.side_effects != SideEffects::ReadOnly,
+            gate: ChangeGate::default(),
             operation: request.operation,
             dry_run: request.dry_run,
         })
@@ -141,10 +153,17 @@ impl Dispatcher {
     /// operations ([`permissions::check_control`]) and, having no project, sends no idempotency
     /// key. Otherwise as [`Dispatcher::handle`].
     pub fn handle_control(&self, control: &ControlConnection, bytes: &[u8]) -> OperationResult {
-        finalize(self.run(Caller::Control(control), bytes, &Stop::default()))
+        let (stop, gate) = (Stop::default(), ChangeGate::default());
+        finalize(self.run(Caller::Control(control), bytes, &stop, &gate))
     }
 
-    fn run(&self, caller: Caller<'_>, bytes: &[u8], stop: &Stop) -> OperationResult {
+    fn run(
+        &self,
+        caller: Caller<'_>,
+        bytes: &[u8],
+        stop: &Stop,
+        gate: &ChangeGate,
+    ) -> OperationResult {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return failure(
                 unreadable_operation(),
@@ -249,6 +268,7 @@ impl Dispatcher {
             daemon: &self.state,
             registry: &self.registry,
             stop,
+            gate,
         };
         // A real run of a changing operation that can report a change leaves a running note first,
         // so a change cut off by a crash still leaves a record (decision 0012 rule 12); if it can't
@@ -347,10 +367,11 @@ pub(crate) struct ToolCall {
     /// How long to wait for its result.
     pub(crate) deadline: Duration,
     limit_seconds: u32,
-    /// Whether it changes something. Then its own answer is waited for, however long that takes:
-    /// only that says what became of the change, and [`Self::given_up`] would claim that nothing
-    /// did.
-    pub(crate) changes: bool,
+    /// Whether it changes something.
+    changes: bool,
+    /// Passed once its change is on its way: then its own answer is waited for, because only that
+    /// says what became of the change.
+    pub(crate) gate: ChangeGate,
     operation: Operation,
     dry_run: bool,
 }
@@ -358,7 +379,10 @@ pub(crate) struct ToolCall {
 impl ToolCall {
     /// The result to give once nobody waits for the tool's own any longer.
     pub(crate) fn given_up(self, stop: &Stop) -> OperationResult {
-        let late = tools::given_up(&self.operation.name, self.limit_seconds, stop.asked());
+        let mut late = tools::given_up(&self.operation.name, self.limit_seconds, stop.asked());
+        if self.changes {
+            late.message += "; it had changed nothing yet, and won't";
+        }
         finalize(failure(self.operation, self.dry_run, late))
     }
 }

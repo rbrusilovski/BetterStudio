@@ -25,6 +25,8 @@ pub enum Then {
     Silence,
     /// Studio does the work, and the server exits without the answer.
     Exit,
+    /// Studio does the work, and the server says that this Studio isn't connected.
+    Gone,
     /// The answer never comes, and Studio only does the work when the test says
     /// ([`MockStudio::do_the_rest`]).
     Later,
@@ -201,6 +203,13 @@ impl MockStudio {
             Then::Exit => {
                 self.run(studio_id, code);
                 json!({ "then": "exit" })
+            }
+            Then::Gone => {
+                self.run(studio_id, code);
+                let text = format!(
+                    "The requested `studio_id` is not connected: {studio_id}. Use list_roblox_studios."
+                );
+                json!({ "then": "answer", "is_error": true, "text": text })
             }
             Then::Later => {
                 let kept = (studio_id.to_string(), code.to_string());

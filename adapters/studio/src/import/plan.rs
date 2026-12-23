@@ -6,6 +6,7 @@
 //! its part. The part's pivot stays at the object's own origin.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 use betterstudio_model_file::{
     Alpha, Image, ItemKind, MAX_IMAGE_SIDE, MAX_NAME_LENGTH, MAX_PART_SIDE, MIN_PART_SIDE,
@@ -103,7 +104,7 @@ pub(crate) struct Part {
     pub(crate) double_sided: bool,
     pub(crate) maps: Maps,
     /// Where a ray starts outside the part and how far it goes, to hit it.
-    pub(crate) ray: Option<(Vec3, Vec3)>,
+    pub(crate) ray: (Vec3, Vec3),
 }
 
 /// A part's pictures, each in [`ImportPlan::pictures`]. All but the first are only there when the
@@ -140,7 +141,7 @@ pub(crate) struct Shape {
     center: Vec3,
     size: Vec3,
     /// A point on its largest triangle, from [`Shape::center`], and that triangle's direction.
-    face: Option<(Vec3, Vec3)>,
+    face: (Vec3, Vec3),
 }
 
 /// One picture as it is sent: red, green, blue and alpha, a byte each, from the top left.
@@ -169,10 +170,14 @@ impl Picture {
 impl ImportPlan {
     /// Plans the build of `file`, or refuses it by name: nothing is ever made smaller, simpler or
     /// closer to fit. `name` is what the model will be called.
+    ///
+    /// `go_on` is asked before every step that takes time, and its error ends the planning: a file
+    /// can hold as many pictures and meshes as it likes.
     pub fn new(
         file: &ModelFile,
         name: String,
         options: ImportOptions,
+        go_on: &mut dyn FnMut() -> Result<(), OperationError>,
     ) -> Result<Self, OperationError> {
         let mut planner = Planner {
             file,
@@ -180,16 +185,18 @@ impl ImportPlan {
             shape_keys: HashMap::new(),
             pictures: Vec::new(),
             picture_keys: HashMap::new(),
+            decoded: HashMap::new(),
             data_bytes: 0,
             notes: Vec::new(),
             noted: HashSet::new(),
             all_maps: options.show == Show::AllMaps,
+            go_on,
         };
         let nodes = planner.nodes(&name)?;
         let left_out = file.left_out.iter().map(|item| LeftOutItem {
             kind: kind_name(item.kind).into(),
             index: item.index,
-            name: item.name.chars().take(MAX_NAME_LENGTH).collect(),
+            name: short_name(&item.name),
             detail: item.detail.clone(),
             still_there: item.why == Why::WontFit,
         });
@@ -233,6 +240,11 @@ impl ImportPlan {
     }
 }
 
+/// As much of a name as an instance can have.
+fn short_name(name: &str) -> String {
+    name.chars().take(MAX_NAME_LENGTH).collect()
+}
+
 fn kind_name(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::Object => "object",
@@ -262,14 +274,19 @@ enum Use {
 struct Planner<'a> {
     file: &'a ModelFile,
     shapes: Vec<Shape>,
-    shape_keys: HashMap<ShapeKey, usize>,
+    /// `None` for one that has no triangle with an area.
+    shape_keys: HashMap<ShapeKey, Option<usize>>,
     pictures: Vec<Picture>,
     picture_keys: HashMap<(Option<usize>, Use), Option<usize>>,
+    /// The pixels of every picture decoded so far, by where its bytes are, and `None` for one that
+    /// can't be: a file can use the same picture in thousands of places.
+    decoded: HashMap<(*const u8, usize), Option<Rc<[u8]>>>,
     data_bytes: usize,
     notes: Vec<LeftOutItem>,
     /// What was noted already, so that a material used twice is listed once.
     noted: HashSet<(&'static str, usize, String)>,
     all_maps: bool,
+    go_on: &'a mut dyn FnMut() -> Result<(), OperationError>,
 }
 
 impl Planner<'_> {
@@ -283,6 +300,7 @@ impl Planner<'_> {
         let mut places = Vec::with_capacity(self.file.objects.len());
         let mut wont_fit = Vec::new();
         for object in &self.file.objects {
+            (self.go_on)()?;
             let parent = object.parent.map_or(0, |p| places[p]);
             places.push(nodes.len());
             let world = &object.world;
@@ -296,7 +314,7 @@ impl Planner<'_> {
                 position: object.position,
                 rotation,
             };
-            let short: String = object.name.chars().take(MAX_NAME_LENGTH).collect();
+            let short = short_name(&object.name);
             if object.position.iter().any(|x| x.abs() > MAX_DISTANCE) {
                 wont_fit.push(format!(
                     "{short:?} is over {MAX_DISTANCE} studs from the place's origin, where Studio can't hold 0.001 studs"
@@ -316,10 +334,31 @@ impl Planner<'_> {
             }
             let groups = groups.unwrap_or_default();
             let several = groups.len() > 1;
+            let instances = nodes.len() + 1 + if several { groups.len() } else { 0 };
+            if instances > MAX_INSTANCES {
+                return Err(errors::model_wont_fit(format!(
+                    "The file needs more than {MAX_INSTANCES} instances, the most one import makes. Import it in several files."
+                )));
+            }
             let mut parts = Vec::new();
             for (material, pieces) in groups {
                 let mesh = object.mesh.expect("it has pieces");
-                let shape = self.shape(mesh, material, &pieces, &scale)?;
+                (self.go_on)()?;
+                let Some(shape) = self.shape(mesh, material, &pieces, &scale)? else {
+                    let detail = match material {
+                        Some(m) if several => format!(
+                            "its triangles of the material {:?} have no area, so that part isn't built",
+                            short_name(&self.file.materials[m].name)
+                        ),
+                        None if several => {
+                            "its triangles with no material have no area, so that part isn't built"
+                                .into()
+                        }
+                        _ => NO_TRIANGLES.into(),
+                    };
+                    self.note("object", object.index, &object.name, &detail);
+                    continue;
+                };
                 let part = self.part(shape, material, &pieces, pivot)?;
                 let shape = &self.shapes[shape];
                 if let Some(side) = shape.size.iter().find(|side| **side > MAX_PART_SIDE) {
@@ -346,16 +385,11 @@ impl Planner<'_> {
             for (material, part) in parts {
                 let name = material.map_or("No material", |m| &self.file.materials[m].name);
                 nodes.push(Node {
-                    name: name.chars().take(MAX_NAME_LENGTH).collect(),
+                    name: short_name(name),
                     parent: Some(object_node),
                     pivot,
                     part: Some(part),
                 });
-            }
-            if nodes.len() > MAX_INSTANCES {
-                return Err(errors::model_wont_fit(format!(
-                    "The file needs more than {MAX_INSTANCES} instances, the most one import makes. Import it in several files."
-                )));
             }
         }
         if !wont_fit.is_empty() {
@@ -374,14 +408,15 @@ impl Planner<'_> {
         Ok(nodes)
     }
 
-    /// The place in [`Self::shapes`] of `pieces` with `scale` worked in.
+    /// The place in [`Self::shapes`] of `pieces` with `scale` worked in. `None` if none of its
+    /// triangles has an area then, such as when it is scaled to nothing.
     fn shape(
         &mut self,
         mesh_index: usize,
         material: Option<usize>,
         pieces: &[&Piece],
         scale: &Mat3,
-    ) -> Result<usize, OperationError> {
+    ) -> Result<Option<usize>, OperationError> {
         let mesh = &self.file.meshes[mesh_index];
         // Objects that share a mesh and a scale have it a little different after rounding. Steps
         // that move no vertex by over 0.0001 studs make them the same again.
@@ -396,11 +431,16 @@ impl Planner<'_> {
         if let Some(found) = self.shape_keys.get(&key) {
             return Ok(*found);
         }
-        let shape = shape(mesh, pieces, scale);
-        self.count(shape.data.len())?;
-        self.shapes.push(shape);
-        self.shape_keys.insert(key, self.shapes.len() - 1);
-        Ok(self.shapes.len() - 1)
+        let place = match shape(mesh, pieces, scale) {
+            None => None,
+            Some(shape) => {
+                self.count(shape.data.len())?;
+                self.shapes.push(shape);
+                Some(self.shapes.len() - 1)
+            }
+        };
+        self.shape_keys.insert(key, place);
+        Ok(place)
     }
 
     fn count(&mut self, bytes: usize) -> Result<(), OperationError> {
@@ -438,11 +478,10 @@ impl Planner<'_> {
             position: pivot.point(shape.center),
             rotation: pivot.rotation,
         };
-        let ray = shape.face.map(|(at, out)| {
-            let far = length(shape.size) + 1.0;
-            let from = frame.point(add(at, times(out, far)));
-            (from, mul(&frame.rotation, times(out, -2.0 * far)))
-        });
+        let (at, out) = shape.face;
+        let far = length(shape.size) + 1.0;
+        let from = frame.point(add(at, times(out, far)));
+        let ray = (from, mul(&frame.rotation, times(out, -2.0 * far)));
         Ok(Part {
             shape: shape_index,
             frame,
@@ -518,7 +557,7 @@ impl Planner<'_> {
             None => Some((4, 4, vec![255; 4 * 4 * 4])),
             Some(place) => {
                 let image = &self.file.images[place];
-                self.pixels(image).map(|p| (image.width, image.height, p))
+                (self.pixels(image)?).map(|p| (image.width, image.height, p.to_vec()))
             }
         };
         let place_made = match made {
@@ -538,18 +577,25 @@ impl Planner<'_> {
         Ok(place_made)
     }
 
-    fn pixels(&mut self, image: &Image) -> Option<Vec<u8>> {
+    fn pixels(&mut self, image: &Image) -> Result<Option<Rc<[u8]>>, OperationError> {
         if image.width.max(image.height) > MAX_IMAGE_SIDE {
             // The reader's own list has it.
-            return None;
+            return Ok(None);
         }
-        match image.pixels() {
-            Ok(pixels) => Some(pixels),
-            Err(_) => {
-                self.note("image", image.index, &image.name, BROKEN_PICTURE);
-                None
+        let key = (image.data.as_ptr(), image.data.len());
+        let pixels = match self.decoded.get(&key) {
+            Some(known) => known.clone(),
+            None => {
+                (self.go_on)()?;
+                let pixels = image.pixels().ok().map(Rc::from);
+                self.decoded.insert(key, pixels.clone());
+                pixels
             }
+        };
+        if pixels.is_none() {
+            self.note("image", image.index, &image.name, BROKEN_PICTURE);
         }
+        Ok(pixels)
     }
 
     fn note(&mut self, kind: &'static str, index: usize, name: &str, detail: &str) {
@@ -557,7 +603,7 @@ impl Planner<'_> {
             self.notes.push(LeftOutItem {
                 kind: kind.into(),
                 index,
-                name: name.chars().take(MAX_NAME_LENGTH).collect(),
+                name: short_name(name),
                 detail: detail.into(),
                 still_there: false,
             });
@@ -668,8 +714,8 @@ fn by_material(mesh: &Mesh) -> Vec<(Option<usize>, Vec<&Piece>)> {
     groups.into_iter().collect()
 }
 
-/// `pieces` as one mesh with `scale` worked in, centered.
-fn shape(mesh: &Mesh, pieces: &[&Piece], scale: &Mat3) -> Shape {
+/// `pieces` as one mesh with `scale` worked in, centered. `None` if no triangle has an area then.
+fn shape(mesh: &Mesh, pieces: &[&Piece], scale: &Mat3) -> Option<Shape> {
     let inside_out = determinant(scale) < 0.0;
     // Directions go through the matrix of cofactors, which exists for a flat scale too.
     let turn = cofactors(scale);
@@ -741,11 +787,11 @@ fn shape(mesh: &Mesh, pieces: &[&Piece], scale: &Mat3) -> Shape {
         .map(|t| t.map(|i| sent[i]))
         .map(|t| (length(cross(sub(t[1], t[0]), sub(t[2], t[0]))), t))
         .max_by(|a, b| a.0.total_cmp(&b.0))
-        .filter(|(area, _)| *area > 0.0)
+        .filter(|(area, _)| *area > NO_LENGTH)
         .map(|(_, t)| {
             let middle = times(add(add(t[0], t[1]), t[2]), 1.0 / 3.0);
             (middle, facing(t))
-        });
+        })?;
     let mut data = Vec::with_capacity(12 + points.len() * 32 + triangles.len() * 6);
     for count in [points.len(), triangles.len(), usize::from(has_uvs)] {
         data.extend((count as u32).to_le_bytes());
@@ -765,14 +811,14 @@ fn shape(mesh: &Mesh, pieces: &[&Piece], scale: &Mat3) -> Shape {
         let corner = u16::try_from(*corner).expect("a vertex number under 65,536");
         data.extend(corner.to_le_bytes());
     }
-    Shape {
-        name: format!("{:?}", mesh.name.chars().take(100).collect::<String>()),
+    Some(Shape {
+        name: format!("{:?}", short_name(&mesh.name)),
         triangles: triangles.len(),
         data,
         center,
         size: sub(max, min),
         face,
-    }
+    })
 }
 
 fn bounds(points: &[Vec3]) -> (Vec3, Vec3) {
@@ -847,7 +893,10 @@ pub(crate) fn length(a: Vec3) -> f64 {
     dot(a, a).sqrt()
 }
 
+/// A length, or an area, so small that no direction can be told from it.
+const NO_LENGTH: f64 = 1e-30;
+
 fn unit(a: Vec3) -> Option<Vec3> {
     let length = length(a);
-    (length > 1e-30 && length.is_finite()).then(|| times(a, 1.0 / length))
+    (length > NO_LENGTH && length.is_finite()).then(|| times(a, 1.0 / length))
 }

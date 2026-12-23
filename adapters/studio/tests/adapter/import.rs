@@ -8,10 +8,11 @@ use betterstudio_adapter_studio::StudioAdapter;
 use betterstudio_adapter_studio::import::{
     Collision, ImportOptions, ImportOutcome, ImportPlan, ModelReport, ModelResult, Show, SourceFile,
 };
-use betterstudio_model_file::{Matrix, ModelFile, read_file};
+use betterstudio_model_file::{Matrix, ModelFile, Why, read_bytes, read_file};
 use betterstudio_protocol::{ChangeState, ErrorCode, OperationError};
 use serde_json::{Value, json};
 
+use crate::glb;
 use crate::mock_studio::{MockStudio, Ran, Then};
 use crate::support::{LogDir, STUDIO, world_config};
 
@@ -21,7 +22,7 @@ fn fixture(name: &str) -> ModelFile {
 }
 
 fn plan_with(file: &ModelFile, name: &str, options: ImportOptions) -> ImportPlan {
-    ImportPlan::new(file, name.into(), options).unwrap()
+    ImportPlan::new(file, name.into(), options, &mut || Ok(())).unwrap()
 }
 
 fn source(file: &ModelFile) -> SourceFile {
@@ -84,7 +85,7 @@ impl Setup {
             }
         };
         self.adapter
-            .import_model(&plan, STUDIO, source, false, stop)
+            .import_model(&plan, STUDIO, source, false, stop, || Ok(()))
             .await
     }
 
@@ -320,6 +321,7 @@ async fn a_second_copy_needs_a_name_of_its_own() {
     assert_done(&s.import("Prop").await);
     let out = s.import("Prop").await;
     let said = assert_refused(&out, ErrorCode::InvalidRequest, "name_taken");
+    assert_eq!(out.report.result, ModelResult::NameTaken);
     assert!(said.contains("another `name`"), "{said}");
     assert!(said.contains("isn't from this import"), "{said}");
     assert_eq!((s.there("Prop"), s.studio.count("import_add")), (1, 1));
@@ -366,24 +368,165 @@ async fn a_name_taken_while_preparing_is_seen_by_the_add() {
     assert_eq!((s.there("Prop"), class.as_str()), (1, "Folder"));
 }
 
+/// The add checks everything decision 0018 rule 4 names. Each line changes one thing that no other
+/// check would see.
 #[tokio::test]
 async fn a_model_changed_while_it_was_prepared_isnt_added() {
-    let model = "local _, run = next(shared.BetterStudioImports) local model = run.made[1].instance \
-                 local part for _, d in model:GetDescendants() do if d:IsA('MeshPart') then part = d break end end ";
-    for change in [
+    let find = "local _, run = next(shared.BetterStudioImports) local model = run.made[1].instance \
+                local part, plain, look for _, d in model:GetDescendants() do \
+                  if d:IsA('MeshPart') then \
+                    if d.TextureContent ~= nothing then part = part or d else plain = plain or d end \
+                  elseif d:IsA('SurfaceAppearance') then look = look or d end end ";
+    let color = [
         "part.Name = 'Mine'",
+        "force(part, 'ClassName', 'Part')",
+        "part.Parent = part.Parent ~= model and model or plain",
+        "part.Parent = nil",
         "part.Size = Vector3.new(1, 2, 3)",
         "part.CFrame = CFrame.new(9, 9, 9)",
-        "part.Parent = nil",
+        "force(part, 'MeshContent', other_mesh(1))",
+        "part.TextureContent = other_picture(part.TextureContent)",
+        "part.TextureContent = nothing",
+        "plain.TextureContent = part.TextureContent",
         "Instance.new('Folder').Parent = part",
-        "run.shapes = {} table.remove(run.made)",
-    ] {
-        let s = Setup::new("multi_material_prop");
+        "table.remove(run.made).instance:Destroy()",
+    ];
+    let maps = [
+        "look.Parent = plain or model",
+        "force(look, 'ColorMapContent', other_picture(look.ColorMapContent))",
+        "force(look, 'NormalMapContent', other_picture(look.ColorMapContent))",
+        "force(look, 'RoughnessMapContent', other_picture(look.ColorMapContent))",
+        "force(look, 'MetalnessMapContent', other_picture(look.ColorMapContent))",
+    ];
+    let color = color.map(|change| (Show::Color, change));
+    let maps = maps.map(|change| (Show::AllMaps, change));
+    for (show, change) in color.into_iter().chain(maps) {
+        let mut s = Setup::new("multi_material_prop");
+        s.options.show = show;
         s.studio
-            .before("import_add", 1, &format!("{model} {change}"));
+            .before("import_add", 1, &format!("{find} {change}"));
         let out = s.import("Prop").await;
-        assert_refused(&out, ErrorCode::CapabilityUnavailable, "prepared_changed");
         assert_eq!(s.there("Prop"), 0, "{change}");
+        assert_refused(&out, ErrorCode::CapabilityUnavailable, "prepared_changed");
+    }
+}
+
+/// Everything the read back compares, one thing at a time: `compare.rs` can't lose one of them
+/// without this seeing it.
+#[tokio::test]
+async fn every_way_a_model_can_differ_is_named() {
+    let find = "local part, plain, look, group for _, d in workspace.Prop:GetDescendants() do \
+                  if d:IsA('MeshPart') then \
+                    if d.TextureContent ~= nothing then part = part or d else plain = plain or d end \
+                  elseif d:IsA('SurfaceAppearance') then look = look or d \
+                  elseif d:IsA('Model') then group = group or d end end \
+                local turned = CFrame.new(0, 0, 0, 0.9998, -0.02, 0, 0.02, 0.9998, 0, 0, 0, 1) ";
+    let color: &[(&str, &[&str])] = &[
+        (
+            "part.CFrame = CFrame.new(0, 0.0015, 0) * part.CFrame",
+            &["position"],
+        ),
+        ("part.CFrame = part.CFrame * turned", &["rotation"]),
+        (
+            "part.PivotOffset = CFrame.new(0.0015, 0, 0) * part.PivotOffset",
+            &["pivot"],
+        ),
+        (
+            "part.PivotOffset = part.PivotOffset * turned",
+            &["pivot_rotation"],
+        ),
+        (
+            "group.WorldPivot = CFrame.new(0, 0, 0.0015) * group.WorldPivot",
+            &["position"],
+        ),
+        (
+            "group.WorldPivot = group.WorldPivot * turned",
+            &["rotation"],
+        ),
+        (
+            "part.Size = part.Size + Vector3.new(0, 0.0015, 0)",
+            &["size"],
+        ),
+        ("force(part, 'MeshContent', other_mesh(1))", &["triangles"]),
+        ("force(part, 'MeshContent', nothing)", &["empty"]),
+        (
+            "force(part, 'CollisionFidelity', Enum.CollisionFidelity.Hull)",
+            &["collision"],
+        ),
+        ("part.CanCollide = false", &["collides"]),
+        ("part.Anchored = false", &["anchored"]),
+        ("Studio.ghost = part", &["solid"]),
+        ("part.Material = Enum.Material.Neon", &["material"]),
+        ("part.Color = Color3.fromRGB(1, 2, 3)", &["color"]),
+        ("part.Transparency = 0.5", &["transparency"]),
+        ("part.DoubleSided = not part.DoubleSided", &["double_sided"]),
+        (
+            "part.TextureContent = other_picture(part.TextureContent)",
+            &["color_picture"],
+        ),
+        (
+            "part.TextureContent = stretched(part.TextureContent)",
+            &["color_picture"],
+        ),
+        ("part.TextureContent = nothing", &["color_picture"]),
+        (
+            "plain.TextureContent = part.TextureContent",
+            &["color_picture"],
+        ),
+        ("Studio.room = 0", &["triangles", "color_picture"]),
+        ("workspace.Prop.Name = 'Mine'", &["name"]),
+        ("part.Name = 'Mine'", &["missing", "unexpected"]),
+        ("part.Parent = workspace.Prop", &["missing", "unexpected"]),
+        ("part:Destroy()", &["missing"]),
+        ("Instance.new('Folder').Parent = part", &["unexpected"]),
+        ("force(part, 'ClassName', 'Part')", &["class"]),
+        ("force(part, 'Transparency', nil)", &["unreadable"]),
+        // Within what decision 0018 rule 7 allows.
+        ("part.CFrame = CFrame.new(0, 0.0008, 0) * part.CFrame", &[]),
+    ];
+    let maps: &[(&str, &[&str])] = &[
+        (
+            "force(look, 'ColorMapContent', other_picture(look.ColorMapContent))",
+            &["color_picture"],
+        ),
+        (
+            "force(look, 'NormalMapContent', other_picture(look.ColorMapContent))",
+            &["normal_picture"],
+        ),
+        (
+            "force(look, 'RoughnessMapContent', other_picture(look.ColorMapContent))",
+            &["roughness_picture"],
+        ),
+        (
+            "force(look, 'MetalnessMapContent', other_picture(look.ColorMapContent))",
+            &["metalness_picture"],
+        ),
+    ];
+    for (show, cases) in [(Show::Color, color), (Show::AllMaps, maps)] {
+        for (act, whats) in cases {
+            let mut s = Setup::new("multi_material_prop");
+            s.options.show = show;
+            s.studio.before("import_read", 1, &format!("{find} {act}"));
+            let out = s.import("Prop").await;
+            let mut found: Vec<&str> = (out.report.differences.first.iter())
+                .map(|d| d.what.as_str())
+                .collect();
+            // Of something else, or of something that can't be read, nothing matches.
+            let rest = ["class", "unreadable"].contains(whats.first().unwrap_or(&""));
+            if rest || act.contains("room") {
+                assert_eq!(found.first(), whats.first(), "{act}: {out:#?}");
+                assert!(whats.iter().all(|what| found.contains(what)), "{act}");
+                found.clear();
+            } else {
+                assert_eq!(&found, whats, "{act}: {:#?}", out.report.differences);
+            }
+            if whats.is_empty() {
+                assert_done(&out);
+            } else {
+                assert_eq!(out.change, Some(ChangeState::Synced), "{act}");
+                assert_eq!(out.report.result, ModelResult::Differs, "{act}");
+            }
+        }
     }
 }
 
@@ -442,6 +585,71 @@ async fn an_add_whose_answer_is_lost_is_found_and_never_sent_again() {
     }
 }
 
+/// Whatever the answer to the add says, a model that is there was added.
+#[tokio::test]
+async fn a_model_that_is_there_is_never_called_missing() {
+    let s = Setup::new("nested_parents");
+    s.studio.then("import_add", 1, Then::Gone);
+    let out = s.import("Prop").await;
+    assert_done(&out);
+    assert!(out.warnings.iter().any(|w| w.message.contains("was added")));
+
+    // Nobody can look: it may be there, so it isn't to be sent again just like that.
+    let s = Setup::new("nested_parents");
+    s.studio.then("import_add", 1, Then::Gone);
+    (1..=20).for_each(|nth| s.studio.then("import_read", nth, Then::Exit));
+    let out = s.import("Prop").await;
+    assert_eq!(out.report.result, ModelResult::Unknown, "{out:#?}");
+    assert!(!out.errors[0].retriable);
+}
+
+/// The model was added, so nothing may invite an agent to send it again.
+#[tokio::test]
+async fn an_added_model_that_cant_be_read_back_isnt_to_be_sent_again() {
+    let s = Setup::new("nested_parents");
+    (1..=20).for_each(|nth| s.studio.then("import_read", nth, Then::Exit));
+    let out = s.import("Prop").await;
+    assert_eq!(out.change, Some(ChangeState::Synced), "{out:#?}");
+    assert_eq!(out.report.result, ModelResult::Unknown);
+    assert!(out.errors[0].message.contains("asset.check"));
+    assert!(!out.errors[0].retriable);
+}
+
+/// The one who asks may have been answered already: then the model isn't added.
+#[tokio::test]
+async fn it_asks_right_before_the_add() {
+    let s = Setup::new("nested_parents");
+    let plan = plan_with(&s.file, "Prop", s.options);
+    let prepared = || {
+        let steps = s.studio.ran();
+        assert_eq!(steps.last().unwrap().step, "end");
+        Err(OperationError {
+            code: ErrorCode::Cancelled,
+            message: "Too late".into(),
+            resource: None,
+            details: Some(json!({ "reason": "cancel_requested" })),
+            retriable: false,
+        })
+    };
+    let out = s
+        .adapter
+        .import_model(
+            &plan,
+            STUDIO,
+            source(&s.file),
+            false,
+            std::future::pending(),
+            prepared,
+        )
+        .await;
+    let said = assert_refused(&out, ErrorCode::Cancelled, "cancel_requested");
+    assert!(
+        said.starts_with("Too late. The model was not added"),
+        "{said}"
+    );
+    assert_eq!((s.there("Prop"), s.studio.count("import_add")), (0, 0));
+}
+
 #[tokio::test]
 async fn an_add_that_never_reached_studio_is_said_not_to_have_landed() {
     let s = Setup::new("nested_parents");
@@ -469,6 +677,7 @@ async fn an_add_nobody_can_settle_stays_unknown_until_studio_shows_it() {
     assert_eq!(out.change, Some(ChangeState::Unknown), "{out:#?}");
     assert_eq!(out.report.result, ModelResult::Unknown);
     assert!(out.errors[0].message.contains("asset.check"));
+    assert!(!out.errors[0].retriable, "it may still land");
     assert_eq!(s.adapter.imports_in_doubt(Some(STUDIO)), 1);
     let looks = s.log.count("luau import");
 
@@ -538,6 +747,15 @@ async fn a_prepare_call_that_fails_means_no_add() {
     let out = s.import("Prop").await;
     let said = assert_refused(&out, ErrorCode::CapabilityUnavailable, "not_prepared");
     assert!(said.contains("mesh"), "{said}");
+    // Studio's own words are only in the details (decision 0007 rule 7).
+    let error = &out.errors[0];
+    let studio_text = error.details.as_ref().unwrap()["studio_text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        !studio_text.is_empty() && !said.contains(studio_text),
+        "{error:#?}"
+    );
     assert_eq!(s.there("Prop"), 0);
 }
 
@@ -689,7 +907,14 @@ async fn a_dry_run_calls_nothing() {
     let plan = plan_with(&s.file, "Prop", s.options);
     let out = s
         .adapter
-        .import_model(&plan, STUDIO, source(&s.file), true, std::future::pending())
+        .import_model(
+            &plan,
+            STUDIO,
+            source(&s.file),
+            true,
+            std::future::pending(),
+            || Ok(()),
+        )
         .await;
     assert_eq!(out.change, Some(ChangeState::Planned));
     assert_eq!(out.report.result, ModelResult::Planned);
@@ -731,12 +956,203 @@ async fn a_model_that_keeps_changing_is_read_again() {
     assert_eq!(report.differences.total, 2);
 }
 
+/// A daemon that has just started can't know of an add that the last one sent, so it waits as long as
+/// that could still take before it says that nothing is there.
+#[tokio::test]
+async fn a_new_daemon_waits_for_what_the_last_one_sent() {
+    let s = Setup::new("nested_parents");
+    s.studio.then("import_add", 1, Then::Later);
+    let file = s.file.clone();
+    let plan = plan_with(&file, "Prop", s.options);
+    let mut config = world_config(&s.studio.scenario(), &s.log, Duration::from_secs(1));
+    config.settle_after = Duration::from_secs(3);
+    let adding = || s.studio.times_asked("import_add") == 1;
+    let last = s.import_until("Prop", || false);
+    tokio::select! {
+        _ = last => panic!("it ended"),
+        () = async { while !adding() { tokio::time::sleep(Duration::from_millis(2)).await } } => {}
+    }
+    let next = StudioAdapter::new(config);
+    let late = async {
+        while s.studio.count("import_read") == 0 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        s.studio.do_the_rest();
+    };
+    let (report, ()) = tokio::join!(next.check_model(&plan, STUDIO, source(&file)), late);
+    assert_eq!(report.unwrap().0.result, ModelResult::Matches);
+}
+
+/// A ray goes through every part that is in the way, however many there are.
+#[tokio::test]
+async fn a_part_under_a_tower_of_others_is_still_tested() {
+    let s = Setup::new("nested_parents");
+    let parts: Vec<_> = (0..=60).map(|i| (format!("Floor {i}"), [0.0; 3])).collect();
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [50.0, 0.0, 0.0],
+        [0.0, 0.0, 50.0],
+        [50.0, 0.0, 50.0],
+    ];
+    let mut file = read_bytes(&glb::glb(&parts, &corners, &[[0, 2, 1], [1, 2, 3]])).unwrap();
+    for i in 1..file.objects.len() {
+        file.objects[i].parent = Some(0);
+        file.objects[i].position[1] = 0.5 * i as f64;
+        file.objects[i].world[1][3] = 0.5 * i as f64;
+    }
+    let s = Setup { file, ..s };
+    assert_done(&s.import("Prop").await);
+}
+
+/// Scaled to nothing, or to a line, a mesh has nothing to build. It is named, and the rest is built.
+#[tokio::test]
+async fn an_object_scaled_to_nothing_is_named_as_left_out() {
+    for keep in [0, 1, 2] {
+        let s = Setup::new("lopsided_axes");
+        let mut file = s.file.clone();
+        let object = (file.objects.iter())
+            .position(|o| o.mesh.is_some())
+            .unwrap();
+        file.objects[object].name = "Hidden".into();
+        file.objects[object].flat = true;
+        for row in &mut file.objects[object].world {
+            row[keep..3].fill(0.0);
+        }
+        let s = Setup { file, ..s };
+        let out = s.import("Prop").await;
+        assert_done(&out);
+        let named = (out.report.left_out.first.iter())
+            .any(|i| i.name == "Hidden" && i.detail.contains("no triangle with an area"));
+        assert_eq!(named, keep < 2, "{keep}: {:#?}", out.report.left_out);
+    }
+}
+
+/// "Match" is about what was built. What wasn't is said next to it.
+#[tokio::test]
+async fn a_match_says_when_it_isnt_the_whole_file() {
+    let s = Setup::new("rigged_prop");
+    let out = s.import("Prop").await;
+    assert_done(&out);
+    let left_out = &out.report.left_out;
+    assert_eq!(left_out.first.len(), left_out.total);
+    let gone = left_out.first.iter().filter(|i| !i.still_there).count();
+    assert!(gone > 1);
+    let summary = &out.report.summary;
+    let said = format!("It isn't the whole file: {gone} things in it were left out");
+    assert!(summary.contains(&said), "{summary}");
+
+    let mut file = s.file.clone();
+    for object in &mut file.objects {
+        object.mesh = None;
+    }
+    file.left_out.retain(|i| i.why == Why::NotCarried);
+    file.left_out.truncate(1);
+    let s = Setup {
+        file,
+        ..Setup::new("rigged_prop")
+    };
+    let out = s.import("Prop").await;
+    let summary = &out.report.summary;
+    assert!(summary.contains("1 thing in it was left out"), "{summary}");
+    assert!(summary.contains("nothing to see"), "{summary}");
+
+    let mut file = s.file.clone();
+    file.left_out.clear();
+    file.objects = fixture("lopsided_axes").objects;
+    file.meshes = fixture("lopsided_axes").meshes;
+    file.materials = fixture("lopsided_axes").materials;
+    let s = Setup {
+        file,
+        ..Setup::new("rigged_prop")
+    };
+    let out = s.import("Prop").await;
+    assert_done(&out);
+    assert_eq!(out.report.left_out.total, 0, "{:#?}", out.report.left_out);
+    assert!(!out.report.summary.contains("whole file"));
+}
+
+/// A file can hold as much work as it likes, so its planning can be ended at every step, and the
+/// same picture is only decoded once.
+#[test]
+fn planning_can_be_ended_between_any_two_steps() {
+    let file = fixture("multi_material_prop");
+    let options = ImportOptions {
+        show: Show::AllMaps,
+        ..ImportOptions::default()
+    };
+    let ended_after = |steps: usize| {
+        let mut asked = 0;
+        let plan = ImportPlan::new(&file, "Prop".into(), options, &mut || {
+            asked += 1;
+            if asked > steps {
+                return Err(OperationError {
+                    code: ErrorCode::Cancelled,
+                    message: "Enough".into(),
+                    resource: None,
+                    details: None,
+                    retriable: false,
+                });
+            }
+            Ok(())
+        });
+        (plan.map(|_| ()).map_err(|e| e.message), asked)
+    };
+    let (plan, steps) = ended_after(usize::MAX);
+    assert_eq!(plan, Ok(()));
+    let parts: usize = file.meshes.iter().map(|m| m.pieces.len()).sum();
+    let pictures = file.images.len();
+    assert!(steps >= file.objects.len() + parts + pictures, "{steps}");
+    for n in 0..steps {
+        assert_eq!(ended_after(n), (Err("Enough".into()), n + 1));
+    }
+    // The same picture under ten thousand names is one step more, not ten thousand.
+    let mut many = file.clone();
+    let used = (many.materials.iter())
+        .position(|m| m.color_image.is_some())
+        .unwrap();
+    let image = many.images[many.materials[used].color_image.unwrap()].clone();
+    let broken = betterstudio_model_file::Image {
+        data: image.data[..image.data.len() / 2].into(),
+        ..image
+    };
+    let object = many.objects[0].clone();
+    let mesh = many.objects.iter().find_map(|o| o.mesh).unwrap();
+    let mut piece = many.meshes[mesh].pieces[0].clone();
+    piece
+        .uvs
+        .get_or_insert_with(|| vec![[0.0; 2]; piece.positions.len()]);
+    many.objects.clear();
+    for i in 0..300 {
+        let mut material = many.materials[used].clone();
+        material.color_image = Some(many.images.len());
+        many.images.push(broken.clone());
+        piece.material = Some(many.materials.len());
+        many.materials.push(material);
+        let mut own = many.meshes[mesh].clone();
+        own.pieces = vec![piece.clone()];
+        let mut object = object.clone();
+        (object.index, object.parent, object.mesh) = (i, None, Some(many.meshes.len()));
+        many.meshes.push(own);
+        many.objects.push(object);
+    }
+    let mut asked = 0;
+    let plan = ImportPlan::new(&many, "Prop".into(), ImportOptions::default(), &mut || {
+        asked += 1;
+        Ok(())
+    });
+    plan.unwrap();
+    assert_eq!(asked, 300 * 2 + 1, "each object, its part, and one picture");
+}
+
 #[test]
 fn what_wont_fit_is_refused_by_name() {
     let refused = |change: &dyn Fn(&mut ModelFile)| {
         let mut file = fixture("nested_parents");
         change(&mut file);
-        let error = ImportPlan::new(&file, "Prop".into(), ImportOptions::default()).unwrap_err();
+        let error = ImportPlan::new(&file, "Prop".into(), ImportOptions::default(), &mut || {
+            Ok(())
+        })
+        .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidRequest);
         assert!(error.message.contains("Nothing was changed in Studio"));
         error.message

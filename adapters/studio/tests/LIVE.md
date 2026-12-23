@@ -168,7 +168,8 @@ hangs or reports a call as `internal`. Note whether Studio showed any sign-in or
 
 These check `asset.import` and `asset.check` in one sitting. They build local models from
 `fixtures/glb/` and from meshes made in the test, and upload nothing. If you only want this step, do
-steps 1 to 3 first.
+steps 1 to 3 first. Use a new `fixture-run-2e.rbxlx` copy, and keep only that one Studio window open:
+a second run of `live_import` on the same copy fails, because the first left a model there.
 
 1. Run, from the repo root, and don't touch Studio until it says it is done (some minutes):
 
@@ -181,14 +182,47 @@ steps 1 to 3 first.
    different points of an import, cancels others halfway, checks that one undo takes a whole build away, and that an import
    during a playtest is refused. It leaves one model in Workspace, `BS import left`.
 2. Look at `BS import left`, a crate with a label. Does it look right?
-3. Save the copy (File > Save), close it and open it again. This is the one time you save it, and it is
-   your own copy. Then run:
+3. Build one with the real program, which the script doesn't do: it calls the inside of BetterStudio
+   directly, without the command line, the daemon and the edit turn. If `daemon stop` says that no
+   daemon runs, go on. macOS, from the repo root:
+
+   ```sh
+   cargo install --path sdk/cli --locked && betterstudio daemon stop
+   mkdir -p /tmp/bs-2e && cp fixtures/glb/*.glb /tmp/bs-2e/ && cd /tmp/bs-2e
+   echo '{"file":"multi_material_prop.glb","name":"Sitting color"}' > color.json
+   echo '{"file":"multi_material_prop.glb","name":"Sitting maps","show":"all_maps"}' > maps.json
+   betterstudio connect --init
+   betterstudio tool run asset.import --write --json --input "@color.json"
+   ```
+
+   Windows PowerShell, from the repo root:
+
+   ```powershell
+   cargo install --path sdk/cli --locked; betterstudio daemon stop
+   New-Item -ItemType Directory -Force "$env:TEMP\bs-2e" | Out-Null
+   Copy-Item fixtures\glb\*.glb "$env:TEMP\bs-2e"; Set-Location "$env:TEMP\bs-2e"
+   '{"file":"multi_material_prop.glb","name":"Sitting color"}' | Set-Content -Encoding ascii color.json
+   '{"file":"multi_material_prop.glb","name":"Sitting maps","show":"all_maps"}' | Set-Content -Encoding ascii maps.json
+   betterstudio connect --init
+   betterstudio tool run asset.import --write --json --input "@color.json"
+   ```
+
+   The answer must say `verified`.
+4. Press Play and wait 10 seconds. Is `Sitting color` there, with its colors? Walk into it: does it
+   stop you? Press Stop.
+5. Run the last command of step 3 again with `"@maps.json"`. Look at `Sitting maps` in Edit, then press
+   Undo once (Cmd+Z or Ctrl+Z). All of it must go, and `Sitting color` must stay.
+6. Save the copy (File > Save), close it and open it again. This is the one time you save it, and it is
+   your own copy. If you set `BETTERSTUDIO_LIVE_STUDIO_ID`, clear it: the ID is probably new. Then run,
+   from the repo root:
 
    ```sh
    cargo test -p betterstudio-adapter-studio --locked --test live -- --ignored --exact --nocapture import::live_import_reopened
    ```
 
    It passes when the model is reported as empty, and isn't filled or built twice.
+
+Send back yes or no for the looks in 2, 4 and 5, with what the terminal showed.
 
 The files are `live_import.json` (its `wrong` lists every problem) and `live_import_reopened.json`.
 Some parts of `multi_material_prop` are flat plates. If the only problem is `solid` on such a part, a

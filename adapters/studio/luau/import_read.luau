@@ -110,14 +110,15 @@ local pixels = once(function(content)
 	return { size.X, size.Y, table.concat(text) }
 end)
 
--- Whether a ray hits the part itself, past whatever is in front of it.
+-- Whether a ray hits the part itself, past the parts in it that are in front of it: each of them can
+-- be hit, so there can be as many steps as the model has parts, or more for one with hollows.
 local function hits(part, ray)
 	local filter = RaycastParams.new()
 	filter.FilterType = Enum.RaycastFilterType.Include
 	filter.FilterDescendantsInstances = { part }
 	local from = Vector3.new(ray[1], ray[2], ray[3])
 	local way = Vector3.new(ray[4], ray[5], ray[6])
-	for _ = 1, 50 do
+	for _ = 1, 10 * params.most do
 		local hit = workspace:Raycast(from, way, filter)
 		if hit == nil then
 			return false
@@ -138,12 +139,16 @@ local function picture(content)
 	return (pixels(content)) or false
 end
 
-local function describe(instance)
-	local d = {
+local function named(instance)
+	return {
 		name = clean(instance.Name),
 		class = instance.ClassName,
 		parent = instance ~= model and places[instance.Parent] or nil,
 	}
+end
+
+local function describe(instance)
+	local d = named(instance)
 	if instance:IsA("Model") then
 		d.pivot = { instance:GetPivot():GetComponents() }
 	end
@@ -181,6 +186,9 @@ if params.rays then
 	for i, ray in params.rays do
 		local part = instances[ray.index + 1]
 		out.solid[i] = part ~= nil and part:IsA("BasePart") and hits(part, ray.ray)
+		if os.clock() - started > params.seconds then
+			break
+		end
 	end
 	return answer(out)
 end
@@ -190,7 +198,9 @@ for index = params.from + 1, math.min(#instances, params.from + params.page) do
 	local instance = instances[index]
 	local okRead, d = pcall(describe, instance)
 	if not okRead then
-		d = { name = clean(instance.Name), class = instance.ClassName, unreadable = clean(d) }
+		local why = clean(d)
+		d = named(instance)
+		d.unreadable = why
 	end
 	table.insert(out.instances, d)
 	if os.clock() - started > params.seconds then

@@ -23,7 +23,8 @@ local function changed()
 			if made.MeshContent ~= kept.mesh or made.Size ~= kept.size or made.CFrame ~= kept.frame then
 				return "part " .. i .. " has another mesh, size or position"
 			end
-			if kept.color and made.TextureContent ~= kept.color then
+			local plain = kept.color == nil and made.TextureContent.SourceType == Enum.ContentSourceType.None
+			if not plain and made.TextureContent ~= kept.color then
 				return "part " .. i .. " has another picture"
 			end
 			if kept.look then

@@ -597,7 +597,7 @@ local function raycast(_, from, way, filter)
 		end
 	end
 	for _, part in wanted do
-		if part:IsA("BasePart") and part:IsDescendantOf(env.workspace) then
+		if part ~= Studio.ghost and part:IsA("BasePart") and part:IsDescendantOf(env.workspace) then
 			local c, f, w = raw(part.CFrame), raw(from), raw(way)
 			local back = { 0, 0, 0, c[4], c[7], c[10], c[5], c[8], c[11], c[6], c[9], c[12] }
 			local lf = { turned(back, f[1] - c[1], f[2] - c[2], f[3] - c[3]) }
@@ -726,6 +726,39 @@ function person.reopen()
 	end
 	env.shared = {}
 	Studio.undo = {}
+end
+-- Changes what no script can: to see that a check looks at it.
+function person.force(object, key, v)
+	if key == "ClassName" then
+		raw(object).class = v
+	else
+		raw(object).props[key] = v
+	end
+end
+person.nothing = nothing
+-- A mesh with `count` triangles, and a picture as large as another one, all in one shade.
+function person.other_mesh(count)
+	local data = new_mesh()
+	data["Enum.MeshAttribute.Vertex"] = { env.Vector3.new(0, 0, 0), env.Vector3.new(1, 0, 0), env.Vector3.new(0, 1, 0) }
+	for i = 1, count do
+		data.faces[i] = { 1, 2, 3 }
+	end
+	return content({ Enum.ContentSourceType.Opaque, setmetatable({ _ = data }, {}) })
+end
+function person.other_picture(like)
+	local data = new_image(data_of(like).size)
+	buffer.fill(data.pixels, 0, 77)
+	return content({ Enum.ContentSourceType.Opaque, setmetatable({ _ = data }, {}) })
+end
+-- The same picture, with every pixel twice as wide.
+function person.stretched(like)
+	local old = data_of(like)
+	local w, h = old.size.X, old.size.Y
+	local data = new_image(env.Vector2.new(2 * w, h))
+	for i = 0, 2 * w * h - 1 do
+		buffer.writeu32(data.pixels, i * 4, buffer.readu32(old.pixels, i // 2 * 4))
+	end
+	return content({ Enum.ContentSourceType.Opaque, setmetatable({ _ = data }, {}) })
 end
 -- A part's mesh as it would be drawn: its corners in the place, and their directions and UVs.
 function person.corners(part)

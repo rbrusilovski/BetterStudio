@@ -47,6 +47,10 @@ fn source(file: &ModelFile) -> SourceFile {
     }
 }
 
+fn plan(file: &ModelFile, name: &str, options: ImportOptions) -> ImportPlan {
+    ImportPlan::new(file, name.into(), options, &mut || Ok(())).unwrap()
+}
+
 /// One Studio to build in.
 struct Bench<'a> {
     adapter: &'a StudioAdapter,
@@ -55,7 +59,7 @@ struct Bench<'a> {
 
 impl Bench<'_> {
     async fn import(&self, file: &ModelFile, name: &str, options: ImportOptions) -> ImportOutcome {
-        let plan = ImportPlan::new(file, name.into(), options).unwrap();
+        let plan = plan(file, name, options);
         self.adapter
             .import_model(
                 &plan,
@@ -63,13 +67,14 @@ impl Bench<'_> {
                 source(file),
                 false,
                 std::future::pending(),
+                || Ok(()),
             )
             .await
     }
 
     /// An import that is cancelled after `wait`.
     async fn cancelled(&self, file: &ModelFile, name: &str, wait: Duration) -> ImportOutcome {
-        let plan = ImportPlan::new(file, name.into(), ImportOptions::default()).unwrap();
+        let plan = plan(file, name, ImportOptions::default());
         let stop = async {
             tokio::time::sleep(wait).await;
             OperationError {
@@ -81,12 +86,12 @@ impl Bench<'_> {
             }
         };
         self.adapter
-            .import_model(&plan, self.studio_id, source(file), false, stop)
+            .import_model(&plan, self.studio_id, source(file), false, stop, || Ok(()))
             .await
     }
 
     async fn check(&self, file: &ModelFile, name: &str) -> Result<ModelReport, String> {
-        let plan = ImportPlan::new(file, name.into(), ImportOptions::default()).unwrap();
+        let plan = plan(file, name, ImportOptions::default());
         let checked = self
             .adapter
             .check_model(&plan, self.studio_id, source(file));

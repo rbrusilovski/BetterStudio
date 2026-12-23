@@ -7,14 +7,15 @@
 use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::import::{
-    Checked, ImportPlan, ImportRequest, ModelReport, SourceFile,
+    Checked, Difference, ImportPlan, ImportRequest, LeftOutItem, ModelReport, SourceFile,
 };
 use betterstudio_adapter_studio::read::instance_resource;
 use betterstudio_adapter_studio::revisions::InstanceKey;
 use betterstudio_model_file::{MAX_FILE_BYTES, ReadError, read_file};
 use betterstudio_protocol::{
-    Acknowledgement, Change, ChangeKind, ChangeState, DurationClass, EvidenceCheck, EvidenceKind,
-    EvidenceResult, OperationError, ResourceRef, SideEffects, Tested, ToolFacts, Warning,
+    Acknowledgement, Change, ChangeKind, ChangeState, DurationClass, ErrorCode, EvidenceCheck,
+    EvidenceKind, EvidenceResult, OperationError, ResourceRef, SideEffects, Tested, ToolFacts,
+    Warning,
 };
 use betterstudio_toolkit::process::Stop;
 use schemars::JsonSchema;
@@ -25,12 +26,15 @@ use crate::evidence::EvidenceDraft;
 use crate::project::Project;
 use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
 use crate::tools::{
-    self, CheckedFile, STOP_SECONDS, STUDIO, SavedFile, Tool, ToolInfo, ToolRun, refuse_field,
+    self, CheckedFile, DAEMON_STOPPING, Runs, STOP_SECONDS, STUDIO, SavedFile, Tool, ToolInfo,
+    ToolRun, refuse_field,
 };
 
 /// Adds the `asset.*` operations to `registry`.
 pub(crate) fn register(registry: &mut Registry) {
-    registry.add(AssetImport);
+    registry.add(AssetImport {
+        runs: registry.runs(),
+    });
     registry.add_tool(AssetCheck);
 }
 
@@ -75,21 +79,30 @@ pub struct ModelAnswer {
     /// What is in Studio, and how it compares with the file.
     #[serde(flatten)]
     pub report: ModelReport,
-    /// The file that holds the whole report, when `objects` was too long to give here.
+    /// The file that holds the whole report, when it was too long to give here: then `objects` is
+    /// only there, and so is the rest of a list that has fewer things than its `total`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved: Option<SavedFile>,
 }
 
+/// How many differences, and how many things left out, an answer names. The saved file has them all.
+const MOST_LISTED: usize = 20;
+
+/// How long a text from a file or from Studio may be in a shortened answer, in characters.
+const TEXT_CHARS: usize = 300;
+
 impl ModelAnswer {
-    /// `report`, with its list of objects saved in a file instead if it is too long. Whatever
-    /// became of the import is said here in any case.
+    /// `report`, or the start of it with the whole saved in a file, if it is too long. `errors` go
+    /// in the same result. Whatever became of the import is said here in any case.
     fn new(
         project: &Project,
         tool: &str,
         mut report: ModelReport,
+        errors: &[OperationError],
         warnings: &mut Vec<Warning>,
     ) -> Self {
-        if tools::fits(&report, warnings) {
+        let long = report.differences.total.max(report.left_out.total) > MOST_LISTED;
+        if !long && tools::fits(&(&report, errors), warnings) {
             return Self {
                 report,
                 saved: None,
@@ -97,35 +110,71 @@ impl ModelAnswer {
         }
         let whole = serde_json::to_vec_pretty(&report).expect("a report is plain data");
         let saved = tools::save(project, tool, "json", &whole)
+            .or_else(|_| {
+                // The same without the indents, which are most of it when it is a long list.
+                let whole = serde_json::to_vec(&report).expect("a report is plain data");
+                tools::save(project, tool, "json", &whole)
+            })
             .map_err(|err| {
                 warnings.push(Warning {
-                    message: format!("The list of objects is left out: {}", err.message),
+                    message: format!("A part of the report is left out: {}", err.message),
                     resource: None,
                 });
             })
             .ok();
+        let file = saved.as_ref().map(|file| file.path.clone());
         report.objects.clear();
-        for item in &mut report.left_out.first {
-            shorten(&mut item.detail);
+        report.path = report.path.map(shorten);
+        report.file.made_with = report.file.made_with.map(shorten);
+        let mut most = MOST_LISTED;
+        report.differences.shorten(most, file.as_deref());
+        report.left_out.shorten(most, file.as_deref());
+        for Difference {
+            object,
+            expected,
+            found,
+            ..
+        } in &mut report.differences.first
+        {
+            for text in [expected, found] {
+                if let serde_json::Value::String(text) = text {
+                    *text = shorten(std::mem::take(text));
+                }
+            }
+            *object = shorten(std::mem::take(object));
+        }
+        for LeftOutItem { detail, .. } in &mut report.left_out.first {
+            *detail = shorten(std::mem::take(detail));
+        }
+        while most > 0 && !tools::fits(&(&report, errors), warnings) {
+            most /= 2;
+            report.differences.shorten(most, file.as_deref());
+            report.left_out.shorten(most, file.as_deref());
         }
         Self { report, saved }
     }
 }
 
-/// A sentence about one thing in a file can be made as long as the file likes.
-fn shorten(text: &mut String) {
-    if text.chars().count() > 300 {
-        *text = text.chars().take(300).chain("…".chars()).collect();
+fn shorten(text: String) -> String {
+    if text.chars().count() <= TEXT_CHARS {
+        return text;
     }
+    text.chars()
+        .take(TEXT_CHARS)
+        .chain("\u{2026}".chars())
+        .collect()
 }
 
-/// The file an input names, read and planned.
+/// The file an input names, read and planned. `go_on` can end it between two steps.
 fn plan(
     file: &CheckedFile,
     request: &ImportRequest,
+    mut go_on: impl FnMut() -> Result<(), OperationError>,
 ) -> Result<(ImportPlan, SourceFile), OperationError> {
     let model = read_file(file.path.path()).map_err(|err| unreadable(&err))?;
-    let plan = ImportPlan::new(&model, request.model_name()?, request.options())?;
+    go_on()?;
+    let name = request.model_name()?;
+    let plan = ImportPlan::new(&model, name, request.options(), &mut go_on)?;
     let source = SourceFile {
         path: request.file.clone(),
         sha256: model.sha256,
@@ -153,8 +202,10 @@ fn unreadable(err: &ReadError) -> OperationError {
 }
 
 /// `asset.import`: builds a model file in the open test place.
-#[derive(Debug, Clone, Copy)]
-pub struct AssetImport;
+#[derive(Debug, Clone)]
+pub struct AssetImport {
+    runs: Runs,
+}
 
 impl Handler for AssetImport {
     type Input = ImportRequest;
@@ -183,6 +234,7 @@ impl Handler for AssetImport {
         input: ImportRequest,
     ) -> Result<Outcome<ModelAnswer>, OperationError> {
         let ends = Instant::now() + Duration::from_secs(IMPORT.time_seconds.into());
+        let _place = self.runs.take()?;
         crate::deadline::within(ends, || import(ctx, &input))
     }
 }
@@ -201,12 +253,15 @@ fn import(
         ));
     }
     let file = tools::check_file(ctx, &IMPORT, "file", &input.file)?;
-    // All that can be refused, or takes long here, comes before the Studio is held up.
-    let (plan, source) = plan(&file, input)?;
-    // It may have been cancelled meanwhile, or while it waited for the connection's earlier requests.
-    if let Some(why) = ctx.stop.asked() {
-        return Err(tools::cancelled(IMPORT.name, why, true));
-    }
+    // All that can be refused, or takes long here, comes before the Studio is held up. It may also
+    // have been cancelled while it waited for the connection's earlier requests.
+    let go_on = || match (ctx.stop.asked(), crate::deadline::current()) {
+        (Some(why), _) => Err(tools::cancelled(IMPORT.name, why, true)),
+        (None, Some(end)) if Instant::now() >= end => Err(tools::out_of_time(&IMPORT, true)),
+        _ => Ok(()),
+    };
+    go_on().map_err(nothing_added)?;
+    let (plan, source) = plan(&file, input, go_on).map_err(nothing_added)?;
     let sid = &input.studio_id;
     let resource = instance_resource(
         sid,
@@ -219,22 +274,30 @@ fn import(
     let adapter = host.adapter();
     let mut turn = None;
     if !ctx.dry_run() {
-        until_cancelled(ctx, IMPORT.name, adapter.refuse_import_early(sid))?;
-        turn = Some(ctx.edit_turn(sid)?);
+        until_cancelled(ctx, IMPORT.name, adapter.refuse_import_early(sid))
+            .map_err(nothing_added)?;
+        turn = Some(ctx.edit_turn(sid).map_err(nothing_added)?);
     }
     let held = Instant::now();
     let stop = cancelled(ctx.stop, IMPORT.name);
-    let done = host.run(adapter.import_model(&plan, sid, source, ctx.dry_run(), stop))?;
+    let may_add = || ctx.sends_change();
+    let done = host.run(adapter.import_model(&plan, sid, source, ctx.dry_run(), stop, may_add))?;
     let mut warnings = done.warnings;
     if done
         .change
         .is_some_and(|state| state != ChangeState::Planned)
-        && ctx.stop.asked().is_some()
+        && let Some(why) = ctx.stop.asked()
     {
+        let what = if why == DAEMON_STOPPING {
+            "The daemon was told to stop"
+        } else {
+            "The cancel came too late"
+        };
         warnings.push(Warning {
-            message: "The cancel came too late: the model was already being added, so the import \
-                      went on to its end. One undo in Studio removes the model."
-                .into(),
+            message: format!(
+                "{what}: the model was already being added, so the import went on to its end. One \
+                 undo in Studio removes the model."
+            ),
             resource: None,
         });
     }
@@ -274,10 +337,23 @@ fn import(
         project,
         IMPORT.name,
         done.report,
+        &outcome.errors,
         &mut warnings,
     ));
     outcome.warnings = warnings;
     Ok(outcome)
+}
+
+/// Says that an import that was cancelled or ran out of time before it had anything ready to add
+/// changed nothing. Every other error at that point is a refusal, which says so itself.
+fn nothing_added(mut error: OperationError) -> OperationError {
+    if matches!(error.code, ErrorCode::Cancelled | ErrorCode::Timeout) {
+        error.message = format!(
+            "{}. Nothing was added to the place.",
+            error.message.trim_end_matches('.')
+        );
+    }
+    error
 }
 
 /// Done once the tool's run is cancelled, with the error that says so.
@@ -381,7 +457,7 @@ impl Tool for AssetCheck {
 
     fn run(&self, run: &ToolRun<'_>, input: ImportRequest) -> Result<ModelAnswer, OperationError> {
         let ctx = run.ctx();
-        let (plan, source) = plan(&run.files()[0], &input)?;
+        let (plan, source) = plan(&run.files()[0], &input, || run.check_time())?;
         let host = ctx.daemon().studio();
         let adapter = host.adapter();
         let name = AssetCheck.info().name;
@@ -392,7 +468,7 @@ impl Tool for AssetCheck {
         let (report, mut warnings) = until_cancelled(ctx, name, check)?;
         warnings.extend(turn.warning());
         let project = ctx.project_session()?.project();
-        let answer = ModelAnswer::new(project, "asset.check", report, &mut warnings);
+        let answer = ModelAnswer::new(project, "asset.check", report, &[], &mut warnings);
         for warning in &warnings {
             run.warn(&warning.message);
         }

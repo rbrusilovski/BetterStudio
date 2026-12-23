@@ -441,11 +441,6 @@ pub fn import_refused(
             "Studio wouldn't start an undo recording, so the model was not added.".into(),
             true,
         ),
-        "not_prepared" => (
-            ErrorCode::CapabilityUnavailable,
-            format!("Studio couldn't make {}.", detail.unwrap_or("part of it")),
-            false,
-        ),
         _ => (
             ErrorCode::Internal,
             format!("The import template stopped ({reason})."),
@@ -457,6 +452,35 @@ pub fn import_refused(
         details["studio_text"] = json!(detail);
     }
     error(code, message, details, retriable)
+}
+
+/// Studio couldn't make `what`, a mesh, a picture or a part, so nothing was added. `text` is Studio's
+/// own.
+pub fn import_not_prepared(
+    studio_id: &str,
+    name: &str,
+    what: &str,
+    text: Option<&str>,
+) -> OperationError {
+    let details = json!({ "reason": "not_prepared", "studio_id": studio_id, "name": name, "studio_text": text });
+    error(
+        ErrorCode::CapabilityUnavailable,
+        format!("Studio couldn't make {what}."),
+        details,
+        false,
+    )
+}
+
+/// The import used up its own time before the model was ready. `last` is what the call it was in
+/// then said.
+pub fn import_out_of_time(studio_id: &str, last: &OperationError) -> OperationError {
+    let stage = last.details.as_ref().map(|d| d["stage"].clone());
+    error(
+        ErrorCode::Timeout,
+        "The import ran out of its own time while the model was still being made in Studio's memory. Try a smaller file, or a simpler `collision`: `box` is the quickest.",
+        json!({ "reason": "time_limit", "studio_id": studio_id, "stage": stage }),
+        false,
+    )
 }
 
 /// The daemon is stopping, so an import was ended before its model was added.

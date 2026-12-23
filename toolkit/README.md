@@ -76,7 +76,7 @@ A result with `cancelled` says `envelope_version` 2, and every other one 1 ([dec
 
 A client that goes away cancels its run too, and `daemon stop` cancels every run. One agent's cancel never touches another's run. A cancel that comes when the tool has just finished changes nothing: the result says `succeeded`.
 
-`asset.import` is cancelled only until the call that adds its model is sent, and then it says that nothing was added. After that it goes on to its end, which can take longer than 5 s, and the result says what is in the place. An MCP client that cancelled hears nothing, so run `asset.check` before importing again.
+`asset.import` is cancelled only until the call that adds its model is sent, and then it says that nothing was added. After that it goes on to its end and the result says what is in the place, at most 125 s after it started ([decision 0017](../docs/decisions/0017-cancelling-a-tool.md) rules 4 and 6, as amended). An MCP client that cancelled hears nothing, so run `asset.check` before importing again.
 
 Only tools can be cancelled. Any other operation runs to its end, because it may be changing something. One that waits behind a cancelled tool still runs if its client can be answered. If the client's whole connection has closed, it is dropped without running, so a change that waited is not made. When an MCP client closes stdin, the server still does the calls that get their turn within about 5 s. While a tool runs, at most 1,000 more requests or 16 MiB may wait on its connection. A client that sends more has its tools cancelled and its connection closed. Progress says how long the run has taken and how long it may, not how much is done.
 
@@ -94,7 +94,7 @@ The limit is on the result, as `--json` prints it. An MCP result carries it twic
 1. In `core/src/tools/`, write a type that implements `Tool`: `info` (the table above), `run`, and `files` and `check` if it needs them. `test_tool.rs` there is a small example.
 2. Add it with `registry.add_tool(...)` in `core/src/daemon.rs`. Both front doors list it by themselves.
 
-That is for a tool that only reads. One that changes something is a `Handler` whose descriptor carries `ToolInfo::facts()`, so that it settles its own lost answers and decides until when it can be cancelled: see `core/src/ops/asset.rs`.
+That is for a tool that only reads. One that changes something is a `Handler` whose descriptor carries `ToolInfo::facts()`, so that it settles its own lost answers and decides until when it can be cancelled. It takes one of the eight runs itself (`Registry::runs`), and calls `ctx.sends_change()` right before it sends its change. Until then a run that is late after a cancel or its time limit is answered for, and `sends_change` then fails, so that the change is never sent. From then on its own answer is waited for. See `core/src/ops/asset.rs`.
 
 The rest is done for it: the input is checked against the schema the tool publishes, at every depth; the files `files` names are checked (inside the project after links are followed, in scope, not too big); its time is limited; at most eight tools run at once; and a big answer is saved. A tool that describes itself wrongly (a name that isn't snake_case or is given twice, an input type that would let an unknown field pass or that contains itself) stops the daemon from starting, so any test finds it.
 

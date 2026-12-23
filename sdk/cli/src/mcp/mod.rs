@@ -115,7 +115,8 @@ pub fn instructions(read_only: bool) -> String {
          sync.check after script_change, studio.probe after test_run). Only read-only tools \
          (`project`, `evidence`, `scene_read`, `tools`, `describe_operation`) may simply be called again. After a \
          break, what you had read no longer counts: read an instance again before a change that \
-         names no `expected_revision`. After a broken scene_change, call scene_read to see what \
+         names no `expected_revision`. After a broken scene_change, call scene_read (after \
+         asset.import, asset.check in `tools`) to see what \
          happened before trying the change again, and after a broken script_change, call \
          sync.check.",
     );

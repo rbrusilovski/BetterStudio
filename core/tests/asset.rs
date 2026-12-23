@@ -276,8 +276,12 @@ fn an_import_that_runs_out_of_time_adds_nothing() {
     let result = s.import("Crate");
     assert!(started.elapsed() < Duration::from_secs(20));
     assert_eq!(result.status, Status::Failed, "{result:#?}");
-    assert_eq!(result.errors[0].code, ErrorCode::Timeout);
-    assert!(result.errors[0].message.contains("was not added"));
+    assert_eq!(reason(&result), (ErrorCode::Timeout, "time_limit"));
+    let said = &result.errors[0].message;
+    assert!(
+        said.contains("was not added") && said.contains("smaller file"),
+        "{said}"
+    );
     assert!(result.changes.is_empty());
     assert_eq!((s.there("Crate"), s.studio.count("import_add")), (0, 0));
     assert_eq!(
@@ -309,6 +313,13 @@ fn a_cancelled_import_says_so_soon_and_adds_nothing() {
         let (result, took) = s.cancel(operation, "Crate", waits);
         assert_eq!(result.errors[0].code, ErrorCode::Cancelled, "{result:#?}");
         assert!(took < Duration::from_secs(1), "{took:?}");
+        if operation == "asset.import" {
+            let said = &result.errors[0].message;
+            assert!(
+                said.ends_with(". Nothing was added to the place."),
+                "{said}"
+            );
+        }
     }
     assert!(s.studio.ran().is_empty(), "nothing was sent");
     drop(held);
@@ -348,6 +359,7 @@ fn an_import_nobody_can_settle_is_unknown_and_shown_until_it_is() {
     let result = s.import("Crate");
     assert_eq!(result.changes[0].state, ChangeState::Unknown, "{result:#?}");
     assert_eq!(output(&result)["result"], "unknown");
+    assert!(!result.errors[0].retriable);
     let record = stored(&s.h, &result.changes[0].evidence_ids[0]).record;
     assert_eq!(record.result, EvidenceResult::Inconclusive);
     let shown = |status: OperationResult| {
@@ -395,5 +407,141 @@ fn a_long_report_is_saved_and_the_answer_still_says_how_it_ended() {
         let whole: Value = serde_json::from_slice(&std::fs::read(saved).unwrap()).unwrap();
         assert_eq!(whole["objects"].as_array().unwrap().len(), 251);
     }
+    s.h.finish();
+}
+
+/// The JSON of a .glb file, changed by `change`.
+fn edited(file: &[u8], change: impl Fn(&mut Value)) -> Vec<u8> {
+    let long = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
+    let mut json: Value = serde_json::from_slice(&file[20..20 + long]).unwrap();
+    change(&mut json);
+    let mut text = json.to_string().into_bytes();
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let rest = &file[20 + long..];
+    let whole = (20 + text.len() + rest.len()) as u32;
+    let mut out = file[..8].to_vec();
+    out.extend(whole.to_le_bytes());
+    out.extend((text.len() as u32).to_le_bytes());
+    out.extend(b"JSON");
+    out.extend(text);
+    out.extend(rest);
+    out
+}
+
+/// However many things differ or are left out, each can be read by name: in the saved file, which
+/// the shortened list names.
+#[test]
+fn every_difference_and_every_left_out_thing_can_be_read_by_name() {
+    let s = Setup::new();
+    let parts: Vec<(String, [f32; 3])> = (0..60)
+        .map(|i| (format!("Plank {i}"), [i as f32, 0.0, 0.0]))
+        .collect();
+    let many = edited(&glb::glb(&parts, &glb::TRIANGLE, &[[0, 1, 2]]), |json| {
+        // Each is flat, which is on the list too.
+        for i in 0..25 {
+            json["nodes"][i]["extras"] = json!({ "made": i });
+        }
+    });
+    std::fs::write(s.h.folder().join("props/many.glb"), many).unwrap();
+    s.studio.before(
+        "import_read",
+        1,
+        "for _, d in workspace.many:GetDescendants() do \
+           if d:IsA('MeshPart') then d.Color = Color3.fromRGB(1, 2, 3) end end",
+    );
+    let input = json!({ "studio_id": STUDIO, "file": "props/many.glb" });
+    for operation in ["asset.import", "asset.check"] {
+        let result = s.run(operation, input.clone());
+        assert!(serde_json::to_string(&result).unwrap().len() <= 32 * 1024);
+        let out = output(&result);
+        let out = out.get("answer").unwrap_or(out);
+        assert_eq!(out["result"], "differs");
+        let saved = &out["saved"]["path"];
+        let file = s.h.folder().join(saved.as_str().unwrap());
+        let whole: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        for (list, total, named) in [("differences", 60, "object"), ("left_out", 85, "name")] {
+            assert_eq!(out[list]["total"], total, "{list}");
+            assert_eq!(out[list]["first"].as_array().unwrap().len(), 20);
+            assert_eq!(&out[list]["all_in"], saved, "{list}");
+            let all = whole[list]["first"].as_array().unwrap();
+            assert_eq!(all.len(), total);
+            for i in 0..60 {
+                let name = format!("Plank {i}");
+                assert!(
+                    all.iter().any(|item| item[named] == *name),
+                    "{list}: {name}"
+                );
+            }
+        }
+    }
+    s.h.finish();
+}
+
+/// A person can move the model anywhere, under names as long as they like.
+#[test]
+fn an_answer_stays_short_wherever_the_model_is() {
+    let s = Setup::new();
+    s.studio.before(
+        "import_read",
+        1,
+        "local at = workspace for i = 1, 400 do local m = Instance.new('Model') \
+         m.Name = string.rep('LONG NAME ', 9) m.Parent = at at = m end \
+         workspace.Crate.Parent = at",
+    );
+    let result = s.import("Crate");
+    assert!(serde_json::to_string(&result).unwrap().len() <= 32 * 1024);
+    let out = output(&result);
+    assert!(out["path"].as_str().unwrap().chars().count() <= 301);
+    let file = s.h.folder().join(out["saved"]["path"].as_str().unwrap());
+    let whole: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert!(whole["path"].as_str().unwrap().ends_with(".Crate"));
+    s.h.finish();
+}
+
+/// An import reads a whole file and holds it, so it takes one of the places every tool shares.
+#[test]
+fn imports_count_among_the_tools_that_run_at_once() {
+    let s = Setup::new();
+    let turns = s.h.dispatcher.state().edit_turns();
+    let held = turns.take(STUDIO.to_string(), None).unwrap();
+    let names: Vec<String> = (0..8).map(|i| format!("Crate {i}")).collect();
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = (names.iter())
+            .map(|name| scope.spawn(|| s.import(name)))
+            .collect();
+        while turns.in_line(&STUDIO.to_string()) < 9 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        for operation in ["asset.import", "asset.check"] {
+            let refused = s.run(operation, crate_as("One more"));
+            let expected = (ErrorCode::CapabilityUnavailable, "too_many_runs");
+            assert_eq!(reason(&refused), expected);
+            assert!(refused.errors[0].retriable);
+        }
+        drop(held);
+        for run in runs {
+            assert_eq!(run.join().unwrap().status, Status::Succeeded);
+        }
+    });
+    assert_eq!(s.import("One more").status, Status::Succeeded);
+    s.h.finish();
+}
+
+/// Characters that can't be seen are part of ordinary names in some languages, and the resource an
+/// import reports can't hold them.
+#[test]
+fn a_file_whose_name_has_a_joiner_needs_a_name_for_the_model() {
+    let s = Setup::new();
+    let file = "props/\u{645}\u{6cc}\u{200c}\u{62e}.glb";
+    let from = s.h.folder().join("props/nested_parents.glb");
+    std::fs::copy(from, s.h.folder().join(file)).unwrap();
+    let input = json!({ "studio_id": STUDIO, "file": file });
+    let refused = s.run("asset.import", input.clone());
+    assert_eq!(refused.errors[0].code, ErrorCode::InvalidRequest);
+    let said = &refused.errors[0].message;
+    assert!(said.contains("another name in `name`"), "{said}");
+    let mut named = input;
+    named["name"] = json!("Prop");
+    assert_eq!(s.run("asset.import", named).status, Status::Succeeded);
     s.h.finish();
 }

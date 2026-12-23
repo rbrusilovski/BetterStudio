@@ -13,7 +13,7 @@ mod script;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime};
 
-use betterstudio_protocol::{ChangeState, OperationError, Warning};
+use betterstudio_protocol::{ChangeState, OperationError, ResourceId, Warning};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -45,6 +45,8 @@ const CALL_BYTES: usize = 4 * 1024 * 1024;
 const CALL_ITEMS: usize = 50;
 /// The most parts sent, or instances read, in one call.
 const CALL_NODES: usize = 100;
+/// The most rays cast in one call.
+const CALL_RAYS: usize = 500;
 /// How often a read starts again because the model changed under it.
 const READ_TRIES: usize = 3;
 /// How long to wait before looking again for a model whose add was cut off.
@@ -54,8 +56,8 @@ const LOOK_AGAIN: Duration = Duration::from_millis(500);
 const LAST_LOOK: Duration = Duration::from_millis(2500);
 /// The most unsettled imports remembered. The oldest then goes to the lost list.
 const MOST_IN_DOUBT: usize = 50;
-/// How many differences, and how many things left out, an answer names.
-const MOST_LISTED: usize = 20;
+/// The most characters of the model's path in a sentence: a person can move it anywhere.
+const PATH_CHARS: usize = 200;
 
 /// What `asset.import` and `asset.check` take.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -89,6 +91,12 @@ impl ImportRequest {
             return Err(errors::invalid_input(
                 "The model's name must be 1 to 100 characters with no control characters. Give one in `name`.",
             ));
+        }
+        // An import names its change after the model.
+        if ResourceId::parse(name).is_err() {
+            return Err(errors::invalid_input(format!(
+                "The model can't be called {name:?}: it has a character that can't be seen, such as a joiner. Give another name in `name`."
+            )));
         }
         Ok(name.to_string())
     }
@@ -160,8 +168,11 @@ pub enum ModelResult {
     Differs,
     /// The parts are there, but their meshes are gone, as after the place is saved and reopened.
     Empty,
-    /// The model isn't in the place.
+    /// The model isn't in the place, and nothing in Workspace has its name.
     NotThere,
+    /// This import added nothing, and something else in Workspace has the name. It wasn't compared:
+    /// `asset.check` does that.
+    NameTaken,
     /// Nobody could tell.
     Unknown,
 }
@@ -226,20 +237,34 @@ pub struct LeftOutItem {
     pub still_there: bool,
 }
 
-/// The start of a list that can be long.
+/// A list that can be long, and is then shortened in an answer.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Listed<T> {
     /// How many there are.
     pub total: usize,
-    /// The first of them.
+    /// The first of them, or all.
     pub first: Vec<T>,
+    /// The file in the project that lists every one, when `first` doesn't.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub all_in: Option<String>,
 }
 
-impl<T: Clone> Listed<T> {
-    fn new(all: &[T]) -> Self {
+impl<T> Listed<T> {
+    fn new(all: Vec<T>) -> Self {
         Self {
             total: all.len(),
-            first: all.iter().take(MOST_LISTED).cloned().collect(),
+            first: all,
+            all_in: None,
+        }
+    }
+
+    /// Keeps the first `most`, if there are more, and says that `file` has them all.
+    pub fn shorten(&mut self, most: usize, file: Option<&str>) {
+        if self.first.len() > most {
+            self.first.truncate(most);
+        }
+        if self.first.len() < self.total {
+            self.all_in = file.map(String::from);
         }
     }
 }
@@ -361,7 +386,7 @@ pub struct ModelReport {
     pub needs: ModelSize,
     /// What a local build is and isn't.
     pub local_build: LocalBuild,
-    /// What in Studio isn't as the file has it.
+    /// What in Studio isn't as the file has it. Never empty when `result` is `differs`.
     pub differences: Listed<Difference>,
     /// What of the file was never meant to reach Studio, or not as it is.
     pub left_out: Listed<LeftOutItem>,
@@ -437,6 +462,17 @@ struct Seen {
     comparison: Comparison,
 }
 
+/// How to look at the place once an import has ended without adding its model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// The add call was never sent.
+    Free,
+    /// The same, and somebody waits for the answer: no longer than [`LAST_LOOK`].
+    Short,
+    /// The add call was sent.
+    AfterAdd,
+}
+
 /// Which model to read.
 #[derive(Clone, Copy)]
 enum Which<'a> {
@@ -487,7 +523,7 @@ impl StudioAdapter {
     /// Once `stop` is done, the import ends with the error it gives, if the model isn't being added
     /// yet: a prepare call that is out is left alone, since it can't change the place. From the add
     /// call on, `stop` isn't looked at. The import goes on to its end, because only that says what
-    /// is there.
+    /// is there. `may_add` is asked right before that call, and its error ends the import instead.
     pub async fn import_model(
         &self,
         plan: &ImportPlan,
@@ -495,6 +531,7 @@ impl StudioAdapter {
         file: SourceFile,
         dry_run: bool,
         stop: impl Future<Output = OperationError>,
+        may_add: impl FnOnce() -> Result<(), OperationError>,
     ) -> ImportOutcome {
         let mut out = ImportOutcome {
             report: report(plan, studio_id, file),
@@ -517,59 +554,61 @@ impl StudioAdapter {
         }
         if dry_run {
             out.report.result = ModelResult::Planned;
-            out.report.summary = "Dry run: the file can be built. Nothing was sent to Studio, so whether the name is free wasn't checked.".into();
+            let text = "Dry run: the file can be built. Nothing was sent to Studio, so whether the name is free wasn't checked.";
+            out.report.summary = joined([Some(text.into()), left_out(plan), None]);
             return out;
         }
         out.change = None;
         out.report.state = None;
         let key = Uuid::new_v4().simple().to_string();
         let end = deadline::phase_end().and_then(|end| end.checked_sub(AFTER_PREPARING));
-        let mut stopped = false;
+        let mut look = Look::Free;
         let prepared = tokio::select! {
-                    // First, so that nothing is added once it is asked for.
-                    biased;
-                    error = stop => {
-                        stopped = true;
-                        Err(error)
-                    }
-                    done = in_phase(
-         end,
-         Box::pin(self.prepare(plan, studio_id, &key, &mut out.warnings)),
-        ) => done,
-                };
-        let added = match prepared {
-            Ok(()) => self.add(plan, studio_id, &key).await,
-            Err(error) if stopped => {
-                self.not_added(plan, studio_id, &key, error, Some(LAST_LOOK), &mut out)
-                    .await;
-                return out;
+            // First, so that nothing is added once it is asked for.
+            biased;
+            error = stop => {
+                look = Look::Short;
+                Err(error)
             }
-            Err(error) => Err(Stopped::Before(error)),
+            done = in_phase(end, Box::pin(self.prepare(plan, studio_id, &key, &mut out.warnings))) => {
+                done.map_err(|error| match end {
+                    Some(end) if ran_out(&error, end) => errors::import_out_of_time(studio_id, &error),
+                    _ => error,
+                })
+            }
         };
-        match added {
-            Ok(()) => {}
-            Err(Stopped::Before(error)) => {
-                self.not_added(plan, studio_id, &key, error, None, &mut out)
-                    .await;
-                return out;
-            }
-            Err(Stopped::Unsure(error)) => {
-                let settled = Box::pin(self.settle_cut_off(plan, studio_id, &key, &error)).await;
-                match settled {
-                    Settled::Landed => out.warnings.push(warning(format!(
-                        "The answer of the call that added the model was lost ({}), but Studio shows that it was added.",
-                        error.message
-                    ))),
-                    Settled::NotLanded => {
-                        self.not_added(plan, studio_id, &key, error, None, &mut out).await;
-                        return out;
-                    }
-                    Settled::Lost | Settled::Not => {
-                        unknown(plan, settled, error, &mut out);
-                        return out;
+        let prepared = prepared.and_then(|()| {
+            look = Look::Short;
+            may_add()
+        });
+        let ended = match prepared {
+            Err(error) => Some((error, look)),
+            Ok(()) => match self.add(plan, studio_id, &key).await {
+                Ok(()) => None,
+                Err(Stopped::Before(error)) => Some((error, Look::AfterAdd)),
+                Err(Stopped::Unsure(error)) => {
+                    let settled =
+                        Box::pin(self.settle_cut_off(plan, studio_id, &key, &error)).await;
+                    match settled {
+                        Settled::Landed => {
+                            out.warnings.push(added_after_all(&error));
+                            None
+                        }
+                        Settled::NotLanded => Some((error, Look::AfterAdd)),
+                        Settled::Lost | Settled::Not => {
+                            unknown(plan, settled, error, &mut out);
+                            return out;
+                        }
                     }
                 }
-            }
+            },
+        };
+        if let Some((error, look)) = ended
+            && !self
+                .is_there_after_all(plan, studio_id, &key, error, look, &mut out)
+                .await
+        {
+            return out;
         }
         out.change = Some(ChangeState::Synced);
         Box::pin(self.read_back(plan, studio_id, &key, &mut out)).await;
@@ -610,8 +649,8 @@ impl StudioAdapter {
                 .await
                 .map_err(Stopped::error)
         };
-        let refused = |what: String| {
-            errors::import_refused(studio_id, &plan.name, "not_prepared", Some(&what))
+        let refused = |what: &str, studio_text: Option<&str>| {
+            errors::import_not_prepared(studio_id, &plan.name, what, studio_text)
         };
         step("begin", json!({}), "").await?;
 
@@ -624,14 +663,17 @@ impl StudioAdapter {
             let answer = step("meshes", json!({ "count": some.len() }), &data).await?;
             if let Some((i, why)) = script::failed_at(&answer) {
                 let name = some.get(i).map_or("", |s| s.name.as_str());
-                return Err(refused(format!("mesh {name}: {why}")));
+                return Err(refused(&format!("the mesh {name}"), Some(why)));
             }
             for (i, shape) in some.iter().enumerate() {
                 if answer["done"][i] != json!(shape.triangles) {
-                    return Err(refused(format!(
-                        "mesh {} as the file has it: {} triangles were sent and Studio holds {}",
-                        shape.name, shape.triangles, answer["done"][i]
-                    )));
+                    let what = format!(
+                        "the mesh {} as the file has it: {} triangles were sent, and Studio holds {}",
+                        shape.name,
+                        shape.triangles,
+                        answer["done"][i].as_u64().unwrap_or(0)
+                    );
+                    return Err(refused(&what, None));
                 }
             }
             at += some.len();
@@ -646,7 +688,7 @@ impl StudioAdapter {
             let data = script::pictures_data(some);
             let answer = step("pictures", json!({ "sizes": sizes }), &data).await?;
             if let Some((i, why)) = script::failed_at(&answer) {
-                return Err(refused(format!("picture {}: {why}", at + i)));
+                return Err(refused(&format!("picture {}", at + i), Some(why)));
             }
             at += some.len();
         }
@@ -658,21 +700,22 @@ impl StudioAdapter {
             let answer = step("parts", json!({ "nodes": nodes }), "").await?;
             if let Some((i, why)) = script::failed_at(&answer) {
                 let name = some.get(i).map_or("", |n| n.name.as_str());
-                return Err(refused(format!("{name:?}: {why}")));
+                return Err(refused(&format!("{name:?}"), Some(why)));
             }
             let sizes = answer["done"].as_array().cloned().unwrap_or_default();
             if sizes.is_empty() {
-                return Err(refused("any part, and gave no reason".into()));
+                return Err(refused("any part, and gave no reason", None));
             }
             for (node, size) in some.iter().zip(&sizes) {
                 let Some(part) = &node.part else { continue };
                 let size = <[f64; 3]>::deserialize(size).unwrap_or([f64::NAN; 3]);
                 let off = |i: usize| (size[i] - part.size[i]).abs();
                 if !(0..3).all(|i| off(i) <= 0.001 + 1e-6) {
-                    return Err(refused(format!(
-                        "{:?} at its size: the file says {:?} studs and Studio made it {size:?}",
+                    let what = format!(
+                        "{:?} at its size: the file says {:?} studs, and Studio made it {size:?}",
                         node.name, part.size
-                    )));
+                    );
+                    return Err(refused(&what, None));
                 }
             }
             at += sizes.len();
@@ -689,48 +732,62 @@ impl StudioAdapter {
         answer.await.map(|_| ())
     }
 
-    /// After an import that didn't add anything: says what is in the place now, as read from
-    /// Studio, for which it takes no longer than `most`.
-    async fn not_added(
+    /// After an import that seems to have added nothing: looks what is in the place now. `true` if
+    /// it is this import's model, which was added then, whatever Studio said. Otherwise the outcome
+    /// says that nothing was added, and what has the name.
+    async fn is_there_after_all(
         &self,
         plan: &ImportPlan,
         studio_id: &str,
         key: &str,
         mut error: OperationError,
-        most: Option<Duration>,
+        look: Look,
         out: &mut ImportOutcome,
-    ) {
-        let look = self.import_look(plan, studio_id, Which::Run(key), 0, None);
-        let look = match most {
+    ) -> bool {
+        let seen = self.import_look(plan, studio_id, Which::Run(key), 0, None);
+        let seen = match look {
             // Not a time limit of the call itself: other agents' calls may be on the same server,
             // and it is given up on when a call runs out of time.
-            Some(most) => tokio::time::timeout(most, look)
+            Look::Short => tokio::time::timeout(LAST_LOOK, seen)
                 .await
                 .unwrap_or_else(|_| Err(errors::studio_busy(studio_id))),
-            None => look.await,
+            Look::Free | Look::AfterAdd => seen.await,
         };
-        let (there, says) = match &look {
-            Ok(page) if page.found > 0 => ("there", "yet Studio shows the model"),
+        let (there, result, says) = match &seen {
+            Ok(page) if page.found > 0 => {
+                out.warnings.push(added_after_all(&error));
+                return true;
+            }
             Ok(page) if page.names > 0 => (
                 "other",
+                ModelResult::NameTaken,
                 "and what Workspace has under that name isn't from this import",
             ),
-            Ok(_) => ("not_there", "and Workspace has nothing with that name"),
-            Err(_) => ("not_read", "but Studio couldn't be read to confirm it"),
+            Ok(_) => (
+                "not_there",
+                ModelResult::NotThere,
+                "and Workspace has nothing with that name",
+            ),
+            Err(_) => (
+                "not_read",
+                ModelResult::Unknown,
+                "but Studio couldn't be read to confirm it",
+            ),
         };
+        if look == Look::AfterAdd && seen.is_err() {
+            error.retriable = false;
+        }
         error.message = format!(
             "{} The model was not added to the place, {says}.",
-            error.message
+            sentence(&error.message)
         );
         if let Some(details) = &mut error.details {
             details["model_now"] = json!(there);
         }
-        out.report.result = match &look {
-            Ok(_) => ModelResult::NotThere,
-            Err(_) => ModelResult::Unknown,
-        };
+        out.report.result = result;
         out.report.summary = error.message.clone();
         out.errors.push(error);
+        false
     }
 
     /// Reads the model that was added and compares it.
@@ -777,9 +834,10 @@ impl StudioAdapter {
             Err(mut error) => {
                 out.report.result = ModelResult::Unknown;
                 error.message = format!(
-                    "The model was added, but it couldn't be read back, so nobody can say that it is right. {} Run asset.check with the same input.",
-                    error.message
+                    "The model was added, but it couldn't be read back, so nobody can say that it is right. {} Run asset.check with the same input; don't import it again.",
+                    sentence(&error.message)
                 );
+                error.retriable = false;
                 out.report.summary = error.message.clone();
                 error
             }
@@ -810,7 +868,18 @@ impl StudioAdapter {
             unsettled |= settled == Settled::Not;
             warnings.push(said_of(&import, settled));
         }
-        match self.read_model(plan, studio_id, Which::Named).await? {
+        let mut seen = self.read_model(plan, studio_id, Which::Named).await?;
+        // An add from a daemon that has just ended leaves no note here, and can still be on its way.
+        let quiet = self.connection().quiet_since();
+        let wait = quiet.map(|quiet| {
+            let sure = quiet + self.connection().config().settle_after;
+            sure.saturating_duration_since(Instant::now())
+        });
+        if let (None, Some(wait)) = (&seen, wait.filter(|wait| !wait.is_zero())) {
+            tokio::time::sleep(wait).await;
+            seen = self.read_model(plan, studio_id, Which::Named).await?;
+        }
+        match seen {
             Some(seen) => {
                 fill(&mut report, plan, &seen);
                 if seen.names > 1 {
@@ -873,12 +942,14 @@ impl StudioAdapter {
                 .iter()
                 .zip(&matched)
                 .filter_map(|(node, found)| {
-                    let (from, way) = node.part.as_ref()?.ray?;
+                    let (from, way) = node.part.as_ref()?.ray;
                     let ray = [from[0], from[1], from[2], way[0], way[1], way[2]];
                     Some(((*found)?, ray))
                 })
                 .collect();
-            for some in rays.chunks(CALL_NODES * 5) {
+            let mut left = &rays[..];
+            while !left.is_empty() {
+                let some = &left[..left.len().min(CALL_RAYS)];
                 let asked = some
                     .iter()
                     .map(|(i, ray)| json!({ "index": i, "ray": ray }));
@@ -887,7 +958,13 @@ impl StudioAdapter {
                 if page.found == 0 || !same_tree(&first, &page) {
                     continue 'again;
                 }
+                // It stops when its time is up, and is asked for the rest again.
+                let done = page.solid.len().min(some.len());
                 solid.extend(some.iter().map(|(i, _)| *i).zip(page.solid));
+                if done == 0 {
+                    break;
+                }
+                left = &left[done..];
             }
             return Ok(Some(Seen {
                 path: first.path.unwrap_or_default(),
@@ -1060,6 +1137,26 @@ fn same_tree(a: &Page, b: &Page) -> bool {
     (a.total, a.shape_of_tree, &a.path) == (b.total, b.shape_of_tree, &b.path)
 }
 
+/// Whether a prepare call failed because the import's own time was up, not Studio's.
+fn ran_out(error: &OperationError, end: Instant) -> bool {
+    let of_time = error.code == betterstudio_protocol::ErrorCode::Timeout;
+    let not_sent = (error.details.as_ref()).is_some_and(|d| d["reason"] == "deadline");
+    of_time && (not_sent || Instant::now() >= end)
+}
+
+fn added_after_all(error: &OperationError) -> Warning {
+    warning(format!(
+        "The answer of the call that added the model was lost, or wrong ({}), but Studio shows that it was added.",
+        error.message.trim_end_matches('.')
+    ))
+}
+
+/// Text that another sentence can follow.
+fn sentence(text: &str) -> String {
+    let ended = text.ends_with(['.', '!', '?']);
+    format!("{text}{}", if ended { "" } else { "." })
+}
+
 fn warning(message: String) -> Warning {
     Warning {
         message,
@@ -1097,8 +1194,8 @@ fn report(plan: &ImportPlan, studio_id: &str, file: SourceFile) -> ModelReport {
             triangles: plan.triangles(),
         },
         local_build: LocalBuild::new(plan.options.show),
-        differences: Listed::new(&[]),
-        left_out: Listed::new(&plan.left_out),
+        differences: Listed::new(Vec::new()),
+        left_out: Listed::new(plan.left_out.clone()),
         objects: Vec::new(),
     }
 }
@@ -1107,40 +1204,82 @@ fn report(plan: &ImportPlan, studio_id: &str, file: SourceFile) -> ModelReport {
 fn fill(report: &mut ModelReport, plan: &ImportPlan, seen: &Seen) {
     let c = &seen.comparison;
     let parts = plan.parts().count();
+    let instances = plan.nodes.len();
     report.path = Some(seen.path.clone());
-    report.differences = Listed::new(&c.differences);
+    let path = end_of(&seen.path);
+    report.differences = Listed::new(c.differences.clone());
     report.objects.clone_from(&c.objects);
     let whole = c.differences.is_empty()
         && (c.checks.iter())
             .all(|check| check.result == betterstudio_protocol::evidence::EvidenceResult::Pass);
     let right = c.objects.iter().filter(|o| o.matches).count();
     (report.result, report.summary) = if whole {
-        let text = format!(
-            "All {} instances ({parts} parts, {} triangles) are in {} and match the file. This is a local build: it isn't on Roblox, and its meshes and textures are lost when the place is saved and reopened.",
-            plan.nodes.len(),
-            plan.triangles(),
-            seen.path
+        let built = format!(
+            "All {instances} instances this import makes of the file ({parts} parts, {} triangles) are in {path} and match it.",
+            plan.triangles()
         );
-        (ModelResult::Matches, text)
+        let local = "This is a local build: it isn't on Roblox, and its meshes and textures are lost when the place is saved and reopened.";
+        let text = [Some(built), left_out(plan), Some(local.into())];
+        (ModelResult::Matches, joined(text))
     } else if parts > 0 && c.empty_parts == parts {
         let text = format!(
-            "{} is there, but empty: all {parts} parts lost their meshes, as they do when a place is saved and reopened. Build it again under another name, or remove this one first.",
-            seen.path
+            "{path} is there, but empty: all {parts} parts lost their meshes, as they do when a place is saved and reopened. Build it again under another name, or remove this one first."
         );
         (ModelResult::Empty, text)
     } else {
         let count = |what: &str| c.differences.iter().filter(|d| d.what == what).count();
         let text = format!(
-            "{right} of {} instances in {} match the file. {} missing, {} unexpected, {} empty, and {} differences in all.",
-            plan.nodes.len(),
-            seen.path,
+            "{right} of {instances} instances in {path} match the file. {} missing, {} unexpected, {} empty, and {} differences in all.",
             count("missing"),
             count("unexpected"),
             c.empty_parts,
             c.differences.len()
         );
-        (ModelResult::Differs, text)
+        (
+            ModelResult::Differs,
+            joined([Some(text), left_out(plan), None]),
+        )
     };
+}
+
+/// That the model isn't all of its file, if so.
+fn left_out(plan: &ImportPlan) -> Option<String> {
+    let changed = plan.left_out.iter().filter(|item| item.still_there).count();
+    let gone = plan.left_out.len() - changed;
+    let things = |many: usize| match many {
+        1 => "1 thing in it was".to_string(),
+        many => format!("{many} things in it were"),
+    };
+    let mut said = Vec::new();
+    if gone > 0 {
+        said.push(format!(
+            "It isn't the whole file: {} left out, named in `left_out`.",
+            things(gone)
+        ));
+    }
+    if changed > 0 {
+        said.push(format!(
+            "{} over one of Studio's limits and changed there, named in `left_out`.",
+            things(changed)
+        ));
+    }
+    if plan.parts().next().is_none() {
+        said.push("It has no part, so there is nothing to see.".into());
+    }
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
+fn joined(parts: [Option<String>; 3]) -> String {
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
+
+/// The end of a path, which says the most, if all of it is too long for a sentence.
+fn end_of(path: &str) -> String {
+    let long = path.chars().count().saturating_sub(PATH_CHARS);
+    if long == 0 {
+        return path.to_string();
+    }
+    "…".chars().chain(path.chars().skip(long)).collect()
 }
 
 fn unknown(plan: &ImportPlan, settled: Settled, error: OperationError, out: &mut ImportOutcome) {
@@ -1151,11 +1290,17 @@ fn unknown(plan: &ImportPlan, settled: Settled, error: OperationError, out: &mut
     };
     let message = format!(
         "The answer of the call that adds the model was lost, and nobody can say yet whether {:?} is in the place: {} {next}.",
-        plan.name, error.message
+        plan.name,
+        sentence(&error.message)
     );
     out.change = Some(ChangeState::Unknown);
     out.report.state = out.change;
     out.report.result = ModelResult::Unknown;
     out.report.summary.clone_from(&message);
-    out.errors.push(OperationError { message, ..error });
+    out.errors.push(OperationError {
+        message,
+        // What is out may still land.
+        retriable: false,
+        ..error
+    });
 }

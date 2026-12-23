@@ -127,7 +127,7 @@ fn render(output: &Value, studio_id: Option<&str>, warnings: &[&str]) -> String 
             text.push_str(&format!("    baseline: {}\n", baseline.join(", ")));
         }
     }
-    render_doubt(&mut text, output);
+    render_doubt(&mut text, output, !warnings.is_empty());
     for warning in warnings {
         text.push_str(&format!("Warning: {warning}\n"));
     }
@@ -137,8 +137,9 @@ fn render(output: &Value, studio_id: Option<&str>, warnings: &[&str]) -> String 
 /// The in-doubt and lost lists (decision 0010 rule 21): what BetterStudio isn't sure about, and
 /// what to run. Both cover this daemon run only, and the text says so. Then the changes never
 /// confirmed, from before a restart too, and the command that lists them (decision 0012 rule 12);
-/// nothing when there are none or the count is left out (a warning then says why).
-fn render_doubt(text: &mut String, output: &Value) {
+/// nothing when there are none or the count is left out (a warning then says why). The lists hold only
+/// property changes, so with a warning, which can be about another change in doubt, they say so.
+fn render_doubt(text: &mut String, output: &Value, warned: bool) {
     let list = |name: &str| output[name].as_array().cloned().unwrap_or_default();
     let (in_doubt, lost) = (list("in_doubt"), list("lost"));
     let names = |entry: &Value| {
@@ -158,7 +159,11 @@ fn render_doubt(text: &mut String, output: &Value) {
         output["daemon_started"].as_str().unwrap_or("unknown"),
     ));
     if in_doubt.is_empty() && lost.is_empty() {
-        text.push_str("  nothing in doubt or lost\n");
+        text.push_str(if warned {
+            "  no property change in doubt or lost; the warnings below may name other changes\n"
+        } else {
+            "  nothing in doubt or lost\n"
+        });
     }
     if !in_doubt.is_empty() {
         text.push_str(

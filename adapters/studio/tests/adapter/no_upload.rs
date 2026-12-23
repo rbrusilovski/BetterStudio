@@ -38,7 +38,10 @@ const HTTP_CALLS: [&str; 2] = ["JSONDecode", "JSONEncode"];
 /// What no template may hold outside its comments, in lower case. `loadstring` and `require` would run
 /// code that this test doesn't see. `run_tests.luau` alone requires something: the fixture place's own
 /// tests, which are what it is for.
-const NEVER: [&str; 17] = [
+const NEVER: [&str; 20] = [
+    "plugin",
+    "saveselected",
+    "toroblox",
     "upload",
     "publish",
     "createassetasync",
@@ -57,6 +60,39 @@ const NEVER: [&str; 17] = [
     "loadstring",
     "require(",
 ];
+
+/// Luau that a Rust file must not hold outside its comments: it would be Luau that isn't a template,
+/// so [`no_template_can_upload_or_reach_the_web`] wouldn't see it.
+const NOT_IN_RUST: [&str; 12] = [
+    "GetService",
+    "AssetService",
+    "InsertService",
+    "CreateAsset",
+    "SaveSelected",
+    "ToRoblox",
+    "SavePlace",
+    "plugin:",
+    "game:",
+    "loadstring",
+    "RequestAsync",
+    "PostAsync",
+];
+
+/// Where BetterStudio's code starts a program, and at how many places: a program could upload too.
+/// Each of these was looked at: Git, Studio's own MCP server, the daemon, a tool's own program, and
+/// what tests start.
+const STARTS_PROGRAMS: [(&str, usize); 6] = [
+    ("adapters/filesystem/src/git.rs", 1),
+    ("adapters/studio/src/connection/mod.rs", 1),
+    ("core/src/paths.rs", 1),
+    ("core/src/tools/test_tool.rs", 1),
+    ("sdk/cli/src/daemon.rs", 1),
+    ("toolkit/src/process/unix.rs", 5),
+];
+
+/// Every library the workspace is built from, its tests included. One that isn't on the list has to
+/// be looked at first: can it reach the web, and does anything here then use it for that?
+const LIBRARIES: &str = include_str!("libraries.txt");
 
 fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -150,9 +186,51 @@ fn no_template_can_upload_or_reach_the_web() {
     }
 }
 
+/// The parts the program is built from.
+fn parts() -> [PathBuf; 4] {
+    ["adapters", "core", "sdk", "toolkit"].map(|part| crate_dir().join("../..").join(part))
+}
+
+/// A file's path from the repository's root, with `/`.
+fn from_root(path: &Path) -> String {
+    let root = crate_dir().join("../..");
+    let path = path.strip_prefix(&root).unwrap();
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// Every Rust file of the program, without the lines that are comments.
+fn rust_files() -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for part in parts() {
+        files(&part, ".rs", &mut found);
+    }
+    assert!(found.len() > 50, "{}", found.len());
+    found.sort();
+    let read = |path: &PathBuf| {
+        let text = std::fs::read_to_string(path).unwrap();
+        let code = text.lines().filter(|l| !l.trim_start().starts_with("//"));
+        (from_root(path), code.collect::<Vec<_>>().join("\n"))
+    };
+    found.iter().map(read).collect()
+}
+
 /// Luau reaches Studio only as one of the templates.
 #[test]
 fn only_the_templates_are_sent_as_luau() {
+    let mut luau = Vec::new();
+    for part in parts() {
+        files(&part, ".luau", &mut luau);
+        files(&part, ".lua", &mut luau);
+    }
+    for path in luau.iter().map(|path| from_root(path)) {
+        let template = path.starts_with("adapters/studio/luau/");
+        assert!(template, "{path} isn't where the templates are");
+    }
+    for (path, code) in rust_files() {
+        for word in NOT_IN_RUST {
+            assert!(!code.contains(word), "{path} holds {word}");
+        }
+    }
     let mut sources = Vec::new();
     files(&crate_dir().join("src"), ".rs", &mut sources);
     let senders: BTreeSet<String> = sources
@@ -197,19 +275,44 @@ fn no_studio_tool_it_can_call_uploads() {
     }
 }
 
+/// A program such as `curl` could upload, so whoever starts another one has to come by here.
+#[test]
+fn it_starts_only_the_programs_that_were_looked_at() {
+    let starts: Vec<(String, usize)> = (rust_files().into_iter())
+        .map(|(path, code)| (path, code.matches("Command::new(").count()))
+        .filter(|(_, count)| *count > 0)
+        .collect();
+    let known = STARTS_PROGRAMS.map(|(path, count)| (path.to_string(), count));
+    assert_eq!(
+        starts, known,
+        "look at what it starts, then change the list"
+    );
+    for (path, code) in rust_files() {
+        for word in ["\"curl", "\"wget", "Invoke-WebRequest", "Invoke-RestMethod"] {
+            assert!(!code.contains(word), "{path} holds {word}");
+        }
+    }
+}
+
 /// Outside Studio, uploading takes a web request. Nothing in the program makes any: it has no
 /// library for them, no address of Roblox's and no key.
 #[test]
 fn the_program_has_no_way_to_the_web() {
     let root = crate_dir().join("../..");
     let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
+    // What comes from outside has a source; the workspace's own packages have none.
     let packages: BTreeSet<&str> = lock
-        .lines()
-        .filter_map(|l| l.strip_prefix("name = \""))
+        .split("[[package]]")
+        .filter(|package| package.contains("\nsource = "))
+        .filter_map(|package| package.split("name = \"").nth(1)?.split('"').next())
         .collect();
+    let known: BTreeSet<&str> = LIBRARIES.lines().collect();
+    let new: Vec<_> = packages.difference(&known).collect();
+    let gone: Vec<_> = known.difference(&packages).collect();
     assert!(
-        packages.contains("betterstudio-adapter-studio\""),
-        "it read the list"
+        new.is_empty() && gone.is_empty(),
+        "new libraries: {new:?}; no longer there: {gone:?}. Look at what a new one can do, then \
+         change adapters/studio/tests/adapter/libraries.txt"
     );
     for library in [
         "reqwest",
@@ -229,15 +332,12 @@ fn the_program_has_no_way_to_the_web() {
         "rbxcloud",
         "roblox_install",
     ] {
-        assert!(
-            !packages.contains(format!("{library}\"").as_str()),
-            "{library}"
-        );
+        assert!(!known.contains(library), "{library} goes to the web");
     }
     let mut sources = Vec::new();
-    for part in ["adapters", "core", "sdk", "toolkit"] {
-        files(&root.join(part), ".rs", &mut sources);
-        files(&root.join(part), ".luau", &mut sources);
+    for part in parts() {
+        files(&part, ".rs", &mut sources);
+        files(&part, ".luau", &mut sources);
     }
     assert!(sources.len() > 50, "{}", sources.len());
     for path in sources {

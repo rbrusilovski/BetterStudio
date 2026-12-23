@@ -247,7 +247,8 @@ pub(crate) fn compare(
             None => c.place(&at, ["position", "rotation"], &node.pivot, seen.pivot),
             Some(part) => {
                 c.part(plan, &at, part, seen, looks.get(&found).copied());
-                c.solid(&at, solid.get(&found).copied());
+                let named = c.differences.len() > before;
+                c.solid(&at, solid.get(&found).copied(), named);
                 origin = seen.frame.zip(seen.offset).map(|(frame, offset)| {
                     let offset = Frame::from_components(&offset).position;
                     Frame::from_components(&frame).point(offset)
@@ -519,7 +520,8 @@ impl Comparison {
         }
     }
 
-    fn solid(&mut self, at: &Place<'_>, solid: Option<bool>) {
+    /// `named` says whether something else about this part differs already.
+    fn solid(&mut self, at: &Place<'_>, solid: Option<bool>, named: bool) {
         self.expect(Aspect::Collision);
         match solid {
             Some(true) => {}
@@ -533,8 +535,18 @@ impl Comparison {
                     nothing,
                 );
             }
-            // It is somewhere else, or empty, which is a difference already.
-            None => self.unread(Aspect::Collision),
+            None => {
+                self.unread(Aspect::Collision);
+                if !named {
+                    self.differences.push(Difference {
+                        object: at.name.to_string(),
+                        index: at.index,
+                        what: "solid".into(),
+                        expected: json!("a ray hits it"),
+                        found: json!("not tested"),
+                    });
+                }
+            }
         }
     }
 }
@@ -553,4 +565,28 @@ fn bytes_of_hex(text: &str) -> Option<Vec<u8>> {
         .iter()
         .map(|two| u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Studio answered without this part's ray: that is never a match, and never "0 differences".
+    #[test]
+    fn a_part_that_wasnt_tested_is_named() {
+        let at = Place {
+            name: "Lid",
+            index: 3,
+        };
+        for named in [false, true] {
+            let mut c = Comparison::default();
+            c.tally.insert(Aspect::Collision, Tally::default());
+            c.solid(&at, None, named);
+            let said: Vec<_> = (c.differences.iter())
+                .map(|d| (d.object.as_str(), d.index, d.what.as_str()))
+                .collect();
+            let once = [("Lid", 3, "solid")];
+            assert_eq!(said, &once[usize::from(named)..]);
+        }
+    }
 }
