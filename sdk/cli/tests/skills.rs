@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use betterstudio_protocol::AccessLevel;
+use betterstudio_toolkit::blender::{choice_file, write_choice};
 use serde_json::{Value, json};
 use support::*;
 use tempfile::TempDir;
@@ -58,6 +59,9 @@ impl World {
 #[test]
 fn a_skill_is_installed_listed_inspected_and_removed() {
     let world = World::new();
+    // The person chose a Blender that is gone, so one that is installed on this computer doesn't count.
+    let home = world.dir.path().join("home");
+    write_choice(&choice_file(&home), &home.join("gone")).unwrap();
     let daemon = Foreground::start(&world.env);
     let run = world.cli(&["skills", "list"]);
     assert_eq!(run.code, 0, "{run:?}");
@@ -87,8 +91,7 @@ fn a_skill_is_installed_listed_inspected_and_removed() {
         "| It calls itself: preview",
         "Says it needs: blender",
         "Conflicts with: other-fixture",
-        "Tools it may run: mesh.inspect (tested with version 1, 2; this skill can't run it \
-         here), studio.look (tested with version 1; this skill can't run it here, optional)",
+        "Tools it may run: mesh.inspect (tested with version 1, 2; version 1 here), studio.look (tested with version 1; this skill can't run it here, optional)",
         "Needs the skills: small-fixture (0.1.0 or later, earlier than 0.2.0, optional)",
         "| Source: ",
     ] {

@@ -30,7 +30,7 @@
 
 mod answer;
 mod blend_files;
-mod blender;
+pub(crate) mod blender;
 mod input;
 pub mod mesh_inspect;
 pub mod mesh_report;

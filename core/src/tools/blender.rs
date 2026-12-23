@@ -12,13 +12,13 @@ use super::{ToolRun, ended_early, failure};
 use crate::paths::display_path;
 
 /// What a tool that runs Blender says it needs.
-pub(super) const BLENDER: (&str, &str) = (
+pub(crate) const BLENDER: (&str, &str) = (
     "blender",
     "Blender 5.2 or later. The person installs or picks it (`betterstudio blender use`).",
 );
 
 /// How to put a missing or unsuitable Blender right, for the person.
-const FIX: &str = "Ask the person to install Blender 5.2 or later from https://www.blender.org, or, \
+const FIX: &str = "ask the person to install Blender 5.2 or later from https://www.blender.org, or, \
                    if it isn't in the usual place, to run `betterstudio blender use <program>` in a \
                    terminal";
 
@@ -40,6 +40,12 @@ impl Default for Blenders {
     }
 }
 
+/// What to do if no Blender is here, for a skill that needs one. It starts no program, so one that turns
+/// out to be too old is only refused when a tool runs.
+pub(crate) fn missing() -> Option<String> {
+    (!Blenders::default().is_one_here()).then(|| FIX.into())
+}
+
 /// A Blender the tools can work with.
 #[derive(Debug)]
 pub(super) struct Found {
@@ -48,6 +54,15 @@ pub(super) struct Found {
 }
 
 impl Blenders {
+    /// Whether the person's choice, or else any in the usual places, is there.
+    fn is_one_here(&self) -> bool {
+        match self.choice.as_deref().map(blender::read_choice) {
+            Some(Err(_)) => false,
+            Some(Ok(Some(chosen))) => chosen.is_file(),
+            Some(Ok(None)) | None => !(self.installed)().is_empty(),
+        }
+    }
+
     /// The Blender to run: the one the person chose, or else the newest installed one. It is looked
     /// for, and asked its version, at every run, so an update counts at once.
     pub(super) fn find(&self, run: &ToolRun<'_>) -> Result<Found, OperationError> {
@@ -150,7 +165,31 @@ fn ask_version(run: &ToolRun<'_>, program: &Path) -> Result<Option<Version>, Ope
 fn unavailable(reason: &str, what: &str) -> OperationError {
     failure(
         ErrorCode::CapabilityUnavailable,
-        format!("{what}. {FIX}"),
+        format!("{what}: {FIX}"),
         json!({ "reason": reason }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blender_is_here_if_the_chosen_one_is_or_else_any_installed_one() {
+        let home = tempfile::tempdir().unwrap();
+        let (choice, program) = (home.path().join("choice"), home.path().join("blender"));
+        let is_here = |installed| {
+            let choice = Some(choice.clone());
+            Blenders { choice, installed }.is_one_here()
+        };
+        let (none, one): (fn() -> _, fn() -> _) = (Vec::new, || vec!["blender".into()]);
+        assert!(!is_here(none) && is_here(one));
+        // Another one isn't run in place of the person's choice.
+        blender::write_choice(&choice, &program).unwrap();
+        assert!(!is_here(one));
+        fs::write(&program, "").unwrap();
+        assert!(is_here(none));
+        fs::write(&choice, "{").unwrap();
+        assert!(!is_here(one));
+    }
 }
