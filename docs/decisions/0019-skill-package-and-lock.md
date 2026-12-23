@@ -1,6 +1,6 @@
 # 0019. The skill package format and the project's lock file
 
-- **Status:** proposed
+- **Status:** accepted (by Rik, 2026-12-23)
 - **Date:** 2026-12-23
 - **Proposed by:** Rik's agent
 - **Roadmap IDs:** 2B (every later skill relies on it)
