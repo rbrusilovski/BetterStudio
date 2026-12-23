@@ -19,6 +19,7 @@
 //! - [`write`]: `studio.set_properties` (0007 rules 9–11).
 //! - [`playtest`]: `studio.run_tests`, a fixture place's unit tests in a playtest (decision 0013).
 //! - [`capture`]: `studio.capture`, a picture of the 3D view and where it was taken from.
+//! - [`rig`]: `rig.inspect`, what can make an instance a rig, read for the toolkit to judge.
 //! - [`scripts`]: script readback for script sync (0009 rule 7).
 //! - [`luau`]: the write template and its parameters, the only route from input to Luau (0007
 //!   rule 10).
@@ -42,6 +43,7 @@ pub mod probe;
 pub mod read;
 mod recover;
 pub mod revisions;
+pub mod rig;
 pub mod scripts;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
@@ -102,6 +104,12 @@ impl StudioAdapter {
     /// or `BETTERSTUDIO_STUDIO_MCP`.
     pub fn from_env() -> Self {
         Self::new(ConnectionConfig::new(connection::launch::plan_from_env()))
+    }
+
+    /// The process IDs of Studio's MCP servers that BetterStudio no longer uses and that should have
+    /// exited by now, but haven't ([`Connection::slow_to_exit`]).
+    pub fn servers_slow_to_exit(&self) -> Vec<u32> {
+        self.connection.slow_to_exit()
     }
 
     /// The connection to Studio's MCP server. Crate-private: nothing outside the adapter may

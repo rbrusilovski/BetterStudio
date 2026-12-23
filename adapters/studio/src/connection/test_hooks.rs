@@ -1,7 +1,8 @@
 //! The connection's test-only hooks, behind [`crate::test_support`]: kill the running server by
-//! its handle, and cut one call off once its request is written (roadmap 1.7 plan, Phase 2.1's
-//! diagnostic, D1, D4 and D5). Compiled only with the `test-support` feature, which only this
-//! crate's dev-dependency on itself turns on, so the daemon binary never contains them.
+//! its handle, cut one call off once its request is written (roadmap 1.7 plan, Phase 2.1's
+//! diagnostic, D1, D4 and D5), and have stopped servers take their time to exit. Compiled only
+//! with the `test-support` feature, which only this crate's dev-dependency on itself turns on, so
+//! the daemon binary never contains them.
 
 #![cfg(feature = "test-support")]
 
@@ -44,6 +45,8 @@ pub(super) struct Hooks {
     cut: Mutex<Option<(StudioTool, Duration)>>,
     /// What the last cut did.
     last: Mutex<Option<CutReport>>,
+    /// How much longer a server that is stopped runs before it is killed.
+    linger: Mutex<Duration>,
 }
 
 impl Default for Hooks {
@@ -52,6 +55,7 @@ impl Default for Hooks {
             written: watch::Sender::new(0),
             cut: Mutex::new(None),
             last: Mutex::new(None),
+            linger: Mutex::default(),
         }
     }
 }
@@ -81,6 +85,14 @@ impl Hooks {
 
     pub(super) fn last(&self) -> Option<CutReport> {
         self.last.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(super) fn linger(&self, time: Duration) {
+        *self.linger.lock().unwrap_or_else(|e| e.into_inner()) = time;
+    }
+
+    pub(super) fn lingers(&self) -> Duration {
+        *self.linger.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(super) fn subscribe(&self) -> watch::Receiver<u64> {

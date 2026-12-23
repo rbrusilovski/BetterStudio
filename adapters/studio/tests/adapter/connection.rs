@@ -4,14 +4,14 @@ use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::StudioTool;
 use betterstudio_adapter_studio::connection::{
-    CallError, Connection, ConnectionConfig, LaunchCommand, LaunchPlan, Stage,
+    CallError, Connection, ConnectionConfig, LaunchCommand, LaunchPlan, Stage, deadline,
 };
 use betterstudio_adapter_studio::errors::from_call_error;
-use betterstudio_adapter_studio::test_support::call;
+use betterstudio_adapter_studio::test_support::{self, call, cut_next_call, linger};
 use betterstudio_protocol::ErrorCode;
 use serde_json::Map;
 
-use crate::support::{LogDir, fake_args, fake_bin};
+use crate::support::{LogDir, adapter, fake_args, fake_bin};
 
 pub fn connection(scenario: &str, log: &LogDir) -> Connection {
     let mut config = ConnectionConfig::new(LaunchPlan::Command(
@@ -231,7 +231,6 @@ async fn a_request_waiting_for_a_server_to_start_keeps_its_deadline() {
     // 3 s; another operation with 1.5 s left (and 1 s kept for a request) waits for it only 0.5 s,
     // then answers NoTimeLeft without sending anything, long before the server is up. (A call
     // holds nobody up: `side_by_side.rs`.)
-    use betterstudio_adapter_studio::connection::deadline;
     let log = LogDir::new();
     let mut config = ConnectionConfig::new(LaunchPlan::Command(
         LaunchCommand::program(fake_bin()).with_args(fake_args("slow_start_ms=3000", &log)),
@@ -306,4 +305,102 @@ async fn a_request_waiting_for_a_server_to_start_keeps_its_deadline() {
     assert!(!reply.is_error);
     assert_eq!(log.count("tools/call list_roblox_studios"), 2);
     assert!(c.shutdown().await.exited);
+}
+
+/// Waits until `pid` has gone and `c` knows it.
+async fn gone(c: &Connection, log: &LogDir, pid: u32) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while log.runs(pid) || c.slow_to_exit().contains(&pid) {
+        assert!(Instant::now() < until, "server {pid} is still running");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_server_slow_to_exit_makes_no_answer_late_and_counts_until_it_has_gone() {
+    // Decision 0010 rule 16: the call has 1.5 s, and the server it gives up on runs for 4 s more.
+    // The answer doesn't wait for that, and nor does the next call, on a new server.
+    let log = LogDir::new();
+    let c = connection("hang", &log);
+    c.server_info().await.unwrap();
+    let pid = c.pid().await.unwrap();
+    linger(&c, Duration::from_secs(4));
+    let started = Instant::now();
+    let err = deadline::within(started + Duration::from_millis(1500), list(&c)).await;
+    let took = started.elapsed();
+    assert!(matches!(err, Err(CallError::Timeout { .. })), "{err:?}");
+    assert!(took < Duration::from_millis(2500), "took {took:?}");
+    assert!(log.runs(pid), "it is still running");
+    assert_eq!(c.slow_to_exit(), [pid], "and counts as running");
+    c.server_info().await.unwrap();
+    assert_eq!(c.starts(), 2);
+    gone(&c, &log, pid).await;
+    let report = c.shutdown().await;
+    assert!(report.exited && report.left_running.is_empty());
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn a_server_that_never_starts_up_and_is_slow_to_exit_makes_no_answer_late() {
+    for (scenario, asked) in [
+        ("slow_start_ms=60000", Stage::Initialize),
+        ("never_answer=*:tools/list", Stage::ListTools),
+    ] {
+        let log = LogDir::new();
+        let c = connection(scenario, &log);
+        linger(&c, Duration::from_secs(4));
+        let started = Instant::now();
+        let end = started + Duration::from_secs(3);
+        let err = deadline::within(end, list(&c)).await.unwrap_err();
+        let took = started.elapsed();
+        assert!(
+            matches!(&err, CallError::Timeout { stage, .. } if *stage == asked),
+            "{err:?}"
+        );
+        assert!(took < Duration::from_secs(4), "{scenario} took {took:?}");
+        let pid = log.pids()[0];
+        assert!(log.runs(pid), "it is still running");
+        assert_eq!(c.slow_to_exit(), [pid]);
+        gone(&c, &log, pid).await;
+    }
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_a_server_slow_to_exit_and_names_one_that_doesnt() {
+    for (lingers, left) in [(3, false), (60, true)] {
+        let log = LogDir::new();
+        let c = connection("hang", &log);
+        c.server_info().await.unwrap();
+        let pid = c.pid().await.unwrap();
+        linger(&c, Duration::from_secs(lingers));
+        let end = Instant::now() + Duration::from_millis(1500);
+        deadline::within(end, list(&c)).await.unwrap_err();
+        let started = Instant::now();
+        let report = c.shutdown().await;
+        assert!(started.elapsed() < Duration::from_secs(8));
+        assert_eq!(log.runs(pid), left);
+        assert_eq!(report.left_running, if left { vec![pid] } else { vec![] });
+    }
+}
+
+#[tokio::test]
+async fn shutdown_gives_the_live_server_and_the_earlier_ones_the_same_time() {
+    // One server is still going after it was given up on, and the live one ignores its stdin
+    // closing for the 5 s it gets: together they take no longer than the live one alone.
+    let log = LogDir::new();
+    let a = adapter("ignore_stdin_close", &log);
+    let c = test_support::connection(&a);
+    c.server_info().await.unwrap();
+    linger(c, Duration::from_secs(60));
+    let pid = c.pid().await.unwrap();
+    cut_next_call(&a, StudioTool::ListRobloxStudios, Duration::ZERO);
+    let end = Instant::now() + Duration::from_millis(1500);
+    deadline::within(end, list(c)).await.unwrap_err();
+    c.server_info().await.unwrap();
+    let started = Instant::now();
+    let report = c.shutdown().await;
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(8), "took {took:?}");
+    assert!(report.killed && report.exited);
+    assert_eq!(report.left_running, [pid]);
 }
