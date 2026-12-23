@@ -9,6 +9,7 @@
 compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
 
 pub mod args;
+pub mod blender;
 pub mod connect;
 pub mod daemon;
 pub mod doctor;
@@ -29,13 +30,17 @@ use clap::Parser;
 use clap::error::ErrorKind;
 
 use crate::args::{
-    Cli, Command, DaemonCommand, EvidenceCommand, KnowledgeCommand, OpCommand, SkillsCommand,
-    SyncCommand, ToolCommand,
+    BlenderCommand, Cli, Command, DaemonCommand, EvidenceCommand, KnowledgeCommand, OpCommand,
+    SkillsCommand, SyncCommand, ToolCommand,
 };
 use crate::output::Output;
 
 /// Parses the command line, runs the command and returns its exit code (decision 0008 rule 6).
 pub fn main() -> ExitCode {
+    // The daemon starts its own program again to read files with.
+    if let Some(code) = betterstudio_core::tools::read_if_asked() {
+        return code;
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(err) => return usage_error(&err),
@@ -81,6 +86,7 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Daemon(DaemonCommand::Start) => daemon::start(out).await,
         Command::Daemon(DaemonCommand::Stop) => daemon::stop(out).await,
         Command::Daemon(DaemonCommand::Status) => daemon::status(out).await,
+        Command::Blender(BlenderCommand::Use(args)) => blender::choose(out, &args),
         Command::Op(OpCommand::List) => op::list(out).await,
         Command::Op(OpCommand::Describe(args)) => op::describe(out, args).await,
         Command::Op(OpCommand::Run(args)) => op::run(out, args).await,

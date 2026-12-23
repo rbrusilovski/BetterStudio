@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use betterstudio_core::project::{InitOptions, Project};
 use betterstudio_protocol::channel::ADDRESS_ENV;
 use betterstudio_protocol::{AccessLevel, OperationResult, StudioChoice};
+use betterstudio_toolkit::blender::{choice_file, write_choice};
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -1039,8 +1040,8 @@ pub fn normalize_envelope(operation: &str, mut envelope: Value) -> Value {
 }
 
 /// A folder of the skill fixtures, as if BetterStudio came with them, and a home folder of the
-/// test's own, so no test sees or changes the person's approvals. Returns the folder that holds
-/// both, which must outlive the daemon.
+/// test's own ([`home_without_blender`]), so no test sees or changes the person's approvals. Returns
+/// the folder that holds both, which must outlive the daemon.
 pub fn skills_of_our_own(env: &mut Env) -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/skills");
@@ -1048,11 +1049,17 @@ pub fn skills_of_our_own(env: &mut Env) -> TempDir {
         copy_folder(&fixtures.join(name), &dir.path().join("skills").join(name));
     }
     let home = dir.path().join("home");
-    std::fs::create_dir(&home).unwrap();
+    home_without_blender(&home);
     env.set("BETTERSTUDIO_TEST_SKILLS", dir.path().join("skills"));
     env.set("HOME", &home);
     env.set("USERPROFILE", &home);
     dir
+}
+
+/// Makes a home folder that holds only the person's choice of a Blender that is gone. So a test gives
+/// the same on a computer with Blender as on one without.
+pub fn home_without_blender(home: &Path) {
+    write_choice(&choice_file(home), &home.join("gone")).unwrap();
 }
 
 /// Copies a folder with all in it.

@@ -4,7 +4,9 @@ What BetterStudio's production tools share (spec §13.3, §19, §20; roadmap 2A)
 
 So far it holds:
 
-- `process::run`, in this folder's own crate: runs another program with a time limit and stops everything that program started.
+- `process::run`, in this folder's own crate: runs another program with a limit on its time and memory, and stops everything that program started.
+- `blend`, in the same crate: reads `.blend` files itself, and makes the clean copies that Blender is given.
+- `blender`, in the same crate: finds Blender and runs BetterStudio's own scripts in it.
 - `picture`, in the same crate: opens a PNG or JPEG all the way, refuses a damaged one, and tells one flat colour from a picture that shows something.
 - `rig`, in the same crate: says what a rig's joints connect and which faults it has, from a plain list of its parts.
 - [`model-file/`](model-file/README.md): reads a `.glb` model file into plain data, and lists what Studio can't take (roadmap 2E).
@@ -26,6 +28,64 @@ betterstudio tool run <name> --input '{...}' --json
 Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. The text of `tools` has only the first sentence of each tool's `description`, and says once for all of them what they change, take and need: **make that first sentence say what the tool is for.** It also says that none costs money, so change that (`sdk/cli/src/mcp/tools.rs`) with the first tool that does. Both ways ask the same daemon and get the same answer. A tool that changes something needs `--write`, and over MCP it is in the family for what it changes, such as `scene_change`, so that `tools` stays read-only.
 
 ## The tools
+
+### `mesh.inspect`
+
+Says what is in a `.blend` file: its objects and how they are nested, and each mesh's bounds, face count, materials and UV maps, with the units and axes the numbers are in. It names the object for each fault it finds: faces with no area, edges shared by more than two faces, missing UVs, a missing picture and a negative scale. It needs Blender 5.2 or later, reads files up to 200 MB and may work for 120 s. At its limit it has 5 s to stop its programs and say so.
+
+```sh
+betterstudio tool run mesh.inspect --input '{"file":"assets/crate.blend"}' --json
+```
+
+What it doesn't do:
+
+- **Rigs, animation and what modifiers make.** Meshes are described as they are before modifiers. Copies made by collection instances aren't looked into. An object's `not_inspected` says what is left out of it.
+- **Say for certain where everything is.** An object is where Blender shows it on the frame the file was saved at, hidden or not. If its place depends on something the clean copy below doesn't have, `not_inspected` says so, also for whatever follows that object and when that something is in a linked file. These are: a physics simulation, a script, a driver's formula (such as `var * 2` or `frame / 4`), unless it only names the driver's one variable, NLA tracks, a path, a bone that bends, a group of points, a final shape that isn't the mesh's own, a custom property, some constraints, and an animation with a change that isn't read, or of a setting instead of a number. It is said with some to spare: such an object can also be where the answer has it.
+- **Open pictures.** It checks only that a picture's file is there, and only for the pictures in the image and environment nodes of the materials on the inspected objects, in node groups too. Pictures anywhere else, such as in a Displace modifier's texture, a brush or the world, aren't checked. A picture whose path leads out of the project is reported as `outside_project`, whether it exists or not, and never opened, although finding out where the path leads can ask the system about it. One exception: if a link inside the project leads out of it, the status is `outside_project` when there is something at its end and `missing` when there is nothing, so the answer does tell which. Of a row of pictures only the one its path names is looked for, and if that isn't there the status is `not_checked`.
+- **Follow links out of the project.** A file that links to another `.blend` outside the project folder, or on a network share, is refused (`path_outside_project`), and that file is never opened. The message names the file that has the link, and says to move the linked file into the project or to pack all links into `file`. What is packed in `file` is used wherever it is linked, also by a linked file, as in Blender; what a linked file has packed itself isn't looked at, as in Blender. If all that is used from it is packed in this file, as Blender 5.2 does for Shade Auto Smooth and can do with assets, there is nothing to follow and it isn't refused. A linked file that isn't there gives a warning that names it. One that can't be read is refused by name.
+- **Describe any number of things.** A file with too much in it is refused, and what was asked for can be made smaller: an answer over 64 MB is `bad_value`, and `details.names` leads to a file with the names of all objects, to choose from. More than about 8 MB of paths to pictures (some 60,000 pictures) is `too_many_pictures`.
+- **Read every old file.** One saved by a Blender from before 2.80, on a big-endian computer or by a 32-bit Blender is refused with what to do.
+
+**Blender never opens the file, only a clean copy.** Just opening a `.blend` can make Blender write and delete whole folders that a simulation in it names, and read files anywhere, with scripts turned off too. So BetterStudio reads the file itself (`blend`, in Rust) and writes a copy into the run's private folder. It holds only the fields on a list (`KEPT` in `src/blend/clean.rs`), and zeros for the rest: the points, edges, faces and UV maps of meshes, and what places an object, such as its parent, bones, constraints and animation curves. There is no path in it except to the other clean copies, and no script, simulation, cache, modifier, picture, font or sound.
+
+**No Python from the file runs.** Turning scripts off isn't enough for that: Blender still gives a driver's formula to a restricted Python when its own small calculator can't work it out. So the copy never holds a formula, not even a simple one. Where a formula only names the driver's one variable, the copy has the average of all variables instead, which is the same. Any other is left out, and what it moves is marked in `not_inspected`. Whatever else is wrong with a file, there is no text in the copy that Blender could take for Python.
+
+A `.blend` also describes its own fields, and Blender reads that its own way: a field with another type, length or number of stars than its own is converted, cut off or taken for one that isn't there. BetterStudio doesn't try to know how. Each field it reads or keeps has to be written exactly as some Blender from 2.80 to 5.3 writes it, and a file in which one isn't is refused (`unsupported_file`). `src/blend/shapes.rs` has the list, made from what the last release of each of those 25 Blenders says of itself. The description in the copy is put together from what was read, so Blender can't read another one.
+
+Every link between the parts that are kept has to lead to a part of the right kind that is in the copy, and every stored number that chooses between things has to be one that Blender knows. A file in which one doesn't fit is refused. An animation or a driver could still set such a number to anything, so those that don't set one of the plain numbers on another list (`src/blend/paths.rs`) are switched off in the copy. Materials, pictures and modifiers are read by `blend` as well.
+
+What a later Blender adds isn't on the lists, so it isn't in the copy either. A file saved by one newer than the lists were checked against (`NEWEST_KNOWN`, now 5.3) gives a warning, and is refused if that Blender changed a field that is read here. Then the new way has to be added to `shapes.rs`.
+
+Blender also starts with its factory settings and with scripts turned off. The one script it runs is BetterStudio's own. The file itself is never changed. Names and other text in it are data.
+
+**What a file can use is limited from outside.** A small file can be made to need all the memory or time there is, also in BetterStudio's own reading. So the daemon never reads a `.blend` itself. It checks the paths, copies the files into a private folder and starts its own program a second time, only to read them (`core/src/tools/reader.rs`). That reader and Blender are both programs that the daemon can kill at any moment, so nothing in a file can outlast the time limit or a cancel, and if one breaks down only its own run fails:
+
+| | Most memory | When it uses more |
+|---|---|---|
+| The reader | 2 GB | `invalid_request`, `too_much_memory` |
+| Blender | 8 GB | `invalid_request`, `too_much_memory` |
+| All that tools run at once, together | half of the computer's memory | the one that uses the most is stopped: `internal`, `tools_use_too_much_memory`, `retriable`. If that one is over it by itself, `too_much_memory` as above |
+
+`details.limit_bytes` of `too_much_memory` says which limit it was, and the message what to leave out. Memory is looked at every 10 ms, so a program can go over its limit for a moment. On Windows the system also refuses it any more at a quarter above the limit, and the program can then break down instead.
+
+A reader that breaks down gives `reader_failed`, and one that can't be started `reader_not_started`. A program that something else ended, such as Linux when memory runs out, gives `program_killed`, `retriable`, also if it was only asked its version: that says nothing against the file. On Windows the two can't be told apart, so there it counts as the program's own failure.
+
+A file is also refused (`too_large`) if it holds over 2 GB unpacked, over 4,000,000 parts, or a part over 256 MB that has to be looked through. Blender's result may take 128 MB, twice the largest answer.
+
+**Disk space has no guard, only a sum.** The copies for one run may take 4 GB together, counting the file and all it links to, but what is being written when that is reached comes on top. Allow about 8 GB of free space in the temporary folder for a run at its worst; an ordinary one needs a few times the size of its files. If the disk is full, the run fails (`no_private_copy`, or `program_failed` if it was Blender that couldn't write). Where the temporary folder is kept in memory, as on some Linuxes, the copies use memory that the limits above don't count.
+
+**What this can't stop:** a mistake in Blender's own code. A file made for it could still try to break Blender with nothing but meshes, objects and animation curves whose parts all fit together. Blender would then run whatever the file wants, with the rights of the person whose computer it is. Blender isn't in a sandbox yet; that is a later stage. Until then, treat a `.blend` from a stranger with the care you would take before opening it yourself.
+
+**Which Blender runs** is the choice of the person at the computer, never of the input, a project file or an environment variable:
+
+1. The one chosen with `betterstudio blender use <program>`. That is kept in `.betterstudio/blender.json` in the person's home folder, and applies to every project. The command works only in a terminal and asks first.
+2. Otherwise the newest one in the usual place: `C:\Program Files\Blender Foundation\` on Windows, `/Applications` on macOS, and `/opt`, `/usr/bin` and `/usr/local/bin` on Linux.
+
+A Blender, or a saved choice, inside the project folder is refused. `details.reason` says what is wrong: `program_missing`, `not_blender`, `blender_too_old`, `blender_in_project`, `blender_choice_unreadable`, or `blender_too_old_for_file` when the file, or one it links to, was saved by a newer Blender. Each message says how to fix it. The other tools don't need Blender.
+
+A Blender that breaks down gives `blender_crashed`. Running the same file again won't help then.
+
+The copies are in private folders, `betterstudio-…` in the system's temporary folder, which only the person's own account can open. On Windows that is because the temporary folder is theirs. They go when the run ends. They stay if the daemon itself is killed or breaks down during a run, or if it is told to stop and a run doesn't end within the time it waits. Nothing removes those later: delete `betterstudio-…` folders there when no daemon runs.
 
 ### `asset.import` and `asset.check`
 
@@ -128,13 +188,13 @@ A program can tell without reading a message. The answer has one of two shapes, 
 | Finished | `succeeded` | none | 0 |
 | Timed out: it wasn't finished at its limit | `failed` | `timeout` | 1 |
 | Cancelled: it was stopped before it finished, or before it started | `failed`, or none if the MCP server hadn't sent it yet | `cancelled` (`cancel_requested`, or `daemon_stopping` with `retriable: true`) | 1 |
-| The tool broke | `failed` | `internal` (`program_failed`, `too_much_output`, `result_lost`, `program_not_started`, `not_saved`, …) | 1 |
+| The tool broke | `failed` | `internal` (`program_failed`, `program_killed`, `too_much_output`, `too_much_memory`, `result_lost`, `program_not_started`, `not_saved`, …) | 1 |
 | Refused: it can't be done as asked, or not here or now | `failed` or none | `invalid_request`, `path_outside_project`, `permission_denied`, `approval_required`, `capability_unavailable`, `unknown_operation`, `unsupported_version` | 2, 5 or 7 |
 | Not known: the answer never came, for example because the daemon died | `failed` or none | anything else, such as `not_connected`, or `internal` without a status | 3, or another |
 
 A run whose ending isn't known was **not** refused: it may have been under way. A read-only tool can simply be run again. After one that changes something, such as `asset.import`, first read what is really there, with `asset.check`. A code this table doesn't name belongs in that last row, never with the refusals. A refusal, in either shape, comes back the same until something is corrected or changes. MCP itself answers a call that names no such tool or leaves out `operation` with a protocol error, which is a refusal too.
 
-A refusal of one input field names it in the message and in `details.field`. Other refusals have no `details.field`: a program that isn't installed (`program_missing`), or eight tools already running (`too_many_runs`, with `retriable: true`). A tool that waits for its turn in a Studio counts as one of the eight, so eight waiting imports hold up every other tool until one ends or is cancelled.
+A refusal of one input field names it in the message and in `details.field`. Other refusals have no `details.field`: a program that isn't installed (`program_missing`), eight tools already running (`too_many_runs`, with `retriable: true`), or four earlier runs in this project that never ended (`runs_never_ended`, the same). A tool that waits for its turn in a Studio counts as one of the eight, so eight waiting imports hold up every other tool until one ends or is cancelled.
 
 A result with `cancelled` says `envelope_version` 2, and every other one 1 ([decision 0017](../docs/decisions/0017-cancelling-a-tool.md)).
 
@@ -157,9 +217,20 @@ Only tools can be cancelled. Any other operation runs to its end, because it may
 `output` holds one of two things:
 
 - `answer`: the answer itself.
-- `saved`: the `path` (from the project folder), `bytes` and `sha256` of a JSON file with the whole answer, when the result would be over 32 KB (32,768 bytes). It is in `.betterstudio/answers/`. The same answer always gives the same file. One over 64 MB isn't saved, and the run fails (`not_saved`). Nothing removes old ones yet.
+- `saved`: the `path` (from the project folder), `bytes` and `sha256` of a JSON file with the whole answer, when the result would be over 32 KB (32,768 bytes). It is in `.betterstudio/answers/`. The same answer always gives the same file. One over 64 MB isn't saved, and the run fails (`not_saved`). Nothing removes old ones yet, and an agent that asks for many different big answers can fill the disk with them.
+
+`reused: true` beside it means that nothing ran: this is the first answer to the same question. It is left out otherwise.
 
 The limit is on the result, as `--json` prints it. An MCP result carries it twice, as `structuredContent` and as text, each within the limit.
+
+## When an answer is given again
+
+`core/src/tools/reuse.rs` keeps a tool's answers. One is given again only if all of this is the same: the input and the file it leads to, the tool's version, the project, the program and its version, and the content (SHA-256) of every file the answer came from. That includes files the `.blend` links to, and whether each picture is there. All of it is read again each time, so a changed date alone doesn't matter, and a changed file is never missed.
+
+- A file that changes while it is read gives no answer (`file_changed`, `retriable`), and nothing is kept.
+- An answer that depends on a file that couldn't be read whole isn't kept. `mesh.inspect` gives Blender no path to any other file, so its answer can't depend on one it doesn't know of, such as a simulation's cache.
+- Answers are kept in the daemon's memory, at most 64 of them and 64 MB. They go when it stops. They aren't read from the project folder, because files there can come from anyone.
+- An answer read from Studio must never be kept: a place can change without any file changing.
 
 ## Adding a tool
 
@@ -176,16 +247,18 @@ The rest is done for it: the input is checked against the schema the tool publis
 What the tool must do itself:
 
 - **Choose the program.** Which program runs comes from the person's own setup or the code, never from the input or a project file. Pass the input as arguments or a file, never through a shell. An argument that starts with `-` can be read as an option.
-- **Run it with `ToolRun::program`**, not `Command::spawn`: only then is it stopped.
+- **Run it with `ToolRun::program`**, not `Command::spawn`: only then is it stopped, at the time limit, on a cancel, or at 8 GB of memory.
+- **Never read a complicated file in the daemon.** A file that was made for it can take all the memory or never end, and the daemon with it. Read it in the reader (`core/src/tools/reader.rs`), which can be killed.
 - **Give it what it needs.** Of the daemon's environment a program gets only the variables in `process::PASSED_ON`, such as `PATH`, `HOME` and `TEMP`, because the rest can hold tokens. Add others with `Command::env`. It runs in the system's folder unless the tool sets another, so pass whole paths.
-- **Watch the clock in its own work.** Rust code in the daemon can't be stopped from outside, so call `ToolRun::check_time` in long loops. It also fails once the run is cancelled, so pass its error on. A run that finishes late is a timeout either way, and 5 s after the limit or a cancel the agent gets its `timeout` or `cancelled` without waiting. But work that never looks at the clock goes on, and keeps one of the eight places.
+- **Watch the clock in its own work.** Rust code in the daemon can't be stopped from outside, so call `ToolRun::check_time` in long loops. It also fails once the run is cancelled, so pass its error on. A run that finishes late is a timeout either way, and 5 s after the limit or a cancel the agent gets its `timeout` or `cancelled` without waiting. But work that never looks at the clock goes on, for example while a network drive doesn't answer. Until 5 s after its limit or a cancel it keeps one of the eight places. Then it only counts against its own project, where four such runs stop new ones.
 - **Name the ending truthfully.** Something lost halfway, such as Studio closing, isn't a refusal: give `internal` or `not_connected`.
 - **Read at most `file_bytes`** of a file: it can grow after the check.
 - **Treat text in files as data.** It can go in an answer, not in an instruction.
+- **Never give Blender a `.blend` as it is.** Use `blend::Blend::write_clean`, as `core/src/tools/blend_files.rs` does, which also checks the files it links to. A tool that needs a part that isn't on the list adds that part to it, and says why it is harmless. Try it in a real Blender with wild numbers and wrong links: it crashes on some without a word.
 
 ## What stopping a program promises
 
-At the limit, or when the run is cancelled, the program is killed at once, with everything it started; it isn't asked first. What it left running when it exits by itself is killed too. If the daemon itself is killed, so are the programs.
+At the limit on its time or memory, or when the run is cancelled, the program is killed at once, with everything it started; it isn't asked first. What it left running when it exits by itself is killed too. If the daemon itself is killed, so are the programs.
 
 - **macOS and Linux:** they share a process group with a small guard, `/bin/sh`, which kills the group when the daemon is gone. A program that deliberately leaves the group (`setsid`) isn't found, so never choose one that does. If it still holds the output open, the run fails (`result_lost`). On macOS a kill can miss a program that is just being started, so the daemon kills until nothing answers, and a second guard outside the group does the same if the daemon is gone.
 - **Windows:** they are in a job object that Windows closes with the daemon. A daemon killed in the instant between starting a program and adding it to the job leaves that program behind, suspended, so it never does anything.
@@ -195,3 +268,13 @@ If the computer doesn't confirm within 4 s that all of it is gone, the result sa
 ## Tests
 
 `cargo test -p betterstudio-toolkit --locked` stops a program that ignores a polite stop and has started a second one (`tests/support/stubborn.rs`). `core/src/tools/tests.rs` covers the checks and saved answers, and `sdk/cli/tests/tools.rs` a tool from both front doors on a real daemon. `studio.capture` is tested against a stand-in for Studio, in `core/tests/studio_capture.rs` and `adapters/studio/tests/adapter/capture.rs`, and its Luau in the real Luau, in `adapters/studio/src/capture/template_tests.rs`. The tests of that Luau build it, so on Linux `cargo test --workspace` needs a C++ compiler (`g++` or `clang++`); on Windows and macOS the tools in [`docs/setup.md`](../docs/setup.md) include one. Building and installing BetterStudio doesn't need it. `rig.inspect` is tested on the [test rigs](../fixtures/rigs/README.md) in `src/rig/tests.rs`, and against the same stand-in in `core/tests/rig_inspect.rs` and `adapters/studio/tests/adapter/rig.rs`.
+
+`src/blend/tests.rs` tests the clean copies with files that are cut short, broken or made to do harm. No Blender opens those. `blend::made` puts such files together, so none has to be in the repo.
+
+`core/tests/mesh_inspect.rs` tests `mesh.inspect`. The normal run uses a stand-in for Blender. The tests that need the real one are marked `needs a real Blender`; run them after a change to anything here that touches Blender:
+
+```sh
+BETTERSTUDIO_TEST_BLENDER=/path/to/blender cargo test -p betterstudio-core --test mesh_inspect --locked -- --ignored
+```
+
+In PowerShell, set `$env:BETTERSTUDIO_TEST_BLENDER` first. Only the tests read that variable.

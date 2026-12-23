@@ -610,6 +610,14 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             .await;
         assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
 
+        // A tool, refused before it needs what this computer may not have. What a run gives is
+        // compared in `tests/tools.rs`.
+        let outside = Case::new("mesh.inspect", json!({ "file": "../a.blend" }));
+        let got = sides
+            .compare(&outside, false, "outside the project", &mut compared)
+            .await;
+        assert_eq!(got["errors"][0]["code"], "path_outside_project", "{got}");
+
         // Names in the knowledge snapshot (roadmap 2D, check 11): with none, with a made-up one and
         // with that one damaged. `knowledge lookup`, which needs no daemon, gives the same output.
         let lookup = |names: &[&str]| Case::new("knowledge.lookup", json!({ "names": names }));

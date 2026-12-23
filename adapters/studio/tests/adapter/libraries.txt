@@ -119,6 +119,7 @@ rusqlite
 rustc-hash
 rustix
 rustversion
+ruzstd
 schemars
 schemars_derive
 scopeguard

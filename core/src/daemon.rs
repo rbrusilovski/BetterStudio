@@ -50,6 +50,7 @@ const EXIT_GRACE: Duration = Duration::from_secs(1);
 /// `betterstudio skills check` compares a skill's pages with, without a daemon.
 pub fn registry() -> Registry {
     let mut registry = Registry::builtin();
+    registry.add_tool(crate::tools::mesh_inspect::MeshInspect::default());
     registry.add_tool(crate::tools::studio_capture::StudioCapture);
     registry.add_tool(crate::tools::rig_inspect::RigInspect);
     #[cfg(feature = "test-support")]

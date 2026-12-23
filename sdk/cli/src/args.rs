@@ -58,6 +58,7 @@ Commands that change something:
   daemon start           Start the daemon in the background
   daemon stop            Stop the daemon, ending every session
   daemon run             Run the daemon in the foreground
+  blender use <program>  Choose the Blender the tools run, on this computer (asks first)
   sync map <dir> <path>  Declare a Script Sync folder in .betterstudio/sync.json (asks
                          first, or --yes)
   skills install <id>    Install a skill that comes with BetterStudio, or with --folder one
@@ -115,6 +116,9 @@ pub enum Command {
     /// The BetterStudio daemon.
     #[command(subcommand)]
     Daemon(DaemonCommand),
+    /// The Blender that BetterStudio's tools run.
+    #[command(subcommand)]
+    Blender(BlenderCommand),
     /// Operations the daemon offers.
     #[command(subcommand)]
     Op(OpCommand),
@@ -386,6 +390,23 @@ pub enum DaemonCommand {
     /// [read-only] Show whether the daemon is running, its version, sessions and uptime. Never
     /// starts it; exits 3 if it isn't running.
     Status,
+}
+
+/// `blender` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum BlenderCommand {
+    /// [changes something] Choose the Blender the tools run, on this computer and for every project.
+    /// Only a person can: it asks in a terminal, and there is no flag to skip that. It writes
+    /// .betterstudio/blender.json in your home folder; delete that file to go back to the newest
+    /// Blender in the usual place.
+    Use(BlenderUseArgs),
+}
+
+/// `blender use`'s arguments.
+#[derive(Debug, Args)]
+pub struct BlenderUseArgs {
+    /// Blender's program, its folder or, on macOS, its app.
+    pub program: PathBuf,
 }
 
 /// `op` subcommands.

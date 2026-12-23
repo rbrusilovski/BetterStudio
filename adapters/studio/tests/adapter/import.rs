@@ -603,8 +603,13 @@ async fn every_way_a_model_can_differ_is_named() {
         ("force(part, 'MeshContent', other_mesh(1))", &["triangles"]),
         ("force(part, 'MeshContent', nothing)", &["empty"]),
         (
-            "force(part, 'CollisionFidelity', Enum.CollisionFidelity.Hull)",
+            "force(plain, 'CollisionFidelity', Enum.CollisionFidelity.Hull)",
             &["collision"],
+        ),
+        // `part` is flat, and the stand-in gives a flat part no hull.
+        (
+            "force(part, 'CollisionFidelity', Enum.CollisionFidelity.Hull)",
+            &["collision", "solid"],
         ),
         ("part.CanCollide = false", &["collides"]),
         ("part.Anchored = false", &["anchored"]),

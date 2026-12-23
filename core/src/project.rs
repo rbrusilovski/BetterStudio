@@ -282,8 +282,17 @@ fn file_path(folder: &Path) -> PathBuf {
 /// Writes `bytes` to `config/name` through a temporary file in `config` and a rename, so a crash
 /// never leaves half a file; the temporary file is removed if anything fails.
 pub(crate) fn write_via_temp(config: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    write_all_via_temp(config, name, |file| file.write_all(bytes))
+}
+
+/// The same for all that `write` writes, so that it needn't be in memory.
+pub(crate) fn write_all_via_temp(
+    config: &Path,
+    name: &str,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     let temp = config.join(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
-    let written = write_new(&temp, bytes).and_then(|()| fs::rename(&temp, config.join(name)));
+    let written = write_new(&temp, write).and_then(|()| fs::rename(&temp, config.join(name)));
     if written.is_err() {
         let _ = fs::remove_file(&temp);
     }
@@ -291,12 +300,12 @@ pub(crate) fn write_via_temp(config: &Path, name: &str, bytes: &[u8]) -> io::Res
 }
 
 /// Writes a file that must not exist yet, and flushes it to disk.
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write_new(path: &Path, write: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)?;
-    file.write_all(bytes)?;
+    write(&mut file)?;
     file.sync_all()
 }
 
