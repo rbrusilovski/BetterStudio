@@ -16,43 +16,23 @@ use betterstudio_protocol::{
     EvidenceId, EvidenceKind, EvidenceRecord, EvidenceResult, OperationResult, ResourceRef,
     Revision, StaleReason, Status, Tested,
 };
-use betterstudio_verification::{Batch, EvidenceStore, RunningNote, Stored};
+use betterstudio_verification::{Batch, RunningNote};
 use serde_json::{Value, json};
-use support::harness::{Harness, LOGIC_SOURCE, Options, ROUND_TRIP, SCRIPT, SCRIPT_STUDIO, STUDIO};
-
-/// The project's evidence store.
-fn store(h: &Harness) -> EvidenceStore {
-    h.dispatcher.state().evidence(h.session.project().as_ref())
-}
-
-/// The saved record with `id`.
-fn record(h: &Harness, id: &EvidenceId) -> Stored {
-    store(h)
-        .get(id)
-        .unwrap()
-        .unwrap_or_else(|| panic!("no record {id}"))
-}
+use support::harness::{
+    Harness, LOGIC_SOURCE, Options, ROUND_TRIP, SCRIPT, SCRIPT_STUDIO, STUDIO, instance, read,
+    revision_of, scripts, store, stored, world,
+};
 
 /// The one record of the one change in `result`, which must list exactly that ID.
 fn only_record(h: &Harness, result: &OperationResult) -> EvidenceRecord {
     assert_eq!(result.changes.len(), 1, "{result:#?}");
     assert_eq!(result.evidence_ids.len(), 1, "{result:#?}");
     assert_eq!(result.changes[0].evidence_ids, result.evidence_ids);
-    let stored = record(h, &result.evidence_ids[0]);
+    let stored = stored(h, &result.evidence_ids[0]);
     assert!(stored.stale.is_none());
     assert_eq!(stored.record.validate(), Ok(()));
     assert_eq!(stored.record.change.as_ref(), Some(&result.changes[0]));
     stored.record
-}
-
-fn read(h: &Harness, path: &str) -> OperationResult {
-    let (result, _) = h.run("studio.read", json!({ "studio_id": STUDIO, "path": path }));
-    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
-    result
-}
-
-fn revision_of(read: &OperationResult) -> Revision {
-    Revision::parse(read.output.as_ref().unwrap()["revision"].as_str().unwrap()).unwrap()
 }
 
 /// `studio.set_properties` of `properties` on [`ROUND_TRIP`], with `expected` if given.
@@ -64,31 +44,6 @@ fn set(h: &Harness, properties: Value, expected: Option<&Revision>) -> Operation
         extra["expected_revision"] = json!(expected.as_str());
     }
     h.run_with("studio.set_properties", extra).0
-}
-
-/// A harness on the fake in `scenario` with a world file, and the 1.7 recovery timings
-/// (`conflict_reconnect.rs`).
-fn world(scenario: &str) -> Harness {
-    Harness::with(Options {
-        scenario,
-        world: true,
-        configure: |config| {
-            config.call_timeout = Duration::from_secs(5);
-            config.recovery_budget = Duration::from_secs(10);
-            config.second_readback_after = Duration::from_millis(100);
-            config.settle_after = Duration::from_millis(300);
-        },
-        ..Options::default()
-    })
-}
-
-/// A harness whose fake has the sync tool on for [`SCRIPT`], which holds the fixture's source.
-fn scripts(scenario: &str) -> Harness {
-    Harness::with(Options {
-        scenario,
-        sync: true,
-        ..Options::default()
-    })
 }
 
 /// `sync.write_script` of `content` to [`SCRIPT`], in [`STUDIO`] when `studio` is true.
@@ -113,11 +68,6 @@ fn write_script_in(
         json!({ "input": input, "expected_revision": before.as_str() }),
     )
     .0
-}
-
-/// The instance [`ROUND_TRIP`] as `read` names it.
-fn instance(read: &OperationResult) -> ResourceRef {
-    serde_json::from_value(read.output.as_ref().unwrap()["resource"].clone()).unwrap()
 }
 
 /// The tested entry a script's record has for Studio's copy.
@@ -162,7 +112,7 @@ fn a_property_write_is_verified_by_its_own_record() {
             std::slice::from_ref(&result.evidence_ids[i])
         );
         let property = output["properties"][i]["property"].as_str().unwrap();
-        let stored = record(&h, &change.evidence_ids[0]);
+        let stored = stored(&h, &change.evidence_ids[0]);
         let record = stored.record;
         assert_eq!(record.validate(), Ok(()));
         assert_eq!(record.kind, EvidenceKind::Readback);
@@ -298,7 +248,7 @@ fn an_unknown_outcome_is_recorded_and_stales_older_evidence() {
 }
 
 fn record_stale(h: &Harness, id: &EvidenceId) -> Option<StaleReason> {
-    record(h, id).stale.map(|mark| mark.reason)
+    stored(h, id).stale.map(|mark| mark.reason)
 }
 
 #[test]
@@ -525,7 +475,7 @@ fn a_script_write_cut_off_by_a_crash_is_counted_until_the_file_is_written_again(
     let id = EvidenceId::parse(unknown["newest"][0].as_str().unwrap()).unwrap();
     let file = older.changes[0].resource.clone();
     assert_cut_off(
-        &record(&h, &id).record,
+        &stored(&h, &id).record,
         "sync.write_script",
         &Tested {
             resource: file,

@@ -84,9 +84,9 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 4.4 | End-to-end: two clients, one daemon | [x] | Linux 7 e2e_ passed; CI run 49286809116: all 7 e2e_ ok on Windows and macOS. Test step time: macOS 13 s, Windows 68 s (limit 15 min). |
 | 5.1 | Full local check and push | [x] | fmt OK, clippy clean (also msvc and darwin check-only), workspace 216 passed, preserve_order 27 passed; pushed a34a0ab. |
 | 5.2 | Open the PR | [x] | PR #13 titled 1.2: Core service, base main; every template section filled with Where to look, 0006 and branch notes; Roadmap IDs bot lists 1.2; rust (windows-latest) and rust (macos-latest) success at a34a0ab (run 49286809116). |
-| 5.3 | Boss review and deep PR review (standard) | [~] | Deep review at c36d470: changes required, 12 should-fix (/mnt/project-files/pr-reviews/pr-review_BetterStudio_13_c36d470.md). Fixes 2-6, 8-12 and the Unix part of 1 made (1280afa..4cbebeb); boss re-check 248 passed 0 failed, daemon tests 10/10 at 16 threads; CI run 49295100639 green on Windows and macOS. Fix 7 and the Windows part of fix 1 wait on Rik (windows-sys in the sdk). |
+| 5.3 | Boss review and deep PR review (standard) | [x] | Deep review at c36d470: changes required, 12 should-fix (/mnt/project-files/pr-reviews/pr-review_BetterStudio_13_c36d470.md). Fixes 2-6, 8-12 and the Unix part of 1 made (1280afa..4cbebeb); boss re-check 248 passed 0 failed, daemon tests 10/10 at 16 threads; CI run 49295100639 green on Windows and macOS. Fix 7 and the Windows part of fix 1 waited on Rik, who approved windows-sys in the sdk. Re-review at b07fe71: merge after small fixes. Final review at e0d8387: ready to merge |
 | 5.4 | Update the progress sheet | [x] | Sheet Checklist row 1.2: Status Agent committed (waiting for review), Owner Rik, PR #13, Notes Made by: Rik. |
-| 5.5 | Hand off to Tay and close out | [ ] | |
+| 5.5 | Hand off to Tay and close out | [x] | 0006 accepted by Rik, 2026-12-14. Rik merged [PR #13](https://github.com/rbrusilovski/BetterStudio/pull/13) on 2026-12-14 (f0281a1) |
 
 ## Human checkpoints
 

@@ -108,11 +108,13 @@ Read back 2026-12-14: G "Agent committed (waiting for review)", H Rik, K https:/
 
 **Completion criteria:**
 - [x] Note given to Rik
-- [ ] Status board final, every `[x]` with evidence
+- [x] Status board final, every `[x]` with evidence
 - [x] Decision 0005 accepted or rejected by a person (recorded here when it happens)
 
-**Status:** [~]
+**Status:** [x]
 
 **Notes:**
 
-Handoff note given to Rik 2026-12-14. Decision 0005 accepted by Rik on 2026-12-14. Rik then answered both remaining questions: `unknown` state (R12) and the file-name rule were added (c6de361, fd93ba6, c143313; CHAIN-OK). Open: Tay's review and merge.
+Handoff note given to Rik 2026-12-14. Decision 0005 accepted by Rik on 2026-12-14. Rik then answered both remaining questions: `unknown` state (R12) and the file-name rule were added (c6de361, fd93ba6, c143313; CHAIN-OK).
+
+Final review (standard) at 0064bb9: merge after small fixes. Rik merged [PR #11](https://github.com/rbrusilovski/BetterStudio/pull/11) on 2026-12-14 (44491aa).

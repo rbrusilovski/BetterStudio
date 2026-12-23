@@ -1,6 +1,0 @@
-node v22.15.0
-1. direct .bat, shell:false -> threw EINVAL
-2. cmd.exe /c "<path with space>" -> exit 0, stdout "hello-from-bat"
-3. cmd.exe pid 2976, its children: 34776
-   after killing cmd.exe: child 34776 alive=true
-   cleaned up orphan 34776
