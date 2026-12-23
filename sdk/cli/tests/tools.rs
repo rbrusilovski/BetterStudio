@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use betterstudio_core::tools::test_tool::{FILE_BYTES, PIDS_VAR, PROGRAM_VAR, TIME_SECONDS};
 use betterstudio_protocol::AccessLevel;
 use betterstudio_protocol::digest::sha256_hex;
+use betterstudio_toolkit::blender::{choice_file, write_choice};
 use serde_json::{Value, json};
 use support::*;
 use tempfile::TempDir;
@@ -104,13 +105,14 @@ fn tools_are_listed_and_described_on_both_sides() {
     assert_eq!(list.code, 0, "{list:?}");
     let list = list.json();
     let tools = list["operations"].as_array().unwrap();
-    assert_eq!(tools.len(), 1, "only the tool: {list}");
+    let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
+    assert_eq!(names, ["mesh.inspect", "test.tool"], "only the tools");
     assert!(env.cli(&["tool", "list"]).stdout.contains("test.tool v7"));
 
     let described = env.cli(&["tool", "describe", "test.tool", "--json"]);
     assert_eq!(described.code, 0, "{described:?}");
     let described = described.json();
-    assert_eq!(described, tools[0]);
+    assert_eq!(described, tools[1]);
     let text = env.cli(&["tool", "describe", "test.tool"]).stdout;
     for said in [
         "test.tool v7",
@@ -157,6 +159,67 @@ fn tools_are_listed_and_described_on_both_sides() {
         assert_eq!(structured(&result), described);
         mcp.close().await;
     });
+}
+
+/// Without a Blender, `mesh.inspect` says so on both sides, and other tools work. The rest of it is
+/// tested in `core/tests/mesh_inspect.rs`.
+#[test]
+fn mesh_inspect_says_what_to_do_without_a_blender() {
+    let mut world = World::new();
+    // A home where the person chose a Blender that is gone, so one that is installed doesn't count.
+    let home = tempfile::tempdir().unwrap();
+    let gone = home.path().join("gone");
+    write_choice(&choice_file(home.path()), &gone).unwrap();
+    for name in ["HOME", "USERPROFILE"] {
+        world.env.set(name, home.path());
+    }
+    let _daemon = Foreground::start(&world.env);
+    std::fs::write(world.project.path().join("a.blend"), "BLENDER").unwrap();
+    let folder = world.project.path().to_str().unwrap();
+    let input = json!({ "file": "a.blend" });
+    let text = input.to_string();
+    let args = [
+        "tool",
+        "run",
+        "mesh.inspect",
+        "--project",
+        folder,
+        "--input",
+        &text,
+        "--json",
+    ];
+    let run = world.env.cli(&args);
+    assert_eq!(run.code, 7, "{run:?}");
+    let given = run.json();
+    assert_eq!(ending(&given), "refused");
+    let message = given["errors"][0]["message"].as_str().unwrap();
+    assert!(message.contains("betterstudio blender use"), "{message}");
+    assert_eq!(world.run(&json!({ "mode": "say", "letters": 1 })).code, 0);
+    runtime().block_on(async {
+        let mcp = world.env.mcp(world.project.path(), &[]).await;
+        let call = json!({ "operation": "mesh.inspect", "input": input });
+        assert_eq!(structured(&mcp.call("tools", call).await), given);
+        mcp.close().await;
+    });
+}
+
+/// Which Blender runs is the person's choice, so the command that sets it needs a terminal, and
+/// nothing is started or written without one.
+#[test]
+fn only_a_person_in_a_terminal_chooses_the_blender() {
+    let mut env = Env::new();
+    let home = tempfile::tempdir().unwrap();
+    for name in ["HOME", "USERPROFILE"] {
+        env.set(name, home.path());
+    }
+    let program = env!("CARGO_BIN_EXE_betterstudio-cli-stubborn");
+    for more in [&[][..], &["--json"]] {
+        let run = env.cli(&[&["blender", "use", program], more].concat());
+        assert_eq!(run.code, 2, "{run:?}");
+        let said = format!("{}{}", run.stdout, run.stderr);
+        assert!(said.contains("only works in a terminal"), "{said}");
+    }
+    assert!(!choice_file(home.path()).exists());
 }
 
 #[test]
@@ -333,18 +396,22 @@ fn the_input_can_be_a_file() {
     assert_eq!(run.code, 2, "{run:?}");
 }
 
-/// What ships until the first real tool: nothing is wrong with the daemon, and nothing says so.
+/// What ships, without the test's tool: the real tools, on both sides.
 #[test]
-fn a_daemon_without_tools_says_so() {
+fn the_shipped_tools_are_on_both_sides() {
     let env = Env::new();
     let project = project(AccessLevel::ReadOnly);
     let _daemon = Foreground::start(&env);
     let list = env.cli(&["tool", "list"]);
     assert_eq!(list.code, 0, "{list:?}");
-    assert!(list.stdout.contains("no tools"), "{list:?}");
+    assert!(list.stdout.contains("mesh.inspect v1"), "{list:?}");
+    assert!(!list.stdout.contains("test.tool"), "{list:?}");
     runtime().block_on(async {
         let mcp = env.mcp(project.path(), &[]).await;
-        assert!(mcp.tools().await.iter().all(|tool| tool.name != "tools"));
+        let listed = mcp.tools().await;
+        let tools = listed.iter().find(|t| t.name == "tools").expect("tools");
+        let said = tools.description.as_ref().unwrap();
+        assert!(said.contains("mesh.inspect (version 1)"), "{said}");
         mcp.close().await;
     });
 }

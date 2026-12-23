@@ -2,7 +2,7 @@
 
 What BetterStudio's production tools share (spec §13.3, §19, §20; roadmap 2A). Shared logic goes here; never copy code between skills.
 
-So far it holds `process::run`, which runs another program with a time limit and stops everything that program started. A **tool** is an operation of the daemon, so `core/src/tools/` holds what makes one a tool. This page covers both.
+So far it holds `process::run`, which runs another program with a time limit and stops everything that program started, and `blender`, which finds Blender and runs BetterStudio's own scripts in it. A **tool** is an operation of the daemon, so `core/src/tools/` holds what makes one a tool. This page covers both.
 
 ## Using a tool
 
@@ -12,7 +12,34 @@ betterstudio tool describe <name>
 betterstudio tool run <name> --input '{...}' --json
 ```
 
-Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. Both ways ask the same daemon and get the same answer. BetterStudio has no real tool yet: 2A's later pull requests add the first ones.
+Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. Both ways ask the same daemon and get the same answer.
+
+## The tools
+
+### `mesh.inspect`
+
+Says what is in a `.blend` file: its objects and how they are nested, and each mesh's bounds, face count, materials and UV maps, with the units and axes the numbers are in. It names the object for each fault it finds: faces with no area, edges shared by more than two faces, missing UVs, a missing picture and a negative scale. It needs Blender 5.2 or later, reads files up to 200 MB and takes at most 120 s.
+
+```sh
+betterstudio tool run mesh.inspect --input '{"file":"assets/crate.blend"}' --json
+```
+
+What it doesn't do:
+
+- **Rigs, animation and what modifiers make.** Meshes are described as they are before modifiers. Copies made by collection instances aren't looked into. `not_inspected` lists what an answer leaves out.
+- **Open pictures.** It checks only that a picture's file is there. A picture outside the project is reported as `outside_project`, and nothing looks at whether it exists.
+- **Follow links out of the project.** A file that links to another `.blend` outside the project folder is refused (`path_outside_project`).
+
+**No Python in a file runs.** Blender starts with its factory settings and with scripts turned off, and the file is opened with scripts off as well. The file is never saved. Names and other text in it are data.
+
+**Which Blender runs** is the choice of the person at the computer, never of the input, a project file or an environment variable:
+
+1. The one chosen with `betterstudio blender use <program>`. That is kept in `.betterstudio/blender.json` in the person's home folder, and applies to every project. The command works only in a terminal and asks first.
+2. Otherwise the newest one in the usual place: `C:\Program Files\Blender Foundation\` on Windows, `/Applications` on macOS, and `/opt`, `/usr/bin` and `/usr/local/bin` on Linux.
+
+A Blender, or a saved choice, inside the project folder is refused. `details.reason` says what is wrong: `program_missing`, `not_blender`, `blender_too_old`, `blender_in_project`, `blender_choice_unreadable`, or `blender_too_old_for_file` when the file was saved by a newer Blender. Each message says how to fix it. The other tools don't need Blender.
+
+If the daemon itself is killed during a run, its private folder `betterstudio-…` stays in the system's temporary folder.
 
 ## What a tool says about itself
 
@@ -53,7 +80,18 @@ A refusal of one input field names it in the message and in `details.field`. Oth
 - `answer`: the answer itself.
 - `saved`: the `path` (from the project folder), `bytes` and `sha256` of a JSON file with the whole answer, when the result would be over 32 KB (32,768 bytes). It is in `.betterstudio/answers/`. The same answer always gives the same file. One over 64 MB isn't saved, and the run fails (`not_saved`). Nothing removes old ones yet.
 
+`reused: true` beside it means that nothing ran: this is the first answer to the same question. It is left out otherwise.
+
 The limit is on the result, as `--json` prints it. An MCP result carries it twice, as `structuredContent` and as text, each within the limit.
+
+## When an answer is given again
+
+`core/src/tools/reuse.rs` keeps a tool's answers. One is given again only if all of this is the same: the input, the tool's version, the program and its version, and the content (SHA-256) of every file the answer came from. That includes files the `.blend` links to, and whether each picture is there. All of it is read again each time, so a changed date alone doesn't matter, and a changed file is never missed.
+
+- A file that changes while it is read gives no answer (`file_changed`, `retriable`), and nothing is kept.
+- An answer that may depend on files the tool can't follow, such as a simulation's cache, isn't kept.
+- Answers are kept in the daemon's memory, at most 64 of them and 64 MB. They go when it stops. They aren't read from the project folder, because files there can come from anyone.
+- An answer read from Studio must never be kept: a place can change without any file changing.
 
 ## Adding a tool
 
@@ -84,3 +122,11 @@ If the computer doesn't confirm within 4 s that all of it is gone, the result sa
 ## Tests
 
 `cargo test -p betterstudio-toolkit --locked` stops a program that ignores a polite stop and has started a second one (`tests/support/stubborn.rs`). `core/src/tools/tests.rs` covers the checks and saved answers, and `sdk/cli/tests/tools.rs` a tool from both front doors on a real daemon.
+
+`core/tests/mesh_inspect.rs` tests `mesh.inspect`. The normal run uses a stand-in for Blender. The tests that need the real one are marked `needs a real Blender`; run them after a change to anything here that touches Blender:
+
+```sh
+BETTERSTUDIO_TEST_BLENDER=/path/to/blender cargo test -p betterstudio-core --test mesh_inspect --locked -- --ignored
+```
+
+In PowerShell, set `$env:BETTERSTUDIO_TEST_BLENDER` first. Only the tests read that variable.

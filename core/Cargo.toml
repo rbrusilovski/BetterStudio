@@ -68,3 +68,12 @@ required-features = ["test-support"]
 test = false
 bench = false
 doc = false
+
+# Test-only, as the fake above: a stand-in for Blender, for `mesh.inspect`'s tests.
+[[bin]]
+name = "betterstudio-core-fake-blender"
+path = "tests/support/fake_blender.rs"
+required-features = ["test-support"]
+test = false
+bench = false
+doc = false

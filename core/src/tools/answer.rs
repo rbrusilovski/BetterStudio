@@ -28,7 +28,7 @@ pub(super) const MOST_SAVED: usize = 64 * 1024 * 1024;
 const CUT_BYTES: usize = 1000;
 
 /// What a tool returns: `answer`, or `saved` when the answer is too big to give here. Exactly one
-/// is there.
+/// of the two is there.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ToolOutput<T> {
     /// The tool's answer.
@@ -37,6 +37,10 @@ pub struct ToolOutput<T> {
     /// The file that holds the answer, as JSON of the same shape.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved: Option<SavedFile>,
+    /// `true` when this is the answer of an earlier run. Everything it came from was looked at again
+    /// just now, and is the same. Left out for a new answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reused: bool,
 }
 
 /// A file BetterStudio saved in the project.
@@ -67,6 +71,7 @@ pub(super) fn give<T: Serialize>(
         return Ok(ToolOutput {
             answer: Some(answer),
             saved: None,
+            reused: false,
         });
     }
     // Indented, so that an agent can read part of it by lines.
@@ -76,6 +81,7 @@ pub(super) fn give<T: Serialize>(
     Ok(ToolOutput {
         answer: None,
         saved: Some(save(project, tool, "json", &text)?),
+        reused: false,
     })
 }
 

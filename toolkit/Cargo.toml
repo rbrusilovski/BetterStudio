@@ -6,6 +6,12 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# The private folder each Blender run gets, which goes when the run ends.
+tempfile.workspace = true
+
 [target.'cfg(unix)'.dependencies]
 # Signals to a whole process group, without `unsafe`.
 rustix.workspace = true
@@ -26,7 +32,6 @@ test-support = []
 [dev-dependencies]
 # This crate itself, with its test-only feature on, for its own tests (see [features]).
 betterstudio-toolkit = { path = ".", features = ["test-support"] }
-tempfile.workspace = true
 
 # Test-only: a program that hangs, starts a second one, crashes or floods, as its test asks.
 [[bin]]

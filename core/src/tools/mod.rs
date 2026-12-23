@@ -16,18 +16,24 @@
 //! - Its answer never takes more than [`TOOL_ANSWER_BYTES`]. A bigger one is saved in the
 //!   project's `.betterstudio/answers/`.
 //!
+//! A tool that only reads files can also give an earlier answer again while nothing it came from has
+//! changed (`reuse.rs`), and one that needs Blender finds it with `blender.rs`.
+//!
 //! Every tool is `read_only` for now: it changes nothing in the project or the place, so a
 //! read-only session can run it. One that changes something needs a way to report its changes
 //! first (roadmap 3B).
 
 mod answer;
+mod blender;
 mod input;
+pub mod mesh_inspect;
+mod reuse;
 #[cfg(feature = "test-support")]
 pub mod test_tool;
 #[cfg(test)]
 mod tests;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
@@ -150,6 +156,7 @@ pub struct ToolRun<'a> {
     ends: Instant,
     files: Vec<CheckedFile>,
     warnings: RefCell<Vec<Warning>>,
+    reused: Cell<bool>,
 }
 
 impl ToolRun<'_> {
@@ -180,6 +187,11 @@ impl ToolRun<'_> {
         let mut warnings = self.warnings.borrow_mut();
         warnings.insert(0, warning(message));
         warnings.truncate(MOST_WARNINGS);
+    }
+
+    /// Says that the answer is an earlier run's ([`ToolOutput::reused`]).
+    fn is_reused(&self) {
+        self.reused.set(true);
     }
 
     /// Fails with `timeout` once the tool's time is up. Work done in Rust can't be stopped from
@@ -588,6 +600,7 @@ impl<T: Tool> Handler for ToolHandler<T> {
             ends,
             files,
             warnings: RefCell::default(),
+            reused: Cell::default(),
         };
         let mut outcome = Outcome::empty();
         if ctx.dry_run() {
@@ -598,8 +611,9 @@ impl<T: Tool> Handler for ToolHandler<T> {
             match answer.and_then(|answer| run.check_time().map(|()| answer)) {
                 Ok(answer) => {
                     let warnings = run.warnings.borrow();
-                    outcome.output =
-                        Some(answer::give(project, self.info.name, answer, &warnings)?);
+                    let mut output = answer::give(project, self.info.name, answer, &warnings)?;
+                    output.reused = run.reused.get();
+                    outcome.output = Some(output);
                 }
                 Err(err) => outcome.errors.push(err),
             }

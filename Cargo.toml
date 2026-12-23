@@ -37,7 +37,8 @@ serde_path_to_error = "0.1"
 # decisions 0009 rule 6, 0011 rule 12). Already in Cargo.lock through rmcp, so nothing new is
 # downloaded. MIT OR Apache-2.0.
 sha2 = { version = "0.11", default-features = false }
-# Dev-dependency only: throwaway project folders and socket directories in tests (roadmap 1.2).
+# Throwaway project folders and socket directories in tests (roadmap 1.2), and the private folder of
+# each Blender run (the toolkit). MIT OR Apache-2.0.
 tempfile = "3"
 # The async runtime (decision 0003 rule 2): the daemon's channel, signals and the SDK's client.
 # Each crate turns on only the features it uses (roadmap 1.2 plan, Conventions).

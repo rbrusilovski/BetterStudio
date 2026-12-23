@@ -103,7 +103,7 @@ Expect exit 0, `status` `"succeeded"`, and in `output.studio.value`: `fixture_ve
 
    It prints an `Added …` line. `claude mcp get betterstudio` should show it connected.
 
-2. Start a **new** Claude Code session in the throwaway folder (`claude`). In it, `/mcp` should list `betterstudio` as connected, with seven tools.
+2. Start a **new** Claude Code session in the throwaway folder (`claude`). In it, `/mcp` should list `betterstudio` as connected, with eight tools.
 
 3. Give it these three prompts, one at a time, approving its BetterStudio tool calls when Claude Code asks:
    1. "List the BetterStudio tools and say which ones change things"

@@ -45,7 +45,7 @@ adapters/
   filesystem/                            script files: sync mapping, revisions, writes, Git state (Rust)
   blender/ threejs/                      the other adapters, empty for now
 verification/                            the evidence store (decision 0012); scenarios and evaluators later (Rust)
-toolkit/                                 what production tools share: running a program and stopping all it started (Rust)
+toolkit/                                 what production tools share: running a program and stopping all it started, and working with Blender (Rust)
 native/ knowledge/ skills/               the other §26 folders, each with a README until work lands
 directives/ interface/
 benchmarks/ packaging/
