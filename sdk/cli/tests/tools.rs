@@ -160,7 +160,7 @@ fn tools_are_listed_and_described_on_both_sides() {
     let described = env.cli(&["tool", "describe", "test.tool", "--json"]);
     assert_eq!(described.code, 0, "{described:?}");
     let described = described.json();
-    assert_eq!(described, tools[1]);
+    assert_eq!(described, tools[2]);
     let text = env.cli(&["tool", "describe", "test.tool"]).stdout;
     for said in [
         "test.tool v7",
