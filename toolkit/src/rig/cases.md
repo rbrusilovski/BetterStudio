@@ -141,6 +141,78 @@ In a place, a line is a name and what it is: a class, `part` (unanchored) or `an
 
 - `.`: maybe several rigs; disabled; same_name Left.Lower, Right.Lower
 
+### The same with both arms' joints turned off
+
+    Crane Folder
+      Base anchored
+      Left Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      Right Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      Base off Left.Upper
+      Base off Right.Upper
+
+- `.`: maybe several rigs; disabled; disabled; same_name Left.Lower, Right.Lower
+
+### A crane with one arm of four still on
+
+    Crane Folder
+      Base anchored
+      A Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      B Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      C Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      D Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      Base > A.Upper
+
+- `.`: maybe several rigs; same_name A.Lower, B.Lower, C.Lower, D.Lower; not_connected B.Upper; not_connected C.Upper; not_connected D.Upper
+
+### Lamps in folders, one of them welded to the ground, and a sign's joint
+
+    Street Folder
+      Ground anchored
+      Lamp1 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Lamp2 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Lamp3 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Lamp4 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Lamp5 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Ground = Lamp1.Post
+      Sign part
+      Ground > Sign
+
+- `.`: holds Lamp1, Lamp2, Lamp3, Lamp4, Lamp5; 1 other joint
+- `Lamp1`, `Lamp2`, `Lamp3`, `Lamp4`, `Lamp5`: a rig
+
 ### Doors in folders that are welded to a wall, and a sign's joint
 
     House Folder
@@ -170,6 +242,23 @@ In a place, a line is a name and what it is: a class, `part` (unanchored) or `an
 
 - `.`: holds Show
 - `Show`: holds Red, Blue
+
+### Doors in folders, in a folder with a controller of its own
+
+    All Folder
+      Show Folder
+        Mind AnimationController
+        Door1 Folder
+          Frame anchored
+          Leaf part
+          Frame > Leaf
+        Door2 Folder
+          Frame anchored
+          Leaf part
+          Frame > Leaf
+
+- `.`: holds Show
+- `Show`: holds Door1, Door2
 
 ### Cars of one name
 

@@ -875,8 +875,8 @@ struct Inside {
 }
 
 /// What in the inspected instance is each one rig; None when it is best taken as one itself: it has
-/// joints of its own, no model inside to inspect instead, and at most one folder or part, or some that
-/// are held to what is around them.
+/// joints of its own, no model inside to inspect instead, and at most one folder or part, or several of
+/// which one is jointed, or at least half are welded or hinged, to what is around them.
 ///
 /// A rig is the smallest model that holds all parts that joints and links hold together, and those
 /// joints, or the character that model is part of. So a car is named once, and not its wheels, but a
@@ -1003,12 +1003,17 @@ fn rigs_inside(
     let rigs = found.iter().copied().filter(|i| in_found[*i].is_none());
     let rigs: BTreeSet<usize> = rigs.collect();
     // With at most one other place it is one thing, such as a crane's folder with one for its lamp. So
-    // it is if something holds a place to what is around it, such as a crane's arms to its base, also
-    // by a joint that is off. Several places on their own, such as doors, are better named.
+    // it is if a joint, also one that is off, connects a place to what is around it, as a crane's arm
+    // to its base. A weld or a hinge says less, since one lamp of many may be welded to the ground: at
+    // least half of the places must be held that way. Others, such as doors, are better named.
     let place = |i: usize| in_found[i].or(found.contains(&i).then_some(i));
-    let reaches_out =
-        |(ends, _): &(Vec<usize>, usize)| ends.len() == 2 && place(ends[0]) != place(ends[1]);
-    if may_be_one && (rigs.len() < 2 || held.iter().chain(&links).any(reaches_out)) {
+    let reached = |all: &[(Vec<usize>, usize)]| -> BTreeSet<usize> {
+        let pairs = all.iter().filter(|(ends, _)| ends.len() == 2);
+        let places = pairs.map(|(ends, _)| [place(ends[0]), place(ends[1])]);
+        places.filter(|[a, b]| a != b).flatten().flatten().collect()
+    };
+    let is_machine = || !reached(&held).is_empty() || reached(&links).len() * 2 >= rigs.len();
+    if may_be_one && (rigs.len() < 2 || is_machine()) {
         return None;
     }
     Some(Inside {

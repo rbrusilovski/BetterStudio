@@ -211,3 +211,19 @@ async fn a_huge_rig_ends_soon_after_a_cancel_and_holds_nobody_up() {
     assert_eq!(second.status, Status::Succeeded, "{:?}", second.errors);
     eprintln!("both done in {:?}", started.elapsed());
 }
+
+/// The description is all that warns an agent before it runs the tool.
+#[test]
+fn the_description_says_what_the_tool_cant_tell() {
+    let all = betterstudio_core::daemon::registry().list();
+    let tool = all.iter().find(|d| d.name.as_str() == "rig.inspect");
+    let said = &tool.unwrap().description;
+    for limit in [
+        "`may_be_several`",
+        "It doesn't see a joint kept outside the inspected model",
+        "only stands beside something anchored is called `not_connected` too: don't weld or anchor it",
+        "It doesn't judge where joints sit",
+    ] {
+        assert!(said.contains(limit), "{limit}: {said}");
+    }
+}
