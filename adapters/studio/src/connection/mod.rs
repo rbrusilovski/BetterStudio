@@ -639,9 +639,9 @@ impl Connection {
         let mut waited_on: Option<Arc<Process>> = None;
         let mut waits = 0;
         loop {
-            let sent = self
-                .send(held, tool, &arguments, sid, waited_on.as_ref())
-                .await?;
+            // On the heap, with starting a server in [`Self::ensure`]: an operation holds many calls,
+            // and a debug build moves each of them over the stack more than once.
+            let sent = Box::pin(self.send(held, tool, &arguments, sid, waited_on.as_ref())).await?;
             let sid = sid.unwrap_or_default();
             let (process, answer) = match sent {
                 Sent::NotAttached(process) => (process, None),
@@ -661,7 +661,7 @@ impl Connection {
                 return Err(replaced());
             }
             waits += 1;
-            match (self.wait_for_attach(sid).await, answer) {
+            match (Box::pin(self.wait_for_attach(sid)).await, answer) {
                 // The list says what the answer said, and says it later.
                 (Ok(Some(last)), Some(answer)) if !last.lists(sid) => {
                     let reply = answer.reply;
@@ -1107,7 +1107,7 @@ impl Connection {
             }
         }
         if slot.is_none() {
-            *slot = Some(self.start().await?);
+            *slot = Some(Box::pin(self.start()).await?);
         }
         let live = slot.as_mut().expect("just started");
         if live.list_changed.load(Ordering::SeqCst) {
