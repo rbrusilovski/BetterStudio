@@ -8,7 +8,6 @@
 pub mod harness;
 
 use std::io::Read;
-#[cfg(unix)]
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
