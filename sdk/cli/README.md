@@ -10,6 +10,10 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 
 `skills check <folder>` checks a skill package for whoever writes it ([decision 0019](../../docs/decisions/0019-skill-package-and-lock.md)): its files, `skill.toml`, `licenses.json`, token limits and the operations its pages name. It names the file, line and field of what is wrong and exits 2. Of the package's own text it prints only the ID and version, and in a refusal the paths of files whose names a package may have. It needs no daemon.
 
+`skills list`, `skills inspect <id>`, `skills install <id> [--version V]` and `skills remove <id>` run the daemon's operations of the same names, so an agent gets the same answers over MCP. `list` shows each skill of the project with its state and, if it can't be used, why and what to do, then the skills that could be installed. `inspect` adds what the skill needs, conflicts with, may run and draws on, never its pages. `install` writes the exact version and checksum to `betterstudio.lock.json`, which belongs in Git. On a second computer the same command puts back exactly those files. `--dry-run` says what would happen. Ways a skill can stop: [`toolkit/skill-store`](../../toolkit/skill-store/README.md).
+
+**`skills install --folder <folder>` is for a person.** It shows what the package says it needs, may run and may change, and asks for a yes, which is a number that only the question shows. The yes is kept for that exact package on that computer. It needs a terminal for its input and everything it says, and has no option that says yes, so an agent that runs commands without one is refused (exit 5). It is no operation, so MCP doesn't have it. It doesn't use the daemon.
+
 `evidence list [--file PATH] [--result RESULT] [--limit N]` prints the project's saved evidence records, newest first, one line each, with what it is about (the file's path, or the instance's Studio path and the property) and `stale` where a record is marked; it reads only the store and never says a record is current. A warning says how many records this version can't read, if any. `evidence inspect --id ID` prints one record (result, kind, time, operation, each check, each tested revision; its ID is in the text of the change's `op run` result) and then looks at the file and Studio again: `Now: CURRENT`, `Now: STALE (reason)` or `Now: UNCONFIRMED (reason)`. Both call the daemon's `evidence.list` and `evidence.inspect` (decision 0012 rule 14), never start the daemon, and change nothing in the project or the place; an unknown ID exits 2, no daemon 3, an unusable store or a record this version can't read 1. The records come from a file that travels with the project folder, so their control and invisible characters are printed as `\u{…}`. The MCP server has the same operations in a read-only tool, `evidence`, after `project`.
 
 `betterstudio --help` lists every command under "Read-only" or "Changes something", with the exit codes. In short:
@@ -20,10 +24,13 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 | `sync status` | read-only | never |
 | `evidence list`, `evidence inspect --id ID` | read-only | never |
 | `knowledge status`, `knowledge leaks` | read-only: this computer's copy of the accepted Roblox docs, and whether text from it got into a repository ([`knowledge/`](../../knowledge/README.md)) | never |
+| `knowledge lookup <name>...` | read-only: exact Roblox API names in that copy, the same answer as `knowledge.lookup`; needs no daemon and no project | never |
 | `daemon status` | read-only | never |
 | `op list`, `op describe <name>` | read-only | never |
 | `tool list`, `tool describe <name>`, `tool run <name>` | the same as `op`, for tools only; `tool run` changes something only with `--write` (`asset.import`) | never |
 | `skills check <folder>` | read-only | never |
+| `skills list`, `skills inspect <id>` | read-only | never |
+| `skills install`, `skills remove <id>` | changing: writes `betterstudio.lock.json` and `.betterstudio/skills/`, and with `--folder` the person's own list of approvals | never |
 | `op run <name>` | read-only; changing with `--write` (a `daemon.*` operation only if read-only: stop the daemon with `daemon stop`) | never |
 | `connect` | changing: may write `.betterstudio/` (only with `--init` or a yes) | if none is running |
 | `sync map <dir> <studio-path>` | changing: writes only `.betterstudio/sync.json` (only with `--yes` or a yes) | never |
@@ -31,7 +38,7 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 | `knowledge fetch`, `knowledge remove-engine-data` | changing: only the knowledge snapshot, outside every project; `fetch` uses the internet | never |
 | `mcp` | changing: its client may change Studio (unless `--read-only`) | if none is running |
 
-Every command takes `--json` and then prints exactly one JSON value on stdout: the daemon's result envelope for `op run`, `sync status` and `evidence`, otherwise an object whose schema is in [`sdk/schemas/`](../schemas/).
+Every command takes `--json` and then prints exactly one JSON value on stdout: the daemon's result envelope for `op run`, `sync status` and `evidence`, for `knowledge lookup` that operation's output (`op describe knowledge.lookup` has the schema), otherwise an object whose schema is in [`sdk/schemas/`](../schemas/).
 
 ## Exit codes
 
@@ -46,7 +53,7 @@ Every command but `daemon run` ends with one of these (decision 0008 rule 6). A 
 | `4` | the outcome needs a readback: `partially_applied`, a change `unknown`, or an `op run --write` of a changing operation whose connection broke or timed out after it was sent (it may have applied; the CLI never sends it again, and the message names the read that settles it, built from the request: `studio.read` for a property write, `sync.check` for a script write, `studio.probe` for a test run, which shows whether the playtest is still going) |
 | `5` | refused: `permission_denied` or `approval_required` (such as a changing operation without `--write`, or a changing `daemon.*` operation through `op run`) |
 | `6` | conflict: `stale_revision` |
-| `7` | Studio isn't available: `not_connected`, `capability_unavailable`, or a remembered Studio it no longer knows |
+| `7` | Studio, or something else it needs, isn't available: `not_connected`, `capability_unavailable` (also `knowledge lookup` without a usable knowledge snapshot), or a remembered Studio it no longer knows |
 | `8` | `doctor` found something not ready |
 | `9` | `op run studio.run_tests`: the tests ran and at least one failed, or none ran ([decision 0013](../../docs/decisions/0013-second-agent-client.md) rule 7) |
 
@@ -71,10 +78,13 @@ Its tools, built from `daemon.operations` when the session opens:
 | `scene_change` | `studio.set_properties`, `asset.import`: builds a model file as a new local model in a test place ([decision 0018](../../docs/decisions/0018-local-model-build.md)) | not read-only, destructive, not idempotent |
 | `script_change` | `sync.write_script`: writes a script file in the project, then waits for the person's sync tool to carry it into Studio ([decision 0009](../../docs/decisions/0009-script-sync.md) rule 14) | not read-only, destructive, not idempotent |
 | `test_run` | `studio.run_tests`: runs a fixture copy's own unit tests in a playtest and stops it ([decision 0013](../../docs/decisions/0013-second-agent-client.md) rules 2–6) | not read-only, not destructive, not idempotent |
+| `skills` | `skills.list`, `skills.inspect` ([decision 0019](../../docs/decisions/0019-skill-package-and-lock.md)) | read-only |
+| `skills_change` | `skills.install`, only of skills that come with BetterStudio, and `skills.remove` | not read-only, destructive, not idempotent |
+| `knowledge` | `knowledge.lookup`: exact Roblox API names in this computer's copy of the reference ([`knowledge/`](../../knowledge/README.md)) | read-only |
 | `tools` | every read-only tool ([`toolkit/README.md`](../../toolkit/README.md)), with what it needs, what it can leave behind and its limits | read-only |
 | `describe_operation` | any of the above: its full descriptor and schemas | read-only |
 
-Every tool is closed-world (`openWorldHint: false`). A family tool takes `{ "operation", "input", "expected_revision"?, "dry_run"?, "idempotency_key"? }`, but `test_run` (decision 0013 rule 5) and `tools` neither a revision nor a key; its description lists, per operation, the description, side effects, duration, access needed, whether Studio must be open and the cost, all from the operation's descriptor. `tools` has one line for each tool instead, the first sentence of its description, and says the rest once for all of them ([decision 0019](../../docs/decisions/0019-skill-package-and-lock.md) rule 11). A `studio_id` an operation requires, and `sync.check`'s, `sync.read_script`'s and `sync.write_script`'s optional one, is filled from `.betterstudio/studio.json` as the CLI fills it. The result's `structuredContent` is the same envelope `op run --json` prints, its text the CLI's summary, and `isError` is true exactly when the status is `failed`. An operation a family doesn't hold is a protocol error naming the ones it does.
+Every tool is closed-world (`openWorldHint: false`). A family tool takes `{ "operation", "input", "expected_revision"?, "dry_run"?, "idempotency_key"? }`, but `test_run` (decision 0013 rule 5), `knowledge` and `tools` neither a revision nor a key, and `skills_change` no revision; its description lists, per operation, the description, side effects, duration, access needed, whether Studio must be open and the cost, all from the operation's descriptor. `tools` has one line for each tool instead, the first sentence of its description, and says the rest once for all of them ([decision 0019](../../docs/decisions/0019-skill-package-and-lock.md) rule 11). A `studio_id` an operation requires, and `sync.check`'s, `sync.read_script`'s and `sync.write_script`'s optional one, is filled from `.betterstudio/studio.json` as the CLI fills it. The result's `structuredContent` is the same envelope `op run --json` prints, its text the CLI's summary, and `isError` is true exactly when the status is `failed`. An operation a family doesn't hold is a protocol error naming the ones it does.
 
 An auto-started daemon logs to `daemon.log` beside its socket (macOS, Linux) or in `%LOCALAPPDATA%\BetterStudio\` (Windows); stop it with `betterstudio daemon stop`.
 

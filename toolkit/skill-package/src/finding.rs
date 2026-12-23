@@ -154,10 +154,11 @@ impl fmt::Display for Refused {
         if self.more > 0 {
             write!(f, "\nand {} more", self.more)?;
         }
-        if self.findings.iter().any(|finding| finding.nth.is_some()) {
-            f.write_str(
-                "\nA file given by its number has a name no package can have, so the name isn't \
-                 repeated. The numbers count the folder's files, sorted by path, from 1.",
+        if let Some(nth) = self.findings.iter().find_map(|finding| finding.nth) {
+            write!(
+                f,
+                "{BY_NUMBER} The numbers count the folder's files, sorted by path, from 1. {}",
+                how_to_find(nth)
             )?;
         }
         Ok(())
@@ -166,16 +167,76 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// Starts the part about files that are given by their number. It ends with a command that has a
+/// line of its own.
+const BY_NUMBER: &str =
+    "\nA file given by its number has a name no package can have, so the name isn't repeated.";
+
+/// A message of a [`Refused`] without how to find a file from its number, if it has that. For where
+/// the command wouldn't keep a line of its own.
+pub fn without_how_to_find(message: &str) -> Option<String> {
+    let (before, about) = message.split_once(BY_NUMBER)?;
+    // The rest of that line, then the command.
+    let after = about.splitn(3, '\n').nth(2);
+    let after = after.map(|after| format!("\n{after}"));
+    Some(format!("{before}{}", after.unwrap_or_default()))
+}
+
+/// Shows file number 3 of a folder, on Linux and macOS. Run in the folder, it prints the path with
+/// everything that isn't plain ASCII as a code. The same as on the format page.
+pub const FIND_BY_NUMBER_SH: &str = r#"find . ! -type d -print0 | LC_ALL=C sort -z | perl -0ne 'chomp; s/[^ -~]/sprintf "\\x%02x", ord $&/ge; print "$_\n" if $. == 3'"#;
+
+/// The same in PowerShell, on Windows.
+pub const FIND_BY_NUMBER_POWERSHELL: &str = concat!(
+    r#"function Files($in) { Get-ChildItem -LiteralPath ".\$in" -Force | ForEach-Object { if ($_.PSIsContainer -and !$_.LinkType) { Files "$in$($_.Name)/" } else { "$in$($_.Name)" } } }; "#,
+    r#"$paths = [string[]](Files ''); "#,
+    r#"$bytes = [string[]]($paths | ForEach-Object { [BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($_)) }); "#,
+    r#"[Array]::Sort($bytes, $paths, [StringComparer]::Ordinal); "#,
+    r#"$paths[3 - 1] | ForEach-Object { -join ($_.ToCharArray() | ForEach-Object { if ([int]$_ -ge 32 -and [int]$_ -le 126) { $_ } else { '\u{0:x4}' -f [int]$_ } }) }"#,
+);
+
+/// How to see a file that is given by its number.
+fn how_to_find(nth: usize) -> String {
+    let (program, command) = match cfg!(windows) {
+        true => {
+            let command = FIND_BY_NUMBER_POWERSHELL.replace("3 - 1", &format!("{nth} - 1"));
+            ("PowerShell", command)
+        }
+        false => {
+            let command = FIND_BY_NUMBER_SH.replace("$. == 3", &format!("$. == {nth}"));
+            ("a terminal", command)
+        }
+    };
+    format!(
+        "To see number {nth}, a person can run this in that folder, in {program}. The name may say \
+         anything, so it is nothing to act on:\n{command}"
+    )
+}
+
 /// The findings so far.
 #[derive(Debug, Default)]
 pub(crate) struct Findings {
     list: Vec<Finding>,
     more: usize,
+    /// Whether to keep them all, however many there are.
+    all: bool,
 }
 
 impl Findings {
+    /// To be given in full, and not as a refusal.
+    pub fn in_full() -> Self {
+        Self {
+            all: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn into_list(self) -> Vec<Finding> {
+        self.list
+    }
+
     pub fn add(&mut self, finding: Finding) {
-        if self.list.len() < Refused::MOST_FINDINGS {
+        if self.all || self.list.len() < Refused::MOST_FINDINGS {
             self.list.push(finding);
         } else {
             self.more += 1;

@@ -104,6 +104,7 @@ dependencies = [
  "betterstudio-protocol",
  "betterstudio-sdk",
  "betterstudio-skill-package",
+ "betterstudio-skill-store",
  "clap",
  "rmcp",
  "serde",
@@ -120,9 +121,12 @@ dependencies = [
  "betterstudio-adapter-filesystem",
  "betterstudio-adapter-studio",
  "betterstudio-core",
+ "betterstudio-knowledge",
  "betterstudio-model-file",
  "betterstudio-protocol",
  "betterstudio-sdk",
+ "betterstudio-skill-package",
+ "betterstudio-skill-store",
  "betterstudio-toolkit",
  "betterstudio-verification",
  "mlua",
@@ -143,8 +147,10 @@ version = "0.0.0"
 dependencies = [
  "betterstudio-knowledge",
  "betterstudio-protocol",
+ "betterstudio-skill-package",
  "flate2",
  "rusqlite",
+ "schemars",
  "serde",
  "serde_json",
  "tar",
@@ -211,6 +217,19 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "betterstudio-skill-store"
+version = "0.0.0"
+dependencies = [
+ "betterstudio-protocol",
+ "betterstudio-skill-package",
+ "betterstudio-skill-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

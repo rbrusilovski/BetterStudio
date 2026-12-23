@@ -16,7 +16,8 @@ Exit codes:
   4  the outcome needs a readback (partially applied, or a change is unknown)
   5  refused (permission denied, or approval required)
   6  conflict (stale revision)
-  7  Studio isn't available (not connected, or a capability is missing)
+  7  Studio, or something else it needs, isn't available (not connected, no usable
+     knowledge snapshot for a lookup, or another capability is missing)
   8  doctor found something not ready
   9  the tests ran and at least one failed, or none ran (op run studio.run_tests)
 `daemon run` exits like betterstudio-daemon instead: 0 stopped, 1 couldn't start,
@@ -36,6 +37,8 @@ Read-only commands (they change nothing and never start the daemon):
   sync status            Show the project's script sync and what the daemon tracks
   evidence list          List the saved evidence of changes, newest first
   evidence inspect       Show one evidence record and look again at whether it still holds
+  knowledge lookup <name>  Look up a Roblox API by its exact name: its signature, security,
+                         what it inherits and its source
   knowledge status       Show this computer's knowledge snapshot and check it for damage
   knowledge leaks        Look for text copied from the snapshot before you commit or publish
   daemon status          Show whether the daemon runs, its version and who is connected
@@ -45,6 +48,8 @@ Read-only commands (they change nothing and never start the daemon):
   tool list              List the tools: operations that inspect meshes, rigs and scenes
   tool describe <name>   Show one tool: what it takes, returns, needs, changes and its limits
   tool run <name>        Run a tool; a very big answer is saved in .betterstudio/answers/
+  skills list            List the project's skills and the ones it could install
+  skills inspect <id>    Show one skill: what it needs, may run and draws on
   skills check <folder>  Check a skill package you are writing
 
 Commands that change something:
@@ -55,6 +60,9 @@ Commands that change something:
   daemon run             Run the daemon in the foreground
   sync map <dir> <path>  Declare a Script Sync folder in .betterstudio/sync.json (asks
                          first, or --yes)
+  skills install <id>    Install a skill that comes with BetterStudio, or with --folder one
+                         from a folder (shows what it may do and asks first)
+  skills remove <id>     Take a skill out of the project
   knowledge fetch        Download the accepted Roblox docs and build this computer's
                          knowledge snapshot from them
   knowledge remove-engine-data  Take Roblox's engine data out of the snapshot and
@@ -250,6 +258,11 @@ pub struct EvidenceInspectArgs {
 /// reach `fetch` through BetterStudio: a person runs it in a terminal.
 #[derive(Debug, Subcommand)]
 pub enum KnowledgeCommand {
+    /// [read-only] Look up exact Roblox API names in this computer's snapshot: signature, where
+    /// each is, security, inheritance, deprecation and source. A name that isn't in Roblox's
+    /// reference is said not to be, and never guessed. Uses no internet. Exits 0 whenever the
+    /// reference could be read, and 7 without a usable snapshot.
+    Lookup(LookupArgs),
     /// [read-only] Show this computer's knowledge snapshot: its sources, commits and dates, the
     /// Studio build it is for and what is missing. Reads all of it to check for damage. Exits 1
     /// when there is none or it is damaged.
@@ -267,6 +280,42 @@ pub enum KnowledgeCommand {
     /// decision 0016 row 3b) out of this computer's snapshot and keep them out of later fetches.
     /// Everything else still works.
     RemoveEngineData,
+}
+
+/// `knowledge lookup`'s arguments.
+#[derive(Debug, Args)]
+pub struct LookupArgs {
+    /// Exact names, capitals included, at most 20: `Type`, `Type.Member`, `Type:Method`,
+    /// `Enum.Name.Item`. `Class.`, `Datatype.`, `Enum.`, `Library.` or `Global.` in front says
+    /// which one is meant.
+    #[arg(required = true, value_name = "NAME")]
+    pub names: Vec<String>,
+    /// Show only this part of one name, to read the rest of a long one.
+    #[arg(long, value_enum, value_name = "PART")]
+    pub read: Option<LookupPart>,
+    /// Where in that part to begin.
+    #[arg(long, value_name = "N", requires = "read")]
+    pub from: Option<u32>,
+}
+
+/// The parts of a lookup that can be long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LookupPart {
+    Members,
+    Elsewhere,
+    Children,
+    Text,
+}
+
+impl From<LookupPart> for betterstudio_knowledge::lookup::Part {
+    fn from(part: LookupPart) -> Self {
+        match part {
+            LookupPart::Members => Self::Members,
+            LookupPart::Elsewhere => Self::Elsewhere,
+            LookupPart::Children => Self::Children,
+            LookupPart::Text => Self::Text,
+        }
+    }
 }
 
 /// `knowledge fetch`'s arguments.
@@ -440,10 +489,75 @@ pub struct ToolRunArgs {
 /// `skills` subcommands (decision 0019).
 #[derive(Debug, Subcommand)]
 pub enum SkillsCommand {
+    /// [read-only] List the project's skills, each with its exact version, whether it can be used on
+    /// this computer and what to do if not, and the skills that come with BetterStudio and could be
+    /// installed. Never starts the daemon.
+    List(SkillsListArgs),
+    /// [read-only] Show one skill without its pages: its version, status, needs, conflicts, the
+    /// tools it may run, its sources and their licenses. It doesn't have to be installed. Never
+    /// starts the daemon.
+    Inspect(SkillsInspectArgs),
+    /// [changes something] Install a skill: records its exact version and checksum in
+    /// betterstudio.lock.json, which belongs in Git, and keeps a copy in .betterstudio/skills/. If
+    /// the project has the skill already, puts that version's files back. A skill from a folder
+    /// shows what it may do and asks first, so only a person can install it, in a terminal; the yes
+    /// is for this computer and is kept in the home folder. Never starts the daemon.
+    Install(SkillsInstallArgs),
+    /// [changes something] Take a skill out of the project's betterstudio.lock.json. Refused while
+    /// another skill needs it. Never starts the daemon.
+    Remove(SkillsRemoveArgs),
     /// [read-only] Check the skill package in a folder, as installing would, for whoever writes it.
     /// Exits 2 and names the file and the field if something is wrong. It never prints the
     /// package's own text, installs nothing, runs nothing and needs no daemon.
     Check(SkillsCheckArgs),
+}
+
+/// `skills list`'s arguments.
+#[derive(Debug, Args)]
+pub struct SkillsListArgs {
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
+/// `skills inspect`'s arguments.
+#[derive(Debug, Args)]
+pub struct SkillsInspectArgs {
+    /// The skill's ID, from `skills list`.
+    pub id: String,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
+/// `skills install`'s arguments.
+#[derive(Debug, Args)]
+pub struct SkillsInstallArgs {
+    /// The ID of a skill that comes with BetterStudio.
+    #[arg(required_unless_present = "folder", conflicts_with = "folder")]
+    pub id: Option<String>,
+    /// The exact version, such as 1.4.0. Without it, the version the project has, or else the
+    /// newest one that is through its checks.
+    #[arg(long, conflicts_with = "folder")]
+    pub version: Option<String>,
+    /// Install the package in this folder instead. Only a person can, in a terminal.
+    #[arg(long, value_name = "FOLDER")]
+    pub folder: Option<PathBuf>,
+    /// Say what would change and change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
+/// `skills remove`'s arguments.
+#[derive(Debug, Args)]
+pub struct SkillsRemoveArgs {
+    /// The skill's ID.
+    pub id: String,
+    /// Say what would change and change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    #[command(flatten)]
+    pub project: ProjectArgs,
 }
 
 /// `skills check`'s arguments.

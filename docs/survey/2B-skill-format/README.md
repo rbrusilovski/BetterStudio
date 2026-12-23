@@ -99,7 +99,7 @@ The entry page has six headings, from spec §13.4: When to use, When not to use,
 
 ## Filled in with the code
 
-Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-package/README.md), pull request 2 of 2B. The page left these open, except two that change what was accepted. They are marked **for Rik to confirm**: naming files is an exception to rule 6 of 0019, and refusing hidden characters in comments is stricter than this page.
+Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-package/README.md), pull request 2 of 2B, and with pull request 3. The page left these open, except two that change what was accepted. They are marked **for Rik to confirm**: naming files is an exception to rule 6 of 0019, and refusing hidden characters in comments is stricter than this page.
 
 **What a message may say**
 
@@ -116,8 +116,9 @@ Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-packag
   ```powershell
   function Files($in) { Get-ChildItem -LiteralPath ".\$in" -Force | ForEach-Object { if ($_.PSIsContainer -and !$_.LinkType) { Files "$in$($_.Name)/" } else { "$in$($_.Name)" } } }
   $paths = [string[]](Files '')
-  [Array]::Sort($paths, [StringComparer]::Ordinal)
-  $paths[3 - 1]
+  $bytes = [string[]]($paths | ForEach-Object { [BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($_)) })
+  [Array]::Sort($bytes, $paths, [StringComparer]::Ordinal)
+  $paths[3 - 1] | ForEach-Object { -join ($_.ToCharArray() | ForEach-Object { if ([int]$_ -ge 32 -and [int]$_ -le 126) { $_ } else { '\u{0:x4}' -f [int]$_ } }) }
   ```
 
 - **A folder that couldn't be read** is given the same way, by the length of its path and that character.
@@ -126,11 +127,13 @@ Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-packag
 - **Entries are counted from 0,** as they are in the file. Fields are compared with each other once all of `skill.toml` can be read, so an entry that can't be read never makes another look wrong.
 - A refusal gives its first 20 findings and how many more there are. Notes on a good package are all given, the ones about its tools first.
 
+- **How to find the file is in the message** (the coordinator's call on 2026-12-23, for Rik to confirm). Stage check 5 wants the changed file named, and a name with another form, such as `.DS_Store`, is still given only by its number. The message then has the command below for that computer, on one line, with the number filled in. A person is to run it, because such a name can say anything. Where a message may be shown on one line, it points to `skills inspect` instead.
+
 **In a package**
 
 - **A newer `format_version`** in `skill.toml` or `licenses.json` is looked for before anything else. If the file is an ordinary one of at most 64 KB and our reader takes it as TOML or JSON, "update BetterStudio" is the only finding, whatever else is in the folder. What we would call broken may be right in the newer format. The number must fit in 64 bits, and the reader stops at about 80 levels of TOML or 127 of JSON.
 - **Hidden characters are refused in comments too (for Rik to confirm).** The rule on characters also covers the text of `skill.toml` and `licenses.json` as it stands, apart from the line feeds and tabs that lay it out. This page says "the values as they are read", so it is stricter: a comment could otherwise mislead the person who reads the file.
-- **The entry page's six headings** are each there once, written `## When to use` and so on, in the order above. Other headings are fine. What counts as a heading is CommonMark's rule, so a line in a code block or a comment doesn't.
+- **The entry page's six headings** are each there once, written `## When to use` and so on, in the order above. Other headings are fine. What counts as a heading is CommonMark's rule, so a line in a code block or a comment doesn't, and neither does one straight under a line of HTML. They are only looked for in a page within its token limit.
 - **Refused as contradictions:** an entry that repeats an earlier one of its list, blank text, a tool without a version, a need in both `requires` and `optional`, a `below` that isn't later than `from`, and a skill that needs itself, conflicts with itself or conflicts with one it needs.
 - **An optional tool's needs** must be in `requires` or `optional`.
 - **A tool this BetterStudio has only in versions the skill doesn't list** is reported, not refused. Its needs and changes can't be checked then. Also only reported: a name in `mentions` that no part has, and a part that `SKILL.md` doesn't name.
@@ -144,8 +147,37 @@ Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-packag
 **In the lock file**
 
 - Skills out of alphabetical order are accepted, because a merge done by hand can leave them so. BetterStudio writes them in order.
-- It is at most 1 MB (1,048,576 bytes).
+- It is at most 1 MB (1,048,576 bytes). One that would only be larger because of its lines and spaces is written without them.
+- One that is empty or starts with a byte-order mark is refused, with what to do.
 - A `previous` with the current version and another checksum is refused, like any ID and version with two checksums. One that is the same as the current one is accepted: it only means a rollback changes nothing.
+
+**Installing** (pull request 3, with [`toolkit/skill-store`](../../../toolkit/skill-store/README.md)). Where this page was silent, the stricter reading was taken.
+
+- **An agent installs only what BetterStudio comes with.** `skills.install` takes an ID and maybe a version. Without one it picks the version in the lock file, or else the newest that isn't a `candidate`. A `candidate` has to be asked for by its version.
+- **Another version than the one in the lock file is an update,** so installing it is refused until pull request 4. The refusal doesn't say to remove the skill first, because not everyone could bring that version back.
+- **A folder is installed only on the command line,** `skills install --folder`, with a terminal for its input and everything it says. There is no option that says yes, and an agent's `--json` is refused. A person who gives an agent a real terminal gives it this too.
+- **The yes is saved first,** then the copy, then the lock file. On a second computer the same command asks again, for the package the lock file names, and leaves the lock file as it is.
+- **What a person sees before the yes** is everything about the package on this computer. If the lock file names that version already, undeclared operations, passed limits, an ID BetterStudio uses too, conflicts and missing needs don't refuse it, but all are listed, and nothing says that a skill which stops can be used.
+- **The author's words stay apart from ours** there. Each row of ours starts with `#`, the question too. Theirs start with `|` and are shown only in plain ASCII without `#`, the letters of Latin-1 and `‘’“”–—…©`. Anything else is shown as its code, such as `\u{2d4c}`, because no list of lookalikes would be complete. So nothing they write can pass for ours at any width. `skills list` and `skills inspect` show their words as written, in any language, still behind `|`, and only what can't be seen as its code.
+- **What only the author says isn't put as our finding:** the status is among their words, and it reads "Says it needs". "No problems" is about the package's form only. Of the operations in `mentions`, and of each tool in `[[tools]]` that the skill can't run itself here, it says that the pages name them and may tell the agent to run them, and which of them change something.
+- **What the pages name, the skill may run, needs and may leave behind comes last,** in that order, right above the question. Each operation is named once there: one that the skill can't run itself is with those that its pages name. Only exact names are looked for, so if none is found it says that, not that there is none. What BetterStudio itself knows by name is never left out there, and of anything else it says how many more are listed further up. The last lines also count the problems and notes above. All that and the question fit in 80 by 24.
+- **The yes is a number** that only the question has, so nothing typed or pasted before it was there can count.
+- **"The same ID and version with another checksum is refused"** looks at the lock file, `previous` included. It isn't remembered once the skill is removed.
+- **An installed skill that can't be read on this computer** might conflict with a new one, so nothing new is installed until it can be read. In use it only gives a note on the other skills. It can still be removed: the message says so as a person's choice, never as a step for an agent.
+- **A need or tool that is missing on this computer doesn't stop installing,** because the lock file is for the whole team. It is said, and stops the skill here, or if it is optional, is said each time. A missing skill, a version outside `from` and `below`, a conflict and a circle do stop installing. A circle through an optional skill counts, also one that only appears once a skill it needs is installed, in the versions that the advice names, or without advice in the newest that fit. Two skills are linked only if the version that is there, or would be installed, is one the other can use.
+- **Advice about a needed skill only ever adds skills.** It names every install in order, each tried first with the very check that the command makes, and a `candidate` as one. It never says to remove or replace a skill to make room: that is an update (pull request 4), and it says so. Where the project's own skill from a folder has the name of the one that is needed, it says that no update will change one into the other.
+- **When there is no such way,** the message gives what the install would be refused for, such as a conflict, a circle, too much text together or a skill that can't be read. "No version in this BetterStudio is one of those: update BetterStudio" is only said when no released version is in the range. The search leaves out skills that nothing needs, so it says that no way was found, not that there is none.
+- **Removing is only advised where it is the only way out:** for two skills that conflict or need each other in a circle after a merge, and for those that need the one someone asked to remove.
+- **Skills outside a circle** go on. One that requires a skill in it stops, and one that only likes it works without.
+- **The need `studio`** means that Studio is installed on this computer, not that it is open. A need this BetterStudio doesn't know counts as missing.
+- **Which version of a tool runs:** the newest one the skill was tested with. If none is here, the newest later one whose author says it still fits (rule 3). What the skill declares is compared with that version's needs and changes again at each use.
+- **The 4,000** for skills that need each other counts all their entry pages, the largest single workflow and 250 around each page. The project's notes (pull request 4) must be added there.
+- **A changed copy is never repaired silently.** Installing it again puts the good files back and keeps the changed ones beside them. If the copy's list was changed to match, the skill still stops. The file is then only named if BetterStudio comes with the package.
+- **A copy that is gone** is put back at the next use if BetterStudio comes with that version. Otherwise a person has to install it from its folder again.
+- **A skill another one requires** can't be removed, if the version that is there is one the other can use. Skills in a circle are no reason to keep each other, so a circle that Git merged can be undone. One another does without can be removed too, and that is said. If this BetterStudio can't bring the removed version back, such as one from a folder, the answer says what it would take.
+- **Two changes at once** wait for each other for 10 s at most (`timeout`). If something else changed the lock file, also while Windows made us wait to replace it, nothing is done and `retriable` is true. In the instant between the last look and the replacing, another program's change can still be lost: no system offers a safer way that all three share. If the lock file isn't what was written right after, the change is `unknown` and says how to look.
+- **`skills.install` and `skills.remove` take no `expected_revision`,** and refuse one.
+- **`approved-skills.json`** has its own `format_version`, 1, and at most 1 MB. If it is broken or newer, it is left alone, and only the skills from folders stop.
 
 **`skills check <folder>`** exits 0 for a good package and 2 for a refused one, one with a newer format included. It exits 1 when the computer couldn't read a file or folder, which says nothing about the package. It needs no daemon and no project, and with `--json` prints [`skill-check-report`](../../../sdk/schemas/skill-check-report.schema.json) or the usual error with the findings in `details`.
 
@@ -184,7 +216,7 @@ On the command line they are `betterstudio skills list` and so on. It also has `
 - It gives the tool's own status, errors and warnings, unchanged. Its `output` is `{use, skill: {id, version}, tool: {name, version, tested}, result}`, where `result` is what the tool's `output` would be.
 - 2A's failed runs have no output, so pull request 5 adds this one, without `result`, to runs that failed, timed out or were cancelled. An answer with no status, and a refusal because the use isn't known, can't name the skill.
 - It can be cancelled like any tool. Its descriptor has the `tool` part, with no needs, `saved_answers` as its only change, and the longest limits a tool may have. Its description says that the tool it runs may need more and leave more behind. So [0017](https://github.com/rbrusilovski/BetterStudio/pull/34) applies as it is. Its name keeps it in the family `skills`, not `tools`. `tool list` leaves it out, and no skill can run it.
-- It is marked read-only, so it runs only read-only tools, which is every tool today. The first tool that changes something needs a decision on how a skill runs it.
+- It is marked read-only, so it runs only read-only tools. `asset.import` is the first tool that changes something, and how a skill runs one isn't decided yet. Until then a skill that has it in `[[tools]]` stops, or does without it if it is optional, and `skills check` notes it. A page can name it with `mentions`, and the agent runs it itself.
 
 **The `AGENTS.md` block.** `skills index --write` puts it in the project's `AGENTS.md`, between the two marker lines in the example. Later changes to the lock file refresh it. Only the text between the markers is ever touched. If one is missing or there twice, nothing is written.
 

@@ -57,7 +57,15 @@ pub(crate) fn check_laid_out(path: &str, text: &str, found: &mut Findings) {
 /// The lines, from 1, that start with a heading in a Markdown page, as CommonMark has them. In a code
 /// block or a comment, `## Steps` is none.
 pub(crate) fn heading_lines(page: &str) -> BTreeSet<usize> {
-    let events = Parser::new(page).into_offset_iter();
+    // CommonMark lets a tab follow the mark that closes a code block, and this reader only spaces.
+    // Every line keeps its length, so the places stay right.
+    let mut spaced = String::with_capacity(page.len());
+    for line in page.split_inclusive('\n') {
+        let text = line.trim_end_matches([' ', '\t', '\n']);
+        spaced.push_str(text);
+        spaced.push_str(&line[text.len()..].replace('\t', " "));
+    }
+    let events = Parser::new(&spaced).into_offset_iter();
     let headings = events.filter(|(event, _)| matches!(event, Event::Start(Tag::Heading { .. })));
     let starts: BTreeSet<_> = headings.map(|(_, at)| at.start).collect();
     let mut start = 0;
@@ -92,6 +100,9 @@ mod tests {
             // Closed only by as many marks of the same kind, with nothing after them.
             "````\n```\n~~~~\n```` x\n## no\n`````  \n## x",
             "  ```\n## no\n   ```\n## x",
+            // A tab after the closing mark can't be seen, and changes nothing.
+            "```\n## no\n```\t\n## x",
+            "~~~\n## no\n~~~ \t \n## x\n\t\n## x",
             // Never closed: the rest is code.
             "## x\n```\n## no\n\n## no",
             // Code within a line.

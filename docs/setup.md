@@ -48,7 +48,7 @@ Then set up a game folder with `betterstudio connect` in it (it asks before writ
 betterstudio knowledge fetch
 ```
 
-This downloads the Roblox docs and other sources that [decision 0016](decisions/0016-outside-sources.md) accepts, at the commits this version pins, and builds this computer's copy of them (about 35 MB) outside every project. Run it once per computer, and again when `betterstudio knowledge status` says it is out of date. It uses the `curl` that Windows and macOS come with. Never commit anything from it: see [`knowledge/README.md`](../knowledge/README.md).
+This downloads the Roblox docs and other sources that [decision 0016](decisions/0016-outside-sources.md) accepts, at the commits this version pins, and builds this computer's copy of them (about 35 MB) outside every project. Run it once per computer, and again when `betterstudio knowledge status` says it is out of date. It uses the `curl` that Windows and macOS come with. `betterstudio knowledge lookup <name>` then looks up any Roblox API by its exact name, with no internet, and agents can do the same through BetterStudio. Never commit anything from it: see [`knowledge/README.md`](../knowledge/README.md).
 
 ## Register the MCP server in Claude Code
 
@@ -87,7 +87,7 @@ tool_timeout_sec = 300
 - `codex mcp add betterstudio -- betterstudio mcp --project <absolute path>` works too, but it writes to `~/.codex/config.toml`, which Codex uses in **every** folder: an agent working on something else could then change this game's Studio.
 - If `betterstudio` isn't on `PATH`, give its full path, as for Claude Code. Add `"--read-only"` to `args` for a server that can only read.
 
-Check it with `codex mcp list` in the game folder, and inside Codex with `/mcp`. Codex asks you before `scene_change` and `script_change`, and runs the other tools without asking. **That includes `test_run`, which takes over your Studio for a few seconds**, though only in a copy of BetterStudio's fixture place. To be asked before that one too, add `default_tools_approval_mode = "writes"` to the entry.
+Check it with `codex mcp list` in the game folder, and inside Codex with `/mcp`. Codex asks you before `scene_change`, `script_change` and `skills_change`, and runs the other tools without asking. **That includes `test_run`, which takes over your Studio for a few seconds**, though only in a copy of BetterStudio's fixture place. To be asked before that one too, add `default_tools_approval_mode = "writes"` to the entry.
 
 `codex exec` has nobody to ask, so it refuses what needs a yes. For an unattended run, use **a new empty folder connected to a fixture copy, never a real game's folder**: `script_change` writes the files of whatever folder it runs in. Allow the tool on the command line, for that one run, not in the file, where the permission would stay:
 
@@ -141,7 +141,7 @@ Read, change and test this game's Studio place with the `betterstudio` command, 
 - Read a script: `betterstudio op run sync.read_script --json --input "@input.json"`, with `path` in the input. Keep `output.file.revision`.
 - Change it: `betterstudio op run sync.write_script --write --json --expected-revision <that revision> --input "@input.json"`, with `path` and the whole new text as `content`. Studio runs it once the state is `integrated`.
 - Test it, only in a copy of BetterStudio's fixture place: `betterstudio op run studio.run_tests --write --json`.
-- Exit codes: **0** done. **9** the tests didn't pass: some failed, or none ran. **6** someone changed it since you read it: run the read that `errors[0].details.next` names, then decide again. **4** partly done, or unknown: read before you try again; if the message names a read, run that one. **2** your request is wrong: the message says how. **3** no daemon runs: `betterstudio daemon start`. **5** not allowed: ask the person. **7** Studio can't do it now: it is closed, its tools changed, or a playtest is running or was stopped. Read the message, and ask the person when it needs them. **1** something else went wrong, such as tests that ran out of time: read the message.
+- Exit codes: **0** done. **9** the tests didn't pass: some failed, or none ran. **6** someone changed it since you read it: run the read that `errors[0].details.next` names, then decide again. **4** partly done, or unknown: read before you try again; if the message names a read, run that one. **2** your request is wrong: the message says how. **3** no daemon runs: `betterstudio daemon start`. **5** not allowed: ask the person. **7** Studio can't do it now: it is closed, its tools changed, or a playtest is running or was stopped. After `knowledge lookup`: this computer has no usable knowledge snapshot. Read the message, and ask the person when it needs them. **1** something else went wrong, such as tests that ran out of time: read the message.
 - Only the person picks a Studio, with `betterstudio connect`. Never pick one yourself.
 ```
 

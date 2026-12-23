@@ -15,6 +15,9 @@ mod support;
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use betterstudio_knowledge::place::Place;
+use betterstudio_knowledge::store::DATABASE;
+use betterstudio_knowledge::testing::World;
 use betterstudio_protocol::{OperationDescriptor, OperationResult};
 use betterstudio_sdk::frontdoor::{exit, mcp_family};
 use serde_json::{Value, json};
@@ -245,6 +248,16 @@ fn script_write(content: &str, revision: &str) -> Case {
     case
 }
 
+/// Cuts the end off a made-up knowledge snapshot.
+fn damage(place: &Place) {
+    let mut entries = std::fs::read_dir(place.root()).unwrap();
+    let snapshot = entries
+        .find_map(|entry| Some(entry.unwrap().path().join(DATABASE)).filter(|db| db.is_file()))
+        .unwrap();
+    let bytes = std::fs::read(&snapshot).unwrap();
+    std::fs::write(&snapshot, &bytes[..bytes.len() - 100]).unwrap();
+}
+
 #[test]
 fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
     let mut env = Env::new();
@@ -252,6 +265,9 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
     let folder = project.path();
     let holder = tempfile::tempdir().unwrap();
     map_scripts(&mut env, folder, holder.path());
+    let _skills = skills_of_our_own(&mut env);
+    let knowledge = Place::at(env.base().join("knowledge")).unwrap();
+    env.set("BETTERSTUDIO_KNOWLEDGE_DIR", knowledge.root());
     let daemon = Foreground::start(&env);
     let ops = operations(&env);
     runtime().block_on(async {
@@ -465,6 +481,51 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         assert_eq!(got["output"]["outcome"], "not_run", "{got}");
         assert_eq!(env.fake.count("play started"), 2, "a dry run plays nothing");
 
+        // The project's skills (decision 0019). First once, so both sides start from a lock file.
+        let install = Case::new("skills.install", json!({ "id": "full-fixture" }));
+        let remove = Case::new("skills.remove", json!({ "id": "full-fixture" }));
+        for case in [&install, &remove] {
+            cli_run(&env, folder, &ops, case, true);
+        }
+        let list = Case::new("skills.list", json!({}));
+        let inspect = Case::new("skills.inspect", json!({ "id": "full-fixture" }));
+        let look = async |label: &str, state: &str, c: &mut BTreeSet<String>| {
+            let got = sides.compare(&list, false, label, c).await;
+            let both = [&got["output"]["skills"], &got["output"]["available"]];
+            let names: Vec<_> = both.map(|l| l.as_array().unwrap().len()).into();
+            assert_eq!(names.iter().sum::<usize>(), 2, "{got}");
+            let got = sides.compare(&inspect, false, label, c).await;
+            assert_eq!(got["output"]["state"], state, "{got}");
+        };
+        look("not installed", "available", c).await;
+        for (case, result) in [(&install, "installed"), (&remove, "removed")] {
+            let mut dry = case.clone();
+            dry.dry_run = true;
+            let got = sides.compare(&dry, true, "dry run", c).await;
+            assert_eq!(got["changes"][0]["state"], "planned", "{got}");
+            let cli = cli_run(&env, folder, &ops, case, true);
+            assert_eq!(cli["changes"][0]["state"], "verified", "{cli}");
+            assert_eq!(cli["output"]["result"], result, "{cli}");
+            // Back again, so MCP does the same from the same start.
+            let back = if result == "installed" {
+                &remove
+            } else {
+                &install
+            };
+            cli_run(&env, folder, &ops, back, true);
+            let over_mcp = mcp_run(&mcp, &ops, case).await;
+            assert_eq!(
+                normalize(case.operation, cli),
+                normalize(case.operation, over_mcp)
+            );
+            // It needs Blender, which nothing here offers.
+            if result == "installed" {
+                look("installed", "stopped", c).await;
+            }
+        }
+        let got = sides.compare(&remove, true, "not installed", c).await;
+        assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
+
         // asset.import and asset.check (roadmap 2E): what is answered without Studio.
         let fixture = "/../../fixtures/glb/nested_parents.glb";
         let fixture = env!("CARGO_MANIFEST_DIR").to_string() + fixture;
@@ -549,6 +610,54 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             .await;
         assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
 
+        // Names in the knowledge snapshot (roadmap 2D, check 11): with none, with a made-up one and
+        // with that one damaged. `knowledge lookup`, which needs no daemon, gives the same output.
+        let lookup = |names: &[&str]| Case::new("knowledge.lookup", json!({ "names": names }));
+        let widget = lookup(&["Widget"]);
+        let c = &mut compared;
+        let got = sides.compare(&widget, false, "no snapshot", c).await;
+        assert_eq!(got["errors"][0]["code"], "capability_unavailable", "{got}");
+        assert_eq!(
+            got["errors"][0]["details"]["reason"], "no_snapshot",
+            "{got}"
+        );
+        let said = got["errors"][0]["message"].as_str().unwrap();
+        assert!(said.contains("betterstudio knowledge fetch"), "{said}");
+        World::new().fetch(&knowledge).unwrap();
+        for (names, status) in [
+            (&["Widget"][..], "found"),
+            (&["Widget:Assemble", "Finish", "Widget.Speed"], "found"),
+            (&["Finish.Speed"], "misplaced"),
+            (&["Widget.Glossy"], "cant_tell"),
+            (&["Widget.Asemble"], "not_in_reference"),
+            (&["what is a widget"], "not_a_name"),
+        ] {
+            let got = sides.compare(&lookup(names), false, status, c).await;
+            assert_eq!(got["output"]["answers"][0]["status"], status, "{got}");
+            assert_eq!(got["output"]["snapshot"]["studio_build"], "0.1.2.3");
+            let mut args = vec!["knowledge", "lookup", "--json"];
+            args.extend(names);
+            let run = env.cli(&args);
+            assert_eq!(run.code, 0, "{run:?}");
+            assert_eq!(run.json(), got["output"], "{names:?}");
+        }
+        let got = sides.compare(&lookup(&[]), false, "no names", c).await;
+        assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
+        damage(&knowledge);
+        let got = sides.compare(&widget, false, "damaged", c).await;
+        assert_eq!(
+            got["errors"][0]["details"]["reason"], "damaged_snapshot",
+            "{got}"
+        );
+        // The command refuses in the operation's own words, and neither names a folder.
+        let run = env.cli(&["knowledge", "lookup", "--json", "Widget"]);
+        assert_eq!(run.code, 7, "{run:?}");
+        let error = &run.json()["error"];
+        for field in ["code", "message", "details"] {
+            assert_eq!(error[field], got["errors"][0][field], "{error}");
+        }
+        let said = error["message"].as_str().unwrap();
+        assert!(!said.contains(['/', '\\']), "{said}");
         // A tool, refused before it needs Studio. What a run gives is compared in `tests/tools.rs`.
         let nowhere = json!({ "position": [1, 2, 3], "look_at": [1, 2, 3] });
         let input = json!({ "studio_id": "<studio-id-1>", "camera": nowhere });

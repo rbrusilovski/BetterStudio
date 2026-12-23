@@ -417,6 +417,8 @@ pub struct Registry {
     operations: BTreeMap<(OperationName, OperationVersion), Box<dyn Registered>>,
     /// The tool runs going on, which every tool shares.
     runs: Runs,
+    /// [`Tool::fits_since`] of each tool that says so.
+    fits_since: BTreeMap<(OperationName, OperationVersion), OperationVersion>,
 }
 
 impl std::fmt::Debug for Registry {
@@ -511,10 +513,28 @@ impl Registry {
     ///
     /// As [`Registry::add`], and if the tool describes itself wrongly: a time limit that isn't 1 to
     /// [`MOST_SECONDS`](crate::tools::MOST_SECONDS) seconds, a need or change whose name isn't
-    /// snake_case or is given twice, or an input type that takes unknown fields at any depth.
+    /// snake_case or is given twice, an input type that takes unknown fields at any depth, or a
+    /// [`Tool::fits_since`] that isn't an earlier version.
     pub fn add_tool<T: Tool>(&mut self, tool: T) {
+        let (info, since) = (tool.info(), tool.fits_since());
         let handler = ToolHandler::new(tool, self.runs.clone());
         self.add(handler);
+        if let Some(since) = since {
+            let since = OperationVersion::new(since).ok();
+            let since = since.filter(|since| since.get() < info.version);
+            let since = since.unwrap_or_else(|| {
+                panic!("tool {}: fits_since must be an earlier version", info.name)
+            });
+            let name = OperationName::parse(info.name).expect("checked when it was added");
+            let version = OperationVersion::new(info.version).expect("checked when it was added");
+            self.fits_since.insert((name, version), since);
+        }
+    }
+
+    /// The tool versions that still fit a skill made for an earlier one, with the earliest such
+    /// version (decision 0019 rule 3).
+    pub fn fits_since(&self) -> &BTreeMap<(OperationName, OperationVersion), OperationVersion> {
+        &self.fits_since
     }
 
     /// The runs of every tool, for a tool that is a [`Handler`] of its own.
@@ -564,6 +584,9 @@ mod tests {
     use super::*;
     use crate::ops::asset::ModelAnswer;
     use crate::ops::evidence::{InspectInput, InspectOutput, ListInput, ListOutput};
+    use crate::ops::skills::{
+        SkillChangeOutput, SkillInput, SkillsInspectOutput, SkillsInstallInput, SkillsListOutput,
+    };
     use crate::ops::studio::ProbeInput;
     use crate::ops::sync::{
         ReadScriptInput, ReadScriptOutput, SyncCheckInput, SyncCheckOutput, SyncStatusInput,
@@ -598,7 +621,12 @@ mod tests {
                 ("daemon.status".to_string(), 1, SideEffects::ReadOnly),
                 ("evidence.inspect".to_string(), 1, SideEffects::ReadOnly),
                 ("evidence.list".to_string(), 1, SideEffects::ReadOnly),
+                ("knowledge.lookup".to_string(), 1, SideEffects::ReadOnly),
                 ("project.info".to_string(), 1, SideEffects::ReadOnly),
+                ("skills.inspect".to_string(), 1, SideEffects::ReadOnly),
+                ("skills.install".to_string(), 1, SideEffects::ChangesProject),
+                ("skills.list".to_string(), 1, SideEffects::ReadOnly),
+                ("skills.remove".to_string(), 1, SideEffects::ChangesProject),
                 ("studio.probe".to_string(), 1, SideEffects::ReadOnly),
                 ("studio.read".to_string(), 2, SideEffects::ReadOnly),
                 (
@@ -649,6 +677,8 @@ mod tests {
                 "sync.check" | "sync.read_script" | "sync.write_script" => {
                     (DurationClass::Seconds, true)
                 }
+                // They write and sync files: an install up to 100.
+                "skills.install" | "skills.remove" => (DurationClass::Seconds, false),
                 _ => (DurationClass::Instant, false),
             };
             assert_eq!(descriptor.duration, duration, "{name}");
@@ -780,9 +810,34 @@ mod tests {
                 schemas::output_schema::<ListOutput>(),
             ),
             (
+                "knowledge.lookup",
+                schemas::input_schema::<betterstudio_knowledge::lookup::Query>(),
+                schemas::output_schema::<betterstudio_knowledge::lookup::Lookup>(),
+            ),
+            (
                 "project.info",
                 schemas::input_schema::<NoInput>(),
                 schemas::output_schema::<ProjectInfoOutput>(),
+            ),
+            (
+                "skills.inspect",
+                schemas::input_schema::<SkillInput>(),
+                schemas::output_schema::<SkillsInspectOutput>(),
+            ),
+            (
+                "skills.install",
+                schemas::input_schema::<SkillsInstallInput>(),
+                schemas::output_schema::<SkillChangeOutput>(),
+            ),
+            (
+                "skills.list",
+                schemas::input_schema::<NoInput>(),
+                schemas::output_schema::<SkillsListOutput>(),
+            ),
+            (
+                "skills.remove",
+                schemas::input_schema::<SkillInput>(),
+                schemas::output_schema::<SkillChangeOutput>(),
             ),
             (
                 "studio.probe",

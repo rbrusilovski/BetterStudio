@@ -33,13 +33,16 @@ pub fn what_may_be(operation: &str) -> &'static str {
 /// what matters is whether a playtest is still going, so it is `studio.probe` of the same
 /// `studio_id`, which lists that Studio's `mode` (decision 0013); named, it waits for Studio to
 /// attach to a daemon that has just started. After `asset.import` it is `asset.check` with the same
-/// input, which also settles it (decision 0018 rule 4). `None` for any other operation, or a write
-/// without a `path`.
+/// input, which also settles it (decision 0018 rule 4). `skills.list` for a change to the project's
+/// skills. `None` for any other operation, or a write without a `path`.
 pub fn settling_read(operation: &str, input: &Value) -> Option<(&'static str, Value)> {
     let studio_id = input.get("studio_id").and_then(Value::as_str);
     if is_test_run(operation) {
         let probe = studio_id.map_or_else(|| json!({}), |id| json!({ "studio_id": id }));
         return Some(("studio.probe", probe));
+    }
+    if operation.starts_with("skills.") {
+        return Some(("skills.list", json!({})));
     }
     if operation == "asset.import" {
         return Some(("asset.check", input.clone()));
