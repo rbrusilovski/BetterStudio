@@ -55,8 +55,10 @@ pub struct Object {
     pub size: Option<[f64; 3]>,
     /// The box around its mesh, in the scene's axes.
     pub bounds: Option<Bounds>,
+    /// It, or something it is in, is scaled to nothing in at least one direction.
+    pub flat: bool,
     /// Its scale turns it inside out, so its triangles have to be wound the other way when that
-    /// scale is worked into the mesh.
+    /// scale is worked into the mesh. Never set on a flat object, which has no inside.
     pub mirrored: bool,
     /// Its axes aren't at right angles, so no position, rotation and size describe it: the slant
     /// has to be worked into the mesh.
@@ -225,52 +227,57 @@ pub(crate) struct Item<'a> {
     pub name: &'a str,
 }
 
-/// The list while it is being made. Every entry repeats a name, so a small file could otherwise
-/// make it endless.
+/// The list while it is being made. Every entry repeats a name, and one extension can be listed for
+/// thousands of materials, so a small file could otherwise make it endless.
 #[derive(Default)]
 pub(crate) struct LeftOutList {
     items: Vec<LeftOut>,
-    overflowed: bool,
+    bytes: usize,
 }
 
 impl LeftOutList {
-    /// The most entries. Far more than anyone can act on.
-    pub(crate) const MAX: usize = 10_000;
+    /// The most memory the entries may take, roughly. Room for a few entries on every object of the
+    /// largest file this reader takes, with names of an ordinary length.
+    const MAX_BYTES: usize = 32 * 1024 * 1024;
 
-    pub(crate) fn not_carried(&mut self, item: Item<'_>, detail: impl Into<String>) {
-        self.add(item, Why::NotCarried, detail);
+    pub(crate) fn not_carried(
+        &mut self,
+        item: Item<'_>,
+        detail: impl Into<String>,
+    ) -> Result<(), ReadError> {
+        self.add(item, Why::NotCarried, detail.into())
     }
 
-    pub(crate) fn wont_fit(&mut self, item: Item<'_>, detail: impl Into<String>) {
-        self.add(item, Why::WontFit, detail);
+    pub(crate) fn wont_fit(
+        &mut self,
+        item: Item<'_>,
+        detail: impl Into<String>,
+    ) -> Result<(), ReadError> {
+        self.add(item, Why::WontFit, detail.into())
     }
 
-    fn add(&mut self, item: Item<'_>, why: Why, detail: impl Into<String>) {
-        if self.items.len() == Self::MAX {
-            self.overflowed = true;
-            return;
+    /// Adds an entry, or refuses the file once the list is full. The refusal has to end the reading
+    /// at once: going on is what would let a small file take minutes.
+    fn add(&mut self, item: Item<'_>, why: Why, detail: String) -> Result<(), ReadError> {
+        self.bytes += size_of::<LeftOut>() + item.name.len() + detail.len();
+        if self.bytes > Self::MAX_BYTES {
+            return Err(ReadError::TooMuch(
+                "the list of what can't be carried over or won't fit in Studio gets too long; use \
+                 fewer objects, extensions and custom properties, or shorter names"
+                    .into(),
+            ));
         }
         self.items.push(LeftOut {
             kind: item.kind,
             index: item.index,
             name: item.name.to_owned(),
             why,
-            detail: detail.into(),
+            detail,
         });
+        Ok(())
     }
 
-    /// The finished list, or a refusal if it didn't hold everything.
-    pub(crate) fn finish(self) -> Result<Vec<LeftOut>, ReadError> {
-        if self.overflowed {
-            return Err(Self::too_long());
-        }
-        Ok(self.items)
-    }
-
-    pub(crate) fn too_long() -> ReadError {
-        ReadError::TooMuch(format!(
-            "over {} things in it can't be carried over",
-            Self::MAX
-        ))
+    pub(crate) fn finish(self) -> Vec<LeftOut> {
+        self.items
     }
 }

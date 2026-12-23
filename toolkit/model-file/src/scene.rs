@@ -67,9 +67,9 @@ pub(crate) fn read(
                 "its objects have over {MAX_PLACED_VERTICES} vertices together"
             )));
         }
-        let above = parent.map_or(&IDENTITY, |p| &objects[p].world);
+        let above = parent.map(|p| &objects[p]);
         let object = place(node, index, name, parent, above, mesh, &label)?;
-        list_losses(node, &object, left_out);
+        list_losses(node, &object, left_out)?;
         to_do.extend(
             node.children
                 .iter()
@@ -88,7 +88,7 @@ pub(crate) fn read(
             let why = "it isn't in the scene the file shows";
             let kind = ItemKind::Object;
             let name = &name;
-            left_out.not_carried(Item { kind, index, name }, why);
+            left_out.not_carried(Item { kind, index, name }, why)?;
         }
     }
     for (index, animation) in file.animations.iter().enumerate() {
@@ -96,7 +96,7 @@ pub(crate) fn read(
         let why = "animations aren't carried over";
         let kind = ItemKind::Animation;
         let name = &name;
-        left_out.not_carried(Item { kind, index, name }, why);
+        left_out.not_carried(Item { kind, index, name }, why)?;
     }
     Ok(objects)
 }
@@ -106,12 +106,15 @@ fn place(
     index: usize,
     name: String,
     parent: Option<usize>,
-    above: &Matrix,
+    above: Option<&Object>,
     mesh: Option<&Mesh>,
     label: &str,
 ) -> Result<Object, ReadError> {
     let local = local_matrix(node, label)?;
-    let world = multiply(above, &local);
+    let world = above.map_or(local, |above| multiply(&above.world, &local));
+    // Worked out step by step, because rounding errors in the product can hide both.
+    let flat = above.is_some_and(|a| a.flat) || flattens(&local);
+    let mirrored = above.is_some_and(|a| a.mirrored) != (determinant(&local) < 0.0);
     let mesh_bounds = mesh.and_then(|m| m.bounds);
     let lengths = [0, 1, 2].map(|c| dot(axis(&world, c), axis(&world, c)).sqrt());
     let size = mesh_bounds.map(|b| [0, 1, 2].map(|i| (b.max[i] - b.min[i]) * lengths[i]));
@@ -136,13 +139,14 @@ fn place(
         position: axis(&world, 3),
         size,
         bounds,
-        mirrored: !is_flat(&world) && determinant(&world) < 0.0,
+        flat,
+        mirrored: mirrored && !flat,
         sheared: slanted(0, 1) || slanted(0, 2) || slanted(1, 2),
         world,
     })
 }
 
-fn list_losses(node: &Node, object: &Object, left_out: &mut LeftOutList) {
+fn list_losses(node: &Node, object: &Object, left_out: &mut LeftOutList) -> Result<(), ReadError> {
     let name = &object.name;
     let item = Item {
         kind: ItemKind::Object,
@@ -150,40 +154,40 @@ fn list_losses(node: &Node, object: &Object, left_out: &mut LeftOutList) {
         name,
     };
     if node.camera.is_some() {
-        left_out.not_carried(item, "its camera");
+        left_out.not_carried(item, "its camera")?;
     }
     if node.skin.is_some() {
         let detail = "its mesh, because bones place it (a rig), and those aren't carried over";
-        left_out.not_carried(item, detail);
+        left_out.not_carried(item, detail)?;
     }
     let custom = node.extras.is_some();
-    list_extras(item, &node.extensions, custom, left_out);
+    list_extras(item, &node.extensions, custom, left_out)?;
 
     let length = name.chars().count();
     if length > MAX_NAME_LENGTH {
         let detail =
             format!("its name has {length} characters, and Studio takes at most {MAX_NAME_LENGTH}");
-        left_out.wont_fit(item, detail);
+        left_out.wont_fit(item, detail)?;
     }
     let Some(size) = object.size else {
-        return;
+        return Ok(());
     };
     if size.iter().any(|side| *side > MAX_PART_SIDE) {
         let [x, y, z] = size;
         let detail = format!(
             "it is {x:.3} by {y:.3} by {z:.3} studs, and a part's side is at most {MAX_PART_SIDE}"
         );
-        left_out.wont_fit(item, detail);
+        left_out.wont_fit(item, detail)?;
     }
-    if is_flat(&object.world) {
+    if object.flat {
         let detail = "it is scaled to nothing in at least one direction";
-        left_out.wont_fit(item, detail);
+        left_out.wont_fit(item, detail)?;
     } else if size.iter().any(|side| *side < MIN_PART_SIDE) {
-        let detail = format!(
-            "it is thinner than a part can be, so Studio makes it {MIN_PART_SIDE} studs thick"
-        );
-        left_out.wont_fit(item, detail);
+        let detail =
+            format!("it is thinner than {MIN_PART_SIDE} studs, the least a part's side can be");
+        left_out.wont_fit(item, detail)?;
     }
+    Ok(())
 }
 
 fn local_matrix(node: &Node, label: &str) -> Result<Matrix, ReadError> {
@@ -244,9 +248,9 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// Whether an object's axes span no volume. Turning and scaling leave rounding errors, so nearly
-/// none counts as none.
-fn is_flat(m: &Matrix) -> bool {
+/// Whether a matrix flattens what it places. A flat matrix that was multiplied together elsewhere
+/// has rounding errors, so nearly no volume counts as none.
+fn flattens(m: &Matrix) -> bool {
     let lengths = [0, 1, 2].map(|c| dot(axis(m, c), axis(m, c)).sqrt());
     determinant(m).abs() <= 1e-9 * lengths.iter().product::<f64>()
 }

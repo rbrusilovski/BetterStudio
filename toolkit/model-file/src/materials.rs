@@ -63,7 +63,7 @@ fn read(
     if let Some(scale) = material.normal_texture.as_ref().and_then(|t| t.scale)
         && scale != 1.0
     {
-        lost(format!("the strength of its normal map ({scale})"));
+        lost(format!("the strength of its normal map ({scale})"))?;
     }
     let maps = [
         (color_image, &pbr.base_color_texture),
@@ -75,19 +75,19 @@ fn read(
         .filter_map(|(_, map)| map.as_ref().map(|map| is_pixelated(file, map)));
     let pixelated = hard_edges.next().unwrap_or(false);
     if hard_edges.any(|other| other != pixelated) {
-        lost("that some of its images are pixelated and others smooth".into());
+        lost("that some of its images are pixelated and others smooth".into())?;
     }
     if material.occlusion_texture.is_some() {
-        lost("its ambient occlusion map".into());
+        lost("its ambient occlusion map".into())?;
     }
     let glows = material.emissive_factor.is_some_and(|f| f != [0.0; 3]);
     if glows || material.emissive_texture.is_some() {
-        lost("its glow (emission)".into());
+        lost("its glow (emission)".into())?;
     }
     let mut extensions = material.extensions.clone();
     extensions.extend(pbr.extensions.clone());
     let custom = material.extras.is_some() || pbr.extras.is_some();
-    list_extras(item, &extensions, custom, left_out);
+    list_extras(item, &extensions, custom, left_out)?;
     Ok(Material {
         name,
         color,
@@ -116,7 +116,7 @@ fn find_image(
     map: Option<&TextureUse>,
     what: &str,
     label: &str,
-    lost: &mut impl FnMut(String),
+    lost: &mut impl FnMut(String) -> Result<(), ReadError>,
 ) -> Result<Option<usize>, ReadError> {
     let Some(map) = map else {
         return Ok(None);
@@ -138,31 +138,45 @@ fn find_image(
     };
     for extension in texture.extensions.keys() {
         let extension = quoted(extension);
-        lost(format!("what the extension {extension} adds to its {what}"));
+        lost(format!("what the extension {extension} adds to its {what}"))?;
+    }
+    if texture.extras.is_some() {
+        lost(format!("the custom properties of its {what}"))?;
+    }
+    if let Some(sampler) = texture.sampler.and_then(|s| file.samplers.get(s)) {
+        for extension in sampler.extensions.keys() {
+            let extension = quoted(extension);
+            lost(format!(
+                "what the extension {extension} adds to how its {what} is shown"
+            ))?;
+        }
+        if sampler.extras.is_some() {
+            lost(format!("the custom properties of how its {what} is shown"))?;
+        }
     }
     if image.is_none() {
-        lost(format!("its {what}, because the image can't be read"));
+        lost(format!("its {what}, because the image can't be read"))?;
         return Ok(None);
     }
     if map.tex_coord < 0 {
         lost(format!(
             "its {what}, because there is no UV map to place it"
-        ));
+        ))?;
         return Ok(None);
     }
     if map.tex_coord != 0 {
         // On the first UV map the image would land in the wrong place.
-        lost(format!("its {what}, because it uses an extra UV map"));
+        lost(format!("its {what}, because it uses an extra UV map"))?;
         return Ok(None);
     }
     if wraps.iter().flatten().any(|wrap| *wrap != REPEAT) {
-        lost(format!("how its {what} stops or mirrors at the edges"));
+        lost(format!("how its {what} stops or mirrors at the edges"))?;
     }
     for extension in map.extensions.keys() {
         lost(match extension.as_str() {
             "KHR_texture_transform" => format!("how its {what} is moved, turned or scaled"),
             other => format!("what the extension {} adds to its {what}", quoted(other)),
-        });
+        })?;
     }
     Ok(image)
 }

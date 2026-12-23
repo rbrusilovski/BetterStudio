@@ -154,7 +154,20 @@ fn read(
     let name = name_of(mesh.name.as_ref(), "mesh", index);
     let label = label(mesh, index);
     let mut pieces = Vec::new();
-    let mut not_carried = BTreeSet::new();
+    let item = Item {
+        kind: ItemKind::Mesh,
+        index,
+        name: &name,
+    };
+    // Parts often lose the same thing, which is then listed once.
+    let mut listed = BTreeSet::new();
+    let mut lose = |detail: String| {
+        if listed.insert(detail.clone()) {
+            left_out.not_carried(item, detail)
+        } else {
+            Ok(())
+        }
+    };
     let mut extensions = mesh.extensions.clone();
     // Per list of positions: how many it has, and which of them a triangle uses.
     let mut used: BTreeMap<usize, (usize, BTreeSet<u32>)> = BTreeMap::new();
@@ -163,7 +176,7 @@ fn read(
         extensions.extend(primitive.extensions.clone());
         custom |= primitive.extras.is_some();
         if POINTS_AND_LINES.contains(&mode(primitive)) {
-            not_carried.insert("its loose points or lines".to_owned());
+            lose("its loose points or lines".to_owned())?;
             continue;
         }
         if primitive
@@ -173,26 +186,22 @@ fn read(
             return broken(format!("{label} uses a material the file doesn't have"));
         }
         if !primitive.targets.is_empty() {
-            not_carried.insert("its shape keys (morph targets)".to_owned());
+            lose("its shape keys (morph targets)".to_owned())?;
         }
         for attribute in primitive.attributes.keys() {
             if !CARRIED.contains(&attribute.as_str()) {
-                not_carried.insert(describe_attribute(attribute));
+                lose(describe_attribute(attribute))?;
             }
-        }
-        // Many parts can add to this before any of it is counted.
-        if not_carried.len() + extensions.len() > LeftOutList::MAX {
-            return Err(LeftOutList::too_long());
         }
         if let Some(material) = primitive.material
             && !primitive.attributes.contains_key("TEXCOORD_0")
             && has_usable_image(&file.materials[material])
         {
             let material = name_of(file.materials[material].name.as_ref(), "material", material);
-            not_carried.insert(format!(
+            lose(format!(
                 "the images of its material {}, because it has no UV map to place them",
                 quoted(&material)
-            ));
+            ))?;
         }
         let (list, piece, old) = read_piece(file, data, primitive, &label)?;
         let (_, seen) = used
@@ -204,17 +213,9 @@ fn read(
 
     let unused: usize = used.values().map(|(count, seen)| count - seen.len()).sum();
     if unused > 0 {
-        not_carried.insert(format!("{unused} vertices that no triangle uses"));
+        lose(format!("{unused} vertices that no triangle uses"))?;
     }
-    let item = Item {
-        kind: ItemKind::Mesh,
-        index,
-        name: &name,
-    };
-    for detail in not_carried {
-        left_out.not_carried(item, detail);
-    }
-    list_extras(item, &extensions, custom, left_out);
+    list_extras(item, &extensions, custom, left_out)?;
 
     let points = pieces.iter().flat_map(|p: &Piece| &p.positions);
     Ok(Mesh {

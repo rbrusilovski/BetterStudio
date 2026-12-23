@@ -90,7 +90,7 @@ pub fn read_bytes(bytes: &[u8]) -> Result<ModelFile, ReadError> {
     }
     let (file, data) = gltf::open(bytes)?;
     let mut left_out = LeftOutList::default();
-    gltf::list_file_extras(&file, &mut left_out);
+    gltf::list_file_extras(&file, &mut left_out)?;
     // The size check comes first, before any geometry is read.
     geometry::check_sizes(&file, data)?;
     let (images, image_places) = image::read_all(&file, data, &mut left_out)?;
@@ -105,6 +105,6 @@ pub fn read_bytes(bytes: &[u8]) -> Result<ModelFile, ReadError> {
         meshes,
         materials,
         images,
-        left_out: left_out.finish()?,
+        left_out: left_out.finish(),
     })
 }

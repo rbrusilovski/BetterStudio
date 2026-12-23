@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::MAX_IMAGE_SIDE;
 use crate::buffer::view;
 use crate::error::{ReadError, quoted};
-use crate::gltf::{Gltf, name_of};
+use crate::gltf::{Gltf, list_extras, name_of};
 use crate::model::{Image, ImageFormat, Item, ItemKind, LeftOutList};
 
 /// The images that could be read and, for each image of the file, its place among them.
@@ -38,6 +38,7 @@ pub(crate) fn read_all(
             index,
             name: &name,
         };
+        list_extras(item, &image.extensions, image.extras.is_some(), left_out)?;
         let Some(view_index) = image.buffer_view else {
             let why = match &image.uri {
                 Some(uri) if uri.starts_with("data:") => {
@@ -46,7 +47,7 @@ pub(crate) fn read_all(
                 Some(_) => "it is a link to somewhere else, and links are never followed",
                 None => "it is missing from the file",
             };
-            left_out.not_carried(item, why);
+            left_out.not_carried(item, why)?;
             places.push(None);
             continue;
         };
@@ -62,7 +63,7 @@ pub(crate) fn read_all(
             new.insert(recognise(bytes));
         }
         let Some(picture) = &seen[&key] else {
-            left_out.not_carried(item, "it is damaged or cut off, or not a PNG or JPEG");
+            left_out.not_carried(item, "it is damaged or cut off, or not a PNG or JPEG")?;
             places.push(None);
             continue;
         };
@@ -73,7 +74,7 @@ pub(crate) fn read_all(
                 format!(
                     "it is {width} by {height} pixels, and Studio takes at most {MAX_IMAGE_SIDE} by {MAX_IMAGE_SIDE}"
                 ),
-            );
+            )?;
         }
         places.push(Some(images.len()));
         images.push(Image {

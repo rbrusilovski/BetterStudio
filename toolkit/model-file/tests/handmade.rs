@@ -665,19 +665,18 @@ fn many_small_things_with_long_names_are_refused() {
     one_part.primitive()["attributes"]["POSITION"] = json!(0);
 
     let mut many_objects = Draft::triangle();
-    let node = json!({"name": long, "camera": 0});
+    // Four entries each: the camera, the extension, the properties and the long name itself.
+    let node = json!({"name": long, "camera": 0, "extensions": {"A": {}}, "extras": {"a": 1}});
     many_objects.json["nodes"] = json!(vec![node; 2500]);
-    many_objects.json["scenes"] = json!([]);
-    // Each is listed twice: for its camera, and for its long name.
-    assert_eq!(many_objects.model().left_out.len(), 5000);
-    let mut many_objects = Draft::triangle();
-    many_objects.json["nodes"] = json!(vec![json!({"camera": 0}); 10_001]);
     many_objects.json["scenes"] = json!([]);
 
     for draft in [object, one_part, many_objects] {
         let refused = draft.refusal();
         assert!(matches!(refused, ReadError::TooMuch(_)), "{refused}");
-        assert!(refused.to_string().contains("over 10000 things"));
+        assert!(
+            refused.to_string().contains("use fewer objects"),
+            "{refused}"
+        );
     }
 }
 
@@ -777,7 +776,10 @@ fn damaged_images_are_listed_and_whole_ones_arent() {
     bad_checksum[43] ^= 1; // In the picture data.
     let mut empty = whole[..33].to_vec();
     empty.extend(chunk(b"IEND", b""));
-    let mut damaged = vec![bad_checksum, empty];
+    // A JPEG with everything but picture data: its end comes straight after the header for it.
+    let scan = JPEG.windows(2).position(|p| p == b"\xff\xda").unwrap();
+    let no_picture = [&JPEG[..scan + 5], b"\xff\xd9"].concat();
+    let mut damaged = vec![bad_checksum, empty, no_picture];
     damaged.extend((0..JPEG.len()).map(|n| JPEG[..n].to_vec()));
     for bytes in damaged.iter().filter(|b| !b.is_empty()) {
         let model = read(bytes);
@@ -928,4 +930,160 @@ fn valid_files_it_cant_read_arent_called_broken() {
         assert!(matches!(refused, ReadError::Unsupported(_)), "{refused}");
         assert!(refused.to_string().contains(r#"mesh "Tri""#));
     }
+}
+
+#[test]
+fn many_materials_that_share_a_texture_are_refused_at_once() {
+    // Working through every pair, 400 million of them, would take far longer than this allows.
+    let mut draft = textured();
+    let many: serde_json::Map<String, Value> =
+        (0..20_000).map(|n| (format!("{n}"), json!(0))).collect();
+    draft.json["textures"][0]["extensions"] = json!(many);
+    let paint = paint(&mut draft).clone();
+    draft.json["materials"] = json!(vec![paint; 20_000]);
+    let start = std::time::Instant::now();
+    let refused = draft.refusal();
+    assert!(matches!(refused, ReadError::TooMuch(_)), "{refused}");
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+#[test]
+fn harmless_things_can_repeat_as_often_as_objects_can() {
+    let mut draft = Draft::triangle();
+    let node = json!({"name": "Blade of grass", "mesh": 0, "extras": {"a": 1}});
+    draft.json["nodes"] = json!(vec![node; 65_000]);
+    draft.json["scenes"] = json!([]);
+    let model = draft.model();
+    // Each has custom properties, and is thinner than a part can be.
+    assert_eq!(model.left_out.len(), 130_000);
+}
+
+#[test]
+fn every_entry_gives_the_number_of_the_thing_it_is_about() {
+    let mut draft = textured();
+    let mesh = draft.json["meshes"][0].clone();
+    draft.push("meshes", mesh.clone());
+    draft.push("meshes", mesh);
+    draft.json["meshes"][2]["extras"] = json!({"a": 1});
+    let material = paint(&mut draft).clone();
+    draft.push("materials", material.clone());
+    draft.push("materials", material);
+    draft.json["materials"][1]["emissiveFactor"] = json!([1, 1, 1]);
+    // The first image is lost, so the others move up a place in the answer.
+    let image = draft.json["images"][0].clone();
+    draft.json["images"] = json!([{"name": "Gone"}, image, image]);
+    draft.json["images"][2]["extras"] = json!({"a": 1});
+    draft.json["textures"][0]["source"] = json!(1);
+    draft.json["animations"] = json!([{"name": "Spin"}, {"name": "Spin"}]);
+
+    let model = draft.model();
+    let listed = |kind: ItemKind| -> Vec<usize> {
+        let items = model.left_out.iter().filter(|i| i.kind == kind);
+        items.map(|i| i.index).collect()
+    };
+    assert_eq!(listed(ItemKind::Mesh), [2]);
+    assert_eq!(listed(ItemKind::Material), [1]);
+    assert_eq!(listed(ItemKind::Image), [0, 2]);
+    assert_eq!(listed(ItemKind::Animation), [0, 1]);
+    let numbers: Vec<_> = model.images.iter().map(|i| i.index).collect();
+    assert_eq!(numbers, [1, 2]);
+    assert_eq!(model.materials[0].color_image, Some(0));
+}
+
+#[test]
+fn flat_and_mirrored_follow_from_the_parents() {
+    let turn = |sign: f64| {
+        json!([
+            0.6 * 0.3_f64.sin() * sign,
+            0.8 * 0.3_f64.sin() * sign,
+            0,
+            0.3_f64.cos()
+        ])
+    };
+    let mut draft = Draft::triangle();
+    draft.json["scenes"] = json!([]);
+    // A flat object between turns that cancel out, which leaves rounding errors.
+    draft.json["nodes"] = json!([
+        {"name": "Turned", "mesh": 0, "rotation": turn(-1.0), "children": [1]},
+        {"name": "Flat", "mesh": 0, "scale": [-1, 0, 1], "children": [2]},
+        {"name": "Flat", "mesh": 0, "rotation": turn(1.0), "children": [3]},
+        {"name": "Flat", "mesh": 0, "rotation": turn(-1.0)},
+        {"name": "Mirrored", "mesh": 0, "scale": [-1, 1, 1], "children": [5]},
+        {"name": "Mirrored back", "mesh": 0, "scale": [1, -2, 1]},
+    ]);
+    for object in &draft.model().objects {
+        assert_eq!(object.flat, object.name == "Flat", "{object:?}");
+        assert_eq!(object.mirrored, object.name == "Mirrored", "{object:?}");
+    }
+
+    // The same as one matrix: a turn, flattened, and turned again, rounded on the way.
+    let (sin, cos) = 0.7_f64.sin_cos();
+    let turned = [[cos, sin, 0.0], [-sin, cos, 0.0], [0.0, 0.0, 1.0]];
+    let mut matrix = [0.0; 16];
+    for column in 0..3 {
+        for row in 0..3 {
+            // The turn's first axis is kept, and its second flattened away.
+            matrix[column * 4 + row] =
+                turned[0][row] * turned[0][column] + turned[2][row] * turned[2][column];
+        }
+    }
+    matrix[15] = 1.0;
+    matrix[5] += 1e-14;
+    let mut draft = Draft::triangle();
+    draft.json["nodes"][0]["matrix"] = json!(matrix);
+    let model = draft.model();
+    assert!(model.objects[0].flat && !model.objects[0].mirrored);
+}
+
+#[test]
+fn a_long_list_of_oversized_meshes_is_cut_in_the_message_only() {
+    let mut draft = with_triangles(20_001);
+    let mesh = draft.json["meshes"][0].clone();
+    draft.json["meshes"] = json!(vec![mesh; 13]);
+    let refused = draft.refusal();
+    let message = refused.to_string();
+    assert!(message.ends_with(" and 3 more."), "{message}");
+    assert_eq!(message.matches("mesh \"Tri\"").count(), 10);
+    let ReadError::MeshTooBig(meshes) = refused else {
+        panic!("{message}");
+    };
+    assert_eq!(meshes.len(), 13);
+}
+
+#[test]
+fn any_kind_of_map_needs_a_uv_map() {
+    let maps = [
+        json!({"normalTexture": {"index": 0}}),
+        json!({"pbrMetallicRoughness": {"metallicRoughnessTexture": {"index": 0}}}),
+    ];
+    for map in maps {
+        let mut draft = textured();
+        *paint(&mut draft) = map;
+        let attributes = draft.primitive()["attributes"].as_object_mut();
+        attributes.unwrap().remove("TEXCOORD_0");
+        let mesh = details(&draft.model(), ItemKind::Mesh, "Tri");
+        assert!(mesh.contains("no UV map"), "{mesh}");
+    }
+}
+
+#[test]
+fn what_images_textures_and_samplers_carry_is_listed() {
+    let mut draft = textured();
+    let more = json!({"extensions": {"ACME_x": {}}, "extras": {"a": 1}});
+    let add = |to: &mut Value| {
+        let to = to.as_object_mut().expect("an object");
+        to.extend(more.as_object().expect("an object").clone());
+    };
+    draft.json["samplers"] = json!([{}]);
+    draft.json["textures"][0]["sampler"] = json!(0);
+    for list in ["images", "textures", "samplers"] {
+        add(&mut draft.json[list][0]);
+    }
+    let model = draft.model();
+    let bark = details(&model, ItemKind::Image, "Bark");
+    assert!(bark.contains("ACME_x") && bark.contains("custom properties"));
+    let paint = details(&model, ItemKind::Material, "Paint");
+    assert_eq!(paint.matches("ACME_x").count(), 2, "{paint}");
+    assert_eq!(paint.matches("custom properties").count(), 2, "{paint}");
+    assert_eq!(model.images.len(), 1);
 }

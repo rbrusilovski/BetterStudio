@@ -181,6 +181,7 @@ pub(crate) struct Texture {
     pub sampler: Option<usize>,
     #[serde(default)]
     pub extensions: Extensions,
+    pub extras: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -189,6 +190,9 @@ pub(crate) struct Sampler {
     pub wrap_s: Option<u32>,
     pub wrap_t: Option<u32>,
     pub mag_filter: Option<u32>,
+    #[serde(default)]
+    pub extensions: Extensions,
+    pub extras: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -197,6 +201,9 @@ pub(crate) struct Image {
     pub name: Option<String>,
     pub uri: Option<String>,
     pub buffer_view: Option<usize>,
+    #[serde(default)]
+    pub extensions: Extensions,
+    pub extras: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -467,21 +474,22 @@ pub(crate) fn list_extras(
     extensions: &Extensions,
     custom_properties: bool,
     left_out: &mut LeftOutList,
-) {
+) -> Result<(), ReadError> {
     for extension in extensions.keys() {
         let what = match extension.as_str() {
             "KHR_lights_punctual" => "its light".to_owned(),
             other => format!("what the extension {} adds", quoted(other)),
         };
-        left_out.not_carried(item, what);
+        left_out.not_carried(item, what)?;
     }
     if custom_properties {
-        left_out.not_carried(item, "its custom properties");
+        left_out.not_carried(item, "its custom properties")?;
     }
+    Ok(())
 }
 
 /// Lists what belongs to the file or to the scenes themselves.
-pub(crate) fn list_file_extras(file: &Gltf, left_out: &mut LeftOutList) {
+pub(crate) fn list_file_extras(file: &Gltf, left_out: &mut LeftOutList) -> Result<(), ReadError> {
     let mut extensions = file.extensions.clone();
     // The lights themselves. Each is listed with the object that holds it.
     extensions.remove("KHR_lights_punctual");
@@ -491,7 +499,7 @@ pub(crate) fn list_file_extras(file: &Gltf, left_out: &mut LeftOutList) {
         index: 0,
         name: "",
     };
-    list_extras(item, &extensions, custom, left_out);
+    list_extras(item, &extensions, custom, left_out)?;
     for (index, scene) in file.scenes.iter().enumerate() {
         let name = name_of(scene.name.as_ref(), "scene", index);
         let item = Item {
@@ -499,6 +507,7 @@ pub(crate) fn list_file_extras(file: &Gltf, left_out: &mut LeftOutList) {
             index,
             name: &name,
         };
-        list_extras(item, &scene.extensions, scene.extras.is_some(), left_out);
+        list_extras(item, &scene.extensions, scene.extras.is_some(), left_out)?;
     }
+    Ok(())
 }

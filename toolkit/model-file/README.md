@@ -15,7 +15,7 @@ cargo run -p betterstudio-model-file --example read-model -- fixtures/glb/awkwar
 - **Compressed meshes are refused** (Draco, meshopt), with the name of the extension.
 - **A mesh on bones is left off its object**, because the bones place it and the object doesn't. Rigs are roadmap 5B.
 - **Names can repeat**, so each entry also gives the item's number in the file: `index` on objects and images, and the place in the list for meshes and materials.
-- **Files that would take too much memory are refused**, for example with over 10,000 things to list.
+- **Files that would take too much memory are refused**, for example when the list of what's left out would pass 32 MB. A caller that shows the list should shorten it.
 
 It can only list what is in the file. Blender's exporter drops some things itself, such as procedural textures and images it couldn't find, before the file exists.
 
