@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "skills": {
+    "mesh-check": {
+      "version": "0.1.0",
+      "sha256": "13aa4fe29aff0969d17fe371173d42d24a9542550007bc4fe05bebee29ab210e",
+      "from": "folder"
+    }
+  }
+}
