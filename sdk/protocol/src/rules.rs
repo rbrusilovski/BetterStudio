@@ -97,8 +97,8 @@ pub enum RuleViolation {
     /// before going on). `acknowledgement` may still be `destination` or `readback`, because
     /// another change in the same result may really have been acknowledged.
     RevisionAfterWithUnknownChange,
-    /// R14: a `cancelled` error is only in a result that says `envelope_version` 2, so a reader of
-    /// version 1 alone refuses it as unsupported (decision 0017 rule 3).
+    /// R14: a `cancelled` error is only in a result that says `envelope_version` 2
+    /// (decision 0017 rule 3).
     CancelledNeedsVersion2,
 }
 
