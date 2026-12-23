@@ -509,12 +509,12 @@ fn leftovers_are_removed_and_no_link_in_them_is_followed() {
     for link in [half.join("deep/link"), skills.join(".new-link")] {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&folder, link).unwrap();
-        // A junction, which needs no special right.
+        // A junction, which needs no special right. `mklink` takes a `/` for the start of an option.
         #[cfg(windows)]
         assert!(
             std::process::Command::new("cmd")
                 .args(["/C", "mklink", "/J"])
-                .args([link, folder.clone()])
+                .args([link, folder.clone()].map(|path| path.to_str().unwrap().replace('/', "\\")))
                 .status()
                 .unwrap()
                 .success()
