@@ -188,7 +188,15 @@ impl ToolRun<'_> {
         if Instant::now() < self.ends {
             return Ok(());
         }
-        Err(timed_out(self.info.name, self.info.time_seconds, true))
+        let seconds = self.info.time_seconds;
+        Err(failure(
+            ErrorCode::Timeout,
+            format!(
+                "{} wasn't finished at its {seconds} s limit, so it gives no result",
+                self.info.name
+            ),
+            json!({ "reason": "time_limit", "limit_seconds": seconds, "all_gone": true }),
+        ))
     }
 
     /// Checks a file as those of [`Tool::files`] are, for one the tool only learns of while it
@@ -299,7 +307,7 @@ fn last(text: &str, most: usize) -> String {
     text.chars().skip(skip).collect()
 }
 
-/// The error of a run that reached its time limit.
+/// The error of a run whose program was stopped at the time limit.
 fn timed_out(name: &str, seconds: u32, all_gone: bool) -> OperationError {
     let left = if all_gone { "" } else { NOT_SEEN_GONE };
     failure(

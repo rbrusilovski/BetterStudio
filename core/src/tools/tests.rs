@@ -46,9 +46,28 @@ enum Axis {
     Z,
 }
 
+/// Rust's default kind of choice.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[allow(dead_code)]
+enum Part {
+    /// With a note.
+    All,
+    Nothing,
+    None,
+    /// Some of it.
+    Named {
+        name: String,
+        from: u32,
+    },
+    Near(Camera),
+}
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct Input {
+    #[allow(dead_code)]
+    part: Option<Part>,
     #[allow(dead_code)]
     aim: Option<Aim>,
     #[allow(dead_code)]
@@ -322,6 +341,15 @@ fn every_type_in_an_input_refuses_unknown_fields() {
         One { height: f64 },
     }
     #[derive(Deserialize, JsonSchema)]
+    struct Empty {}
+    /// Checking a wrong one could take twice as long with each level.
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Endless {
+        next: Option<Box<Endless>>,
+    }
+    #[derive(Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     #[allow(dead_code)]
     struct Holds<T> {
@@ -330,9 +358,12 @@ fn every_type_in_an_input_refuses_unknown_fields() {
     for said in [
         unfit::<Holds<Loose>>(info()),
         unfit::<Holds<LooseChoice>>(info()),
+        unfit::<Holds<Empty>>(info()),
     ] {
         assert!(said.contains("deny_unknown_fields"), "{said}");
     }
+    let endless = unfit::<Holds<Endless>>(info());
+    assert!(endless.contains("contains itself"), "{endless}");
 }
 
 #[test]
@@ -384,6 +415,24 @@ fn input_that_doesnt_fit_is_refused_by_field() {
             "bad_value",
         ),
         (
+            json!({ "part": { "named": { "name": 1, "from": 1 } } }),
+            "part.named.name",
+            "wrong_type",
+        ),
+        (
+            json!({ "part": { "named": { "name": "a", "from": 4294967296u64 } } }),
+            "part.named.from",
+            "bad_value",
+        ),
+        (
+            json!({ "part": { "near": { "heigth": 1 } } }),
+            "part.near.heigth",
+            "unknown_field",
+        ),
+        (json!({ "part": "secret" }), "part", "bad_value"),
+        (json!({ "part": { "secret": 1 } }), "part", "bad_value"),
+        (json!({ "part": 5 }), "part", "bad_value"),
+        (
             aim(json!({ "kind": "along", "axis": "y", "zoom": 1 })),
             "aim.zoom",
             "unknown_field",
@@ -395,7 +444,16 @@ fn input_that_doesnt_fit_is_refused_by_field() {
         assert!(!message.contains("secret"), "{message}");
         assert!(!message.contains("details"), "it says it itself: {message}");
     }
+    let which = world.run(json!({ "part": "some" }));
+    let message = &which.errors[0].message;
+    for allowed in ["\"all\"", "\"nothing\"", "\"none\"", "{\"named\": …}"] {
+        assert!(message.contains(allowed), "{allowed}: {message}");
+    }
     for fine in [
+        json!({ "part": "nothing" }),
+        json!({ "part": "all" }),
+        json!({ "part": { "near": { "height": 1 } } }),
+        json!({ "part": { "named": { "name": "a", "from": 4294967295u32 } } }),
         aim(Value::Null),
         aim(json!({ "kind": "from", "point": { "height": 1.5 }, "zoom": null })),
         aim(json!({ "kind": "along", "axis": "z" })),
@@ -426,6 +484,11 @@ fn work_that_ends_after_the_limit_is_never_a_success() {
     );
     let late = world.run(json!({ "work_ms": 1200, "letters": 100_000 }));
     assert_eq!(failed(&late), (ErrorCode::Timeout, "time_limit"));
+    let message = &late.errors[0].message;
+    assert!(
+        !message.contains("stopped"),
+        "nothing stopped it: {message}"
+    );
     let answers = world.dir.path().join(".betterstudio/answers");
     assert!(!answers.exists(), "a late answer isn't saved either");
     let in_time = world.run(json!({ "work_ms": 10 }));
