@@ -28,8 +28,8 @@ if okVersion then
 end
 
 -- What is kept: `captures`, each token's state (`open`: it never moved the camera; `moved`; `closed`:
--- the camera is as it was; `lost`: what it did isn't known), `moved`, the camera that is away now,
--- and `cameHome`, what Studio did with it when a run's time was up.
+-- the camera is as it was; `left_there`: it is where something else has moved it since; `lost`: what
+-- it did isn't known), `moved`, the camera that is away now, and `cameHome`, what Studio did with it when a run's time was up.
 local KEY = "BetterStudioCapture1"
 
 local function isPlain(value)
@@ -48,25 +48,27 @@ local function areNumbers(value, count)
 	return true
 end
 
+-- Whether `value` says of a moved camera what is needed to put it back.
+local function isMove(value)
+	return isPlain(value)
+		and type(value.token) == "string"
+		and typeof(value.camera) == "Instance"
+		and value.camera:IsA("Camera")
+		and areNumbers(value.aimed, 12)
+		and isPlain(value.was)
+		and areNumbers(value.was.cframe, 12)
+		and areNumbers(value.was.focus, 12)
+		and type(value.was.camera_type) == "string"
+end
+
 -- Whether `value` is what this template keeps. Should a playtest's own scripts share these tables,
--- nothing of theirs is run here (hence no metatables), and what they broke counts as not kept.
+-- nothing of theirs may run here (hence no metatables), and what they broke counts as not kept.
+-- Setting the camera can run a handler of theirs in the middle of a step, so after that nothing kept
+-- is used until it has been checked again.
 local function isSound(value)
-	if not isPlain(value) or not isPlain(value.captures) then
-		return false
-	end
-	local moved = value.moved
-	if moved == nil then
-		return true
-	end
-	return isPlain(moved)
-		and type(moved.token) == "string"
-		and typeof(moved.camera) == "Instance"
-		and moved.camera:IsA("Camera")
-		and areNumbers(moved.aimed, 12)
-		and isPlain(moved.was)
-		and areNumbers(moved.was.cframe, 12)
-		and areNumbers(moved.was.focus, 12)
-		and type(moved.was.camera_type) == "string"
+	return isPlain(value)
+		and isPlain(value.captures)
+		and (value.moved == nil or isMove(value.moved))
 end
 
 -- Both are tried, since which of them the next chunk still sees is Studio's business. aim checks that
@@ -78,9 +80,19 @@ for _, place in { _G, shared } do
 		kept = found
 	end
 end
-kept = kept or { captures = {} }
-rawset(_G, KEY, kept)
-rawset(shared, KEY, kept)
+
+local function keepAnew()
+	kept = { captures = {} }
+	rawset(_G, KEY, kept)
+	rawset(shared, KEY, kept)
+end
+
+if kept then
+	rawset(_G, KEY, kept)
+	rawset(shared, KEY, kept)
+else
+	keepAnew()
+end
 
 local function stateOf(camera)
 	return {
@@ -99,26 +111,36 @@ local function isAt(camera, numbers)
 end
 
 -- Closes the capture that moved the camera, and says what became of the camera: `put_back`,
--- `left_there` or, if it can't be moved, `not_back`. Unless `always`, one that something else has moved since stays where it is now: that is the person's or
--- the game's own doing. Either way the game's camera scripts get it back.
+-- `left_there` or, if it can't be moved, `not_back`. Unless `always`, one that something else has
+-- moved since stays where it is now: that is the person's or the game's own doing. Either way the
+-- game's camera scripts get it back.
 local function putBack(moved, always)
-	local camera, was = moved.camera, moved.was
+	if not isMove(moved) then
+		return "not_back"
+	end
+	-- All that is needed is copied before the camera is set.
+	local camera, token = moved.camera, moved.token
+	local home = table.clone(moved.was.cframe)
+	local focus = CFrame.new(table.unpack(moved.was.focus))
+	local cameraType = moved.was.camera_type
 	local toItsPlace = always or isAt(camera, moved.aimed)
 	local ok = pcall(function()
 		if toItsPlace then
-			camera.CFrame = CFrame.new(table.unpack(was.cframe))
-			camera.Focus = CFrame.new(table.unpack(was.focus))
+			camera.CFrame = CFrame.new(table.unpack(home))
+			camera.Focus = focus
 		end
 		if toItsPlace or camera.CameraType == Enum.CameraType.Scriptable then
-			camera.CameraType = (Enum.CameraType :: any)[was.camera_type]
+			camera.CameraType = (Enum.CameraType :: any)[cameraType]
 		end
-		assert(not toItsPlace or isAt(camera, was.cframe))
+		assert(not toItsPlace or isAt(camera, home))
 	end)
 	if not ok then
 		return "not_back"
 	end
-	kept.moved = nil
-	kept.captures[moved.token] = "closed"
+	if isSound(kept) then
+		kept.moved = nil
+		kept.captures[token] = if toItsPlace then "closed" else "left_there"
+	end
 	return if toItsPlace then "put_back" else "left_there"
 end
 
@@ -151,6 +173,9 @@ if params.step == "look" then
 	if kept.moved and kept.moved.token ~= params.token then
 		-- An earlier capture was cut off and never put the camera back.
 		out.earlier = putBack(kept.moved, false)
+		if not isSound(kept) then
+			keepAnew()
+		end
 	elseif kept.cameHome == "put_back" then
 		out.earlier = "by_itself"
 	elseif kept.cameHome == "left_there" then
@@ -222,10 +247,10 @@ elseif params.step == "aim" then
 	-- run would have ended.
 	local ends = os.clock() + math.min(left, 60)
 	task.spawn(function()
-		while isSound(kept) and kept.moved == moved do
+		while isSound(kept) and rawequal(kept.moved, moved) do
 			if os.clock() >= ends then
 				local became = putBack(moved, false)
-				if became ~= "not_back" then
+				if became ~= "not_back" and isSound(kept) then
 					kept.cameHome = became
 				end
 				return

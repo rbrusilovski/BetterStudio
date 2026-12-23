@@ -59,7 +59,8 @@ for _, name in { "Fixed", "Custom", "Scriptable" } do
 	Enum.CameraType[name] = { Name = name }
 end
 
--- The camera refuses to move while `studio.stuck`, and says nothing of it while `studio.deaf`.
+-- The camera refuses to move while `studio.stuck`, says nothing of it while `studio.deaf`, and
+-- refuses once to have `studio.stumbles` set. `studio.changed` is a game's handler that runs at once.
 local real = {
 	CFrame = CFrame.new(8, 12, 40),
 	Focus = CFrame.new(8, 12, 38),
@@ -77,8 +78,14 @@ camera = setmetatable({}, {
 			error("the camera can't be moved")
 		elseif studio.deaf then
 			return
+		elseif studio.stumbles == key then
+			studio.stumbles = nil
+			error("that can't be set now")
 		end
 		real[key] = value
+		if studio.changed then
+			studio.changed()
+		end
 	end,
 })
 workspace = { CurrentCamera = camera }

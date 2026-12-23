@@ -62,7 +62,7 @@ What it can't tell:
 - **What a playtest's own scripts do** to the view between two looks at the camera.
 - **Some damage.** A JPEG with a part missing is refused, but not one whose colours are wrong. A progressive JPEG is always refused, since a missing part can't be seen in one; Studio's are of the ordinary kind.
 
-**The person's camera.** Studio itself keeps where it was until it is back. If BetterStudio is killed while it is moved, Studio puts it back by the end of the 60 s, or the next capture does. If the camera was moved again meanwhile, it is left where it is. A warning says which.
+**The person's camera.** Studio itself keeps where it was until it is back. If BetterStudio is killed while it is moved, Studio puts it back by the end of the 60 s, or the next capture does. If the camera was moved again meanwhile, it is left where it is. A warning says which. Should a playtest's own scripts be able to reach what Studio keeps, which isn't known, they could make the answer about their own camera wrong, but not run code in BetterStudio's step.
 
 **What it leaves.** Each capture adds two "Assistant" steps to that Studio's undo history, or four with a camera, and one more if an answer is lost. They change nothing in the place, but empty Studio's Redo. Nothing removes old pictures, and they show whatever the 3D view did, so look before you share one.
 

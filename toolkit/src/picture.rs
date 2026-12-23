@@ -92,8 +92,12 @@ fn open_jpeg(bytes: &[u8]) -> Result<DynamicImage, String> {
     if !jpeg_ends(bytes) {
         return Err("is cut short".into());
     }
-    if is_progressive(bytes) {
-        return Err("is a progressive JPEG, in which a missing part can't be seen".into());
+    match jpeg_kind(bytes) {
+        Some(0xC0 | 0xC1) => {}
+        Some(0xC2 | 0xC6 | 0xCA | 0xCE) => {
+            return Err("is a progressive JPEG, in which a missing part can't be seen".into());
+        }
+        _ => return Err("has no JPEG frame that can be read".into()),
     }
     let options = DecoderOptions::default()
         .set_strict_mode(true)
@@ -117,24 +121,30 @@ fn jpeg_ends(bytes: &[u8]) -> bool {
     tail.windows(2).any(|two| two == [0xFF, 0xD9])
 }
 
-/// Whether a JPEG is built up in several passes. When one of those is missing the rest still opens, as
-/// a vaguer picture, also strictly.
-fn is_progressive(bytes: &[u8]) -> bool {
-    // The segments up to the frame header, each a marker and its length.
-    let mut rest = bytes.get(2..).unwrap_or_default();
-    while let [0xFF, marker, after @ ..] = rest {
+/// The marker of a JPEG's frame header, which says how it is stored: 0xC0 or 0xC1 is the ordinary way.
+/// A progressive one is built up in several passes, and when one of those is missing the rest still
+/// opens as a vaguer picture, also strictly. None if anything but whole segments comes before it.
+fn jpeg_kind(bytes: &[u8]) -> Option<u8> {
+    let mut rest = bytes.get(2..)?;
+    loop {
+        let [0xFF, marker, after @ ..] = rest else {
+            return None;
+        };
         match marker {
+            // A marker may have more than one 0xFF before it.
             0xFF => rest = &rest[1..],
-            0xC2 | 0xC6 | 0xCA | 0xCE => return true,
-            0xC0 | 0xC1 | 0xDA => return false,
-            _ => {
-                let [high, low, ..] = after else { break };
-                let length = usize::from(u16::from_be_bytes([*high, *low]));
-                rest = after.get(length..).unwrap_or_default();
-            }
+            // Among the frame headers' numbers, these are tables.
+            0xC4 | 0xC8 | 0xCC => rest = after_segment(after)?,
+            0xC0..=0xCF => return Some(*marker),
+            _ => rest = after_segment(after)?,
         }
     }
-    false
+}
+
+/// What comes after a segment, which starts with its own length.
+fn after_segment(segment: &[u8]) -> Option<&[u8]> {
+    let length = u16::from_be_bytes([*segment.first()?, *segment.get(1)?]);
+    segment.get(usize::from(length)..)
 }
 
 fn is_blank(picture: &DynamicImage) -> bool {
@@ -251,11 +261,18 @@ mod tests {
         // Only the frame header's marker tells: nothing after it is read.
         let mut bytes = made(200, 100, 20, ImageFormat::Jpeg);
         let frame = bytes.windows(2).position(|two| two == [0xFF, 0xC0]);
-        bytes[frame.unwrap() + 1] = 0xC2;
+        let frame = frame.unwrap();
+        bytes[frame + 1] = 0xC2;
         let Err(Unusable::Unreadable(why)) = check(&bytes) else {
             panic!("it was opened");
         };
         assert!(why.contains("progressive"), "{why}");
+        // Nor can a stray byte before the header hide it.
+        bytes.insert(frame, 0);
+        let Err(Unusable::Unreadable(why)) = check(&bytes) else {
+            panic!("it was opened");
+        };
+        assert!(why.contains("no JPEG frame"), "{why}");
     }
 
     /// A small file can say it unpacks into gigabytes.

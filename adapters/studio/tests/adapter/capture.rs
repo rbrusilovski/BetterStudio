@@ -253,6 +253,10 @@ async fn a_camera_that_cant_be_put_back_is_said() {
     let err = fails("capture=stuck", &aside(), &log).await;
     assert_eq!(reason(&err), "camera_not_back");
     assert!(maybe_moved(&err));
+    // Nothing said of it isn't a yes.
+    let err = fails("capture=silent_on_back", &aside(), &LogDir::new()).await;
+    assert_eq!(reason(&err), "camera_not_back");
+    assert!(maybe_moved(&err));
 }
 
 #[tokio::test]
@@ -339,13 +343,18 @@ async fn a_failure_halfway_is_never_a_refusal() {
 
 /// The camera is moved and nobody puts it back: the server's answers stop, and BetterStudio with it.
 async fn lose_a_capture(log: &LogDir) {
-    let lost = "never_answer=3:execute_luau";
-    let a = StudioAdapter::new(world_config(lost, log, Duration::from_secs(60)));
+    let moved = || log.count("luau capture look") == 2;
+    lose_a_capture_once(moved, "never_answer=3:execute_luau", log).await;
+}
+
+/// The same in `scenario`, once `happened`.
+async fn lose_a_capture_once(happened: impl Fn() -> bool, scenario: &str, log: &LogDir) {
+    let a = StudioAdapter::new(world_config(scenario, log, Duration::from_secs(60)));
     let request = aside();
     let nobody_asks = || false;
     let capture = a.capture(&request, &nobody_asks);
     let moved = async {
-        while log.count("luau capture look") < 2 {
+        while !happened() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
@@ -379,6 +388,20 @@ async fn the_capture_after_a_lost_one_gives_the_person_their_own_camera_back() {
     assert_eq!(shot.camera.position, [8.0, 12.0, 40.0]);
     assert_eq!(shot.picture, picture("scene.jpg"));
     assert!(moved_and_back(&log), "{:?}", log.lines());
+}
+
+#[tokio::test]
+async fn a_camera_the_person_moved_after_a_lost_capture_is_said_to_be_left_there() {
+    let log = LogDir::new();
+    let scenario = "capture=person_moves,answer_late=1:screen_capture:20000";
+    let nudged = || log.lines().iter().any(|l| l.starts_with("camera -77.0"));
+    lose_a_capture_once(nudged, scenario, &log).await;
+    let b = StudioAdapter::new(world_config("normal", &log, Duration::from_secs(5)));
+    let shot = take(&b, &here()).await.unwrap();
+    b.shutdown().await;
+    assert_eq!(shot.camera.position[0], -77.0);
+    let said = &shot.warnings[0];
+    assert!(said.contains("left where it is now"), "{said}");
 }
 
 #[tokio::test]
