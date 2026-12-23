@@ -49,7 +49,8 @@ toolkit/                                 what production tools share: running a 
 knowledge/                               the local copy of the accepted Roblox docs, and the leak check (Rust)
 native/ skills/                          the other §26 folders, each with a README until work lands
 directives/ interface/
-benchmarks/ packaging/
+benchmarks/                              scoring for Roblox answers (Rust); more experiments later
+packaging/                               empty for now
 fixtures/                                shared test assets: the Roblox fixture place and Blender scenes
 docs/
   decisions/                             decision records, with a template

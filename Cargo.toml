@@ -1,6 +1,6 @@
 # Cargo workspace for BetterStudio's Rust code (decisions 0003 and 0004).
 [workspace]
-members = ["core", "sdk", "sdk/cli", "sdk/protocol", "adapters/studio", "adapters/filesystem", "toolkit", "toolkit/model-file", "verification", "knowledge"]
+members = ["core", "sdk", "sdk/cli", "sdk/protocol", "adapters/studio", "adapters/filesystem", "toolkit", "toolkit/model-file", "verification", "knowledge", "benchmarks/roblox-answers"]
 resolver = "3"
 
 [workspace.package]
@@ -9,8 +9,8 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
-# The `betterstudio` CLI's arguments, help text and usage errors (decision 0008 rule 1). Only
-# `betterstudio-cli` uses it. Default features off drops colour and suggestions, and their
+# The arguments, help text and usage errors of the `betterstudio` CLI (decision 0008 rule 1) and of
+# the answer scoring in benchmarks/. Default features off drops colour and suggestions, and their
 # crates; `derive` builds the parser from types.
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 # The MCP SDK, pinned exactly (decision 0003 rule 3): an upgrade is its own PR that re-runs the
@@ -37,7 +37,8 @@ serde_path_to_error = "0.1"
 # decisions 0009 rule 6, 0011 rule 12). Already in Cargo.lock through rmcp, so nothing new is
 # downloaded. MIT OR Apache-2.0.
 sha2 = { version = "0.11", default-features = false }
-# Dev-dependency only: throwaway project folders and socket directories in tests (roadmap 1.2).
+# Throwaway folders: project and socket directories in tests (roadmap 1.2), and the empty folder
+# the answer scoring in benchmarks/ starts each model call in.
 tempfile = "3"
 # The async runtime (decision 0003 rule 2): the daemon's channel, signals and the SDK's client.
 # Each crate turns on only the features it uses (roadmap 1.2 plan, Conventions).
