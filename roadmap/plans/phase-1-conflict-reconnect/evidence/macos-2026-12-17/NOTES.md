@@ -39,7 +39,7 @@ The Studio-free check was not run (NOT RUN).
 
 ## Step 6 setup differences
 
-- Claude Code ran headless: `claude -p` with `--continue` for each later prompt, `--output-format stream-json`, and `--allowedTools mcp__betterstudio`. BetterStudio tool calls were pre-approved rather than approved one by one. `/mcp` wasn't used; the init event listed `betterstudio` as `connected` with tools `describe_operation`, `project`, `scene_change`, `scene_read`, `script_change`. The full transcripts are in `bs-live-conflict-rojo/step6/*.jsonl`.
+- Claude Code ran headless: `claude -p` with `--continue` for each later prompt, `--output-format stream-json`, and `--allowedTools mcp__betterstudio`. BetterStudio tool calls were pre-approved rather than approved one by one. `/mcp` wasn't used; the init event listed `betterstudio` as `connected` with tools `describe_operation`, `project`, `scene_change`, `scene_read`, `script_change`. The full transcripts are in `bs-live-conflict-rojo/step6/*.jsonl`. Later scrubbed (2026-12-23): account, session, request and message ids and thinking signatures are placeholders, and the lists of unrelated connectors, plugins, skills and commands were removed.
 - The server was registered with the branch binary's full path, not `betterstudio` on `PATH`.
 - The Rojo file ends with extra lines from these extra checks: `-- timing check`, `-- kill check`, `-- once only (kill)`, one each. See `FixtureDoorLogic.final.luau`.
 

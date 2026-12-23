@@ -106,4 +106,4 @@
 
 **Status:** [x]
 
-**Notes:** 2026-12-11 dry-run report: pwd `/Users/rikbrus/Claude Code/BetterRobloxStudio/.claude/worktrees/agent-add8bfe0384541792`, branch `worktree-agent-add8bfe0384541792`, AGENTS_OK, Studio Place1 (id 5f128d87…, Edit, persistedToCloud false), changes none. Then `git status --short` in main printed nothing and `git worktree list` showed only main.
+**Notes:** 2026-12-11 dry-run report: pwd `~/Claude Code/BetterRobloxStudio/.claude/worktrees/agent-add8bfe0384541792`, branch `worktree-agent-add8bfe0384541792`, AGENTS_OK, Studio Place1 (id 5f128d87…, Edit, persistedToCloud false), changes none. Then `git status --short` in main printed nothing and `git worktree list` showed only main.
