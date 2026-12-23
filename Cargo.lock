@@ -109,6 +109,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "betterstudio-model-file"
+version = "0.0.0"
+dependencies = [
+ "betterstudio-protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "betterstudio-protocol"
 version = "0.0.0"
 dependencies = [
