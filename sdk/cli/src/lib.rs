@@ -17,6 +17,7 @@ pub mod knowledge;
 pub mod mcp;
 pub mod op;
 pub mod output;
+pub mod skills;
 pub mod sync;
 
 use std::process::ExitCode;
@@ -26,8 +27,8 @@ use clap::Parser;
 use clap::error::ErrorKind;
 
 use crate::args::{
-    Cli, Command, DaemonCommand, EvidenceCommand, KnowledgeCommand, OpCommand, SyncCommand,
-    ToolCommand,
+    Cli, Command, DaemonCommand, EvidenceCommand, KnowledgeCommand, OpCommand, SkillsCommand,
+    SyncCommand, ToolCommand,
 };
 use crate::output::Output;
 
@@ -83,6 +84,7 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Tool(ToolCommand::List) => op::list_tools(out).await,
         Command::Tool(ToolCommand::Describe(args)) => op::describe_tool(out, args).await,
         Command::Tool(ToolCommand::Run(args)) => op::run_tool(out, args).await,
+        Command::Skills(SkillsCommand::Check(args)) => skills::check(out, args),
         Command::Mcp(_) => unreachable!("handled before the runtime starts"),
     }
 }

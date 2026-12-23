@@ -1,0 +1,20 @@
+format_version = 1
+id = "small-fixture"
+version = "0.1.0"
+status = "candidate"
+use_when = "Only in BetterStudio's own tests."
+not_when = "Always, outside those tests."
+description = "The least a package can be."
+outputs = "Nothing."
+tags = []
+requires = []
+optional = []
+changes = []
+conflicts = []
+mentions = []
+
+[[parts]]
+path = "SKILL.md"
+kind = "entry"
+summary = "The only page."
+sources = []

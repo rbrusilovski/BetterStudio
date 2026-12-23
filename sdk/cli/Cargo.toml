@@ -21,6 +21,8 @@ betterstudio-core = { path = "../../core" }
 betterstudio-knowledge = { path = "../../knowledge" }
 betterstudio-protocol = { path = "../protocol" }
 betterstudio-sdk = { path = ".." }
+# `skills check` reads the package itself: it needs no daemon.
+betterstudio-skill-package = { path = "../../toolkit/skill-package" }
 clap.workspace = true
 # `betterstudio mcp` (decision 0008 rule 12): an MCP server over stdio only. No `macros`: the tools
 # are built at run time from `daemon.operations`.
