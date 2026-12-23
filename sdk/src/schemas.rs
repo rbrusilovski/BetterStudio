@@ -17,7 +17,8 @@ use betterstudio_protocol::{
 };
 
 use crate::frontdoor::reports::{
-    ConnectReport, DaemonReport, DoctorReport, ErrorReport, SyncMapReport,
+    ConnectReport, DaemonReport, DoctorReport, ErrorReport, KnowledgeLeaksReport, KnowledgeReport,
+    SkillCheckReport, SyncMapReport,
 };
 
 /// File name suffix of every generated schema file.
@@ -39,6 +40,7 @@ pub struct SchemaEntry {
 /// its `cancel` (decision 0017), the
 /// remembered Studio and the front doors' `--json` objects (decision 0008 rules 5, 8 and 9), and
 /// the declared sync mapping and `sync map`'s report (decision 0009 rules 3 and 13), and the
+/// report of `skills check` (decision 0019), and the
 /// conflict report in every `stale_revision` error's `details` (decision 0010 rule 1), and the
 /// evidence record (decision 0012 rule 2).
 pub fn registry() -> Vec<SchemaEntry> {
@@ -118,6 +120,21 @@ pub fn registry() -> Vec<SchemaEntry> {
         SchemaEntry {
             name: "sync-map-report",
             schema: output_schema::<SyncMapReport>(),
+        },
+        // What `betterstudio knowledge status|fetch|remove-engine-data --json` prints.
+        SchemaEntry {
+            name: "knowledge-report",
+            schema: output_schema::<KnowledgeReport>(),
+        },
+        // What `betterstudio knowledge leaks --json` prints.
+        SchemaEntry {
+            name: "knowledge-leaks-report",
+            schema: output_schema::<KnowledgeLeaksReport>(),
+        },
+        // What `betterstudio skills check --json` prints.
+        SchemaEntry {
+            name: "skill-check-report",
+            schema: output_schema::<SkillCheckReport>(),
         },
         // The `details` of every `stale_revision` error (decision 0010 rules 1–5), written by
         // the daemon.

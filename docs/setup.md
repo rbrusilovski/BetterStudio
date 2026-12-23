@@ -52,6 +52,14 @@ betterstudio blender use "<path to the Blender program or app>"
 
 [`toolkit/README.md`](../toolkit/README.md) says how Blender is chosen and run.
 
+## Get the Roblox knowledge
+
+```sh
+betterstudio knowledge fetch
+```
+
+This downloads the Roblox docs and other sources that [decision 0016](decisions/0016-outside-sources.md) accepts, at the commits this version pins, and builds this computer's copy of them (about 35 MB) outside every project. Run it once per computer, and again when `betterstudio knowledge status` says it is out of date. It uses the `curl` that Windows and macOS come with. Never commit anything from it: see [`knowledge/README.md`](../knowledge/README.md).
+
 ## Register the MCP server in Claude Code
 
 Claude Code starts `betterstudio mcp` itself, as a local stdio server. Register it once per game folder, from that folder, with Claude Code's documented `claude mcp add` command (source: Claude Code's MCP documentation, `https://code.claude.com/docs/en/mcp`, "Option 3: Add a local stdio server", read on 2026-12-16):

@@ -17,8 +17,12 @@ betterstudio-adapter-filesystem = { path = "../../adapters/filesystem" }
 # `Project::init` for `connect` and the daemon's entry point for `daemon run` only (decision 0008
 # rules 1 and 2); everything else reaches the daemon through the sdk's client.
 betterstudio-core = { path = "../../core" }
+# `knowledge`: fetching, checking and trimming this computer's snapshot (roadmap 2D).
+betterstudio-knowledge = { path = "../../knowledge" }
 betterstudio-protocol = { path = "../protocol" }
 betterstudio-sdk = { path = ".." }
+# `skills check` reads the package itself: it needs no daemon.
+betterstudio-skill-package = { path = "../../toolkit/skill-package" }
 # Where the person's choice of Blender is kept, and how a Blender says its version (`blender use`).
 betterstudio-toolkit = { path = "../../toolkit" }
 clap.workspace = true
@@ -46,6 +50,8 @@ test-support = ["betterstudio-core/test-support"]
 [dev-dependencies]
 # This crate itself, with its test-only feature on, for its own tests (see [features]).
 betterstudio-cli = { path = ".", features = ["test-support"] }
+# The made-up sources and download the `knowledge` tests build a snapshot from.
+betterstudio-knowledge = { path = "../../knowledge", features = ["test-support"] }
 # Drives `betterstudio mcp` as a real MCP client would: started as a child, spoken to over stdio.
 rmcp = { workspace = true, features = ["client", "transport-child-process"] }
 tempfile.workspace = true

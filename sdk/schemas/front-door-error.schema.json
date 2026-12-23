@@ -22,7 +22,7 @@
           "$ref": "#/$defs/ErrorCode"
         },
         "details": {
-          "description": "More for programs, when there is any. The MCP server puts a readback here after a change\nwhose daemon restarted while it ran: `{\"readback\": <the read's result envelope, or its\nerror>}` (decision 0010 rule 19). Never script text unless the read was\n`sync.read_script`."
+          "description": "More for programs, when there is any. The MCP server puts a readback here after a change\nwhose daemon restarted while it ran: `{\"readback\": <the read's result envelope, or its\nerror>}` (decision 0010 rule 19). Never script text unless the read was\n`sync.read_script`. `skills check` puts what it found here: `{\"reason\", \"findings\": [{\"file\"?,\n\"named_by_package\"?, \"nth\"?, \"line\"?, \"field\"?, \"message\"}], \"more\"}`, where `reason` is\n`broken`, `newer_format` or `unreadable`. With `named_by_package`, `file` is a name that\nwhoever made the package chose, and no word of ours. `nth` stands for a file whose name isn't\nrepeated."
         },
         "message": {
           "description": "What happened and what to do next, for people.",

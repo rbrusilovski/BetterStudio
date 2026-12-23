@@ -1,6 +1,6 @@
 # Cargo workspace for BetterStudio's Rust code (decisions 0003 and 0004).
 [workspace]
-members = ["core", "sdk", "sdk/cli", "sdk/protocol", "adapters/studio", "adapters/filesystem", "toolkit", "toolkit/model-file", "verification", "benchmarks/roblox-answers"]
+members = ["core", "sdk", "sdk/cli", "sdk/protocol", "adapters/studio", "adapters/filesystem", "toolkit", "toolkit/model-file", "toolkit/skill-package", "verification", "knowledge", "benchmarks/roblox-answers"]
 resolver = "3"
 
 [workspace.package]
@@ -26,6 +26,10 @@ rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled
 # Dev-dependency only: checks sdk/schemas/ with a general JSON Schema validator. Default features
 # off drops its HTTP and file resolvers, which these tests don't need.
 jsonschema = { version = "0.66", default-features = false }
+# Tells the headings of a skill's entry page from what only looks like one, in a code block or a
+# comment (decision 0019). Only `betterstudio-skill-package` uses it. Default features off leaves
+# out writing HTML and a command line. It brings unicase; both MIT, unicase also Apache-2.0.
+pulldown-cmark = { version = "0.13", default-features = false }
 # Unix only: kills a tool's whole process group without `unsafe` (the toolkit). Already in
 # Cargo.lock through tempfile. Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT.
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
@@ -46,6 +50,10 @@ sha2 = { version = "0.11", default-features = false }
 # each Blender run (the toolkit), and the empty folder the answer scoring in benchmarks/ starts each
 # model call in. MIT OR Apache-2.0.
 tempfile = "3"
+# Reads a skill package's `skill.toml` (decision 0019), with the line of each value. Only
+# `betterstudio-skill-package` uses it. Default features off leaves out writing and serde; the
+# parser brings toml_parser, toml_datetime, serde_spanned and winnow, all MIT OR Apache-2.0 or MIT.
+toml = { version = "1.2", default-features = false, features = ["parse", "std"] }
 # The async runtime (decision 0003 rule 2): the daemon's channel, signals and the SDK's client.
 # Each crate turns on only the features it uses (roadmap 1.2 plan, Conventions).
 tokio = { version = "1", default-features = false }

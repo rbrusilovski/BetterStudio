@@ -1,0 +1,34 @@
+[package]
+name = "betterstudio-knowledge"
+version = "0.0.0"
+description = "BetterStudio knowledge: fetches the sources decision 0016 accepts and builds the local snapshot answers come from (roadmap 2D, spec §16)."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# SHA-256, and times as BetterStudio writes them.
+betterstudio-protocol = { path = "../sdk/protocol" }
+# Reads the gzip around GitHub's source archives. Pure Rust (miniz_oxide). MIT OR Apache-2.0.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# The snapshot is one SQLite file (spec §16): the same pinned crate the evidence store uses.
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Reads the tar inside. Only read entry by entry into memory: nothing is ever unpacked to disk.
+# MIT OR Apache-2.0.
+tar = { version = "0.4", default-features = false }
+# Names of the folders snapshots are built in.
+uuid.workspace = true
+# Reads Roblox's engine reference and front matter as events, so every value stays exactly as it
+# is written ("true", "0.10" and "" are not turned into anything else). MIT OR Apache-2.0.
+yaml-rust2 = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+# This crate itself, with its test-only feature on, for its own tests (see [features]).
+betterstudio-knowledge = { path = ".", features = ["test-support"] }
+tempfile.workspace = true
+
+[features]
+# Test-only: made-up sources and a made-up download, for this crate's tests and the CLI's.
+test-support = []
