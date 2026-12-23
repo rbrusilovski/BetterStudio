@@ -5,6 +5,9 @@
 //! however it dies, the pipe closes and the guard kills the group. If the pipe stays open anyway,
 //! the guard kills the group a little after the time limit. And because the guard isn't waited for
 //! until the group has been killed, the group's ID can't have passed to another program.
+//!
+//! A second guard waits outside the group, for when this process dies in the very instant the
+//! program starts another.
 
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -25,15 +28,46 @@ const GUARD: &str = "trap '' HUP INT TERM
 read -r line
 kill -KILL 0";
 
+/// Waits outside group `$1` for its own pipe to close, and then kills the group until nothing in it
+/// answers. The guard inside can kill only once, since it dies of it too, and macOS can miss a
+/// program that is just being started. The dead nobody waits for can answer for ever on Linux, so
+/// it stops trying after some seconds.
+const SECOND_GUARD: &str = "trap '' HUP INT TERM
+read -r line
+tries=0
+while [ \"$tries\" -lt 100 ] && kill -KILL \"-$1\" 2>/dev/null; do
+  tries=$((tries + 1))
+  /bin/sleep 0.05
+done";
+
 /// How long after the time limit the guard acts by itself, in seconds. [`super::run`] kills the
 /// group at the limit, so this is only for when it can't.
 const GUARD_LATER: u64 = 2;
 
 pub(super) struct Group {
     id: Pid,
+    /// Taken when the group is ended.
+    running: Option<Running>,
+}
+
+struct Running {
+    /// Leads the group.
     guard: Child,
+    second_guard: Child,
     child: Child,
-    ended: bool,
+}
+
+/// Starts one of the guards, in a new group that it leads.
+fn start_guard(script: &str, value: &str) -> io::Result<Child> {
+    Command::new("/bin/sh")
+        .args(["-c", script, "betterstudio-guard", value])
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
 }
 
 impl Group {
@@ -48,24 +82,28 @@ impl Group {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         let seconds = ends.saturating_duration_since(Instant::now()).as_secs() + 1 + GUARD_LATER;
-        let mut guard = Command::new("/bin/sh")
-            .args(["-c", GUARD, "betterstudio-guard", &seconds.to_string()])
-            .env_clear()
-            .current_dir("/")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()?;
+        let mut guard = start_guard(GUARD, &seconds.to_string())?;
         let id = Pid::from_child(&guard);
-        match command.process_group(id.as_raw_nonzero().get()).spawn() {
+        let number = id.as_raw_nonzero();
+        let mut second_guard = match start_guard(SECOND_GUARD, &number.to_string()) {
+            Ok(second_guard) => second_guard,
+            Err(err) => {
+                let _ = kill_process_group(id, Signal::KILL);
+                let _ = guard.wait();
+                return Err(err);
+            }
+        };
+        match command.process_group(number.get()).spawn() {
             Ok(child) => Ok(Self {
                 id,
-                guard,
-                child,
-                ended: false,
+                running: Some(Running {
+                    guard,
+                    second_guard,
+                    child,
+                }),
             }),
             Err(err) => {
+                stop(&mut second_guard);
                 let _ = kill_process_group(id, Signal::KILL);
                 let _ = guard.wait();
                 Err(err)
@@ -74,7 +112,8 @@ impl Group {
     }
 
     pub(super) fn child(&mut self) -> &mut Child {
-        &mut self.child
+        let running = self.running.as_mut();
+        &mut running.expect("the group hasn't ended").child
     }
 
     /// Kills everything in the group and waits until it is gone. `false` if that couldn't be
@@ -84,14 +123,15 @@ impl Group {
     /// just then starting another can be missed. That is safe because the guard isn't waited for
     /// until the end: dead or not, it keeps the group's ID from passing to anyone else.
     pub(super) fn end(&mut self) -> bool {
-        if self.ended {
+        let Some(mut running) = self.running.take() else {
             return true;
-        }
-        self.ended = true;
+        };
         let deadline = Instant::now() + GONE_WAIT;
         let gone = loop {
             let killed = kill_process_group(self.id, Signal::KILL);
-            if all_dead(self.id, killed) {
+            // A big program takes a moment to die, and stays as a dead entry if nobody waits.
+            let waited = matches!(running.child.try_wait(), Ok(Some(_)));
+            if waited && all_dead(self.id, killed) {
                 break true;
             }
             if Instant::now() >= deadline {
@@ -99,11 +139,23 @@ impl Group {
             }
             thread::sleep(POLL);
         };
-        for child in [&mut self.child, &mut self.guard] {
-            let _ = child.try_wait();
+        // Before the guard, whose ID it would kill by.
+        stop(&mut running.second_guard);
+        if gone {
+            let _ = running.guard.wait();
+        } else {
+            thread::spawn(move || {
+                let _ = running.child.wait();
+                let _ = running.guard.wait();
+            });
         }
         gone
     }
+}
+
+fn stop(guard: &mut Child) {
+    let _ = guard.kill();
+    let _ = guard.wait();
 }
 
 /// Whether nothing in the group runs any more. The dead nobody has waited for yet still belong to
@@ -123,7 +175,10 @@ fn all_dead(group: Pid, _killed: Result<(), Errno>) -> bool {
         let stat = String::from_utf8_lossy(&stat);
         let mut fields = stat.rsplit(')').next().unwrap_or_default().split(' ');
         let state = fields.nth(1).unwrap_or_default();
-        fields.nth(1) == Some(&group) && !matches!(state, "Z" | "X")
+        let ours = fields.nth(1) == Some(&group);
+        // A program whose first thread is dead reads as dead while others still run.
+        let threads = fields.nth(14).and_then(|n| n.parse::<u32>().ok());
+        ours && !(matches!(state, "Z" | "X") && threads.unwrap_or(0) <= 1)
     })
 }
 
@@ -158,5 +213,30 @@ mod tests {
         }
         assert!(started.elapsed() >= Duration::from_secs(GUARD_LATER));
         assert!(group.end());
+    }
+
+    /// When this process dies, each guard sees its pipe close and is enough by itself. The second
+    /// is there for what the first one's only kill can miss.
+    #[test]
+    fn either_guard_ends_the_group_when_its_pipe_closes() {
+        for second in [false, true] {
+            let mut program = Command::new("/bin/sleep");
+            program.arg("60");
+            let started = Instant::now();
+            let mut group = Group::start(program, started + Duration::from_secs(50)).unwrap();
+            let running = group.running.as_mut().unwrap();
+            let (alone, other) = if second {
+                (&mut running.second_guard, &mut running.guard)
+            } else {
+                (&mut running.guard, &mut running.second_guard)
+            };
+            other.kill().unwrap();
+            drop(alone.stdin.take());
+            while group.child().try_wait().unwrap().is_none() {
+                assert!(started.elapsed() < Duration::from_secs(10), "still running");
+                thread::sleep(POLL);
+            }
+            assert!(group.end());
+        }
     }
 }

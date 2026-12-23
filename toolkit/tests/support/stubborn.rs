@@ -13,6 +13,7 @@
 //! - `relay <ms> <file>`: starts three programs that each start a next one and exit, without end,
 //!   and add a byte to the file each time; it exits itself after `ms`. So at any instant something
 //!   is just starting something else.
+//! - `big <pids file>`: as `hang`, with many threads and much memory, so it takes a while to die.
 //! - `env`: writes the names of its environment variables, one on each line, and then its folder.
 //!
 //! Whatever happens, no copy lives longer than a minute, so a failing test leaves nothing behind.
@@ -39,6 +40,17 @@ fn main() {
             hang();
         }
         "hang-deaf" => {
+            start_second(arg(1));
+            hang();
+        }
+        "big" => {
+            for _ in 0..8 {
+                std::thread::spawn(|| {
+                    let memory = vec![1u8; 64 * 1024 * 1024];
+                    hang_with(&memory)
+                });
+            }
+            std::thread::sleep(Duration::from_millis(500));
             start_second(arg(1));
             hang();
         }
@@ -109,6 +121,11 @@ fn escape(stdout: Stdio) {
 
 #[cfg(windows)]
 fn escape(_stdout: Stdio) {}
+
+fn hang_with(memory: &[u8]) -> ! {
+    std::hint::black_box(memory);
+    hang()
+}
 
 fn hang() -> ! {
     loop {

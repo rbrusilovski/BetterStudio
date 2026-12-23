@@ -72,15 +72,17 @@ impl World {
 
 /// How a run ended, told from what a front door gave alone, as `toolkit/README.md` says.
 fn ending(given: &Value) -> &'static str {
-    // A front door that got no envelope gives an object with its one error.
-    let error = &given["errors"][0]["code"];
-    let error = error.as_str().or(given["error"]["code"].as_str());
-    match (given["status"].as_str(), error) {
+    let status = given["status"].as_str();
+    let code = match status {
+        Some(_) => given["errors"][0]["code"].as_str(),
+        None => given["error"]["code"].as_str(),
+    };
+    match (status, code) {
         (Some("succeeded"), None) => "finished",
         (Some("failed"), Some("timeout")) => "timed out",
         (Some("failed"), Some("internal")) => "broke",
         (
-            Some("failed"),
+            Some("failed") | None,
             Some(
                 "invalid_request"
                 | "path_outside_project"
@@ -378,6 +380,69 @@ fn a_program_that_leaves_its_group_is_reported() {
     assert!(first.contains("may still be running"), "{whole}");
 }
 
+/// A front door refuses some runs itself, in its own shape. Run again, they are refused again, so
+/// they must not read as "not known".
+#[test]
+fn what_a_front_door_refuses_itself_reads_as_refused() {
+    let world = World::new();
+    let _daemon = Foreground::start(&world.env);
+    for input in ["{broken", "[1]", "no-such-file.json"] {
+        let run = world.env.cli(&world.args(input, &["--json"]));
+        assert_eq!(run.code, 2, "{run:?}");
+        assert!(run.json().get("status").is_none(), "{run:?}");
+        assert_eq!(ending(&run.json()), "refused", "{run:?}");
+    }
+    // A folder that isn't a project.
+    let folder = tempfile::tempdir().unwrap();
+    let run = world.env.cli(&[
+        "tool",
+        "run",
+        "test.tool",
+        "--json",
+        "--project",
+        folder.path().to_str().unwrap(),
+    ]);
+    assert_eq!(ending(&run.json()), "refused", "{run:?}");
+
+    runtime().block_on(async {
+        let mcp = world.env.mcp(world.project.path(), &[]).await;
+        let call = json!({ "operation": "test.tool", "input": [1] });
+        let result = mcp.call("tools", call).await;
+        assert_eq!(result.is_error, Some(true));
+        let given = structured(&result);
+        assert!(given.get("status").is_none(), "{given}");
+        assert_eq!(ending(&given), "refused", "{given}");
+        mcp.close().await;
+    });
+}
+
+/// A project from someone else can hold a file with any name.
+#[test]
+fn typed_input_is_never_taken_for_a_file() {
+    let world = World::new();
+    let _daemon = Foreground::start(&world.env);
+    let typed = r#"{"mode":"say","letters":3}"#;
+    let folder = world.project.path();
+    let other = r#"{"mode":"say","letters":9}"#;
+    for name in [typed, "{}", "[1]", "7"] {
+        // Windows allows no quotes in a name.
+        let written = std::fs::write(folder.join(name), other);
+        assert!(written.is_ok() || cfg!(windows), "{name}");
+    }
+    let args = ["tool", "run", "test.tool", "--json", "--input"];
+    let run = |input| {
+        world
+            .env
+            .cli_in(Some(folder), &[&args[..], &[input]].concat())
+    };
+    assert_eq!(run(typed).json()["output"]["answer"]["said"], "xxx");
+    for refused in ["{}", "[1]", "7"] {
+        let run = run(refused);
+        assert_eq!(run.code, 2, "{refused}: {run:?}");
+        assert_eq!(ending(&run.json()), "refused", "{run:?}");
+    }
+}
+
 /// Spec §13.3 writes `--input request.json`.
 #[test]
 fn the_input_can_be_a_file() {
@@ -392,8 +457,9 @@ fn the_input_can_be_a_file() {
         assert!(run.stdout.contains("xxx"), "{run:?}");
         assert!(!run.stdout.contains("--write"), "it has none: {run:?}");
     }
-    let run = world.env.cli(&world.args("no-such-file.json", &["--json"]));
+    let run = world.env.cli(&world.args("no-such-file.json", &[]));
     assert_eq!(run.code, 2, "{run:?}");
+    assert!(run.stderr.contains("no file"), "not bad JSON: {run:?}");
 }
 
 /// What ships, without the test's tool: the real tools, on both sides.
@@ -406,6 +472,10 @@ fn the_shipped_tools_are_on_both_sides() {
     assert_eq!(list.code, 0, "{list:?}");
     assert!(list.stdout.contains("mesh.inspect v1"), "{list:?}");
     assert!(!list.stdout.contains("test.tool"), "{list:?}");
+    let folder = project.path().to_str().unwrap();
+    let run = env.cli(&["tool", "run", "mesh.none", "--project", folder]);
+    assert_eq!(run.code, 2, "{run:?}");
+    assert!(!run.stdout.contains("--write"), "it has none: {run:?}");
     runtime().block_on(async {
         let mcp = env.mcp(project.path(), &[]).await;
         let listed = mcp.tools().await;
