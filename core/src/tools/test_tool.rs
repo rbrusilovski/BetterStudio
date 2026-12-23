@@ -49,7 +49,8 @@ enum Mode {
     Escape,
     /// The same, but the output is whole.
     EscapeQuietly,
-    /// Run no program, but work for `seconds` in the daemon without watching the clock.
+    /// Run no program. In every mode the tool then works for `seconds` in the daemon, without
+    /// watching the clock.
     Work,
 }
 
@@ -57,6 +58,9 @@ enum Mode {
 #[serde(deny_unknown_fields)]
 struct TestInput {
     mode: Mode,
+    /// Another program to run before it. How that one ends is ignored.
+    #[serde(default)]
+    first: Option<Mode>,
     #[serde(default)]
     letters: u32,
     #[serde(default)]
@@ -73,6 +77,24 @@ struct TestAnswer {
     said: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     file_bytes: Option<u64>,
+}
+
+impl TestTool {
+    /// The program for `mode`, unless it runs none.
+    fn command(&self, mode: Mode, letters: u32) -> Option<Command> {
+        let mut command = Command::new(&self.program);
+        let pids = std::env::var_os(PIDS_VAR).unwrap_or_default();
+        match mode {
+            Mode::Say => command.arg("say").arg(letters.to_string()),
+            Mode::Hang => command.arg("hang").arg(pids),
+            Mode::Leave => command.arg("leave").arg(pids),
+            Mode::Crash => command.arg("crash"),
+            Mode::Escape => command.arg("escape"),
+            Mode::EscapeQuietly => command.arg("escape-quietly"),
+            Mode::Work => return None,
+        };
+        Some(command)
+    }
 }
 
 impl Tool for TestTool {
@@ -105,29 +127,19 @@ impl Tool for TestTool {
     }
 
     fn run(&self, run: &ToolRun<'_>, input: TestInput) -> Result<TestAnswer, OperationError> {
-        let mut command = Command::new(&self.program);
-        let pids = std::env::var_os(PIDS_VAR).unwrap_or_default();
-        match input.mode {
-            Mode::Say => command.arg("say").arg(input.letters.to_string()),
-            Mode::Hang => command.arg("hang").arg(pids),
-            Mode::Leave => command.arg("leave").arg(pids),
-            Mode::Crash => command.arg("crash"),
-            Mode::Escape => command.arg("escape"),
-            Mode::EscapeQuietly => command.arg("escape-quietly"),
-            Mode::Work => {
-                std::thread::sleep(std::time::Duration::from_secs(input.seconds.into()));
-                return Ok(TestAnswer {
-                    said: "worked".into(),
-                    file_bytes: None,
-                });
-            }
-        };
+        if let Some(first) = input.first.and_then(|mode| self.command(mode, 0)) {
+            let _ = run.program(first);
+        }
         for n in 0..input.warnings {
             run.warn(&format!("Warning {n}."));
         }
-        let output = run.program(command)?;
+        let said = match self.command(input.mode, input.letters) {
+            Some(command) => run.program(command)?.stdout,
+            None => b"worked".to_vec(),
+        };
+        std::thread::sleep(std::time::Duration::from_secs(input.seconds.into()));
         Ok(TestAnswer {
-            said: String::from_utf8_lossy(&output.stdout).into_owned(),
+            said: String::from_utf8_lossy(&said).into_owned(),
             file_bytes: run.files().first().map(|file| file.bytes),
         })
     }
