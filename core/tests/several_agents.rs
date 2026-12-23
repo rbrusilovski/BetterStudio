@@ -114,6 +114,11 @@ fn first_edit_held() -> Harness {
     Harness::new(&format!("normal,{held}"), &[])
 }
 
+/// The time an edit gets in the tests where Studio hangs on it while others wait for their turn. It
+/// is cut off a second before its time is up. The others wait 4 s at most, so even when a slow
+/// machine takes 7 s to get them in line, their turn doesn't come.
+const HUNG_EDIT: Duration = Duration::from_secs(12);
+
 /// Starts an edit and returns once its write template is out. It then runs until the cue.
 fn hold<'s, 'e: 's>(
     scope: &'s Scope<'s, 'e>,
@@ -390,9 +395,7 @@ fn edits_run_in_the_order_they_came() {
 /// uncertain. The others give up after a third of their time, on time, with nothing sent.
 #[test]
 fn a_hung_studio_leaves_one_edit_uncertain_and_the_rest_unsent() {
-    // Long enough that the others are in line well before the first is cut off, on a slow machine
-    // too.
-    let deadline = Duration::from_secs(6);
+    let deadline = HUNG_EDIT;
     let h = Harness::new("write_hang", &[("studio.set_properties", deadline)]);
     let agents = [Agent::new(&h), Agent::new(&h), Agent::new(&h)];
     agents[0].read();
@@ -488,7 +491,7 @@ fn a_probe_that_runs_luau_waits_its_turn() {
 
     let deadlines = [
         ("studio.probe", Duration::from_secs(3)),
-        ("studio.set_properties", Duration::from_secs(6)),
+        ("studio.set_properties", HUNG_EDIT),
     ];
     let h = Harness::new("write_hang", &deadlines);
     let (a, b) = (Agent::new(&h), Agent::new(&h));
@@ -641,7 +644,7 @@ fn a_test_run_that_can_only_be_refused_doesnt_wait() {
 fn a_test_run_whose_turn_doesnt_come_starts_nothing() {
     let deadlines = [
         ("studio.run_tests", Duration::from_secs(3)),
-        ("studio.set_properties", Duration::from_secs(6)),
+        ("studio.set_properties", HUNG_EDIT),
     ];
     let h = Harness::new("write_hang", &deadlines);
     let (a, b) = (Agent::new(&h), Agent::new(&h));
