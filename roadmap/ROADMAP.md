@@ -9,7 +9,8 @@ This is the build plan for BetterStudio, written for AI agents and for the two p
 1. [`BetterStudio_AI_Capability_Platform.md`](../BetterStudio_AI_Capability_Platform.md) is the source of truth for what BetterStudio is and how each part must behave.
 2. This file sets the order the work happens in and what each phase must prove.
 3. The files in [`phases/`](phases/) say what each phase's subphases (Phases 0 and 1) or stages (from Phase 2 on) must prove. [`old-ids.md`](old-ids.md) matches old numbers to stages.
-4. The folders in [`plans/`](plans/) say how a group of subphases gets carried out: stages, tests and where a person is needed.
+
+[`plans/`](plans/) shows how Phases 0 and 1 were carried out. It is kept for its evidence and sets no rules.
 
 If they disagree, the spec wins. Report the conflict instead of picking one silently.
 

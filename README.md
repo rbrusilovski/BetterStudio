@@ -18,15 +18,13 @@ The plan runs in eight phases plus a separate native-app track: Phases 0 and 1 h
 
 ## How we work
 
-1. Pick an item from an unlocked phase in the progress sheet, set it to **In progress** and put your name in **Owner**.
-2. Work on a branch named `rik/<id>-<short-name>` or `tay/<id>-<short-name>` (`<person>/<short-name>` for work with no roadmap ID) and open a pull request into `main`.
-3. Name the roadmap IDs in the PR title, description or commits: `completes 2.3` when it's done, `progresses 2.3` when it's partial.
-4. GitHub checks run on the PR: CI checks formatting, lints and tests the Rust workspace on Windows and macOS, and another check comments with the IDs it found.
-5. If an agent made the commit, the row goes to **Agent committed (waiting for review)**.
-6. The other person reviews the PR and approves it on GitHub before it merges ([decision 0004](docs/decisions/0004-repo-layout-and-conventions.md)).
-7. Whoever reviews and merges sets the row to **Complete** in the sheet.
+1. Pick a stage from an unlocked phase in the progress sheet, set it to **In progress** and put your name in **Owner**.
+2. Work on a branch and open a pull request into `main`. Name the roadmap IDs in it: `completes 2A` when it's done, `progresses 2A` when it's partial.
+3. GitHub checks run: formatting, lints and tests on Windows and macOS, and a comment listing the IDs it found. An agent may review it with the `opus-pr-review` skill.
+4. The row goes to **Agent committed (waiting for review)**.
+5. The other person reviews and approves the pull request, merges it, and sets the row to **Complete** once the stage is done ([decision 0004](docs/decisions/0004-repo-layout-and-conventions.md)).
 
-Agents follow the rules in [`AGENTS.md`](AGENTS.md). Significant decisions are recorded in [`docs/decisions/`](docs/decisions/).
+Agents follow the rules in [`AGENTS.md`](AGENTS.md). Decisions that would be hard to undo are recorded in [`docs/decisions/`](docs/decisions/).
 
 ## Repository layout
 
@@ -57,7 +55,7 @@ roadmap/
   ROADMAP.md                             agent-facing roadmap summary and ID index
   phases/                                one detailed file per phase
   old-ids.md                             which stage each old subphase number became
-  plans/                                 execution plans for groups of subphases, one folder each
+  plans/                                 how Phases 0 and 1 were carried out, kept for its evidence
 spikes/                                  throwaway Phase 0 evidence, removed as Phase 1 replaces it
 .github/
   workflows/ci.yml                       format, lint and tests on Windows and macOS
