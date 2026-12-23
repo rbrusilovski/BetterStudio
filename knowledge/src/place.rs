@@ -279,10 +279,7 @@ impl Place {
                 return Err(Error::io("lock the knowledge folder", &err));
             }
         }
-        let change = Change {
-            place: self,
-            _lock: lock,
-        };
+        let change = Change { place: self, lock };
         // Left over from a fetch that was cut off. One still open on Windows waits for next time.
         let _ = change.delete_unused();
         Ok(change)
@@ -293,7 +290,15 @@ impl Place {
 #[derive(Debug)]
 pub struct Change<'a> {
     place: &'a Place,
-    _lock: File,
+    lock: File,
+}
+
+impl Drop for Change<'_> {
+    /// Closing the file isn't enough. A program that another thread is starting right now holds a
+    /// copy of the open file for a moment, and with it the lock.
+    fn drop(&mut self) {
+        let _ = self.lock.unlock();
+    }
 }
 
 /// A folder a new snapshot is built in. Deleted unless it becomes the one in use.
@@ -424,4 +429,22 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     fs::rename(from, to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_turn_ends_even_if_a_starting_program_still_holds_the_lock_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = Place::at(dir.path().join("knowledge")).unwrap();
+        let turn = place.change().unwrap();
+        // The same open file, as a program that is just starting has it.
+        let copy = turn.lock.try_clone().unwrap();
+        assert_eq!(place.change().unwrap_err().kind, ErrorKind::Busy);
+        drop(turn);
+        place.change().unwrap();
+        drop(copy);
+    }
 }
