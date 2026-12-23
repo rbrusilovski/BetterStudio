@@ -1,6 +1,6 @@
 # 0016. Which outside sources BetterStudio may learn from
 
-- **Status:** proposed
+- **Status:** accepted (by Rik, 2026-12-23)
 - **Date:** 2026-12-23
 - **Proposed by:** Rik's agent
 - **Roadmap IDs:** 2C (feeds 2D, 2F and 2G)
@@ -32,7 +32,7 @@ Also no, until an open license names them: the docs websites (links are fine), `
 
 **The risk in 3b.** Roblox's Terms ban using its content outside its services unless it "expressly authorized" that. For these fields, all we have is Roblox saying people may use the files "in your own projects". That may not cover publishing them. We suggested a no until Roblox answers. On 2026-12-23 Rik accepted the risk instead, with credit C.
 
-**Answers so far.** On 2026-12-23 Rik accepted 1, 2, 3a, 7 and 10 on this assumption: "Let's just assume that the open license wins over Roblox terms moving forward". Rik accepted 3b and 11 to 14 separately, so every yes is accepted. The noes and the record as a whole are not yet.
+**How it was accepted.** On 2026-12-23 Rik accepted 1, 2, 3a, 7 and 10 on this assumption: "Let's just assume that the open license wins over Roblox terms moving forward". Rik accepted 3b and 11 to 14 separately, then the whole record, noes included, by approving its merge (pull request 29).
 
 ### What each yes allows
 
