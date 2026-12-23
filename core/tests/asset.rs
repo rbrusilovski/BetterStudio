@@ -32,9 +32,14 @@ impl Setup {
     }
 
     fn with(deadlines: &[(&str, Duration)]) -> Self {
+        Self::with_server(deadlines, "")
+    }
+
+    /// With more options for the fake server.
+    fn with_server(deadlines: &[(&str, Duration)], more: &str) -> Self {
         let studio = MockStudio::open();
         let h = Harness::with(Options {
-            scenario: &studio.scenario(),
+            scenario: &(studio.scenario() + more),
             deadlines,
             configure: |config| {
                 config.settle_after = Duration::from_millis(400);
@@ -372,6 +377,22 @@ fn a_cancelled_import_says_so_soon_and_adds_nothing() {
     assert_eq!(s.import("Crate").status, Status::Succeeded);
     assert_eq!(s.there("Crate"), 1);
     s.h.finish();
+}
+
+/// The answer to a cancel names a server that was starting for the tool and hasn't gone.
+#[test]
+fn a_cancelled_tool_names_the_server_it_leaves_running() {
+    for operation in ["asset.import", "asset.check"] {
+        let s = Setup::with_server(&[], ",slow_start_ms=60000");
+        s.h.linger(Duration::from_secs(3));
+        let starts = || s.h.log.count("initialize") == 1;
+        let (result, _) = s.cancel(operation, "Crate", starts);
+        assert_eq!(result.errors[0].code, ErrorCode::Cancelled, "{result:#?}");
+        let pid = format!("(process {})", s.h.log.pids()[0]);
+        let named = |w: &betterstudio_protocol::Warning| w.message.contains(&pid);
+        assert!(result.warnings.iter().any(named), "{result:#?}");
+        s.h.finish();
+    }
 }
 
 /// A cancel that comes too late changes nothing (decision 0017 rule 6), and the answer says why.

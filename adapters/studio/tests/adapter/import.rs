@@ -2,13 +2,16 @@
 //! run in a real Luau against a stand-in for Studio's objects (`support/mock_studio.rs`).
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use betterstudio_adapter_studio::StudioAdapter;
+use betterstudio_adapter_studio::connection::deadline;
 use betterstudio_adapter_studio::import::{
     Collision, ImportOptions, ImportOutcome, ImportPlan, LeftOutItem, ModelReport, ModelResult,
     Show, SourceFile,
 };
+use betterstudio_adapter_studio::test_support::{call, connection, linger};
+use betterstudio_adapter_studio::{StudioAdapter, StudioTool};
 use betterstudio_model_file::{ItemKind, LeftOut, Matrix, ModelFile, Why, read_bytes, read_file};
 use betterstudio_protocol::{ChangeState, ErrorCode, OperationError};
 use serde_json::{Value, json};
@@ -63,6 +66,12 @@ impl Setup {
             file: fixture(fixture_name),
             options: ImportOptions::default(),
         }
+    }
+
+    /// An adapter whose calls have a minute, with more options for the fake server.
+    fn patient(&self, more: &str) -> StudioAdapter {
+        let scenario = self.studio.scenario() + more;
+        StudioAdapter::new(world_config(&scenario, &self.log, Duration::from_secs(60)))
     }
 
     async fn import(&self, name: &str) -> ImportOutcome {
@@ -1033,6 +1042,58 @@ async fn a_cancel_doesnt_wait_for_a_busy_studio() {
     assert_done(&s.import("Prop").await);
     s.studio.do_the_rest();
     assert_eq!((s.there("Prop"), s.studio.count("import_add")), (1, 1));
+}
+
+#[tokio::test]
+async fn a_cancelled_import_names_every_server_it_leaves_running() {
+    // Both the server that starts for it, and the one that starts for its last look, are cut short.
+    let mut s = Setup::new("multi_material_prop");
+    s.adapter = s.patient(",slow_start_ms=60000");
+    linger(connection(&s.adapter), Duration::from_secs(5));
+    let starts = || s.log.count("initialize") == 1;
+    let out = s.import_until("Prop", starts).await;
+    assert_refused(&out, ErrorCode::Cancelled, "cancel_requested");
+    let pids = s.log.pids();
+    assert_eq!(pids.len(), 2);
+    assert!(pids.iter().all(|pid| s.log.runs(*pid)));
+    assert_eq!(s.adapter.servers_slow_to_exit(), pids);
+    s.adapter.shutdown().await;
+    s.log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn a_cancelled_import_names_the_server_it_was_the_last_to_use() {
+    // Another agent's call gave the server up, and it stayed only for the import. The last look
+    // gets a new one, and is done long before the first has gone.
+    let mut s = Setup::new("multi_material_prop");
+    s.adapter = s.patient(",never_answer=1:inspect_instance");
+    s.studio.then("import_prepare", 2, Then::Never);
+    let c = connection(&s.adapter);
+    c.server_info().await.unwrap();
+    linger(c, Duration::from_secs(5));
+    let given_up = AtomicBool::new(false);
+    let other = async {
+        while s.studio.times_asked("import_prepare") < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let ends = Instant::now() + Duration::from_secs(3);
+        let ask = call(c, StudioTool::InspectInstance, serde_json::Map::new());
+        deadline::within(ends, ask).await.unwrap_err();
+        assert_eq!(s.log.count("tools/call inspect_instance"), 1);
+        given_up.store(true, Ordering::Relaxed);
+    };
+    let import = async {
+        let out = s
+            .import_until("Prop", || given_up.load(Ordering::Relaxed))
+            .await;
+        assert_refused(&out, ErrorCode::Cancelled, "cancel_requested");
+        let first = s.log.pids()[0];
+        assert!(s.log.runs(first));
+        assert_eq!(s.adapter.servers_slow_to_exit(), [first]);
+    };
+    tokio::join!(other, import);
+    s.adapter.shutdown().await;
+    s.log.assert_all_gone();
 }
 
 /// Once the add is out, only what Studio shows can say how the import ended.

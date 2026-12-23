@@ -116,6 +116,16 @@ impl StudioAdapter {
         self.connection.slow_to_exit()
     }
 
+    /// `work`, unless `cut_short` is done first ([`Connection::unless`]). Work with this adapter is
+    /// cut short only so: the answer then still names every server that may be running.
+    pub async fn unless<T>(
+        &self,
+        cut_short: impl Future<Output = T>,
+        work: impl Future<Output = T>,
+    ) -> T {
+        self.connection.unless(cut_short, work).await
+    }
+
     /// The connection to Studio's MCP server. Crate-private: nothing outside the adapter may
     /// send a tool call (0007 rules 4 and 10).
     pub(crate) fn connection(&self) -> &Connection {

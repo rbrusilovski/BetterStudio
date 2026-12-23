@@ -383,13 +383,9 @@ fn until_cancelled<T>(
     tool: &str,
     work: impl Future<Output = Result<T, OperationError>>,
 ) -> Result<T, OperationError> {
-    ctx.daemon().studio().run(async {
-        tokio::select! {
-            biased;
-            error = cancelled(ctx.stop, tool) => Err(error),
-            done = work => done,
-        }
-    })?
+    let host = ctx.daemon().studio();
+    let cut_short = async { Err(cancelled(ctx.stop, tool).await) };
+    host.run(host.adapter().unless(cut_short, work))?
 }
 
 /// The evidence for the added model: one check for each kind of thing that was compared.

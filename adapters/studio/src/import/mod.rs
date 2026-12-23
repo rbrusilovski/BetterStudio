@@ -578,20 +578,20 @@ impl StudioAdapter {
         let key = Uuid::new_v4().simple().to_string();
         let end = deadline::phase_end().and_then(|end| end.checked_sub(AFTER_PREPARING));
         let mut look = Look::Free;
-        let prepared = tokio::select! {
-            // First, so that nothing is added once it is asked for.
-            biased;
-            error = stop => {
-                look = Look::Short;
-                Err(error)
-            }
-            done = in_phase(end, Box::pin(self.prepare(plan, studio_id, &key, &mut out.warnings))) => {
-                done.map_err(|error| match end {
-                    Some(end) if ran_out(&error, end) => errors::import_out_of_time(studio_id, &error),
-                    _ => error,
-                })
-            }
+        // Asked first each time, so that nothing is added once it is asked for.
+        let cut_short = async {
+            let error = stop.await;
+            look = Look::Short;
+            Err(error)
         };
+        let prepare = async {
+            let prepare = self.prepare(plan, studio_id, &key, &mut out.warnings);
+            in_phase(end, prepare).await.map_err(|error| match end {
+                Some(end) if ran_out(&error, end) => errors::import_out_of_time(studio_id, &error),
+                _ => error,
+            })
+        };
+        let prepared = self.unless(cut_short, prepare).await;
         let prepared = prepared.and_then(|()| {
             look = Look::Short;
             may_add()
@@ -764,9 +764,13 @@ impl StudioAdapter {
         let seen = match look {
             // Not a time limit of the call itself: other agents' calls may be on the same server,
             // and it is given up on when a call runs out of time.
-            Look::Short => tokio::time::timeout(LAST_LOOK, seen)
-                .await
-                .unwrap_or_else(|_| Err(errors::studio_busy(studio_id))),
+            Look::Short => {
+                let cut_short = async {
+                    tokio::time::sleep(LAST_LOOK).await;
+                    Err(errors::studio_busy(studio_id))
+                };
+                self.unless(cut_short, seen).await
+            }
             Look::Free | Look::AfterAdd | Look::Decides => seen.await,
         };
         if look == Look::Decides && seen.is_err() {
