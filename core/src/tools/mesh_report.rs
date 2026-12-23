@@ -684,8 +684,8 @@ fn warnings(input: &MeshInput, handed: &Handed, scene: &Scene) -> Vec<String> {
     }
     if handed.has_scripts() {
         warnings.push(
-            "The file has scripts. They were not run, so anything a script places may be somewhere \
-             else here"
+            "The file has scripts, or drivers with formulas. They were not run, so what one of them places \
+             may be somewhere else here"
                 .into(),
         );
     }

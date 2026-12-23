@@ -5,8 +5,8 @@
 //! Blender has stored them in three ways, and all three are read: as structs (until 3.6), as layers
 //! of numbers (until 4.5), and as named attributes (since 5.0).
 
-use super::clean::{Copy, TWO_KINDS, Want};
-use super::dna::{Field, View};
+use super::clean::{Copy, NO_END, NOT_TEXT, TWO_KINDS, Want};
+use super::dna::View;
 use super::{Blend, BlendError, Block, Result};
 
 /// The five kinds of thing a mesh has many of, with the field that counts them and the one with
@@ -106,43 +106,39 @@ impl Kept {
     }
 
     /// Puts the parts back in the mesh, from which everything was taken out.
-    pub(super) fn put_in(&self, blend: &Blend, block: &Block, bytes: &mut [u8]) {
+    pub(super) fn put_in(&self, blend: &Blend, block: &Block, bytes: &mut [u8]) -> Result<()> {
         let dna = &blend.dna;
-        let set = |bytes: &mut [u8], outer: usize, inner: Option<usize>, field: &str, to: &[u8]| {
-            let fields = &dna.structs[inner.unwrap_or(block.structure)].fields;
-            if let Some(field) = fields.iter().find(|one| one.name == field)
-                && field.size == to.len()
-            {
-                let start = outer + field.offset;
-                bytes[start..start + field.size].copy_from_slice(to);
+        let mesh = &dna.structs[block.structure];
+        // What wasn't found needn't have a place.
+        let mut set = |outer: Option<&str>, field: &str, to: &[u8]| {
+            let mut place = (Some(mesh), 0);
+            if let Some(outer) = outer.and_then(|outer| mesh.find(outer)) {
+                place = (dna.find(&outer.of).map(|of| &dna.structs[of]), outer.offset);
+            } else if outer.is_some() {
+                place = (None, 0);
             }
-        };
-        let place = |name: &str| {
-            let fields = &dna.structs[block.structure].fields;
-            let field = fields.iter().find(|field| field.name == name);
-            field.map(|field| (field.offset, dna.find(&field.of)))
-        };
-        set(
-            bytes,
-            0,
-            None,
-            "poly_offset_indices",
-            &self.offsets.to_le_bytes(),
-        );
-        for ((_, name), (address, count)) in DOMAINS.iter().zip(self.layers) {
-            if let Some((at, of)) = place(name) {
-                set(bytes, at, of, "layers", &address.to_le_bytes());
-                for field in ["totlayer", "maxlayer"] {
-                    set(bytes, at, of, field, &count.to_le_bytes());
+            let (of, start) = place;
+            match of.and_then(|of| of.find(field)) {
+                Some(field) if field.size == to.len() => {
+                    let start = start + field.offset;
+                    bytes[start..start + field.size].copy_from_slice(to);
+                    Ok(())
                 }
-                set(bytes, at, of, "totsize", &0u32.to_le_bytes());
+                None if to.iter().all(|&byte| byte == 0) => Ok(()),
+                _ => Err(TWO_KINDS),
+            }
+        };
+        set(None, "poly_offset_indices", &self.offsets.to_le_bytes())?;
+        for ((_, outer), (address, count)) in DOMAINS.iter().zip(self.layers) {
+            set(Some(outer), "layers", &address.to_le_bytes())?;
+            for field in ["totlayer", "maxlayer"] {
+                set(Some(outer), field, &count.to_le_bytes())?;
             }
         }
-        if let Some((at, of)) = place("attribute_storage") {
-            let (address, count) = self.attributes;
-            set(bytes, at, of, "dna_attributes", &address.to_le_bytes());
-            set(bytes, at, of, "dna_attributes_num", &count.to_le_bytes());
-        }
+        let (address, count) = self.attributes;
+        let outer = Some("attribute_storage");
+        set(outer, "dna_attributes", &address.to_le_bytes())?;
+        set(outer, "dna_attributes_num", &count.to_le_bytes())
     }
 }
 
@@ -184,6 +180,13 @@ impl Reader<'_, '_> {
         for one in bytes.chunks_exact(size).take(count) {
             let layer = blend.dna.view(structure, one).ok_or(LENGTH)?;
             let name = layer.text("name");
+            let Some(place) = layer.structure.find("name").filter(|f| name.len() < f.size) else {
+                return Err(NO_END);
+            };
+            if std::str::from_utf8(name).is_err() {
+                return Err(NOT_TEXT);
+            }
+            let behind = place.offset + name.len()..place.offset + place.size;
             let kind = layer.int("type").unwrap_or(-1);
             let (holds, of, each) = match (domain, kind, name) {
                 (POINT, 0, _) => (Holds::Points, Some("MVert"), 0),
@@ -222,12 +225,8 @@ impl Reader<'_, '_> {
             }
             self.check(holds, data, of, many)?;
             // Only these: the others say which layer Blender would show, by a number of its own.
-            let mut clean = vec![0; size];
-            for field in &layer.structure.fields {
-                if ["type", "name", "data"].contains(&field.name.as_str()) {
-                    copy_field(field, one, &mut clean);
-                }
-            }
+            let mut clean = only(&layer, &["type", "name", "data"]);
+            clean[behind].fill(0);
             kept.extend(clean);
         }
         if kept.is_empty() {
@@ -289,12 +288,7 @@ impl Reader<'_, '_> {
             }
             let there = if is_single { 1 } else { many };
             let numbers = data.pointer("data");
-            let mut clean = vec![0; data.structure.size];
-            for field in &data.structure.fields {
-                if ["data", "size"].contains(&field.name.as_str()) {
-                    copy_field(field, &bytes, &mut clean);
-                }
-            }
+            let clean = only(&data, &["data", "size"]);
             if self.copy.follow(numbers, Want::Numbers(there * each))? {
                 self.check(holds, numbers, None, there)?;
             } else if many > 0 {
@@ -302,7 +296,8 @@ impl Reader<'_, '_> {
             }
             self.copy.make(data_at, of, clean)?;
             self.copy.follow(attribute.pointer("name"), Want::Text)?;
-            kept.extend_from_slice(one);
+            let fields = ["name", "data_type", "domain", "storage_type", "data"];
+            kept.extend(only(&attribute, &fields));
         }
         if kept.is_empty() {
             return Ok((0, 0));
@@ -354,8 +349,7 @@ impl Reader<'_, '_> {
             let of = &blend.dna.structs[of];
             each = of.size;
             for (place, name) in places.iter_mut().zip(fields) {
-                let field = of.fields.iter().find(|field| field.name == *name);
-                *place = field.filter(|f| f.size == 4).ok_or(TWO_KINDS)?.offset;
+                *place = of.find(name).ok_or(TWO_KINDS)?.offset;
             }
         }
         let mut fits = true;
@@ -410,7 +404,12 @@ impl Reader<'_, '_> {
     }
 }
 
-fn copy_field(field: &Field, from: &[u8], into: &mut [u8]) {
-    let range = field.offset..field.offset + field.size;
-    into[range.clone()].copy_from_slice(&from[range]);
+/// A struct with only these of its fields, and zeros for the rest.
+fn only(one: &View<'_>, fields: &[&str]) -> Vec<u8> {
+    let mut clean = vec![0; one.structure.size];
+    for field in fields.iter().filter_map(|name| one.structure.find(name)) {
+        let range = field.offset..field.offset + field.size;
+        clean[range.clone()].copy_from_slice(&one.bytes[range]);
+    }
+    clean
 }

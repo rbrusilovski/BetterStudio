@@ -28,7 +28,7 @@ use super::blender::{BLENDER, Blenders, Found};
 use super::mesh_report::{
     HandedOver, InspectedFile, MOST_FOUND, MeshReport, Report, Reported, Task, broke,
 };
-use super::reader::{self, Reader, no_private_copy, too_much_memory};
+use super::reader::{self, LIGHTER, Reader, no_private_copy, too_much_memory};
 use super::reuse::{self, Kept, Seen, Source};
 use super::{Tool, ToolInfo, ToolRun, bad_value, ended_early, failure};
 use crate::paths::display_path;
@@ -396,21 +396,33 @@ fn look_at_library(
     library: &Wanted,
     into: &Path,
 ) -> Result<Seen, OperationError> {
+    let by = library.by.as_ref();
+    let by = by.map(|by| format!("{:?}", one_line(by)));
     let refuse = |code, reason: &str, why: &str| {
+        let who = by.as_ref().map_or("`file`".to_string(), |by| {
+            format!("{by}, which `file` links to,")
+        });
+        let mut details = json!({ "field": "file", "reason": reason });
+        if let Some(by) = &library.by {
+            details["linked_file"] = json!(one_line(by));
+        }
         Err(failure(
             code,
-            format!("`file` links to {:?}, {why}", one_line(&library.filepath)),
-            json!({ "field": "file", "reason": reason }),
+            format!("{who} links to {:?}, {why}", one_line(&library.filepath)),
+            details,
         ))
     };
     match reuse::look_and_copy(run, &library.path, into)? {
         Seen::Outside => refuse(
             ErrorCode::PathOutsideProject,
             "linked_file_outside",
-            "which is outside the project or this session's scope, so it wasn't opened. Move it into the \
-             project and have `file` link to it there (in Blender's Outliner, Blender File view: \
-             right-click the library, Relocate), or pack it into `file` (File, External Data, \
-             Pack Linked Libraries)",
+            &format!(
+                "which is outside the project or this session's scope, so it wasn't opened. Move it into \
+                 the project, open {} in Blender and have it link to it there (in the Outliner, Blender \
+                 File view: right-click the library, Relocate). Or open `file` and pack all it links to \
+                 into it (File, External Data, Pack Linked Libraries)",
+                by.as_deref().unwrap_or("`file`")
+            ),
         ),
         Seen::TooBig => refuse(
             ErrorCode::InvalidRequest,
@@ -444,12 +456,17 @@ fn changed(what: &str) -> OperationError {
 fn crashed(err: OperationError, input: &MeshInput, blender: &Found) -> OperationError {
     let details = err.details.as_ref();
     if details.is_some_and(|details| details["reason"] == json!("too_much_memory")) {
-        let help = if input.uv_coordinates {
-            "Leave `uv_coordinates` out, or name fewer `objects`"
-        } else {
-            "Move some of its objects to another file"
+        let one = input
+            .objects
+            .as_ref()
+            .is_some_and(|objects| objects.len() == 1);
+        let help = match (input.uv_coordinates, one) {
+            (true, true) => "Leave `uv_coordinates` out".to_string(),
+            (true, false) => "Leave `uv_coordinates` out, or name fewer `objects`".to_string(),
+            (false, true) => LIGHTER.to_string(),
+            (false, false) => format!("Name fewer `objects`. If that isn't enough: {LIGHTER}"),
         };
-        return too_much_memory(err, "Blender's work on", help);
+        return too_much_memory(err, "Blender's work on", &help);
     }
     let failed = details.is_some_and(|details| details["reason"] == json!("program_failed"));
     if !failed || details.is_some_and(|details| details["exit_code"] == json!(1)) {

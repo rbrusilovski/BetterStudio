@@ -8,8 +8,10 @@
                   write. If the cache is marked as outdated, it deletes there too
   cloth.blend     a cloth simulation that keeps its cache on disk, beside the file
   places.blend    objects that are moved in every way there is. Where Blender has them is in places.json
-  formulas.blend  drivers with formulas of every kind. Which Blender works out by itself, and where they
-                  put their objects, is in formulas.json
+  formulas.blend  drivers with formulas that only name their variable, and others. Where Blender has their
+                  objects is in formulas.json
+  packed.blend, packed_in_set.blend   link a set that links a kit, with both packed in the file, or the kit
+                  in the set. The kit on the disk is another one. Where Blender has them is in packed.json
   edit_mode.blend, object_mode.blend   one mesh, saved in Edit Mode and not
   odd.blend       faces and scales that only rounding could call faults, numbers that aren't any, and a script
   far_scene.blend opens with a scene that is in parts/scene.blend
@@ -25,7 +27,6 @@
 import json
 import math
 import os
-import random
 import shutil
 import sys
 
@@ -343,6 +344,7 @@ def places():
         driver.expression = expression
 
     driven("Driven by a sum", "", "SUM")
+    driven("Driven by a name", "other")
     driven("Driven by a formula", "sin(other) * 2 + frame / 4")
     driven("Driven by a script", "[other][0]")
     # By what is read, and by what isn't.
@@ -403,54 +405,77 @@ def places():
 
 
 def formulas():
-    """Objects at 1, each with a driver. Whether Blender works its formula out by itself, and where that
-    puts the object, is in formulas.json."""
+    """Objects at 1, each with a driver that has one variable. Where Blender has them is in
+    formulas.json."""
     new_file()
     save("formulas.blend")
     scene = bpy.context.scene
-    known = """frame|2 * a_1 + .5|min(var, 3.) if a_1 >= 2 else -var|sin(frame)/1.5e3|clamp(var, 0, 1)|log(2, 3)
-|0 < var <= 3 != 4 == 5|not not var and 1 or 0|pi * True - False|len|sin|1 / 0|sqrt(-1)|log(0)|00|1.|.5|1.E3|" "|+-1
-|frame % 24|var ** 2|var // 2|len((1,2,3))*2|float(9007199254740993%10)|wig(frame)|other|010|1e|1_000|0x10|1j|[1][0]
-|max()|max(1,)|abs|abs 1|sin(1)|var(1)|1 if 2|1,2|(1|1)|1 if var else|True|None|self.location.x|bpy|noise.random()
-|lerp(1, 2, .5)|smoothstep(0, 1, var)|fmod(5, 3)|pow(2, 3)|round(2.5)|int(-1.5)|e|inf|var.real|var var|2var|2if var else 3
-|1if 1else 2|1and 2|not1|frame.x|1..real|é|var\t+\n1|\xa01|1#|#frame|#|1;|\\\n1""".replace("\n|", "|").split("|")
-    words = ("var a_1 len sin frame pi True False 0 1 2 3 .5 2. 1e1 01 ( ( ) ) , , + - * / < > <= >= == != "
-             "and or not if else min( max( abs( sin( log( clamp( pow( atan2( lerp( round( int( float( len( "
-             "% // ~ & | . [ ] = ! x 'a'").split()
-    pick = random.Random(1)
-    for _ in range(1000):
-        known.append(pick.choice(("", " ")).join(pick.choice(words) for _ in range(pick.randint(1, 7))))
-
-    def whole(depth):
-        """A formula that is right, but for what Blender doesn't take."""
-        some = [whole(depth - 1) if depth else pick.choice(("var", "a_1", "2", ".5", "frame", "pi")) for _ in "abc"]
-        return pick.choice((
-            "{0}", "{0} + {1}", "{0}*{1}", "{0} - {1}", "{0} / {1}", "-{0}", "({0})", "({0} + {1})", "{0} < {1}",
-            "{0} >= {1} != {2}", "{0} if {1} else {2}", "not {0}", "{0} and {1}", "{0} or {1}", "abs({0})", "min({0}, {1}, {2})",
-            "atan2({0},{1})", "clamp({0})", "clamp({0}, {1}, {2})", "round({0})", "{0} % {1}", "lerp({0}, {1}, {2})")).format(*some)
-
-    for _ in range(800):
-        known.append(whole(pick.randint(0, 2)))
     found = {}
-    for n, formula in enumerate(known):
-        obj = bpy.data.objects.new(f"Object {n}", None)
-        obj.location.x = 1
-        scene.collection.objects.link(obj)
-        driver = obj.driver_add("location", 0).driver
-        for name in ("var", "a_1", "len", "sin"):
+    for name in ("var", "a_1", "_", "sin", "len", "max", "e", "inf", "nan", "noise", "bpy", "self", "depsgraph",
+                 "frame", "pi", "True", "False", "None", "if", "not", "2var", "a.b", "é"):
+        for formula in ("{0}", "  {0} ", "({0})", "-{0}", "{0} + 1", "frame / 2", "{0} % 2", "[{0}][0]", "", "3"):
+            formula = formula.format(name)
+            obj = bpy.data.objects.new(f"{name}: {formula!r}", None)
+            obj.location.x = 1
+            scene.collection.objects.link(obj)
+            driver = obj.driver_add("location", 0).driver
             variable = driver.variables.new()
             variable.name = name
             variable.targets[0].id_type = "SCENE"
             variable.targets[0].id, variable.targets[0].data_path = scene, "frame_current"
-        driver.expression = formula
-        found[obj.name] = {"formula": driver.expression, "simple": driver.is_simple_expression}
-    scene.frame_set(3)
-    for name, about in found.items():
+            driver.expression = formula
+            found[obj.name] = formula
+    scene.frame_set(7)
+    places = {}
+    for name in found:
         x = bpy.data.objects[name].matrix_world.translation.x
-        about["x"] = x if math.isfinite(x) else None
+        places[name] = x if math.isfinite(x) else None
     with open(os.path.join(FOLDER, "formulas.json"), "w", encoding="utf-8") as file:
-        json.dump(found, file)
+        json.dump(places, file)
     save("formulas.blend")
+
+
+def packed():
+    """Each links a set, which links a kit. Then the kit changes on the disk."""
+    def one(name, x, parent=None):
+        obj = bpy.data.objects.new(name, None)
+        obj.location.x, obj.parent = x, parent
+        bpy.context.scene.collection.objects.link(obj)
+
+    def link(file, name):
+        path = os.path.join(FOLDER, file)
+        with bpy.data.libraries.load(path, link=True, relative=True) as (_, here):
+            here.objects = [name]
+        bpy.context.scene.collection.objects.link(here.objects[0])
+        return here.objects[0]
+
+    new_file()
+    one("Crate", 1)
+    save("parts/kit.blend")
+    new_file()
+    save("parts/set.blend")
+    one("Shelf", 1, link("parts/kit.blend", "Crate"))
+    save("parts/set.blend")
+    bpy.ops.file.pack_libraries()
+    save("parts/packed_set.blend")
+    for name, of in (("packed", "parts/set.blend"), ("packed_in_set", "parts/packed_set.blend")):
+        new_file()
+        save(name + ".blend")
+        one("Top", 1, link(of, "Shelf"))
+        if name == "packed":
+            bpy.ops.file.pack_libraries()
+        save(name + ".blend")
+    new_file()
+    one("Crate", 100)
+    save("parts/kit.blend")
+    places = {}
+    for name in ("packed", "packed_in_set"):
+        bpy.ops.wm.open_mainfile(filepath=os.path.join(FOLDER, name + ".blend"))
+        bpy.context.view_layer.update()
+        places[name] = {o.name: o.matrix_world.translation.x for o in bpy.context.scene.objects}
+    assert places["packed"]["Top"] != places["packed_in_set"]["Top"], places
+    with open(os.path.join(FOLDER, "packed.json"), "w", encoding="utf-8") as file:
+        json.dump(places, file)
 
 
 def modes():
@@ -620,7 +645,7 @@ def follow(target, by):
         variable = driver.variables.new()
         variable.name, variable.type = "at", "TRANSFORMS"
         variable.targets[0].id, variable.targets[0].bone_target = target, bone
-        driver.expression = "at + 1"
+        driver.type = "SUM"
 
     new("child").parent = target
     constrain("copy", "COPY_TRANSFORMS")
@@ -740,6 +765,7 @@ fluid()
 cloth()
 places()
 formulas()
+packed()
 modes()
 odd()
 hanging()

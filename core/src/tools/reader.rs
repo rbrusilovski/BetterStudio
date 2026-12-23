@@ -92,9 +92,7 @@ pub(super) fn ask<T: DeserializeOwned>(
                 .map(|details| details["reason"].clone());
             let reason = reason.unwrap_or_default();
             return Err(match reason.as_str().unwrap_or_default() {
-                "too_much_memory" => {
-                    too_much_memory(err, "reading", "Move some of its objects to another file")
-                }
+                "too_much_memory" => too_much_memory(err, "reading", LIGHTER),
                 // Nothing in the file is to blame.
                 "tools_use_too_much_memory" | "program_killed" => err,
                 "program_missing" | "program_not_started" => {
@@ -129,6 +127,10 @@ impl<T> From<Said<T>> for Result<T, OperationError> {
         }
     }
 }
+
+/// What helps with a file that is too much, whichever objects are asked about.
+pub(super) const LIGHTER: &str = "Ask the person to move some of its objects to another file or, if one \
+     object is most of it, to give that one fewer faces";
 
 /// The refusal of a file because `work` on it needs too much memory. `help` says what to do.
 pub(super) fn too_much_memory(err: OperationError, work: &str, help: &str) -> OperationError {

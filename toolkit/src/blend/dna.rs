@@ -1,12 +1,15 @@
 //! A `.blend` file's description of itself: the names, types and places of every field of every
 //! struct in it. So it can be read whatever Blender wrote it.
 //!
-//! Blender reads the same description, and then brings each field into the shape it has now. So this
-//! takes only what Blender can't take for something else: a file could be checked as one thing and
-//! read as another.
+//! Blender reads the same description, and then brings each field into the shape it has now. A file must
+//! not be checked as one thing and read as another. So nothing here guesses what Blender would make of
+//! an odd field: every field that is read has to be written just as some Blender writes it
+//! ([`super::shapes`]), and what a copy says of itself is put together here from what was read
+//! ([`Dna::write`]), not copied.
 
 use std::collections::{HashMap, HashSet};
 
+use super::shapes::{can_be_first, shape};
 use super::{BlendError, Result};
 
 /// Far more names, types and structs than any Blender has.
@@ -31,11 +34,12 @@ pub(super) const NUMBERS: [(&str, usize); 12] = [
     ("void", 0),
 ];
 /// One more, which files have since Blender 2.9.
-const LATER_NUMBER: (&str, usize) = ("int8_t", 1);
+pub(super) const LATER_NUMBER: (&str, usize) = ("int8_t", 1);
 
-/// What structs that Blender renamed were called. It takes them for the ones with the new names, so a
-/// file with both would have two.
-const RENAMED: [&str; 2] = ["Group", "GroupObject"];
+/// What structs and one field that Blender renamed were called. It takes them for the ones with the new
+/// names, so a file with both would have two.
+const RENAMED: [&str; 3] = ["Group", "GroupObject", "SceneLayer"];
+const RENAMED_FIELD: (&str, &str) = ("Scene", "render_layers");
 
 /// How deep structs may be inside structs.
 const MOST_DEEP: usize = 24;
@@ -44,6 +48,11 @@ const MOST_DEEP: usize = 24;
 pub(super) struct Dna {
     pub structs: Vec<Struct>,
     by_name: HashMap<String, usize>,
+    /// As the file has them: the names of fields, and the types with their sizes.
+    names: Vec<String>,
+    types: Vec<(String, usize)>,
+    /// The type of each struct, and those and the names of its fields, by their places above.
+    places: Vec<(usize, Vec<(usize, usize)>)>,
 }
 
 #[derive(Debug)]
@@ -66,6 +75,8 @@ pub(super) struct Field {
     pub offset: usize,
     /// Of all of them.
     pub size: usize,
+    /// It is one that something here goes by, and is written just as Blender writes it.
+    pub is_known: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +95,10 @@ struct Cursor<'a> {
 }
 
 const WRONG: BlendError = BlendError::Damaged("its description of itself is damaged");
+const ODD: BlendError = BlendError::Unsupported(
+    "it describes what is in it in a way that no released Blender from 2.80 to 5.3 does. Open it in \
+     Blender and save it again. If a newer Blender saved it, BetterStudio can't read it yet",
+);
 
 impl<'a> Cursor<'a> {
     fn take(&mut self, many: usize) -> Result<&'a [u8]> {
@@ -161,6 +176,14 @@ impl Dna {
         }
         let is_number =
             |at: usize| at < NUMBERS.len() || at == NUMBERS.len() && is_type(at, LATER_NUMBER);
+        // Blender finds its way by these too, whether a struct uses them or not.
+        for name in &names {
+            parse(name)?;
+        }
+        // Since Blender 5.1 some say where in its code they are from: `bke::MeshRuntime`.
+        if !types.iter().all(|name| name.split("::").all(is_name)) {
+            return Err(WRONG);
+        }
         from.mark(b"STRC")?;
         let count = from.count()?;
         let mut raw = Vec::new();
@@ -177,16 +200,19 @@ impl Dna {
             if by_name.insert(name.clone(), n).is_some() {
                 return Err(WRONG);
             }
-            raw.push((name.clone(), sizes[kind], found));
+            raw.push((kind, found));
         }
         let mut structs = Vec::new();
-        for (name, size, found) in raw {
+        for (n, (kind, found)) in raw.iter().enumerate() {
+            let (name, size) = (types[*kind].clone(), sizes[*kind]);
+            let written = shape(&name);
             let mut fields = Vec::new();
             let mut seen = HashSet::new();
             let mut offset = 0usize;
-            for (kind, named) in found {
+            for &(kind, named) in found {
                 let of = types.get(kind).ok_or(WRONG)?;
-                let (named, pointers, count) = parse(names.get(named).ok_or(WRONG)?)?;
+                let full = names.get(named).ok_or(WRONG)?;
+                let (named, pointers, count) = parse(full)?;
                 let (kind, each) = match (pointers, by_name.get(of)) {
                     (Some(deep), _) => (Kind::Pointer(deep), 8),
                     (None, Some(&inner)) => (Kind::Struct(inner), sizes[kind]),
@@ -194,8 +220,21 @@ impl Dna {
                     (None, None) => return Err(WRONG),
                 };
                 let bytes = each.checked_mul(count).ok_or(WRONG)?;
-                if bytes == 0 || !seen.insert(named.to_string()) {
+                if bytes == 0
+                    || !seen.insert(named.to_string())
+                    || (name.as_str(), named) == RENAMED_FIELD
+                {
                     return Err(WRONG);
+                }
+                // Many structs start with the part they share with others of their sort.
+                let shared = fields.is_empty()
+                    && [("ID", "id"), ("ModifierData", "modifier")].contains(&(of, full));
+                let is_known = match written {
+                    Some(written) => written.knows(named, of, full),
+                    None => shared.then_some(true),
+                };
+                if is_known == Some(false) {
+                    return Err(ODD);
                 }
                 fields.push(Field {
                     name: named.to_string(),
@@ -204,12 +243,21 @@ impl Dna {
                     count,
                     offset,
                     size: bytes,
+                    is_known: is_known.is_some(),
                 });
                 offset = offset.checked_add(bytes).ok_or(WRONG)?;
             }
-            // Blender 5's first struct stands for bytes of any kind, and has no fields.
             if offset != size {
                 return Err(WRONG);
+            }
+            if written
+                .is_some_and(|written| !written.always().iter().all(|one| seen.contains(*one)))
+            {
+                return Err(ODD);
+            }
+            // The first stands for bytes of any kind. In Blender 5 it has no fields.
+            if n == 0 && !(can_be_first(&name) && fields.iter().all(|field| field.is_known)) {
+                return Err(ODD);
             }
             structs.push(Struct {
                 name,
@@ -218,7 +266,13 @@ impl Dna {
                 is_plain: false,
             });
         }
-        let mut dna = Self { structs, by_name };
+        let mut dna = Self {
+            structs,
+            by_name,
+            names,
+            types: types.into_iter().zip(sizes).collect(),
+            places: raw,
+        };
         // Blender takes its two halves by their places, and so does what cleans a list.
         let list = dna.find("ListBase").map(|at| &dna.structs[at].fields);
         let list = list
@@ -236,6 +290,46 @@ impl Dna {
             found.is_plain = plain;
         }
         Ok(dna)
+    }
+
+    /// The description as a file has it, of just what was read.
+    pub(super) fn write(&self) -> Vec<u8> {
+        let mut all = b"SDNA".to_vec();
+        let part = |all: &mut Vec<u8>, mark: &[u8]| {
+            all.resize(all.len().next_multiple_of(4), 0);
+            all.extend(mark);
+        };
+        // None of these can be too big for its place, because it came from one.
+        let long = |all: &mut Vec<u8>, count: usize| all.extend((count as u32).to_le_bytes());
+        let short = |all: &mut Vec<u8>, number: usize| all.extend((number as u16).to_le_bytes());
+        let types = self.types.iter().map(|(name, _)| name);
+        let lists: [(&[u8], Vec<&String>); 2] = [
+            (b"NAME", self.names.iter().collect()),
+            (b"TYPE", types.collect()),
+        ];
+        for (mark, names) in lists {
+            part(&mut all, mark);
+            long(&mut all, names.len());
+            for name in names {
+                all.extend(name.as_bytes());
+                all.push(0);
+            }
+        }
+        part(&mut all, b"TLEN");
+        for (_, size) in &self.types {
+            short(&mut all, *size);
+        }
+        part(&mut all, b"STRC");
+        long(&mut all, self.places.len());
+        for (kind, fields) in &self.places {
+            short(&mut all, *kind);
+            short(&mut all, fields.len());
+            for (of, name) in fields {
+                short(&mut all, *of);
+                short(&mut all, *name);
+            }
+        }
+        all
     }
 
     fn is_plain(&self, structure: usize, depth: usize) -> Result<bool> {
@@ -262,7 +356,7 @@ impl Dna {
         self.structs.get(structure).is_some_and(|found| {
             found.name == "ID"
                 || found.fields.first().is_some_and(|first| {
-                    first.of == "ID" && matches!(first.kind, Kind::Struct(_)) && first.count == 1
+                    first.of == "ID" && matches!(first.kind, Kind::Struct(_)) && first.is_known
                 })
         })
     }
@@ -278,6 +372,14 @@ impl Dna {
 }
 
 impl Struct {
+    /// A field that something here goes by.
+    pub(super) fn find(&self, name: &str) -> Option<&Field> {
+        let field = self.fields.iter().find(|field| field.name == name)?;
+        // Its name is missing in the list there, or something is taken for a struct that it isn't.
+        debug_assert!(field.is_known, "{}.{name} isn't in `shapes`", self.name);
+        Some(field).filter(|field| field.is_known)
+    }
+
     /// Takes one of these out of the list it is in.
     pub(super) fn unlink(&self, bytes: &mut [u8]) {
         for field in &self.fields {
@@ -317,14 +419,15 @@ impl Field {
     }
 }
 
+fn is_name(name: &str) -> bool {
+    let mut letters = name.bytes();
+    !name.is_empty() && letters.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 /// Takes apart a name such as `*next`, `mat[4][4]` or `(*free)()`: the name itself, how many
 /// pointers deep if it is one, and how many of them. Blender reads one letter by letter, and finds a
 /// length in what isn't a name at all.
 fn parse(full: &str) -> Result<(&str, Option<usize>, usize)> {
-    let is_name = |name: &str| {
-        let mut letters = name.bytes();
-        !name.is_empty() && letters.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    };
     if let Some(function) = full.strip_prefix("(*") {
         let name = function.strip_suffix(")()").ok_or(WRONG)?;
         return if is_name(name) {
@@ -353,8 +456,7 @@ fn parse(full: &str) -> Result<(&str, Option<usize>, usize)> {
 }
 
 /// One struct in the file, read by its fields' names. A field it doesn't have reads as nothing,
-/// because older and newer files have others. Where a file has several numbers or pointers in place of
-/// one, or one of another type, Blender takes the first and makes it fit, and so does this.
+/// because older and newer files have others. Every other one is as some Blender writes it.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct View<'a> {
     dna: &'a Dna,
@@ -364,7 +466,7 @@ pub(super) struct View<'a> {
 
 impl<'a> View<'a> {
     fn field(&self, name: &str) -> Option<(&'a Field, &'a [u8])> {
-        let field = self.structure.fields.iter().find(|f| f.name == name)?;
+        let field = self.structure.find(name)?;
         Some((field, &self.bytes[field.offset..field.offset + field.size]))
     }
 

@@ -108,5 +108,7 @@ mod tests {
     fn the_computer_says_how_much_memory_it_has() {
         let memory = super::super::system::memory().expect("it says");
         assert!(memory > 1 << 28, "{memory}");
+        // The programs of all tools together may have half of it.
+        assert_eq!(shared_bytes(), memory / 2);
     }
 }

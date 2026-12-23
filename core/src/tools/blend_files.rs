@@ -72,6 +72,8 @@ pub(super) struct Wanted {
     pub path: String,
     /// Its path as the file that links to it has it.
     pub filepath: String,
+    /// That file, as the one that links to it has it, unless it is the one that was asked about.
+    pub by: Option<String>,
 }
 
 /// The files that were handed over. The first is the one that was asked about.
@@ -116,8 +118,11 @@ enum Who<'a> {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Progress {
     handed: Handed,
-    /// Which number a library that isn't packed has, by where it is.
+    /// Which number each library has, by where it is ([`place`]). A packed one counts as being where it
+    /// was packed from, as in Blender.
     known: HashMap<String, usize>,
+    /// The packed ones that nothing was found to need yet, with where their bytes are.
+    waiting: HashMap<usize, PathBuf>,
     /// How many of the [`Hand::given`] files it has.
     given: usize,
     /// The bytes of the copies made here.
@@ -139,7 +144,7 @@ impl Handed {
             Ok(kept) => serde_json::from_slice(&kept).map_err(|err| not_kept(err.into()))?,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 let mut new = Progress::default();
-                new.known.insert(asked.path.clone(), 0);
+                new.known.insert(place(&asked.path), 0);
                 let first = HandedFile::new(asked.path.clone(), String::new(), true);
                 new.handed.files.push(first);
                 new
@@ -149,7 +154,7 @@ impl Handed {
         // The files still to be read, with where their bytes are.
         let mut left = Vec::new();
         for (at, given) in hand.given.iter().enumerate().skip(progress.given) {
-            let Some(&number) = progress.known.get(&given.path) else {
+            let Some(&number) = progress.known.get(&place(&given.path)) else {
                 return Err(no_private_copy("it was given a file it didn't ask for"));
             };
             progress.handed.files[number].is_there = given.is_there;
@@ -435,9 +440,17 @@ impl Progress {
         let mut numbers = Vec::new();
         for library in blend.libraries().map_err(&refuse)? {
             let at = absolute(&library.filepath, from);
-            let is_inside = library.is_inside || library.is_packed();
-            if let Some(known) = self.known.get(&at).filter(|_| !is_inside) {
-                numbers.push(*known);
+            // Blender notes all libraries of the file it opens, with what is packed in it. Whatever
+            // links to one of those, at any depth, gets that. It never looks at what a library itself
+            // has packed.
+            let is_packed = library.is_packed() && n == 0;
+            let is_inside = library.is_inside || is_packed;
+            let known = self.known.get(&place(&at)).copied();
+            // A file can have an older one packed that was in the place where it is itself now.
+            let known = known.filter(|known| !is_inside || is_packed && *known != 0);
+            if let Some(known) = known {
+                left.extend(self.waiting.remove(&known).map(|packed| (known, packed)));
+                numbers.push(known);
                 continue;
             }
             let number = self.handed.files.len();
@@ -447,16 +460,24 @@ impl Progress {
                 )));
             }
             let filepath = library.filepath.replace('\\', "/");
-            if library.is_packed() && !library.is_inside {
+            if is_packed || !is_inside {
+                self.known.entry(place(&at)).or_insert(number);
+            }
+            if is_packed {
                 let into = folder.join(format!("{number}.packed"));
                 blend.unpack_library(&library, &into).map_err(&refuse)?;
                 self.copied += size(&into);
-                left.push((number, into));
+                // Only another library may need it.
+                if library.is_inside {
+                    self.waiting.insert(number, into);
+                } else {
+                    left.push((number, into));
+                }
             } else if !is_inside {
-                self.known.insert(at.clone(), number);
                 wanted.push(Wanted {
                     path: at.clone(),
                     filepath: filepath.clone(),
+                    by: (n != 0).then(|| self.handed.files[n].filepath.clone()),
                 });
             }
             let mut file = HandedFile::new(at, filepath, false);
@@ -522,6 +543,15 @@ fn size(path: &Path) -> u64 {
 fn copy_path(folder: &Path, number: usize) -> String {
     let path = folder.join(format!("{number}.blend"));
     path.to_string_lossy().into_owned()
+}
+
+/// What a library is known by. Blender compares paths letter by letter, on Windows in either case.
+fn place(path: &str) -> String {
+    if cfg!(windows) {
+        path.to_ascii_lowercase()
+    } else {
+        path.to_string()
+    }
 }
 
 /// Where a path stored in a `.blend` file leads. `//` is the folder that file is in.

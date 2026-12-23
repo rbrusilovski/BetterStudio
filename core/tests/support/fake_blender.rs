@@ -9,7 +9,8 @@
 //! - `wait_version`, `wait`: if there, it never ends by itself when it is asked its version, or when it
 //!   runs a script.
 //! - `crash`: if there, it breaks down instead of giving a result.
-//! - `killed`: if there, something else kills it instead. Not on Windows.
+//! - `killed`, `killed_version`: if there, something else ends it with this signal instead, or when it is
+//!   asked its version. Not on Windows.
 //!
 //! It adds a line to `versions` each time it is asked its version. It leaves the `.blend` files it was
 //! given in `given/`, and what it was asked in `asked.json`.
@@ -37,9 +38,18 @@ fn main() {
             std::thread::sleep(Duration::from_millis(100));
         }
     };
+    let killed_if = |name: &str| {
+        if let Ok(signal) = fs::read_to_string(beside.join(name)) {
+            let itself = std::process::id().to_string();
+            let _ = Command::new("kill").args(["-s", &signal, &itself]).status();
+            // It gets there a moment later.
+            std::thread::sleep(Duration::from_secs(10));
+        }
+    };
     if args.iter().any(|arg| arg == "--version") {
         add(beside.join("versions"), "asked\n");
         wait_if("wait_version");
+        killed_if("killed_version");
         print!("{}", fs::read_to_string(beside.join("version")).unwrap());
         return;
     }
@@ -69,10 +79,7 @@ fn main() {
     if beside.join("crash").exists() {
         std::process::abort();
     }
-    if beside.join("killed").exists() {
-        let itself = std::process::id().to_string();
-        let _ = Command::new("kill").args(["-9", &itself]).status();
-    }
+    killed_if("killed");
     let result = script.with_file_name("result.json");
     fs::copy(beside.join("result.json"), result).unwrap();
     if beside.join("names.json").exists() {

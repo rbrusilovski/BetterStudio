@@ -17,11 +17,11 @@
 mod clean;
 mod dna;
 mod facts;
-mod formula;
 #[cfg(feature = "test-support")]
 pub mod made;
 mod mesh;
 mod paths;
+mod shapes;
 #[cfg(test)]
 mod tests;
 
@@ -46,7 +46,8 @@ const OLDEST_READ: (u32, u32) = (2, 80);
 /// The most a file may hold once it is unpacked.
 const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const TOO_MUCH: BlendError = BlendError::TooLarge(
-    "it is over 2 GB once it is unpacked. Move some of its objects to another file",
+    "it is over 2 GB once it is unpacked. Move some of its objects to another file or, if one object is \
+     most of it, give that one fewer faces",
 );
 /// The most blocks a file may have. Ten thousand objects take a few hundred thousand.
 const MOST_BLOCKS: usize = 4_000_000;
@@ -348,7 +349,7 @@ impl Blend {
             if !item.is_library() {
                 continue;
             }
-            let bytes = self.load(item.block)?;
+            let bytes = self.load_as(item.block, "Library")?;
             let view = self.view(&self.blocks[item.block], &bytes)?;
             let packed = view.pointer("packedfile");
             // Since Blender 5.0, what is linked can be packed into this file, thing by thing.
@@ -356,7 +357,7 @@ impl Blend {
             found.push(Library {
                 filepath: String::from_utf8_lossy(view.text("name")).into_owned(),
                 is_inside: inside || !used.contains(&at),
-                packed: if packed == 0 || inside || !used.contains(&at) {
+                packed: if packed == 0 || inside {
                     None
                 } else {
                     Some(self.packed(item, packed)?)
@@ -373,7 +374,7 @@ impl Blend {
         let Some(&at) = mine.get(&address) else {
             return Err(wrong);
         };
-        let bytes = self.load(at)?;
+        let bytes = self.load_as(at, "PackedFile")?;
         let view = self.view(&self.blocks[at], &bytes)?;
         let size = view.int("size").and_then(|size| u64::try_from(size).ok());
         match (size, mine.get(&view.pointer("data"))) {
@@ -456,14 +457,15 @@ impl Item {
 pub struct Library {
     /// Its path as the file has it. `//` is the folder of the file it is in.
     pub filepath: String,
-    /// All that is used of it is in this file, so it isn't read.
+    /// All that this file uses of it is in it, or it uses nothing, so it isn't read for that.
     pub is_inside: bool,
     /// Where it is in this file, if it is packed: [`Blend::unpack_library`] takes it out.
     packed: Option<(u64, u64)>,
 }
 
 impl Library {
-    /// Whether the whole library is packed into the file.
+    /// Whether the whole library is packed into the file. Then it may be there only for another library
+    /// that links to it.
     pub fn is_packed(&self) -> bool {
         self.packed.is_some()
     }
@@ -567,7 +569,8 @@ fn read_blocks(
         if blocks.len() == MOST_BLOCKS {
             return Err(BlendError::TooLarge(
                 "it has more than 4,000,000 parts. Each point with a weight is one, and so is each \
-                 curve of an animation. Move some of its objects to another file",
+                 curve of an animation. Move some of its objects to another file, or take what isn't \
+                 needed out of the heaviest one",
             ));
         }
         blocks.push(Block {

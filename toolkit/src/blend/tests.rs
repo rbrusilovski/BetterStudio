@@ -277,6 +277,13 @@ fn drive(made: &mut Made, object: u64, expression: &str) -> (u64, u64) {
     (curve, driver)
 }
 
+/// The same with one that takes the average of its variables, so without a formula.
+fn measure(made: &mut Made, object: u64) -> (u64, u64) {
+    let (curve, driver) = drive(made, object, "");
+    made.set(driver, "type", To::Number(0));
+    (curve, driver)
+}
+
 #[test]
 fn nothing_that_does_harm_is_in_a_copy() {
     let folder = Folder::new();
@@ -308,7 +315,7 @@ fn nothing_that_does_harm_is_in_a_copy() {
     let doubted = doubted(&facts);
     assert!(!doubted.contains_key("Fluid"), "a modifier doesn't move it");
     assert!(doubted["Cached"].contains("isn't read"));
-    assert!(doubted["Driven"].contains("script"));
+    assert!(doubted["Driven"].contains("formula"));
 }
 
 #[test]
@@ -318,13 +325,19 @@ fn what_only_places_an_object_stays() {
     let follower = made.item("Object", "OBFollower");
     locate(&mut made, follower, target);
     let driven = made.item("Object", "OBDriven");
-    drive(&mut made, driven, "sin(frame / 10.5) + 2");
+    let (_, driver) = measure(&mut made, driven);
+    let variable = made.part("DATA", "DriverVar", 1);
+    made.set(variable, "num_targets", To::Number(1));
+    made.set(variable, "type", To::Number(3));
+    made.set(variable, "targets.id", To::Part(target));
+    made.list(driver, "variables", &[variable]);
     let folder = Folder::new();
     let clean = folder.clean(&made.file()).unwrap();
-    assert!(contains(&clean, "sin(frame / 10.5) + 2"));
     let copy = folder.open(&clean).unwrap();
     let (_, pointers) = texts_and_pointers(&copy);
-    assert!(pointers.contains(&("bLocateLikeConstraint.tar".into(), target)));
+    for follows in ["bLocateLikeConstraint.tar", "DriverTarget.id"] {
+        assert!(pointers.contains(&(follows.into(), target)), "{follows}");
+    }
 
     let facts = copy.facts().unwrap();
     assert!(doubted(&facts).is_empty(), "{:?}", facts.doubts);
@@ -386,7 +399,11 @@ fn only_what_measuring_needs_is_in_a_copy() {
                 let of = copy.dna.find(of).unwrap();
                 let view = copy.dna.view(of, &clean[at]).unwrap();
                 for field in fields {
-                    assert_eq!(view.int(field), Some(0), "{field}");
+                    // Not by its name: nothing here goes by it.
+                    let mut all = view.structure.fields.iter();
+                    let field = all.find(|one| one.name == *field).unwrap();
+                    let there = &view.bytes[field.offset..field.offset + field.size];
+                    assert!(there.iter().all(|byte| *byte == 0), "{}", field.name);
                 }
             }
         }
@@ -398,13 +415,13 @@ fn what_is_behind_a_texts_end_stays_behind() {
     let mut made = Made::new();
     let object = made.item("Object", "OBObject\0PLANTED");
     made.set(object, "parsubstr", To::Text("Bone\0PLANTED"));
-    let (curve, _) = drive(&mut made, object, "frame\0PLANTED");
+    let (curve, _) = drive(&mut made, object, "PLANTED");
     // Blender 3.6 and older write some bytes more than there are, whatever they are.
     let path = made.bytes(b"location\0PLANTED");
     made.set(curve, "rna_path", To::Part(path));
     let clean = Folder::new().clean(&made.file()).unwrap();
     assert!(!contains(&clean, "PLANTED"));
-    for kept in ["OBObject\0", "Bone\0", "frame\0", "location\0"] {
+    for kept in ["OBObject\0", "Bone\0", "location\0"] {
         assert!(contains(&clean, kept), "{kept}");
     }
 }
@@ -628,7 +645,7 @@ fn a_formula_that_changes_nothing_isnt_doubted() {
     let with = |numbers: [f32; 2], flag: i64| {
         let mut made = Made::new();
         let object = made.item("Object", "OBDriven");
-        let (curve, _) = drive(&mut made, object, "2");
+        let (curve, _) = measure(&mut made, object);
         let modifier = made.part("DATA", "FModifier", 1);
         made.set(modifier, "type", To::Number(1));
         let formula = made.part("DATA", "FMod_Generator", 1);
@@ -699,10 +716,14 @@ fn bones_are_doubted_apart_from_their_rig() {
 fn what_a_constraint_measures_from_is_followed() {
     let folder = Folder::new();
     for (kind, field) in [(9, "space_object"), (3, "poletar")] {
-        for formula in ["open(1)", "1"] {
+        for is_formula in [true, false] {
             let mut made = Made::new();
             let moved = made.item("Object", "OBMoved");
-            drive(&mut made, moved, formula);
+            if is_formula {
+                drive(&mut made, moved, "1");
+            } else {
+                measure(&mut made, moved);
+            }
             let still = made.item("Object", "OBStill");
             let object = made.item("Object", "OBMeasured");
             let constraint = made.part("DATA", "bConstraint", 1);
@@ -718,11 +739,12 @@ fn what_a_constraint_measures_from_is_followed() {
             let holds_it = if kind == 3 { own } else { constraint };
             made.set(holds_it, field, To::Part(moved));
             made.list(object, "constraints", &[constraint]);
-            let expected: &[&str] = match formula {
-                "1" => &[],
-                _ => &["Measured", "Moved"],
+            let expected: &[&str] = if is_formula {
+                &["Measured", "Moved"]
+            } else {
+                &[]
             };
-            assert_eq!(uncertain(&folder, &made), expected, "{field} {formula}");
+            assert_eq!(uncertain(&folder, &made), expected, "{field} {is_formula}");
         }
     }
 }
@@ -741,7 +763,7 @@ fn an_armatures_own_animation_is_doubted_if_it_moves_bones() {
             let (action, _) = action(&mut made, path);
             let bones = made.item("bArmature", "ARBones");
             if driven {
-                let (curve, _) = drive(&mut made, bones, "1");
+                let (curve, _) = measure(&mut made, bones);
                 let path = made.bytes(&[path.as_bytes(), b"\0"].concat());
                 made.set(curve, "rna_path", To::Part(path));
             } else {
@@ -761,59 +783,69 @@ fn an_armatures_own_animation_is_doubted_if_it_moves_bones() {
     }
 }
 
-/// Blender gives any other to Python, even with scripts off.
+/// Blender works some formulas out itself, and gives any other to Python, even with scripts off. It isn't
+/// guessed which: it gets none.
 #[test]
-fn only_a_formula_blender_works_out_itself_is_in_a_copy() {
+fn no_formula_is_in_a_copy() {
     let folder = Folder::new();
-    for (formula, is_kept) in [
-        ("max(frame, 3)", true),
-        ("own * 2", true),
-        ("other * 2", false),
-        ("frame % 24", false),
-        ("own ** 2", false),
-        ("len((1,2,3))*2", false),
-        ("float(9007199254740993%10)", false),
+    // With the names of the driver's variables, and whether something else than the formula says the same.
+    for (formula, variables, is_same) in [
+        ("sesame", &["sesame"][..], true),
+        (" sesame ", &["sesame"], true),
+        ("sesame", &["sesame", "other"], false),
+        ("sesame", &["other"], false),
+        ("sesame", &[], false),
+        ("frame", &["frame"], false),
+        ("sesame()", &["sesame()"], false),
+        ("", &[""], false),
+        ("sesame * 2", &["sesame"], false),
+        ("max(frame, 3)", &["sesame"], false),
+        ("len((1,2,3))*2", &["sesame"], false),
     ] {
         let mut made = Made::new();
         let object = made.item("Object", "OBDriven");
         let (_, driver) = drive(&mut made, object, formula);
-        let variable = made.part("DATA", "DriverVar", 1);
-        made.set(variable, "name", To::Text("own"));
-        made.list(driver, "variables", &[variable]);
+        let variables: Vec<u64> = variables
+            .iter()
+            .map(|name| {
+                let variable = made.part("DATA", "DriverVar", 1);
+                made.set(variable, "name", To::Text(name));
+                variable
+            })
+            .collect();
+        made.list(driver, "variables", &variables);
         let clean = folder.clean(&made.file()).unwrap();
-        assert_eq!(contains(&clean, formula), is_kept, "{formula}");
-        assert_eq!(uncertain(&folder, &made).is_empty(), is_kept, "{formula}");
+        let copy = folder.open(&clean).unwrap();
+        let block = |of| {
+            copy.blocks
+                .iter()
+                .find(|b| Some(b.structure) == copy.dna.find(of))
+        };
+        let driver = block("ChannelDriver").expect("it stays");
+        let bytes = copy.load_of(driver).unwrap();
+        // Blender doesn't look for a formula in a driver of this kind, and there is none.
+        assert_eq!(copy.view(driver, &bytes).unwrap().int("type"), Some(0));
+        let fields = &copy.dna.structs[driver.structure].fields;
+        let text = fields
+            .iter()
+            .find(|field| field.name == "expression")
+            .unwrap();
+        assert!(
+            bytes[text.offset..][..text.size].iter().all(|b| *b == 0),
+            "{formula}"
+        );
+        assert_eq!(block("DriverVar").is_some(), is_same, "{formula}");
+        assert_eq!(uncertain(&folder, &made).is_empty(), is_same, "{formula}");
         let facts = folder.open(&made.file()).unwrap().facts().unwrap();
-        assert_eq!(facts.has_scripts, !is_kept, "{formula}");
+        assert_eq!(facts.has_scripts, !is_same, "{formula}");
     }
 }
 
 /// Blender cuts off a text that is longer than its own room for it, so another one than was checked
-/// would get to it: here `e`, which Python knows.
+/// would get to it.
 #[test]
 fn a_text_that_blender_would_cut_off_is_refused() {
     let folder = Folder::new();
-    let spaces = |count| " ".repeat(count);
-    let with = |from: &str, to: &str, formula: &str, variable: &str| {
-        let mut made = Made::described(from, to);
-        let object = made.item("Object", "OBDriven");
-        let (_, driver) = drive(&mut made, object, formula);
-        let own = made.part("DATA", "DriverVar", 1);
-        made.set(own, "name", To::Text(variable));
-        made.list(driver, "variables", &[own]);
-        folder.clean(&made.file()).err().map(|err| err.to_string())
-    };
-    let too_long = Some("a text in it is longer than Blender has room for".to_string());
-    let formula = |end: &str| format!("0*frame{}+{end}", spaces(248 - end.len()));
-    let long = ("char expression[256]", "char expression[264]");
-    assert_eq!(with("", "", &formula("e1")[1..], "e1"), None);
-    assert_eq!(with(long.0, long.1, &formula("e1")[1..], "e1"), None);
-    assert_eq!(with(long.0, long.1, &formula("e1"), "e1"), too_long);
-    // A variable that Blender would know by another name than the formula uses.
-    let long = ("char name[64], DriverTarget", "char name[72], DriverTarget");
-    let name = "e".repeat(64);
-    assert_eq!(with(long.0, long.1, &name[1..], &name[1..]), None);
-    assert_eq!(with(long.0, long.1, &name, &name), too_long);
     // Before Blender 5 the names of data-blocks were shorter, too.
     let mut made = Made::new();
     made.header = b"BLENDER17-01v0405".to_vec();
@@ -860,18 +892,171 @@ fn a_description_that_can_be_read_in_two_ways_is_refused() {
     }
 }
 
-/// A file can have a number where Blender has another kind of it. Then this takes it as Blender does.
+/// What of a description is wrong, if a file with these structs in it is.
+fn wrong_with(structs: &str) -> Option<BlendError> {
+    Dna::read(&Made::of(structs).description()).err()
+}
+
+/// A field that something here goes by is read only if it is written as Blender writes it. So it doesn't
+/// matter what Blender would make of one that isn't.
 #[test]
-fn a_formula_is_found_whatever_type_its_drivers_kind_has() {
+fn every_field_that_is_read_is_written_as_blender_writes_it() {
+    let structs = made::structs();
+    let lines: BTreeMap<&str, &str> = structs
+        .lines()
+        .map(|line| (line.split(':').next().unwrap(), line))
+        .collect();
+    // Each with only the structs in it, because the rest takes long.
+    let with = |name: &str, line: &str| {
+        let mut all = BTreeMap::from([("ListBase", lines["ListBase"]), (name, line)]);
+        let mut left = vec![line];
+        while let Some(line) = left.pop() {
+            for field in line.split_once(':').unwrap().1.split(',') {
+                let of = field.trim().split(' ').next().unwrap();
+                if let Some((of, line)) = lines.get_key_value(of)
+                    && !all.contains_key(of)
+                {
+                    all.insert(of, line);
+                    left.push(line);
+                }
+            }
+        }
+        let rest = all.values().map(|line| format!("{line}\n"));
+        format!("raw_data:\n{}", rest.collect::<String>())
+    };
+    assert!(wrong_with(&structs).is_none());
+    let mut tried = 0;
+    for (name, fields) in shapes::newest() {
+        let line = lines[name];
+        assert!(wrong_with(&with(name, line)).is_none(), "{name}");
+        for (of, full) in fields {
+            let bare = full.trim_start_matches('*').split('[').next().unwrap();
+            let stars = &full[..full.len() - full.trim_start_matches('*').len()];
+            let lengths = full.split_once(bare).unwrap().1;
+            for (as_a, as_one) in [
+                (of, format!("*{full}")),
+                (of, format!("**{full}")),
+                (of, format!("(*{bare})()")),
+                (of, format!("{full}[1]")),
+                (of, format!("{full}[2]")),
+                (of, format!("{stars}{bare}[1]")),
+                (of, format!("{stars}{bare}[3]")),
+                (of, format!("{stars}{bare}[1]{lengths}")),
+                (of, format!("{stars}{bare}[300]")),
+                (of, format!("{bare}{lengths}")),
+                ("void", format!("*{bare}{lengths}")),
+                ("void", format!("**{bare}{lengths}")),
+                ("DriverVar", format!("*{bare}{lengths}")),
+                ("rctf", format!("{bare}{lengths}")),
+                ("ListBase", format!("{bare}{lengths}")),
+                ("vec2i", format!("{stars}{bare}{lengths}")),
+                ("char", format!("{stars}{bare}{lengths}")),
+                ("uchar", format!("{stars}{bare}{lengths}")),
+                ("short", format!("{stars}{bare}{lengths}")),
+                ("int", format!("{stars}{bare}{lengths}")),
+                ("float", format!("{stars}{bare}{lengths}")),
+                ("double", format!("{stars}{bare}{lengths}")),
+                ("int64_t", format!("{stars}{bare}{lengths}")),
+            ] {
+                // Some are how another Blender writes it.
+                if shapes::shape(name).unwrap().knows(bare, as_a, &as_one) == Some(true) {
+                    continue;
+                }
+                let ends = |text: &str| format!("{text}, ");
+                let other = ends(line).replacen(
+                    &ends(&format!(" {of} {full}")),
+                    &ends(&format!(" {as_a} {as_one}")),
+                    1,
+                );
+                let other = with(name, other.trim_end_matches(", "));
+                // A struct can't be in itself, or be one that isn't described: there is no such file.
+                let is_leaf = ["ListBase", "rctf", "vec2i"].contains(&as_a) && as_a != name
+                    || dna::NUMBERS.iter().any(|number| number.0 == as_a);
+                let is_inside = !as_one.starts_with(['*', '(']);
+                if is_inside && !is_leaf && (full.starts_with('*') || as_a != of) {
+                    continue;
+                }
+                assert!(wrong_with(&other).is_some(), "{name}: {as_a} {as_one}");
+                tried += 1;
+            }
+        }
+    }
+    assert!(tried > 5000, "{tried}");
+}
+#[test]
+fn a_description_that_isnt_a_blenders_is_refused() {
+    let structs = made::structs();
+    for (from, to) in [
+        // Every Blender has these.
+        (
+            "bLocateLikeConstraint: Object *tar, ",
+            "bLocateLikeConstraint: ",
+        ),
+        ("void *data, int64_t size", "int64_t size"),
+        // The first stands for bytes of any kind.
+        ("raw_data:", "Another:"),
+        (
+            "raw_data:",
+            "Link: Link *next, Link *prev, char expression[256]",
+        ),
+        // It isn't used, but is there.
+        ("raw_data:", "raw_data:\nOther: int far[]"),
+        ("raw_data:", "raw_data:\nOther: int far[2"),
+        ("raw_data:", "raw_data:\nOther: int *(far)"),
+        // Blender would take the scene for one that has layers.
+        ("ListBase view_layers", "ListBase render_layers"),
+    ] {
+        assert!(structs.contains(from), "{from}");
+        // What isn't a length is left out by what makes the file, so the file says it in the end.
+        let (plain, odd) = match to.split_once("Other: int ") {
+            Some((_, odd)) => (to.replace(odd, "far"), odd),
+            None => (to.to_string(), ""),
+        };
+        let others = structs.lines().filter(|line| !line.starts_with("Link:"));
+        let others = others.map(|line| format!("{line}\n")).collect::<String>();
+        let mut bytes = Made::of(&others.replacen(from, &plain, 1)).description();
+        if !odd.is_empty() {
+            assert!(Dna::read(&bytes).is_ok());
+            let at = bytes
+                .windows(5)
+                .position(|part| part == b"\0far\0")
+                .unwrap()
+                + 1;
+            bytes.splice(at..at + 3, odd.bytes());
+            // The next part starts at a multiple of 4.
+            let types = bytes.windows(4).position(|part| part == b"TYPE").unwrap();
+            let end = bytes[..types].iter().rposition(|byte| *byte != 0).unwrap() + 2;
+            bytes.splice(end..types, vec![0; end.next_multiple_of(4) - end]);
+            let later = bytes.windows(4).position(|part| part == b"TLEN").unwrap();
+            let end = bytes[..later].iter().rposition(|byte| *byte != 0).unwrap() + 2;
+            bytes.splice(end..later, vec![0; end.next_multiple_of(4) - end]);
+        }
+        assert!(Dna::read(&bytes).is_err(), "{to}");
+    }
+}
+
+/// A copy's description is put together from what was read here, so Blender can't read another one.
+#[test]
+fn a_copy_describes_what_was_read() {
     let folder = Folder::new();
-    for to in ["int type[2]", "int64_t type"] {
-        let mut made = Made::described(
-            "char expression[256], int type",
-            &format!("char expression[256], {to}"),
-        );
-        let object = made.item("Object", "OBDriven");
-        drive(&mut made, object, "len((1,2))");
-        assert_eq!(uncertain(&folder, &made).len(), 1, "{to}");
+    let described = |blend: &Blend| {
+        let block = blend.blocks.iter().find(|b| b.code == *b"DNA1").unwrap();
+        blend.load_of(block).unwrap()
+    };
+    let files = fixtures().into_iter().chain([Made::new().file()]);
+    for mut file in files {
+        let blend = folder.open(&file).unwrap();
+        // It is what Blender wrote, but not what comes after it.
+        let original = described(&blend);
+        let block = blend.blocks.iter().find(|b| b.code == *b"DNA1").unwrap();
+        let end = (block.offset + block.bytes) as usize;
+        file.splice(end..end, *b"PLANTED!");
+        let size = end - block.bytes as usize - 16;
+        file[size..size + 8].copy_from_slice(&(block.bytes + 8).to_le_bytes());
+        drop(blend);
+        let clean = folder.clean(&file).unwrap();
+        assert!(!contains(&clean, "PLANTED"));
+        assert_eq!(described(&folder.open(&clean).unwrap()), original);
     }
 }
 
@@ -900,7 +1085,32 @@ fn a_file_whose_parts_dont_fit_is_refused() {
         let at = made.bytes(&bytes);
         made.set(mesh, "poly_offset_indices", To::Part(at));
     };
-    let cases: [(&str, Change<'_>); 25] = [
+    let uv_map = |made: &mut Made, name: &[u8]| {
+        let mesh = made.triangle("Other");
+        let layer = made.part("DATA", "CustomDataLayer", 1);
+        made.set(layer, "type", To::Number(49));
+        made.set(layer, "name", To::Bytes(name));
+        let places = made.bytes(&[0; 24]);
+        made.set(layer, "data", To::Part(places));
+        made.set(mesh, "ldata.layers", To::Part(layer));
+        made.set(mesh, "ldata.totlayer", To::Number(1));
+    };
+    assert!(
+        with(&|made, _, _| uv_map(made, b"UVMap")).is_none(),
+        "a UV map"
+    );
+    let cases: [(&str, Change<'_>); 28] = [
+        ("a UV map whose name isn't UTF-8", &|made, _, _| {
+            uv_map(made, b"UV\xc3");
+        }),
+        ("a UV map whose name has no end", &|made, _, _| {
+            uv_map(made, &[b'U'; 68]);
+        }),
+        ("a kind of formula that there isn't", &|made, _, _| {
+            let object = made.item("Object", "OBDriven");
+            let (_, driver) = drive(made, object, "1");
+            made.set(driver, "type", To::Number(5));
+        }),
         (
             "a scene whose own collection is something else",
             &|made, _, _| {
@@ -917,7 +1127,7 @@ fn a_file_whose_parts_dont_fit_is_refused() {
         }),
         ("a driven curve without its driver", &|made, _, _| {
             let object = made.item("Object", "OBDriven");
-            let (curve, _) = drive(made, object, "1");
+            let (curve, _) = measure(made, object);
             made.set(curve, "driver", To::Part(0));
         }),
         ("bones that are each other's parent", &|made, _, _| {
@@ -930,7 +1140,7 @@ fn a_file_whose_parts_dont_fit_is_refused() {
         }),
         ("a change to a curve that isn't kept", &|made, _, _| {
             let object = made.item("Object", "OBDriven");
-            let (curve, _) = drive(made, object, "1");
+            let (curve, _) = measure(made, object);
             let other = made.part("DATA", "FCurve", 1);
             let modifier = made.part("DATA", "FModifier", 1);
             made.set(modifier, "type", To::Number(4));
@@ -971,7 +1181,7 @@ fn a_file_whose_parts_dont_fit_is_refused() {
         }),
         ("a path without an end", &|made, _, _| {
             let object = made.item("Object", "OBPath");
-            let (curve, _) = drive(made, object, "1");
+            let (curve, _) = measure(made, object);
             let path = made.bytes(b"location");
             made.set(curve, "rna_path", To::Part(path));
         }),
@@ -1258,7 +1468,8 @@ fn what_is_packed_thing_by_thing_is_in_a_copy_as_such() {
         let view = copy.view(&copy.blocks[item.block], &bytes).unwrap();
         if item.library.is_some() {
             assert_eq!(view.id().unwrap().int("flag"), Some(-0x8000));
-            digests.insert(view.id().unwrap().text("deep_hash").to_vec());
+            let digest = view.id().unwrap().inner("deep_hash").unwrap();
+            digests.insert(digest.text("data").to_vec());
         }
     }
     // Blender would take two with the same one for one thing.
@@ -1356,7 +1567,7 @@ fn an_older_materials_values_are_read() {
     made.set(node, "idname", To::Text("ShaderNodeBsdfPrincipled"));
     made.list(tree, "nodes", &[node]);
     let color = [1f32, 0.5, 0.25, 1.0].map(f32::to_le_bytes).concat();
-    let half = [&[0; 4][..], &0.5f32.to_le_bytes(), &[0; 8]].concat();
+    let half = [&0.5f32.to_le_bytes()[..], &[0; 12]].concat();
     let sockets = [("Base Color", color), ("Metallic", half)].map(|(name, value)| {
         let socket = made.part("DATA", "bNodeSocket", 1);
         made.set(socket, "name", To::Text(name));

@@ -77,17 +77,22 @@ pub struct Limits {
 /// Asks for a run to be stopped, from another thread. Its clones are one and the same, and the
 /// first reason given stays.
 #[derive(Debug, Clone, Default)]
-pub struct Stop(Arc<OnceLock<&'static str>>);
+pub struct Stop(Arc<OnceLock<(&'static str, Instant)>>);
 
 impl Stop {
     /// Asks for the stop, saying why: a snake_case word for programs.
     pub fn ask(&self, why: &'static str) {
-        let _ = self.0.set(why);
+        let _ = self.0.set((why, Instant::now()));
     }
 
     /// Why it was asked for, once it was.
     pub fn asked(&self) -> Option<&'static str> {
-        self.0.get().copied()
+        self.0.get().map(|(why, _)| *why)
+    }
+
+    /// When it was asked for, once it was.
+    pub fn asked_at(&self) -> Option<Instant> {
+        self.0.get().map(|(_, when)| *when)
     }
 }
 

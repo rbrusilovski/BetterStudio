@@ -21,7 +21,7 @@ use betterstudio_protocol::{
     AccessLevel, ErrorCode, OperationResult, ResourceId, ResourceKind, ResourceRef, Status,
 };
 use betterstudio_toolkit::blend::made::{Made, To, change};
-use betterstudio_toolkit::blender::{choice_file, installed, read_choice, write_choice};
+use betterstudio_toolkit::blender::{self, choice_file, installed, read_choice, write_choice};
 use betterstudio_toolkit::process::Stop;
 use serde_json::{Value, json};
 use support::{project_dir, project_dir_in};
@@ -736,6 +736,16 @@ fn nothing_outside_the_project_or_the_scope_is_looked_at() {
             assert_eq!(code, ErrorCode::PathOutsideProject, "{message}");
             assert_eq!(reason, "linked_file_outside");
             assert!(message.contains("wasn't opened"), "{message}");
+            // Only the file that has the link can have another one, so it is named.
+            let (who, holder) = match file {
+                "a.blend" => ("`file` links to", "open `file` in"),
+                _ => (
+                    "\"//between.blend\", which `file` links to, links to",
+                    "open \"//between.blend\" in",
+                ),
+            };
+            assert!(message.starts_with(who), "{message}");
+            assert!(message.contains(holder), "{message}");
         }
     }
     assert_eq!(fake.runs(), runs);
@@ -753,6 +763,101 @@ fn nothing_outside_the_project_or_the_scope_is_looked_at() {
     let narrow = open(&world.sessions, &world.project, scope);
     let result = world.run_in(&narrow, input);
     assert_eq!(result.errors[0].code, ErrorCode::PathOutsideProject);
+}
+
+/// Blender goes by what is packed in the file it opens, also where another library links to it. It
+/// never looks at what a library itself has packed.
+#[test]
+fn what_is_packed_in_the_file_is_used_wherever_it_is_linked() {
+    let fake = Fake::new();
+    let world = World::new(Some(&fake.program()));
+    let file = |name: &str, libraries: &[(&str, Option<&[u8]>)]| {
+        let mut made = Made::new();
+        for (path, packed) in libraries {
+            let library = made.library(path);
+            if let Some(packed) = packed {
+                let file = made.part("DATA", "PackedFile", 1);
+                let bytes = made.bytes(packed);
+                made.set(file, "size", To::Number(packed.len() as i64));
+                made.set(file, "data", To::Part(bytes));
+                made.set(library, "packedfile", To::Part(file));
+            }
+            // As when Blender packs all: nothing here uses the kit, but the set does.
+            if name != "Scene" || !path.ends_with("kit.blend") {
+                made.linked("OBPart");
+            }
+        }
+        made.item("Object", &format!("OB{name}"));
+        made.file()
+    };
+    fs::create_dir(world.path("sets")).unwrap();
+    // The names of the objects Blender was given, by the numbers of the copies.
+    let given = |bytes: Vec<u8>| -> Vec<&str> {
+        world.write("a.blend", bytes);
+        world.answer(json!({ "file": "a.blend" }));
+        let copies = fake.given();
+        let find = |bytes: &Vec<u8>| {
+            let mut names = ["Scene", "Set", "Packed", "OnDisk"].into_iter();
+            let has = |name: &&str| {
+                let name = format!("OB{name}\0");
+                bytes
+                    .windows(name.len())
+                    .any(|part| part == name.as_bytes())
+            };
+            names.find(has).unwrap()
+        };
+        copies.values().map(find).collect()
+    };
+    let packed = file("Packed", &[]);
+    for on_disk in [true, false] {
+        if on_disk {
+            world.write("kit.blend", file("OnDisk", &[]));
+        } else {
+            fs::remove_file(world.path("kit.blend")).unwrap();
+        }
+        let set = file("Set", &[("//../kit.blend", None)]);
+        for kit_first in [true, false] {
+            let mut both = [
+                ("//kit.blend", Some(&packed[..])),
+                ("//sets/set.blend", Some(&set)),
+            ];
+            if !kit_first {
+                both.reverse();
+            }
+            let mut found = given(file("Scene", &both));
+            found.sort_unstable();
+            assert_eq!(found, ["Packed", "Scene", "Set"], "{on_disk}");
+        }
+        // A set that isn't packed itself gets the packed kit too.
+        world.write("sets/set.blend", &set);
+        let both = [
+            ("//sets/set.blend", None),
+            ("//kit.blend", Some(&packed[..])),
+        ];
+        let mut found = given(file("Scene", &both));
+        found.sort_unstable();
+        assert_eq!(found, ["Packed", "Scene", "Set"], "{on_disk}");
+    }
+    // Packing helps with a kit from outside, as the refusal says.
+    let set = file("Set", &[("//../../kit.blend", None)]);
+    let both = [
+        ("//sets/set.blend", Some(&set[..])),
+        ("//../kit.blend", Some(&packed)),
+    ];
+    assert_eq!(given(file("Scene", &both)), ["Scene", "Set", "Packed"]);
+
+    // One that only the set has packed is read from where it is.
+    let set = file("Set", &[("//../kit.blend", Some(&packed))]);
+    world.write("sets/set.blend", &set);
+    world.write("kit.blend", file("OnDisk", &[]));
+    let found = given(file("Scene", &[("//sets/set.blend", None)]));
+    assert_eq!(found, ["Scene", "Set", "OnDisk"]);
+    // One that nothing uses isn't even read.
+    let found = given(file("Scene", &[("//kit.blend", Some(b"not a .blend"))]));
+    assert_eq!(found, ["Scene"]);
+    // An older one of itself.
+    let found = given(file("Scene", &[("//a.blend", Some(&packed))]));
+    assert_eq!(found, ["Scene", "Packed"]);
 }
 
 #[test]
@@ -1068,13 +1173,19 @@ fn a_blender_that_something_else_killed_isnt_the_files_fault() {
     let fake = Fake::new();
     let world = World::new(Some(&fake.program()));
     world.write("a.blend", file_named("a"));
-    fake.set("killed", "");
-    let result = world.run(json!({ "file": "a.blend" }));
-    let error = &result.errors[0];
-    assert!(error.retriable, "{error:?}");
-    let reason = &error.details.as_ref().unwrap()["reason"];
-    assert_eq!(*reason, json!("program_killed"));
-    assert!(!error.message.contains("damaged"), "{error:?}");
+    for when in ["killed", "killed_version"] {
+        for signal in ["KILL", "TERM", "INT", "HUP"] {
+            fake.set(when, signal);
+            let result = world.run(json!({ "file": "a.blend" }));
+            let error = &result.errors[0];
+            assert!(error.retriable, "{error:?}");
+            let reason = &error.details.as_ref().unwrap()["reason"];
+            assert_eq!(*reason, json!("program_killed"), "{when} {signal}");
+            assert!(!error.message.contains("damaged"), "{error:?}");
+        }
+        fake.unset(when);
+    }
+    assert!(!world.answer(json!({ "file": "a.blend" })).1);
 }
 
 #[test]
@@ -1121,7 +1232,7 @@ fn a_run_has_limits_on_its_memory_and_its_copies() {
     // The copies of the file, of what it links to and of those without what isn't kept count together.
     let sizes = [file_with(&[], &["//b.blend"]), file_named("b")];
     let copied: usize = sizes.iter().map(Vec::len).sum();
-    for (most, is_enough) in [(3 * copied, true), (copied + 100, false), (100, false)] {
+    for (most, is_enough) in [(100, false), (copied + 100, false), (3 * copied, true)] {
         fake.set("runs", "");
         let small = world(MeshLimits {
             copied: most as u64,
@@ -1135,6 +1246,27 @@ fn a_run_has_limits_on_its_memory_and_its_copies() {
             refused(&small, "are too large together", "too_large");
         }
     }
+
+    // To the byte: the originals, and the copies Blender was given.
+    let given = fake.given();
+    let first = sizes[0].len() + given["0.blend"].len();
+    let given: usize = given.values().map(Vec::len).sum();
+    let with = |most: usize, linked: &[u8]| {
+        fake.set("runs", "");
+        let world = world(MeshLimits {
+            copied: most as u64,
+            ..usual
+        });
+        world.write("a.blend", &sizes[0]);
+        world.write("b.blend", linked);
+        world
+    };
+    with(copied + given, &sizes[1]).answer(json!({ "file": "a.blend" }));
+    let one_less = with(copied + given - 1, &sizes[1]);
+    refused(&one_less, "are too large together", "too_large");
+    // A linked file that is too much isn't read first.
+    let not_read = with(first + 99, &[b'x'; 100]);
+    refused(&not_read, "are too large together", "too_large");
 }
 
 #[test]
@@ -1779,7 +1911,7 @@ fn real_everything_is_where_blender_has_it_or_said_to_be_uncertain() {
 }
 
 /// The objects in `places.blend` whose place depends on what isn't in a clean copy.
-const UNCERTAIN: [&str; 18] = [
+const UNCERTAIN: [&str; 19] = [
     "Constraint CAMERA_SOLVER",
     "Constraint CLAMP_TO",
     "Constraint FOLLOW_PATH",
@@ -1790,6 +1922,7 @@ const UNCERTAIN: [&str; 18] = [
     "Constraint SPLINE_IK",
     "Constraint TRANSFORM_CACHE",
     "Driven by a bone's property",
+    "Driven by a formula",
     "Driven by a script",
     "Driven by the frame rate",
     "Follows a driven one",
@@ -1800,11 +1933,11 @@ const UNCERTAIN: [&str; 18] = [
     "Shaped by a picture VERTEX_3",
 ];
 
-/// Blender gives a formula that it can't work out by itself to Python, even with scripts off. None of
-/// those reaches it, and what they move is said to be uncertain.
+/// No formula gets to Blender. One that only names the driver's variable isn't needed, and what any other
+/// moves is said to be uncertain.
 #[test]
 #[ignore = "needs a real Blender"]
-fn real_only_formulas_that_blender_works_out_itself_reach_it() {
+fn real_no_formula_is_needed_to_say_where_things_are() {
     let world = real_world();
     let (found, _) = world.answer(json!({ "file": "formulas.blend" }));
     let truth = fs::read(world.path("formulas.json")).unwrap();
@@ -1812,32 +1945,61 @@ fn real_only_formulas_that_blender_works_out_itself_reach_it() {
     let objects = found["objects"].as_array().unwrap();
     assert_eq!(objects.len(), truth.as_object().unwrap().len());
     let mut wrong = Vec::new();
-    let mut simple = 0;
+    let mut certain = Vec::new();
     for object in objects {
-        let expected = &truth[object["name"].as_str().unwrap()];
-        let is_certain = object["not_inspected"].is_null();
-        let mut about = Vec::new();
-        differences(
-            &expected["simple"],
-            &json!(is_certain),
-            "simple",
-            &mut about,
-        );
-        if is_certain {
-            simple += 1;
-            differences(
-                &expected["x"],
-                &object["matrix_world"][0][3],
-                "x",
-                &mut about,
-            );
-        }
-        if !about.is_empty() {
-            wrong.push(format!("{}: {about:?}", expected["formula"]));
+        let name = object["name"].as_str().unwrap();
+        if object["not_inspected"].is_null() {
+            certain.push(name);
+            let x = &object["matrix_world"][0][3];
+            differences(&truth[name], x, name, &mut wrong);
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    assert!(simple > 100 && simple < objects.len() - 100, "{simple}");
+    for one in ["var: 'var'", "a_1: '  a_1 '", "sin: 'sin'"] {
+        assert!(certain.contains(&one), "{certain:?}");
+    }
+    // Two of each, but for those that are something else in a formula.
+    assert_eq!(certain.len(), 2 * 13, "{certain:?}");
+}
+
+/// What it writes grows with the file, and nobody else watches the disk.
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_the_script_stops_writing_at_its_limit() {
+    let world = real_world();
+    let script = blender::script(blender::MESH_INSPECT).unwrap();
+    let request = json!({
+        "file": world.path("places.blend"), "scene": null, "objects": null, "uv_coordinates": false,
+        "most_bytes": 500,
+    });
+    script.ask(&request).unwrap();
+    let ran = script.command(&real_blender()).output().unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    for name in ["names.json", "result.json"] {
+        let bytes = fs::metadata(script.folder().join(name)).unwrap().len();
+        assert!((501..1000).contains(&bytes), "{name}: {bytes}");
+    }
+}
+
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_what_is_packed_is_used_as_blender_uses_it() {
+    let world = real_world();
+    let truth = fs::read(world.path("packed.json")).unwrap();
+    let truth: Value = serde_json::from_slice(&truth).unwrap();
+    for file in ["packed", "packed_in_set"] {
+        let (found, _) = world.answer(json!({ "file": format!("{file}.blend") }));
+        let objects = found["objects"].as_array().unwrap();
+        assert_eq!(objects.len(), 2, "{objects:?}");
+        let mut wrong = Vec::new();
+        for object in objects {
+            let name = object["name"].as_str().unwrap();
+            let x = &object["matrix_world"][0][3];
+            differences(&truth[file][name], x, name, &mut wrong);
+            assert!(object["not_inspected"].is_null(), "{object}");
+        }
+        assert!(wrong.is_empty(), "{file}: {wrong:#?}");
+    }
 }
 
 /// Blender marks a curve that has nothing to move, and forgets that when it opens the file again.

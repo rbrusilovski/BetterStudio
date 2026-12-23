@@ -5,13 +5,17 @@
 //! Every pointer that stays leads to a block of the type its field is declared to have, with at least
 //! as many elements as the struct says, so that Blender can't take one thing for another. What
 //! doesn't fit isn't repaired: the file is refused.
+//!
+//! No formula of a driver is ever in a copy, not even one that Blender could work out by itself. So
+//! Blender has no text that it could take for Python, whatever is wrong with a file or missed here.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 
-use super::dna::{Dna, Kind, View, address, up_to_end};
+use super::dna::{Dna, Field, Kind, View, address, up_to_end};
 use super::paths::{Leads, leads};
-use super::{Blend, BlendError, Block, Item, Result, formula};
+use super::shapes::shape;
+use super::{Blend, BlendError, Block, Item, Result};
 
 /// How a field is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,8 +42,8 @@ enum Keep {
     Name,
     /// The same for the name of a data-block or of an action's slot, with its two letters.
     ItemName,
-    /// The same for a driver's formula, if Blender works it out without Python.
-    Formula,
+    /// How a driver works its value out, but never by a formula.
+    Driver,
     /// Any number, or several.
     Number,
     /// A number that chooses between things, from the first to the last.
@@ -51,16 +55,14 @@ enum Keep {
 }
 
 use Keep::{
-    Always, Flags, Formula, From, Inside, Item as ToItem, ItemName, List, Many, Name, Near, Number,
+    Always, Driver, Flags, From, Inside, Item as ToItem, ItemName, List, Many, Name, Near, Number,
     One, Table, Text, Within,
 };
 
 /// How much room Blender itself has for a text, with its end mark. A file can say that it has more. Then
-/// Blender cuts the text off, and what it reads isn't what was checked here: the end of a formula, or
-/// of the name of something in one, could make it Python.
+/// Blender cuts the text off, and what it reads isn't what was checked here.
 fn room(keep: Keep, opens_in: (u32, u32)) -> usize {
     match keep {
-        Formula => 256,
         ItemName if opens_in >= (5, 0) => 258,
         ItemName => 66,
         _ => 64,
@@ -167,7 +169,6 @@ const KEPT: &[(&str, Kept)] = &[
             ("loc", Number),
             ("dloc", Number),
             ("size", Number),
-            ("scale", Number),
             ("dsize", Number),
             ("dscale", Number),
             ("rot", Number),
@@ -351,11 +352,7 @@ const KEPT: &[(&str, Kept)] = &[
     ),
     (
         "ChannelDriver",
-        &[
-            ("type", From(0, 4)),
-            ("variables", List("DriverVar")),
-            ("expression", Formula),
-        ],
+        &[("type", Driver), ("variables", List("DriverVar"))],
     ),
     (
         "DriverVar",
@@ -447,7 +444,6 @@ const KEPT: &[(&str, Kept)] = &[
             ("ikflag", Number),
             ("loc", Number),
             ("size", Number),
-            ("scale", Number),
             ("eul", Number),
             ("quat", Number),
             ("rotAxis", Number),
@@ -512,11 +508,7 @@ const CONSTRAINTS: &[(i64, &str, Kept)] = &[
     (
         8,
         "bRotateLikeConstraint",
-        &[
-            ("flag", Number),
-            ("euler_order", ORDER),
-            ("mix_mode", From(0, 4)),
-        ],
+        &[("flag", Number), ("mix_mode", From(0, 4))],
     ),
     (9, "bLocateLikeConstraint", &[("flag", Number)]),
     (
@@ -636,7 +628,6 @@ const LIMITS: Kept = &[
     ("zmax", Number),
     ("flag", Number),
     ("flag2", Number),
-    ("euler_order", ORDER),
 ];
 
 /// What else is kept of a constraint's own struct, whichever it is.
@@ -647,6 +638,7 @@ const IN_CONSTRAINTS: Kept = &[
     ("subtarget", Name),
     ("polesubtarget", Name),
     ("action_slot_name", ItemName),
+    ("euler_order", ORDER),
     ("targets", List("bConstraintTarget")),
 ];
 
@@ -675,16 +667,26 @@ const EMPTY: i64 = 0;
 pub(super) const MESH: i64 = 1;
 pub(super) const ARMATURE: i64 = 25;
 
+/// Blender's numbers for a driver with a formula and for one that takes the average of its variables
+/// (`DRIVER_TYPE_PYTHON` and `DRIVER_TYPE_AVERAGE`).
+pub(super) const SCRIPTED: i64 = 1;
+const AVERAGE: i64 = 0;
+
+const NO_SETTING: BlendError =
+    BlendError::Damaged("one of its settings isn't one that Blender has");
 const TWO_OWNERS: BlendError = BlendError::Damaged("one of its parts belongs to two things");
 pub(super) const TWO_KINDS: BlendError =
     BlendError::Damaged("one of its parts is used as two kinds of thing");
 
 pub(super) const MISSING: BlendError = BlendError::Damaged("one of its parts is missing");
-const NO_END: BlendError = BlendError::Damaged("a text in it has no end");
+pub(super) const NO_END: BlendError = BlendError::Damaged("a text in it has no end");
 const TOO_LONG: BlendError =
     BlendError::Damaged("a text in it is longer than Blender has room for");
 /// Python can't read one, so neither could the script that measures.
-const NOT_TEXT: BlendError = BlendError::Damaged("a name in it isn't valid UTF-8");
+pub(super) const NOT_TEXT: BlendError = BlendError::Damaged(
+    "a name in it isn't valid UTF-8. Older Blenders cut long names off inside a letter. Give what has \
+     such a name a new one in Blender",
+);
 
 /// The structs of a mesh's own parts. They are copied as they are: [`super::mesh`] has looked at the
 /// numbers in them that lead somewhere, and the rest are only positions and marks.
@@ -725,10 +727,10 @@ pub(super) fn is_off(curve: &View<'_>) -> bool {
 
 /// Whether an element of a list is of a kind that is kept.
 fn is_known(dna: &Dna, structure: usize, bytes: &[u8]) -> bool {
-    let kind = dna.view(structure, bytes).and_then(|view| view.int("type"));
+    let kind = || dna.view(structure, bytes).and_then(|view| view.int("type"));
     match dna.structs[structure].name.as_str() {
-        "bConstraint" => kind.and_then(constraint).is_some(),
-        "FModifier" => kind.and_then(curve_modifier).is_some(),
+        "bConstraint" => kind().and_then(constraint).is_some(),
+        "FModifier" => kind().and_then(curve_modifier).is_some(),
         _ => true,
     }
 }
@@ -749,12 +751,17 @@ impl Rules {
             let mut constraint = constraint.filter(|(_, name, _)| *name == structure.name);
             let constraint = constraint.next().map(|(.., kept)| [*kept, IN_CONSTRAINTS]);
             let kept = kept.or(constraint).unwrap_or_default();
+            // What isn't listed there is never kept.
+            debug_assert!(kept[0].iter().all(|(field, _)| {
+                shape(&structure.name).is_some_and(|written| written.knows(field, "", "").is_some())
+            }));
             let of = |name: &str| {
                 let mut all = kept.iter().copied().flatten();
                 all.find(|(field, _)| *field == name)
             };
             let fields = structure.fields.iter();
-            fields.map(|f| of(&f.name).map(|(_, keep)| *keep)).collect()
+            let keep = |field: &Field| of(&field.name).filter(|_| field.is_known);
+            fields.map(|f| keep(f).map(|(_, keep)| *keep)).collect()
         });
         Self(rules.collect())
     }
@@ -816,7 +823,7 @@ pub(super) fn write(blend: &Blend, into: &mut impl Write, libraries: &[String]) 
             copy.pack(item, block, &mut bytes, &mut packed)?;
         }
         if let Some(mesh) = mesh {
-            mesh.put_in(blend, block, &mut bytes);
+            mesh.put_in(blend, block, &mut bytes)?;
         }
         if item.is_library() {
             let path = paths.next().map_or("", String::as_str);
@@ -827,8 +834,7 @@ pub(super) fn write(blend: &Blend, into: &mut impl Write, libraries: &[String]) 
     }
     let description = blend.blocks.iter().find(|b| b.code == *b"DNA1");
     let description = description.expect("checked when it was opened");
-    blend.write_block(into, description, description.bytes, description.count)?;
-    blend.copy(description.offset, description.bytes, into)?;
+    put(blend, into, description, &blend.dna.write())?;
     let end = Block {
         code: *b"ENDB",
         structure: 0,
@@ -1030,13 +1036,8 @@ impl<'b> Copy<'b> {
         let Kind::Struct(id) = id.kind else {
             return Err(TWO_KINDS);
         };
-        let field = |name: &str| {
-            dna.structs[id]
-                .fields
-                .iter()
-                .find(|field| field.name == name)
-        };
-        let (Some(flag), Some(digest)) = (field("flag"), field("deep_hash")) else {
+        let id = &dna.structs[id];
+        let (Some(flag), Some(digest)) = (id.find("flag"), id.find("deep_hash")) else {
             return Err(TWO_KINDS);
         };
         if flag.size != 2 || digest.size != 16 {
@@ -1183,8 +1184,12 @@ impl<'b> Copy<'b> {
         self.check(structure, bytes)?;
         // Its field has no rule, so it is taken out below.
         let data = dna.view(structure, bytes).map_or(0, |v| v.pointer("data"));
-        let variables = dna.view(structure, bytes);
-        let variables = variables.map_or(0, |v| v.first("variables"));
+        let mut by_formula = false;
+        if this.name == "ChannelDriver"
+            && let Some(driver) = dna.view(structure, bytes)
+        {
+            by_formula = blend.is_formula(&self.mine, &driver)?;
+        }
         let is_item = depth == 0 && dna.is_item(structure);
         let stays_on = match dna.view(structure, bytes) {
             Some(curve) if this.name == "FCurve" => {
@@ -1201,12 +1206,14 @@ impl<'b> Copy<'b> {
                 let count = count.and_then(|count| u64::try_from(count).ok());
                 count.ok_or(BlendError::Damaged("one of its parts has a wrong length"))
             };
-            let is_link = field.name == "next" || field.name == "prev";
+            let is_link = field.is_known && (field.name == "next" || field.name == "prev");
             let stays = match (field.kind, keep) {
                 // An action with layers has some of their curves here too, for older Blenders.
                 (_, Some(List("FCurve"))) if count(bytes, "layer_array_num").unwrap_or(0) > 0 => {
                     false
                 }
+                // Without them the value is 0.
+                (_, Some(List("DriverVar"))) if by_formula => false,
                 (Kind::Struct(inner), Some(List(of))) if dna.structs[inner].name == "ListBase" => {
                     let first = address(&bytes[range.clone()]);
                     let of = dna.find(of).ok_or(TWO_KINDS)?;
@@ -1243,9 +1250,7 @@ impl<'b> Copy<'b> {
                     }
                     true
                 }
-                (Kind::Number(1), Some(keep @ (Name | ItemName | Formula)))
-                    if field.of == "char" =>
-                {
+                (Kind::Number(1), Some(keep @ (Name | ItemName))) if field.of == "char" => {
                     let end = up_to_end(&bytes[range.clone()]).len();
                     if end == range.len() {
                         return Err(NO_END);
@@ -1259,8 +1264,16 @@ impl<'b> Copy<'b> {
                     if std::str::from_utf8(text).is_err() {
                         return Err(NOT_TEXT);
                     }
-                    *keep != Formula
-                        || formula::is_simple(text, &blend.variables(&self.mine, variables)?)
+                    true
+                }
+                (Kind::Number(size), Some(Driver)) if field.count == 1 => {
+                    let one = &mut bytes[range.clone()];
+                    let kind = field.whole(one).filter(|kind| (0..=4).contains(kind));
+                    let kind = kind.ok_or(NO_SETTING)?;
+                    // A formula that only names the one variable is the average of all.
+                    let kind = if kind == SCRIPTED { AVERAGE } else { kind };
+                    one.copy_from_slice(&kind.to_le_bytes()[..size]);
+                    true
                 }
                 (Kind::Number(_) | Kind::Struct(_), None) => false,
                 (Kind::Number(_), Some(Number)) if !field.is_text() => true,
@@ -1271,9 +1284,7 @@ impl<'b> Copy<'b> {
                             .whole(one)
                             .is_some_and(|n| (*first..=*last).contains(&n))
                     }) {
-                        return Err(BlendError::Damaged(
-                            "one of its settings isn't one that Blender has",
-                        ));
+                        return Err(NO_SETTING);
                     }
                     true
                 }
@@ -1336,8 +1347,7 @@ impl<'b> Copy<'b> {
             }
         }
         if this.name == "FCurve" && !stays_on {
-            let flag = this.fields.iter().find(|field| field.name == "flag");
-            let flag = flag.filter(|flag| flag.size >= 2).ok_or(TWO_KINDS)?;
+            let flag = this.find("flag").ok_or(TWO_KINDS)?;
             bytes[flag.offset] |= OFF as u8;
         }
         self.follow_data(structure, bytes, data)
@@ -1412,7 +1422,7 @@ impl<'b> Copy<'b> {
         };
         let original = dna.view(structure, bytes).and_then(|v| v.int("type"));
         let of = original.and_then(of).and_then(|name| dna.find(name));
-        let field = this.fields.iter().find(|field| field.name == "data");
+        let field = this.find("data");
         let (Some(of), Some(field)) = (of, field) else {
             return Err(TWO_KINDS);
         };

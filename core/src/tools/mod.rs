@@ -51,7 +51,7 @@ use betterstudio_protocol::{
     DurationClass, ErrorCode, OperationError, OperationName, ProjectId, SideEffects,
     TOOL_ANSWER_BYTES, ToolFact, ToolFacts, ToolLimits, Warning,
 };
-use betterstudio_toolkit::process::{self, Ended, Limits, Over, STOP_TIME};
+use betterstudio_toolkit::process::{self, Ended, Limits, Over, STOP_TIME, Stop};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -319,15 +319,12 @@ impl ToolRun<'_> {
                 stdout: finished.stdout,
                 stderr: finished.stderr,
             }),
-            Ended::Exited(status) if was_killed(status) => Err(OperationError {
-                retriable: true,
-                ..broke(
-                    "program_killed",
-                    "was killed by something else on this computer, most likely because its memory ran \
-                     out. Close other programs, or try again later"
-                        .into(),
-                )
-            }),
+            Ended::Exited(status) if let Some(how) = ended_from_outside(status) => {
+                Err(OperationError {
+                    retriable: true,
+                    ..broke("program_killed", how.into())
+                })
+            }
             Ended::Exited(status) => {
                 // The end of its words goes in the message too: some agents see only that.
                 let words = one_line(stderr.trim());
@@ -348,12 +345,10 @@ impl ToolRun<'_> {
                 "too_much_output",
                 "wrote far too much, so it was stopped".into(),
             )),
-            // It would be no better if it ran alone.
-            Ended::TooMuchMemory(over @ (Over::Own | Over::Alone)) => {
-                let (most, half) = match over {
-                    Over::Own => (memory_bytes, ""),
-                    _ => (process::shared_bytes(), ", half of what this computer has"),
-                };
+            Ended::TooMuchMemory(over)
+                if let Some((most, half)) =
+                    too_much_even_alone(over, memory_bytes, process::shared_bytes()) =>
+            {
                 let mut err = broke(
                     "too_much_memory",
                     format!(
@@ -364,7 +359,7 @@ impl ToolRun<'_> {
                 err.details.as_mut().expect("it has some")["limit_bytes"] = json!(most);
                 Err(err)
             }
-            Ended::TooMuchMemory(Over::Shared) => Err(OperationError {
+            Ended::TooMuchMemory(_) => Err(OperationError {
                 retriable: true,
                 ..broke(
                     "tools_use_too_much_memory",
@@ -387,17 +382,41 @@ impl ToolRun<'_> {
     }
 }
 
-/// Whether a program was killed from outside. BetterStudio's own kills don't end up as an exit.
-fn was_killed(status: std::process::ExitStatus) -> bool {
+/// What to say of a program that was ended from outside, if it was. BetterStudio's own kills don't end up
+/// as an exit, and a program that breaks down ends by other signals than these.
+fn ended_from_outside(status: std::process::ExitStatus) -> Option<&'static str> {
     #[cfg(unix)]
     {
+        const SIGHUP: i32 = 1;
+        const SIGINT: i32 = 2;
+        const SIGQUIT: i32 = 3;
         const SIGKILL: i32 = 9;
-        std::os::unix::process::ExitStatusExt::signal(&status) == Some(SIGKILL)
+        const SIGTERM: i32 = 15;
+        match std::os::unix::process::ExitStatusExt::signal(&status)? {
+            SIGKILL => Some(
+                "was killed by something else on this computer, most likely because its memory ran \
+                 out. Close other programs, or try again later",
+            ),
+            SIGHUP | SIGINT | SIGQUIT | SIGTERM => Some(
+                "was stopped by something else on this computer, which says nothing against what it \
+                 was given. Try again",
+            ),
+            _ => None,
+        }
     }
     #[cfg(windows)]
     {
         let _ = status;
-        false
+        None
+    }
+}
+
+/// The limit a program went over, with what to say of it, if it would be no better if it ran alone.
+fn too_much_even_alone(over: Over, own: u64, shared: u64) -> Option<(u64, &'static str)> {
+    match over {
+        Over::Own => Some((own, "")),
+        Over::Alone => Some((shared, ", half of what this computer has")),
+        Over::Shared => None,
     }
 }
 
@@ -597,9 +616,19 @@ pub(crate) struct Runs(Arc<Mutex<Vec<Arc<Going>>>>);
 #[derive(Debug)]
 struct Going {
     project: ProjectId,
-    /// When its result is given up. If it goes on after that, it waits for a disk that doesn't answer, or
-    /// the tool has a mistake.
-    given_up: Instant,
+    /// Its time limit.
+    ends: Instant,
+    stop: Stop,
+}
+
+impl Going {
+    /// Whether its result was given up: [`STOP_SECONDS`] after its time limit or after it was cancelled.
+    /// If it still goes on, it waits for a disk that doesn't answer, or the tool has a mistake.
+    fn is_given_up(&self, now: Instant) -> bool {
+        let asked = self.stop.asked_at();
+        let ended = asked.map_or(self.ends, |asked| asked.min(self.ends));
+        now >= ended + Duration::from_secs(STOP_SECONDS.into())
+    }
 }
 
 /// One of the [`MOST_RUNS`] places, given back when dropped.
@@ -610,12 +639,18 @@ impl Runs {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Gives a place to a run in `project` that is to end at `ends`. A run that was given up has none any
-    /// more: it only counts against its own project, so that a drive that hangs holds up no other.
-    fn take(&self, project: &ProjectId, ends: Instant) -> Result<Place, OperationError> {
+    /// Gives a place to a run in `project` that is to end at `ends`, or once `stop` asks. A run that was given up
+    /// has none any more: it only counts against its own project, so that a drive that hangs holds up no
+    /// other.
+    fn take(
+        &self,
+        project: &ProjectId,
+        ends: Instant,
+        stop: &Stop,
+    ) -> Result<Place, OperationError> {
         let mut all = self.all();
         let now = Instant::now();
-        let (going, stuck): (Vec<_>, Vec<_>) = all.iter().partition(|run| run.given_up > now);
+        let (going, stuck): (Vec<_>, Vec<_>) = all.iter().partition(|run| !run.is_given_up(now));
         if stuck.iter().filter(|run| run.project == *project).count() >= MOST_STUCK {
             return Err(OperationError {
                 retriable: true,
@@ -632,7 +667,8 @@ impl Runs {
         if going.len() < MOST_RUNS {
             let going = Arc::new(Going {
                 project: project.clone(),
-                given_up: ends + Duration::from_secs(STOP_SECONDS.into()),
+                ends,
+                stop: stop.clone(),
             });
             all.push(Arc::clone(&going));
             return Ok(Place(self.clone(), going));
@@ -801,7 +837,8 @@ impl<T: Tool> Handler for ToolHandler<T> {
         } else {
             // It may have been cancelled while it waited for the connection's earlier requests.
             run.check_time()?;
-            let _place = self.runs.take(ctx.project_session()?.project_id(), ends)?;
+            let project_id = ctx.project_session()?.project_id();
+            let _place = self.runs.take(project_id, ends, ctx.stop)?;
             let answer = crate::deadline::within(ends, || self.tool.run(&run, input));
             if !run.all_gone.get() {
                 run.warn_first(

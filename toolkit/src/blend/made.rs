@@ -1,6 +1,6 @@
 //! Test-only: small `.blend` files put together by hand, for what no Blender would save and for
-//! tests on computers without one. They have a few of Blender's structs, with only the fields that
-//! something here reads, in Blender 5's layout.
+//! tests on computers without one. They have a few of Blender's structs, with little more than the
+//! fields that something here reads, as Blender 5 writes them.
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -8,67 +8,49 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 
 use super::Blend;
-use super::dna::NUMBERS;
+use super::dna::{LATER_NUMBER, NUMBERS};
 
+/// What each struct has besides the fields in [`super::shapes`], and the structs that aren't there:
 /// `struct: type name, type name, …`, in the names files have.
-const STRUCTS: &str = "
+const MORE: &str = "
 raw_data:
-ListBase: void *first, void *last
-ID: void *next, void *prev, Library *lib, char name[258], short flag, char deep_hash[16], IDProperty *properties, void *override_library
+ID: IDProperty *properties
 IDProperty: IDProperty *next, IDProperty *prev, char name[64]
-Library: ID id, char name[1024], short flag, PackedFile *packedfile, Library *archive_parent_library
-PackedFile: int size, void *data
-FileGlobal: Scene *curscene, char filename[1024]
-Scene: ID id, Collection *master_collection, char pic[1024], int cfra
-Collection: ID id, ID *owner_id, ListBase gobject, ListBase children, short flag
-CollectionObject: CollectionObject *next, CollectionObject *prev, Object *ob
-CollectionChild: CollectionChild *next, CollectionChild *prev, Collection *collection
-Object: ID id, AnimData *adt, short type, short partype, Object *parent, char parsubstr[64], void *data, Material **mat, char *matbits, int totcol, ListBase modifiers, ListBase constraints, RigidBodyOb *rigidbody_object, bPose *pose, float loc[3], float dquat[4], int mode
-RigidBodyOb: short type, short shape
-ModifierData: ModifierData *next, ModifierData *prev, int type, char name[64]
+FileGlobal: char filename[1024]
+Scene: char pic[1024]
+Object: int mode
 MirrorModifierData: ModifierData modifier, short flag
 FluidModifierData: ModifierData modifier, FluidDomainSettings *domain
 FluidDomainSettings: char cache_directory[1024], int flags
-Mesh: ID id, Material **mat, int totcol, int totvert, int totedge, int totpoly, int totloop, int totselect, int *poly_offset_indices, AttributeStorage attribute_storage
-AttributeStorage: Attribute *dna_attributes, int dna_attributes_num
-Attribute: char *name, short data_type, char domain, char storage_type, void *data
-AttributeArray: void *data, void *sharing_info, int64_t size, char is_single
-Material: ID id, bNodeTree *nodetree, char use_nodes, float r, float g, float b, float metallic, float roughness
-bNodeTree: ID id, ListBase nodes, ListBase links
-bNode: bNode *next, bNode *prev, char idname[64], ID *id, ListBase inputs
-bNodeLink: bNodeLink *next, bNodeLink *prev, bNodeSocket *tosock
-bNodeSocket: bNodeSocket *next, bNodeSocket *prev, char name[64], void *default_value
-bNodeSocketValueFloat: int subtype, float value, float min, float max
-bNodeSocketValueRGBA: float value[4]
-Image: ID id, char name[1024], int flag, short source, char views_format, PackedFile *packedfile, ListBase packedfiles, ListBase tiles, ListBase views
-ImageView: ImageView *next, ImageView *prev, char filepath[1024]
-ImageTile: ImageTile *next, ImageTile *prev, int tile_number
-Text: ID id, int flags, char *name
-AnimData: bAction *action, ListBase drivers, ListBase nla_tracks, int flag
-NlaTrack: NlaTrack *next, NlaTrack *prev, int flag
-bAction: ID id, ListBase curves, ListBase groups
+Mesh: int totselect
+AttributeArray: void *sharing_info
+bNodeSocketValueFloat: int subtype, float min, float max
+Text: char *name
+bAction: ListBase groups
 bActionGroup: bActionGroup *next, bActionGroup *prev, int flag
-FCurve: FCurve *next, FCurve *prev, bActionGroup *grp, short flag, ChannelDriver *driver, ListBase modifiers, BezTriple *bezt, int totvert, char *rna_path
-BezTriple: float vec[9]
-FModifier: FModifier *next, FModifier *prev, FCurve *curve, void *data, char name[64], short type
-FMod_Cycles: short before_mode, short after_mode
-FMod_Generator: float *coefficients, int arraysize, int poly_order, int mode, int flag
-ChannelDriver: ListBase variables, char expression[256], int type
-DriverVar: DriverVar *next, DriverVar *prev, char name[64], DriverTarget targets[8], char num_targets, char type
-DriverTarget: ID *id, char *rna_path, char pchan_name[64]
-bConstraint: bConstraint *next, bConstraint *prev, void *data, short type, short flag, char tarspace, char name[64], Object *space_object, char space_subtarget[64]
-bActionConstraint: Object *tar, bAction *act, char subtarget[64]
-bPose: ListBase chanbase, short flag, int iksolver
-bPoseChannel: bPoseChannel *next, bPoseChannel *prev, char name[64], ListBase constraints
-Curve: ID id, int flag
-bArmature: ID id, AnimData *adt, ListBase bonebase
-Bone: Bone *next, Bone *prev, Bone *parent, char name[64], ListBase childbase, short segments
-bLocateLikeConstraint: Object *tar, int flag, char subtarget[64]
-bKinematicConstraint: Object *tar, Object *poletar, char subtarget[64], char polesubtarget[64], int flag
-bArmatureConstraint: ListBase targets, int flag
-bConstraintTarget: bConstraintTarget *next, bConstraintTarget *prev, Object *tar, char subtarget[64]
+FCurve: bActionGroup *grp
+ToolSettings: int unused
 bTransformCacheConstraint: void *cache_file, char object_path[1024]
 ";
+
+/// All of it.
+pub(super) fn structs() -> String {
+    let more = MORE.lines().filter_map(|line| line.split_once(':'));
+    let mut more: Vec<(&str, String)> = more.map(|(of, all)| (of, all.trim().into())).collect();
+    for (name, fields) in super::shapes::newest() {
+        let fields: Vec<String> = fields
+            .iter()
+            .map(|(of, full)| format!("{of} {full}"))
+            .collect();
+        let fields = fields.join(", ");
+        match more.iter_mut().find(|(of, _)| *of == name) {
+            Some((_, more)) => *more = format!("{fields}, {more}"),
+            None => more.push((name, fields)),
+        }
+    }
+    let lines = more.iter().map(|(of, fields)| format!("{of}: {fields}\n"));
+    lines.collect()
+}
 
 /// What a field is set to.
 #[derive(Debug, Clone)]
@@ -83,15 +65,15 @@ pub enum To<'a> {
 }
 
 struct Field {
-    of: &'static str,
+    of: String,
     /// As it is written in a file: with its stars and lengths.
-    full: &'static str,
+    full: String,
     offset: usize,
     size: usize,
 }
 
 struct Struct {
-    name: &'static str,
+    name: String,
     fields: Vec<Field>,
     size: usize,
 }
@@ -126,32 +108,39 @@ impl Made {
     }
 
     pub fn without_scene() -> Self {
-        Self::of(STRUCTS)
+        let mut made = Self::of(&structs());
+        made.global = made.part("GLOB", "FileGlobal", 1);
+        made
     }
 
     /// As [`Made::new`], but where the file describes its structs, it says `to` in place of `from`.
     pub fn described(from: &str, to: &str) -> Self {
-        assert!(STRUCTS.contains(from), "nothing says {from}");
-        let mut made = Self::of(STRUCTS.replace(from, to).leak());
+        let structs = structs();
+        assert!(structs.contains(from), "nothing says {from}");
+        let mut made = Self::of(&structs.replace(from, to));
+        made.global = made.part("GLOB", "FileGlobal", 1);
         made.scene = made.item("Scene", "SCScene");
         made.set(made.global, "curscene", To::Part(made.scene));
         made
     }
 
-    fn of(described: &'static str) -> Self {
+    /// With these structs, and nothing in it.
+    pub(super) fn of(described: &str) -> Self {
         let mut structs: Vec<Struct> = Vec::new();
-        let mut sizes: HashMap<&str, usize> = NUMBERS.into_iter().collect();
+        let numbers = NUMBERS.into_iter().chain([LATER_NUMBER]);
+        let mut sizes: HashMap<String, usize> =
+            numbers.map(|(name, size)| (name.into(), size)).collect();
         for line in described.lines().filter(|line| !line.is_empty()) {
             let (name, fields) = line.split_once(':').expect("a name");
             // Structs inside others come first, except where one is only named.
             structs.push(Struct {
-                name,
+                name: name.into(),
                 fields: fields
                     .split(',')
                     .filter_map(|field| field.trim().split_once(' '))
                     .map(|(of, full)| Field {
-                        of,
-                        full,
+                        of: of.into(),
+                        full: full.into(),
                         offset: 0,
                         size: 0,
                     })
@@ -159,24 +148,21 @@ impl Made {
                 size: 0,
             });
         }
-        while sizes.len() < NUMBERS.len() + structs.len() {
+        while sizes.len() < NUMBERS.len() + 1 + structs.len() {
+            let before = sizes.len();
             for structure in &mut structs {
                 let mut offset = 0;
                 let mut is_known = true;
                 for field in &mut structure.fields {
                     let each = match field.full.starts_with(['*', '(']) {
                         true => Some(8),
-                        false => sizes.get(field.of).copied(),
+                        false => sizes.get(&field.of).copied(),
                     };
-                    let many: usize = match field.full.split_once('[') {
-                        Some((_, many)) => many
-                            .split(']')
-                            .next()
-                            .unwrap_or(many)
-                            .parse()
-                            .expect("a number"),
-                        None => 1,
-                    };
+                    let lengths = field.full.split('[').skip(1);
+                    let lengths = lengths.map(|length| length.split(']').next().unwrap_or(length));
+                    let many: usize = lengths
+                        .map(|length| length.parse::<usize>().expect("a number"))
+                        .product();
                     is_known &= each.is_some();
                     field.offset = offset;
                     field.size = each.unwrap_or(0) * many;
@@ -184,19 +170,21 @@ impl Made {
                 }
                 if is_known {
                     structure.size = offset;
-                    sizes.insert(structure.name, offset);
+                    sizes.insert(structure.name.clone(), offset);
                 }
             }
+            assert!(
+                sizes.len() > before,
+                "a type in {described} isn't described"
+            );
         }
-        let mut made = Self {
+        Self {
             structs,
             parts: Vec::new(),
             header: b"BLENDER17-01v0502".to_vec(),
             global: 0,
             scene: 0,
-        };
-        made.global = made.part("GLOB", "FileGlobal", 1);
-        made
+        }
     }
 
     /// The part that says what is true of the whole file.
@@ -222,6 +210,16 @@ impl Made {
     pub fn item(&mut self, of: &str, name: &str) -> u64 {
         let at = self.part(&name[..2], of, 1);
         self.set(at, "id.name", To::Text(name));
+        if of == "Scene" {
+            // Blender takes these to be there.
+            let collection = self.part("DATA", "Collection", 1);
+            self.set(collection, "id.name", To::Text("GRScene Collection"));
+            self.set(at, "master_collection", To::Part(collection));
+            let layer = self.part("DATA", "ViewLayer", 1);
+            self.list(at, "view_layers", &[layer]);
+            let settings = self.part("DATA", "ToolSettings", 1);
+            self.set(at, "toolsettings", To::Part(settings));
+        }
         at
     }
 
@@ -433,17 +431,18 @@ impl Made {
         file
     }
 
-    fn description(&self) -> Vec<u8> {
+    /// How it describes its structs.
+    pub(super) fn description(&self) -> Vec<u8> {
         let mut names: Vec<&str> = Vec::new();
         let mut types: Vec<(&str, usize)> = NUMBERS.to_vec();
-        types.extend(self.structs.iter().map(|one| (one.name, one.size)));
-        let place = |list: &mut Vec<&'static str>, name: &'static str| {
-            let known = list.iter().position(|one| *one == name);
-            known.unwrap_or_else(|| {
-                list.push(name);
-                list.len() - 1
-            }) as u16
-        };
+        types.push(LATER_NUMBER);
+        types.extend(self.structs.iter().map(|one| (&*one.name, one.size)));
+        // Some are only led to.
+        for field in self.structs.iter().flat_map(|one| &one.fields) {
+            if !types.iter().any(|(name, _)| *name == field.of) {
+                types.push((&field.of, 0));
+            }
+        }
         let mut structs = Vec::new();
         for one in &self.structs {
             let kind = types.iter().position(|(name, _)| *name == one.name);
@@ -453,7 +452,12 @@ impl Made {
                 let of = types.iter().position(|(name, _)| *name == field.of);
                 let of = of.unwrap_or_else(|| panic!("no type {}", field.of));
                 structs.extend((of as u16).to_le_bytes());
-                structs.extend(place(&mut names, field.full).to_le_bytes());
+                let known = names.iter().position(|one| *one == field.full);
+                let name = known.unwrap_or_else(|| {
+                    names.push(&field.full);
+                    names.len() - 1
+                });
+                structs.extend((name as u16).to_le_bytes());
             }
         }
         let mut all = b"SDNA".to_vec();
