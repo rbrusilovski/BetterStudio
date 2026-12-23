@@ -1,0 +1,6 @@
+{
+  "command": "stop",
+  "side_effects": "changes_daemon",
+  "outcome": "stopped",
+  "daemon_version": "0.0.0"
+}
