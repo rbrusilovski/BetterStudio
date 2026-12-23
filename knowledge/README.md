@@ -4,11 +4,11 @@
 
 **The repository is public and the copy isn't.** Nothing fetched, and nothing built from it, may be committed, put in a pull request, printed by a test or saved as evidence. What may be public is our own words, links, short credited samples and our own findings. From the engine data (row 3b: types, signatures, security and so on), nothing.
 
-This crate builds and reads the copy, called the snapshot. Looking things up, scoring and plain questions come in later pull requests of 2D.
+This crate builds and reads the copy, called the snapshot, and looks exact API names up in it. Plain questions, disagreements between sources and our own findings come in a later pull request of 2D.
 
 ## Commands
 
-A person runs these in a terminal. No daemon operation or MCP tool starts a download.
+A person runs these in a terminal. Agents have the lookup too, as `knowledge.lookup`. No daemon operation or MCP tool starts a download.
 
 | Command | What it does |
 |---|---|
@@ -16,9 +16,33 @@ A person runs these in a terminal. No daemon operation or MCP tool starts a down
 | `betterstudio knowledge status` | Shows the sources, commits, dates and Studio build, what is missing, and any damage |
 | `betterstudio knowledge remove-engine-data` | Takes out all of row 3b and keeps later fetches from bringing it back |
 | `betterstudio knowledge fetch --with-engine-data` | Brings it back |
+| `betterstudio knowledge lookup <name>...` | Says what Roblox's reference has on up to 20 exact names |
 | `betterstudio knowledge leaks` | Looks for copies in every file of the repository you are in, as staged and as on disk |
 | `betterstudio knowledge leaks --since origin/main` | Looks only in your work: each commit and its message, what is staged, what isn't yet, and new files |
 | `betterstudio knowledge leaks <path>...` or `-` | Looks in files, folders or standard input |
+
+## Looking a name up
+
+`betterstudio knowledge lookup <name>`, and `knowledge.lookup` through MCP (the `knowledge` tool) or `op run`, give the same answer from the same code ([`src/lookup.rs`](src/lookup.rs)). The command needs no daemon and no project. The daemon reads the snapshot its own `BETTERSTUDIO_KNOWLEDGE_DIR` names, if that is set.
+
+**It is exact.** A name is compared letter by letter, capitals included, and an answer has only what the reference states:
+
+| `status` | Means |
+|---|---|
+| `found` | It is there. `matches` has everything with exactly that name: a class and an enum, a property and an event, each form of a constructor. An inherited member names the class it is really on. What a global variable's type or an enum can do is found through it (`workspace.<member>`, `Enum.<name>:<method>`), and a service asked for on `game`, or on the settings object whose page names it, is found as the class it is. That doesn't mean that every script may get it. |
+| `several` | Members of several types have that name. Ask with the type in front. |
+| `misplaced` | The name is there, but not on that type. `elsewhere` says where (types, globals and members), and `on_subclasses` which classes below it do have it. |
+| `not_in_reference` | Not in Roblox's reference for this build. That is no proof that Studio lacks it. `close_names` are only spelled alike. |
+| `cant_tell` | Nobody can say from this snapshot, and `says` has why: inheritance after `remove-engine-data`, or a member of a global variable whose type the reference has no page for. |
+| `not_a_name` | A question, code, a call with arguments or a longer expression. Nothing was looked up. The few real names with spaces in them still work. |
+
+- **What the reference doesn't state is listed in `not_given`**, never filled in. A field nobody here knows is in `other`, as written.
+- **Security `None` isn't the whole answer.** Where a capability can still close the member, the sentence in `says` names it too.
+- **Deprecation has two halves**, the tag and the message, and the reference often has only one. `tagged` and `roblox_says` keep them apart.
+- **Roblox's own sentences are only in fields called `roblox_says`.** Some read like orders. They are data.
+- **Every answer names its snapshot:** the Studio build, the commit's date and the content id. `up_to_date: false` comes with a warning when it isn't from the pinned commits.
+- **At most 6,000 tokens**, counted as decision 0019 rule 8 counts. What didn't fit is in `more`, with the `read` and `from` that get the rest. Texts about parameters and returned values that are too long to stand beside them are at the start of `text`, each after its name. With several names, the last ones are left out first, and `left_out` says how many.
+- **No snapshot it can trust, no answer.** All of it is checked for damage the first time and again whenever a file's size or time changes (a change that keeps both isn't noticed until BetterStudio starts again). One that says it is from the pinned commits but has another content id is refused too. The refusal says to run `betterstudio knowledge fetch`, with `capability_unavailable` (exit 7) from the command and the operation alike, and never names a folder of the computer.
 
 ## Before you commit or publish
 
@@ -62,6 +86,7 @@ What it finds, on the real sources:
 - Up to three short names with a type (`Shape: Type`), and a signature of a global function with one parameter.
 - Most signatures that give only the types, and a type written before the name.
 - Short names with something else between the name and the type, such as another column, except as in the last row above. Also `---@param` lines.
+- A class and its parent only side by side in a table, with no word such as `inherits` by them.
 - An enum item without the enum's name, and a capability named in a sentence.
 - Signatures whose only parameters have names of one or two letters, such as `x` and `y`, without their types.
 - That a member has no security level, takes no parameters or returns nothing.
@@ -111,6 +136,7 @@ To move to newer commits:
 1. Take the new commit from the history of the branch in `branch`, at `https://github.com/<name>/commits/<branch>`.
 2. Check that it really is on that branch. GitHub also answers with commits from other people's unmerged pull requests under the official address, and a fetch can't tell. In a clone of the source, `git merge-base --is-ancestor <commit> origin/<branch>` must exit 0. Say in the pull request that you ran it.
 3. Change `commit` and `commit_date`, then run a fetch.
+4. Put the new content ids in `EXPECTED` in [`src/store.rs`](src/store.rs): the one `knowledge status` shows, and the one it shows after `remove-engine-data` on a copy. Until then, lookups refuse the new snapshot. The same goes for a raised `REVISION`.
 
 The fetch stops at the changed files and names the new hash to put in `files_sha256`. If it stops at a page with a license sentence of its own, read that page before adding it to `reviewed_notices`.
 
@@ -122,4 +148,4 @@ The fetch stops at the changed files and names the new hash to put in `files_sha
 cargo test -p betterstudio-knowledge --test real_snapshot -- --ignored --nocapture
 ```
 
-These print counts and names of files only. One writes out every real engine fact and gives the shares in the table above.
+These print counts and names of files only. One writes out every real engine fact and gives the shares in the table above. Another looks up every name there is. `every_answer_says_what_robloxs_own_files_say` also needs the internet: it downloads the pinned engine reference again, reads it without this crate's importer, and compares every field of every answer.

@@ -120,6 +120,7 @@ dependencies = [
  "betterstudio-adapter-filesystem",
  "betterstudio-adapter-studio",
  "betterstudio-core",
+ "betterstudio-knowledge",
  "betterstudio-model-file",
  "betterstudio-protocol",
  "betterstudio-sdk",
@@ -143,8 +144,10 @@ version = "0.0.0"
 dependencies = [
  "betterstudio-knowledge",
  "betterstudio-protocol",
+ "betterstudio-skill-package",
  "flate2",
  "rusqlite",
+ "schemars",
  "serde",
  "serde_json",
  "tar",
