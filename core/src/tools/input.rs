@@ -109,6 +109,9 @@ fn misfit(root: &Value, schema: &Value, value: &Value, at: &str) -> Option<Misfi
             return bad(at, "wrong_type", problem);
         }
     }
+    if let Some(problem) = out_of_format(rules, value) {
+        return bad(at, "bad_value", problem);
+    }
     let found = match value {
         Value::Object(fields) => in_object(root, rules, fields, at),
         Value::Array(items) => in_array(root, rules, items, at),
@@ -178,6 +181,20 @@ fn in_array(root: &Value, rules: &Map<String, Value>, items: &[Value], at: &str)
     })
 }
 
+/// The bounds a whole number's type has but its schema only names.
+fn out_of_format(rules: &Map<String, Value>, value: &Value) -> Option<String> {
+    let number = value.as_i64().map(i128::from);
+    let number = number.or_else(|| value.as_u64().map(i128::from))?;
+    let (least, most) = match rules.get("format")?.as_str()? {
+        "int32" => (i32::MIN.into(), i32::MAX.into()),
+        "uint32" => (0, u32::MAX.into()),
+        "int" | "int64" => (i64::MIN.into(), i64::MAX.into()),
+        _ => return None,
+    };
+    let fits = (least..=most).contains(&number);
+    (!fits).then(|| format!(" must be {least} to {most}"))
+}
+
 fn in_number(rules: &Map<String, Value>, number: f64, at: &str) -> Option<Misfit> {
     let bound = |name| rules.get(name).and_then(Value::as_f64);
     if let Some(least) = bound("minimum").filter(|least| number < *least) {
@@ -189,43 +206,46 @@ fn in_number(rules: &Map<String, Value>, number: f64, at: &str) -> Option<Misfit
     None
 }
 
-/// Whether `value` has one of the `forms`. When it doesn't, the form it means to have is the one
-/// whose fixed fields it has (serde's tag, such as `kind`), and what is wrong is looked for there.
+/// Whether `value` has one of the `forms`. When it means to have a certain one, only that one is
+/// looked at, so what is wrong inside it is named.
 fn in_choice(root: &Value, forms: &[Value], value: &Value, at: &str) -> Option<Misfit> {
-    let mut problems: Vec<(&Value, Misfit)> = Vec::new();
-    for form in forms {
-        let problem = misfit(root, form, value, at)?;
-        problems.push((resolve(root, form), problem));
-    }
     // `null` is the form of an `Option` that nobody means by giving something else.
-    problems.retain(|(form, _)| form.get("type") != Some(&Value::from("null")));
-    let tags = |form: &Value| -> Vec<(String, Value)> {
-        let fields = form.get("properties").and_then(Value::as_object);
-        let fields = fields.into_iter().flatten();
-        let fixed = fields.filter_map(|(name, rule)| Some((name.clone(), rule.get("const")?)));
-        fixed.map(|(name, only)| (name, only.clone())).collect()
-    };
-    let has_tags = |form: &Value| {
-        let tags = tags(form);
-        !tags.is_empty()
-            && tags
-                .iter()
-                .all(|(name, only)| value.get(name) == Some(only))
-    };
-    if let Some(meant) = problems.iter().position(|(form, _)| has_tags(form)) {
-        return Some(problems.swap_remove(meant).1);
+    let is_null = |form: &Value| resolve(root, form).get("type") == Some(&Value::from("null"));
+    if value.is_null() && forms.iter().any(is_null) {
+        return None;
     }
-    if problems.len() == 1 {
-        return problems.pop().map(|(_, problem)| problem);
+    let forms: Vec<&Value> = forms.iter().filter(|form| !is_null(form)).collect();
+    if let Some(meant) = forms.iter().find(|form| means(resolve(root, form), value)) {
+        return misfit(root, meant, value, at);
     }
-    if value.is_object()
-        && let Some((tag, _)) = problems.first().and_then(|(form, _)| tags(form).pop())
+    let mut problems = Vec::new();
+    for form in &forms {
+        // `?`: it fits this one, so nothing is wrong.
+        problems.push(misfit(root, form, value, at)?);
+    }
+    if problems.len() == 1
+        || problems
+            .iter()
+            .all(|p| p.reason == "wrong_type" && p.field == at)
     {
-        let all = problems.iter().flat_map(|(form, _)| tags(form));
-        let allowed: Vec<Value> = all.filter(|(name, _)| *name == tag).map(|t| t.1).collect();
-        let field = inside(at, &tag);
-        let one_of = listed(&allowed);
-        return match value.get(&tag) {
+        let same = problems
+            .windows(2)
+            .all(|two| two[0].problem == two[1].problem);
+        if same {
+            return problems.pop();
+        }
+    }
+    // With a tag (serde's `kind`), it is the tag that is missing or wrong.
+    if value.is_object()
+        && let Some((tag, _)) = forms.iter().find_map(|form| tag(resolve(root, form)))
+    {
+        let tags = forms
+            .iter()
+            .filter_map(|form| self::tag(resolve(root, form)));
+        let one_of: Vec<String> = tags.map(|(_, only)| only.to_string()).collect();
+        let one_of = one_of.join(", ");
+        let field = inside(at, tag);
+        return match value.get(tag) {
             None => bad(
                 &field,
                 "missing",
@@ -234,18 +254,51 @@ fn in_choice(root: &Value, forms: &[Value], value: &Value, at: &str) -> Option<M
             Some(_) => bad(&field, "bad_value", format!(" must be one of {one_of}")),
         };
     }
-    let fixed: Option<Vec<Value>> = problems
+    let labels: Vec<String> = forms
         .iter()
-        .map(|(form, _)| form.get("const").cloned())
+        .map(|form| label(resolve(root, form)))
         .collect();
-    match fixed {
-        Some(fixed) => bad(
-            at,
-            "bad_value",
-            format!(" must be one of {}", listed(&fixed)),
-        ),
-        None => bad(at, "wrong_type", " has none of the forms the schema allows"),
+    let problem = format!(" must be one of {}", labels.join(", "));
+    bad(at, "bad_value", problem)
+}
+
+/// Whether `value` is an object marked as this form: it has the form's tag, or the one field that
+/// is the form's name (serde's two ways to write a choice).
+fn means(form: &Value, value: &Value) -> bool {
+    match (tag(form), only_field(form)) {
+        (Some((name, only)), _) => value.get(name) == Some(only),
+        (None, Some(name)) => value.get(name).is_some(),
+        (None, None) => false,
     }
+}
+
+/// The field of `form` that always has the same value, and that value.
+fn tag(form: &Value) -> Option<(&str, &Value)> {
+    let mut fields = form.get("properties")?.as_object()?.iter();
+    fields.find_map(|(name, rule)| Some((name.as_str(), rule.get("const")?)))
+}
+
+/// The name of the only field `form` has, if it must be there.
+fn only_field(form: &Value) -> Option<&str> {
+    let fields = form.get("properties")?.as_object()?;
+    let required = form.get("required")?.as_array()?;
+    (fields.len() == 1 && required.len() == 1).then(|| required[0].as_str())?
+}
+
+/// A form in a list of the allowed ones: the texts it can be, `{"name": …}`, or what kind of value.
+fn label(form: &Value) -> String {
+    if let Some(only) = form.get("const") {
+        return only.to_string();
+    }
+    if let Some(Value::Array(allowed)) = form.get("enum") {
+        return listed(allowed);
+    }
+    if let Some(name) = only_field(form) {
+        return format!("{{{name:?}: …}}");
+    }
+    let kinds = form.get("type").map(types).unwrap_or_default();
+    let kinds: Vec<&str> = kinds.into_iter().map(said).collect();
+    kinds.join(" or ")
 }
 
 fn listed(values: &[Value]) -> String {
@@ -293,18 +346,28 @@ fn said(kind: &str) -> &str {
 }
 
 /// Says what in a tool's input schema [`check`] wouldn't look at, if anything: a rule it doesn't
-/// know, or an object that doesn't say whether it takes unknown fields.
+/// know, an object that doesn't say whether it takes unknown fields, or a type that contains
+/// itself, for which a small input could take very long to check.
 pub(super) fn checkable(root: &Value) -> Result<(), String> {
-    let defs = root.get("$defs").and_then(Value::as_object);
-    std::iter::once(root)
-        .chain(defs.into_iter().flatten().map(|(_, schema)| schema))
-        .try_for_each(|schema| known(root, schema))
+    known(root, root, &mut Vec::new())
 }
 
-fn known(root: &Value, schema: &Value) -> Result<(), String> {
+/// `within` holds the types `schema` is part of.
+fn known<'s>(root: &'s Value, schema: &'s Value, within: &mut Vec<&'s str>) -> Result<(), String> {
     let Some(rules) = schema.as_object() else {
         return Ok(());
     };
+    let object = rules.contains_key("properties")
+        || rules
+            .get("type")
+            .is_some_and(|kinds| types(kinds).contains(&"object"));
+    if object && !rules.contains_key("additionalProperties") {
+        let fields = rules.get("properties").and_then(Value::as_object);
+        let names: Vec<&String> = fields.into_iter().flatten().map(|f| f.0).collect();
+        return Err(format!(
+            "the type with the fields {names:?} needs #[serde(deny_unknown_fields)]"
+        ));
+    }
     const SAID_ONLY: [&str; 8] = [
         "$schema",
         "$defs",
@@ -322,37 +385,33 @@ fn known(root: &Value, schema: &Value) -> Result<(), String> {
     for (rule, value) in &checked {
         match rule.as_str() {
             "$ref" => {
-                let found = value.as_str().and_then(|to| to.strip_prefix('#'));
-                if found.and_then(|pointer| root.pointer(pointer)).is_none() {
-                    return Err(format!("{value} isn't in the schema"));
-                }
                 // `resolve` drops what stands beside it.
                 if checked.len() > 1 {
                     return Err(format!("{value} has other rules beside it"));
                 }
+                let name = value.as_str().unwrap_or_default();
+                let found = name.strip_prefix('#').and_then(|to| root.pointer(to));
+                let Some(found) = found else {
+                    return Err(format!("{value} isn't in the schema"));
+                };
+                if within.contains(&name) {
+                    return Err(format!("the type {value} contains itself"));
+                }
+                within.push(name);
+                known(root, found, within)?;
+                within.pop();
             }
             "properties" => {
-                if !rules.contains_key("additionalProperties") {
-                    let names: Vec<&String> = value
-                        .as_object()
-                        .into_iter()
-                        .flatten()
-                        .map(|f| f.0)
-                        .collect();
-                    return Err(format!(
-                        "the type with the fields {names:?} needs #[serde(deny_unknown_fields)]"
-                    ));
-                }
                 for (_, field) in value.as_object().into_iter().flatten() {
-                    known(root, field)?;
+                    known(root, field, within)?;
                 }
             }
             "oneOf" | "anyOf" | "prefixItems" => {
                 for form in value.as_array().into_iter().flatten() {
-                    known(root, form)?;
+                    known(root, form, within)?;
                 }
             }
-            "items" | "additionalProperties" => known(root, value)?,
+            "items" | "additionalProperties" => known(root, value, within)?,
             "type" | "required" | "const" | "enum" | "minimum" | "maximum" | "minItems"
             | "maxItems" => {}
             other => return Err(format!("the rule `{other}` isn't one BetterStudio checks")),

@@ -320,14 +320,24 @@ pub fn deadline_text(d: &OperationDescriptor) -> String {
 /// Reads `--input`: a JSON object, `@file`, or `@-` for stdin; `{}` when absent. A byte-order mark
 /// at the start is skipped: Windows PowerShell 5.1 writes one into a UTF-8 file.
 ///
-/// `tool run` also takes a file's name without the `@`, as spec §13.3 writes it. No JSON object can
-/// be mistaken for one: it starts with `{`.
+/// `tool run` also takes a file's name without the `@`, as spec §13.3 writes it. What is JSON, or
+/// starts as an object, is never taken for a name: a project from someone else could hold a file
+/// called `{}`.
 fn read_input(given: Option<&str>, only_tools: bool) -> Result<Value, FrontDoorError> {
     let Some(given) = given else {
         return Ok(json!({}));
     };
-    let bare_file = only_tools && !given.starts_with('@') && std::path::Path::new(given).is_file();
-    let text = match given.strip_prefix('@').or(bare_file.then_some(given)) {
+    let typed = given.trim_start_matches('\u{feff}').trim_start();
+    let is_name = only_tools
+        && !given.starts_with(['@', '\u{feff}'])
+        && !typed.starts_with('{')
+        && serde_json::from_str::<serde::de::IgnoredAny>(typed).is_err();
+    if is_name && !std::path::Path::new(given).is_file() {
+        return Err(FrontDoorError::invalid(format!(
+            "--input is a JSON object or a file that holds one, and there is no file {given:?}"
+        )));
+    }
+    let text = match given.strip_prefix('@').or(is_name.then_some(given)) {
         Some("-") => {
             let mut text = String::new();
             std::io::stdin()
@@ -448,7 +458,15 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
     })?;
     let hint = matches!(filled, Filled::FromChoice(_))
         && raw.result.errors.first().is_some_and(studio::is_gone);
-    print_result(out, &raw, Some(granted), hint, descriptor.as_ref());
+    // `tool run` has no --write to speak of.
+    let hint_write = !only_tools;
+    print_result(
+        out,
+        &raw,
+        Some((granted, hint_write)),
+        hint,
+        descriptor.as_ref(),
+    );
     Ok(exit::exit_code(&raw.result))
 }
 
@@ -540,11 +558,11 @@ async fn run_daemon_operation(
 }
 
 /// Prints a result: with `--json`, the envelope exactly as the daemon sent it; otherwise the
-/// session's access and the summary.
+/// session's access, with how to get more if `granted` says so, and the summary.
 fn print_result(
     out: Output,
     raw: &RawResult,
-    granted: Option<AccessLevel>,
+    granted: Option<(AccessLevel, bool)>,
     choose_again: bool,
     descriptor: Option<&OperationDescriptor>,
 ) {
@@ -556,13 +574,12 @@ fn print_result(
         return;
     }
     let mut text = String::new();
-    if let Some(access) = granted {
+    if let Some((access, hint_write)) = granted {
         text.push_str(match access {
-            // Every tool is read-only, and `tool run` has no --write.
-            AccessLevel::ReadOnly if descriptor.is_some_and(|d| d.tool.is_some()) => {
-                "session: read_only\n"
+            AccessLevel::ReadOnly if hint_write => {
+                "session: read_only (pass --write to change anything)\n"
             }
-            AccessLevel::ReadOnly => "session: read_only (pass --write to change anything)\n",
+            AccessLevel::ReadOnly => "session: read_only\n",
             AccessLevel::ReadWrite => "session: read_write\n",
         });
     }

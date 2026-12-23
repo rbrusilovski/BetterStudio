@@ -211,3 +211,20 @@ fn a_program_gets_no_secrets_and_no_folder_from_this_process() {
     assert!(has("PATH") && has("GIVEN_BY_THE_TOOL"), "{lines:?}");
     assert!(!has("CARGO_MANIFEST_DIR"), "{lines:?}");
 }
+
+/// Not even as a dead entry, which would stay until the daemon exits, one for each run.
+#[cfg(unix)]
+#[test]
+fn a_big_program_is_gone_altogether() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("pids");
+    let finished = within(Duration::from_secs(3), &["big", file.to_str().unwrap()]);
+    assert_eq!(finished.ended, Ended::TimedOut);
+    assert!(finished.all_gone);
+    let first = &pids(&file)[0];
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", first])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "");
+}
