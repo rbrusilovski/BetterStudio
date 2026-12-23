@@ -1,0 +1,10 @@
+{
+  "format_version": 1,
+  "skills": {
+    "mesh-check": {
+      "version": "0.1.0",
+      "sha256": "45ab3bc697f01e465967eb96e0fdf24e425eb3e7fce2420f5a2b5441c0dcab31",
+      "from": "betterstudio"
+    }
+  }
+}
