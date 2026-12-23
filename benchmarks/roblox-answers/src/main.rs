@@ -1,5 +1,6 @@
 //! `score-answers`: scores answers to Roblox questions with and without the lookup. See README.md.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -71,6 +72,9 @@ enum Command {
         answers: PathBuf,
         #[command(flatten)]
         settings: ModelArgs,
+        /// Start no new call once this command has cost this many dollars.
+        #[arg(long, default_value_t = 5.0)]
+        max_usd: f64,
         /// The Claude Code program.
         #[arg(long, default_value = "claude")]
         claude: PathBuf,
@@ -199,8 +203,9 @@ fn run(command: Command) -> Result<ExitCode, String> {
             set,
             answers,
             settings,
+            max_usd,
             claude,
-        } => try_marker(&set, &answers, settings.settings(), claude),
+        } => try_marker(&set, &answers, settings.settings(), max_usd, claude),
     }
 }
 
@@ -224,6 +229,7 @@ fn try_marker(
     set: &std::path::Path,
     answers: &std::path::Path,
     settings: Settings,
+    max_usd: f64,
     program: PathBuf,
 ) -> Result<ExitCode, String> {
     let set = CheckedSet::read(set)?;
@@ -233,15 +239,24 @@ fn try_marker(
         .map_err(|e| format!("the answers aren't in the format: line {}", e.line()))?;
     let model = ClaudeCode { program };
     let mut agreed = 0;
+    let spent = Cell::new(0.0);
     for (i, one) in known.iter().enumerate() {
         let question = set.set.questions.iter().find(|q| q.id == one.question);
         let question = question.ok_or(format!("answer {} is for no question", i + 1))?;
-        let mark = judge(question, &one.answer, |request| {
-            model
-                .call(&settings, request, None)
-                .map(|r| r.value)
-                .map_err(|f| f.message)
-        })?;
+        let marked = judge(question, &one.answer, |request| {
+            if spent.get() >= max_usd {
+                return Err("stopped at the money limit".to_owned());
+            }
+            let result = model.call(&settings, request, None);
+            let cost = match &result {
+                Ok(reply) => reply.cost_usd,
+                Err(failed) => failed.cost_usd,
+            };
+            spent.set(spent.get() + cost);
+            result.map(|r| r.value).map_err(|f| f.message)
+        });
+        let mark =
+            marked.map_err(|e| format!("answer {}: {e}. Cost: ${:.2}", i + 1, spent.get()))?;
         let agrees = mark.right() == one.right;
         agreed += usize::from(agrees);
         println!(
@@ -256,7 +271,11 @@ fn try_marker(
             }
         );
     }
-    println!("{agreed} of {} as they should be", known.len());
+    println!(
+        "{agreed} of {} as they should be. Cost: ${:.2}",
+        known.len(),
+        spent.get()
+    );
     Ok(if agreed == known.len() {
         ExitCode::SUCCESS
     } else {

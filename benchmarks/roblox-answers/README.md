@@ -23,7 +23,7 @@ score report ~/private/run-1                          # --json for JSON
 - `lookup.json` is a Claude Code MCP configuration naming one server: the lookup. `--lookup-tool` names the tools the model may use, so nothing else that server offers is allowed. (The names above are examples: the lookup doesn't exist yet.) Without `--lookup`, only the side without it is asked.
 - `ask` asks each question three times on each side: 600 answers for 100 questions. `--model` (`claude-opus-5-6`) and `--effort` (`high`) are the same for both sides and for the marker.
 - Stopped halfway? Run the same command again. It asks only what is missing. A question set, model, effort, lookup or rule that has changed is refused.
-- `--max-usd` (100) stops new calls once the folder has cost that much, by Claude Code's own count. Calls already going finish, and a call cut off after 10 minutes counts as $0.
+- `--max-usd` (100) stops new calls once the folder has cost that much, by Claude Code's own count. `try-marker` has its own (5), and prints its cost. Calls already going finish, and a call cut off after 10 minutes counts as $0.
 
 ## Question set format
 
@@ -80,7 +80,7 @@ Set by Rik on 2026-12-22, before any scored run. **Each** of the three runs with
 
 - at least 90 of 100 right
 - all 20 made-up or misplaced APIs caught
-- a source every time
+- a source every time (we take this to leave out "don't know", which claims nothing; for Rik to confirm)
 - "don't know" on at least 9 of the 10 questions with no answer
 
 `report` prints these four numbers for every run on both sides, what else it counted, the IDs of wrong answers, and `PASS`, `FAIL` or `NOT JUDGED` with the reason. It judges only a private set with exactly the split above, three runs, and every answer marked. It quotes no question or answer.
