@@ -12,4 +12,4 @@ Both folders were made fresh. For step 3 the only setup was A1 and s0 (steps 1 a
 
 Clean-up: `s8` exit 0, `stopped` (the MCP server had started a new daemon). `pgrep -fl betterstudio` printed nothing, Rojo was stopped, and `claude mcp remove betterstudio` was run.
 
-The Claude Code transcripts are in `bs-live-conflict-rojo/step6/` (`6a-1`, `6a-2`, `6c`; stream-json, from `claude -p --continue` with `--allowedTools mcp__betterstudio`).
+The Claude Code transcripts are in `bs-live-conflict-rojo/step6/` (`6a-1`, `6a-2`, `6c`; stream-json, from `claude -p --continue` with `--allowedTools mcp__betterstudio`). Later scrubbed (2026-12-23): account, session, request and message ids and thinking signatures are placeholders, and the lists of unrelated connectors, plugins, skills and commands were removed.

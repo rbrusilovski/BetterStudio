@@ -4,5 +4,6 @@ Synthetic and licensed test assets that more than one part uses: the small fixtu
 
 - [`roblox/`](roblox/README.md): `fixture-place.rbxlx`, a small place with known contents, for anything that reads or writes a place through Studio. Open a copy, never the original.
 - [`blender/`](blender/README.md): three small Blender scenes with known contents (a lopsided object with labelled axes, nested parents, a multi-material prop), each with the JSON it's checked against.
+- [`glb/`](glb/README.md): the same scenes exported as `.glb` files, plus one with awkward names and contents, each with the JSON a reader is checked against.
 
 Layout and conventions: [decision 0004](../docs/decisions/0004-repo-layout-and-conventions.md).
