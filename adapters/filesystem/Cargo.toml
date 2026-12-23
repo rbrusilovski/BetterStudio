@@ -8,7 +8,6 @@ publish.workspace = true
 
 [dependencies]
 betterstudio-protocol = { path = "../../sdk/protocol" }
-schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The read-only `git` child process, with a timeout and an output cap (decision 0009 rule 10).
