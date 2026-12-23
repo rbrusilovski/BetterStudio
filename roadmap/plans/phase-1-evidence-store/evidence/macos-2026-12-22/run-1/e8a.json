@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "not_connected",
+    "message": "the connection to the BetterStudio daemon broke after sync.write_script was sent (the daemon closed the connection); its outcome is unknown: the change may have applied, and it was not sent again. Before trying it again, run `betterstudio op run sync.check --input '{\"paths\":[\"scripts/ServerScriptService/FixtureDoorLogic.luau\"]}'`."
+  }
+}

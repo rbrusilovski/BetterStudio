@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "not_connected",
+    "message": "the BetterStudio daemon isn't running (the daemon's channel failed: No such file or directory (os error 2)); run `betterstudio connect` or `betterstudio daemon start`"
+  }
+}

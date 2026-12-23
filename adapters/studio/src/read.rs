@@ -27,8 +27,14 @@
 //! recorded what is there now. And since reads and edits overlap, another agent's edit may be
 //! recorded between a read's look at the instance and its own record: a read overtaken that way
 //! looks again ([`LOOKS`]), so an old value is never recorded as a new change.
+//!
+//! [`StudioAdapter::still_at`] (decision 0012 rule 11) asks whether an instance is still as it
+//! was at a revision, for `evidence.inspect`: at most one `inspect_instance`, compared with the
+//! tracked baseline through the same diff helper. Unlike a read it records nothing: baselines,
+//! revisions, histories and in-doubt marks stay exactly as they were, and a "not connected" reply
+//! drops no baseline.
 
-use std::sync::MutexGuard;
+use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
 use betterstudio_protocol::{
@@ -292,6 +298,34 @@ impl Patience {
             resource: None,
         }
     }
+}
+
+/// Whether `unique_id` is all zeros, as Studio gives for the running game's instances during a
+/// playtest. It names no instance, so nothing can be told from it about the one in the place.
+pub fn is_zero_id(unique_id: &str) -> bool {
+    unique_id.chars().all(|c| matches!(c, '0' | '-'))
+}
+
+/// Whether an instance is still as it was at a revision ([`StudioAdapter::still_at`], decision
+/// 0012 rule 11).
+#[derive(Debug, Clone, PartialEq)]
+pub enum StillAt {
+    /// It is still at that revision, and Studio's values now are its baseline's.
+    Same,
+    /// It changed: the adapter has issued a newer revision since (that revision is still in its
+    /// history), or Studio's values now aren't the baseline's.
+    Moved,
+    /// Nothing is at its path, or another instance is.
+    Gone,
+    /// The revision comes from another daemon run, and nothing from then is known.
+    DaemonRestarted,
+    /// The adapter doesn't hold that revision: the instance wasn't read in this run, its
+    /// baseline was dropped since (a lost Studio, a conflict), or its history no longer has it.
+    NotTracked,
+    /// A write to it has an unknown outcome no read has settled, or is still running.
+    InDoubt,
+    /// Studio couldn't be read, or its answer couldn't confirm the instance.
+    Unreadable(OperationError),
 }
 
 /// The instance resource for `key` in `studio_id` (0007 rule 8).
@@ -672,6 +706,124 @@ impl StudioAdapter {
             settled,
         };
         Ok((output, warnings))
+    }
+
+    /// Whether the instance `unique_id` at `path` in `studio_id` is still as it was at
+    /// `revision` (decision 0012 rule 11), for `evidence.inspect`.
+    ///
+    /// From memory first, calling nothing: a revision of another daemon run is
+    /// [`StillAt::DaemonRestarted`]; an instance the adapter doesn't track is
+    /// [`StillAt::NotTracked`]; one in doubt or with a write in flight, [`StillAt::InDoubt`]; one
+    /// at a newer revision, [`StillAt::Moved`] while `revision` is still in its history (every
+    /// later revision in one history is a change) and [`StillAt::NotTracked`] otherwise. Only an
+    /// instance still at `revision` is read: one `inspect_instance`, no Luau, whose values are
+    /// compared with the baseline as a read compares them ([`diff::diff`]).
+    ///
+    /// Changes nothing the adapter keeps: no baseline, revision, history or in-doubt mark, and,
+    /// unlike a read, a "not connected" reply drops no baseline ([`StillAt::Unreadable`]).
+    pub async fn still_at(
+        &self,
+        studio_id: &str,
+        path: &str,
+        unique_id: &str,
+        revision: &Revision,
+    ) -> StillAt {
+        if errors::from_other_run(revision, &self.run_id()) {
+            return StillAt::DaemonRestarted;
+        }
+        let key = InstanceKey::UniqueId(unique_id.to_string());
+        let (baseline, class) = match self.tracked_at(studio_id, &key, revision) {
+            Ok(tracked) => tracked,
+            Err(found) => return found,
+        };
+        if let Err(e) =
+            check_text("studio_id", studio_id, 256).and_then(|()| check_text("path", path, 1024))
+        {
+            return StillAt::Unreadable(e);
+        }
+        let contract = match self.connection().contract().await {
+            Ok(contract) => contract,
+            Err(e) => return StillAt::Unreadable(errors::from_call_error(&e)),
+        };
+        if !contract.allows(Feature::Read) {
+            return StillAt::Unreadable(errors::feature_off(Feature::Read, &contract));
+        }
+        let tool = StudioTool::InspectInstance;
+        let reply = match self
+            .connection()
+            .call(tool, inspect_args(studio_id, path))
+            .await
+        {
+            Ok(answer) => answer.reply,
+            Err(e) => return StillAt::Unreadable(errors::from_call_error(&e)),
+        };
+        // Read directly, not through `reply_text`: this look changes no baseline.
+        if errors::reply_kind(&reply) == ReplyKind::InstanceNotFound {
+            return StillAt::Gone;
+        }
+        let cx = ReplyContext {
+            studio_id: Some(studio_id),
+            path: Some(path),
+        };
+        if let Some(e) = errors::from_reply(tool, &reply, cx) {
+            return StillAt::Unreadable(e);
+        }
+        let now = match parse_inspect(&reply.text, studio_id, path) {
+            Ok(now) => now,
+            Err(e) => return StillAt::Unreadable(e),
+        };
+        match now.unique_id.as_deref() {
+            Some(found) if is_zero_id(found) => {
+                return StillAt::Unreadable(errors::unexpected_reply(
+                    tool,
+                    &reply,
+                    "a uniqueId that isn't all zeros",
+                ));
+            }
+            Some(found) if found == unique_id => {}
+            Some(_) => return StillAt::Gone,
+            None => {
+                return StillAt::Unreadable(errors::unexpected_reply(
+                    tool,
+                    &reply,
+                    "an instance with a uniqueId",
+                ));
+            }
+        }
+        // Looked at again after the call: a write may have started, been cut off or landed
+        // meanwhile.
+        if let Err(found) = self.tracked_at(studio_id, &key, revision) {
+            return found;
+        }
+        if now.class != class || !diff::diff(&baseline, &now.properties).is_empty() {
+            return StillAt::Moved;
+        }
+        StillAt::Same
+    }
+
+    /// The baseline and class `key` has while it is at `revision`, neither in doubt nor being
+    /// written; otherwise what [`Self::still_at`] answers without asking Studio.
+    fn tracked_at(
+        &self,
+        studio_id: &str,
+        key: &InstanceKey,
+        revision: &Revision,
+    ) -> Result<(Arc<Map<String, Value>>, String), StillAt> {
+        let revisions = self.revisions();
+        let Some(tracked) = revisions.current(studio_id, key) else {
+            return Err(StillAt::NotTracked);
+        };
+        if tracked.in_doubt.is_some() || revisions.write_in_flight(studio_id, key) {
+            return Err(StillAt::InDoubt);
+        }
+        if tracked.revision != *revision {
+            return Err(if revisions.map_at(studio_id, key, revision).is_some() {
+                StillAt::Moved
+            } else {
+                StillAt::NotTracked
+            });
+        }
+        Ok((Arc::clone(&tracked.baseline), tracked.class.clone()))
     }
 
     /// Calls a read tool and maps its errors, dropping the Studio's baselines when the server

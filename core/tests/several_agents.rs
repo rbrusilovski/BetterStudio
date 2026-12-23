@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use betterstudio_core::session::Session;
 use betterstudio_protocol::{
-    ChangeState, ConflictReason, ConflictReport, ErrorCode, NextOperation, OperationResult,
-    Revision, Status,
+    ChangeState, ConflictReason, ConflictReport, ErrorCode, EvidenceResult, NextOperation,
+    OperationResult, Revision, Status,
 };
 use serde_json::{Value, json};
 use support::harness::{Harness, LOGIC_SOURCE, Options, ROUND_TRIP, SCRIPT, STUDIO};
@@ -131,6 +131,21 @@ fn landed(result: &OperationResult) -> Revision {
     assert_eq!(result.status, Status::Succeeded, "{result:#?}");
     let verified = |c: &betterstudio_protocol::Change| c.state == ChangeState::Verified;
     assert!(result.changes.iter().all(verified), "{result:#?}");
+    result.revision_after.clone().expect("a new revision")
+}
+
+/// [`landed`], but the edit's evidence may not have been saved, which leaves it `synced`: on a slow
+/// disk a use of `evidence.db` can wait over 2 s for its turn, and the change still stands
+/// (decision 0012 rules 7 and 8). For the storm, which is about lost and overwritten edits.
+fn landed_maybe_unsaved(result: &OperationResult) -> Revision {
+    if warned(result, "The evidence for this change couldn't be saved").is_empty() {
+        return landed(result);
+    }
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    let synced = |c: &betterstudio_protocol::Change| c.state == ChangeState::Synced;
+    assert!(!result.changes.is_empty(), "{result:#?}");
+    assert!(result.changes.iter().all(synced), "{result:#?}");
+    assert!(result.evidence_ids.is_empty(), "{result:#?}");
     result.revision_after.clone().expect("a new revision")
 }
 
@@ -895,6 +910,21 @@ fn a_check_beside_a_write_doesnt_count_it_as_delivered() {
     h.finish();
 }
 
+/// What the one saved evidence record of a script write says of Studio's copy (decision 0012 rule
+/// 5).
+fn studio_text(h: &Harness, write: &OperationResult) -> EvidenceResult {
+    let project = h.session.project();
+    let store = h.dispatcher.state().evidence(project.as_ref());
+    let [id] = &write.evidence_ids[..] else {
+        panic!("not one record: {write:#?}");
+    };
+    let record = store.get(id).unwrap().expect("a saved record").record;
+    assert_eq!(record.checks.len(), 1, "no integration check: {record:#?}");
+    assert_eq!(record.checks[0].name, "studio_text");
+    assert_eq!(record.result, record.checks[0].result);
+    record.result
+}
+
 /// Rule 10: agent A's text is on disk and waiting for the sync tool when agent B, which read it
 /// there, writes its own. Studio only ever gets B's. A is told that the file moved on, not that a
 /// person edited the script in Studio, and A's late answer doesn't hide what B's write reached.
@@ -929,6 +959,8 @@ fn a_script_write_replaced_while_it_waits_says_the_file_moved_on() {
     assert_eq!(report.expected_revision, Some(revision_of(&mine)));
     assert_eq!(report.current_revision, Some(revision_of(&theirs)));
     assert_eq!(report.next.operation, NextOperation::SyncReadScript);
+    // Studio still had the text from before both.
+    assert_eq!(studio_text(&h, &replaced), EvidenceResult::Inconclusive);
     assert!(
         !replaced.errors[0]
             .message
@@ -965,10 +997,33 @@ fn a_new_script_replaced_while_it_waits_says_so_at_once() {
         took < Duration::from_secs(15),
         "not after its 20 s: {took:?}"
     );
+    assert_eq!(studio_text(&h, &replaced), EvidenceResult::Inconclusive);
     h.finish();
 }
 
 // ----- The storm -----
+
+#[test]
+fn an_edit_whose_evidence_cant_be_saved_still_counts_as_landed_in_the_storm() {
+    let h = Harness::new("normal", &[]);
+    let agent = Agent::new(&h);
+    agent.read_output();
+    let first = landed(&agent.edit(json!({ "Transparency": 0.25 }), None).0);
+    // Another connection holds the store's write lock for longer than the 2 s a use waits.
+    let holder = rusqlite::Connection::open(h.folder().join(".betterstudio/evidence.db")).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (unsaved, _) = agent.edit(json!({ "Transparency": 0.5 }), None);
+    holder.execute_batch("ROLLBACK").unwrap();
+    drop(holder);
+    assert_eq!(
+        unsaved.changes[0].state,
+        ChangeState::Synced,
+        "{unsaved:#?}"
+    );
+    let second = landed_maybe_unsaved(&unsaved);
+    assert!(number(&json!(second)) > number(&json!(first)));
+    h.finish();
+}
 
 /// What one agent did that counts, in the storm: a read, or an edit that landed.
 enum Event {
@@ -1035,7 +1090,7 @@ fn rampage(agent: &Agent<'_>, steps: usize, seed: u64, first: usize) -> (Vec<Eve
             events.push(look(&mut known));
             continue;
         }
-        let revision = number(&json!(landed(&result)));
+        let revision = number(&json!(landed_maybe_unsaved(&result)));
         let believed = known.insert(property, Some(value.clone())).unwrap();
         for other in PROPERTIES {
             if other != property && !warned(&result, other).is_empty() {

@@ -14,7 +14,8 @@
 //! - [`diff`]: the one diff helper for property maps (decision 0011 rule 4).
 //! - [`probe`]: `studio.probe` (0007 rule 12).
 //! - [`agent`]: what each agent was last told, its own baseline (0014 rules 6–8).
-//! - [`read`]: `studio.read` (0007 rules 8 and 12).
+//! - [`read`]: `studio.read` (0007 rules 8 and 12), and `still_at`, the look `evidence.inspect`
+//!   takes (decision 0012 rule 11).
 //! - [`write`]: `studio.set_properties` (0007 rules 9–11).
 //! - [`playtest`]: `studio.run_tests`, a fixture place's unit tests in a playtest (decision 0013).
 //! - [`scripts`]: script readback for script sync (0009 rule 7).
@@ -56,11 +57,11 @@ pub use agent::{AgentRevisions, Arrival};
 pub use connection::{CallError, Connection, ConnectionConfig, ShutdownReport, ToolReply};
 pub use playtest::{RunTestsOutput, RunTestsRequest, TestsRun};
 pub use probe::ProbeReport;
-pub use read::{ReadOutput, ReadRequest};
+pub use read::{ReadOutput, ReadRequest, StillAt};
 pub use revisions::Revisions;
 pub use scripts::ScriptSource;
 pub use tools::StudioTool;
-pub use write::{SetPropertiesOutput, SetPropertiesRequest, WriteOutcome};
+pub use write::{ReadbackCheck, SetPropertiesOutput, SetPropertiesRequest, WriteOutcome};
 
 /// The Studio adapter: one per daemon (0007 rule 1). It owns the connection to Studio's MCP
 /// server and every baseline and revision, in memory.

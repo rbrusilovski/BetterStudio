@@ -1,0 +1,39 @@
+{
+  "envelope_version": 1,
+  "operation": {
+    "name": "sync.write_script",
+    "version": 2
+  },
+  "status": "succeeded",
+  "dry_run": false,
+  "revision_before": "file:sha256:386ab7b33c4d3720ae5bd563987931483bd5cdcabeeaaa753fcfeb4e20c0d12d",
+  "revision_after": "file:sha256:f559ca371b39dcf99561d3ebf5901073f4d052b35d6ebde10279206d6762493a",
+  "acknowledgement": "readback",
+  "changes": [
+    {
+      "resource": {
+        "kind": "file",
+        "id": "scripts/ServerScriptService/FixtureDoor.legacy.luau"
+      },
+      "kind": "modified",
+      "state": "integrated",
+      "evidence_ids": [
+        "ev-686ecbda7b9f4671a29324c633f20bed"
+      ]
+    }
+  ],
+  "output": {
+    "class_name": "Script",
+    "path": "scripts/ServerScriptService/FixtureDoor.legacy.luau",
+    "revision": "file:sha256:f559ca371b39dcf99561d3ebf5901073f4d052b35d6ebde10279206d6762493a",
+    "run_context": "Legacy",
+    "state": "integrated",
+    "studio_checked": true,
+    "studio_path": "ServerScriptService.FixtureDoor"
+  },
+  "warnings": [],
+  "evidence_ids": [
+    "ev-686ecbda7b9f4671a29324c633f20bed"
+  ],
+  "errors": []
+}

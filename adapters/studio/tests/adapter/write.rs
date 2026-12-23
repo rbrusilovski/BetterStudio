@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use betterstudio_adapter_studio::luau::{PropertyValue, TypedValue};
-use betterstudio_adapter_studio::{ReadRequest, SetPropertiesRequest, StudioAdapter, WriteOutcome};
+use betterstudio_adapter_studio::{
+    ReadRequest, ReadbackCheck, SetPropertiesRequest, StudioAdapter, WriteOutcome,
+};
 use betterstudio_protocol::{
     Acknowledgement, ChangeState, ErrorCode, OperationResult, Revision, Status,
 };
@@ -212,6 +214,69 @@ async fn write_readback_mismatch_stays_synced_with_a_warning() {
     assert!(r.revision_after.is_some());
     assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
     assert!(r.warnings[0].message.contains("independent read"));
+    a.shutdown().await;
+}
+
+/// Decision 0012 rule 5: what the independent readback found, per property, for the evidence
+/// record: `Matches` with the value read, `Differs` with the other value, `Unreadable` with why.
+/// It isn't part of the operation's output.
+#[tokio::test]
+async fn write_checks_say_what_the_independent_readback_found() {
+    for scenario in ["normal", "write_readback_mismatch", "write_readback_gone"] {
+        let log = LogDir::new();
+        let a = adapter(scenario, &log);
+        read(&a, ROUND_TRIP).await;
+        let outcome = a.set_properties(&transparency(0.5), None, false).await;
+        assert_eq!(outcome.checks.len(), 1, "{scenario}: {outcome:#?}");
+        match (scenario, &outcome.checks[0]) {
+            ("normal", Some(ReadbackCheck::Matches(value))) => {
+                assert_eq!(value, &json!(0.5), "{scenario}");
+            }
+            ("write_readback_mismatch", Some(ReadbackCheck::Differs(value))) => {
+                assert!(value.is_number(), "{scenario}: {value}");
+                assert_ne!(value, &json!(0.5), "{scenario}");
+            }
+            ("write_readback_gone", Some(ReadbackCheck::Unreadable(why))) => {
+                assert!(why.contains("independent read"), "{scenario}: {why}");
+                assert!(!why.contains(ROUND_TRIP), "no path in the note: {why}");
+            }
+            (_, other) => panic!("{scenario}: {other:?}"),
+        }
+        let r = checked(outcome, false);
+        assert!(
+            !r.output
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("checks"),
+            "{scenario}: not in the output"
+        );
+        a.shutdown().await;
+    }
+}
+
+/// A property that wasn't applied has no readback check.
+#[tokio::test]
+async fn write_checks_are_none_for_properties_not_applied() {
+    let log = LogDir::new();
+    let a = adapter("write_partial", &log);
+    read(&a, ROUND_TRIP).await;
+    let outcome = a
+        .set_properties(
+            &write(vec![
+                ("Anchored", PropertyValue::Bool(false)),
+                ("Reflectance", PropertyValue::Number(0.25)),
+                ("Transparency", PropertyValue::Number(0.5)),
+            ]),
+            None,
+            false,
+        )
+        .await;
+    assert_eq!(
+        outcome.checks,
+        [Some(ReadbackCheck::Matches(json!(false))), None, None],
+        "{outcome:#?}"
+    );
     a.shutdown().await;
 }
 

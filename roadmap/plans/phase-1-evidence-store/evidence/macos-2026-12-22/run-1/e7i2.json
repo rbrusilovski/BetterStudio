@@ -1,0 +1,88 @@
+{
+  "envelope_version": 1,
+  "operation": {
+    "name": "evidence.inspect",
+    "version": 1
+  },
+  "status": "succeeded",
+  "dry_run": false,
+  "acknowledgement": "none",
+  "changes": [],
+  "output": {
+    "freshness": {
+      "checked_at": "2026-12-22T06:52:35.300Z",
+      "reasons": [],
+      "state": "current"
+    },
+    "record": {
+      "change": {
+        "evidence_ids": [
+          "ev-e6dca8cf12434c259c296547afff5296"
+        ],
+        "kind": "modified",
+        "resource": {
+          "id": "scripts/ServerScriptService/FixtureDoorLogic.luau",
+          "kind": "file"
+        },
+        "state": "integrated"
+      },
+      "checks": [
+        {
+          "expected": {
+            "revision": "file:sha256:51cfebd5b322fd5a219bd6f417864608140ca3a34b0ee864e59d1ed1b67c30d5"
+          },
+          "measured": {
+            "revision": "studio:sha256:8ab2b6f32c229549ef1648a2a4017f3942b3df1931fb1280ccc98907708a6132"
+          },
+          "name": "studio_text",
+          "note": "Studio's copy matches the file",
+          "result": "pass"
+        },
+        {
+          "expected": {
+            "class": "ModuleScript"
+          },
+          "name": "integration",
+          "note": "integrated",
+          "result": "pass"
+        }
+      ],
+      "environment": {
+        "betterstudio_version": "0.0.0",
+        "daemon_run": "7a1301e52cfc4047a0bd4debf48bf7ac",
+        "os": "macos"
+      },
+      "format_version": 1,
+      "id": "ev-e6dca8cf12434c259c296547afff5296",
+      "kind": "readback",
+      "operation": {
+        "name": "sync.write_script",
+        "version": 2
+      },
+      "recorded_at": "2026-12-22T06:39:49.253Z",
+      "result": "pass",
+      "tested": [
+        {
+          "path": "scripts/ServerScriptService/FixtureDoorLogic.luau",
+          "resource": {
+            "id": "scripts/ServerScriptService/FixtureDoorLogic.luau",
+            "kind": "file"
+          },
+          "revision": "file:sha256:51cfebd5b322fd5a219bd6f417864608140ca3a34b0ee864e59d1ed1b67c30d5"
+        },
+        {
+          "path": "ServerScriptService.FixtureDoorLogic",
+          "resource": {
+            "id": "<studio-id>:path=ServerScriptService.FixtureDoorLogic",
+            "kind": "studio_instance"
+          },
+          "revision": "studio:sha256:8ab2b6f32c229549ef1648a2a4017f3942b3df1931fb1280ccc98907708a6132",
+          "studio_id": "<studio-id>"
+        }
+      ]
+    }
+  },
+  "warnings": [],
+  "evidence_ids": [],
+  "errors": []
+}

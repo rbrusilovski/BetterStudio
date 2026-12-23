@@ -1,0 +1,17 @@
+Project <unique-id>
+Studio: <studio-id> (remembered in .betterstudio/studio.json)
+Script sync: Script Sync, mapping from .betterstudio/sync.json
+  scripts/ServerScriptService/FixtureDoor.legacy.luau -> ServerScriptService.FixtureDoor (Script)
+    revision file:sha256:f559ca371b39dcf99561d3ebf5901073f4d052b35d6ebde10279206d6762493a  git untracked
+    not checked yet: run sync.check
+  scripts/ServerScriptService/FixtureDoorLogic.luau -> ServerScriptService.FixtureDoorLogic (ModuleScript)
+    revision file:sha256:3bea2856cc06f0f4944d73b9dcc75e8d569fdd33f93692d3e603fd1f14125f08  git untracked
+    not checked yet: run sync.check
+  scripts/ServerScriptService/UnitTestRunner.legacy.luau -> ServerScriptService.UnitTestRunner (Script)
+    revision file:sha256:018a4466c297257084fe996b7aa0e61110959938f12521944bfacb471b292f22  git untracked
+    not checked yet: run sync.check
+Tracked Studio instances (read or written by any session of this daemon since it started):
+  none yet: an instance is tracked once something reads or writes it
+In doubt and lost: this daemon run only (run 2aaee07e46c04da29b9715a962dcbc1e, started 2026-12-22T07:01:44.591Z)
+  nothing in doubt or lost
+1 change(s) never confirmed: run "betterstudio evidence list --result inconclusive"

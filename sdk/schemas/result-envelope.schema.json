@@ -124,6 +124,13 @@
       "description": "One change an operation planned or made.",
       "type": "object",
       "properties": {
+        "evidence_ids": {
+          "description": "The evidence records made for this change (decision 0012 rule 6). Each is also listed on\nthe result's `evidence_ids` (R13).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EvidenceId"
+          }
+        },
         "kind": {
           "description": "What kind of change.",
           "$ref": "#/$defs/ChangeKind"

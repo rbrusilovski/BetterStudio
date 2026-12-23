@@ -14,8 +14,9 @@ use betterstudio_sdk::frontdoor::mcp_family;
 use serde_json::{Value, json};
 use support::*;
 
-const FAMILY_TOOLS: [&str; 6] = [
+const FAMILY_TOOLS: [&str; 7] = [
     "project",
+    "evidence",
     "scene_read",
     "scene_change",
     "script_change",
@@ -610,7 +611,7 @@ fn mcp_tools_test_run_takes_no_key_and_no_revision() {
 }
 
 #[test]
-fn mcp_tools_lists_exactly_the_six_tools_with_honest_hints() {
+fn mcp_tools_lists_exactly_the_seven_tools_with_honest_hints() {
     let env = Env::new();
     let daemon = Foreground::start(&env);
     let project = connected_project();
@@ -896,7 +897,14 @@ fn mcp_tools_results_carry_the_envelope_and_is_error_follows_failed() {
         write["expected_revision"] = json!(revision);
         let result = mcp.call("scene_change", write).await;
         assert_eq!(result.is_error, Some(false), "{result:?}");
-        assert_eq!(structured(&result)["changes"][0]["state"], "verified");
+        let envelope = structured(&result);
+        assert_eq!(envelope["changes"][0]["state"], "verified");
+        // The text names the change's evidence, for the `evidence` tool to inspect.
+        let id = envelope["changes"][0]["evidence_ids"][0].as_str().unwrap();
+        assert!(
+            text(&result).contains(&format!("(evidence {id})")),
+            "{result:?}"
+        );
         assert_eq!(env.fake.count("luau set_properties"), 1);
 
         // A failure is an error result, not a protocol error.

@@ -1,6 +1,6 @@
 # Cargo workspace for BetterStudio's Rust code (decisions 0003 and 0004).
 [workspace]
-members = ["core", "sdk", "sdk/cli", "sdk/protocol", "adapters/studio", "adapters/filesystem"]
+members = ["core", "sdk", "sdk/cli", "sdk/protocol", "adapters/studio", "adapters/filesystem", "verification"]
 # Spike crates keep their own manifests and lockfiles; without this, Cargo refuses to build them.
 exclude = ["spikes"]
 resolver = "3"
@@ -18,6 +18,11 @@ clap = { version = "4", default-features = false, features = ["std", "derive", "
 # The MCP SDK, pinned exactly (decision 0003 rule 3): an upgrade is its own PR that re-runs the
 # live Studio tests. The Studio adapter uses the client side (decision 0007).
 rmcp = { version = "=3.13.0", default-features = false }
+# The evidence store's SQLite (decisions 0003 rule 8 and 0012 rule 1): the only SQLite crate in
+# the build, pinned exactly, with SQLite 3.55.0 compiled in (`bundled`) so every OS runs the same
+# SQLite. Default features off leaves out the statement cache and its crates. MIT; SQLite itself
+# is public domain.
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 # Dev-dependency only: checks sdk/schemas/ with a general JSON Schema validator. Default features
 # off drops its HTTP and file resolvers, which these tests don't need.
 jsonschema = { version = "0.66", default-features = false }

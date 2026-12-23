@@ -91,6 +91,22 @@ fn is_opaque_excluded(c: char) -> bool {
         .any(|&(first, last)| (first..=last).contains(&c))
 }
 
+/// `text` with every character an opaque ID must not contain (`OPAQUE_EXCLUDED`: control
+/// characters, line breaks among them, and invisible formatting characters) written as
+/// `\u{…}`, for showing text that may come from anyone on one line: it can't move the cursor,
+/// hide itself or reorder what is around it.
+pub fn escape_invisible(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_opaque_excluded(c) {
+            shown.extend(c.escape_unicode());
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
+}
+
 /// The regular expression character class that matches one character *not* in
 /// [`OPAQUE_EXCLUDED`].
 ///
@@ -620,6 +636,23 @@ mod tests {
         }
         let err = Revision::parse("r\u{202E}1").unwrap_err();
         assert!(err.to_string().contains("invisible formatting"), "{err}");
+    }
+
+    #[test]
+    fn escape_invisible_shows_exactly_what_an_opaque_id_refuses() {
+        assert_eq!(
+            escape_invisible("a\u{1b}[2K\r\nb\u{9b}1A\u{202e}c\u{e0041}\u{200b}"),
+            r"a\u{1b}[2K\u{d}\u{a}b\u{9b}1A\u{202e}c\u{e0041}\u{200b}"
+        );
+        for plain in ["", "src/Tür 1/a\\b.luau", "中文 😀 \u{a0}", r"\u{1b}"] {
+            assert_eq!(escape_invisible(plain), plain);
+        }
+        for &(first, last) in OPAQUE_EXCLUDED {
+            for c in first..=last {
+                let shown = escape_invisible(&c.to_string());
+                assert!(!shown.chars().any(is_opaque_excluded), "{c:?}: {shown:?}");
+            }
+        }
     }
 
     #[test]

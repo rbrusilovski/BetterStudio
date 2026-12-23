@@ -358,6 +358,9 @@ pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     if name == "sync.write_script" && descriptor.side_effects == SideEffects::ChangesProject {
         return Some("script_change");
     }
+    if name.starts_with("evidence.") {
+        return (descriptor.side_effects == SideEffects::ReadOnly).then_some("evidence");
+    }
     if name.starts_with("project.") || name.starts_with("sync.") || name == "daemon.status" {
         return (descriptor.side_effects == SideEffects::ReadOnly).then_some("project");
     }
@@ -485,6 +488,9 @@ mod tests {
             ("sync.check", ReadOnly, Some("project")),
             ("sync.write_script", ChangesProject, Some("script_change")),
             ("sync.delete_script", ChangesProject, None),
+            ("evidence.list", ReadOnly, Some("evidence")),
+            ("evidence.inspect", ReadOnly, Some("evidence")),
+            ("evidence.prune", ChangesProject, None),
             ("studio.probe", ReadOnly, Some("scene_read")),
             ("studio.read", ReadOnly, Some("scene_read")),
             (

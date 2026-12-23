@@ -1,0 +1,7 @@
+{
+  "command": "start",
+  "side_effects": "changes_daemon",
+  "outcome": "started",
+  "daemon_version": "0.0.0",
+  "pid": 88959
+}

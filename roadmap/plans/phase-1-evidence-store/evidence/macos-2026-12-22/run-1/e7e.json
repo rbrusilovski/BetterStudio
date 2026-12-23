@@ -1,0 +1,67 @@
+{
+  "envelope_version": 1,
+  "operation": {
+    "name": "evidence.inspect",
+    "version": 1
+  },
+  "status": "succeeded",
+  "dry_run": false,
+  "acknowledgement": "none",
+  "changes": [],
+  "output": {
+    "freshness": {
+      "checked_at": "2026-12-22T06:39:49.628Z",
+      "reasons": [],
+      "state": "current"
+    },
+    "record": {
+      "change": {
+        "evidence_ids": [
+          "ev-b389af4889a9409d96e3848af0f42239"
+        ],
+        "kind": "modified",
+        "resource": {
+          "id": "<studio-id>:<unique-id>#Transparency",
+          "kind": "studio_property"
+        },
+        "state": "verified"
+      },
+      "checks": [
+        {
+          "expected": 0.25,
+          "measured": 0.25,
+          "name": "Transparency",
+          "result": "pass"
+        }
+      ],
+      "environment": {
+        "betterstudio_version": "0.0.0",
+        "daemon_run": "7a1301e52cfc4047a0bd4debf48bf7ac",
+        "os": "macos"
+      },
+      "format_version": 1,
+      "id": "ev-b389af4889a9409d96e3848af0f42239",
+      "kind": "readback",
+      "operation": {
+        "name": "studio.set_properties",
+        "version": 2
+      },
+      "recorded_at": "2026-12-22T06:39:49.570Z",
+      "result": "pass",
+      "tested": [
+        {
+          "path": "Workspace.FixtureLab.RoundTrip",
+          "resource": {
+            "id": "<studio-id>:<unique-id>",
+            "kind": "studio_instance"
+          },
+          "revision": "studio:7a1301e52cfc4047a0bd4debf48bf7ac:3",
+          "studio_id": "<studio-id>"
+        }
+      ]
+    }
+  },
+  "warnings": [],
+  "evidence_ids": [],
+  "errors": []
+}

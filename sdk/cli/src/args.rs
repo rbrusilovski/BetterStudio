@@ -34,6 +34,8 @@ pub const TOP_TEMPLATE: &str = "\
 Read-only commands (they change nothing and never start the daemon):
   doctor                 Check what's ready, what isn't and what to do next
   sync status            Show the project's script sync and what the daemon tracks
+  evidence list          List the saved evidence of changes, newest first
+  evidence inspect       Show one evidence record and look again at whether it still holds
   daemon status          Show whether the daemon runs, its version and who is connected
   op list                List every operation the daemon offers
   op describe <name>     Show one operation and its input and output schemas
@@ -85,6 +87,9 @@ pub enum Command {
     /// Script and instance sync.
     #[command(subcommand)]
     Sync(SyncCommand),
+    /// Saved evidence of the changes BetterStudio made.
+    #[command(subcommand)]
+    Evidence(EvidenceCommand),
     /// The BetterStudio daemon.
     #[command(subcommand)]
     Daemon(DaemonCommand),
@@ -158,6 +163,69 @@ pub enum SyncCommand {
     Map(MapArgs),
 }
 
+/// `evidence` subcommands (decision 0012 rule 14).
+#[derive(Debug, Subcommand)]
+pub enum EvidenceCommand {
+    /// [read-only] List the project's evidence records, newest first, with the ones known to be
+    /// stale marked. It never says which records are current: `evidence inspect` looks. Never
+    /// starts the daemon and changes nothing.
+    List(EvidenceListArgs),
+    /// [read-only] Show one evidence record and look at the file and Studio again before saying
+    /// whether it is current, stale or unconfirmed. Never starts the daemon and changes nothing
+    /// in the project or the place.
+    Inspect(EvidenceInspectArgs),
+}
+
+/// A record's result, as `evidence list --result` takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub enum EvidenceResultArg {
+    Pass,
+    Fail,
+    NotRun,
+    Blocked,
+    Inconclusive,
+}
+
+impl EvidenceResultArg {
+    /// The word the daemon takes.
+    pub fn word(self) -> &'static str {
+        match self {
+            EvidenceResultArg::Pass => "pass",
+            EvidenceResultArg::Fail => "fail",
+            EvidenceResultArg::NotRun => "not_run",
+            EvidenceResultArg::Blocked => "blocked",
+            EvidenceResultArg::Inconclusive => "inconclusive",
+        }
+    }
+}
+
+/// `evidence list`'s arguments.
+#[derive(Debug, Args)]
+pub struct EvidenceListArgs {
+    #[command(flatten)]
+    pub project: ProjectArgs,
+    /// Only records that tested this file (a path relative to the project folder).
+    #[arg(long, value_name = "PATH")]
+    pub file: Option<String>,
+    /// Only records with this result.
+    #[arg(long, value_enum, value_name = "RESULT")]
+    pub result: Option<EvidenceResultArg>,
+    /// At most this many records, 1 to 200 (default 20).
+    #[arg(long, value_name = "N")]
+    pub limit: Option<u32>,
+}
+
+/// `evidence inspect`'s arguments.
+#[derive(Debug, Args)]
+pub struct EvidenceInspectArgs {
+    #[command(flatten)]
+    pub project: ProjectArgs,
+    /// The record: an ID from a change's evidence_ids or from `evidence list`.
+    #[arg(long, value_name = "ID")]
+    pub id: String,
+}
+
 /// The sync tools `sync map` can declare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 #[value(rename_all = "snake_case")]
@@ -195,10 +263,11 @@ pub enum DaemonCommand {
     /// doesn't mean "not running").
     Run,
     /// [changes something] Start the daemon in the background if it isn't running, and wait
-    /// until it answers (up to 10 seconds). Exits 0 if it was already running.
+    /// until it answers (up to 10 seconds, or 30 more while an old daemon is still shutting
+    /// down). Exits 0 if it was already running.
     Start,
     /// [changes something] Stop the daemon, ending every session of every project, and wait
-    /// until it has stopped (up to 15 seconds). Exits 3 if it wasn't running.
+    /// until it no longer answers (up to 15 seconds). Exits 3 if it wasn't running.
     Stop,
     /// [read-only] Show whether the daemon is running, its version, sessions and uptime. Never
     /// starts it; exits 3 if it isn't running.

@@ -1,0 +1,40 @@
+{
+  "format_version": 1,
+  "id": "ev-0123456789abcdef0123456789abcdef",
+  "recorded_at": "2026-12-20T09:30:00.250Z",
+  "kind": "readback",
+  "result": "pass",
+  "operation": {
+    "name": "sync.write_script",
+    "version": 1
+  },
+  "tested": [
+    {
+      "resource": {
+        "kind": "file",
+        "id": "src/Server/Main.server.luau"
+      },
+      "revision": "sha256:0f1e2d3c",
+      "path": "src/Server/Main.server.luau"
+    }
+  ],
+  "checks": [
+    {
+      "name": "studio_text",
+      "result": "pass",
+      "expected": "studio:sha256:0f1e2d3c",
+      "measured": "studio:sha256:0f1e2d3c"
+    },
+    {
+      "name": "property_matches",
+      "result": "fail",
+      "expected": 1,
+      "measured": 2
+    }
+  ],
+  "environment": {
+    "daemon_run": "run-0001",
+    "betterstudio_version": "0.1.0",
+    "os": "windows"
+  }
+}

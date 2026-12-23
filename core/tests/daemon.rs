@@ -603,6 +603,8 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
                 "daemon.operations",
                 "daemon.shutdown",
                 "daemon.status",
+                "evidence.inspect",
+                "evidence.list",
                 "project.info",
                 "studio.probe",
                 "studio.read",

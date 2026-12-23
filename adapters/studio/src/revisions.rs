@@ -3,8 +3,9 @@
 //!
 //! A revision string is `studio:<run>:<n>`: `<run>` is a v4 UUID made when the adapter starts
 //! (32 lowercase hex digits), and `<n>` a counter shared by every instance, so no string repeats
-//! within a run or across runs, and nothing is persisted. Everything here lives in memory until
-//! 1.8 decides what to keep.
+//! within a run or across runs. Everything here lives in memory only, and a restart forgets it: an
+//! evidence record keeps a changed object's revision only as data, which nothing loads back
+//! (decision 0012 rule 13).
 //!
 //! **In doubt** (decision 0010 rules 9–11, amending 0007 rules 3 and 9): a write whose outcome
 //! became unknown after it was sent, and that no readback settled, doesn't drop the instance's

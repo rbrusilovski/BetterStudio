@@ -1,0 +1,9 @@
+{
+  "command": "start",
+  "side_effects": "changes_daemon",
+  "outcome": "failed",
+  "error": {
+    "code": "not_connected",
+    "message": "couldn't start the BetterStudio daemon: the daemon didn't answer within 10 seconds; its log ends:\nbetterstudio-daemon: stopping\nbetterstudio-daemon: Studio's MCP server (pid 32309) exited\nbetterstudio-daemon: stopped\nbetterstudio: starting the daemon (0.0.0)\nbetterstudio-daemon: 0.0.0 listening on <temp>/betterstudio/daemon.sock (from the default address)\nbetterstudio-daemon: stopping\nbetterstudio: starting the daemon (0.0.0)\nbetterstudio-daemon: couldn't listen on <temp>/betterstudio/daemon.sock (from the default address): a daemon is already running at this address\nbetterstudio-daemon: Studio's MCP server (pid 52811) exited\nbetterstudio-daemon: stopped"
+  }
+}
