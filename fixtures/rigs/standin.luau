@@ -3,7 +3,8 @@
 -- 2A). It is no proof of what Studio does. It has only what those two scripts need. Making a class or
 -- using a property it doesn't know is an error, as in Studio. Two rules are its own: reading a property
 -- nobody has set is an error, because it knows no defaults, so the build script sets what the template
--- reads; and IsA answers false for a class that CLASSES doesn't name for that instance.
+-- reads (one that names another instance, in LINKS below, is nil instead); and IsA answers false for
+-- a class that CLASSES doesn't name for that instance.
 --
 -- What it knows is stated in the written text of Roblox's open documentation, never taken from the
 -- reference's `inherits` field, an API list or Studio (decision 0016, rows 1 and 3a). Keep it that way:
