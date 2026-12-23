@@ -68,10 +68,9 @@ How-to questions (1, 2), what a class or member is called and does (3a), Luau it
 - **Without 3b, no exact signatures, security or inheritance,** and no sign of the 210 deprecations (of 642) that have a tag but no message. With it, all of these are exact.
 - **Security alone misleads.** `Script.Source` has security `None` but capability `PluginOrOpenCloud`. Show both.
 - **Missing isn't proof of absence.** Say "not in Roblox's reference", never "doesn't exist".
-- **One Studio build per snapshot,** in the folder's `STUDIO_VERSION` file. Every record should show it; members have no dates.
-- **No class property defaults,** and most code samples are only an ID.
+- **No property defaults, and few code samples.** There is one Studio build per snapshot, in the folder's `STUDIO_VERSION` file. Every record should show it; members have no dates.
 
 ## What we didn't choose, and what it costs
 
-- Not chosen: the API list because everyone uses it, or the website because it invites AI agents. Neither is a license.
-- Rows 1 to 3a rely on open licenses holding despite Roblox's stricter Terms (reasons in the evidence file).
+- Common use of the API list, or the website inviting AI agents, isn't a license.
+- Rows 1 to 3a rely on open licenses holding despite Roblox's stricter Terms.
