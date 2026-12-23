@@ -606,6 +606,7 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
                 "evidence.inspect",
                 "evidence.list",
                 "project.info",
+                "rig.inspect",
                 "studio.capture",
                 "studio.probe",
                 "studio.read",
@@ -640,7 +641,7 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
         let (tools, builtin): (Vec<_>, Vec<_>) =
             list.operations.into_iter().partition(|d| d.tool.is_some());
         assert_eq!(builtin, expected);
-        assert_eq!(tools.len(), 1);
+        assert_eq!(tools.len(), 2);
     }
 
     drop(session);

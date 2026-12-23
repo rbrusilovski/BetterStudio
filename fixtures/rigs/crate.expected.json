@@ -1,0 +1,7 @@
+{
+  "fixture": "test-rigs/1",
+  "about": "Two parts and a weld: not a rig.",
+  "path": "Workspace.BetterStudioTestRigs.Crate",
+  "is_rig": false,
+  "reason": "no_joints"
+}

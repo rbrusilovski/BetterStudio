@@ -1,0 +1,1603 @@
+{
+ "build": "0.751.0.7511598",
+ "container": true,
+ "found": [
+  {
+   "class_name": "Folder",
+   "path": "Workspace.BetterStudioTestRigs"
+  }
+ ],
+ "is_edit": true,
+ "nodes": [
+  {
+   "class": "Folder",
+   "name": "BetterStudioTestRigs"
+  },
+  {
+   "class": "Model",
+   "name": "Läufer One",
+   "parent": 1
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "HumanoidRootPart",
+   "parent": 2
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LowerTorso",
+   "parent": 2
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Root",
+   "parent": 4,
+   "part1": 3,
+   "part2": 4
+  },
+  {
+   "class": "Bone",
+   "kind": "bone",
+   "name": "Tail1",
+   "parent": 4
+  },
+  {
+   "class": "Bone",
+   "kind": "bone",
+   "name": "Tail 2",
+   "parent": 6
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "UpperTorso",
+   "parent": 2
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Waist",
+   "parent": 8,
+   "part1": 4,
+   "part2": 8
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Head",
+   "parent": 2
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Neck",
+   "parent": 10,
+   "part1": 8,
+   "part2": 10
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftUpperArm",
+   "parent": 2
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftShoulder",
+   "parent": 12,
+   "part1": 8,
+   "part2": 12
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftLowerArm",
+   "parent": 2
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftElbow",
+   "parent": 14,
+   "part1": 12,
+   "part2": 14
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftHand",
+   "parent": 2
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftWrist",
+   "parent": 16,
+   "part1": 14,
+   "part2": 16
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightUpperArm",
+   "parent": 2
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightShoulder",
+   "parent": 18,
+   "part1": 8,
+   "part2": 18
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightLowerArm",
+   "parent": 2
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightElbow",
+   "parent": 20,
+   "part1": 18,
+   "part2": 20
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightHand",
+   "parent": 2
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightWrist",
+   "parent": 22,
+   "part1": 20,
+   "part2": 22
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftUpperLeg",
+   "parent": 2
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftHip",
+   "parent": 24,
+   "part1": 4,
+   "part2": 24
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftLowerLeg",
+   "parent": 2
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftKnee",
+   "parent": 26,
+   "part1": 24,
+   "part2": 26
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftFoot",
+   "parent": 2
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftAnkle",
+   "parent": 28,
+   "part1": 26,
+   "part2": 28
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightUpperLeg",
+   "parent": 2
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightHip",
+   "parent": 30,
+   "part1": 4,
+   "part2": 30
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightLowerLeg",
+   "parent": 2
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightKnee",
+   "parent": 32,
+   "part1": 30,
+   "part2": 32
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightFoot",
+   "parent": 2
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightAnkle",
+   "parent": 34,
+   "part1": 32,
+   "part2": 34
+  },
+  {
+   "class": "Humanoid",
+   "kind": "controller",
+   "name": "Humanoid",
+   "parent": 2,
+   "rig_type": "R15"
+  },
+  {
+   "class": "Animator",
+   "kind": "animator",
+   "name": "Animator",
+   "parent": 36
+  },
+  {
+   "class": "Accessory",
+   "name": "Hat",
+   "parent": 2
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Handle",
+   "parent": 38
+  },
+  {
+   "class": "WeldConstraint",
+   "enabled": true,
+   "kind": "link",
+   "name": "AccessoryWeld",
+   "parent": 39,
+   "part1": 39,
+   "part2": 10,
+   "rigid": true
+  },
+  {
+   "class": "Model",
+   "name": "クレーン v1.2",
+   "parent": 1
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "Base",
+   "parent": 41
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Dreh.Tisch",
+   "parent": 41
+  },
+  {
+   "attachment1": 45,
+   "attachment2": 46,
+   "class": "AnimationConstraint",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Turn",
+   "parent": 43,
+   "part1": 42,
+   "part2": 43
+  },
+  {
+   "class": "Attachment",
+   "name": "TurnRigAttachment",
+   "parent": 42
+  },
+  {
+   "class": "Attachment",
+   "name": "TurnRigAttachment",
+   "parent": 43
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Boom Arm",
+   "parent": 41
+  },
+  {
+   "attachment1": 49,
+   "attachment2": 50,
+   "class": "AnimationConstraint",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Lift",
+   "parent": 47,
+   "part1": 43,
+   "part2": 47
+  },
+  {
+   "class": "Attachment",
+   "name": "LiftRigAttachment",
+   "parent": 43
+  },
+  {
+   "class": "Attachment",
+   "name": "LiftRigAttachment",
+   "parent": 47
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Haken Ö",
+   "parent": 41
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Swing",
+   "parent": 51,
+   "part1": 47,
+   "part2": 51
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Plate",
+   "parent": 41
+  },
+  {
+   "class": "WeldConstraint",
+   "enabled": true,
+   "kind": "link",
+   "name": "PlateWeld",
+   "parent": 53,
+   "part1": 53,
+   "part2": 47,
+   "rigid": true
+  },
+  {
+   "class": "AnimationController",
+   "kind": "controller",
+   "name": "AnimationController",
+   "parent": 41
+  },
+  {
+   "class": "Animator",
+   "kind": "animator",
+   "name": "Animator",
+   "parent": 55
+  },
+  {
+   "class": "Model",
+   "name": "Crate",
+   "parent": 1
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Box",
+   "parent": 57
+  },
+  {
+   "class": "WeldConstraint",
+   "enabled": true,
+   "kind": "link",
+   "name": "Weld",
+   "parent": 58,
+   "part1": 58,
+   "part2": 60,
+   "rigid": true
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Lid",
+   "parent": 57
+  },
+  {
+   "class": "Folder",
+   "name": "Broken",
+   "parent": 1
+  },
+  {
+   "class": "Model",
+   "name": "missing_part",
+   "parent": 61
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "Base",
+   "parent": 62
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Arm",
+   "parent": 62
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Shoulder",
+   "parent": 64,
+   "part1": 63,
+   "part2": 64
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Hand",
+   "parent": 62
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Wrist",
+   "parent": 66,
+   "part2": 66
+  },
+  {
+   "class": "Model",
+   "name": "joined_to_itself",
+   "parent": 61
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "Base",
+   "parent": 68
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Arm",
+   "parent": 68
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Shoulder",
+   "parent": 70,
+   "part1": 69,
+   "part2": 70
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Hand",
+   "parent": 68
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Wrist",
+   "parent": 72,
+   "part1": 72,
+   "part2": 72
+  },
+  {
+   "class": "Model",
+   "name": "part_outside",
+   "parent": 61
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "Base",
+   "parent": 74
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Arm",
+   "parent": 74
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Shoulder",
+   "parent": 76,
+   "part1": 75,
+   "part2": 76
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Hand",
+   "parent": 74
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Wrist",
+   "parent": 78,
+   "part1": 76,
+   "part2": 78
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Grip",
+   "parent": 78,
+   "part1": 78,
+   "part2": 58
+  },
+  {
+   "class": "Model",
+   "name": "disabled",
+   "parent": 61
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "Base",
+   "parent": 81
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Arm",
+   "parent": 81
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Shoulder",
+   "parent": 83,
+   "part1": 82,
+   "part2": 83
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Hand",
+   "parent": 81
+  },
+  {
+   "class": "Motor6D",
+   "enabled": false,
+   "kind": "joint",
+   "name": "Wrist",
+   "parent": 85,
+   "part1": 83,
+   "part2": 85
+  },
+  {
+   "class": "Model",
+   "name": "duplicate_joint",
+   "parent": 61
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "Base",
+   "parent": 87
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Arm",
+   "parent": 87
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Shoulder",
+   "parent": 89,
+   "part1": 88,
+   "part2": 89
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Hand",
+   "parent": 87
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Wrist",
+   "parent": 91,
+   "part1": 89,
+   "part2": 91
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Wrist2",
+   "parent": 91,
+   "part1": 89,
+   "part2": 91
+  },
+  {
+   "class": "Model",
+   "name": "two_parents",
+   "parent": 61
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "Base",
+   "parent": 94
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Arm",
+   "parent": 94
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Shoulder",
+   "parent": 96,
+   "part1": 95,
+   "part2": 96
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Hand",
+   "parent": 94
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Wrist",
+   "parent": 98,
+   "part1": 96,
+   "part2": 98
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "SideWrist",
+   "parent": 98,
+   "part1": 101,
+   "part2": 98
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Strut",
+   "parent": 94
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Side",
+   "parent": 101,
+   "part1": 95,
+   "part2": 101
+  },
+  {
+   "class": "Model",
+   "name": "loop",
+   "parent": 61
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "Base",
+   "parent": 103
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Arm",
+   "parent": 103
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Shoulder",
+   "parent": 105,
+   "part1": 104,
+   "part2": 105
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Back",
+   "parent": 105,
+   "part1": 108,
+   "part2": 105
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Claw",
+   "parent": 103
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Hand",
+   "parent": 103
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Wrist",
+   "parent": 109,
+   "part1": 105,
+   "part2": 109
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Grab",
+   "parent": 108,
+   "part1": 109,
+   "part2": 108
+  },
+  {
+   "class": "Model",
+   "name": "welded_together",
+   "parent": 61
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "Base",
+   "parent": 112
+  },
+  {
+   "class": "WeldConstraint",
+   "enabled": true,
+   "kind": "link",
+   "name": "Brace",
+   "parent": 113,
+   "part1": 113,
+   "part2": 115,
+   "rigid": true
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Hand",
+   "parent": 112
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Arm",
+   "parent": 112
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Shoulder",
+   "parent": 116,
+   "part1": 113,
+   "part2": 116
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Wrist",
+   "parent": 115,
+   "part1": 116,
+   "part2": 115
+  },
+  {
+   "class": "Model",
+   "name": "both_anchored",
+   "parent": 61
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "Base",
+   "parent": 119
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "Arm",
+   "parent": 119
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Shoulder",
+   "parent": 121,
+   "part1": 120,
+   "part2": 121
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Hand",
+   "parent": 119
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Wrist",
+   "parent": 123,
+   "part1": 121,
+   "part2": 123
+  },
+  {
+   "class": "Model",
+   "name": "same_name",
+   "parent": 61
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "Base",
+   "parent": 125
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Arm",
+   "parent": 125
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Shoulder",
+   "parent": 127,
+   "part1": 126,
+   "part2": 127
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Arm",
+   "parent": 125
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Wrist",
+   "parent": 129,
+   "part1": 127,
+   "part2": 129
+  },
+  {
+   "class": "Model",
+   "name": "not_connected",
+   "parent": 61
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "Base",
+   "parent": 131
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Arm",
+   "parent": 131
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Shoulder",
+   "parent": 133,
+   "part1": 132,
+   "part2": 133
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Hand",
+   "parent": 131
+  },
+  {
+   "class": "Model",
+   "name": "bone_misplaced",
+   "parent": 61
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "Base",
+   "parent": 136
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Arm",
+   "parent": 136
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Shoulder",
+   "parent": 138,
+   "part1": 137,
+   "part2": 138
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Hand",
+   "parent": 136
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Wrist",
+   "parent": 140,
+   "part1": 138,
+   "part2": 140
+  },
+  {
+   "class": "Folder",
+   "name": "Bones",
+   "parent": 140
+  },
+  {
+   "class": "Bone",
+   "kind": "bone",
+   "name": "Finger",
+   "parent": 142
+  },
+  {
+   "class": "Model",
+   "name": "wrong_parts",
+   "parent": 61
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "HumanoidRootPart",
+   "parent": 144
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LowerTorso",
+   "parent": 144
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Root",
+   "parent": 146,
+   "part1": 145,
+   "part2": 146
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "UpperTorso",
+   "parent": 144
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Waist",
+   "parent": 148,
+   "part1": 146,
+   "part2": 148
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Head",
+   "parent": 144
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Neck",
+   "parent": 150,
+   "part1": 148,
+   "part2": 150
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftUpperArm",
+   "parent": 144
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftShoulder",
+   "parent": 152,
+   "part1": 148,
+   "part2": 152
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftLowerArm",
+   "parent": 144
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftElbow",
+   "parent": 154,
+   "part1": 152,
+   "part2": 156
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightLowerArm",
+   "parent": 144
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftHand",
+   "parent": 144
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftWrist",
+   "parent": 157,
+   "part1": 154,
+   "part2": 157
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightUpperArm",
+   "parent": 144
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightShoulder",
+   "parent": 159,
+   "part1": 148,
+   "part2": 159
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightElbow",
+   "parent": 156,
+   "part1": 159,
+   "part2": 156
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightHand",
+   "parent": 144
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightWrist",
+   "parent": 162,
+   "part1": 156,
+   "part2": 162
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftUpperLeg",
+   "parent": 144
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftHip",
+   "parent": 164,
+   "part1": 146,
+   "part2": 164
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftLowerLeg",
+   "parent": 144
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftKnee",
+   "parent": 166,
+   "part1": 164,
+   "part2": 166
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftFoot",
+   "parent": 144
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftAnkle",
+   "parent": 168,
+   "part1": 166,
+   "part2": 168
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightUpperLeg",
+   "parent": 144
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightHip",
+   "parent": 170,
+   "part1": 146,
+   "part2": 170
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightLowerLeg",
+   "parent": 144
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightKnee",
+   "parent": 172,
+   "part1": 170,
+   "part2": 172
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightFoot",
+   "parent": 144
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightAnkle",
+   "parent": 174,
+   "part1": 172,
+   "part2": 174
+  },
+  {
+   "class": "Humanoid",
+   "kind": "controller",
+   "name": "Humanoid",
+   "parent": 144,
+   "rig_type": "R15"
+  },
+  {
+   "class": "Animator",
+   "kind": "animator",
+   "name": "Animator",
+   "parent": 176
+  },
+  {
+   "class": "Model",
+   "name": "root_has_parent",
+   "parent": 61
+  },
+  {
+   "anchored": true,
+   "class": "Part",
+   "kind": "part",
+   "name": "HumanoidRootPart",
+   "parent": 178
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LowerTorso",
+   "parent": 178
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Root",
+   "parent": 180,
+   "part1": 180,
+   "part2": 179
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "UpperTorso",
+   "parent": 178
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Waist",
+   "parent": 182,
+   "part1": 180,
+   "part2": 182
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Head",
+   "parent": 178
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "Neck",
+   "parent": 184,
+   "part1": 182,
+   "part2": 184
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftUpperArm",
+   "parent": 178
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftShoulder",
+   "parent": 186,
+   "part1": 182,
+   "part2": 186
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftLowerArm",
+   "parent": 178
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftElbow",
+   "parent": 188,
+   "part1": 186,
+   "part2": 188
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftHand",
+   "parent": 178
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftWrist",
+   "parent": 190,
+   "part1": 188,
+   "part2": 190
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightUpperArm",
+   "parent": 178
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightShoulder",
+   "parent": 192,
+   "part1": 182,
+   "part2": 192
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightLowerArm",
+   "parent": 178
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightElbow",
+   "parent": 194,
+   "part1": 192,
+   "part2": 194
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightHand",
+   "parent": 178
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightWrist",
+   "parent": 196,
+   "part1": 194,
+   "part2": 196
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftUpperLeg",
+   "parent": 178
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftHip",
+   "parent": 198,
+   "part1": 180,
+   "part2": 198
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftLowerLeg",
+   "parent": 178
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftKnee",
+   "parent": 200,
+   "part1": 198,
+   "part2": 200
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "LeftFoot",
+   "parent": 178
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "LeftAnkle",
+   "parent": 202,
+   "part1": 200,
+   "part2": 202
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightUpperLeg",
+   "parent": 178
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightHip",
+   "parent": 204,
+   "part1": 180,
+   "part2": 204
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightLowerLeg",
+   "parent": 178
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightKnee",
+   "parent": 206,
+   "part1": 204,
+   "part2": 206
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "RightFoot",
+   "parent": 178
+  },
+  {
+   "class": "Motor6D",
+   "enabled": true,
+   "kind": "joint",
+   "name": "RightAnkle",
+   "parent": 208,
+   "part1": 206,
+   "part2": 208
+  },
+  {
+   "class": "Humanoid",
+   "kind": "controller",
+   "name": "Humanoid",
+   "parent": 178,
+   "rig_type": "R15"
+  },
+  {
+   "class": "Animator",
+   "kind": "animator",
+   "name": "Animator",
+   "parent": 210
+  }
+ ],
+ "place_id": 0,
+ "place_name": "fixture-run-a.rbxlx",
+ "template": "inspect_rig/1"
+}

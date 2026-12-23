@@ -6,6 +6,7 @@ So far it holds:
 
 - `process::run`, in this folder's own crate: runs another program with a time limit and stops everything that program started.
 - `picture`, in the same crate: opens a PNG or JPEG all the way, and tells one flat colour from a picture that shows something.
+- `rig`, in the same crate: says what a rig's joints connect and which faults it has, from a plain list of its parts.
 - [`model-file/`](model-file/README.md): reads a `.glb` model file into plain data, and lists what Studio can't take (roadmap 2E).
 
 Layout and conventions: [decision 0004](../docs/decisions/0004-repo-layout-and-conventions.md).
@@ -45,6 +46,28 @@ The answer names the Studio, the place, `edit` or `play`, the camera's position 
 | `camera_not_back`, or `details.camera` `maybe_moved` beside any reason | BetterStudio couldn't confirm that it put the person's camera back. Tell them |
 
 Each capture adds two "Assistant" steps to that Studio's undo history, or three with a camera; they change nothing in the place. It shows whatever the 3D view does, and nothing removes old pictures, so look before you share one. Whether real Studio does all of this is checked by hand: [`LIVE_CAPTURE.md`](../adapters/studio/tests/LIVE_CAPTURE.md).
+
+### `rig.inspect`
+
+Lists every joint of a rig in the place open in Studio, and names what is wrong with it. It needs Studio, reads in one go, and takes at most 60 s; usually well under a second.
+
+```sh
+betterstudio tool run rig.inspect --input '{"studio_id":"<from studio.probe>","path":"Workspace.Dragon"}' --json
+```
+
+`path` names the model that holds the whole rig. The answer names the Studio and the place, and gives each joint's type (`Motor6D`, `Bone` or `AnimationConstraint`), what it moves (`child`) and against what (`parent`). `is_rig: false` with `not_a_rig` says plainly that something isn't one: `no_joints`, or `holds_rigs` for a folder or a model with several, whose rigs it names.
+
+| Fault | What is wrong |
+|---|---|
+| `missing_part`, `joined_to_itself`, `part_outside` | The joint names no part on a side, the same part twice, or a part outside the inspected model |
+| `disabled`, `both_anchored`, `welded_together` | The joint can't move anything: it is off, both its parts are anchored, or a weld holds them |
+| `duplicate_joint`, `two_parents`, `loop` | Joints compete for the same parts, or go round in a circle |
+| `not_connected` | Parts that nothing joins to the rest, and that aren't anchored: they fall off |
+| `same_name` | An animation finds what to move by name, and these share one |
+| `wrong_parts`, `root_has_parent` | An R6 or R15 character whose joints connect the wrong body parts, or move its `HumanoidRootPart` |
+| `bone_misplaced` | A bone in neither a part nor another bone |
+
+It always reads the place as it is edited, also during a playtest (with a warning), so a character that is only there while playing isn't found. It doesn't judge where joints sit, how a mesh is skinned, or animations. It can't see a joint that is kept outside the inspected model, so parts held only by one are called `not_connected`. It reads at most 20,000 instances: name the rig, not the whole map. Each run adds one "Assistant" step to Studio's undo history. Whether real Studio does all of this is checked by hand: [`LIVE_RIG.md`](../adapters/studio/tests/LIVE_RIG.md).
 
 ## What a tool says about itself
 
@@ -133,4 +156,4 @@ If the computer doesn't confirm within 4 s that all of it is gone, the result sa
 
 ## Tests
 
-`cargo test -p betterstudio-toolkit --locked` stops a program that ignores a polite stop and has started a second one (`tests/support/stubborn.rs`). `core/src/tools/tests.rs` covers the checks and saved answers, and `sdk/cli/tests/tools.rs` a tool from both front doors on a real daemon. `studio.capture` is tested against a stand-in for Studio, in `core/tests/studio_capture.rs` and `adapters/studio/tests/adapter/capture.rs`.
+`cargo test -p betterstudio-toolkit --locked` stops a program that ignores a polite stop and has started a second one (`tests/support/stubborn.rs`). `core/src/tools/tests.rs` covers the checks and saved answers, and `sdk/cli/tests/tools.rs` a tool from both front doors on a real daemon. `studio.capture` is tested against a stand-in for Studio, in `core/tests/studio_capture.rs` and `adapters/studio/tests/adapter/capture.rs`. `rig.inspect` is tested on the [test rigs](../fixtures/rigs/README.md) in `src/rig/tests.rs`, and against the same stand-in in `core/tests/rig_inspect.rs` and `adapters/studio/tests/adapter/rig.rs`.

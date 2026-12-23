@@ -620,7 +620,7 @@ impl StudioAdapter {
     }
 }
 
-fn about(studio_id: &str) -> ReplyContext<'_> {
+pub(crate) fn about(studio_id: &str) -> ReplyContext<'_> {
     ReplyContext {
         studio_id: Some(studio_id),
         path: None,
@@ -628,7 +628,7 @@ fn about(studio_id: &str) -> ReplyContext<'_> {
 }
 
 /// Ends once `stopped` says so.
-async fn until(stopped: &impl Fn() -> bool) {
+pub(crate) async fn until(stopped: &impl Fn() -> bool) {
     while !stopped() {
         tokio::time::sleep(LOOK).await;
     }

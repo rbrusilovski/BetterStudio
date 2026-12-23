@@ -154,7 +154,8 @@
 //! pressed once nobody has asked for a stop for 600 ms).
 //!
 //! **Pictures** (roadmap 2A): `screen_capture`, the capture template and the view's camera are in
-//! `fake_capture.rs`, with their `capture=<what>` options.
+//! `fake_capture.rs`, with their `capture=<what>` options. The inspect_rig template is answered in
+//! `fake_rig.rs`, with its `rig=<what>` options.
 //!
 //! Without a write scenario, the write template is emulated: a step whose baseline differs from
 //! the fake's world is a conflict (as the template's step 2; a `Vector3`, `Color3` or `CFrame`
@@ -169,6 +170,7 @@
 compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
 
 mod fake_capture;
+mod fake_rig;
 
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
@@ -1499,6 +1501,9 @@ impl Fake {
         if first.contains("betterstudio:set_properties") {
             return self.set_properties(code);
         }
+        if first.contains("betterstudio:inspect_rig") {
+            return self.inspect_rig(code);
+        }
         (
             true,
             "The fake server doesn't run Luau; only the adapter's templates get an answer".into(),
@@ -1879,6 +1884,8 @@ struct Options {
     playtest: Vec<String>,
     /// `capture=<what>` (roadmap 2A, see `fake_capture.rs`).
     capture: Vec<String>,
+    /// `rig=<what>` (roadmap 2A, see `fake_rig.rs`).
+    rig: Vec<String>,
     /// `place=<name>` (roadmap 1.9).
     place: Option<String>,
     /// `marker=<text>` (roadmap 1.9).
@@ -2020,6 +2027,8 @@ impl Options {
                 options.playtest.push(what.to_string());
             } else if let Some(what) = part.strip_prefix("capture=") {
                 options.capture.push(what.to_string());
+            } else if let Some(what) = part.strip_prefix("rig=") {
+                options.rig.push(what.to_string());
             } else if let Some(name) = part.strip_prefix("place=") {
                 options.place = Some(name.to_string());
             } else if let Some(text) = part.strip_prefix("marker=") {

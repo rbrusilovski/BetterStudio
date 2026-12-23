@@ -1,0 +1,108 @@
+//! `rig.inspect`: lists the joints of a rig in the open place and names what is wrong with it. The
+//! Studio side is `betterstudio_adapter_studio::rig`, and what makes a fault is in
+//! `betterstudio_toolkit::rig`.
+
+use betterstudio_adapter_studio::capture::Place;
+use betterstudio_adapter_studio::rig::{RigRead, RigRequest};
+use betterstudio_protocol::{DurationClass, OperationError};
+use betterstudio_toolkit::rig::Rig;
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use super::{STUDIO, STUDIO_ID_BYTES, Tool, ToolInfo, ToolRun, check_text};
+
+/// The longest path it takes, in bytes: `studio.read`'s.
+const PATH_BYTES: usize = 1024;
+
+/// The tool.
+#[derive(Debug, Clone, Copy)]
+pub struct RigInspect;
+
+/// What `rig.inspect` returns.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct RigAnswer {
+    /// The Studio it was read in.
+    pub studio_id: String,
+    /// Studio's build.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub studio_build: Option<String>,
+    /// The open place.
+    pub place: Place,
+    /// The inspected instance's full path, as Studio spells it. The place's own words, so data.
+    pub path: String,
+    /// Its class.
+    pub class_name: String,
+    /// When it was read, as RFC 3339 in UTC, by this computer's clock.
+    pub read_at: String,
+    /// What it is made of and what is wrong with it.
+    #[serde(flatten)]
+    pub rig: Rig,
+}
+
+impl Tool for RigInspect {
+    type Input = RigRequest;
+    type Output = RigAnswer;
+
+    fn info(&self) -> ToolInfo {
+        ToolInfo {
+            name: "rig.inspect",
+            version: 1,
+            // Short: MCP clients cut the text that holds every tool's. The output schema and
+            // `toolkit/README.md` say the rest.
+            description: "Lists the joints of a rig in the open place (Motor6D, Bone, \
+                          AnimationConstraint) with what each connects, and names what is wrong \
+                          with them, or says it isn't a rig. Reads the place as edited, also \
+                          during a playtest.",
+            duration: DurationClass::Seconds,
+            cost: "One execute_luau call, in turn behind that Studio's live edits.",
+            needs: &[(
+                STUDIO,
+                "Roblox Studio with the place open and its MCP server on.",
+            )],
+            changes: &[(
+                "undo_waypoints",
+                "One step in Studio's undo history, which changes nothing.",
+            )],
+            time_seconds: 60,
+            file_bytes: None,
+        }
+    }
+
+    fn check(&self, input: &RigRequest) -> Result<(), OperationError> {
+        check_text("studio_id", &input.studio_id, STUDIO_ID_BYTES)?;
+        check_text("path", &input.path, PATH_BYTES)
+    }
+
+    fn run(&self, run: &ToolRun<'_>, input: RigRequest) -> Result<RigAnswer, OperationError> {
+        let read = read(run, &input).map_err(|error| match run.check_time() {
+            Err(end) => end,
+            Ok(()) => error,
+        })?;
+        if read.in_playtest {
+            run.warn(
+                "A playtest is running. This is the rig in the place as it is edited, not in the \
+                 running game.",
+            );
+        }
+        Ok(RigAnswer {
+            studio_id: input.studio_id,
+            studio_build: read.studio_build,
+            place: read.place,
+            path: read.path,
+            class_name: read.class_name,
+            read_at: read.read_at,
+            rig: read.rig,
+        })
+    }
+}
+
+fn read(run: &ToolRun<'_>, input: &RigRequest) -> Result<RigRead, OperationError> {
+    let ctx = run.ctx();
+    let turn = ctx.edit_turn(&input.studio_id)?;
+    if let Some(waited) = turn.warning() {
+        run.warn(&waited.message);
+    }
+    let host = ctx.daemon().studio();
+    let stopped = || run.check_time().is_err();
+    host.run(host.adapter().inspect_rig(input, &stopped))?
+}

@@ -550,6 +550,13 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             "{got}"
         );
 
+        let input = json!({ "studio_id": "<studio-id-1>", "path": "" });
+        let case = Case::new("rig.inspect", input);
+        let got = sides
+            .compare(&case, false, "a rig without a path", &mut compared)
+            .await;
+        assert_eq!(got["errors"][0]["details"]["field"], "path", "{got}");
+
         compared.insert("daemon.operations".to_string());
         compared.insert("studio.set_properties".to_string());
 
