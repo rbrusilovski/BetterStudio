@@ -54,7 +54,7 @@ repo, named for the OS and date.
 | Variable | Needed | What it does |
 |---|---|---|
 | `BETTERSTUDIO_EVIDENCE_DIR` | yes | Where each test writes `<test>.json`. The tests fail without it. |
-| `BETTERSTUDIO_LIVE_STUDIO_ID` | only with several Studio windows | The `studio_id` of the window holding the copy. Without it the tests pick the only window whose place is named `fixture-run-*`. |
+| `BETTERSTUDIO_LIVE_STUDIO_ID` | only with several Studio windows | The `studio_id` of the window holding the copy. Without it the tests pick the only window whose place is named `fixture-run-*`. How to get it is below. |
 | `BETTERSTUDIO_LIVE_WAIT_SECONDS` | no | How long a hands-on step waits for you (default 60; `live_atomicity` waits up to twice this for your edit). |
 | `BETTERSTUDIO_LIVE_OFFLINE` | only for `live_offline` | Set to `1` once the network is off (step 5). |
 | `BETTERSTUDIO_STUDIO_MCP` | **no: leave it unset** | Replaces the launch command. The Windows run must use the default `cmd.exe /c %LOCALAPPDATA%\Roblox\mcp.bat` (stage 6.3), and the macOS run the default `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP`. |
@@ -72,6 +72,18 @@ Windows PowerShell:
 $env:BETTERSTUDIO_EVIDENCE_DIR = "$env:TEMP\bs-evidence\windows-$(Get-Date -Format yyyy-MM-dd)"
 Remove-Item Env:BETTERSTUDIO_STUDIO_MCP -ErrorAction SilentlyContinue
 ```
+
+Only with several Studio windows, to get the `studio_id`, on both systems: install the program from
+the repo root with `cargo install --path sdk/cli --locked`. Then run this in an empty folder outside
+the repo:
+
+```sh
+betterstudio connect --init
+betterstudio op run studio.probe --json
+betterstudio daemon stop
+```
+
+`op run` needs a running daemon and a folder set up for BetterStudio. `connect --init` sees to both.
 
 ## 4. Run the live tests
 
@@ -183,7 +195,9 @@ a second run of `live_import` on the same copy fails, because the first left a m
    during a playtest is refused. It leaves one model in Workspace, `BS import left`.
    If it says that Studio couldn't make a part "at its size", keep the two sizes it gives. Nobody knows
    yet whether Studio's size of a mesh counts a corner that only a triangle with no area uses.
-2. Look at `BS import left`, a crate with a label. Does it look right?
+2. Look at `BS import left`, a crate with a label. Does it look right? Every import is built at
+   0, 0, 0, which is inside the fixture's spawn pad, so you can't see it there. Move it aside with
+   the Move tool to look, then press Undo until it is back.
 3. Build one with the real program, which the script doesn't do: it calls the inside of BetterStudio
    directly, without the command line, the daemon and the edit turn. If `daemon stop` says that no
    daemon runs, go on. macOS, from the repo root:
@@ -210,10 +224,12 @@ a second run of `live_import` on the same copy fails, because the first left a m
    ```
 
    The answer must say `verified`.
-4. Press Play and wait 10 seconds. Is `Sitting color` there, with its colors? Walk into it: does it
-   stop you? Press Stop.
-5. Run the last command of step 3 again with `"@maps.json"`. Look at `Sitting maps` in Edit, then press
-   Undo once (Cmd+Z or Ctrl+Z). All of it must go, and `Sitting color` must stay.
+4. Move `Sitting color` out of the spawn pad, onto the ground beside it. Press Play and wait 10
+   seconds. Is it there, with its colors? Walk into it: does it stop you? Press Stop, then press Undo
+   until it is back.
+5. Run the last command of step 3 again with `"@maps.json"`. Move `Sitting maps` aside to look at it in
+   Edit, and press Undo until it is back at 0, 0, 0. Then press Undo once more (Cmd+Z or Ctrl+Z). All
+   of it must go, and `Sitting color` must stay.
 6. Save the copy (File > Save), close it and open it again. This is the one time you save it, and it is
    your own copy. If you set `BETTERSTUDIO_LIVE_STUDIO_ID`, clear it: the ID is probably new. Then run,
    from the repo root:
@@ -227,8 +243,10 @@ a second run of `live_import` on the same copy fails, because the first left a m
 Send back yes or no for the looks in 2, 4 and 5, with what the terminal showed.
 
 The files are `live_import.json` (its `wrong` lists every problem) and `live_import_reopened.json`.
-Some parts of `multi_material_prop` are flat plates. If the only problem is `solid` on such a part, a
-ray doesn't hit a flat mesh in Studio: send that back as a finding.
+`Crate_Label` of `multi_material_prop` is exactly flat, and Studio 0.751 on macOS gave it no hull. So
+for `BS import multi_material_prop Hull` the script expects one difference, `solid` on that part, and
+lists anything else in `wrong`, also a label that is solid after all. That was seen once; nobody has
+tried it on Windows yet.
 
 ## 7. Clean up and send back
 

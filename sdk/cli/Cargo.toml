@@ -25,6 +25,8 @@ betterstudio-sdk = { path = ".." }
 # --folder`, which only a person may run, so no session has it.
 betterstudio-skill-package = { path = "../../toolkit/skill-package" }
 betterstudio-skill-store = { path = "../../toolkit/skill-store" }
+# Where the person's choice of Blender is kept, and how a Blender says its version (`blender use`).
+betterstudio-toolkit = { path = "../../toolkit" }
 clap.workspace = true
 # `betterstudio mcp` (decision 0008 rule 12): an MCP server over stdio only. No `macros`: the tools
 # are built at run time from `daemon.operations`.

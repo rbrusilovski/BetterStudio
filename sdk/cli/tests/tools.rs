@@ -13,6 +13,7 @@ use betterstudio_core::tools::test_tool::{
 };
 use betterstudio_protocol::AccessLevel;
 use betterstudio_protocol::digest::sha256_hex;
+use betterstudio_toolkit::blender::{choice_file, write_choice};
 use serde_json::{Value, json};
 use support::*;
 use tempfile::TempDir;
@@ -152,6 +153,7 @@ fn tools_are_listed_and_described_on_both_sides() {
     let tools_only = [
         "asset.check",
         "asset.import",
+        "mesh.inspect",
         "rig.inspect",
         "studio.capture",
         "test.tool",
@@ -209,6 +211,67 @@ fn tools_are_listed_and_described_on_both_sides() {
         assert_eq!(structured(&result), described);
         mcp.close().await;
     });
+}
+
+/// Without a Blender, `mesh.inspect` says so on both sides, and other tools work. The rest of it is
+/// tested in `core/tests/mesh_inspect.rs`.
+#[test]
+fn mesh_inspect_says_what_to_do_without_a_blender() {
+    let mut world = World::new();
+    // A home where the person chose a Blender that is gone, so one that is installed doesn't count.
+    let home = tempfile::tempdir().unwrap();
+    let gone = home.path().join("gone");
+    write_choice(&choice_file(home.path()), &gone).unwrap();
+    for name in ["HOME", "USERPROFILE"] {
+        world.env.set(name, home.path());
+    }
+    let _daemon = Foreground::start(&world.env);
+    std::fs::write(world.project.path().join("a.blend"), "BLENDER").unwrap();
+    let folder = world.project.path().to_str().unwrap();
+    let input = json!({ "file": "a.blend" });
+    let text = input.to_string();
+    let args = [
+        "tool",
+        "run",
+        "mesh.inspect",
+        "--project",
+        folder,
+        "--input",
+        &text,
+        "--json",
+    ];
+    let run = world.env.cli(&args);
+    assert_eq!(run.code, 7, "{run:?}");
+    let given = run.json();
+    assert_eq!(ending(&given), "refused");
+    let message = given["errors"][0]["message"].as_str().unwrap();
+    assert!(message.contains("betterstudio blender use"), "{message}");
+    assert_eq!(world.run(&json!({ "mode": "say", "letters": 1 })).code, 0);
+    runtime().block_on(async {
+        let mcp = world.env.mcp(world.project.path(), &[]).await;
+        let call = json!({ "operation": "mesh.inspect", "input": input });
+        assert_eq!(structured(&mcp.call("tools", call).await), given);
+        mcp.close().await;
+    });
+}
+
+/// Which Blender runs is the person's choice, so the command that sets it needs a terminal, and
+/// nothing is started or written without one.
+#[test]
+fn only_a_person_in_a_terminal_chooses_the_blender() {
+    let mut env = Env::new();
+    let home = tempfile::tempdir().unwrap();
+    for name in ["HOME", "USERPROFILE"] {
+        env.set(name, home.path());
+    }
+    let program = env!("CARGO_BIN_EXE_betterstudio-cli-stubborn");
+    for more in [&[][..], &["--json"]] {
+        let run = env.cli(&[&["blender", "use", program], more].concat());
+        assert_eq!(run.code, 2, "{run:?}");
+        let said = format!("{}{}", run.stdout, run.stderr);
+        assert!(said.contains("only works in a terminal"), "{said}");
+    }
+    assert!(!choice_file(home.path()).exists());
 }
 
 #[test]
@@ -549,6 +612,7 @@ fn the_shipped_tools_are_on_both_sides() {
     let _daemon = Foreground::start(&env);
     let list = env.cli(&["tool", "list"]);
     assert_eq!(list.code, 0, "{list:?}");
+    assert!(list.stdout.contains("mesh.inspect v1"), "{list:?}");
     assert!(list.stdout.contains("studio.capture v1"), "{list:?}");
     assert!(list.stdout.contains("rig.inspect v1"), "{list:?}");
     assert!(!list.stdout.contains("test.tool"), "{list:?}");
@@ -561,6 +625,7 @@ fn the_shipped_tools_are_on_both_sides() {
         let listed = mcp.tools().await;
         let tools = listed.iter().find(|t| t.name == "tools").expect("tools");
         let said = tools.description.as_ref().unwrap();
+        assert!(said.contains("mesh.inspect (version 1)"), "{said}");
         assert!(said.contains("studio.capture (version 1)"), "{said}");
         mcp.close().await;
     });

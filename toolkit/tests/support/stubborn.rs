@@ -14,6 +14,9 @@
 //!   and add a byte to the file each time; it exits itself after `ms`. So at any instant something
 //!   is just starting something else.
 //! - `big <pids file>`: as `hang`, with many threads and much memory, so it takes a while to die.
+//! - `eat`: uses more and more memory, up to 2 GB, and then hangs.
+//! - `eat-some <n>`: uses `n` MB, keeps them for three seconds, and exits.
+//! - `eat-second`: starts a second program that does.
 //! - `env`: writes the names of its environment variables, one on each line, and then its folder.
 //!
 //! Whatever happens, no copy lives longer than a minute, so a failing test leaves nothing behind.
@@ -53,6 +56,27 @@ fn main() {
             std::thread::sleep(Duration::from_millis(500));
             start_second(arg(1));
             hang();
+        }
+        "eat" => {
+            let mut eaten = Vec::new();
+            for _ in 0..200 {
+                eaten.push(vec![1u8; 10 << 20]);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::hint::black_box(&eaten);
+            hang();
+        }
+        "eat-some" => {
+            let mut eaten = Vec::new();
+            for _ in 0..arg(1).parse().expect("a number") {
+                eaten.push(vec![1u8; 1 << 20]);
+            }
+            std::thread::sleep(Duration::from_secs(3));
+            std::hint::black_box(&eaten);
+        }
+        "eat-second" => {
+            let program = std::env::current_exe().unwrap();
+            let _ = Command::new(program).arg("eat").status();
         }
         "leave" => {
             start_second(arg(1));

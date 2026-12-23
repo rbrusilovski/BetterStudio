@@ -27,7 +27,8 @@ betterstudio-toolkit = { path = "../toolkit" }
 betterstudio-verification = { path = "../verification" }
 schemars.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# `raw_value`: a tool's answer that is JSON already is given as it is.
+serde_json = { workspace = true, features = ["raw_value"] }
 # Names the field in which a tool's input doesn't fit.
 serde_path_to_error.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
@@ -47,11 +48,12 @@ windows-sys = { workspace = true, features = [
 # Test-only (spec §24): builds the fake Studio MCP server below. The dev-dependency on this
 # crate turns it on for this crate's own tests, so `cargo build`, `cargo install` and every
 # shipped (release) build leave out the fake and both adapters' test hooks. The filesystem
-# adapter's write failpoints and the Studio adapter's `test_support` module are turned on here,
-# because this crate's tests use both, so `cargo test -p betterstudio-core` builds on its own.
+# adapter's write failpoints, the Studio adapter's `test_support` module and the toolkit's
+# `blend::made` are turned on here, because this crate's tests use them, so `cargo test -p betterstudio-core` builds on its own.
 test-support = [
     "betterstudio-adapter-filesystem/test-support",
     "betterstudio-adapter-studio/test-support",
+    "betterstudio-toolkit/test-support",
     "betterstudio-skill-store/test-support",
 ]
 
@@ -75,6 +77,15 @@ tempfile.workspace = true
 [[bin]]
 name = "betterstudio-core-fake-studio-mcp"
 path = "../adapters/studio/tests/support/fake_studio_mcp.rs"
+required-features = ["test-support"]
+test = false
+bench = false
+doc = false
+
+# Test-only, as the fake above: a stand-in for Blender, for `mesh.inspect`'s tests.
+[[bin]]
+name = "betterstudio-core-fake-blender"
+path = "tests/support/fake_blender.rs"
 required-features = ["test-support"]
 test = false
 bench = false

@@ -216,6 +216,14 @@ impl ProjectRoots {
         &self.roots[0].canonical
     }
 
+    /// A checked path as [`ProjectRoots::resolve`] takes it. With its links resolved it may not be
+    /// one: a mapped drive on Windows becomes the share behind it, which is refused as a spelling.
+    pub fn spelled(&self, path: &ScopedPath) -> String {
+        let mut spelled = self.roots[path.root].given.clone();
+        spelled.extend(&path.relative);
+        display_path(&spelled)
+    }
+
     /// Every root, project folder first, with links resolved.
     pub fn folders(&self) -> impl Iterator<Item = &Path> {
         self.roots.iter().map(|root| root.canonical.as_path())
@@ -761,6 +769,27 @@ pub fn display_path(path: &Path) -> String {
 pub(crate) mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_on_a_mapped_drive_has_a_spelling_that_is_taken() {
+        let roots = ProjectRoots {
+            roots: vec![Root {
+                given: r"Z:\game".into(),
+                canonical: r"\\?\UNC\server\share\game".into(),
+            }],
+        };
+        let path = ScopedPath {
+            root: 0,
+            path: r"\\?\UNC\server\share\game\art\a.blend".into(),
+            relative: r"art\a.blend".into(),
+        };
+        let resolved = display_path(path.path());
+        assert!(windows_rules::check(&resolved).is_err(), "{resolved}");
+        let spelled = roots.spelled(&path);
+        assert_eq!(spelled, r"Z:\game\art\a.blend");
+        assert_eq!(windows_rules::check(&spelled), Ok(()));
+    }
 
     /// A project `game` with an extra root `shared` beside it, and a folder `outside` that is in
     /// neither:

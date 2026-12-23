@@ -30,6 +30,7 @@ use crate::ops::NoInput;
 use crate::permissions::FILE_KIND;
 use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
 use crate::tools::STUDIO;
+use crate::tools::blender::{self, BLENDER};
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add(SkillsList);
@@ -60,7 +61,10 @@ fn needs() -> BTreeMap<String, Option<String>> {
                 .into(),
         ),
     };
-    BTreeMap::from([(STUDIO.into(), studio)])
+    BTreeMap::from([
+        (STUDIO.into(), studio),
+        (BLENDER.0.into(), blender::missing()),
+    ])
 }
 
 /// Whether the file that starts Studio's server is there. On Windows it is a script that `cmd.exe`
@@ -764,7 +768,7 @@ mod tests {
     #[test]
     fn every_need_of_a_tool_can_be_looked_for() {
         let known: std::collections::BTreeSet<String> = needs().into_keys().collect();
-        for descriptor in Registry::builtin().list() {
+        for descriptor in crate::daemon::registry().list() {
             for need in descriptor.tool.into_iter().flat_map(|facts| facts.needs) {
                 assert!(known.contains(&need.name), "{}", need.name);
             }

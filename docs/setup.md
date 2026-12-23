@@ -42,6 +42,16 @@ This builds the `betterstudio` command and puts it in Cargo's bin folder (`~/.ca
 
 Then set up a game folder with `betterstudio connect` in it (it asks before writing `.betterstudio/` and asks which Studio to use).
 
+## Blender
+
+Only the tools that read `.blend` files need it. Install Blender 5.2 or later from [blender.org](https://www.blender.org/download/). BetterStudio finds it in the usual place: `C:\Program Files\Blender Foundation\` on Windows, `/Applications` on macOS. If yours is somewhere else, or you have several and want a certain one, choose it once, in a terminal:
+
+```sh
+betterstudio blender use "<path to the Blender program or app>"
+```
+
+[`toolkit/README.md`](../toolkit/README.md) says how Blender is chosen and run.
+
 ## Get the Roblox knowledge
 
 ```sh

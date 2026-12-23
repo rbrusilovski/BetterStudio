@@ -789,7 +789,8 @@ mod tests {
                 let (_, rest) = rest.split_once("[[skills]]").unwrap();
                 before.replace("[\"studio.read\"]", "[]") + "[[skills]]" + rest
             }
-            _ => text.replace("studio.read", "_studio.read_"),
+            _ => (text.replace("studio.read", "_studio.read_"))
+                .replace("mesh.inspect", "_mesh.inspect_"),
         });
         let text = text.replace("\n# ", " ");
         let none = format!("{MENTIONS}: none found by exact name");

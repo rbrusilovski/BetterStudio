@@ -560,6 +560,73 @@ fn one_run_too_many_is_refused_until_another_ends() {
 }
 
 #[test]
+fn runs_that_never_end_only_hold_up_their_own_project() {
+    let runs = Runs::default();
+    let [stuck, other] = ["prj_1", "prj_2"].map(|id| ProjectId::parse(id).unwrap());
+    let now = Instant::now();
+    let past = now - Duration::from_secs(u64::from(STOP_SECONDS) + 1);
+    let refusal = |project, ends| {
+        let refused = runs.take(project, ends, &Stop::default()).err()?;
+        assert!(refused.retriable);
+        Some(refused.details.unwrap()["reason"].clone())
+    };
+    let mut places: Vec<_> = (0..MOST_STUCK)
+        .map(|_| runs.take(&stuck, past, &Stop::default()).unwrap())
+        .collect();
+    assert_eq!(refusal(&stuck, now), Some(json!("runs_never_ended")));
+    // The other project still has all the places.
+    let taken: Vec<_> = (0..MOST_RUNS)
+        .map(|_| runs.take(&other, now, &Stop::default()).unwrap())
+        .collect();
+    assert_eq!(refusal(&other, now), Some(json!("too_many_runs")));
+    drop(taken);
+    places.pop();
+    assert_eq!(refusal(&stuck, now), None);
+}
+
+/// Trying again only helps if other tools had a part in it.
+#[test]
+fn a_program_that_is_too_much_by_itself_isnt_told_to_try_again() {
+    let found = |over| too_much_even_alone(over, 8, 4).map(|(most, _)| most);
+    assert_eq!(found(Over::Own), Some(8));
+    assert_eq!(found(Over::Alone), Some(4));
+    assert_eq!(found(Over::Shared), None);
+}
+
+/// Then it needn't reach its time limit first.
+#[test]
+fn a_cancelled_run_that_goes_on_soon_holds_up_only_its_own_project() {
+    let [stuck, other] = ["prj_1", "prj_2"].map(|id| ProjectId::parse(id).unwrap());
+    let now = Instant::now();
+    let going = Going {
+        project: stuck.clone(),
+        ends: now + Duration::from_secs(120),
+        stop: Stop::default(),
+    };
+    let later = |seconds| Instant::now() + Duration::from_secs(seconds);
+    let given_up = u64::from(STOP_SECONDS);
+    assert!(!going.is_given_up(later(100)));
+    assert!(going.is_given_up(later(121 + given_up)));
+    going.stop.ask(CANCEL_REQUESTED);
+    // It is given a moment to stop.
+    assert!(!going.is_given_up(later(given_up - 1)));
+    assert!(going.is_given_up(later(given_up)));
+    // The run's own stop is the one that counts.
+    let runs = Runs::default();
+    let stop = Stop::default();
+    let _places: Vec<_> = (0..MOST_RUNS)
+        .map(|_| runs.take(&stuck, going.ends, &stop).unwrap())
+        .collect();
+    stop.ask(CANCEL_REQUESTED);
+    assert!(
+        runs.all()
+            .iter()
+            .all(|run| run.is_given_up(later(given_up)))
+    );
+    assert!(runs.take(&other, now, &stop).is_err(), "not yet");
+}
+
+#[test]
 fn a_tool_that_forgot_its_file_limit_breaks_without_a_crash() {
     let info = ToolInfo {
         file_bytes: None,
@@ -679,11 +746,15 @@ fn an_answer_is_given_whole_or_saved_whole() {
     // The same answer again is the same file, and a damaged one is replaced.
     let count = || std::fs::read_dir(&answers).unwrap().count();
     let before = count();
-    std::fs::write(world.dir.path().join(path), "damaged").unwrap();
-    let again = world.run(json!({ "letters": 1_000_000 }));
-    assert_eq!(&again.output.unwrap()["saved"], saved);
-    assert_eq!(count(), before);
-    assert_eq!(std::fs::read(world.dir.path().join(path)).unwrap(), bytes);
+    let mut as_long = bytes.clone();
+    as_long[500_000] ^= 1;
+    for damaged in [&b"damaged"[..], &as_long] {
+        std::fs::write(world.dir.path().join(path), damaged).unwrap();
+        let again = world.run(json!({ "letters": 1_000_000 }));
+        assert_eq!(&again.output.unwrap()["saved"], saved);
+        assert_eq!(count(), before);
+        assert!(std::fs::read(world.dir.path().join(path)).unwrap() == bytes);
+    }
 }
 
 #[test]

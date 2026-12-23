@@ -10,6 +10,12 @@ publish.workspace = true
 # Opens pictures (`picture`).
 image.workspace = true
 zune-jpeg.workspace = true
+# Unpack `.blend` files.
+flate2.workspace = true
+ruzstd.workspace = true
+serde_json.workspace = true
+# The private folder each Blender run gets, which goes when the run ends.
+tempfile.workspace = true
 # What an inspected rig is read from and described as (`rig`).
 schemars.workspace = true
 serde.workspace = true
@@ -18,24 +24,28 @@ serde.workspace = true
 # Signals to a whole process group, without `unsafe`.
 rustix.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# How much memory a program uses, and how much there is.
+libc.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 # Job objects, which hold a program and everything it starts.
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
 
 [features]
-# Test-only: builds the stubborn program below. Only this crate's dev-dependency turns it on.
+# Test-only: builds the stubborn program below, and `blend::made`, which puts `.blend` files together
+# by hand. Only this crate's dev-dependency and core's own test-only feature turn it on.
 test-support = []
 
 [dev-dependencies]
 # This crate itself, with its test-only feature on, for its own tests (see [features]).
 betterstudio-toolkit = { path = ".", features = ["test-support"] }
-serde_json.workspace = true
-tempfile.workspace = true
 
 # Test-only: a program that hangs, starts a second one, crashes or floods, as its test asks.
 [[bin]]
