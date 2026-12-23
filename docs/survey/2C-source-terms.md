@@ -31,7 +31,15 @@ APIs and Documentation, Creator Terms section 4.3:
 
 > … you may not access or use the APIs or Documentation except as set forth in these Creator Terms.
 
-"Documentation" includes "the documentation on Creator Hub". Section 4.4 lets an open source license replace these terms, but speaks only of software.
+"Documentation" includes "the documentation on Creator Hub".
+
+Open source software, User Terms section 9.5:
+
+> Some of the Services include software subject to separate open source license terms, and your use of those Services is subject to your compliance with those license terms, when applicable.
+
+> Open source software licenses constitute separate agreements with you so we encourage you to review them. To the limited extent the open source software license expressly supersedes these User Terms, the open source license instead sets forth your agreement with Roblox solely for the applicable open source software.
+
+Creator Terms section 4.4 says the same of software "required by or included in Roblox APIs", with "expressly supersedes these Creator Terms".
 
 Users' own posts, User Terms section 3.1:
 
@@ -68,23 +76,35 @@ Users' own posts, User Terms section 3.1:
 
     then links the [Limited Use License](https://github.com/Roblox/creator-docs/blob/main/content/en-us/resources/limited-use-license.md), which is "non-transferable, non-sublicensable, revocable" and only for use on Roblox. The battle-royale notice is on the index but covers the project, so it also covers `building-system`, `core-scripts`, `installation-and-setup`, `minimap-system`, `pickup-system`, `run-the-game` and `the-storm`.
   - The `education/` folder. Its [FAQ](https://github.com/Roblox/creator-docs/blob/main/content/en-us/education/resources/frequently-asked-questions-education.md) says the curriculum is under "a Creative Commons license to be used and adapted for the classroom" without naming which one.
+  - Not skipped: `tutorials/`, though `education/` links to it as curriculum. No page there names a license of its own, so the repository's applies.
   - The license pages themselves: `resources/limited-use-license.md` and `resources/builder-font-license.md`.
 
-### Why the GitHub license holds despite Roblox's Terms
+### Do GitHub's licenses hold beside Roblox's Terms?
 
-The same docs come two ways. On the website, only the Terms apply, and they are a no. In the repository, Roblox itself added an open license, and three things say it stands alone:
+This decides rows 1, 2 and 3a, and also 7 and 10, which are Roblox's too. We think they hold, but Roblox doesn't say so outright.
 
-- The license is given to anyone who receives the files, and it is "irrevocable". Section 2(a)(5)(a):
+**What Roblox does say.** Sections 9.5 and 4.4 let an open source license win only where it "expressly supersedes" the Terms, and only for software. Neither CC BY 4.0 nor MIT mentions Roblox's Terms, so we don't rely on that clause to make them win. We rely on the licenses standing beside the Terms, as follows.
 
-  > Every recipient of the Licensed Material automatically receives an offer from the Licensor to exercise the Licensed Rights under the terms and conditions of this Public License.
-- It says other agreements don't change it. Section 7(b):
+**Both kinds.** The Terms' limits are about content "on the Services" (9.2) and documentation Roblox makes available "to access the Services" (4.3). We take neither. We take the copy Roblox put on GitHub for anyone, with no Roblox account, under a license it chose. Section 3.4.1 asks two things of any use elsewhere:
 
-  > Any arrangements, understandings, or agreements regarding the Licensed Material not stated herein are separate from and independent of the terms and conditions of this Public License.
-- The Terms allow use elsewhere that is "expressly authorized by Roblox" (3.4.1), and an open license does that.
+- *(a) "expressly authorized by Roblox".* The license is that.
+- *(b) in line with its [Name and Logo Guidelines](https://en.help.roblox.com/hc/articles/115001708126)* (copy of 2026-12-20). These limit the name and logos, not docs text. They forbid commercial use of the name and implying endorsement. We take no logos, use the name only to say whose work it is, and the credit says "Not endorsed by Roblox". CC BY and MIT both require that credit. Naming or advertising the product with "Roblox" is a separate question this record doesn't answer.
 
-What is left: someone with a Roblox account has also agreed to the Terms, and no Roblox statement says which wins. We think the specific license Roblox put on these files does. That applies to rows 1, 2 and 3a, which the README's two licenses name.
+**Prose (rows 1 and 3a), CC BY 4.0.** It is given to everyone who receives the files, "irrevocable", and other agreements don't change it. Sections 2(a)(5)(a) and 7(b):
 
-- **The website**, [create.roblox.com/docs](https://create.roblox.com/docs), live: its footer has a Roblox copyright line and a link to the Terms above, and we found no open license there. Its `robots.txt` doesn't block the docs, and its [llms.txt](https://create.roblox.com/docs/llms.txt) guides AI agents. Neither says anything about storing or shipping.
+> Every recipient of the Licensed Material automatically receives an offer from the Licensor to exercise the Licensed Rights under the terms and conditions of this Public License.
+
+> Any arrangements, understandings, or agreements regarding the Licensed Material not stated herein are separate from and independent of the terms and conditions of this Public License.
+
+**Code (row 2) and the MIT repositories (rows 7 and 10).** Section 9.5 itself calls open source software licenses "separate agreements". MIT allows use "without restriction", and names the rights to:
+
+> use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software
+
+**What is left.** Sections 9.5 and 4.4 speak of software, so nothing in the Terms makes room for a license on prose. That makes rows 1 and 3a weaker than row 2. Someone with a Roblox account has also agreed to the Terms, and Roblox could argue they bind that person more tightly. A line from Roblox saying the repository's licenses apply whatever the Terms say would settle it.
+
+### The website
+
+[create.roblox.com/docs](https://create.roblox.com/docs), live: its footer has a Roblox copyright line and a link to the Terms above, and we found no open license there. Its `robots.txt` doesn't block the docs, and its [llms.txt](https://create.roblox.com/docs/llms.txt) guides AI agents. Neither says anything about storing or shipping.
 
 ## 3. Engine API reference
 
@@ -96,14 +116,14 @@ What is left: someone with a Roblox account has also agreed to the Terms, and no
 
 > We provide the generated YAML files in these directories so that you can view the source or use them in your own projects.
 
-- **3a, the written parts** (`summary`, `description`, `deprecation_message`) are prose, so CC BY 4.0 covers them.
-- **3b, the data fields** are neither prose nor code samples, so neither license clearly names them. The two sentences above allow use in our own projects. They don't mention redistributing or selling. By the stage's rule, unclear is a no. For a yes: the repository's `LICENSE` file sits at its root with no exception for these files, and Roblox invites their use. We found nothing that forbids shipping them except the Terms above.
+- **3a, the written text** (`summary`, `description`, `deprecation_message`) is prose, so CC BY 4.0 covers it. We also keep each class, member and enum name. The prose uses those names itself, and a summary has to say what it is about.
+- **3b, every other field**, `inherits` included, is neither prose nor code samples, so neither license clearly names it. The two sentences above allow use in our own projects. They don't mention redistributing or selling. That is also why credit C names no license. By the stage's rule, unclear is a no. For a yes: the repository's `LICENSE` file sits at its root with no exception for these files, and Roblox invites their use. We found nothing that forbids shipping them except the Terms above.
 
 What the files hold, checked across all 1,233 on 2026-12-23:
 
 - Class members have a type or return type, `tags`, `deprecation_message`, `security` and `capabilities`, and all but events have `thread_safety`. Datatype and library functions have no security field.
-- 642 entries are tagged `Deprecated`, and 210 of those have no message.
-- No class property has a default value.
+- Deprecation is spread over two fields. 432 entries have the `Deprecated` tag and a message. 210 have the tag only, and 111 of those say "deprecat…" in their text. 176 have a message only, and 59 of those just say "functionally equivalent" to another member. So 2D must check both fields.
+- No class property has a default value. A few datatype properties do.
 - No `.yaml` file has a Studio build. [`STUDIO_VERSION`](https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/STUDIO_VERSION) in the same folder does: `0.751.0.7511598` that day. It is one build for the whole folder. It isn't prose or code either, but a version number is a fact we can state.
 - `code_samples` lists IDs only, and the one we looked up isn't in the repository. 85 files have Luau code inside their descriptions, which row 2 covers.
 - [`Script.yaml`](https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Script.yaml) shows `Source` with security `None` and capability `PluginOrOpenCloud`.
@@ -178,9 +198,9 @@ License files, all live. Each has the full MIT text, starting:
 | 12 | [TabooHarmony/roblox-brain](https://github.com/TabooHarmony/roblox-brain/blob/main/LICENSE) | `Copyright (c) 2026 TabooHarmony` | MIT, matches |
 | 13 | [RobLe3/cc-blender-skill](https://github.com/RobLe3/cc-blender-skill/blob/main/LICENSE) | `Copyright (c) 2026 RobLe3` | MIT, matches |
 
-- **Folders.** Only the skill folders named in 0016 are in. Tests, evaluations and build files are out.
+- **Folders.** Only the skill folders named in 0016 are in, and inside them any `tests/` or `evals/` folder is out.
 - **Row 10** is one setup skill. Its `evals/` folder holds five Studio tool descriptions that Roblox published under MIT. Row 10 governs those five, not row 9, but they are outside the named folder, so 2D doesn't take them.
-- **Row 11 mixes in Roblox's material.** [`types/`](https://github.com/nonlooped/roblox-suite/blob/main/types/README.md) is luau-lsp's Roblox type file, a no under row 5, and is outside the named folders. Its [subscriptions page](https://github.com/nonlooped/roblox-suite/blob/main/roblox-gamepasses/references/subscriptions.md) follows Roblox's own [sample](https://github.com/Roblox/creator-docs/blob/main/content/en-us/production/monetization/subscriptions.md) closely, and other pages share lines too. So we take no code from row 11: the original is in row 2, with Roblox's credit.
+- **Row 11 mixes in Roblox's material.** [`types/`](https://github.com/nonlooped/roblox-suite/blob/main/types/README.md) is luau-lsp's Roblox type file, a no under row 5, and is outside the named folders. Its [subscriptions page](https://github.com/nonlooped/roblox-suite/blob/main/roblox-gamepasses/references/subscriptions.md) follows Roblox's own [sample](https://github.com/Roblox/creator-docs/blob/main/content/en-us/production/monetization/subscriptions.md) closely, and other pages share lines too. So we ship no code from row 11: the original is in row 2, with Roblox's credit.
 - **Rows 10, 12 and 13:** we compared their Markdown and scripts with the creator docs, line by line, and found no file with three or more long lines in common. That doesn't rule out reworded text or other sources.
 - Row 12 lists its sources at the top of each skill, and [`roblox-building`](https://github.com/TabooHarmony/roblox-brain/blob/main/skills/gameplay/roblox-building/SKILL.md) includes a forum post.
 
@@ -192,9 +212,19 @@ License files, all live. Each has the full MIT text, starting:
 
 We ran the tests and write the results, so no one else's license applies. This excludes Studio's own text (row 9). Whether a full class listing read out of Studio, for example with `ReflectionService`, is a finding or a copy of the API list is unclear, so it is a no.
 
+## Rules for 2D's importer
+
+1. Take `.md`, `.mdx`, `.yaml` and code files, plus `STUDIO_VERSION`. From the engine reference, keep only what row 3a covers unless the 3b exception is accepted.
+2. Skip any page that names its own license. A notice on an `index.md` covers its whole folder. Today's pages are listed under rows 1 and 2.
+3. Skip any `tests/` and `evals/` folder in rows 10 to 13.
+4. In rows 10 to 13, anything taken from another source follows that source's row for storing, shipping and credit. If that source is a no, the claim is only a lead to test.
+5. Before each import, compare the fingerprints below, and check that the three creator-docs README sentences quoted above are still there, word for word. If anything changed, stop and ask.
+6. In credit A, the title is the page's `title`, or `name` in the engine reference. Add no terms or locks to the CC BY parts.
+7. "Last change" for rows 1 and 2 is for the files we take. The folder also changed on 2026-12-22, in file types we skip.
+
 ## License fingerprints
 
-SHA-256 of each file as fetched from `raw.githubusercontent.com` on 2026-12-23. The creator-docs README also decides rows 1 to 3b. It changes often, so instead of a fingerprint, check that the three sentences quoted from it above are still there, word for word.
+SHA-256 of each file as fetched from `raw.githubusercontent.com` on 2026-12-23. The creator-docs README also decides rows 1 to 3b. It changes often, so use rule 5 instead of a fingerprint.
 
 | File | SHA-256 |
 |---|---|
