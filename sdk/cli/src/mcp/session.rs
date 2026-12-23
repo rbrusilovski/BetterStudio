@@ -21,13 +21,13 @@ use betterstudio_protocol::{
     AccessLevel, ErrorCode, IdempotencyKey, OperationDescriptor, OperationList, SideEffects, Status,
 };
 use betterstudio_sdk::client::{Client, ClientError, RawResult};
-use betterstudio_sdk::frontdoor::running::{Progress, call_tool};
+use betterstudio_sdk::frontdoor::running::{PROGRESS_EVERY, Progress, call_tool};
 use betterstudio_sdk::frontdoor::{FrontDoorError, Invocation, exit, read_timeout, readback};
 use rmcp::RoleServer;
 use rmcp::model::{Implementation, ProgressNotificationParam};
 use rmcp::service::RequestContext;
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{Mutex, MutexGuard, watch};
 
 use super::{note, tools};
 use crate::daemon::{address, ensure_session};
@@ -82,14 +82,44 @@ impl Waiter {
         }
     }
 
-    /// Tells the client that its tool still runs, if it asked to hear so. The number is the seconds
-    /// since its request came, which only ever goes up, as MCP asks. It has no total: how long the
-    /// tool will take isn't known, only how long it may.
+    /// The daemon connection, once the client's earlier calls are done with it, or `None` if the
+    /// request is cancelled before that. Until then the client hears that it waits.
+    pub async fn turn<'a>(&self, daemon: &'a Mutex<Daemon>) -> Option<MutexGuard<'a, Daemon>> {
+        let telling = async {
+            let mut seconds = 0;
+            loop {
+                tokio::time::sleep(PROGRESS_EVERY).await;
+                seconds += PROGRESS_EVERY.as_secs() as u32;
+                let waits = "the tool hasn't started: it waits for this client's earlier calls";
+                self.notify(seconds, format!("{waits}, {seconds} s so far"))
+                    .await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = self.cancelled() => None,
+            daemon = daemon.lock() => Some(daemon),
+            () = telling => unreachable!("it goes on until its turn comes"),
+        }
+    }
+
+    /// Tells the client that its tool still runs.
     async fn tell(&self, progress: Progress) {
+        let since = self.since.elapsed().as_secs() as u32;
+        let waited = since.saturating_sub(progress.seconds);
+        let mut message = progress.to_string();
+        if waited > 0 {
+            message.push_str(&format!(", after waiting {waited} s to start"));
+        }
+        self.notify(progress.seconds + waited, message).await;
+    }
+
+    /// Sends the client a message, if it asked to hear of progress. The number is the seconds since
+    /// its request came, which only ever goes up, as MCP asks. It has no total: how long the tool
+    /// will take isn't known, only how long it may.
+    async fn notify(&self, seconds: u32, message: String) {
         if let Some(token) = self.context.meta.get_progress_token() {
-            let seconds = self.since.elapsed().as_secs_f64().round();
-            let told =
-                ProgressNotificationParam::new(token, seconds).with_message(progress.to_string());
+            let told = ProgressNotificationParam::new(token, seconds.into()).with_message(message);
             // A client that can't be told is gone, which `cancelled` hears.
             let _ = self.context.peer.notify_progress(told).await;
         }

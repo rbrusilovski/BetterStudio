@@ -13,8 +13,9 @@
 //! read: a [`Cancel`](betterstudio_protocol::channel::Cancel), or the client going away, stops the
 //! tool (decision 0017). A line that isn't a valid request gets an
 //! `invalid_request` result and the connection stays open; a frame longer than the cap gets an
-//! `invalid_request` result naming `daemon.unreadable_request` and the connection closes. The
-//! session ends when the connection does.
+//! `invalid_request` result naming `daemon.unreadable_request` and the connection closes, as it
+//! does when more requests come during a tool's run than may wait. The session ends when the
+//! connection does.
 //!
 //! [`serve`] runs a bound [`Listener`] until the shutdown flag is set (`daemon.shutdown`, or the
 //! binary's Ctrl-C and SIGTERM handlers), then stops accepting, cancels every tool's run, lets
@@ -306,6 +307,8 @@ enum Peer {
 enum ReadError {
     /// The frame is longer than the cap; the connection must close.
     TooLong,
+    /// More requests came while a tool ran than may wait; the connection must close.
+    TooManyWaiting,
     /// The connection failed.
     Io,
 }
@@ -347,10 +350,13 @@ impl FrameReader {
     }
 }
 
+/// The most requests that may wait while a tool runs on their connection.
+const MOST_WAITING: usize = 1000;
+
 /// A request that waits for its turn.
 struct Waiting {
     frame: Vec<u8>,
-    /// Asked to stop once a `cancel` came after it.
+    /// Asked to stop once a `cancel` came after it, or the connection is over.
     stop: Stop,
 }
 
@@ -358,21 +364,26 @@ struct Waiting {
 struct Inbox {
     reader: FrameReader,
     waiting: VecDeque<Waiting>,
-    /// Why nothing more can be read, once that is so.
+    /// How many bytes `waiting` holds.
+    bytes: usize,
+    /// The [`Waiting::stop`] of every request since the last `cancel`: one for all of them, so that
+    /// a `cancel` costs the same however many wait.
+    stop: Stop,
+    /// Why nothing more is read, once that is so.
     ended: Option<Result<(), ReadError>>,
-    /// The most bytes kept waiting. Beyond that nothing is read until a request is taken out, so a
-    /// client can't fill the daemon's memory; a cancel or a closed connection behind so much isn't
-    /// seen until then.
-    most: usize,
+    /// The most bytes that may wait.
+    most_bytes: usize,
 }
 
 impl Inbox {
-    fn new(reader: FrameReader, most: usize) -> Self {
+    fn new(reader: FrameReader, most_bytes: usize) -> Self {
         Self {
             reader,
             waiting: VecDeque::new(),
+            bytes: 0,
+            stop: Stop::default(),
             ended: None,
-            most,
+            most_bytes,
         }
     }
 
@@ -384,45 +395,39 @@ impl Inbox {
     ) -> Result<Option<Waiting>, ReadError> {
         loop {
             if let Some(next) = self.waiting.pop_front() {
+                self.bytes -= next.frame.len();
                 return Ok(Some(next));
             }
             if let Some(ended) = self.ended.take() {
                 return ended.map(|()| None);
             }
-            self.read(stream, None).await;
+            self.read(stream).await;
         }
     }
 
-    /// Whether there may be more to read while a request runs.
-    fn open(&self) -> bool {
-        let kept: usize = self.waiting.iter().map(|next| next.frame.len()).sum();
-        self.ended.is_none() && kept <= self.most
-    }
-
-    /// Reads one frame while `running`, if any, runs, which it asks to stop if the frame is a
-    /// `cancel` or the client is gone. Cancel-safe.
-    async fn read<S: AsyncRead + Unpin>(&mut self, stream: &mut S, running: Option<&Stop>) {
+    /// Reads one frame. A `cancel` asks every request before it to stop, and so does the end of the
+    /// connection, since nobody is left to hear how they end. More requests than may wait end it
+    /// too: a `cancel` behind them could only be found by keeping them all. Cancel-safe.
+    async fn read<S: AsyncRead + Unpin>(&mut self, stream: &mut S) {
         match self.reader.next(stream).await {
             Ok(Some(frame)) if Cancel::is(&frame) => {
-                let waiting = self.waiting.iter().map(|next| &next.stop);
-                for sent_before in running.into_iter().chain(waiting) {
-                    sent_before.ask(CANCEL_REQUESTED);
+                std::mem::take(&mut self.stop).ask(CANCEL_REQUESTED);
+            }
+            Ok(Some(frame)) => {
+                let bytes = self.bytes + frame.len();
+                if self.waiting.len() == MOST_WAITING || bytes > self.most_bytes {
+                    self.ended = Some(Err(ReadError::TooManyWaiting));
+                } else {
+                    self.bytes = bytes;
+                    let stop = self.stop.clone();
+                    self.waiting.push_back(Waiting { frame, stop });
                 }
             }
-            Ok(Some(frame)) => self.waiting.push_back(Waiting {
-                frame,
-                stop: Stop::default(),
-            }),
             Ok(None) | Err(ReadError::Io) => self.ended = Some(Ok(())),
-            Err(ReadError::TooLong) => self.ended = Some(Err(ReadError::TooLong)),
+            Err(err) => self.ended = Some(Err(err)),
         }
-        self.stop_if_gone(running);
-    }
-
-    /// Nobody is left to hear how `running` ends.
-    fn stop_if_gone(&self, running: Option<&Stop>) {
-        if let (Some(running), Some(Ok(()))) = (running, &self.ended) {
-            running.ask(CANCEL_REQUESTED);
+        if self.ended.is_some() {
+            self.stop.ask(CANCEL_REQUESTED);
         }
     }
 }
@@ -441,7 +446,6 @@ async fn run_tool<S: AsyncRead + Unpin>(
 ) -> Result<OperationResult, tokio::task::JoinError> {
     let mut give_up = tokio::time::Instant::now() + call.deadline;
     let mut asked = false;
-    inbox.stop_if_gone(Some(stop));
     loop {
         if !asked && stop.asked().is_some() {
             asked = true;
@@ -453,7 +457,7 @@ async fn run_tool<S: AsyncRead + Unpin>(
             ran = &mut run => return ran,
             () = tokio::time::sleep_until(give_up) => return Ok(call.given_up(stop)),
             () = stopped(daemon_stop), if !asked => stop.ask(DAEMON_STOPPING),
-            () = inbox.read(stream, Some(stop)), if inbox.open() => {}
+            () = inbox.read(stream), if inbox.ended.is_none() => {}
         }
     }
 }
@@ -517,7 +521,7 @@ async fn connection<S>(
     };
     let frame = match first {
         Ok(Some(frame)) => frame,
-        Ok(None) | Err(ReadError::Io) => return,
+        Ok(None) | Err(ReadError::Io | ReadError::TooManyWaiting) => return,
         Err(ReadError::TooLong) => {
             let refusal = refused(error(
                 ErrorCode::InvalidRequest,
@@ -659,15 +663,21 @@ async fn connection<S>(
                 }
             }
             Ok(None) | Err(ReadError::Io) => return,
-            Err(ReadError::TooLong) => {
-                let result = dispatch::unreadable_request(
-                    ErrorCode::InvalidRequest,
-                    &format!(
-                        "a frame is longer than {} bytes; the connection closes because the \
-                         next frame's start can't be found",
-                        options.max_frame_bytes
-                    ),
-                );
+            Err(err @ (ReadError::TooLong | ReadError::TooManyWaiting)) => {
+                let most = options.max_frame_bytes;
+                let why = if matches!(err, ReadError::TooLong) {
+                    format!(
+                        "a frame is longer than {most} bytes; the connection closes because the \
+                         next frame's start can't be found"
+                    )
+                } else {
+                    format!(
+                        "more than {MOST_WAITING} requests or {most} bytes came while a tool ran; \
+                         the tool was cancelled, and the connection closes because the rest wasn't \
+                         read"
+                    )
+                };
+                let result = dispatch::unreadable_request(ErrorCode::InvalidRequest, &why);
                 drop(peer);
                 write_last(stream, &result).await;
                 return;

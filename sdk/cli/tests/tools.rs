@@ -120,7 +120,7 @@ fn ending(given: &Value) -> &'static str {
     match (status, code) {
         (Some("succeeded"), None) => "finished",
         (Some("failed"), Some("timeout")) => "timed out",
-        (Some("failed"), Some("cancelled")) => "cancelled",
+        (Some("failed") | None, Some("cancelled")) => "cancelled",
         (Some("failed"), Some("internal")) => "broke",
         (
             Some("failed") | None,
@@ -563,10 +563,24 @@ fn a_client_that_goes_away_leaves_no_program_running() {
 
     let mut mcp = RawMcp::start(&world.env, world.project.path());
     let pids = world.hang_in(&mut mcp, 1);
+    // Waits for its turn, and never has it.
+    mcp.request(2, "tools/call", tool_call(HANG, json!({})));
     let left = Instant::now();
     mcp.close_stdin();
     gone(&world, &pids, left);
-    mcp.exited();
+    // At once: the MCP library itself stops waiting for running calls 5 s after stdin closes.
+    assert!(left.elapsed() < Duration::from_secs(3), "{left:?}");
+    let answers = mcp.exited();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    for answer in answers {
+        let given = &answer["result"]["structuredContent"];
+        assert_eq!(ending(given), "cancelled", "{answer}");
+        assert_eq!(given["status"].is_null(), answer["id"] == 2, "{answer}");
+        let error = given["errors"].get(0).unwrap_or(&given["error"]);
+        let details = json!({ "reason": "cancel_requested", "all_gone": true });
+        assert_eq!(error["details"], details, "{answer}");
+    }
+    assert!(!world.pids.exists(), "the second one never ran");
 
     let mut mcp = RawMcp::start(&world.env, world.project.path());
     let pids = world.hang_in(&mut mcp, 1);
@@ -683,4 +697,36 @@ fn a_long_run_shows_that_it_still_runs() {
     assert_eq!(run.stderr.matches("still running").count(), 1, "{run:?}");
     assert!(run.stderr.contains(said), "{run:?}");
     assert_eq!(ending(&run.json()), "finished");
+}
+
+/// An MCP client's calls run one at a time. One that waits is heard of too, and its number of
+/// seconds is explained by what is said.
+#[test]
+fn a_tool_that_waits_for_its_turn_says_so() {
+    let world = World::long();
+    let _daemon = Foreground::start(&world.env);
+    // Heard of once while the first one works, whether this computer is quick or slow.
+    let first = r#"{"mode":"work","seconds":8}"#;
+    let work = r#"{"mode":"work","seconds":6}"#;
+    let mut mcp = RawMcp::start(&world.env, world.project.path());
+    mcp.request(1, "tools/call", tool_call(first, json!({})));
+    // So that this one comes second.
+    assert_eq!(world.env.wait_sessions(1), 1);
+    std::thread::sleep(Duration::from_millis(500));
+    let token = json!({ "progressToken": "p-2" });
+    mcp.request(2, "tools/call", tool_call(work, token));
+
+    let waits = mcp.next();
+    assert_eq!(waits["params"]["progress"], 5.0, "{waits}");
+    let said = waits["params"]["message"].as_str().unwrap();
+    assert!(said.contains("hasn't started"), "{waits}");
+    assert_eq!(mcp.next()["id"], 1);
+    let runs = mcp.next();
+    let said = runs["params"]["message"].as_str().unwrap();
+    let seconds = runs["params"]["progress"].as_f64().unwrap();
+    let waited = seconds - 5.0;
+    assert!(waited >= 5.0, "{runs}");
+    let start = "test.tool is still running after 5 s (it may take up to 60 s)";
+    assert_eq!(said, format!("{start}, after waiting {waited} s to start"));
+    assert_eq!(mcp.next()["id"], 2);
 }

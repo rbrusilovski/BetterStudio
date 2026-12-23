@@ -240,26 +240,30 @@ impl Server {
             })
     }
 
-    /// Runs a family tool's operation, for the client called `agent`.
+    /// Runs a family tool's operation, for the client called `agent`. Only one of BetterStudio's
+    /// tools has a `waiter`: nothing else can be cancelled (decision 0017 rule 4).
     async fn run_family(
         &self,
         agent: ClientName,
         family: &str,
         call: FamilyCall,
-        waiter: &Waiter,
+        waiter: Option<&Waiter>,
     ) -> Result<CallToolResult, McpError> {
-        // Calls run one at a time. One that is cancelled while it waits for its turn is never sent.
-        let mut daemon = tokio::select! {
-            biased;
-            () = waiter.cancelled() => {
-                return Ok(front_door_error(&FrontDoorError {
-                    code: ErrorCode::Cancelled,
-                    message: "cancelled before it was sent to the daemon".into(),
-                    exit: exit::FAILED,
-                    details: None,
-                }));
-            }
-            daemon = self.daemon.lock() => daemon,
+        // Calls run one at a time. A tool that is cancelled while it waits for its turn is never
+        // sent.
+        let mut daemon = match waiter {
+            None => self.daemon.lock().await,
+            Some(waiter) => match waiter.turn(&self.daemon).await {
+                Some(daemon) => daemon,
+                None => {
+                    return Ok(front_door_error(&FrontDoorError {
+                        code: ErrorCode::Cancelled,
+                        message: "cancelled before it started".into(),
+                        exit: exit::FAILED,
+                        details: Some(json!({ "reason": "cancel_requested", "all_gone": true })),
+                    }));
+                }
+            },
         };
         daemon.set_agent(agent);
         if let Err(err) = daemon.connect().await {
@@ -296,7 +300,7 @@ impl Server {
         // A read whose connection turned out to be broken is sent once more on a new session:
         // it changes nothing, so sending it again is safe. A change is sent again only to the
         // same daemon run with the same idempotency key (decision 0010 rule 19).
-        match daemon.call(&invocation, &descriptor, Some(waiter)).await {
+        match daemon.call(&invocation, &descriptor, waiter).await {
             Ok(raw) => {
                 let choose_again = matches!(filled, Filled::FromChoice(_))
                     && raw.result.errors.first().is_some_and(studio::is_gone);
@@ -500,8 +504,8 @@ impl ServerHandler for Server {
         } else if tools::FAMILIES.iter().any(|(family, _)| *family == name) {
             let call =
                 arguments(request.arguments).map_err(|m| McpError::invalid_params(m, None))?;
-            let waiter = Waiter::new(context, self.gone.clone());
-            self.run_family(agent, name, call, &waiter).await?
+            let waiter = (name == tools::TOOLS).then(|| Waiter::new(context, self.gone.clone()));
+            self.run_family(agent, name, call, waiter.as_ref()).await?
         } else {
             return Err(McpError::invalid_params(
                 format!(

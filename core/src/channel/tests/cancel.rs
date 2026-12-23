@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use betterstudio_protocol::{DurationClass, OperationError};
 
+use super::super::MOST_WAITING;
 use super::*;
 use crate::tools::{STOP_SECONDS, Tool, ToolInfo, ToolRun};
 
@@ -85,13 +86,17 @@ struct Scene {
 
 impl Scene {
     async fn start() -> Self {
+        Self::start_with(ChannelOptions::default()).await
+    }
+
+    async fn start_with(options: ChannelOptions) -> Self {
         let gate = Arc::new(Gate::default());
         let ended = Arc::new(AtomicUsize::new(0));
         let mut registry = Registry::builtin();
         registry.add_tool(Long(Arc::clone(&gate), Arc::clone(&ended)));
         registry.add(Block(Arc::clone(&gate)));
         Self {
-            server: TestServer::start_with(registry, ChannelOptions::default()).await,
+            server: TestServer::start_with(registry, options).await,
             project: project_dir(AccessLevel::ReadOnly),
             _release: ReleaseOnDrop(Arc::clone(&gate)),
             gate,
@@ -264,4 +269,92 @@ async fn a_daemon_told_to_stop_cancels_every_run() {
     }
     world.server.stopped().await;
     assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+/// Whatever a client sends while its tool runs, little of it is kept, and it can't keep the tool
+/// going: the connection is over, and what was sent before that is still answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_sends_too_much_meanwhile_is_cut_off() {
+    let cap = 2000;
+    let info = |client: &Client| client.request("project.info", 1, json!({}));
+    for case in ["blank lines", "requests", "one long line"] {
+        let scene = Scene::start_with(ChannelOptions {
+            max_frame_bytes: cap,
+            ..ChannelOptions::default()
+        })
+        .await;
+        let (mut client, mut other) = (scene.client().await, scene.client().await);
+        let long = run(&client, "heeds");
+        send(&mut client, &[long]).await;
+        scene.gate.wait_entered().await;
+        let line = serde_json::to_string(&info(&client)).unwrap();
+        // What is sent, how many of those are answered, and why the rest isn't.
+        let (sent, answered, why) = match case {
+            "blank lines" => ("\n".repeat(MOST_WAITING + 1), MOST_WAITING, "1000 requests"),
+            "requests" => {
+                let fit = cap / line.len();
+                (format!("{line}\n").repeat(fit + 1), fit, "2000 bytes came")
+            }
+            _ => ("x".repeat(cap + 1), 0, "longer than 2000 bytes"),
+        };
+        let connection = client.connection();
+        connection.send_bytes(sent.as_bytes()).await.unwrap();
+        let started = Instant::now();
+        cancelled(&answer(&mut client).await, "cancel_requested", true);
+        assert!(started.elapsed() < Duration::from_secs(2), "{case}");
+        for _ in 0..answered {
+            let result = answer(&mut client).await;
+            assert_eq!(result.status == Status::Succeeded, case == "requests");
+        }
+        let last = answer(&mut client).await;
+        assert_eq!(first_error(&last), ErrorCode::InvalidRequest);
+        assert!(last.errors[0].message.contains(why), "{case}: {last:?}");
+        assert!(client.connection().read_frame().await.is_err(), "{case}");
+
+        let request = info(&other);
+        succeeded(&other.call(&request).await.unwrap());
+    }
+}
+
+/// A client can close only its sending side: it is gone, so its tools don't run, but what else it
+/// sent before that is done.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_sending_side_cancels_the_tools_that_wait_too() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let scene = Scene::start().await;
+    let Address::Socket(path) = &scene.server.address else {
+        unreachable!()
+    };
+    let stream = tokio::net::UnixStream::connect(path).await.unwrap();
+    let (read, mut write) = stream.into_split();
+    let mut lines = BufReader::new(read).lines();
+    let hello = serde_json::to_value(hello(&scene.project, AccessLevel::ReadOnly)).unwrap();
+    write
+        .write_all(format!("{hello}\n").as_bytes())
+        .await
+        .unwrap();
+    let welcome = lines.next_line().await.unwrap().unwrap();
+    let welcome: Value = serde_json::from_str(&welcome).unwrap();
+    let request = |name: &str, input: Value| {
+        json!({
+            "envelope_version": 1, "project": welcome["project"], "session": welcome["session"],
+            "operation": { "name": name, "version": 1 }, "input": input,
+        })
+    };
+    let long = request("test.long", json!({ "manner": "heeds" }));
+    let quick = request("test.long", json!({ "manner": "quick" }));
+    let info = request("project.info", json!({}));
+    let all = format!("{long}\n{quick}\n{info}\n");
+    write.write_all(all.as_bytes()).await.unwrap();
+    scene.gate.wait_entered().await;
+    drop(write);
+    let mut results = Vec::new();
+    while let Some(line) = lines.next_line().await.unwrap() {
+        results.push(OperationResult::from_json(&line).unwrap());
+    }
+    assert_eq!(results.len(), 3, "{results:?}");
+    cancelled(&results[0], "cancel_requested", true);
+    cancelled(&results[1], "cancel_requested", true);
+    succeeded(&results[2]);
 }

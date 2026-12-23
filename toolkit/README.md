@@ -41,7 +41,7 @@ A program can tell without reading a message. The answer has one of two shapes, 
 |---|---|---|---|
 | Finished | `succeeded` | none | 0 |
 | Timed out: it wasn't finished at its limit | `failed` | `timeout` | 1 |
-| Cancelled: it was stopped before it finished | `failed` | `cancelled` (`cancel_requested`, or `daemon_stopping` with `retriable: true`) | 1 |
+| Cancelled: it was stopped before it finished, or before it started | `failed`, or none if the MCP server hadn't sent it yet | `cancelled` (`cancel_requested`, or `daemon_stopping` with `retriable: true`) | 1 |
 | The tool broke | `failed` | `internal` (`program_failed`, `too_much_output`, `result_lost`, `program_not_started`, `not_saved`, …) | 1 |
 | Refused: it can't be done as asked, or not here or now | `failed` or none | `invalid_request`, `path_outside_project`, `permission_denied`, `approval_required`, `capability_unavailable`, `unknown_operation`, `unsupported_version` | 2, 5 or 7 |
 | Not known: the answer never came, for example because the daemon died | `failed` or none | anything else, such as `not_connected`, or `internal` without a status | 3, or another |
@@ -57,12 +57,12 @@ A result with `cancelled` says `envelope_version` 2, and every other one 1 ([dec
 | | Cancel | Progress |
 |---|---|---|
 | Command line | Ctrl-C. A second one leaves without waiting for the result | A line on stderr every 5 s |
-| MCP | The client's own cancel (`notifications/cancelled`). As MCP has it, that request then gets no answer | A `notifications/progress` every 5 s, if the client sent a progress token |
+| MCP | The client's own cancel (`notifications/cancelled`). As MCP has it, that request then gets no answer | A `notifications/progress` every 5 s, if the client sent a progress token, also while the call waits for that client's earlier ones |
 | Daemon channel | `{"type": "cancel"}` (`sdk/schemas/channel-cancel.schema.json`) on the request's connection | None: the caller knows how long it has waited |
 
 A client that goes away cancels its run too, and `daemon stop` cancels every run. One agent's cancel never touches another's run. A cancel that comes when the tool has just finished changes nothing: the result says `succeeded`.
 
-Only tools can be cancelled. Any other operation runs to its end, because it may be changing something. Progress says how long the run has taken and how long it may, not how much is done.
+Only tools can be cancelled. Any other operation runs to its end, because it may be changing something, and so does one that waits behind a cancelled tool. While a tool runs, at most 1,000 more requests or 16 MiB may wait on its connection. A client that sends more has its tools cancelled and its connection closed. Progress says how long the run has taken and how long it may, not how much is done.
 
 ## Its answer
 
