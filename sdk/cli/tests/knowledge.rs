@@ -56,14 +56,20 @@ impl Setup {
     }
 
     fn git(&self, args: &[&str]) {
-        let output = Command::new("git")
+        let output = self.try_git(args);
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    }
+
+    /// Runs Git with the same settings on every computer: with Windows' usual `core.autocrlf`,
+    /// a merge would change every line's ending.
+    fn try_git(&self, args: &[&str]) -> Output {
+        Command::new("git")
             .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
             .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
             .args(args)
             .current_dir(self.repo())
             .output()
-            .unwrap();
-        assert!(output.status.success(), "git {args:?}: {output:?}");
+            .unwrap()
     }
 
     fn write(&self, name: &str, text: &str) {
@@ -422,20 +428,7 @@ fn a_merge_that_adds_a_copy_is_found_and_what_it_brings_in_is_not_ours() {
     setup.git(&["checkout", "-qb", "ours", "start"]);
     setup.write("clean.md", "Our other words.\n");
     setup.git(&["commit", "-qam", "Ours"]);
-    let merge = [
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "merge",
-        "-q",
-        "main-moved",
-    ];
-    let merged = Command::new("git")
-        .args(merge)
-        .current_dir(setup.repo())
-        .output()
-        .unwrap();
+    let merged = setup.try_git(&["merge", "-q", "main-moved"]);
     assert!(!merged.status.success(), "it conflicts");
     setup.write("clean.md", &format!("Settled.\n{COPIED}\n"));
     setup.git(&["add", "."]);
