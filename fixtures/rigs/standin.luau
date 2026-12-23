@@ -1,66 +1,60 @@
 -- A stand-in for the few parts of Roblox that build-test-rigs.luau and rig.inspect's template
 -- (adapters/studio/luau/inspect_rig.luau) use, so both can run in the plain `luau` program (roadmap
--- 2A). It is written from Roblox's documentation: a property or class it doesn't know is an error, as in
--- Studio, but what it knows is only as right as that reading. It is no proof of what Studio does.
+-- 2A). It is no proof of what Studio does. It has only what those two scripts need. Making a class or
+-- using a property it doesn't know is an error, as in Studio. Two rules are its own: reading a property
+-- nobody has set is an error, because it knows no defaults, so the build script sets what the template
+-- reads; and IsA answers false for a class that CLASSES doesn't name for that instance.
+--
+-- What it knows is stated in the written text of Roblox's open documentation, never taken from the
+-- reference's `inherits` field, an API list or Studio (decision 0016, rows 1 and 3a). Keep it that way:
+-- add a class only with the page whose text says what is said here.
+--   Part is a kind of BasePart: "Part".
+--   A BallSocketConstraint is a Constraint: "Mechanical constraints".
+--   An AnimationConstraint is a Constraint: "Mover constraints".
+--   A Motor6D is a joint with a JointInstance's Part0 and Part1 ("Motor6D"), and JointInstance is the
+--   base class for joints, with C0 and Enabled ("JointInstance").
+--   A Bone has an Attachment's CFrame: "Bone".
+--   Name, Parent and the methods of instances: "Instance", and for IsA and ClassName "Object".
+--   GetService: "ServiceProvider". The other properties are on the page of the class itself, or of
+--   BasePart or Constraint. The services, datatypes, enum and version() have pages of their own.
+-- Based on "Mechanical constraints" (https://create.roblox.com/docs/physics/mechanical-constraints),
+-- "Mover constraints" (https://create.roblox.com/docs/physics/mover-constraints), and "Accessory",
+-- "AnimationConstraint", "AnimationController", "Animator", "Attachment", "BallSocketConstraint",
+-- "BasePart", "Bone", "Constraint", "DataModel", "Folder", "HttpService", "Humanoid", "Instance",
+-- "JointInstance", "Model", "Motor6D", "Object", "Part", "RunService", "ServiceProvider", "StringValue",
+-- "WeldConstraint" and "Workspace" (https://create.roblox.com/docs/reference/engine/classes/<name>),
+-- "CFrame", "Instance" and "Vector3" (https://create.roblox.com/docs/reference/engine/datatypes/<name>),
+-- "HumanoidRigType" (https://create.roblox.com/docs/reference/engine/enums/HumanoidRigType) and "Roblox
+-- globals" (https://create.roblox.com/docs/reference/engine/globals/RobloxGlobals) by Roblox
+-- Corporation, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changed by BetterStudio. Not
+-- endorsed by Roblox.
 
--- Each class with the one it inherits from, and its properties with their defaults ("nil" for none).
-local CLASSES: { [string]: any } = {
-	Instance = { nil, { Name = "Instance", Parent = "nil" } },
-	DataModel = { "Instance", { PlaceId = 0 } },
-	Folder = { "Instance", {} },
-	StringValue = { "Instance", { Value = "" } },
-	PVInstance = { "Instance", {} },
-	Model = { "PVInstance", { PrimaryPart = "nil" } },
-	WorldRoot = { "Model", {} },
-	Workspace = { "WorldRoot", {} },
-	Tool = { "Model", {} },
-	Accoutrement = { "Instance", {} },
-	Accessory = { "Accoutrement", {} },
-	BasePart = {
-		"PVInstance",
-		{ Anchored = false, CanCollide = true, Transparency = 0, Size = "nil", CFrame = "nil" },
-	},
-	Part = { "BasePart", {} },
-	Attachment = { "Instance", { CFrame = "nil" } },
-	Bone = { "Attachment", {} },
-	JointInstance = {
-		"Instance",
-		{ Part0 = "nil", Part1 = "nil", C0 = "nil", C1 = "nil", Enabled = true },
-	},
-	Weld = { "JointInstance", {} },
-	Snap = { "JointInstance", {} },
-	ManualWeld = { "JointInstance", {} },
-	Motor = { "JointInstance", {} },
-	Motor6D = { "Motor", {} },
-	WeldConstraint = { "Instance", { Part0 = "nil", Part1 = "nil", Enabled = true } },
-	Constraint = { "Instance", { Attachment0 = "nil", Attachment1 = "nil", Enabled = true } },
-	AnimationConstraint = { "Constraint", {} },
-	BallSocketConstraint = { "Constraint", {} },
-	RigidConstraint = { "Constraint", {} },
-	Humanoid = { "Instance", { RigType = "nil" } },
-	AnimationController = { "Instance", {} },
-	Animator = { "Instance", {} },
+-- What each class also answers to in IsA, if the scripts ask, and the properties they use.
+local CLASSES: { [string]: { is: string?, has: { string } } } = {
+	DataModel = { has = { "PlaceId" } },
+	Workspace = { has = {} },
+	Folder = { has = {} },
+	StringValue = { has = { "Value" } },
+	Model = { has = { "PrimaryPart" } },
+	Accessory = { has = {} },
+	Part = { is = "BasePart", has = { "Anchored", "CanCollide", "Transparency", "Size", "CFrame" } },
+	Attachment = { has = { "CFrame" } },
+	Bone = { has = { "CFrame" } },
+	Motor6D = { is = "JointInstance", has = { "Part0", "Part1", "C0", "Enabled" } },
+	WeldConstraint = { has = { "Part0", "Part1", "Enabled" } },
+	AnimationConstraint = { is = "Constraint", has = { "Attachment0", "Attachment1", "Enabled" } },
+	BallSocketConstraint = { is = "Constraint", has = { "Attachment0", "Attachment1", "Enabled" } },
+	Humanoid = { has = { "RigType" } },
+	AnimationController = { has = {} },
+	Animator = { has = {} },
 }
+-- These name another instance, or none.
+local LINKS = { "Parent", "PrimaryPart", "Part0", "Part1", "Attachment0", "Attachment1" }
 
-local function inherits(class: string?, wanted: string): boolean
-	while class do
-		if class == wanted then
-			return true
-		end
-		class = CLASSES[class][1]
-	end
-	return false
-end
-
-local function default(class: string?, property: string): any
-	while class do
-		local value = CLASSES[class][2][property]
-		if value ~= nil then
-			return value
-		end
-		class = CLASSES[class][1]
-	end
-	return nil
+local function has(class: string, property: string): boolean
+	return property == "Name"
+		or property == "Parent"
+		or table.find(CLASSES[class].has, property) ~= nil
 end
 
 local game: any
@@ -83,7 +77,8 @@ function methods.GetDescendants(self)
 	return out
 end
 function methods.IsA(self, class)
-	return inherits(inner[self].class, class)
+	local own = inner[self].class
+	return own == class or CLASSES[own].is == class
 end
 function methods.FindFirstChild(self, name)
 	for _, child in inner[self].children do
@@ -127,16 +122,15 @@ meta.__index = function(self, key)
 	elseif me.set[key] ~= nil then
 		return me.set[key]
 	end
-	local value = default(me.class, key)
-	if value ~= nil then
-		return if value == "nil" then nil else value
+	if has(me.class, key) then
+		return if table.find(LINKS, key) then nil else error(`nobody has set {key} of {me.class}`, 2)
 	end
 	local child = methods.FindFirstChild(self, key)
 	return child or error(`{key} is not a valid member of {me.class} "{self.Name}"`, 2)
 end
 meta.__newindex = function(self, key, value)
 	local me = inner[self]
-	if default(me.class, key) == nil then
+	if not has(me.class, key) then
 		error(`{key} is not a valid member of {me.class} "{self.Name}"`, 2)
 	end
 	if key == "Parent" then
@@ -155,7 +149,7 @@ end
 local function new(class: string): any
 	assert(CLASSES[class], `Unable to create an Instance of type "{class}"`)
 	local self = setmetatable({}, meta)
-	inner[self] = { class = class, set = { Name = class }, children = {} }
+	inner[self] = { class = class, set = {}, children = {} }
 	return self
 end
 local Instance = { new = new }
@@ -210,6 +204,7 @@ end
 
 game = new("DataModel")
 game.Name = "fixture-run-a.rbxlx"
+game.PlaceId = 0
 local services = {
 	Workspace = new("Workspace"),
 	HttpService = {
@@ -227,6 +222,7 @@ local services = {
 		end,
 	},
 }
+services.Workspace.Name = "Workspace"
 services.Workspace.Parent = game
 function methods.GetService(_, name)
 	return assert(services[name], name)
