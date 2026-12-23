@@ -2,8 +2,8 @@
 
 - **Directives:** Directives 004 and 005 · the MVP slice
 - **Unlocks when:** every pivotal item in Phase 2 is Complete
-- **Spec sections to read first:** §14.03, §17, §17.1, §27.1 in [the spec](../../BetterStudio_AI_Capability_Platform.md)
-- **Subphases:** 11 (9 pivotal)
+- **Spec sections:** §14.03, §17, §17.1, §27.1 in [the spec](../../BetterStudio_AI_Capability_Platform.md)
+- **Stages:** 7 (6 pivotal)
 
 ## Goal
 
@@ -13,89 +13,130 @@ Prove the whole product idea end to end on one real asset before building anythi
 
 Blender prop → Roblox → one interaction → a real test → matched captures. Changing the source and re-importing keeps placement and behaviour, and Forge beats plain Studio on the same task.
 
-## Subphases
+## Stages
 
-| ID | Subphase | Priority | Track |
-|---|---|---|---|
-| 3.1 | Blender exporter manifest | Pivotal | Asset side |
-| 3.2 | Transform calibration | Pivotal | Asset side |
-| 3.3 | Geometry checks and collision | Pivotal | Asset side |
-| 3.4 | Material translation | Pivotal | Asset side |
-| 3.5 | Import with readback | Pivotal | Studio side |
-| 3.6 | Re-import tracking | Pivotal | Shared |
-| 3.7 | Forge built as a skill | Pivotal | Asset side |
-| 3.8 | MVP vertical slice | Pivotal | Shared |
-| 3.9 | Baseline comparison | Pivotal | Shared |
-| 3.10 | Rig and animation export | Non-pivotal | Asset side |
-| 3.11 | Blender add-on panel | Optional | Asset side |
+| ID | Stage | Priority | Track | Needs |
+|---|---|---|---|---|
+| 3A | Build and change a scene safely | Pivotal | Studio side | Phase 2 |
+| 3B | A Blender prop arrives correctly | Pivotal | Asset side | 2A, 2E |
+| 3C | Re-import without losing work | Pivotal | Shared | 3A, 3B |
+| 3D | Forge, the first real skill | Pivotal | Asset side | 2B, 2D, 3B |
+| 3E | The whole example, working | Pivotal | Shared | 2D, 3C, 3D |
+| 3G | First comparison with plain Studio | Pivotal | Shared | 3E |
+| 3F | A Blender panel | Optional | Asset side | 3B |
 
-### 3.1 Blender exporter manifest
+### 3A Build and change a scene safely
 
-**Pivotal** · Asset side
+**Pivotal** · Studio side · probably several pull requests
 
-Objects, meshes, evaluated transforms, materials, textures and hashes from a selected collection.
+**Result:** An agent can create, move, copy and delete objects in an open Studio place with the same protections property changes already have.
 
-### 3.2 Transform calibration
+**Done when:**
 
-**Pivotal** · Asset side
+- What really changed is read back from Studio.
+- If someone else changed the object first, nothing is overwritten and the conflict is shown.
+- A person can undo a change in Studio in one step.
+- A change that fails partway says what landed, and trying again never makes a second copy.
 
-Derive Z-up meters to Y-up studs from fixtures; test negative scale and nested parents so nothing gets converted twice.
+**Needs:** Phase 2. **Risky:** Yes. It can delete someone's work. **Only Rik or Tay:** Nothing extra.
 
-### 3.3 Geometry checks and collision
+### 3B A Blender prop arrives correctly
 
-**Pivotal** · Asset side
+**Pivotal** · Asset side · probably several pull requests
 
-Degenerate faces, UVs, normals and budgets; render and collision geometry kept separate.
+**Result:** A prop made in Blender arrives in Roblox with the right size, direction, pivot, collision and materials, and anything lost is listed.
 
-### 3.4 Material translation
+**Done when:**
 
-**Pivotal** · Asset side
+- Size, direction and pivot match the source, closely enough by a limit set beforehand.
+- Collision and materials end up on the right parts.
+- Problems in the source model are named, not hidden or quietly simplified.
+- Everything that couldn't be carried over is listed.
+- The Blender file is never changed.
 
-Map channels to SurfaceAppearance, bake procedural nodes, and record what was lost.
+**Needs:** 2A, 2E. **Risky:** Yes. Everything after this trusts it. **Only Rik or Tay:** Do the import step. Rik judges how the materials look.
 
-### 3.5 Import with readback
+### 3C Re-import without losing work
 
-**Pivotal** · Studio side
+**Pivotal** · Shared · probably several pull requests
 
-Use the supported importer, then confirm real bounds, hierarchy and asset IDs before placing anything.
+**Result:** Re-importing a changed Blender file updates only what changed and keeps everything done in Studio since.
 
-### 3.6 Re-import tracking
+**Done when:**
 
-**Pivotal** · Shared
+- Placement, hand edits and scripts on an imported object survive a re-import.
+- Objects that didn't change in Blender aren't touched.
+- It still knows which object is which after the place is closed and reopened.
+- When it isn't sure of a match, it changes nothing and asks.
+- Stopping halfway and running again leaves no duplicates.
 
-Update only the changed asset, matched by source identity and hash, keeping placement and manual overrides.
+**Needs:** 3A, 3B. **Risky:** Yes. A mistake overwrites someone's work. **Only Rik or Tay:** Nothing extra.
 
-### 3.7 Forge built as a skill
+### 3D Forge, the first real skill
 
-**Pivotal** · Asset side
+**Pivotal** · Asset side · probably several pull requests
 
-Build Forge in the package format from the 0.1 starting points, with fixtures and negative cases. Upload-based import stays off unless Rik approves it.
+**Result:** An agent using Forge turns a set of props into a Roblox kit that passes its checks.
 
-### 3.8 MVP vertical slice
+**Done when:**
 
-**Pivotal** · Shared
+- An agent starts it from a plain request.
+- It catches the common faults in a model, such as missing textures and a wrong pivot.
+- It never simplifies a model without someone approving how it looks.
+- Every borrowed source is credited and allowed.
 
-Give a normal PORT directive on a prop kit, implement one interaction, run a real test and capture both sides (§27.1).
+**Limits:** Nothing copyleft or proprietary ships (decision 0002).
 
-### 3.9 Baseline comparison
+**Needs:** 2B, 2D, 3B. **Risky:** No. **Only Rik or Tay:** Rik judges the kit.
 
-**Pivotal** · Shared
+### 3E The whole example, working
 
-Run the same task on plain Studio. If the tools don’t cut failures or effort, simplify before expanding.
+**Pivotal** · Shared · probably several pull requests
 
-### 3.10 Rig and animation export
+**Result:** From one plain request, an agent turns a Blender prop kit into a working, tested interaction in Roblox.
 
-**Non-pivotal** · Asset side
+**Done when:**
 
-Bone mapping, rest poses and baked constraints; unsupported rigs are blocked instead of forced into a humanoid.
+- The server decides the interaction, and refuses a bad request from a player.
+- A real test in Studio proves it, and that test fails when the interaction is broken.
+- Changing the Blender source and importing again keeps the placement, and the test still passes.
+- Matching pictures from Blender and Roblox show the same thing.
+- It works without anything from Phase 4.
 
-### 3.11 Blender add-on panel
+**Needs:** 2D, 3C, 3D. **Risky:** Yes. It is the first time every part works together. **Only Rik or Tay:** Do the import steps and try the interaction. Rik judges the pictures.
+
+### 3G First comparison with plain Studio
+
+**Pivotal** · Shared · probably several pull requests
+
+**Result:** A fair, finished comparison shows whether BetterStudio beats plain Studio on the same task.
+
+**Done when:**
+
+- Both sides get the same model, task, starting point, permissions and budget.
+- What counts as better is fixed before the first scored run.
+- Every run is reported, including the failed ones.
+- Someone else can work out the same result from the saved runs.
+
+**Limits:** It is done when the comparison is fair and finished, whoever wins. If BetterStudio loses, Rik decides what happens before Phase 4 starts.
+
+**Needs:** 3E. **Risky:** Yes. It costs money and tests the whole product idea. **Only Rik or Tay:** Approve the budget and the measure, and do the import steps.
+
+### 3F A Blender panel
 
 **Optional** · Asset side
 
-A UI for manual export alongside the command-line path.
+**Result:** Someone in Blender can export by clicking a button and get the same files as the command.
+
+**Done when:**
+
+- The button and the command give the same result.
+- It adds no export rules of its own.
+- A failed export says why, inside Blender.
+
+**Needs:** 3B. **Risky:** No. **Only Rik or Tay:** Try it in Blender.
 
 ---
 
 Pivotal: part of the exit gate. Non-pivotal: can be done later. Optional: stretch goal.
-Status for every ID lives in the progress sheet, not in this file. Subphase-level specs will be added here when they're needed.
+Status lives in the progress sheet, not in this file. Each stage's prompt is written just before it starts, and that is where its exact checks and pull requests are decided. Rules for every stage are in [`AGENTS.md`](../../AGENTS.md). Old subphase numbers are matched in [`old-ids.md`](../old-ids.md).

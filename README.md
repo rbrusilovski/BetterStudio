@@ -6,11 +6,11 @@ BetterStudio is a Roblox-specific capability pack for AI coding agents such as C
 
 ## Roadmap
 
-- **Interactive roadmap:** [BetterStudio build roadmap](https://claude.ai/artifact/7q5Tv5DxAAWDhxBjHE8j4D), with a treemap view and a house view. Click a phase to see its subphases, gates, priorities and status.
+- **Interactive roadmap:** [BetterStudio build roadmap](https://claude.ai/artifact/7q5Tv5DxAAWDhxBjHE8j4D), with a treemap view and a house view. Click a phase to see its stages, gates, priorities and status.
 - **Progress checklist:** [BetterStudio roadmap progress](https://docs.google.com/spreadsheets/d/1l3vC3fzGQ8yTNv7I6H_Fz1G2FC3Sd-_C2ZJ96Js2KHk/edit) (Google Sheets). This is where status lives: what's in progress, waiting for review or complete, and which phases are unlocked.
 - **Roadmap for agents:** [`roadmap/ROADMAP.md`](roadmap/ROADMAP.md), with one file per phase in [`roadmap/phases/`](roadmap/phases/).
 
-The plan runs in eight phases plus a separate native-app track: 85 subphases, 56 of them pivotal. A phase unlocks when every pivotal item in the phase before it is complete.
+The plan runs in eight phases plus a separate native-app track: Phases 0 and 1 have 18 subphases, and the rest have 54 stages. 44 of the 72 are pivotal. A phase unlocks when every pivotal item in the phase before it is complete.
 
 ## Source of truth
 
@@ -56,6 +56,7 @@ docs/
 roadmap/
   ROADMAP.md                             agent-facing roadmap summary and ID index
   phases/                                one detailed file per phase
+  old-ids.md                             which stage each old subphase number became
   plans/                                 execution plans for groups of subphases, one folder each
 spikes/                                  throwaway Phase 0 evidence, removed as Phase 1 replaces it
 .github/

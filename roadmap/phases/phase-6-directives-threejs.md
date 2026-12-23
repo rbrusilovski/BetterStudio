@@ -2,8 +2,8 @@
 
 - **Directives:** Directives 009 and 006
 - **Unlocks when:** every pivotal item in Phase 5 is Complete
-- **Spec sections to read first:** §18, §21, §22 in [the spec](../../BetterStudio_AI_Capability_Platform.md)
-- **Subphases:** 10 (7 pivotal)
+- **Spec sections:** §18, §21, §22 in [the spec](../../BetterStudio_AI_Capability_Platform.md)
+- **Stages:** 8 (4 pivotal)
 
 ## Goal
 
@@ -13,82 +13,151 @@ Tie everything together with directive workflows, and add the hardest port.
 
 BUILD, AUDIT, FINISH and PORT visibly differ, AUDIT cannot change the project, CONTINUE keeps real state, and a small Three.js game ports with a fidelity ledger.
 
-## Subphases
+## Stages
 
-| ID | Subphase | Priority | Track |
-|---|---|---|---|
-| 6.1 | Directive parser and brief | Pivotal | Shared |
-| 6.2 | Directive records and states | Pivotal | Shared |
-| 6.3 | BUILD, AUDIT, FINISH, PORT | Pivotal | Shared |
-| 6.4 | CONTINUE and handoff | Pivotal | Shared |
-| 6.5 | Remaining seven workflows | Non-pivotal | Shared |
-| 6.6 | Three.js source scanner | Pivotal | Asset side |
-| 6.7 | Converter registry | Pivotal | Asset side |
-| 6.8 | Small game port | Pivotal | Shared |
-| 6.9 | Runtime capture adapter | Non-pivotal | Asset side |
-| 6.10 | Automated visual diff | Optional | Shared |
+| ID | Stage | Priority | Track | Needs |
+|---|---|---|---|---|
+| 6A | Directives that do what they say | Pivotal | Shared | Phase 5 |
+| 6B | Pick up where the last agent stopped | Pivotal | Shared | 6A |
+| 6C | Understand a Three.js game | Pivotal | Asset side | Phase 5 |
+| 6D | Port a small Three.js game | Pivotal | Shared | 6A, 6C |
+| 6E | The other seven workflows | Non-pivotal | Shared | 6A. OPTIMIZE also needs 4E |
+| 6F | Watch a Three.js game while it runs | Non-pivotal | Asset side | 6C, and 6D's isolated run |
+| 6H | Port a realistic Three.js game | Non-pivotal | Shared | 4E, 6D, 6F |
+| 6G | Point out visual differences | Optional | Shared | 6D |
 
-### 6.1 Directive parser and brief
+### 6A Directives that do what they say
 
-**Pivotal** · Shared
+**Pivotal** · Shared · probably several pull requests
 
-Read existing Markdown directives, keep user constraints intact, and propose a capability and skills.
+**Result:** The same project gets four clearly different ways of working from a BUILD, an AUDIT, a FINISH and a PORT directive.
 
-### 6.2 Directive records and states
+**Done when:**
 
-**Pivotal** · Shared
+- The four differ in how they plan, when they stop and what they count as proof.
+- An audit can't change the project through BetterStudio, and any other change is noticed.
+- The developer's limits stay word for word, and guesses are listed as guesses.
+- Nothing counts as completed while a check has failed or is missing.
+- FINISH does the work instead of stopping at a report.
 
-Proposed, active, blocked, awaiting approval, verification failed, verified, completed.
+**Limits:** A step that destroys something or reaches outside the project waits for a person.
 
-### 6.3 BUILD, AUDIT, FINISH, PORT
+**Needs:** Phase 5. **Risky:** Yes. It decides what agents may do. **Only Rik or Tay:** Rik tries it with real directives.
 
-**Pivotal** · Shared
+### 6B Pick up where the last agent stopped
 
-The four workflows the exit gate checks. AUDIT is read-only.
+**Pivotal** · Shared · probably several pull requests
 
-### 6.4 CONTINUE and handoff
+**Result:** A new agent can continue someone else's directive from what is really in the project, not from what a summary claims.
 
-**Pivotal** · Shared
+**Done when:**
 
-Resume from evidence and the real revision, never from a summary alone.
+- Edits made since the last agent are found, or listed as unknown, before anything changes.
+- A false claim in the handoff is caught.
+- Finished work isn't repeated.
+- A renamed or moved script is recognized, or reported as unsure.
 
-### 6.5 Remaining seven workflows
+**Needs:** 6A. **Risky:** Yes. Trusting a wrong summary loses work. **Only Rik or Tay:** Nothing extra.
+
+### 6C Understand a Three.js game
+
+**Pivotal** · Asset side · probably several pull requests
+
+**Result:** BetterStudio lists everything in a Three.js project and says how each part can move to Roblox.
+
+**Done when:**
+
+- Nothing that is really in the project is missed. What can't be known without running it is marked uncertain.
+- It never runs or changes the project.
+- Every part gets an honest label, from direct to unsupported (spec §17).
+- The parts 6D needs can be converted, and what each conversion loses is stated.
+
+**Needs:** Phase 5. **Risky:** No. **Only Rik or Tay:** Nothing extra.
+
+### 6D Port a small Three.js game
+
+**Pivotal** · Shared · probably several pull requests
+
+**Result:** A small Three.js game is playable in Roblox, with every difference from the source listed.
+
+**Done when:**
+
+- The core loop plays the same in both.
+- Both versions are tested the same way, and differ by no more than was agreed beforehand.
+- The server decides anything that matters to play.
+- It runs smoothly enough, by a target set beforehand.
+- It is compared with the same port done without BetterStudio.
+
+**Limits:** It is never called an exact copy.
+
+**Needs:** 6A, 6C. **Risky:** Yes. It is the hardest port so far. **Only Rik or Tay:** Approve the budget. Rik plays it, and accepts or rejects each difference.
+
+### 6E The other seven workflows
 
 **Non-pivotal** · Shared
 
-POLISH, OPTIMIZE, REPAIR, EXPAND, REPLICATE, VERIFY, INTEGRATE.
+**Result:** POLISH, OPTIMIZE, REPAIR, EXPAND, REPLICATE, VERIFY and INTEGRATE each work the way the spec describes.
 
-### 6.6 Three.js source scanner
+**Done when:**
 
-**Pivotal** · Asset side
+- Each stops where spec §21 says it should.
+- VERIFY never quietly fixes what it finds.
+- REPAIR and EXPAND leave everything else working.
+- INTEGRATE stops at a conflict instead of choosing a side.
 
-Parse imports, scene setup, loaders, input, physics, UI and audio into a feature map.
+**Limits:** Each workflow gets its own stage prompt and pull request, and ships without waiting for the others.
 
-### 6.7 Converter registry
+**Needs:** 6A. OPTIMIZE also needs 4E. **Risky:** No. **Only Rik or Tay:** Rik judges POLISH and REPLICATE.
 
-**Pivotal** · Asset side
+### 6F Watch a Three.js game while it runs
 
-Converters keyed by source type and target capability, each declaring how it loses fidelity.
+**Non-pivotal** · Asset side · probably several pull requests
 
-### 6.8 Small game port
+**Result:** BetterStudio can run a Three.js project you trust, in isolation, and record the objects its code creates.
 
-**Pivotal** · Shared
+**Done when:**
 
-Port a small game with dynamic objects, a controller, UI, audio and one unsupported effect, keeping the core loop.
+- It finds objects the 6C scan could only mark as uncertain.
+- The project can't reach the rest of the computer, or the network beyond what was allowed.
+- Anything it couldn't look inside is listed.
 
-### 6.9 Runtime capture adapter
+**Limits:** It never runs a project nobody has approved.
 
-**Non-pivotal** · Asset side
+**Needs:** 6C, and 6D's isolated run. **Risky:** Yes. It runs someone else's code. **Only Rik or Tay:** Approve each project it runs.
 
-Instrument a trusted project in isolation to catch objects created in code.
+### 6H Port a realistic Three.js game
 
-### 6.10 Automated visual diff
+**Non-pivotal** · Shared · probably several pull requests
+
+**Result:** An existing Three.js game of realistic size is playable in Roblox, with every difference from the source listed.
+
+**Done when:**
+
+- The core loop plays the same in both.
+- Every part in scope is ported and tested, or listed as an accepted difference.
+- It runs smoothly enough, by a target set beforehand.
+- It is compared with the same port done without BetterStudio.
+- Port's Three.js half becomes stable if it also passes what 5E asks. If not, it stays a preview.
+
+**Limits:** The game's license must allow it.
+
+**Needs:** 4E, 6D, 6F. **Risky:** Yes. It is large, and runs someone else's code. **Only Rik or Tay:** Rik picks the game, agrees the scope, approves the budget, and accepts or rejects each difference.
+
+### 6G Point out visual differences
 
 **Optional** · Shared
 
-Metrics that flag source/target differences for a human to review.
+**Result:** Places where the source and the port look different are marked for a person to look at.
+
+**Done when:**
+
+- Real differences are marked, and matching pictures aren't.
+- The marks never decide whether a port passes.
+- Rik finds them useful.
+
+**Needs:** 6D. **Risky:** No. **Only Rik or Tay:** Rik judges the marks.
 
 ---
 
 Pivotal: part of the exit gate. Non-pivotal: can be done later. Optional: stretch goal.
-Status for every ID lives in the progress sheet, not in this file. Subphase-level specs will be added here when they're needed.
+Status lives in the progress sheet, not in this file. Each stage's prompt is written just before it starts, and that is where its exact checks and pull requests are decided. Rules for every stage are in [`AGENTS.md`](../../AGENTS.md). Old subphase numbers are matched in [`old-ids.md`](../old-ids.md).

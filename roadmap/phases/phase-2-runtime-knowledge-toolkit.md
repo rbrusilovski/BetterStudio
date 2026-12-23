@@ -2,8 +2,8 @@
 
 - **Directives:** Directives 002, 003 and the start of 007
 - **Unlocks when:** every pivotal item in Phase 1 is Complete
-- **Spec sections to read first:** §13.4–13.5, §16, §19, §20 in [the spec](../../BetterStudio_AI_Capability_Platform.md)
-- **Subphases:** 14 (11 pivotal)
+- **Spec sections:** §13.4–13.5, §16, §19, §20 in [the spec](../../BetterStudio_AI_Capability_Platform.md)
+- **Stages:** 8 (5 pivotal)
 
 ## Goal
 
@@ -13,110 +13,144 @@ The structure skills hang from: how skills are packaged and loaded, the Roblox r
 
 Install a pinned skill, activate it, run one tool, catch a missing dependency and roll back an update; held-out API questions come back correct and cited.
 
-## Subphases
+## Stages
 
-| ID | Subphase | Priority | Track |
-|---|---|---|---|
-| 2.1 | Skill package format | Pivotal | Shared |
-| 2.2 | Catalog and discovery | Pivotal | Shared |
-| 2.3 | Activation and context budget | Pivotal | Shared |
-| 2.4 | Lockfile, checksums, rollback | Pivotal | Shared |
-| 2.5 | Dependency resolution | Pivotal | Shared |
-| 2.6 | Source licensing check | Pivotal | Asset side |
-| 2.7 | API metadata and exact lookup | Pivotal | Asset side |
-| 2.8 | Docs ingestion and full-text search | Pivotal | Asset side |
-| 2.9 | Held-out question suite | Pivotal | Asset side |
-| 2.10 | Static Luau API checker | Non-pivotal | Asset side |
-| 2.11 | Knowledge updates with rollback | Non-pivotal | Asset side |
-| 2.12 | Embedding search | Optional | Asset side |
-| 2.13 | Tool runner | Pivotal | Shared |
-| 2.14 | First four tools | Pivotal | Shared |
+| ID | Stage | Priority | Track | Needs |
+|---|---|---|---|---|
+| 2A | Tools that run safely | Pivotal | Shared | Phase 1 |
+| 2B | Skills you can install, use and roll back | Pivotal | Shared | Phase 1, and 2A to finish |
+| 2C | Which sources we may use | Pivotal | Asset side | Phase 1 |
+| 2D | Roblox answers with sources | Pivotal | Asset side | 2C |
+| 2E | A safe way to bring a model into Studio | Pivotal | Studio side | Phase 1, and 2A to finish |
+| 2F | Catch wrong Roblox code | Non-pivotal | Asset side | 2D |
+| 2G | Knowledge updates you can undo | Non-pivotal | Asset side | 2D |
+| 2H | Search by meaning | Optional | Asset side | 2D |
 
-### 2.1 Skill package format
+### 2A Tools that run safely
 
-**Pivotal** · Shared
+**Pivotal** · Shared · probably several pull requests
 
-`manifest.toml`, tool manifest, compatibility and license files, and the rules for a short `SKILL.md` entrypoint (§13.4).
+**Result:** An agent can run any of three real tools (inspect a mesh, inspect a rig, capture the scene) and always get a clear result.
 
-### 2.2 Catalog and discovery
+**Done when:**
 
-**Pivotal** · Shared
+- Every run ends clearly: finished, refused, timed out or cancelled. Nothing is left running.
+- The command line and MCP give the same answer.
+- Bad input and files outside the project are refused, with the reason.
+- Nobody gets an old answer after something changed.
+- A missing Blender or Studio is reported, never hidden.
 
-`skills list` and `skills inspect`, a generated index, and an AGENTS.md fallback for agents without skill support.
+**Needs:** Phase 1. **Risky:** No. **Only Rik or Tay:** Nothing extra.
 
-### 2.3 Activation and context budget
+### 2B Skills you can install, use and roll back
 
-**Pivotal** · Shared
+**Pivotal** · Shared · probably several pull requests
 
-Load the entrypoint first and fetch knowledge and examples only when needed, within the §13.5 budgets.
+**Result:** A skill works for an agent at exactly the version the project chose, and an update to it can be undone.
 
-### 2.4 Lockfile, checksums, rollback
+**Done when:**
 
-**Pivotal** · Shared
+- Any agent finds the right skill from a plain request, and none when none fits.
+- It loads no more than spec §13.5 allows.
+- A changed, broken or incomplete skill is never used.
+- An update or rollback never leaves a mix, or loses the project's own changes.
+- A skill can't do anything it didn't declare.
 
-Pin skill versions per project so an update can’t change a directive mid-run.
+**Needs:** Phase 1, and 2A to finish. **Risky:** Yes. Every later skill relies on this format. **Only Rik or Tay:** Accept the package format.
 
-### 2.5 Dependency resolution
-
-**Pivotal** · Shared
-
-Handle required, optional and conflicting capabilities, and explain what’s missing.
-
-### 2.6 Source licensing check
+### 2C Which sources we may use
 
 **Pivotal** · Asset side
 
-Confirm the terms for Roblox docs and API metadata before importing; store short original summaries plus links.
+**Result:** Every outside source BetterStudio wants to learn from has a written yes or no on storing it and shipping it, accepted by Rik or Tay.
 
-### 2.7 API metadata and exact lookup
+**Done when:**
 
-**Pivotal** · Asset side
+- Each source has its real terms, a link and the date they were read.
+- Each yes says what we may store, what we may ship and what credit we owe.
+- Anything unclear is a no.
 
-Every class and member with signature, security level and deprecation. Exact symbol matches outrank everything else.
+**Limits:** Nothing is taken from a source before its yes.
 
-### 2.8 Docs ingestion and full-text search
+**Needs:** Phase 1. **Risky:** No. **Only Rik or Tay:** Accept the list, or say no to a source.
 
-**Pivotal** · Asset side
+### 2D Roblox answers with sources
 
-Provenance-tagged records in SQLite FTS that keep client vs. server, edit vs. runtime and plugin vs. game distinctions.
+**Pivotal** · Asset side · probably several pull requests
 
-### 2.9 Held-out question suite
+**Result:** A question about Roblox gets a correct answer with its source, or an honest "don't know".
 
-**Pivotal** · Asset side
+**Done when:**
 
-Exact lookups, known hallucinations, fake but plausible APIs, and questions where “don’t know” is right.
+- Every answer shows its source and the Roblox version it is for.
+- An API that doesn't exist is never presented as real.
+- When sources disagree, both are shown.
+- It works with no internet.
+- It meets the pass mark on questions its builder hasn't seen.
 
-### 2.10 Static Luau API checker
+**Limits:** Only sources accepted in 2C.
+
+**Needs:** 2C. **Risky:** No. **Only Rik or Tay:** Set the pass mark and approve the budget before the scored run.
+
+### 2E A safe way to bring a model into Studio
+
+**Pivotal** · Studio side · probably several pull requests
+
+**Result:** A model file gets into a Studio test place by a route Rik has approved, with proof of what really arrived.
+
+**Done when:**
+
+- What arrived is read back from Studio, not assumed from the file.
+- A cancelled, wrong or half-finished import is never reported as done.
+- Nothing uploads without Rik's yes, and Rik knows of any way an agent could fake it.
+- A person who has to step in is told exactly what to do.
+
+**Needs:** Phase 1, and 2A to finish. **Risky:** Yes. Uploads can't be undone. **Only Rik or Tay:** Rik picks the route, early in Phase 2 because Phase 3 depends on it. If every route uploads, Rik decides whether test props may.
+
+### 2F Catch wrong Roblox code
 
 **Non-pivotal** · Asset side
 
-Flag members that don’t exist, deprecated calls and wrong execution context; mark dynamic cases as unsure.
+**Result:** BetterStudio points out Roblox API mistakes in a Luau script without running it.
 
-### 2.11 Knowledge updates with rollback
+**Done when:**
+
+- Made-up, outdated and misplaced API use is pointed out, with where it is and why.
+- Correct scripts aren't flagged.
+- Anything that can't be judged without running it is marked unsure, not wrong.
+
+**Needs:** 2D. **Risky:** No. **Only Rik or Tay:** Nothing extra.
+
+### 2G Knowledge updates you can undo
 
 **Non-pivotal** · Asset side
 
-Staged, checksummed snapshot updates tested before they’re promoted.
+**Result:** An update to the Roblox knowledge that makes answers worse never stays in use.
 
-### 2.12 Embedding search
+**Done when:**
+
+- A person can see what an update changes before it is used.
+- A damaged update, or one that makes answers worse, isn't used.
+- Going back restores the earlier answers exactly.
+- An answer says when its source is old or unchecked.
+
+**Needs:** 2D. **Risky:** No. **Only Rik or Tay:** Nothing extra.
+
+### 2H Search by meaning
 
 **Optional** · Asset side
 
-Add only if held-out tests show it beats full-text search.
+**Result:** Search by meaning is added only if it clearly beats the plain search on the 2D questions.
 
-### 2.13 Tool runner
+**Done when:**
 
-**Pivotal** · Shared
+- The two searches are compared fairly, on questions the builder hasn't seen.
+- Exact names still come first.
+- If it doesn't clearly win, nothing ships and the result is written down.
 
-Schema validation, timeouts, cancellation, progress, artifact IDs and caching keyed by input hash (§20).
-
-### 2.14 First four tools
-
-**Pivotal** · Shared
-
-`mesh.inspect`, `rig.inspect`, `asset.import` with readback, and one capture tool.
+**Needs:** 2D. **Risky:** No. **Only Rik or Tay:** Nothing extra.
 
 ---
 
 Pivotal: part of the exit gate. Non-pivotal: can be done later. Optional: stretch goal.
-Status for every ID lives in the progress sheet, not in this file. Subphase-level specs will be added here when they're needed.
+Status lives in the progress sheet, not in this file. Each stage's prompt is written just before it starts, and that is where its exact checks and pull requests are decided. Rules for every stage are in [`AGENTS.md`](../../AGENTS.md). Old subphase numbers are matched in [`old-ids.md`](../old-ids.md).

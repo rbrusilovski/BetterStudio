@@ -6,9 +6,9 @@ UVs and the label image's pixel hash. Tests compare against the JSON, so the num
 
 | Fixture | What it's for |
 |---|---|
-| `lopsided_axes` | 3.1 and 3.2: units (1 unit = 1 m), Z up, and an off-centre shape whose bounds show the pivot. Three axis arrows tell X, Y and Z apart by length (1, 2, 3 m), marker cubes (1, 2, 3), colour (red, green, blue) and name, with no text. |
-| `nested_parents` | 3.2: nested parents, a negative scale (`Child_B`, so its world matrix has a negative determinant) and a non-identity parent inverse (`Inverse_Child`). |
-| `multi_material_prop` | 3.4: one mesh with three material slots, a relative image path (`//textures/fixture_label.png`) and a procedural Noise Texture on `Crate_Wood` that a converter has to bake. The label reads upright from +Y: a red square at top left and a blue bar along the bottom. |
+| `lopsided_axes` | 3B: units (1 unit = 1 m), Z up, and an off-centre shape whose bounds show the pivot. Three axis arrows tell X, Y and Z apart by length (1, 2, 3 m), marker cubes (1, 2, 3), colour (red, green, blue) and name, with no text. |
+| `nested_parents` | 3B: nested parents, a negative scale (`Child_B`, so its world matrix has a negative determinant) and a non-identity parent inverse (`Inverse_Child`). |
+| `multi_material_prop` | 3B: one mesh with three material slots, a relative image path (`//textures/fixture_label.png`) and a procedural Noise Texture on `Crate_Wood` that a converter has to bake. The label reads upright from +Y: a red square at top left and a blue bar along the bottom. |
 
 ## Blender version
 
