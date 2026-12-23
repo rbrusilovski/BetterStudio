@@ -99,6 +99,7 @@ portable-atomic
 portable-atomic-util
 proc-macro2
 process-wrap
+pulldown-cmark
 pxfm
 quote
 r-efi
@@ -123,6 +124,7 @@ serde_derive
 serde_derive_internals
 serde_json
 serde_path_to_error
+serde_spanned
 sha2
 shlex
 signal-hook-registry
@@ -141,10 +143,15 @@ tokio
 tokio-macros
 tokio-stream
 tokio-util
+toml
+toml_datetime
+toml_parser
+toml_writer
 tracing
 tracing-attributes
 tracing-core
 typenum
+unicase
 unicode-general-category
 unicode-ident
 unicode-normalization
@@ -173,6 +180,7 @@ windows-strings
 windows-sys
 windows-threading
 windows-time
+winnow
 zerocopy
 zerocopy-derive
 zlib-rs

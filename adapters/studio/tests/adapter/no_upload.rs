@@ -81,12 +81,14 @@ const NOT_IN_RUST: [&str; 12] = [
 /// Where BetterStudio's code starts a program, and at how many places: a program could upload too.
 /// Each of these was looked at: Git, Studio's own MCP server, the daemon, a tool's own program, and
 /// what tests start.
-const STARTS_PROGRAMS: [(&str, usize); 6] = [
+const STARTS_PROGRAMS: [(&str, usize); 7] = [
     ("adapters/filesystem/src/git.rs", 1),
     ("adapters/studio/src/connection/mod.rs", 1),
     ("core/src/paths.rs", 1),
     ("core/src/tools/test_tool.rs", 1),
     ("sdk/cli/src/daemon.rs", 1),
+    // A test's `mkfifo`.
+    ("toolkit/skill-package/src/folder.rs", 1),
     ("toolkit/src/process/unix.rs", 5),
 ];
 
