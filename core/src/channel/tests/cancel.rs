@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use betterstudio_adapter_studio::test_support::note_slow_to_exit;
 use betterstudio_protocol::{DurationClass, OperationError};
 
 use super::super::MOST_WAITING;
@@ -223,15 +224,20 @@ async fn work_that_never_looks_up_is_given_up() {
     let deaf = run(&client, "deaf");
     send(&mut client, &[deaf]).await;
     world.gate.wait_entered().await;
+    // Its answer warns of a Studio server that may still be running, as every other does.
+    let adapter = world.server.dispatcher.state().studio().adapter();
+    note_slow_to_exit(adapter, 4_294_967_000);
     let started = Instant::now();
     send(&mut client, &[cancel()]).await;
     let result = client.connection().read_frame_within(TIMEOUT).await;
     let text = String::from_utf8(result.unwrap()).unwrap();
-    cancelled(
-        &OperationResult::from_json(&text).unwrap(),
-        "cancel_requested",
-        false,
-    );
+    let result = OperationResult::from_json(&text).unwrap();
+    cancelled(&result, "cancel_requested", false);
+    let warned = result
+        .warnings
+        .iter()
+        .any(|w| w.message.contains("4294967000"));
+    assert!(warned, "{result:?}");
     let took = started.elapsed();
     let most = Duration::from_secs(STOP_SECONDS.into());
     assert!(took < most + Duration::from_secs(1), "{took:?}");

@@ -370,11 +370,13 @@ fn deadline_a_repeated_request_says_what_still_runs_now() {
     // The MCP server repeats a request, with its key, when its connection to the daemon broke
     // (decision 0010 rule 19). It gets the first result back, but with the servers that are slow to
     // exit now, not those that were then.
+    // The read has time for a server that is slow to start too, and the one it loses runs for longer
+    // than that.
     let h = harness(
         "write_hang",
         &[
             ("studio.set_properties", Duration::from_secs(4)),
-            ("studio.read", Duration::from_secs(2)),
+            ("studio.read", Duration::from_secs(8)),
         ],
     );
     let write = || {
@@ -393,6 +395,7 @@ fn deadline_a_repeated_request_says_what_still_runs_now() {
     assert!(!says_one_still_runs(&write()), "it has gone since");
     // Another server is lost, and is slow to exit too.
     let adapter = h.dispatcher.state().studio().adapter();
+    h.linger(Duration::from_secs(10));
     cut_next_call(adapter, StudioTool::InspectInstance, Duration::ZERO);
     h.run("studio.read", read_input());
     assert!(says_one_still_runs(&write()), "one runs now");

@@ -379,15 +379,12 @@ async fn side_by_side_shutdown_cuts_every_call_short() {
 #[tokio::test]
 async fn side_by_side_the_last_call_on_a_server_slow_to_exit_says_that_it_still_runs() {
     // Rule 2: agent A's call runs out of time while agent B's still waits on the same server, so
-    // the server stays for B. When B's call ends too, out of time or with its answer, the server is
-    // to go, but it is slow to exit: B's answer comes in time all the same, and says that it still runs.
-    for answered in [false, true] {
+    // the server stays for B. When B's call ends too, out of time, with its answer or with one that
+    // nobody can read, the server is to go, but it is slow to exit: B's answer comes in time all the same, and says that it still runs.
+    let late = "answer_late=2:list_roblox_studios:cue";
+    let unreadable = format!("{late},answer_unreadable=2:list_roblox_studios");
+    for b_gets in ["never_answer=2:list_roblox_studios", late, &unreadable] {
         let log = LogDir::new();
-        let b_gets = if answered {
-            "answer_late=2:list_roblox_studios:cue"
-        } else {
-            "never_answer=2:list_roblox_studios"
-        };
         let scenario = format!("normal,never_answer=1:list_roblox_studios,{b_gets}");
         let c = connection(&scenario, &log);
         c.server_info().await.unwrap();
@@ -396,9 +393,7 @@ async fn side_by_side_the_last_call_on_a_server_slow_to_exit_says_that_it_still_
         let a = async {
             ran_out(hurried(list(&c)).await);
             assert!(c.slow_to_exit().is_empty(), "B still uses it");
-            if answered {
-                log.cue();
-            }
+            log.cue();
         };
         let b = async {
             logged(&log, LIST, 1).await;
@@ -410,9 +405,46 @@ async fn side_by_side_the_last_call_on_a_server_slow_to_exit_says_that_it_still_
             answer
         };
         let ((), b) = tokio::join!(a, b);
-        assert_eq!(b.is_ok(), answered, "{b:?}");
+        match b {
+            Ok(_) => assert_eq!(b_gets, late),
+            Err(CallError::Unreadable { .. }) => assert_eq!(b_gets, unreadable),
+            Err(e) => assert!(
+                matches!(e, CallError::Timeout { .. }) && b_gets != late,
+                "{e:?}"
+            ),
+        }
         gone(&log, 1).await;
         assert!(c.shutdown().await.left_running.is_empty());
         log.assert_all_gone();
     }
+}
+
+#[tokio::test]
+async fn side_by_side_nobody_waits_long_for_a_server_that_wasnt_told_to_go() {
+    // Agent A's call runs out of time, with time left in its operation, while another request holds
+    // the same server: it asks for the new tool list, which never comes. Until that is over nobody
+    // can stop the server, so A doesn't wait for it to exit.
+    let log = LogDir::new();
+    let scenario = "list_changed,never_answer=1:list_roblox_studios,never_answer=2:tools/list";
+    let mut config = config(scenario, &log);
+    config.call_timeout = Duration::from_secs(2);
+    let c = Connection::new(config);
+    c.contract().await.unwrap();
+    let relist = async {
+        logged(&log, LIST, 1).await;
+        while log.count("tools/list") < 2 {
+            let end = Instant::now() + Duration::from_secs(6);
+            let _ = deadline::within(end, c.contract()).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let a = async {
+        let started = Instant::now();
+        ran_out(list(&c).await);
+        started.elapsed()
+    };
+    let ((), took) = tokio::join!(relist, a);
+    assert!(took < Duration::from_secs(3), "took {took:?}");
+    c.shutdown().await;
+    log.assert_all_gone();
 }

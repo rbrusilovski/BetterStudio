@@ -162,7 +162,15 @@ impl Dispatcher {
     /// running. That is about now, not about what the operation did, so it isn't kept with the
     /// result for its idempotency key: a repeated request says what is true then.
     fn answer(&self, caller: Caller<'_>, bytes: &[u8], stop: &Stop) -> OperationResult {
-        let mut result = self.run(caller, bytes, stop);
+        self.with_slow_servers(self.run(caller, bytes, stop))
+    }
+
+    /// The answer to a tool's run once nobody waits for its own any longer.
+    pub(crate) fn given_up(&self, call: ToolCall, stop: &Stop) -> OperationResult {
+        self.with_slow_servers(call.given_up(stop))
+    }
+
+    fn with_slow_servers(&self, mut result: OperationResult) -> OperationResult {
         let slow = self.state.studio().adapter().servers_slow_to_exit();
         result
             .warnings
@@ -381,9 +389,9 @@ pub(crate) struct ToolCall {
 
 impl ToolCall {
     /// The result to give once nobody waits for the tool's own any longer.
-    pub(crate) fn given_up(self, stop: &Stop) -> OperationResult {
+    fn given_up(self, stop: &Stop) -> OperationResult {
         let late = tools::given_up(&self.operation.name, self.limit_seconds, stop.asked());
-        finalize(failure(self.operation, self.dry_run, late))
+        failure(self.operation, self.dry_run, late)
     }
 }
 

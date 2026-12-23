@@ -67,3 +67,8 @@ pub fn connection(adapter: &StudioAdapter) -> &Connection {
 pub fn linger(connection: &Connection, time: Duration) {
     connection.linger(time);
 }
+
+/// Counts `pid` as a server of `adapter`'s that is slow to exit, though it never ran.
+pub fn note_slow_to_exit(adapter: &StudioAdapter, pid: u32) {
+    adapter.connection().note_slow_to_exit(pid);
+}

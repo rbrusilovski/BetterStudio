@@ -139,6 +139,13 @@ pub struct ToolReply {
     pub text: String,
 }
 
+/// A picture in a reply, as it came: nothing in it is checked yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawPicture {
+    /// The bytes, as base64 text.
+    pub(crate) data: String,
+}
+
 /// The server's name and version, as `initialize` reported them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ServerInfo {
@@ -296,6 +303,8 @@ struct Calls {
     waiting: usize,
     /// A call ran out of time, or the connection broke: nothing new is sent to this process.
     given_up: bool,
+    /// It has been told to go, or will be as soon as no call waits ([`Connection::end`]).
+    ending: bool,
     /// The process has exited.
     ended: bool,
 }
@@ -456,6 +465,8 @@ impl Shared {
 /// A tool's reply, the process that gave it, and when it was asked.
 pub(crate) struct Answer {
     pub(crate) reply: ToolReply,
+    /// The pictures in it, which only `screen_capture` sends.
+    pub(crate) pictures: Vec<RawPicture>,
     pub(crate) asked: Instant,
     process: Arc<Process>,
 }
@@ -801,7 +812,7 @@ impl Connection {
         drop(waiting);
         let error = match answer {
             Ok(Ok(result)) => {
-                let reply = reply_of(&result);
+                let (reply, pictures) = reply_of(&result);
                 let kind = crate::errors::reply_kind(&reply);
                 if tool == StudioTool::ListRobloxStudios {
                     for studio in parse_studios(&reply.text).into_iter().flatten() {
@@ -822,6 +833,7 @@ impl Connection {
                 }
                 return Ok(Sent::Answered(Answer {
                     reply,
+                    pictures,
                     process,
                     asked,
                 }));
@@ -850,7 +862,10 @@ impl Connection {
             return self.let_go(&mut slot, false).await;
         }
         if process.is_done_with() {
-            self.see_off(process, EXIT_WAIT).await;
+            // Nobody has told it to go if the request that holds the lock is using it.
+            let ending = process.calls.borrow().ending;
+            let most = if ending { EXIT_WAIT } else { EXIT_MOMENT };
+            self.see_off(process, most).await;
         }
     }
 
@@ -883,6 +898,7 @@ impl Connection {
             given_up.endings.retain(|p| !p.calls.borrow().ended);
             given_up.endings.push(Arc::clone(process));
         }
+        process.calls.send_modify(|calls| calls.ending = true);
         let mut stopping = self.stopping.subscribe();
         let process = Arc::clone(process);
         #[cfg(feature = "test-support")]
@@ -928,9 +944,9 @@ impl Connection {
             left.saturating_sub(self.config.min_call_time)
                 .clamp(EXIT_MOMENT, most)
         });
-        if !process.ends_within(wait).await {
-            process.is_slow_to_exit();
-        }
+        // Also if whoever waits is dropped meanwhile, as a cancelled capture is.
+        let _slow = SlowUnlessGone(process);
+        process.ends_within(wait).await;
     }
 
     /// Ends a server that didn't finish starting, and sees it off.
@@ -996,6 +1012,12 @@ impl Connection {
     #[cfg(feature = "test-support")]
     pub(crate) fn linger(&self, time: Duration) {
         self.hooks.linger(time);
+    }
+
+    /// Test-only: counts `pid` as a server that is slow to exit.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn note_slow_to_exit(&self, pid: u32) {
+        self.shared.given_up().slow.insert(pid);
     }
 
     /// Test-only: what the last cut did.
@@ -1093,10 +1115,15 @@ impl Connection {
             // Cleared before asking, so a change made while the list is on its way is asked about
             // too; set again unless the list came, so that nothing goes out unchecked.
             live.list_changed.store(false, Ordering::SeqCst);
+            // Also if whoever asked is dropped meanwhile, as a cancelled capture is.
+            let due = StillDue(Some(Arc::clone(&live.list_changed)));
             match list_tools(&live.client, cap).await {
-                Ok(tools) => live.contract = self.check(&tools),
+                Ok(tools) => {
+                    due.done();
+                    live.contract = self.check(&tools);
+                }
                 Err(e) => {
-                    live.list_changed.store(true, Ordering::SeqCst);
+                    drop(due);
                     if given_up_for(&e) {
                         live.process.give_up();
                         self.let_go(slot, false).await;
@@ -1143,6 +1170,10 @@ impl Connection {
                 detail: "the server's stdin or stdout wasn't piped".into(),
             });
         };
+        let starting = Starting {
+            connection: self,
+            child: Some(child),
+        };
         #[cfg(feature = "test-support")]
         let stdin = self.hooks.watch(stdin);
         let list_changed = Arc::new(AtomicBool::new(false));
@@ -1152,14 +1183,14 @@ impl Connection {
         let client = match tokio::time::timeout(init_cap, handler.serve((stdout, stdin))).await {
             Ok(Ok(client)) => client,
             Ok(Err(e)) => {
-                self.end_unstarted(child, None).await;
+                self.end_unstarted(starting.child(), None).await;
                 return Err(CallError::Disconnected {
                     stage: Stage::Initialize,
                     detail: e.to_string(),
                 });
             }
             Err(_) => {
-                self.end_unstarted(child, None).await;
+                self.end_unstarted(starting.child(), None).await;
                 return Err(CallError::Timeout {
                     stage: Stage::Initialize,
                     after: init_cap,
@@ -1184,12 +1215,12 @@ impl Connection {
         let tools = match listed {
             Ok(tools) => tools,
             Err(e) => {
-                self.end_unstarted(child, Some(client)).await;
+                self.end_unstarted(starting.child(), Some(client)).await;
                 return Err(e);
             }
         };
         Ok(Live {
-            child,
+            child: starting.child(),
             pid,
             client,
             server,
@@ -1246,6 +1277,58 @@ impl Connection {
     }
 }
 
+/// Notes, when dropped, that a server is slow to exit, unless it has gone.
+struct SlowUnlessGone<'a>(&'a Process);
+
+impl Drop for SlowUnlessGone<'_> {
+    fn drop(&mut self) {
+        self.0.is_slow_to_exit();
+    }
+}
+
+/// A server that is starting. If whoever starts it is dropped meanwhile, as a cancelled capture is,
+/// it is ended like any other, so that it isn't lost sight of.
+struct Starting<'a> {
+    connection: &'a Connection,
+    child: Option<Child>,
+}
+
+impl Starting<'_> {
+    fn child(mut self) -> Child {
+        self.child.take().expect("taken only here")
+    }
+}
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        // Without a runtime no task can end it, and dropping it only kills it.
+        if let Some(child) = self.child.take()
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            let process = Arc::new(Process::new(&self.connection.shared, child.id()));
+            self.connection.end(child, None, &process, true);
+            process.is_slow_to_exit();
+        }
+    }
+}
+
+/// Notes again, when dropped, that the tools must be listed again, unless they were.
+struct StillDue(Option<Arc<AtomicBool>>);
+
+impl StillDue {
+    fn done(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for StillDue {
+    fn drop(&mut self) {
+        if let Some(list_changed) = &self.0 {
+            list_changed.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
 /// Test-only: sends `params` through `peer`, waits until its request is written to the server's
 /// stdin, then `after` more (keeping any answer that comes meanwhile), and reports. The caller
 /// kills the server and fails the call, whatever was answered.
@@ -1283,7 +1366,7 @@ async fn test_hooks_cut(
         written_after_ms: (written_at - asked).as_millis() as u64,
         cut_after_ms: written_at.elapsed().as_millis() as u64,
         answer_before_cut: match answer {
-            Some(Ok(result)) => Some(reply_of(&result)),
+            Some(Ok(result)) => Some(reply_of(&result).0),
             _ => None,
         },
         killed_pid: None,
@@ -1367,7 +1450,8 @@ fn service_error(stage: Stage, e: ServiceError) -> CallError {
     }
 }
 
-fn reply_of(result: &rmcp::model::CallToolResult) -> ToolReply {
+/// A reply's flag and text, and its pictures.
+fn reply_of(result: &rmcp::model::CallToolResult) -> (ToolReply, Vec<RawPicture>) {
     // Read the content through its JSON form, so new content kinds can't break the match.
     let value = serde_json::to_value(result).unwrap_or(Value::Null);
     let text = value["content"]
@@ -1380,10 +1464,18 @@ fn reply_of(result: &rmcp::model::CallToolResult) -> ToolReply {
                 .join("\n")
         })
         .unwrap_or_default();
-    ToolReply {
+    let pictures = value["content"].as_array().into_iter().flatten();
+    let pictures = pictures
+        .filter(|c| c["type"] == "image")
+        .map(|c| RawPicture {
+            data: c["data"].as_str().unwrap_or_default().to_string(),
+        })
+        .collect();
+    let reply = ToolReply {
         is_error: result.is_error.unwrap_or(false),
         text,
-    }
+    };
+    (reply, pictures)
 }
 
 #[cfg(test)]
@@ -1402,7 +1494,7 @@ mod tests {
 
     fn reply(result: Value) -> ToolReply {
         let result: rmcp::model::CallToolResult = serde_json::from_value(result).unwrap();
-        reply_of(&result)
+        reply_of(&result).0
     }
 
     #[test]
@@ -1452,6 +1544,7 @@ mod tests {
                 is_error: true,
                 text: text.into(),
             },
+            pictures: Vec::new(),
             process: Arc::new(Process::new(&shared, None)),
             asked,
         };

@@ -274,6 +274,98 @@ pub struct DaemonReport {
     pub error: Option<ErrorBody>,
 }
 
+/// Which `betterstudio knowledge` command printed a [`KnowledgeReport`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeCommand {
+    /// `knowledge status`.
+    Status,
+    /// `knowledge fetch`.
+    Fetch,
+    /// `knowledge remove-engine-data`.
+    RemoveEngineData,
+}
+
+/// One outside source in the knowledge snapshot (decision 0016).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KnowledgeSource {
+    /// `owner/name` on GitHub.
+    pub repository: String,
+    /// The commit it was fetched at.
+    pub commit: String,
+    /// That commit's date, UTC.
+    pub commit_date: String,
+    /// When this computer fetched it, UTC.
+    pub fetched_at: String,
+    /// How many files of it the snapshot holds.
+    pub records: u64,
+}
+
+/// What `betterstudio knowledge status|fetch|remove-engine-data --json` prints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KnowledgeReport {
+    /// The command.
+    pub command: KnowledgeCommand,
+    /// The folder the snapshot lives in, one per computer user.
+    pub folder: String,
+    /// The snapshot now in use, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<KnowledgeSnapshot>,
+    /// What the command did or found that a person should know.
+    pub notes: Vec<String>,
+}
+
+/// The knowledge snapshot in use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KnowledgeSnapshot {
+    /// Two computers with the same one hold the same snapshot.
+    pub content_id: String,
+    /// The Studio build Roblox's engine reference is for.
+    pub studio_build: String,
+    /// Where it came from.
+    pub sources: Vec<KnowledgeSource>,
+    /// How many names the engine reference defines, members included.
+    pub symbols: u64,
+    /// Whether it holds the engine data fields (decision 0016 row 3b).
+    pub engine_data: bool,
+    /// What can't be looked up, when they were removed.
+    pub missing: Vec<String>,
+}
+
+/// One place `betterstudio knowledge leaks` found copied text. It never holds the text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KnowledgeLeak {
+    /// The file, `commit <id>`, or `standard input`.
+    pub place: String,
+    /// The first line of it.
+    pub line: usize,
+    /// The last line of it.
+    pub last_line: usize,
+    /// The record it matches.
+    pub matches: String,
+    /// Whether it looks like engine data (decision 0016 row 3b), which may never be public.
+    /// Ordinary code can look like it too, so a person has to judge.
+    pub engine_data: bool,
+}
+
+/// What `betterstudio knowledge leaks --json` prints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KnowledgeLeaksReport {
+    /// Whether nothing was found and nothing was missed: every file could be read, and the
+    /// snapshot is up to date and has its engine data. Never when there was nothing to look at.
+    pub clean: bool,
+    /// What was found.
+    pub leaks: Vec<KnowledgeLeak>,
+    /// How many files, commit messages and inputs with words in them were looked through.
+    pub looked_through: usize,
+    /// What it couldn't read, such as pictures, archives and submodules. A person has to look.
+    pub not_looked_inside: Vec<String>,
+    /// Whether engine data was compared too. Not when it was removed from the snapshot.
+    pub engine_data_compared: bool,
+    /// Whether the snapshot is what this BetterStudio would fetch now.
+    pub up_to_date: bool,
+}
+
 /// One part of `studio.probe`'s output: its value, or why it is missing.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ProbePart<T> {

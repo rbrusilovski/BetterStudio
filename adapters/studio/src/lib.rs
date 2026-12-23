@@ -18,6 +18,7 @@
 //!   takes (decision 0012 rule 11).
 //! - [`write`]: `studio.set_properties` (0007 rules 9–11).
 //! - [`playtest`]: `studio.run_tests`, a fixture place's unit tests in a playtest (decision 0013).
+//! - [`capture`]: `studio.capture`, a picture of the 3D view and where it was taken from.
 //! - [`scripts`]: script readback for script sync (0009 rule 7).
 //! - [`luau`]: the write template and its parameters, the only route from input to Luau (0007
 //!   rule 10).
@@ -30,6 +31,7 @@
 compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
 
 pub mod agent;
+pub mod capture;
 pub mod connection;
 pub mod contract;
 pub mod diff;
@@ -54,6 +56,7 @@ use std::time::Instant;
 use tokio::sync::watch;
 
 pub use agent::{AgentRevisions, Arrival};
+pub use capture::{CameraView, CaptureRequest, Captured};
 pub use connection::{CallError, Connection, ConnectionConfig, ShutdownReport, ToolReply};
 pub use playtest::{RunTestsOutput, RunTestsRequest, TestsRun};
 pub use probe::ProbeReport;
