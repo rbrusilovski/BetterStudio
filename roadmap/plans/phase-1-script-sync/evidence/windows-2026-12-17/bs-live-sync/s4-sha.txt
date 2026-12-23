@@ -1,0 +1,2 @@
+321317c11bf4797b8b9dbb028d89e275fe7334f3c13bdf55de422c3ad347efc1 *scripts/ServerScriptService/FixtureDoorLogic.luau
+321317c11bf4797b8b9dbb028d89e275fe7334f3c13bdf55de422c3ad347efc1 *scripts/ServerScriptService/FixtureDoorLogic.luau

@@ -1,0 +1,10 @@
+{
+  "tool": "script_sync",
+  "format_version": 1,
+  "folders": [
+    {
+      "dir": "scripts/ServerScriptService",
+      "studio_path": "ServerScriptService"
+    }
+  ]
+}

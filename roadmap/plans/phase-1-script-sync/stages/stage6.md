@@ -80,10 +80,10 @@
 - *Pass signal:* RESULTS.md shows PASS for steps 1–7.
 
 **Completion criteria:**
-- [ ] Every step PASS, or FAIL fixed and re-run, or Rik's call to go without it recorded here
-- [ ] Evidence committed by the boss, scrubbed
-- [ ] Studio and OS versions and the commit recorded
+- [x] Every step PASS, or FAIL fixed and re-run, or Rik's call to go without it recorded here
+- [x] Evidence committed by the boss, scrubbed
+- [x] Studio and OS versions and the commit recorded
 
-**Status:** [~] NOT RUN — Rik's call 2026-12-16: go ahead without it; Tay's results to follow (steps in the project's live-runs/1.6-windows-steps-for-Tay.md). It was blocked from 2026-12-20: Studio 0.751.0.7511598 requires `datamodel_type` in `inspect_instance` and `script_read`, which BetterStudio didn't send, so `sync/script_readback` was off and no script write could be confirmed ([PR #20](https://github.com/rbrusilovski/BetterStudio/pull/20)). PR 24 sends it, so the run can go ahead.
+**Status:** [x] PASS — Tay, Windows 10 22H2, Studio 0.750.0.7502041, Rojo 7.7.1, 2026-12-17 at 66e99e8; evidence/windows-2026-12-17/RESULTS.md. Parts A and B match LIVE.md, and a CRLF file compared equal (Q1). Rik's call on 2026-12-16 was to merge without this run; Tay posted it on PR 16 on 2026-12-18.
 
 **Notes:**

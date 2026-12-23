@@ -1,0 +1,1 @@
+b'return "crlf"\r\n-- second line\r\n'
