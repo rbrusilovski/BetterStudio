@@ -1,12 +1,13 @@
 //! `rig.inspect`'s Studio side against the fake Studio (roadmap 2A). What the fake answers is in
 //! `tests/support/fake_rig.rs`; what a rig's faults are is tested in `toolkit/src/rig/tests.rs`.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::StudioAdapter;
 use betterstudio_adapter_studio::rig::{RigRead, RigRequest};
-use betterstudio_protocol::{ErrorCode, OperationError};
-use betterstudio_toolkit::rig::{FaultKind, JointType};
+use betterstudio_protocol::{ErrorCode, OperationError, digest::sha256_hex};
+use betterstudio_toolkit::rig::{FaultKind, JointType, Rig};
 
 use crate::support::{LogDir, STUDIO, adapter};
 
@@ -19,8 +20,10 @@ fn at(path: &str) -> RigRequest {
     }
 }
 
-async fn read(a: &StudioAdapter, path: &str) -> Result<RigRead, OperationError> {
-    a.inspect_rig(&at(path), &|| false).await
+async fn read(a: &StudioAdapter, path: &str) -> Result<(RigRead, Rig), OperationError> {
+    let read = a.inspect_rig(&at(path), &|| false).await?;
+    let rig = read.judge(&at(path))?;
+    Ok((read, rig))
 }
 
 fn reason(err: &OperationError) -> &str {
@@ -31,7 +34,7 @@ fn reason(err: &OperationError) -> &str {
 async fn a_rig_is_read_in_one_call_and_named_with_its_place() {
     let log = LogDir::new();
     let a = adapter("cloud", &log);
-    let crane = read(&a, CRANE).await.unwrap();
+    let (crane, rig) = read(&a, CRANE).await.unwrap();
     assert_eq!(crane.path, CRANE);
     assert_eq!(crane.class_name, "Model");
     assert_eq!(crane.place.name, "fixture-run-a.rbxlx");
@@ -39,15 +42,15 @@ async fn a_rig_is_read_in_one_call_and_named_with_its_place() {
     assert_eq!(crane.studio_build.as_deref(), Some("0.751.0.7511598"));
     assert!(crane.read_at.ends_with('Z'));
     assert!(!crane.in_playtest);
-    assert!(crane.rig.is_rig && crane.rig.faults.is_empty());
-    let types: Vec<_> = crane.rig.joints.iter().map(|j| j.kind).collect();
+    assert!(rig.is_rig && rig.faults.is_empty());
+    let types: Vec<_> = rig.joints.iter().map(|j| j.kind).collect();
     assert_eq!(types.len(), 3);
     assert!(types.contains(&JointType::AnimationConstraint));
     // One call, so all of it was true at one moment.
     assert_eq!(log.count("tools/call execute_luau"), 1);
 
     let broken = "Workspace.BetterStudioTestRigs.Broken.wrong_parts";
-    let faults = read(&a, broken).await.unwrap().rig.faults;
+    let faults = read(&a, broken).await.unwrap().1.faults;
     assert!(faults.iter().any(|f| f.kind == FaultKind::WrongParts));
     a.shutdown().await;
 }
@@ -56,8 +59,8 @@ async fn a_rig_is_read_in_one_call_and_named_with_its_place() {
 async fn a_playtest_doesnt_change_which_place_is_read_and_is_said() {
     let log = LogDir::new();
     let a = adapter("playtest=already", &log);
-    let crane = read(&a, CRANE).await.unwrap();
-    assert!(crane.in_playtest && crane.rig.is_rig);
+    let (crane, rig) = read(&a, CRANE).await.unwrap();
+    assert!(crane.in_playtest && rig.is_rig);
     a.shutdown().await;
 }
 
@@ -69,6 +72,7 @@ async fn what_it_cant_read_is_refused_or_fails_with_its_reason() {
         ("normal", "Workspace.Nowhere", refused, "not_found"),
         ("rig=ambiguous", CRANE, refused, "ambiguous_path"),
         ("rig=too_large", CRANE, refused, "too_large"),
+        ("rig=too_long", CRANE, refused, "too_long"),
         ("rig=not_edit", CRANE, unable, "unexpected_reply"),
         ("rig=error", CRANE, unable, "unexpected_reply"),
         ("rig=garbled", CRANE, unable, "unexpected_reply"),
@@ -86,8 +90,7 @@ async fn what_it_cant_read_is_refused_or_fails_with_its_reason() {
         assert_eq!((err.code, reason(&err)), (code, why), "{scenario}: {err:?}");
         // The place's and Studio's words are data: never in the message.
         for word in ["クレーン", "Nowhere", "The fake"] {
-            let is_named = err.message.contains(word) && why != "ambiguous_path";
-            assert!(!is_named, "{scenario}: {err:?}");
+            assert!(!err.message.contains(word), "{scenario}: {err:?}");
         }
         a.shutdown().await;
     }
@@ -103,4 +106,26 @@ async fn it_stops_when_asked_while_studio_is_still_silent() {
     assert_eq!(err.code, ErrorCode::Cancelled, "{err:?}");
     assert!(started.elapsed() < Duration::from_secs(4));
     a.shutdown().await;
+}
+
+/// The readings the tests use must be what this template, these rigs and this stand-in give. When this
+/// fails, make them again: `fixtures/rigs/README.md` says how.
+#[test]
+fn the_readings_are_from_the_template_as_it_is_now() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+    let sources: serde_json::Value =
+        serde_json::from_str(&read("fixtures/rigs/sources.json")).unwrap();
+    for file in [
+        "adapters/studio/luau/inspect_rig.luau",
+        "fixtures/rigs/build-test-rigs.luau",
+        "fixtures/rigs/standin.luau",
+    ] {
+        let sum = sha256_hex(read(file).replace("\r\n", "\n").as_bytes());
+        let name = file.rsplit('/').next().unwrap();
+        assert_eq!(
+            sources[name], sum,
+            "{file} changed after the readings were made"
+        );
+    }
 }

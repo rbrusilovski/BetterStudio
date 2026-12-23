@@ -1,7 +1,9 @@
 -- betterstudio:inspect_rig v1 (roadmap 2A). Run by rig.inspect through execute_luau in the Edit data
 -- model. It finds the one instance at a path and lists what can make it a rig: its joints, bones,
 -- parts, what else holds parts together, and what animates it. It judges nothing (that is
--- toolkit/src/rig.rs) and changes nothing. It never yields, so all it lists was true at one moment.
+-- toolkit/src/rig.rs) and changes nothing. It never yields, so all it lists was true at one moment. It
+-- stops, with too_long, before its answer takes more than params.most_bytes (a control character counts
+-- as one byte here and takes six in JSON).
 -- PARAMS is data.
 local HttpService = game:GetService("HttpService")
 local RunService = game:GetService("RunService")
@@ -45,20 +47,33 @@ local nodes = {}
 local ids = {}
 local top
 
--- The number of `instance` in `nodes`, which lists it after everything above it. What is outside the
--- rig is listed by its whole path, with nothing above it.
-local function add(instance)
-	local id = ids[instance]
-	if id then
-		return id
+-- What one instance takes in the answer besides its name.
+local NODE_BYTES = 150
+local TOO_LONG = {}
+local left = params.most_bytes
+local function spend(bytes)
+	left -= bytes
+	if left < 0 then
+		error(TOO_LONG)
 	end
+end
+
+-- Lists one instance whose parent is listed. What is outside the rig is listed by its whole path, with
+-- nothing above it.
+local function add_one(instance)
+	spend(NODE_BYTES)
 	local node: any = { class = instance.ClassName }
-	if instance == top then
-		node.name = clean(instance.Name)
-	elseif instance:IsDescendantOf(top) then
-		node.parent = add(instance.Parent)
+	if instance == top or ids[instance.Parent] and instance:IsDescendantOf(top) then
+		spend(#instance.Name)
+		node.parent = if instance == top then nil else ids[instance.Parent]
 		node.name = clean(instance.Name)
 	else
+		-- Its length first: the path of something nested deep can be longer than all of the answer.
+		local up = instance
+		while up and up ~= game do
+			spend(#up.Name + 1)
+			up = up.Parent
+		end
 		node.outside = true
 		node.name = clean(instance:GetFullName())
 	end
@@ -68,7 +83,25 @@ local function add(instance)
 	end
 	table.insert(nodes, node)
 	ids[instance] = #nodes
-	return #nodes
+end
+
+-- The number of `instance` in `nodes`, which lists it after everything above it.
+local function add(instance)
+	local above = {}
+	if instance ~= top and instance:IsDescendantOf(top) then
+		local up = instance.Parent
+		while not ids[up] do
+			table.insert(above, up)
+			up = up.Parent
+		end
+	end
+	for i = #above, 1, -1 do
+		add_one(above[i])
+	end
+	if not ids[instance] then
+		add_one(instance)
+	end
+	return ids[instance]
 end
 
 local RIGID = { "Weld", "Snap", "ManualWeld", "WeldConstraint", "RigidConstraint" }
@@ -151,6 +184,10 @@ local ok, why = pcall(function()
 end)
 if not ok then
 	out.nodes = nil
-	out.error = clean(tostring(why))
+	if why == TOO_LONG then
+		out.too_long = true
+	else
+		out.error = clean(tostring(why))
+	end
 end
 return HttpService:JSONEncode(out)

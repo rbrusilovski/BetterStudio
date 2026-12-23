@@ -9,6 +9,7 @@ template does what it was written to do, not what a real Studio does.
 """
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -19,7 +20,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE.parents[1] / "adapters/studio/luau/inspect_rig.luau"
 TOP = "Workspace.BetterStudioTestRigs"
-MOST = 20_000
+LIMITS = "most_instances = 20_000, most_bytes = 8_388_608"
+# What a reading comes from. sources.json holds their checksums, and a Rust test compares them, so a
+# change to one without new readings fails without `luau` too.
+SOURCES = [TEMPLATE, HERE / "build-test-rigs.luau", HERE / "standin.luau"]
 
 
 def rigs() -> list[tuple[str, str]]:
@@ -42,7 +46,7 @@ def run(luau: str, reads: list[tuple[str, str]]) -> list[str]:
     build = (HERE / "build-test-rigs.luau").read_text("utf-8")
     parts.append(f"local built = (function()\n{build}\nend)()\nassert(built)")
     for _, path in reads:
-        params = "{ path = " + json.dumps(path, ensure_ascii=False) + f", most_instances = {MOST} }}"
+        params = "{ path = " + json.dumps(path, ensure_ascii=False) + f", {LIMITS} }}"
         code = re.sub("__BETTERSTUDIO_PARAMS__", lambda _: params, template, count=1)
         parts.append(f"print((function()\n{code}\nend)())")
     with tempfile.TemporaryDirectory() as folder:
@@ -72,6 +76,17 @@ def main() -> None:
             changed.append(name)
             if not args.check:
                 file.write_text(text, "utf-8", newline="\n")
+    sums = {}
+    for source in SOURCES:
+        # With LF ends, as in the repo, whatever the checkout has.
+        content = source.read_bytes().replace(b"\r\n", b"\n")
+        sums[source.name] = hashlib.sha256(content).hexdigest()
+    text = json.dumps(sums, indent=1) + "\n"
+    file = HERE / "sources.json"
+    if not file.exists() or file.read_text("utf-8") != text:
+        changed.append(file.name)
+        if not args.check:
+            file.write_text(text, "utf-8", newline="\n")
     extra = {f.stem for f in folder.glob("*.json")} - {name for name, _ in reads}
     print(f"{len(reads)} rigs read; changed: {changed or 'none'}; without a rig: {sorted(extra) or 'none'}")
     if args.check and (changed or extra):

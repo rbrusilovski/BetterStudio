@@ -35,6 +35,7 @@ local CLASSES: { [string]: any } = {
 	WeldConstraint = { "Instance", { Part0 = "nil", Part1 = "nil", Enabled = true } },
 	Constraint = { "Instance", { Attachment0 = "nil", Attachment1 = "nil", Enabled = true } },
 	AnimationConstraint = { "Constraint", {} },
+	BallSocketConstraint = { "Constraint", {} },
 	RigidConstraint = { "Constraint", {} },
 	Humanoid = { "Instance", { RigType = "nil" } },
 	AnimationController = { "Instance", {} },

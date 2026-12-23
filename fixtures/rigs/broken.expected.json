@@ -191,6 +191,25 @@
           "HumanoidRootPart"
         ]
       }
+    ],
+    "missing_joint": [
+      {
+        "kind": "missing_joint",
+        "joints": [],
+        "at": [
+          "LeftUpperArm",
+          "LeftLowerArm"
+        ]
+      }
+    ],
+    "wrong_rig_type": [
+      {
+        "kind": "wrong_rig_type",
+        "joints": [],
+        "at": [
+          "Humanoid"
+        ]
+      }
     ]
   }
 }

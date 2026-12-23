@@ -595,12 +595,12 @@ pub fn rig_too_large(studio_id: &str, path: &str, instances: usize, most: usize)
     )
 }
 
-/// `rig.inspect` of something nested so deep that its paths alone are too much.
-pub fn rig_too_deep(studio_id: &str, path: &str) -> OperationError {
+/// `rig.inspect` of something whose list or answer would take too much.
+pub fn rig_too_long(studio_id: &str, path: &str) -> OperationError {
     error(
         ErrorCode::InvalidRequest,
-        "`path` names something nested too deep, or with names too long, for rig.inspect to list.",
-        json!({ "field": "path", "reason": "too_deep", "studio_id": studio_id, "path": path }),
+        "The answer would be too long: what `path` names is nested very deep, has very long names, or has thousands of welds that work against its joints. Name a smaller part of it.",
+        json!({ "field": "path", "reason": "too_long", "studio_id": studio_id, "path": path }),
         false,
     )
 }

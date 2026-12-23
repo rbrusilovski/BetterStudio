@@ -7,7 +7,8 @@
 //! parts that fall off, or a part an animation can't tell from another. What is only unusual isn't
 //! one. Names are the place's own, so data: they are in fields, never in a message.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -93,8 +94,8 @@ pub struct Rig {
     pub roots: Vec<End>,
     /// Every joint, in the place's own order.
     pub joints: Vec<Joint>,
-    /// The standard R6 or R15 body parts it lacks, if it has at least half of them. Not a fault: a
-    /// character can be made without some.
+    /// The standard R6 or R15 body parts a character lacks, if it has at least half of them. Not a
+    /// fault: a character can be made without some.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub missing_body_parts: Vec<String>,
     /// What is wrong with it; empty when nothing was found.
@@ -109,7 +110,7 @@ pub struct NotARig {
     pub reason: String,
     /// The same in words.
     pub message: String,
-    /// `holds_rigs`: what in it has joints, at most 50. Inspect one of these.
+    /// `holds_rigs`: the outermost models in it that have joints, at most 50. Inspect one of these.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rigs_inside: Vec<End>,
 }
@@ -233,6 +234,10 @@ pub enum FaultKind {
     WrongParts,
     /// A character's `HumanoidRootPart` is moved by a joint.
     RootHasParent,
+    /// A character has two body parts that belong together, and no joint between them.
+    MissingJoint,
+    /// A `Humanoid` says R6 and its body is R15, or the other way round.
+    WrongRigType,
     /// Nothing joins a part, or a group of parts, to the rest, and it isn't anchored.
     NotConnected,
     /// A bone is in neither a part nor another bone.
@@ -277,6 +282,14 @@ impl FaultKind {
             Self::RootHasParent => {
                 "A joint moves the HumanoidRootPart, which should be where a character's joints \
                  start. Its two sides may be swapped."
+            }
+            Self::MissingJoint => {
+                "No Motor6D or AnimationConstraint joins these two body parts, so an animation \
+                 can't move the second one, whatever else holds it."
+            }
+            Self::WrongRigType => {
+                "This Humanoid's RigType isn't its body's: it says R6 and the body parts are R15's, \
+                 or the other way round."
             }
             Self::NotConnected => {
                 "Nothing joins this part, and the parts joined to it, to the rest of the rig, and \
@@ -324,17 +337,20 @@ const ROOT_PART: &str = "HumanoidRootPart";
 /// The most rigs a [`NotARig`] names.
 const MOST_INSIDE: usize = 50;
 
-/// The most bytes all paths together may take. A character's take about 10 KB.
+/// The most bytes the paths of all instances together may take. A character's take about 10 KB.
 const MOST_PATH_BYTES: usize = 8 * 1024 * 1024;
 
-/// Why [`describe`] gives no answer.
+/// About the most bytes a [`Rig`] may take, written as JSON. A joint names several paths, so this is
+/// more than its instances' paths. A character takes about 10 KB, and 10,000 plain joints about 5 MB.
+const MOST_ANSWER_BYTES: usize = 16 * 1024 * 1024;
+
+/// What one instance, joint or fault takes in an answer besides its own text.
+const FRAME_BYTES: usize = 100;
+
+/// The answer would be too long: the instances are nested so deep, their names are so long, or the
+/// faults name so many joints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NoAnswer {
-    /// The list isn't one that can be followed.
-    Garbled,
-    /// Its instances are nested so deep, or their names are so long, that naming them takes too much.
-    TooDeep,
-}
+pub struct TooLong;
 
 /// Which group each instance is in, as links join them.
 struct Groups(Vec<usize>);
@@ -375,36 +391,124 @@ impl Edge {
     }
 }
 
+/// How many bytes `text` takes in JSON.
+fn written(text: &str) -> usize {
+    let byte = |b| match b {
+        0..0x20 => 6,
+        b'"' | b'\\' => 2,
+        _ => 1,
+    };
+    text.bytes().map(byte).sum()
+}
+
 struct Reader<'a> {
     list: &'a [Instance],
     paths: Vec<String>,
     /// Which of those with its path an instance is, where there are several.
     nth: Vec<Option<usize>>,
+    /// The nearest thing above or at each instance that has a `Humanoid` in it: the character it
+    /// belongs to.
+    character: Vec<Option<usize>>,
+    /// Whether each is in something a character wears or holds. Studio joins that to the character by
+    /// itself, once it is in play.
+    worn: Vec<bool>,
+    /// The nearest part above each.
+    part_above: Vec<Option<usize>>,
+    /// How many bytes the answer may still take. None once it is too long: what is made after that is
+    /// empty, and thrown away.
+    left: Cell<Option<usize>>,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    fn new(list: &'a [Instance]) -> Result<Self, TooLong> {
+        let mut paths: Vec<String> = Vec::with_capacity(list.len());
+        let mut bytes = 0;
+        for (i, one) in list.iter().enumerate() {
+            // Checked before each is made: deep nesting makes them long, one longer than the other.
+            bytes += one.name.len() + one.parent.map_or(0, |p| paths[p - 1].len() + 1);
+            if bytes > MOST_PATH_BYTES {
+                return Err(TooLong);
+            }
+            paths.push(match one.parent {
+                Some(1) => one.name.clone(),
+                Some(parent) => format!("{}.{}", paths[parent - 1], one.name),
+                None if i == 0 => ".".into(),
+                None => one.name.clone(),
+            });
+        }
+        let mut sharing: HashMap<(&str, bool), Vec<usize>> = HashMap::new();
+        for (i, path) in paths.iter().enumerate() {
+            let same = sharing.entry((path, list[i].outside)).or_default();
+            same.push(i);
+        }
+        let mut nth = vec![None; list.len()];
+        for same in sharing.values().filter(|same| same.len() > 1) {
+            for (n, i) in same.iter().enumerate() {
+                nth[*i] = Some(n + 1);
+            }
+        }
+
+        let humanoids = list.iter().filter(|one| one.rig_type.is_some());
+        let bodies: HashSet<usize> = humanoids.filter_map(|h| h.parent).map(|p| p - 1).collect();
+        let (mut character, mut worn, mut part_above) = (vec![], vec![], vec![]);
+        // Everything comes after what it is in.
+        for (i, one) in list.iter().enumerate() {
+            let up = one.parent.map(|p| p - 1);
+            let above = up.and_then(|up| character[up]);
+            character.push(if bodies.contains(&i) { Some(i) } else { above });
+            // The inspected instance itself may be a tool: then its parts are the rig.
+            let worn_class = |up: usize| {
+                let class = list[up].class.as_str();
+                up != 0 && ["Accessory", "Hat", "Accoutrement", "Tool"].contains(&class)
+            };
+            worn.push(up.is_some_and(|up| worn[up] || worn_class(up)));
+            let is_part = |up: usize| list[up].kind == Some(Kind::Part);
+            part_above.push(up.and_then(|up| {
+                if is_part(up) {
+                    Some(up)
+                } else {
+                    part_above[up]
+                }
+            }));
+        }
+        Ok(Self {
+            list,
+            nth,
+            character,
+            worn,
+            part_above,
+            left: Cell::new(Some(MOST_ANSWER_BYTES)),
+            paths,
+        })
+    }
+
+    /// Takes `bytes` from what the answer may still take, and says whether they were there.
+    fn spend(&self, bytes: usize) -> bool {
+        let left = self.left.get().and_then(|left| left.checked_sub(bytes));
+        self.left.set(left);
+        left.is_some()
+    }
+
+    /// `text` for the answer.
+    fn text(&self, text: &str) -> String {
+        // Its length first: writing it out is as long as it is.
+        if self.left.get().is_some_and(|left| text.len() <= left) && self.spend(written(text)) {
+            text.into()
+        } else {
+            self.left.set(None);
+            String::new()
+        }
+    }
+
     fn end(&self, i: usize) -> End {
+        self.spend(FRAME_BYTES);
         End {
-            path: self.paths[i].clone(),
-            class_name: self.list[i].class.clone(),
+            path: self.text(&self.paths[i]),
+            class_name: self.text(&self.list[i].class),
             nth: self.nth[i],
             attachment: None,
             outside: self.list[i].outside,
         }
-    }
-
-    /// The instances above `i` inside the rig, nearest first, without the rig itself.
-    fn above(&self, i: usize) -> impl Iterator<Item = usize> {
-        let up = |i: usize| self.list[i].parent.map(|p| p - 1).filter(|p| *p != 0);
-        std::iter::successors(up(i), move |i| up(*i))
-    }
-
-    /// Whether a part belongs to something a character wears or holds. Studio joins that to the
-    /// character by itself, once it is in play.
-    fn is_worn(&self, i: usize) -> bool {
-        let worn = ["Accessory", "Hat", "Accoutrement", "Tool"];
-        self.above(i)
-            .any(|a| worn.contains(&self.list[a].class.as_str()))
     }
 
     fn of_kind(&self, kind: Kind) -> impl Iterator<Item = usize> {
@@ -428,48 +532,37 @@ fn holds_together(list: &[Instance]) -> bool {
         })
 }
 
-/// Describes the rig that `list` is: the inspected instance first. `container` says that it is a
-/// folder, a service or the like, and `primary` which one is the model's `PrimaryPart`.
-pub fn describe(
-    list: &[Instance],
+/// A list that can be followed: every number in it leads somewhere.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listing {
+    list: Vec<Instance>,
     container: bool,
     primary: Option<usize>,
-) -> Result<Rig, NoAnswer> {
-    if !holds_together(list) || primary.is_some_and(|p| !(1..=list.len()).contains(&p)) {
-        return Err(NoAnswer::Garbled);
-    }
-    let mut paths: Vec<String> = Vec::with_capacity(list.len());
-    let mut bytes = 0;
-    for (i, one) in list.iter().enumerate() {
-        // Checked before each is made: deep nesting makes them long, one longer than the other.
-        bytes += one.name.len() + one.parent.map_or(0, |p| paths[p - 1].len());
-        if bytes > MOST_PATH_BYTES {
-            return Err(NoAnswer::TooDeep);
-        }
-        paths.push(match one.parent {
-            Some(1) => one.name.clone(),
-            Some(parent) => format!("{}.{}", paths[parent - 1], one.name),
-            None if i == 0 => ".".into(),
-            None => one.name.clone(),
-        });
-    }
-    let mut sharing: HashMap<(&str, bool), Vec<usize>> = HashMap::new();
-    for (i, path) in paths.iter().enumerate() {
-        let same = sharing.entry((path, list[i].outside)).or_default();
-        same.push(i);
-    }
-    let mut nth = vec![None; list.len()];
-    for same in sharing.values().filter(|same| same.len() > 1) {
-        for (n, i) in same.iter().enumerate() {
-            nth[*i] = Some(n + 1);
-        }
-    }
-    let reader = Reader {
-        list,
-        nth,
-        paths: paths.clone(),
-    };
+}
 
+impl Listing {
+    /// `list`, the inspected instance first; None if it can't be followed. `container` says that it
+    /// is a folder, a service or the like, and `primary` which one is the model's `PrimaryPart`.
+    pub fn new(list: Vec<Instance>, container: bool, primary: Option<usize>) -> Option<Self> {
+        let primary_there = primary.is_none_or(|p| (1..=list.len()).contains(&p));
+        (primary_there && holds_together(&list)).then_some(Self {
+            list,
+            container,
+            primary,
+        })
+    }
+
+    /// Describes the rig it is. The time and memory this takes grow only as fast as the list, and
+    /// [`TooLong`] ends it before the answer grows past a fixed size.
+    pub fn describe(&self) -> Result<Rig, TooLong> {
+        let reader = Reader::new(&self.list)?;
+        let rig = describe(&reader, self.container, self.primary);
+        reader.left.get().map(|_| rig).ok_or(TooLong)
+    }
+}
+
+fn describe(reader: &Reader<'_>, container: bool, primary: Option<usize>) -> Rig {
+    let list = reader.list;
     let back = |i: Option<usize>| i.map(|i| i - 1);
     let edges: Vec<Edge> = (0..list.len())
         .filter_map(|i| {
@@ -492,20 +585,23 @@ pub fn describe(
         let joints = edges.iter().filter(|e| list[e.joint].class == class);
         joints.count()
     };
+    let animators = reader.of_kind(Kind::Animator);
+    let animated: HashSet<_> = animators.map(|a| list[a].parent).collect();
     let animated_by: Vec<Controller> = reader
         .of_kind(Kind::Controller)
-        .map(|i| Controller {
-            path: paths[i].clone(),
-            class_name: list[i].class.clone(),
-            rig_type: list[i].rig_type.clone(),
-            has_animator: reader
-                .of_kind(Kind::Animator)
-                .any(|a| list[a].parent == Some(i + 1)),
+        .map(|i| {
+            reader.spend(FRAME_BYTES);
+            Controller {
+                path: reader.text(&reader.paths[i]),
+                class_name: reader.text(&list[i].class),
+                rig_type: list[i].rig_type.as_deref().map(|t| reader.text(t)),
+                has_animator: animated.contains(&Some(i + 1)),
+            }
         })
         .collect();
     let mut rig = Rig {
         is_rig: true,
-        not_a_rig: not_a_rig(&reader, &edges, container),
+        not_a_rig: not_a_rig(reader, &edges, container),
         counts: Counts {
             motor6d: count("Motor6D"),
             bone: count("Bone"),
@@ -519,34 +615,27 @@ pub fn describe(
     };
     if rig.not_a_rig.is_some() {
         rig.is_rig = false;
-        return Ok(rig);
+        return rig;
     }
 
-    rig.joints = edges.iter().map(|e| joint(&reader, e)).collect();
+    rig.joints = edges.iter().map(|e| joint(reader, e)).collect();
     let moved: BTreeSet<usize> = edges.iter().filter_map(|e| e.child).collect();
     let movers: BTreeSet<usize> = edges.iter().filter_map(|e| e.parent).collect();
     rig.roots = movers.difference(&moved).map(|i| reader.end(*i)).collect();
-    let body = body(&reader);
-    if let Some(body) = body {
-        let has = |name: &str| {
-            reader
-                .of_kind(Kind::Part)
-                .any(|i| !list[i].outside && list[i].name == name)
-        };
+    let characters = characters(reader);
+    if let Some((character, body)) = characters.iter().find_map(|c| Some((c, c.body?))) {
         let names = std::iter::once(ROOT_PART).chain(body.iter().map(|(_, _, part)| *part));
-        let missing: Vec<String> = names.filter(|n| !has(n)).map(str::to_string).collect();
-        if missing.len() * 2 <= body.len() + 1 {
-            rig.missing_body_parts = missing;
-        }
+        let missing = names.filter(|name| !character.parts.contains_key(name));
+        rig.missing_body_parts = missing.map(str::to_string).collect();
     }
     let primary = primary.map(|p| p - 1);
     rig.faults = Checks {
-        reader: &reader,
+        reader,
         edges: &edges,
         faults: Vec::new(),
     }
-    .run(body, primary);
-    Ok(rig)
+    .run(&characters, primary);
+    rig
 }
 
 fn joint(reader: &Reader<'_>, edge: &Edge) -> Joint {
@@ -555,12 +644,13 @@ fn joint(reader: &Reader<'_>, edge: &Edge) -> Joint {
         // A side with an attachment that is in no part still says which attachment it is.
         let attachment = attachment.map(|a| a - 1);
         let mut end = reader.end(i.or(attachment)?);
-        end.attachment = attachment.map(|a| reader.paths[a].clone());
+        end.attachment = attachment.map(|a| reader.text(&reader.paths[a]));
         Some(end)
     };
+    reader.spend(FRAME_BYTES);
     Joint {
-        name: one.name.clone(),
-        path: reader.paths[edge.joint].clone(),
+        name: reader.text(&one.name),
+        path: reader.text(&reader.paths[edge.joint]),
         kind: match one.class.as_str() {
             "Motor6D" => JointType::Motor6D,
             "Bone" => JointType::Bone,
@@ -584,21 +674,38 @@ fn not_a_rig(reader: &Reader<'_>, edges: &[Edge], container: bool) -> Option<Not
     }
     // A model that holds several characters is no rig either. One of its own controllers would make it
     // one, with others mounted on it.
-    let owners: BTreeSet<_> = reader
+    let list = reader.list;
+    let owners: BTreeSet<usize> = reader
         .of_kind(Kind::Controller)
-        .map(|i| reader.list[i].parent)
+        .filter_map(|i| list[i].parent.map(|p| p - 1))
         .collect();
-    if !container && (owners.contains(&Some(1)) || owners.len() < 2) {
+    let mut owned = vec![0; list.len()];
+    for i in (0..list.len()).rev() {
+        owned[i] += usize::from(owners.contains(&i));
+        if let Some(parent) = list[i].parent {
+            owned[parent - 1] += owned[i];
+        }
+    }
+    let holds_several = |i: usize| !owners.contains(&i) && owned[i] > 1;
+    if !container && !holds_several(0) {
         return None;
     }
-    let mut inside = BTreeSet::new();
-    for edge in edges {
-        let mut above = reader.above(edge.joint);
-        let model = above.find(|a| reader.list[*a].class == "Model");
-        // One outside any model is named by the thing in the container that holds it.
-        let top = || reader.above(edge.joint).last().unwrap_or(edge.joint);
-        inside.insert(model.unwrap_or_else(top));
+    // For each instance, the outermost model at or above it that is one rig, and the thing in the
+    // inspected instance that holds it. A car is one, not each of its wheels.
+    let mut within: Vec<(Option<usize>, usize)> = vec![(None, 0)];
+    for (i, one) in list.iter().enumerate().skip(1) {
+        let (model, top) = match one.parent {
+            Some(parent) if parent > 1 => within[parent - 1],
+            _ => (None, i),
+        };
+        let is_one = one.class == "Model" && !holds_several(i);
+        within.push((model.or(is_one.then_some(i)), top));
     }
+    let inside = edges.iter().map(|edge| {
+        let (model, top) = within[edge.joint];
+        model.unwrap_or(top)
+    });
+    let inside: BTreeSet<usize> = inside.collect();
     Some(NotARig {
         reason: "holds_rigs".into(),
         message: "This isn't one rig but something that holds rigs. Inspect one of `rigs_inside`."
@@ -613,41 +720,105 @@ fn not_a_rig(reader: &Reader<'_>, edges: &[Edge], container: bool) -> Option<Not
 
 type Body = &'static [(&'static str, &'static str, &'static str)];
 
-/// The body the rig's own `Humanoid` says it has.
-fn body(reader: &Reader<'_>) -> Option<Body> {
-    let mut controllers = reader.of_kind(Kind::Controller);
-    let own = controllers
-        .find(|i| reader.list[*i].parent == Some(1) && reader.list[*i].rig_type.is_some())?;
-    match reader.list[own].rig_type.as_deref() {
-        Some("R15") => Some(&R15),
-        Some("R6") => Some(&R6),
-        _ => None,
-    }
+/// A character in the rig: what holds a `Humanoid`, and its parts.
+struct Character<'a> {
+    /// What the `Humanoid` is in.
+    holder: usize,
+    humanoid: usize,
+    parts: HashMap<&'a str, usize>,
+    /// The body its parts make, if it has at least half of one. A creature with parts of its own, and
+    /// a `Humanoid` that says R6 because every new one does, has none.
+    body: Option<Body>,
+    /// Whether the `Humanoid` says it is the other body.
+    wrong_type: bool,
 }
 
-/// The joints on the shortest way from `a` to `b`.
-fn joints_between(
-    next: &BTreeMap<usize, Vec<(usize, Option<usize>)>>,
-    a: usize,
-    b: usize,
-) -> Vec<usize> {
-    let mut from = BTreeMap::from([(a, None)]);
-    let mut line = std::collections::VecDeque::from([a]);
-    while let Some(at) = line.pop_front().filter(|at| *at != b) {
-        for (to, by) in next.get(&at).into_iter().flatten() {
-            from.entry(*to).or_insert_with(|| {
-                line.push_back(*to);
-                Some((at, *by))
-            });
+/// The characters in the rig, its own first.
+fn characters<'a>(reader: &Reader<'a>) -> Vec<Character<'a>> {
+    let list = reader.list;
+    let mut by_holder: BTreeMap<usize, usize> = BTreeMap::new();
+    for i in reader.of_kind(Kind::Controller) {
+        if let (Some(holder), Some(_)) = (list[i].parent, &list[i].rig_type) {
+            by_holder.entry(holder - 1).or_insert(i);
         }
     }
-    let mut joints = BTreeSet::new();
-    let mut at = b;
-    while let Some(Some((before, by))) = from.get(&at) {
-        joints.extend(*by);
-        at = *before;
+    // One pass over all parts, not one for each character.
+    let mut parts: HashMap<usize, HashMap<&'a str, usize>> = HashMap::new();
+    for i in reader.of_kind(Kind::Part).filter(|i| !reader.worn[*i]) {
+        if let Some(holder) = reader.character[i] {
+            let own = parts.entry(holder).or_default();
+            own.entry(list[i].name.as_str()).or_insert(i);
+        }
     }
-    joints.into_iter().collect()
+    let described = by_holder.into_iter().map(|(holder, humanoid)| {
+        let parts = parts.remove(&holder).unwrap_or_default();
+        let is_body = |body: &Body| {
+            let there = body.iter().filter(|(_, _, p)| parts.contains_key(p));
+            let there = there.count() + usize::from(parts.contains_key(ROOT_PART));
+            there * 2 > body.len()
+        };
+        let (said, other): (Body, Body) = match list[humanoid].rig_type.as_deref() {
+            Some("R15") => (&R15, &R6),
+            _ => (&R6, &R15),
+        };
+        let body = [said, other].into_iter().find(is_body);
+        let wrong_type = !is_body(&said) && body.is_some();
+        Character {
+            holder,
+            humanoid,
+            parts,
+            body,
+            wrong_type,
+        }
+    });
+    described.collect()
+}
+
+/// What holds each part, as a tree: the one it was reached from, and the joint between them, if it is
+/// one and not a weld.
+struct Tree {
+    up: Vec<Option<(usize, Option<usize>)>>,
+    depth: Vec<usize>,
+}
+
+impl Tree {
+    fn new(next: &[Vec<(usize, Option<usize>)>]) -> Self {
+        let mut up = vec![None; next.len()];
+        let mut depth = vec![0; next.len()];
+        let mut seen = vec![false; next.len()];
+        for start in 0..next.len() {
+            let mut line = VecDeque::from([start]);
+            if std::mem::replace(&mut seen[start], true) {
+                continue;
+            }
+            while let Some(at) = line.pop_front() {
+                for (to, by) in &next[at] {
+                    if !std::mem::replace(&mut seen[*to], true) {
+                        up[*to] = Some((at, *by));
+                        depth[*to] = depth[at] + 1;
+                        line.push_back(*to);
+                    }
+                }
+            }
+        }
+        Self { up, depth }
+    }
+
+    /// The joints on the way from `a` to `b`. Each step is spent, so that many long ways end too.
+    fn joints_between(&self, reader: &Reader<'_>, mut a: usize, mut b: usize) -> Vec<usize> {
+        let mut joints = BTreeSet::new();
+        while a != b && reader.spend(8) {
+            if self.depth[a] < self.depth[b] {
+                std::mem::swap(&mut a, &mut b);
+            }
+            let Some((up, by)) = self.up[a] else {
+                break;
+            };
+            joints.extend(by);
+            a = up;
+        }
+        joints.into_iter().collect()
+    }
 }
 
 /// `joints` without those that can be taken away one after another because nothing leads to them.
@@ -688,6 +859,10 @@ struct Checks<'a> {
 
 impl Checks<'_> {
     fn fault(&mut self, kind: FaultKind, joints: Vec<usize>, at: &[usize]) {
+        let bytes = FRAME_BYTES + kind.message().len() + 8 * joints.len();
+        if !self.reader.spend(bytes) {
+            return;
+        }
         self.faults.push(Fault {
             kind,
             message: kind.message().into(),
@@ -696,7 +871,7 @@ impl Checks<'_> {
         });
     }
 
-    fn run(mut self, body: Option<Body>, primary: Option<usize>) -> Vec<Fault> {
+    fn run(mut self, characters: &[Character<'_>], primary: Option<usize>) -> Vec<Fault> {
         self.each_joint();
         // Those that really pull on two parts.
         let list = self.reader.list;
@@ -711,10 +886,9 @@ impl Checks<'_> {
         self.tree(&working);
         self.welds(&working);
         self.names(&working);
-        if let Some(body) = body {
-            self.body(&working, body);
-        }
-        self.loose(primary, body.is_some());
+        self.bodies(&working, characters);
+        let root = characters.first().and_then(|c| c.parts.get(ROOT_PART));
+        self.loose(primary, root.copied());
         self.faults
     }
 
@@ -795,10 +969,10 @@ impl Checks<'_> {
             held.join(*a, *b);
         }
         // What each part is held to so far, and by which joint, if it is one.
-        let mut next: BTreeMap<usize, Vec<(usize, Option<usize>)>> = BTreeMap::new();
+        let mut next: Vec<Vec<(usize, Option<usize>)>> = vec![Vec::new(); list.len()];
         let mut hold = |a: usize, b: usize, by: Option<usize>| {
-            next.entry(a).or_default().push((b, by));
-            next.entry(b).or_default().push((a, by));
+            next[a].push((b, by));
+            next[b].push((a, by));
         };
         for (n, a, b) in working {
             hold(*a, *b, Some(*n));
@@ -822,12 +996,10 @@ impl Checks<'_> {
                 hold(a, b, None);
             }
         }
+        let tree = Tree::new(&next);
         for (weld, a, b) in against {
-            self.fault(
-                FaultKind::WeldedTogether,
-                joints_between(&next, a, b),
-                &[weld],
-            );
+            let joints = tree.joints_between(self.reader, a, b);
+            self.fault(FaultKind::WeldedTogether, joints, &[weld]);
         }
     }
 
@@ -840,45 +1012,105 @@ impl Checks<'_> {
             named.entry((None, name)).or_default().insert(*child);
         }
         for bone in self.edges.iter().filter(|e| e.is_bone).map(|e| e.joint) {
-            let is_part = |a: &usize| list[*a].kind == Some(Kind::Part);
-            let part = self.reader.above(bone).find(is_part).unwrap_or(0);
+            let part = self.reader.part_above[bone].unwrap_or(0);
             let name = list[bone].name.as_str();
             named.entry((Some(part), name)).or_default().insert(bone);
         }
+        let mut moving: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (n, edge) in self.edges.iter().enumerate() {
+            if let Some(child) = edge.child {
+                moving.entry(child).or_default().push(n);
+            }
+        }
         for same in named.into_values().filter(|same| same.len() > 1) {
             let same: Vec<usize> = same.into_iter().collect();
-            let joints = self.edges.iter().enumerate();
-            let joints = joints.filter(|(_, e)| e.child.is_some_and(|c| same.contains(&c)));
-            let joints = joints.map(|(n, _)| n).collect();
+            let joints = same.iter().filter_map(|child| moving.get(child));
+            let mut joints: Vec<usize> = joints.flatten().copied().collect();
+            joints.sort_unstable();
             self.fault(FaultKind::SameName, joints, &same);
         }
     }
 
-    fn body(&mut self, working: &[(usize, usize, usize)], body: Body) {
+    fn bodies(&mut self, working: &[(usize, usize, usize)], characters: &[Character<'_>]) {
         let list = self.reader.list;
-        let is_body = |name: &str| name == ROOT_PART || body.iter().any(|(_, _, p)| *p == name);
+        let of = |i: usize| self.reader.character[i];
+        let by_holder: HashMap<usize, &Character<'_>> =
+            characters.iter().map(|c| (c.holder, c)).collect();
+        let mut wrong = Vec::new();
         for (n, parent, child) in working {
+            // A joint between two characters, such as a rider's, is no part of either body.
+            let Some(character) = of(*child).filter(|c| of(*parent) == Some(*c)) else {
+                continue;
+            };
             let (from, to) = (list[*parent].name.as_str(), list[*child].name.as_str());
             if to == ROOT_PART {
-                self.fault(FaultKind::RootHasParent, vec![*n], &[*child]);
+                wrong.push((FaultKind::RootHasParent, *n, vec![*child]));
                 continue;
             }
-            if !is_body(from) || !is_body(to) {
+            let character = by_holder[&character];
+            let Some(body) = character.body else {
+                continue;
+            };
+            let Some(own) = body.iter().find(|(_, _, part)| *part == to) else {
+                continue;
+            };
+            if from != ROOT_PART && body.iter().all(|(_, _, part)| *part != from) {
                 continue;
             }
             let name = list[self.edges[*n].joint].name.as_str();
-            let fits = body.contains(&(name, from, to))
-                || (body.iter().all(|(joint, ..)| *joint != name)
-                    && body.iter().any(|(_, a, b)| (*a, *b) == (from, to)));
-            if !fits {
-                self.fault(FaultKind::WrongParts, vec![*n], &[*parent, *child]);
+            let named = body.iter().find(|(joint, ..)| *joint == name);
+            // Without the part it should be on, a part may be on another.
+            let fits = from == own.1 || !character.parts.contains_key(own.1);
+            if !fits || named.is_some_and(|named| named != own) {
+                wrong.push((FaultKind::WrongParts, *n, vec![*parent, *child]));
             }
+        }
+        for (kind, n, at) in wrong {
+            self.fault(kind, vec![n], &at);
+        }
+        self.missing_joints(characters);
+        for character in characters.iter().filter(|c| c.wrong_type) {
+            let humanoid = [character.humanoid];
+            self.fault(FaultKind::WrongRigType, Vec::new(), &humanoid);
+        }
+    }
+
+    /// Names body parts that belong together and have no joint between them, whatever else holds them.
+    /// One whose joint is there with a fault of its own is named by that.
+    fn missing_joints(&mut self, characters: &[Character<'_>]) {
+        let list = self.reader.list;
+        let (mut joined, mut faulty) = (HashSet::new(), HashSet::new());
+        // By name, so that a joint to one of two parts with the same name counts.
+        let named = |i: usize| (self.reader.character[i], list[i].name.as_str());
+        for edge in self.edges.iter().filter(|e| !e.is_bone) {
+            if let Some((a, b)) = edge.sides() {
+                joined.extend([(named(a), named(b)), (named(b), named(a))]);
+            }
+        }
+        for n in self.faults.iter().flat_map(|fault| &fault.joints) {
+            faulty.insert(named(self.edges[*n].joint));
+        }
+        let mut missing = Vec::new();
+        for character in characters {
+            for (joint, parent, child) in character.body.into_iter().flatten() {
+                let parts = character.parts.get(parent).zip(character.parts.get(child));
+                let Some((parent, child)) = parts else {
+                    continue;
+                };
+                let is_joined = joined.contains(&(named(*parent), named(*child)));
+                if !is_joined && !faulty.contains(&(Some(character.holder), *joint)) {
+                    missing.push([*parent, *child]);
+                }
+            }
+        }
+        for at in missing {
+            self.fault(FaultKind::MissingJoint, Vec::new(), &at);
         }
     }
 
     /// Groups of parts that nothing joins to the rest. A joint that is off still counts as joining:
     /// that it is off is a fault of its own.
-    fn loose(&mut self, primary: Option<usize>, is_character: bool) {
+    fn loose(&mut self, primary: Option<usize>, root: Option<usize>) {
         let list = self.reader.list;
         let mut groups = Groups::new(list.len());
         for one in list {
@@ -897,7 +1129,7 @@ impl Checks<'_> {
             if list[i].anchored || list[i].outside {
                 held.insert(group);
             }
-            if !list[i].outside && !self.reader.is_worn(i) {
+            if !list[i].outside && !self.reader.worn[i] {
                 found.entry(group).or_default().0.push(i);
             }
         }
@@ -906,10 +1138,9 @@ impl Checks<'_> {
                 group.1 += 1;
             }
         }
-        let is_root = |i: &usize| is_character && list[*i].name == ROOT_PART;
         let main = found.iter().max_by_key(|(first, (parts, joints))| {
             (
-                parts.iter().any(is_root),
+                root.is_some_and(|r| parts.contains(&r)),
                 primary.is_some_and(|p| parts.contains(&p)),
                 *joints,
                 parts.len(),
@@ -919,13 +1150,15 @@ impl Checks<'_> {
         let Some(main) = main.map(|(group, _)| *group) else {
             return;
         };
+        let moved = self.edges.iter().filter(|e| !e.is_bone);
+        let moved: HashSet<usize> = moved.filter_map(|e| e.child).collect();
         for (group, (parts, _)) in &found {
             if *group == main || held.contains(group) {
                 continue;
             }
             // The one its own joints start from, if any.
-            let child = |i: &usize| self.edges.iter().any(|e| !e.is_bone && e.child == Some(*i));
-            let first = parts.iter().find(|i| !child(i)).unwrap_or(&parts[0]);
+            let first = parts.iter().find(|i| !moved.contains(i));
+            let first = first.unwrap_or(&parts[0]);
             self.fault(FaultKind::NotConnected, Vec::new(), &[*first]);
         }
     }

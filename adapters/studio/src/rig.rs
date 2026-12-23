@@ -1,5 +1,6 @@
 //! `rig.inspect`'s Studio side: reads what can make an instance of the open place a rig (roadmap
-//! 2A). `betterstudio_toolkit::rig` says what that makes of it.
+//! 2A). `betterstudio_toolkit::rig` says what that makes of it, which [`RigRead::judge`] asks: apart
+//! from the reading, so that it takes no part of a Studio's turn.
 //!
 //! It is one `execute_luau` call in the Edit data model, whose template never waits, so everything in
 //! an answer was true at one moment and in one place: the one the answer names. During a playtest
@@ -12,7 +13,7 @@ use std::time::SystemTime;
 
 use betterstudio_protocol::OperationError;
 use betterstudio_protocol::time::rfc3339;
-use betterstudio_toolkit::rig::{self, Instance, NoAnswer, Rig};
+use betterstudio_toolkit::rig::{Instance, Listing, Rig, TooLong};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, json};
@@ -37,6 +38,10 @@ const PLACEHOLDER: &str = "__BETTERSTUDIO_PARAMS__";
 /// The most instances an inspected one may hold. Studio does nothing else while it is read.
 pub const MOST_INSTANCES: usize = 20_000;
 
+/// About the most bytes the template's list may take. A character's takes about 10 KB, and 20,000
+/// instances with plain names about 4 MB.
+const MOST_LIST_BYTES: usize = 8 * 1024 * 1024;
+
 /// How long Studio lets the template run, in seconds.
 const STEP_SECONDS: u64 = 20;
 
@@ -50,7 +55,7 @@ pub struct RigRequest {
     pub path: String,
 }
 
-/// A rig, and where and when it was read.
+/// What was read, and where and when.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RigRead {
     /// The open place.
@@ -65,8 +70,16 @@ pub struct RigRead {
     pub read_at: String,
     /// Whether a playtest was running.
     pub in_playtest: bool,
-    /// What it is.
-    pub rig: Rig,
+    /// What it is made of.
+    listing: Listing,
+}
+
+impl RigRead {
+    /// Says what rig it is. It asks Studio nothing, so it needs no turn there.
+    pub fn judge(&self, request: &RigRequest) -> Result<Rig, OperationError> {
+        let rig = self.listing.describe();
+        rig.map_err(|TooLong| errors::rig_too_long(&request.studio_id, &request.path))
+    }
 }
 
 /// The template's answer.
@@ -84,6 +97,9 @@ struct TemplateAnswer {
     /// How many instances it holds, when that is too many.
     #[serde(default)]
     instances: Option<usize>,
+    /// Whether its list would take too much.
+    #[serde(default)]
+    too_long: bool,
     #[serde(default)]
     container: bool,
     #[serde(default)]
@@ -102,7 +118,7 @@ struct Found {
 }
 
 impl StudioAdapter {
-    /// Reads the instance `request` names and says what rig it is. Ends early, with
+    /// Reads the instance `request` names, for [`RigRead::judge`]. Ends early, with
     /// `inspect_stopped`, once `stopped` says so; nothing has to be put back.
     ///
     /// It runs Luau in the Edit data model, so the daemon holds the Studio's edit turn.
@@ -134,7 +150,11 @@ impl StudioAdapter {
         if !studio.answers {
             return Err(errors::studio_busy(studio_id));
         }
-        let params = json!({ "path": request.path, "most_instances": MOST_INSTANCES });
+        let params = json!({
+            "path": request.path,
+            "most_instances": MOST_INSTANCES,
+            "most_bytes": MOST_LIST_BYTES,
+        });
         let params = luau::long_bracket(&params.to_string());
         let args = Map::from_iter([
             ("studio_id".to_string(), json!(studio_id)),
@@ -153,7 +173,7 @@ impl StudioAdapter {
     }
 }
 
-/// The rig in the template's answer.
+/// The reading in the template's answer.
 fn read_answer(request: &RigRequest, answer: &Answer) -> Result<RigRead, OperationError> {
     let tool = StudioTool::ExecuteLuau;
     let reply = &answer.reply;
@@ -173,7 +193,12 @@ fn read_answer(request: &RigRequest, answer: &Answer) -> Result<RigRead, Operati
             let matches = read.found.iter();
             let matches = matches.map(|f| json!({ "path": f.path, "class_name": f.class_name }));
             let matches = matches.collect();
-            return Err(errors::ambiguous_path(studio_id, path, matches, Vec::new()));
+            let mut error = errors::ambiguous_path(studio_id, path, matches, Vec::new());
+            // That one's own message holds the path, which is the place's text too.
+            error.message = "`path` names several instances, so BetterStudio can't tell which one is \
+                             meant. Rename the others, or name the model that holds the one you mean."
+                .into();
+            return Err(error);
         }
     };
     if let Some(instances) = read.instances {
@@ -184,11 +209,11 @@ fn read_answer(request: &RigRequest, answer: &Answer) -> Result<RigRead, Operati
             MOST_INSTANCES,
         ));
     }
+    if read.too_long {
+        return Err(errors::rig_too_long(studio_id, path));
+    }
     let nodes = read.nodes.ok_or_else(unexpected)?;
-    let rig = rig::describe(&nodes, read.container, read.primary).map_err(|why| match why {
-        NoAnswer::Garbled => unexpected(),
-        NoAnswer::TooDeep => errors::rig_too_deep(studio_id, path),
-    })?;
+    let listing = Listing::new(nodes, read.container, read.primary).ok_or_else(unexpected)?;
     let place_id = read.place_id as u64;
     Ok(RigRead {
         place: Place {
@@ -200,6 +225,6 @@ fn read_answer(request: &RigRequest, answer: &Answer) -> Result<RigRead, Operati
         class_name: found.class_name,
         read_at: rfc3339(SystemTime::now()),
         in_playtest: false,
-        rig,
+        listing,
     })
 }

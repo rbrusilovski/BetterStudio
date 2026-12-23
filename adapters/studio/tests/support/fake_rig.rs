@@ -3,8 +3,9 @@
 //! there" for any other path. No real Studio.
 //!
 //! Logs `luau inspect_rig`. `rig=<what>`: `ambiguous` (the path names two instances), `too_large`,
-//! `not_edit` (it ran in another data model), `error` (the template failed halfway) and `garbled` (a
-//! list whose numbers lead nowhere).
+//! `too_long` (its list would take too much), `not_edit` (it ran in another data model), `error` (the
+//! template failed halfway), `garbled` (a list whose numbers lead nowhere) and `huge` (as many joints
+//! as fit, each welded too).
 
 use serde_json::{Value, json};
 
@@ -20,13 +21,14 @@ macro_rules! reading {
     };
 }
 
-const READINGS: [&str; 18] = [
+const READINGS: [&str; 20] = [
     reading!("broken-bone_misplaced"),
     reading!("broken-both_anchored"),
     reading!("broken-disabled"),
     reading!("broken-duplicate_joint"),
     reading!("broken-joined_to_itself"),
     reading!("broken-loop"),
+    reading!("broken-missing_joint"),
     reading!("broken-missing_part"),
     reading!("broken-not_connected"),
     reading!("broken-part_outside"),
@@ -35,11 +37,32 @@ const READINGS: [&str; 18] = [
     reading!("broken-two_parents"),
     reading!("broken-welded_together"),
     reading!("broken-wrong_parts"),
+    reading!("broken-wrong_rig_type"),
     reading!("character"),
     reading!("crate"),
     reading!("folder"),
     reading!("machine"),
 ];
+
+/// A chain of 6,600 parts, each joined and welded to the next.
+fn huge() -> Value {
+    let most = 6_600;
+    let mut list = vec![json!({ "name": "Rig", "class": "Model" })];
+    list.extend(
+        (0..most).map(
+            |i| json!({ "name": format!("P{i}"), "class": "Part", "kind": "part", "parent": 1 }),
+        ),
+    );
+    for (class, kind) in [("Motor6D", "joint"), ("Weld", "link")] {
+        list.extend((2..=most).map(|i| {
+            json!({
+                "name": class, "class": class, "kind": kind, "parent": 1, "enabled": true,
+                "rigid": kind == "link", "part1": i, "part2": i + 1,
+            })
+        }));
+    }
+    json!(list)
+}
 
 impl Fake {
     fn rig(&self, what: &str) -> bool {
@@ -70,6 +93,12 @@ impl Fake {
         }
         if self.rig("too_large") {
             without_nodes("instances", json!(20_001));
+        }
+        if self.rig("too_long") {
+            without_nodes("too_long", json!(true));
+        }
+        if self.rig("huge") {
+            without_nodes("nodes", huge());
         }
         if self.rig("error") {
             without_nodes("error", json!("The fake Studio can't read this"));

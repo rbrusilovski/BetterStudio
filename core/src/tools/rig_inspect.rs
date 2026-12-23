@@ -50,19 +50,15 @@ impl Tool for RigInspect {
             // Short: MCP clients cut the text that holds every tool's. The output schema and
             // `toolkit/README.md` say the rest.
             description: "Lists the joints of a rig in the open place (Motor6D, Bone, \
-                          AnimationConstraint) with what each connects, and names what is wrong \
-                          with them, or says it isn't a rig. Reads the place as edited, also \
-                          during a playtest.",
+                          AnimationConstraint), what each connects and what is wrong with them, \
+                          or says it isn't a rig.",
             duration: DurationClass::Seconds,
-            cost: "One execute_luau call, in turn behind that Studio's live edits.",
+            cost: "One execute_luau call, in turn with live edits.",
             needs: &[(
                 STUDIO,
                 "Roblox Studio with the place open and its MCP server on.",
             )],
-            changes: &[(
-                "undo_waypoints",
-                "One step in Studio's undo history, which changes nothing.",
-            )],
+            changes: &[("undo_waypoints", "An empty step in Studio's undo history.")],
             time_seconds: 60,
             file_bytes: None,
         }
@@ -74,10 +70,15 @@ impl Tool for RigInspect {
     }
 
     fn run(&self, run: &ToolRun<'_>, input: RigRequest) -> Result<RigAnswer, OperationError> {
-        let read = read(run, &input).map_err(|error| match run.check_time() {
+        let ended = |error| match run.check_time() {
             Err(end) => end,
             Ok(()) => error,
-        })?;
+        };
+        let read = read(run, &input).map_err(ended)?;
+        run.check_time()?;
+        // Studio's turn is over by now. This takes at most a moment (toolkit/src/rig.rs).
+        let rig = read.judge(&input).map_err(ended)?;
+        run.check_time()?;
         if read.in_playtest {
             run.warn(
                 "A playtest is running. This is the rig in the place as it is edited, not in the \
@@ -91,11 +92,12 @@ impl Tool for RigInspect {
             path: read.path,
             class_name: read.class_name,
             read_at: read.read_at,
-            rig: read.rig,
+            rig,
         })
     }
 }
 
+/// Reads it in that Studio's edit turn, and gives the turn back.
 fn read(run: &ToolRun<'_>, input: &RigRequest) -> Result<RigRead, OperationError> {
     let ctx = run.ctx();
     let turn = ctx.edit_turn(&input.studio_id)?;

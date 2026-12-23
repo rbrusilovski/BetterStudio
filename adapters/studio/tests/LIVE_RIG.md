@@ -1,6 +1,6 @@
 # Live check of `rig.inspect` (roadmap 2A)
 
-What only a real Roblox Studio can show, in one sitting of about 15 minutes. Do it once on macOS and once on Windows. Nothing here has been run on a real Studio until a person sends the results back.
+What only a real Roblox Studio can show, in one sitting of about 20 minutes. Do it once on macOS and once on Windows. Nothing here has been run on a real Studio until a person sends the results back.
 
 **Only in a copy of the fixture place.** Building the test rigs changes that copy, so close it without saving.
 
@@ -19,30 +19,47 @@ cargo test -p betterstudio-adapter-studio --locked --test live_rig -- --ignored 
 
 | Test | You do | It passes when |
 |---|---|---|
-| `live_rig_during_a_playtest` | Press Play when `NEEDS YOU` says so, and Stop when it says you can | All 18 are read as they are in the edited place |
-| `live_rig_matches_the_expected_files` | Nothing | All 18 match their files in `fixtures/rigs/` |
+| `live_rig_during_a_playtest` | Press Play when `NEEDS YOU` says so, and Stop when it says you can | All 20 are read as they are in the edited place |
+| `live_rig_matches_the_expected_files` | Nothing | All 20 match their files in `fixtures/rigs/` |
 
 Expected: `2 passed; 0 failed`.
 
 ## Part 2: Roblox's own characters
 
-The test rigs are ours, so they can't show a mistake in how we think Roblox builds a character. In an empty folder outside the repo, run `betterstudio connect --init`, and use the `studio_id` that `betterstudio op run studio.probe --json` gives.
+The test rigs are ours, so they can't show a mistake in how we think Roblox builds a character.
 
-```sh
-betterstudio tool run rig.inspect --input '{"studio_id":"<id>","path":"Workspace.Rig"}' --json
-```
+1. From the repo root, install this branch's `betterstudio` and stop any older daemon, or the check runs old code:
 
-| # | Do this | Expect |
-|---|---|---|
-| 3 | Insert an R15 rig with Studio's Rig Builder, and run it on that rig | `is_rig` is true, 15 `Motor6D` or `AnimationConstraint` joints, `roots` is only `HumanoidRootPart`, no faults |
-| 4 | The same with an R6 rig | 6 joints, no faults |
-| 5 | Delete one elbow joint of the R15 rig and run it again | `not_connected`, naming the lower arm |
-| 6 | If you have a skinned model with bones, insert it and run it | Its bones are listed. Note any fault that isn't true |
-| 7 | Open a second fixture copy in a second Studio window and run it with that `studio_id` | A refusal (`not_found`), since that place has no such rig |
-| 8 | Close Studio and run it | `not_connected`, exit 7 |
+   ```sh
+   cargo install --path sdk/cli --locked
+   betterstudio daemon stop
+   ```
 
-Then look at the undo history: each run added one "Assistant" step.
+2. In an empty folder outside the repo, run `betterstudio connect --init`, and take the `studio_id` that `betterstudio op run studio.probe --json` gives.
+3. In that folder, make a file `rig.json` with this in it, with your `studio_id`. For each row below, change `path` to the one the row names and save the file. A file is used because Windows PowerShell 5.1 drops the quotes from JSON typed after `--input`.
+
+   ```json
+   {"studio_id": "<id>", "path": "Workspace.TestR15"}
+   ```
+
+4. Run this for each row, on both systems:
+
+   ```sh
+   betterstudio tool run rig.inspect --input "@rig.json" --json
+   ```
+
+The Rig Builder is in Studio's Avatar tab. It calls every rig `Rig`, so rename each one in the Explorer as the row says, or two have the same path and the tool refuses it (`ambiguous_path`).
+
+| # | Do this | `path` | Expect in `output.answer` |
+|---|---|---|---|
+| 3 | Insert an R15 rig and rename it `TestR15` | `Workspace.TestR15` | `is_rig` is true, 15 `Motor6D` or `AnimationConstraint` joints, `roots` is only `HumanoidRootPart`, `faults` is empty |
+| 4 | Insert an R6 rig and rename it `TestR6` | `Workspace.TestR6` | 6 joints, `faults` is empty |
+| 5 | In `TestR15`, delete the `Motor6D` or `AnimationConstraint` named `LeftElbow` (search the Explorer for it), and nothing else | `Workspace.TestR15` | 14 joints, and `missing_joint` naming `LeftUpperArm` and `LeftLowerArm`. If nothing else held the arm, also `not_connected` naming `LeftLowerArm` |
+| 6 | Only if you have a skinned model with bones: insert it and rename it `TestBones` | `Workspace.TestBones` | PASS when `counts.bone` is the number of `Bone`s the Explorer finds in it, and every fault named is true. Without such a model, write NOT RUN |
+| 7 | Look at the undo history | | Each run added one "Assistant" step, and the rigs are as you left them |
+| 8 | Open a second fixture copy in a second Studio window, and put that window's `studio_id` in `rig.json` | `Workspace.TestR15` | A refusal: `errors[0].details.reason` is `not_found`, since that place has no such rig |
+| 9 | Close both Studios without saving, and run it once more | `Workspace.TestR15` | `errors[0].code` is `not_connected`, and the exit code is 7 (`echo $?`, or `$LASTEXITCODE` in PowerShell) |
 
 ## Send back
 
-The table rows as PASS or FAIL with what you saw, the tests' output, the `.json` files and Studio's build. **A fault named on one of Roblox's own characters is the most useful thing to send:** include the whole answer.
+The table rows as PASS, FAIL or NOT RUN with what you saw, the tests' output, the `.json` files and Studio's build. **A fault named on one of Roblox's own characters is the most useful thing to send:** include the whole answer, and say whether its joints are `Motor6D`s or `AnimationConstraint`s.

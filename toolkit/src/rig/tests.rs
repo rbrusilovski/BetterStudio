@@ -12,7 +12,8 @@ fn reading(name: &str) -> Rig {
     let read = file(&format!("readings/{name}.json"));
     let list: Vec<Instance> = serde_json::from_value(read["nodes"].clone()).unwrap();
     let primary = read["primary"].as_u64().map(|p| p as usize);
-    describe(&list, read["container"] == true, primary).unwrap()
+    let listing = Listing::new(list, read["container"] == true, primary);
+    listing.unwrap().describe().unwrap()
 }
 
 #[test]
@@ -75,10 +76,13 @@ fn a_wrong_answer_differs_from_the_expected_file() {
     }
 }
 
+fn listing(list: Value, primary: Option<usize>) -> Option<Listing> {
+    Listing::new(serde_json::from_value(list).unwrap(), false, primary)
+}
+
 /// A list as the template gives it, from JSON.
 fn rig(list: Value) -> Rig {
-    let list: Vec<Instance> = serde_json::from_value(list).unwrap();
-    describe(&list, false, None).unwrap()
+    listing(list, None).unwrap().describe().unwrap()
 }
 
 fn part(name: &str, anchored: bool) -> Value {
@@ -241,7 +245,6 @@ fn a_model_that_holds_two_characters_isnt_one_rig() {
 
 #[test]
 fn a_list_whose_numbers_lead_nowhere_is_refused() {
-    let garbled = Err(NoAnswer::Garbled);
     let good = model(vec![part("A", true), part("B", false), motor(2, 3)]);
     for (i, key, value) in [
         (1, "parent", json!(9)),
@@ -254,29 +257,326 @@ fn a_list_whose_numbers_lead_nowhere_is_refused() {
     ] {
         let mut list = good.clone();
         list[i][key] = value;
-        let list: Vec<Instance> = serde_json::from_value(list).unwrap();
-        assert_eq!(describe(&list, false, None), garbled, "{i} {key}");
+        assert_eq!(listing(list, None), None, "{i} {key}");
     }
-    assert_eq!(describe(&[], false, None), garbled);
-    let list: Vec<Instance> = serde_json::from_value(good).unwrap();
-    assert_eq!(describe(&list, false, Some(9)), garbled);
+    assert_eq!(listing(json!([]), None), None);
+    assert_eq!(listing(good, Some(9)), None);
 }
 
-/// As much as `rig.inspect` ever reads, in the shapes that are the hardest work.
+/// A standard body, written out here on its own: `(part, joint, the part it is on)`.
+const R6_BODY: [(&str, &str, &str); 6] = [
+    ("Torso", "RootJoint", "HumanoidRootPart"),
+    ("Head", "Neck", "Torso"),
+    ("Left Arm", "Left Shoulder", "Torso"),
+    ("Right Arm", "Right Shoulder", "Torso"),
+    ("Left Leg", "Left Hip", "Torso"),
+    ("Right Leg", "Right Hip", "Torso"),
+];
+const R15_BODY: [(&str, &str, &str); 15] = [
+    ("LowerTorso", "Root", "HumanoidRootPart"),
+    ("UpperTorso", "Waist", "LowerTorso"),
+    ("Head", "Neck", "UpperTorso"),
+    ("LeftUpperArm", "LeftShoulder", "UpperTorso"),
+    ("LeftLowerArm", "LeftElbow", "LeftUpperArm"),
+    ("LeftHand", "LeftWrist", "LeftLowerArm"),
+    ("RightUpperArm", "RightShoulder", "UpperTorso"),
+    ("RightLowerArm", "RightElbow", "RightUpperArm"),
+    ("RightHand", "RightWrist", "RightLowerArm"),
+    ("LeftUpperLeg", "LeftHip", "LowerTorso"),
+    ("LeftLowerLeg", "LeftKnee", "LeftUpperLeg"),
+    ("LeftFoot", "LeftAnkle", "LeftLowerLeg"),
+    ("RightUpperLeg", "RightHip", "LowerTorso"),
+    ("RightLowerLeg", "RightKnee", "RightUpperLeg"),
+    ("RightFoot", "RightAnkle", "RightLowerLeg"),
+];
+
+/// Adds a character inside the instance `within`, with each joint of its body in the classes
+/// `held_by` gives, and one more link for each class after the first.
+fn add_character(
+    list: &mut Vec<Value>,
+    within: usize,
+    rig_type: &str,
+    body: &[(&str, &str, &str)],
+    held_by: impl Fn(&str) -> Vec<&'static str>,
+) {
+    list.push(json!({
+        "name": "Humanoid", "class": "Humanoid", "kind": "controller", "parent": within,
+        "rig_type": rig_type,
+    }));
+    let mut place = std::collections::HashMap::from([("HumanoidRootPart", list.len() + 1)]);
+    let mut root = part("HumanoidRootPart", false);
+    root["parent"] = json!(within);
+    list.push(root);
+    for (name, joint, on) in body {
+        let mut limb = part(name, false);
+        limb["parent"] = json!(within);
+        list.push(limb);
+        let limb = list.len();
+        place.insert(name, limb);
+        for class in held_by(joint) {
+            let is_joint = ["Motor6D", "AnimationConstraint"].contains(&class);
+            let kind = if is_joint { "joint" } else { "link" };
+            let mut held = joins(kind, class, place[on], limb);
+            held["name"] = json!(joint);
+            held["parent"] = json!(limb);
+            list.push(held);
+        }
+    }
+}
+
+fn character(
+    rig_type: &str,
+    body: &[(&str, &str, &str)],
+    held_by: impl Fn(&str) -> Vec<&'static str>,
+) -> Vec<Value> {
+    let mut list = vec![json!({ "name": "Rig", "class": "Model" })];
+    add_character(&mut list, 1, rig_type, body, held_by);
+    list
+}
+
+fn at(fault: &Fault) -> Vec<&str> {
+    fault.at.iter().map(|end| end.path.as_str()).collect()
+}
+
+/// Both bodies, with the older joints and with the newer ones, which have a ball socket beside each.
+#[test]
+fn sound_characters_have_no_fault() {
+    for (rig_type, body) in [("R6", &R6_BODY[..]), ("R15", &R15_BODY[..])] {
+        for classes in [
+            vec!["Motor6D"],
+            vec!["AnimationConstraint", "BallSocketConstraint"],
+        ] {
+            let sound = rig(json!(character(rig_type, body, |_| classes.clone())));
+            assert_eq!(kinds(&sound), [], "{rig_type} {classes:?}");
+            assert_eq!(sound.joints.len(), body.len());
+            assert_eq!(sound.roots.len(), 1);
+            assert!(sound.missing_body_parts.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_missing_joint_is_named_whatever_else_holds_the_limb() {
+    for (rig_type, body) in [("R6", &R6_BODY[..]), ("R15", &R15_BODY[..])] {
+        for (child, gone, parent) in body {
+            for instead in ["BallSocketConstraint", "WeldConstraint"] {
+                let held_by = |joint: &str| vec![if joint == *gone { instead } else { "Motor6D" }];
+                let broken = rig(json!(character(rig_type, body, held_by)));
+                assert_eq!(
+                    kinds(&broken),
+                    [FaultKind::MissingJoint],
+                    "{gone} {instead}"
+                );
+                assert_eq!(at(&broken.faults[0]), [*parent, *child]);
+            }
+            // With nothing in its place, the limb falls off as well.
+            let held_by = |joint: &str| {
+                if joint == *gone {
+                    vec![]
+                } else {
+                    vec!["Motor6D"]
+                }
+            };
+            let broken = rig(json!(character(rig_type, body, held_by)));
+            let both = [FaultKind::MissingJoint, FaultKind::NotConnected];
+            assert_eq!(kinds(&broken), both, "{gone}");
+        }
+    }
+}
+
+#[test]
+fn a_character_with_one_joint_changed_has_that_fault() {
+    for (rig_type, body) in [("R6", &R6_BODY[..]), ("R15", &R15_BODY[..])] {
+        let sound = character(rig_type, body, |_| vec!["Motor6D"]);
+        let place = |name: &str| sound.iter().position(|one| one["name"] == name).unwrap();
+        for (_, joint, on) in body {
+            // Its two sides swapped.
+            let mut swapped = sound.clone();
+            let motor = &mut swapped[place(joint)];
+            (motor["part1"], motor["part2"]) = (motor["part2"].clone(), motor["part1"].clone());
+            let kind = match *on {
+                "HumanoidRootPart" => FaultKind::RootHasParent,
+                _ => FaultKind::WrongParts,
+            };
+            assert!(kinds(&rig(json!(swapped))).contains(&kind), "{joint}");
+
+            // Another joint's name.
+            let mut misnamed = sound.clone();
+            let other = if *joint == "Neck" { body[0].1 } else { "Neck" };
+            misnamed[place(joint)]["name"] = json!(other);
+            assert_eq!(
+                kinds(&rig(json!(misnamed))),
+                [FaultKind::WrongParts],
+                "{joint}"
+            );
+
+            // A name of its own is fine.
+            let mut renamed = sound.clone();
+            renamed[place(joint)]["name"] = json!("Motor");
+            assert_eq!(kinds(&rig(json!(renamed))), [], "{joint}");
+        }
+    }
+    // The left hand on the right arm.
+    let mut list = character("R15", &R15_BODY, |_| vec!["Motor6D"]);
+    let place = |name: &str| list.iter().position(|one| one["name"] == name).unwrap();
+    let (wrist, arm) = (place("LeftWrist"), place("RightLowerArm"));
+    list[wrist]["part1"] = json!(arm + 1);
+    assert_eq!(kinds(&rig(json!(list))), [FaultKind::WrongParts]);
+}
+
+#[test]
+fn a_body_that_isnt_its_humanoids_is_said_and_still_checked() {
+    for (says, body) in [("R15", &R6_BODY[..]), ("R6", &R15_BODY[..])] {
+        let mixed = rig(json!(character(says, body, |_| vec!["Motor6D"])));
+        assert_eq!(kinds(&mixed), [FaultKind::WrongRigType]);
+        assert_eq!(at(&mixed.faults[0]), ["Humanoid"]);
+        let held_by = |joint: &str| {
+            if joint == "Neck" {
+                vec!["Weld"]
+            } else {
+                vec!["Motor6D"]
+            }
+        };
+        let mixed = rig(json!(character(says, body, held_by)));
+        let both = [FaultKind::MissingJoint, FaultKind::WrongRigType];
+        assert_eq!(kinds(&mixed), both);
+    }
+}
+
+/// A new Humanoid says R6, whatever body it is in.
+#[test]
+fn a_creature_of_its_own_isnt_held_to_a_standard_body() {
+    let creature = [
+        ("Head", "Neck", "HumanoidRootPart"),
+        ("Jaw", "JawJoint", "Head"),
+        ("Tail", "TailJoint", "HumanoidRootPart"),
+    ];
+    let creature = rig(json!(character("R6", &creature, |_| vec!["Motor6D"])));
+    assert_eq!(kinds(&creature), []);
+    // One with most of the body, but no torso.
+    let mut limbs = R6_BODY[1..].to_vec();
+    for limb in &mut limbs {
+        limb.2 = "HumanoidRootPart";
+    }
+    let limbs = rig(json!(character("R6", &limbs, |_| vec!["Motor6D"])));
+    assert_eq!(kinds(&limbs), []);
+    assert_eq!(limbs.missing_body_parts, ["Torso"]);
+}
+
+#[test]
+fn a_character_in_a_plain_model_is_checked_and_so_is_a_rider() {
+    let instead = |joint: &str| vec![if joint == "Neck" { "Weld" } else { "Motor6D" }];
+    let mut list = vec![
+        json!({ "name": "Wrapper", "class": "Model" }),
+        json!({ "name": "Rig", "class": "Model", "parent": 1 }),
+    ];
+    add_character(&mut list, 2, "R6", &R6_BODY, instead);
+    let wrapped = rig(json!(list));
+    assert_eq!(kinds(&wrapped), [FaultKind::MissingJoint]);
+    assert_eq!(at(&wrapped.faults[0]), ["Rig.Torso", "Rig.Head"]);
+
+    // A rider inside a character, held by a joint to its root part.
+    let mut list = character("R15", &R15_BODY, |_| vec!["Motor6D"]);
+    list.push(json!({ "name": "Rider", "class": "Model", "parent": 1 }));
+    let rider = list.len();
+    add_character(&mut list, rider, "R6", &R6_BODY, instead);
+    // The horse's own root part, and the rider's.
+    list.push(motor(3, rider + 2));
+    let ridden = rig(json!(list));
+    let kinds = kinds(&ridden);
+    assert!(kinds.contains(&FaultKind::MissingJoint), "{kinds:?}");
+    assert!(!kinds.contains(&FaultKind::RootHasParent), "{kinds:?}");
+    assert!(!kinds.contains(&FaultKind::WrongParts), "{kinds:?}");
+}
+
+#[test]
+fn a_folder_names_the_whole_car_and_not_its_wheels() {
+    let model =
+        |name: &str, parent: usize| json!({ "name": name, "class": "Model", "parent": parent });
+    let within = |mut one: Value, parent: usize| {
+        one["parent"] = json!(parent);
+        one
+    };
+    let list = json!([
+        { "name": "Cars", "class": "Folder" },
+        model("Car", 1),
+        within(part("Chassis", false), 2),
+        model("Wheel", 2),
+        within(part("Tyre", false), 4),
+        within(motor(3, 5), 4),
+        // Without a model of its own.
+        within(part("Loose", false), 1),
+        within(motor(7, 7), 7),
+    ]);
+    let listing = Listing::new(serde_json::from_value(list).unwrap(), true, None);
+    let inside = listing.unwrap().describe().unwrap().not_a_rig.unwrap();
+    let inside: Vec<_> = inside.rigs_inside.iter().map(|end| &end.path).collect();
+    assert_eq!(inside, ["Car", "Loose"]);
+}
+
+/// As much as `rig.inspect` ever reads, in the shapes that are the hardest work. Each must end well
+/// before a cancel is due, in this debug build too, with an answer of a limited size or none.
 #[test]
 fn the_biggest_lists_are_no_trouble() {
     let most = 20_000;
     let half = most / 2;
     let mut chain: Vec<Value> = (0..half).map(|_| part("P", false)).collect();
     chain.extend((2..=half).map(|i| motor(i, i + 1)));
-    chain.push(motor(half + 1, 2));
-    assert_eq!(
-        kinds(&rig(model(chain))),
-        [FaultKind::Loop, FaultKind::SameName]
-    );
+    let last = half + 1;
+    let mut round = chain.clone();
+    round.push(motor(last, 2));
+
+    // Every joint of a chain welded as well.
+    let third = most / 3;
+    let mut welded: Vec<Value> = (0..third).map(|i| part(&format!("P{i}"), false)).collect();
+    welded.extend((2..=third).map(|i| motor(i, i + 1)));
+    welded.extend((2..=third).map(|i| joins("link", "Weld", i, i + 1)));
+    // Welds from the middle of a chain to every part of it: each has thousands of joints in between.
+    let mut star = chain[..third].to_vec();
+    star.extend((2..=third).map(|i| motor(i, i + 1)));
+    star.extend((2..=third).map(|i| joins("link", "Weld", 2, i + 1)));
 
     let bone = |i: usize| json!({ "name": "Bone", "class": "Bone", "kind": "bone", "parent": i });
     let deep: Vec<Value> = (1..most).map(bone).collect();
-    let deep: Vec<Instance> = serde_json::from_value(model(deep)).unwrap();
-    assert_eq!(describe(&deep, false, None), Err(NoAnswer::TooDeep));
+    let nameless = (1..most).map(|i| json!({ "name": "", "class": "Folder", "parent": i }));
+    let nameless: Vec<Value> = nameless.collect();
+    // Few instances with a long path, which every joint names.
+    let folder = |i: usize| json!({ "name": "F".repeat(100), "class": "Folder", "parent": i });
+    let mut named: Vec<Value> = (1..=100).map(folder).collect();
+    for name in ["A", "B"] {
+        let mut one = part(name, false);
+        one["parent"] = json!(101);
+        named.push(one);
+    }
+    named.extend((104..most).map(|_| motor(102, 103)));
+    let mind = |_| json!({ "name": "H", "class": "Humanoid", "kind": "controller", "parent": 1, "rig_type": "R6" });
+    let mut minds: Vec<Value> = (0..half).map(mind).collect();
+    minds.extend(
+        (2..half)
+            .map(|i| json!({ "name": "A", "class": "Animator", "kind": "animator", "parent": i })),
+    );
+    minds.push(bone(1));
+
+    for (what, list, is_too_long) in [
+        ("round", round, false),
+        ("welded", welded, false),
+        ("star", star, true),
+        ("deep", deep, true),
+        ("nameless", nameless, true),
+        ("named", named, true),
+        ("minds", minds, false),
+    ] {
+        let listing = listing(model(list), None).unwrap();
+        let started = std::time::Instant::now();
+        let described = listing.describe();
+        let took = started.elapsed();
+        eprintln!("{what}: {took:?}");
+        assert!(took.as_secs() < 3, "{what}: {took:?}");
+        assert_eq!(described.is_err(), is_too_long, "{what}");
+        if let Ok(rig) = described {
+            let bytes = serde_json::to_vec(&rig).unwrap().len();
+            eprintln!("{what}: {bytes} bytes");
+            assert!(bytes <= MOST_ANSWER_BYTES, "{what}: {bytes}");
+        }
+    }
 }

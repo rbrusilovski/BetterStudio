@@ -191,5 +191,16 @@ local rootJoint = turned.LowerTorso.Root
 rootJoint.Part0 = turned.LowerTorso
 rootJoint.Part1 = turned.HumanoidRootPart
 
+-- The elbow's joint is gone, and a ball socket still holds the arm, as in Roblox's newer characters.
+local socketed = character("missing_joint", broken, at + 18)
+local lower = socketed.LeftLowerArm
+lower.LeftElbow:Destroy()
+local socket = make("BallSocketConstraint", "LeftElbowBallSocket", nil)
+socket.Attachment0 = make("Attachment", "LeftElbowRigAttachment", socketed.LeftUpperArm)
+socket.Attachment1 = make("Attachment", "LeftElbowRigAttachment", lower)
+socket.Parent = lower
+
+character("wrong_rig_type", broken, at + 24).Humanoid.RigType = Enum.HumanoidRigType.R6
+
 all.Parent = Workspace
 return "built " .. VERSION

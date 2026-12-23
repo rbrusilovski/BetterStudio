@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::StudioAdapter;
 use betterstudio_adapter_studio::rig::{RigRead, RigRequest};
+use betterstudio_toolkit::rig::Rig;
 use expected::{differences, expected};
 use live_common::{Evidence, choose_fixture, fake_adapter, ms, say};
 use serde_json::{Value, json};
@@ -51,18 +52,22 @@ impl Live {
         }
     }
 
-    async fn read(&mut self, name: &str, path: &str) -> RigRead {
+    async fn read(&mut self, name: &str, path: &str) -> (RigRead, Rig) {
         let request = RigRequest {
             studio_id: self.studio_id.clone(),
             path: path.into(),
         };
         let started = Instant::now();
         let read = self.adapter.inspect_rig(&request, &|| false).await;
+        let read = read.and_then(|read| Ok((read.judge(&request)?, read)));
         let said = match &read {
-            Ok(read) => json!({ "ms": ms(started), "playtest": read.in_playtest, "rig": read.rig }),
+            Ok((rig, read)) => {
+                json!({ "ms": ms(started), "playtest": read.in_playtest, "rig": rig })
+            }
             Err(error) => json!({ "ms": ms(started), "error": error }),
         };
         self.evidence.set(name, said);
+        let read = read.map(|(rig, read)| (read, rig));
         read.unwrap_or_else(|e| panic!("{name}: {e:?}. Are the test rigs built (LIVE_RIG.md)?"))
     }
 
@@ -81,8 +86,8 @@ impl Live {
         }
         let mut wrong = Vec::new();
         for (name, path, expected) in rigs {
-            let read = self.read(&format!("{step}-{name}"), &path).await;
-            let found = differences(&json!(read.rig), &expected);
+            let (_, rig) = self.read(&format!("{step}-{name}"), &path).await;
+            let found = differences(&json!(rig), &expected);
             say(&format!("{step} {name}: {} differences", found.len()));
             wrong.extend(found.into_iter().map(|d| format!("{step} {name}: {d}")));
         }
@@ -112,7 +117,7 @@ async fn live_rig_during_a_playtest() {
     say("NEEDS YOU: press Play, then don't touch it");
     let ends = Instant::now() + Duration::from_secs(90);
     let machine = expected("machine")["path"].as_str().unwrap().to_string();
-    while !live.read("waiting", &machine).await.in_playtest {
+    while !live.read("waiting", &machine).await.0.in_playtest {
         assert!(Instant::now() < ends, "no playtest seen");
         tokio::time::sleep(Duration::from_secs(1)).await;
     }

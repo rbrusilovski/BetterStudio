@@ -167,3 +167,47 @@ async fn a_cancel_ends_it_and_the_next_agent_gets_its_answer() {
     assert!(took < Duration::from_secs(5), "{took:?}");
     answer(&world.inspect("Läufer One").await);
 }
+
+/// Judging as much as it takes: that holds nobody else up, and a cancel still ends it in time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_huge_rig_ends_soon_after_a_cancel_and_holds_nobody_up() {
+    let world = World::new("rig=huge").await;
+    let (mut first, mut second) = (world.agent().await, world.agent().await);
+    let request = first.request("rig.inspect", 1, named("Läufer One"));
+    let started = Instant::now();
+    let asked = std::cell::Cell::new(None);
+    // Studio has answered by the time the second agent's turn there comes.
+    let cancel = async {
+        while world.log.count("luau inspect_rig") < 2 {
+            assert!(started.elapsed() < Duration::from_secs(20));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        asked.set(Some(Instant::now()));
+    };
+    let first = async {
+        let raw = first.call_raw_until(&request, Duration::from_secs(70), cancel);
+        let result = raw.await.unwrap().result;
+        (result, Instant::now())
+    };
+    let second = async {
+        while world.log.count("luau inspect_rig") < 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        call(&mut second, "rig.inspect", named("Läufer One")).await
+    };
+    let ((first, ended), second) = tokio::join!(first, second);
+    // It may have finished just before the cancel came.
+    if first.status != Status::Succeeded {
+        assert_eq!(first_error(&first), ErrorCode::Cancelled, "{first:?}");
+    }
+    if let Some(asked) = asked.get() {
+        let took = ended - asked;
+        eprintln!(
+            "cancelled after {:?}, ended {took:?} later",
+            asked - started
+        );
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+    assert_eq!(second.status, Status::Succeeded, "{:?}", second.errors);
+    eprintln!("both done in {:?}", started.elapsed());
+}

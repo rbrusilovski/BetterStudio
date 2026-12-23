@@ -20,6 +20,8 @@
     "Broken.not_connected",
     "Broken.bone_misplaced",
     "Broken.wrong_parts",
-    "Broken.root_has_parent"
+    "Broken.root_has_parent",
+    "Broken.missing_joint",
+    "Broken.wrong_rig_type"
   ]
 }
