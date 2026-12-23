@@ -233,11 +233,19 @@ async fn a_camera_that_cant_be_is_refused_before_studio_is_asked() {
 
 /// Runs `studio.capture` for a client of its own, cancelled `after` the fake logged `line`.
 async fn cancelled_after(world: &World, line: &str) -> (OperationResult, Duration) {
+    cancelled_when(world, world.logged(line, 1)).await
+}
+
+/// The same, cancelled when `ready` ends. `ready` starts once the capture is asked for.
+async fn cancelled_when(
+    world: &World,
+    ready: impl Future<Output = ()>,
+) -> (OperationResult, Duration) {
     let mut agent = world.agent().await;
     let request = agent.request("studio.capture", 1, aside());
     let asked = std::cell::Cell::new(None);
     let cancel = async {
-        world.logged(line, 1).await;
+        ready.await;
         asked.set(Some(Instant::now()));
     };
     let raw = agent.call_raw_until(&request, Duration::from_secs(70), cancel);
@@ -271,7 +279,10 @@ async fn a_capture_cancelled_in_line_never_touches_studio() {
     let world = World::new("answer_late=1:screen_capture:2500").await;
     let first = world.capture(here());
     // It waits behind the first, whose picture is still coming.
-    let second = cancelled_after(&world, "tools/call screen_capture");
+    let second = async {
+        world.logged("tools/call screen_capture", 1).await;
+        cancelled_when(&world, tokio::time::sleep(Duration::from_millis(200))).await
+    };
     let (first, (second, took)) = tokio::join!(first, second);
     answer(&first);
     assert_eq!(first_error(&second), ErrorCode::Cancelled, "{second:?}");
