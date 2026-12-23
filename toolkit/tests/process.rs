@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use betterstudio_toolkit::process::{
-    Ended, Finished, Limits, Over, STOP_TIME, Stop, run, run_until,
+    Ended, Finished, Limits, Over, STOP_TIME, Stop, run, run_until, run_watched,
 };
 
 fn stubborn(args: &[&str]) -> Command {
@@ -101,6 +101,36 @@ fn a_program_that_is_stopped_is_gone_with_the_second_one_it_started() {
     for pid in pids(&file) {
         assert!(!running(&pid), "{pid} is still running");
     }
+}
+
+#[test]
+fn a_program_can_be_stopped_by_what_it_writes() {
+    let limits = || Limits {
+        ends: Instant::now() + LONG,
+        stdout_bytes: 1 << 30,
+        memory_bytes: None,
+    };
+    let stop = Stop::default();
+    let seen = stop.clone();
+    // It would write until its limit.
+    let finished = run_watched(stubborn(&["flood"]), limits(), &stop, move |piece| {
+        assert!(!piece.is_empty());
+        seen.ask("seen");
+    })
+    .unwrap();
+    assert_eq!(finished.ended, Ended::Stopped);
+    // It is shown all that is kept.
+    let (send, pieces) = std::sync::mpsc::channel();
+    let say = stubborn(&["say", "50000"]);
+    let finished = run_watched(say, limits(), &Stop::default(), move |piece| {
+        send.send(piece.to_vec()).unwrap();
+    })
+    .unwrap();
+    assert_eq!(finished.stdout.len(), 50_000);
+    assert_eq!(
+        pieces.iter().flatten().collect::<Vec<u8>>(),
+        finished.stdout
+    );
 }
 
 #[test]

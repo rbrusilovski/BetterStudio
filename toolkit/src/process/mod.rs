@@ -136,7 +136,19 @@ pub fn run(command: Command, limits: Limits) -> io::Result<Finished> {
 
 /// As [`run`], but `stop` can end it early, just as its time limit does. Then it returns within
 /// [`STOP_TIME`] of being asked.
-pub fn run_until(mut command: Command, limits: Limits, stop: &Stop) -> io::Result<Finished> {
+pub fn run_until(command: Command, limits: Limits, stop: &Stop) -> io::Result<Finished> {
+    run_watched(command, limits, stop, |_| {})
+}
+
+/// As [`run_until`], and `watch` gets what the program writes to stdout as it comes, in pieces of
+/// any size, so it can ask for the stop when it sees something. It must be quick and not panic: the
+/// output is lost if it does, or if it is still busy a moment after the program has ended.
+pub fn run_watched(
+    mut command: Command,
+    limits: Limits,
+    stop: &Stop,
+    watch: impl FnMut(&[u8]) + Send + 'static,
+) -> io::Result<Finished> {
     clean_start(&mut command);
     command
         .stdin(Stdio::null())
@@ -149,7 +161,7 @@ pub fn run_until(mut command: Command, limits: Limits, stop: &Stop) -> io::Resul
     let watched = limits.memory_bytes.map(Watched::new);
     let stdout = group.child().stdout.take().expect("stdout is piped");
     let stderr = group.child().stderr.take().expect("stderr is piped");
-    let (stdout, too_much) = read_up_to(stdout, limits.stdout_bytes);
+    let (stdout, too_much) = read_up_to(stdout, limits.stdout_bytes, watch);
     let stderr = read_tail(stderr);
 
     let ended = loop {
@@ -275,17 +287,29 @@ fn clean_start(command: &mut Command) {
 fn read_up_to(
     mut from: impl Read + Send + 'static,
     most: usize,
+    mut watch: impl FnMut(&[u8]) + Send + 'static,
 ) -> (Receiver<Vec<u8>>, Receiver<()>) {
     let (send, kept) = mpsc::channel();
     let (warn, too_much) = mpsc::channel();
     thread::spawn(move || {
         let mut bytes = Vec::new();
-        let more = from
-            .by_ref()
-            .take(most as u64)
-            .read_to_end(&mut bytes)
-            .is_ok()
-            && matches!(from.read(&mut [0]), Ok(1));
+        let mut chunk = [0; 8192];
+        let ended_well = loop {
+            let room = chunk.len().min(most - bytes.len());
+            if room == 0 {
+                break true;
+            }
+            match from.read(&mut chunk[..room]) {
+                Ok(0) => break true,
+                Ok(n) => {
+                    bytes.extend_from_slice(&chunk[..n]);
+                    watch(&chunk[..n]);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break false,
+            }
+        };
+        let more = ended_well && matches!(from.read(&mut [0]), Ok(1));
         if more {
             let _ = warn.send(());
             let _ = io::copy(&mut from, &mut io::sink());

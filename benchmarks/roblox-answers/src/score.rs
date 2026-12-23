@@ -142,6 +142,8 @@ pub struct Report {
     pub unknown_costs: usize,
     /// The most those can have cost together. The money limit counts this.
     pub unknown_usd: f64,
+    /// Calls that cost more than was set aside for them, so the money limit wasn't held.
+    pub overspent: usize,
     /// The pass mark's answer.
     pub verdict: Verdict,
 }
@@ -289,6 +291,7 @@ pub fn report(folder: &RunFolder) -> Result<Report, String> {
         cost_usd: results.cost_usd,
         unknown_costs: results.unknown_costs,
         unknown_usd: results.unknown_usd,
+        overspent: results.overspent,
     })
 }
 
@@ -374,6 +377,14 @@ impl Report {
             )?;
         }
         writeln!(out)?;
+        if self.overspent > 0 {
+            writeln!(
+                out,
+                "WARNING: {} calls cost more than they should be able to, so the money limit \
+                 wasn't held",
+                self.overspent
+            )?;
+        }
         writeln!(
             out,
             "\nPass mark, in each of {RUNS} runs with the lookup: {RIGHT}/100 right, all {CAUGHT} \
