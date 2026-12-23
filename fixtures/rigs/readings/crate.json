@@ -1,0 +1,44 @@
+{
+ "build": "0.751.0.7511598",
+ "container": false,
+ "found": [
+  {
+   "class_name": "Model",
+   "path": "Workspace.BetterStudioTestRigs.Crate"
+  }
+ ],
+ "is_edit": true,
+ "nodes": [
+  {
+   "class": "Model",
+   "name": "Crate"
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Box",
+   "parent": 1
+  },
+  {
+   "class": "WeldConstraint",
+   "enabled": true,
+   "kind": "link",
+   "name": "Weld",
+   "parent": 2,
+   "part1": 2,
+   "part2": 4,
+   "rigid": true
+  },
+  {
+   "anchored": false,
+   "class": "Part",
+   "kind": "part",
+   "name": "Lid",
+   "parent": 1
+  }
+ ],
+ "place_id": 0,
+ "place_name": "fixture-run-a.rbxlx",
+ "template": "inspect_rig/1"
+}

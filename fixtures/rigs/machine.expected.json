@@ -1,0 +1,31 @@
+{
+  "fixture": "test-rigs/1",
+  "about": "Written by hand from build-test-rigs.luau, not from what rig.inspect says. A joint is [type, name, what it moves its child against, what it moves]; their order doesn't matter.",
+  "path": "Workspace.BetterStudioTestRigs.クレーン v1.2",
+  "is_rig": true,
+  "root": "Base",
+  "animated_by": [
+    "AnimationController"
+  ],
+  "joints": [
+    [
+      "AnimationConstraint",
+      "Turn",
+      "Base",
+      "Dreh.Tisch"
+    ],
+    [
+      "AnimationConstraint",
+      "Lift",
+      "Dreh.Tisch",
+      "Boom Arm"
+    ],
+    [
+      "Motor6D",
+      "Swing",
+      "Boom Arm",
+      "Haken Ö"
+    ]
+  ],
+  "faults": []
+}
