@@ -46,6 +46,16 @@ pub fn run() -> ExitCode {
 /// How long the runtime waits, after the drain, for blocking work that is still running.
 const EXIT_GRACE: Duration = Duration::from_secs(1);
 
+/// Every operation this BetterStudio has, tools included: what the daemon runs with, and what
+/// `betterstudio skills check` compares a skill's pages with, without a daemon.
+pub fn registry() -> Registry {
+    let mut registry = Registry::builtin();
+    registry.add_tool(crate::tools::studio_capture::StudioCapture);
+    #[cfg(feature = "test-support")]
+    crate::tools::test_tool::add_if_asked(&mut registry);
+    registry
+}
+
 async fn serve() -> ExitCode {
     let address = match channel::daemon_address() {
         Ok(address) => address,
@@ -63,12 +73,8 @@ async fn serve() -> ExitCode {
         }
     };
 
-    let mut registry = Registry::builtin();
-    registry.add_tool(crate::tools::studio_capture::StudioCapture);
-    #[cfg(feature = "test-support")]
-    crate::tools::test_tool::add_if_asked(&mut registry);
     let dispatcher = Arc::new(Dispatcher::new(
-        registry,
+        registry(),
         Arc::new(SessionTable::new()),
         DEFAULT_IDEMPOTENCY_CAP,
     ));

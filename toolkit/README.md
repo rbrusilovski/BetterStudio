@@ -7,6 +7,7 @@ So far it holds:
 - `process::run`, in this folder's own crate: runs another program with a time limit and stops everything that program started.
 - `picture`, in the same crate: opens a PNG or JPEG all the way, refuses a damaged one, and tells one flat colour from a picture that shows something.
 - [`model-file/`](model-file/README.md): reads a `.glb` model file into plain data, and lists what Studio can't take (roadmap 2E).
+- [`skill-package/`](skill-package/README.md): reads and checks skill packages and a project's lock file (roadmap 2B).
 
 Layout and conventions: [decision 0004](../docs/decisions/0004-repo-layout-and-conventions.md).
 
@@ -128,7 +129,7 @@ The limit is on the result, as `--json` prints it. An MCP result carries it twic
 ## Adding a tool
 
 1. In `core/src/tools/`, write a type that implements `Tool`: `info` (the table above), `run`, and `files` and `check` if it needs them. `test_tool.rs` there is a small example.
-2. Add it with `registry.add_tool(...)` in `core/src/daemon.rs`. Both front doors list it by themselves.
+2. Add it with `registry.add_tool(...)` in `registry()` in `core/src/daemon.rs`. Both front doors list it by themselves.
 
 The rest is done for it: the input is checked against the schema the tool publishes, at every depth; the files `files` names are checked (inside the project after links are followed, in scope, not too big); its time is limited; at most eight tools run at once; and a big answer is saved. A tool that describes itself wrongly (a name that isn't snake_case or is given twice, an input type that would let an unknown field pass or that contains itself) stops the daemon from starting, so any test finds it.
 
