@@ -340,7 +340,9 @@ fn an_answer_is_given_whole_or_saved_whole() {
 fn a_refusal_that_quotes_a_huge_input_still_fits() {
     let world = World::new();
     let huge = "\u{1}é".repeat(100_000);
-    let result = world.run(json!({ "file": format!("../{huge}") }));
+    // Without the control character, which Windows refuses in a path for its own reason.
+    let path = format!("../{}", "é".repeat(100_000));
+    let result = world.run(json!({ "file": path }));
     assert_eq!(result.errors[0].code, PathOutsideProject);
     let result = world.run(json!({ "letters": huge }));
     world.refused(&result, InvalidRequest, "letters", "invalid type");
