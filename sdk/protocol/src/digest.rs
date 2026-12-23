@@ -2,7 +2,7 @@
 //! (decisions 0009 rule 6 and 0010 rule 6) and the 1 KiB digest of long property values
 //! (decision 0011 rule 12) all spell a digest the same way.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 
 use sha2::{Digest, Sha256};
 
@@ -27,6 +27,29 @@ pub fn sha256_hex_of(mut from: impl Read) -> io::Result<(String, u64)> {
             Err(err) => return Err(err),
         }
     }
+}
+
+/// The same for all that `write` writes.
+pub fn sha256_hex_written(
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<(String, u64)> {
+    struct Into(Sha256, u64);
+
+    impl Write for Into {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.update(bytes);
+            self.1 += bytes.len() as u64;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut into = Into(Sha256::new(), 0);
+    write(&mut into)?;
+    Ok((hex(&into.0.finalize()), into.1))
 }
 
 fn hex(digest: &[u8]) -> String {
@@ -56,6 +79,14 @@ mod tests {
         let long = vec![7; 1_000_000];
         assert_eq!(
             sha256_hex_of(&long[..]).unwrap(),
+            (sha256_hex(&long), 1_000_000)
+        );
+        let in_two = |into: &mut dyn Write| {
+            into.write_all(&long[..7])?;
+            into.write_all(&long[7..])
+        };
+        assert_eq!(
+            sha256_hex_written(in_two).unwrap(),
             (sha256_hex(&long), 1_000_000)
         );
     }

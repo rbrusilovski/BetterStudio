@@ -9,6 +9,7 @@
 //! - `wait_version`, `wait`: if there, it never ends by itself when it is asked its version, or when it
 //!   runs a script.
 //! - `crash`: if there, it breaks down instead of giving a result.
+//! - `killed`: if there, something else kills it instead. Not on Windows.
 //!
 //! It adds a line to `versions` each time it is asked its version. It leaves the `.blend` files it was
 //! given in `given/`, and what it was asked in `asked.json`.
@@ -16,6 +17,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
+use std::process::Command;
 use std::time::Duration;
 
 fn main() {
@@ -66,6 +68,10 @@ fn main() {
     .unwrap();
     if beside.join("crash").exists() {
         std::process::abort();
+    }
+    if beside.join("killed").exists() {
+        let itself = std::process::id().to_string();
+        let _ = Command::new("kill").args(["-9", &itself]).status();
     }
     let result = script.with_file_name("result.json");
     fs::copy(beside.join("result.json"), result).unwrap();

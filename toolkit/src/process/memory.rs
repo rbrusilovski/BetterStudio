@@ -15,9 +15,16 @@ const UNKNOWN: u64 = 8 << 30;
 /// What each program that is watched uses.
 static USED: Mutex<BTreeMap<u64, u64>> = Mutex::new(BTreeMap::new());
 
+static SHARED: OnceLock<u64> = OnceLock::new();
+
+/// Test-only: has all programs with a limit share this many bytes, if it comes before the first of them.
+#[cfg(feature = "test-support")]
+pub fn share_only(bytes: u64) {
+    SHARED.set(bytes).expect("nothing asked before");
+}
+
 /// The most bytes all programs with a limit may use together.
 pub fn shared_bytes() -> u64 {
-    static SHARED: OnceLock<u64> = OnceLock::new();
     *SHARED.get_or_init(|| super::system::memory().unwrap_or(UNKNOWN) / 2)
 }
 
@@ -28,6 +35,8 @@ pub enum Over {
     Own,
     /// The one for all of them, and it was the one that used the most.
     Shared,
+    /// The same, without any help from the others.
+    Alone,
 }
 
 /// One program's place in [`USED`], until it is dropped.
@@ -61,7 +70,11 @@ impl Watched {
             .fold(0, |all: u64, one| all.saturating_add(*one));
         let biggest = used.iter().max_by_key(|(_, bytes)| **bytes);
         let is_biggest = biggest.is_some_and(|(number, _)| *number == self.number);
-        (together > shared && is_biggest).then_some(Over::Shared)
+        (together > shared && is_biggest).then_some(if bytes > shared {
+            Over::Alone
+        } else {
+            Over::Shared
+        })
     }
 }
 
@@ -85,6 +98,7 @@ mod tests {
         assert_eq!(big.uses_of(3 * TB, 6 * TB), None);
         assert_eq!(big.uses_of(5 * TB, 6 * TB), Some(Over::Shared));
         assert_eq!(small.uses_of(2 * TB, 6 * TB), None);
+        assert_eq!(big.uses_of(7 * TB, 6 * TB), Some(Over::Alone));
         assert_eq!(big.uses_of(11 * TB, 60 * TB), Some(Over::Own));
         drop(big);
         assert_eq!(small.uses_of(5 * TB, 6 * TB), None);

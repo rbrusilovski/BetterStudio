@@ -15,7 +15,7 @@ use betterstudio_core::dispatch::{DEFAULT_IDEMPOTENCY_CAP, Dispatcher};
 use betterstudio_core::project::Project;
 use betterstudio_core::registry::Registry;
 use betterstudio_core::session::{ClientInfo, Session, SessionTable};
-use betterstudio_core::tools::mesh_inspect::MeshInspect;
+use betterstudio_core::tools::mesh_inspect::{MeshInspect, MeshLimits};
 use betterstudio_protocol::digest::sha256_hex;
 use betterstudio_protocol::{
     AccessLevel, ErrorCode, OperationResult, ResourceId, ResourceKind, ResourceRef, Status,
@@ -65,6 +65,16 @@ impl World {
             session,
             dispatcher,
         }
+    }
+
+    /// The same with other limits.
+    fn within(mut self, limits: MeshLimits) -> Self {
+        let mut registry = Registry::new();
+        let choice = choice_file(self.home.path());
+        registry.add_tool(MeshInspect::on(choice, Vec::new, reader).within(limits));
+        let sessions = Arc::clone(&self.sessions);
+        self.dispatcher = Dispatcher::new(registry, sessions, DEFAULT_IDEMPOTENCY_CAP);
+        self
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -1049,6 +1059,131 @@ fn what_blender_cant_do_is_told_apart_from_a_bad_file() {
         (ErrorCode::Internal, "blender_crashed")
     );
     assert!(message.contains("again won't help"), "{message}");
+}
+
+/// As Linux does when the computer has no memory left. Nothing is wrong with the file then.
+#[cfg(unix)]
+#[test]
+fn a_blender_that_something_else_killed_isnt_the_files_fault() {
+    let fake = Fake::new();
+    let world = World::new(Some(&fake.program()));
+    world.write("a.blend", file_named("a"));
+    fake.set("killed", "");
+    let result = world.run(json!({ "file": "a.blend" }));
+    let error = &result.errors[0];
+    assert!(error.retriable, "{error:?}");
+    let reason = &error.details.as_ref().unwrap()["reason"];
+    assert_eq!(*reason, json!("program_killed"));
+    assert!(!error.message.contains("damaged"), "{error:?}");
+}
+
+#[test]
+fn a_run_has_limits_on_its_memory_and_its_copies() {
+    // What README says.
+    let usual = MeshLimits::default();
+    assert_eq!((usual.reader_memory, usual.copied), (2 << 30, 4 << 30));
+
+    let fake = Fake::new();
+    let world = |limits| World::new(Some(&fake.program())).within(limits);
+    let refused = |world: &World, words: &str, expected: &str| {
+        let result = world.run(json!({ "file": "a.blend" }));
+        let error = &result.errors[0];
+        let reason = &error.details.as_ref().unwrap()["reason"];
+        assert_eq!(fake.runs(), 0);
+        // Windows refuses a program one big request before it is over its limit. Then it breaks down.
+        if cfg!(windows) && *reason == json!("reader_failed") {
+            return;
+        }
+        let expected = (ErrorCode::InvalidRequest, &json!(expected), false);
+        assert_eq!((error.code, reason, error.retriable), expected);
+        assert!(error.message.contains(words), "{error:?}");
+    };
+
+    // A list of very many parts takes memory before anything is known of them.
+    let little = world(MeshLimits {
+        reader_memory: 40 << 20,
+        ..usual
+    });
+    little.write("a.blend", file_named("a"));
+    little.answer(json!({ "file": "a.blend" }));
+    fake.set("runs", "");
+    let mut made = Made::new();
+    for _ in 0..1_500_000 {
+        made.bytes(b"");
+    }
+    little.write("a.blend", made.file());
+    refused(
+        &little,
+        "takes more than 0.0 GB of memory",
+        "too_much_memory",
+    );
+
+    // The copies of the file, of what it links to and of those without what isn't kept count together.
+    let sizes = [file_with(&[], &["//b.blend"]), file_named("b")];
+    let copied: usize = sizes.iter().map(Vec::len).sum();
+    for (most, is_enough) in [(3 * copied, true), (copied + 100, false), (100, false)] {
+        fake.set("runs", "");
+        let small = world(MeshLimits {
+            copied: most as u64,
+            ..usual
+        });
+        small.write("a.blend", &sizes[0]);
+        small.write("b.blend", &sizes[1]);
+        if is_enough {
+            small.answer(json!({ "file": "a.blend" }));
+        } else {
+            refused(&small, "are too large together", "too_large");
+        }
+    }
+}
+
+#[test]
+fn files_that_link_to_each_other_in_a_long_chain_are_all_there() {
+    let fake = Fake::new();
+    let world = World::new(Some(&fake.program()));
+    for n in 0..12 {
+        let next = format!("//{}.blend", n + 1);
+        world.write(&format!("{n}.blend"), file_with(&[], &[&next, "//0.blend"]));
+    }
+    world.write("12.blend", file_named("Part"));
+    let (answer, _) = world.answer(json!({ "file": "0.blend" }));
+    let libraries = answer["libraries"].as_array().unwrap();
+    assert_eq!(libraries.len(), 12, "{libraries:?}");
+    let given = fake.given();
+    assert_eq!(given.len(), 13, "{:?}", given.keys());
+    // Each copy leads to that of the next, and back to the first.
+    for n in 0..12 {
+        let copy = &given[&format!("{n}.blend")];
+        let leads_to = |other: usize| {
+            let path = format!("{}{other}.blend\0", std::path::MAIN_SEPARATOR);
+            copy.windows(path.len()).any(|part| part == path.as_bytes())
+        };
+        assert!(leads_to(n + 1) && leads_to(0), "{n}");
+        assert!(!leads_to(n + 2), "{n}");
+    }
+}
+
+/// An update can put another reader in the place of the daemon's own.
+#[test]
+fn a_reader_of_another_version_reads_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let asked = |version: &str| {
+        let hand = json!({
+            "given": [], "into": "", "blender": [5, 2], "blender_name": "", "copied": 0,
+            "most_copied": 0,
+        });
+        let asked = json!({ "version": version, "what": { "HandOver": [hand, null] } });
+        fs::write(folder.path().join("asked.json"), asked.to_string()).unwrap();
+        let mut command = Command::new(reader().unwrap());
+        command.arg("read-files-for-the-daemon").arg(folder.path());
+        let said = command.output().unwrap();
+        let text = [said.stdout, said.stderr].concat();
+        (said.status.success(), String::from_utf8(text).unwrap())
+    };
+    let (understood, said) = asked(env!("CARGO_PKG_VERSION"));
+    assert!(understood && said.contains("given no file"), "{said}");
+    let (understood, said) = asked("0.0.0-other");
+    assert!(!understood && said.contains("another version"), "{said}");
 }
 
 #[test]

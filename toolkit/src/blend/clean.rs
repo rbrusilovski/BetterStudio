@@ -36,6 +36,8 @@ enum Keep {
     Text,
     /// A text in the struct itself: a name, never a path.
     Name,
+    /// The same for the name of a data-block or of an action's slot, with its two letters.
+    ItemName,
     /// The same for a driver's formula, if Blender works it out without Python.
     Formula,
     /// Any number, or several.
@@ -49,9 +51,24 @@ enum Keep {
 }
 
 use Keep::{
-    Always, Flags, Formula, From, Inside, Item as ToItem, List, Many, Name, Near, Number, One,
-    Table, Text, Within,
+    Always, Flags, Formula, From, Inside, Item as ToItem, ItemName, List, Many, Name, Near, Number,
+    One, Table, Text, Within,
 };
+
+/// How much room Blender itself has for a text, with its end mark. A file can say that it has more. Then
+/// Blender cuts the text off, and what it reads isn't what was checked here: the end of a formula, or
+/// of the name of something in one, could make it Python.
+fn room(keep: Keep, opens_in: (u32, u32)) -> usize {
+    match keep {
+        Formula => 256,
+        ItemName if opens_in >= (5, 0) => 258,
+        ItemName => 66,
+        _ => 64,
+    }
+}
+
+/// The same for a library's path.
+const PATH_ROOM: usize = 1024;
 
 /// What is kept of one struct, by field.
 type Kept = &'static [(&'static str, Keep)];
@@ -74,7 +91,11 @@ const KEPT: &[(&str, Kept)] = &[
         "ID",
         // Its one flag says that it is stored inside another. What is packed into the file gets two
         // more fields ([`Copy::pack`]).
-        &[("name", Name), ("lib", ToItem), ("flag", Flags(1 << 10))],
+        &[
+            ("name", ItemName),
+            ("lib", ToItem),
+            ("flag", Flags(1 << 10)),
+        ],
     ),
     ("Library", &[("archive_parent_library", ToItem)]),
     (
@@ -180,7 +201,7 @@ const KEPT: &[(&str, Kept)] = &[
         &[
             ("action", ToItem),
             ("slot_handle", Number),
-            ("slot_name", Name),
+            ("slot_name", ItemName),
             ("drivers", List("FCurve")),
         ],
     ),
@@ -205,7 +226,7 @@ const KEPT: &[(&str, Kept)] = &[
     ),
     (
         "ActionSlot",
-        &[("name", Name), ("idtype", Number), ("handle", Number)],
+        &[("name", ItemName), ("idtype", Number), ("handle", Number)],
     ),
     (
         "ActionLayer",
@@ -625,7 +646,7 @@ const IN_CONSTRAINTS: Kept = &[
     ("act", ToItem),
     ("subtarget", Name),
     ("polesubtarget", Name),
-    ("action_slot_name", Name),
+    ("action_slot_name", ItemName),
     ("targets", List("bConstraintTarget")),
 ];
 
@@ -660,6 +681,8 @@ pub(super) const TWO_KINDS: BlendError =
 
 pub(super) const MISSING: BlendError = BlendError::Damaged("one of its parts is missing");
 const NO_END: BlendError = BlendError::Damaged("a text in it has no end");
+const TOO_LONG: BlendError =
+    BlendError::Damaged("a text in it is longer than Blender has room for");
 /// Python can't read one, so neither could the script that measures.
 const NOT_TEXT: BlendError = BlendError::Damaged("a name in it isn't valid UTF-8");
 
@@ -834,7 +857,8 @@ fn set_library(dna: &Dna, block: &Block, bytes: &mut [u8], path: &str) -> Result
     let mut has_path = false;
     for field in &structure.fields {
         let there = &mut bytes[field.offset..field.offset + field.size];
-        if field.name == "name" && field.kind == Kind::Number(1) && path.len() < there.len() {
+        let room = there.len().min(PATH_ROOM);
+        if field.name == "name" && field.of == "char" && path.len() < room {
             there.fill(0);
             there[..path.len()].copy_from_slice(path.as_bytes());
             has_path = true;
@@ -1219,10 +1243,15 @@ impl<'b> Copy<'b> {
                     }
                     true
                 }
-                (Kind::Number(1), Some(keep @ (Name | Formula))) => {
+                (Kind::Number(1), Some(keep @ (Name | ItemName | Formula)))
+                    if field.of == "char" =>
+                {
                     let end = up_to_end(&bytes[range.clone()]).len();
                     if end == range.len() {
                         return Err(NO_END);
+                    }
+                    if end >= room(*keep, blend.opens_in) {
+                        return Err(TOO_LONG);
                     }
                     // What was there before is still behind it.
                     bytes[range.start + end..range.end].fill(0);
@@ -1230,7 +1259,7 @@ impl<'b> Copy<'b> {
                     if std::str::from_utf8(text).is_err() {
                         return Err(NOT_TEXT);
                     }
-                    *keep == Name
+                    *keep != Formula
                         || formula::is_simple(text, &blend.variables(&self.mine, variables)?)
                 }
                 (Kind::Number(_) | Kind::Struct(_), None) => false,

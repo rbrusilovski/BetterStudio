@@ -15,15 +15,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::answer::{MOST_SAVED, saved_bytes};
-use super::blend_files::{Hand, Handed, Key, Wanted, absolute};
+use super::blend_files::{Hand, Handed, Key, Missing, absolute};
 use super::mesh_inspect::MeshInput;
 use super::reader::no_private_copy;
 use super::reuse::Seen;
 use super::{bad_value, failure};
 
 /// The most bytes of what Blender found that are read. Without the indents of a saved answer it is
-/// shorter than that.
-const MOST_FOUND: u64 = 2 * MOST_SAVED as u64;
+/// shorter than that. The script stops writing there.
+pub(super) const MOST_FOUND: u64 = 2 * MOST_SAVED as u64;
 
 /// The most bytes of paths to pictures that the daemon is asked to look at, with [`PER_PATH`].
 const MOST_PATHS: usize = 8 * 1024 * 1024;
@@ -43,7 +43,7 @@ pub(super) enum Task {
 /// The scene to inspect goes with it, or `None` for the first one.
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) enum HandedOver {
-    Wants(Vec<Wanted>),
+    Wants(Missing),
     Ready(Option<String>),
 }
 

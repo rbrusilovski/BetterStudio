@@ -21,10 +21,14 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::json;
 use serde_json::value::RawValue;
 
-use super::blend_files::{Given, Hand, Handed, MOST_COPIED, Wanted, given_name};
+use super::blend_files::{
+    Given, Hand, Handed, MOST_COPIED, Missing, Wanted, given_name, too_much_copied,
+};
 use super::blender::{BLENDER, Blenders, Found};
-use super::mesh_report::{HandedOver, InspectedFile, MeshReport, Report, Reported, Task, broke};
-use super::reader::{self, no_private_copy};
+use super::mesh_report::{
+    HandedOver, InspectedFile, MOST_FOUND, MeshReport, Report, Reported, Task, broke,
+};
+use super::reader::{self, Reader, no_private_copy, too_much_memory};
 use super::reuse::{self, Kept, Seen, Source};
 use super::{Tool, ToolInfo, ToolRun, bad_value, ended_early, failure};
 use crate::paths::display_path;
@@ -35,7 +39,28 @@ pub struct MeshInspect {
     blenders: Blenders,
     /// The program that reads files.
     reader: fn() -> io::Result<PathBuf>,
+    limits: MeshLimits,
     kept: Kept<Answer>,
+}
+
+/// How much one run may take, besides the time and memory every tool has. [`Default`] is what counts;
+/// a test can have less.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MeshLimits {
+    /// The memory of the program that reads files, in bytes. A file with 45,000 objects takes about a
+    /// tenth of it.
+    pub reader_memory: u64,
+    /// All private copies together on the disk, in bytes.
+    pub copied: u64,
+}
+
+impl Default for MeshLimits {
+    fn default() -> Self {
+        Self {
+            reader_memory: 2 << 30,
+            copied: MOST_COPIED,
+        }
+    }
 }
 
 impl Default for MeshInspect {
@@ -43,6 +68,7 @@ impl Default for MeshInspect {
         Self {
             blenders: Blenders::default(),
             reader: reader::this_program,
+            limits: MeshLimits::default(),
             kept: Kept::default(),
         }
     }
@@ -63,8 +89,14 @@ impl MeshInspect {
                 installed,
             },
             reader,
+            limits: MeshLimits::default(),
             kept: Kept::default(),
         }
+    }
+
+    /// Test-only: the same with other limits.
+    pub fn within(self, limits: MeshLimits) -> Self {
+        Self { limits, ..self }
     }
 }
 
@@ -173,7 +205,10 @@ impl MeshInspect {
         let reads_in = blender::private_folder().map_err(no_folder)?;
         let reads_in = reads_in.path();
         let script = blender::script(MESH_INSPECT).map_err(no_folder)?;
-        let reader = (self.reader)().map_err(no_folder)?;
+        let reads = Reader {
+            program: (self.reader)().map_err(no_folder)?,
+            memory: self.limits.reader_memory,
+        };
         let path = run.ctx().project_session()?.project().roots().spelled(file);
         // Its project may have been opened by way of a link, which can lead somewhere else by now.
         if !matches!(run.ctx().resolve_path(&path), Ok(now) if now.path() == file.path()) {
@@ -198,12 +233,16 @@ impl MeshInspect {
             into: script.folder().to_path_buf(),
             blender: (blender.version.number.0, blender.version.number.1),
             blender_name: blender.version.name.clone(),
+            copied: bytes,
+            most_copied: self.limits.copied,
         };
-        let mut copied = bytes;
         let scene = loop {
             let task = Task::HandOver(hand, input.scene.clone());
-            let (found, _) = reader::ask(run, &reader, reads_in, &task)?;
-            let wanted = match found {
+            let (found, _) = reader::ask(run, &reads, reads_in, &task)?;
+            let Missing {
+                files: wanted,
+                copied: by_reader,
+            } = match found {
                 HandedOver::Ready(scene) => break scene,
                 HandedOver::Wants(wanted) => wanted,
             };
@@ -216,14 +255,10 @@ impl MeshInspect {
                 let into = reads_in.join(given_name(at));
                 let seen = look_at_library(run, &library, &into)?;
                 if let Seen::File { bytes, .. } = seen {
-                    copied += bytes;
+                    hand.copied += bytes;
                 }
-                if copied > MOST_COPIED {
-                    return Err(failure(
-                        ErrorCode::InvalidRequest,
-                        "`file` and the files it links to are too large together".into(),
-                        json!({ "field": "file", "reason": "too_large" }),
-                    ));
+                if hand.copied + by_reader > hand.most_copied {
+                    return Err(too_much_copied(hand.most_copied));
                 }
                 files.add(library.path, seen);
                 hand.given.push(files.given(at));
@@ -235,11 +270,12 @@ impl MeshInspect {
             "scene": scene,
             "objects": input.objects,
             "uv_coordinates": input.uv_coordinates,
+            "most_bytes": MOST_FOUND,
         });
         script.ask(&request).map_err(no_folder)?;
         let ran = match run.program(script.command(&blender.program)) {
             Err(err) if ended_early(&err) => return Err(err),
-            ran => ran.map_err(|err| crashed(err, blender)),
+            ran => ran.map_err(|err| crashed(err, input, blender)),
         };
         // What was copied has to be what is there still, or the answer is about something that is gone.
         files.are_the_same(run)?;
@@ -258,7 +294,7 @@ impl MeshInspect {
         };
         loop {
             let task = Task::Report(asked);
-            let (found, more) = reader::ask(run, &reader, reads_in, &task)?;
+            let (found, more) = reader::ask(run, &reads, reads_in, &task)?;
             let wanted = match found {
                 Reported::Done(warnings) => {
                     let answer = String::from_utf8(more).map_err(io::Error::other);
@@ -372,7 +408,9 @@ fn look_at_library(
             ErrorCode::PathOutsideProject,
             "linked_file_outside",
             "which is outside the project or this session's scope, so it wasn't opened. Move it into the \
-             project, or pack it into `file` (in Blender: File, External Data, Pack Linked Libraries)",
+             project and have `file` link to it there (in Blender's Outliner, Blender File view: \
+             right-click the library, Relocate), or pack it into `file` (File, External Data, \
+             Pack Linked Libraries)",
         ),
         Seen::TooBig => refuse(
             ErrorCode::InvalidRequest,
@@ -403,8 +441,16 @@ fn changed(what: &str) -> OperationError {
 }
 
 /// Tells a Blender that broke down from one whose script failed: that one gives exit code 1.
-fn crashed(err: OperationError, blender: &Found) -> OperationError {
+fn crashed(err: OperationError, input: &MeshInput, blender: &Found) -> OperationError {
     let details = err.details.as_ref();
+    if details.is_some_and(|details| details["reason"] == json!("too_much_memory")) {
+        let help = if input.uv_coordinates {
+            "Leave `uv_coordinates` out, or name fewer `objects`"
+        } else {
+            "Move some of its objects to another file"
+        };
+        return too_much_memory(err, "Blender's work on", help);
+    }
     let failed = details.is_some_and(|details| details["reason"] == json!("program_failed"));
     if !failed || details.is_some_and(|details| details["exit_code"] == json!(1)) {
         return err;

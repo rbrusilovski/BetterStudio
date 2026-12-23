@@ -28,9 +28,6 @@ use crate::state::DAEMON_VERSION;
 /// The argument that makes the program a reader. The folder comes after it.
 const READ: &str = "read-files-for-the-daemon";
 
-/// The most memory one reader may use. A file with 45,000 objects takes about a tenth.
-const MEMORY: u64 = 2 << 30;
-
 /// The longest answer it gives: the biggest one that is saved, and some words.
 const MOST_SAID: usize = PROGRAM_OUTPUT_BYTES + (1 << 20);
 
@@ -44,6 +41,12 @@ pub(super) fn this_program() -> io::Result<PathBuf> {
     }
 }
 
+/// The program that reads, and the most memory it may use.
+pub(super) struct Reader {
+    pub program: PathBuf,
+    pub memory: u64,
+}
+
 /// What a reader is asked.
 #[derive(Debug, Serialize, Deserialize)]
 struct Asked<T> {
@@ -55,7 +58,7 @@ struct Asked<T> {
 /// Runs a reader in its private `folder`. Gives what it found, and the bytes it gave with that.
 pub(super) fn ask<T: DeserializeOwned>(
     run: &ToolRun<'_>,
-    program: &Path,
+    reader: &Reader,
     folder: &Path,
     what: &Task,
 ) -> Result<(T, Vec<u8>), OperationError> {
@@ -77,9 +80,9 @@ pub(super) fn ask<T: DeserializeOwned>(
         .map_err(io::Error::other)
         .and_then(|asked| fs::write(folder.join("asked.json"), asked))
         .map_err(|err| no_private_copy(&format!("the private folder can't be written: {err}")))?;
-    let mut command = Command::new(program);
+    let mut command = Command::new(&reader.program);
     command.arg(READ).arg(folder);
-    let mut said = match run.program_within(command, MEMORY, MOST_SAID) {
+    let mut said = match run.program_within(command, reader.memory, MOST_SAID) {
         Ok(ran) => ran.stdout,
         Err(err) if ended_early(&err) => return Err(err),
         Err(err) => {
@@ -89,16 +92,11 @@ pub(super) fn ask<T: DeserializeOwned>(
                 .map(|details| details["reason"].clone());
             let reason = reason.unwrap_or_default();
             return Err(match reason.as_str().unwrap_or_default() {
-                "too_much_memory" => failure(
-                    ErrorCode::InvalidRequest,
-                    format!(
-                        "`file` takes more than {} GB of memory to read, so it was given up. If it is \
-                         an ordinary file, make it smaller",
-                        MEMORY >> 30
-                    ),
-                    json!({ "field": "file", "reason": "too_much_memory" }),
-                ),
-                "tools_use_too_much_memory" => err,
+                "too_much_memory" => {
+                    too_much_memory(err, "reading", "Move some of its objects to another file")
+                }
+                // Nothing in the file is to blame.
+                "tools_use_too_much_memory" | "program_killed" => err,
                 "program_missing" | "program_not_started" => {
                     broke("reader_not_started", "couldn't be started".into())
                 }
@@ -130,6 +128,21 @@ impl<T> From<Said<T>> for Result<T, OperationError> {
             Said::Failed(err) => Err(err),
         }
     }
+}
+
+/// The refusal of a file because `work` on it needs too much memory. `help` says what to do.
+pub(super) fn too_much_memory(err: OperationError, work: &str, help: &str) -> OperationError {
+    let mut details = err.details.unwrap_or_default();
+    details["field"] = json!("file");
+    let most = details["limit_bytes"].as_u64().unwrap_or(0) as f64 / f64::from(1 << 30);
+    failure(
+        ErrorCode::InvalidRequest,
+        format!(
+            "{work} `file` takes more than {most:.1} GB of memory, the most it may use on this \
+             computer. Running it again won't help. {help}"
+        ),
+        details,
+    )
 }
 
 pub(super) fn no_private_copy(why: &str) -> OperationError {

@@ -329,7 +329,7 @@ def describe(request):
     left_out = sorted(o.name for o in bpy.data.objects if not o.library and o not in shown)
     objects = sorted(scene.objects, key=lambda o: (o.name, item(o)))
     # For an answer that turns out too long: then the names are all there is.
-    write("names.json", [o.name for o in objects])
+    write("names.json", [o.name for o in objects], request["most_bytes"])
     place_every_object(scene)
     if request["objects"] is not None:
         names = {o.name for o in objects}
@@ -355,9 +355,15 @@ def describe(request):
     }
 
 
-def write(name, value):
-    with open(os.path.join(FOLDER, name), "w", encoding="utf-8") as file:
-        json.dump(value, file, allow_nan=False)
+def write(name, value, most):
+    """Writes it as JSON, up to a little over `most` bytes. BetterStudio reads no file that is over it."""
+    written = 0
+    with open(os.path.join(FOLDER, name), "w", encoding="ascii") as file:
+        for piece in json.JSONEncoder(allow_nan=False).iterencode(value):
+            file.write(piece)
+            written += len(piece)
+            if written > most:
+                break
 
 
 def main():
@@ -367,7 +373,7 @@ def main():
         answer = {"found": describe(request)}
     except Refused as refused:
         answer = refused.answer
-    write("result.json", answer)
+    write("result.json", answer, request["most_bytes"])
 
 
 main()

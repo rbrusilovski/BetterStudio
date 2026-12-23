@@ -2,6 +2,7 @@
 //! pictures, the modifiers of its objects, and why Blender might show an object somewhere else than
 //! the clean copy does.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -10,8 +11,7 @@ use super::dna::{View, up_to_end};
 use super::paths::{self, Leads};
 use super::{Blend, BlendError, Item, Result, clean, formula};
 
-/// What is in a file besides what its clean copy holds. As JSON it is without the doubts and what
-/// leans on what, which are for whoever reads the file.
+/// What is in a file besides what its clean copy holds.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Facts {
     /// The version of the Blender that saved it.
@@ -29,14 +29,16 @@ pub struct Facts {
     pub groups: Vec<(ItemRef, TreeFacts)>,
     pub images: Vec<ImageFacts>,
     /// What may be another way in Blender than in the copy, and why. What only leans on it isn't here.
-    #[serde(skip)]
-    pub doubts: Vec<(Part, &'static str)>,
-    #[serde(skip)]
+    pub doubts: Vec<(Part, Why)>,
     pub leans: Vec<Lean>,
 }
 
+/// Why something may be another way: words for an agent. They are all in the code here, but one program
+/// may tell them to another.
+pub type Why = Cow<'static, str>;
+
 /// A side of something that can decide where an object is.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Part {
     pub side: Side,
     pub item: ItemRef,
@@ -44,7 +46,7 @@ pub struct Part {
 
 /// The sides, each of one kind of thing. What decides is the first two of an object. The others are
 /// there because the thing can be in another file, where only that file says how it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Side {
     /// Where an object is.
     Place,
@@ -75,12 +77,12 @@ pub enum Side {
 }
 
 /// That a doubt about `on` is one about `what`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Lean {
     pub what: Part,
     pub on: Part,
     /// Why, in its own words. `None` if it only follows it, and what is wrong with that is why.
-    pub why: Option<&'static str>,
+    pub why: Option<Why>,
 }
 
 /// Something in a file, or in a library of it.
@@ -470,7 +472,7 @@ impl Blend {
                 facts.leans.push(Lean {
                     what: part(Side::Armature, named.clone()),
                     on: part(Side::ChangesArmature, refer(action)),
-                    why: Some(SET_BY_ANIMATION),
+                    why: Some(SET_BY_ANIMATION.into()),
                 });
             }
         }
@@ -660,7 +662,7 @@ const IS_PATH: i64 = 1 << 3;
 
 impl Facts {
     fn doubt(&mut self, side: Side, item: ItemRef, why: &'static str) {
-        self.doubts.push((Part { side, item }, why));
+        self.doubts.push((Part { side, item }, why.into()));
     }
 }
 
@@ -697,7 +699,7 @@ impl Place<'_> {
         self.facts.leans.push(Lean {
             what: part(what, self.of.clone()),
             on: part(side, (self.refer)(on)),
-            why,
+            why: why.map(Cow::Borrowed),
         });
     }
 

@@ -42,14 +42,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use betterstudio_protocol::text::one_line;
 use betterstudio_protocol::{
-    DurationClass, ErrorCode, OperationError, OperationName, SideEffects, TOOL_ANSWER_BYTES,
-    ToolFact, ToolFacts, ToolLimits, Warning,
+    DurationClass, ErrorCode, OperationError, OperationName, ProjectId, SideEffects,
+    TOOL_ANSWER_BYTES, ToolFact, ToolFacts, ToolLimits, Warning,
 };
 use betterstudio_toolkit::process::{self, Ended, Limits, Over, STOP_TIME};
 use schemars::JsonSchema;
@@ -83,6 +82,10 @@ pub const DAEMON_STOPPING: &str = "daemon_stopping";
 /// The most tool runs at once, over all sessions. Each may be a program as heavy as Blender, so one
 /// more is refused, not kept waiting.
 pub const MOST_RUNS: usize = 8;
+
+/// The most runs of one project that may go on after they were given up, before no more are started in
+/// it.
+const MOST_STUCK: usize = 4;
 
 /// The name, in [`ToolInfo::needs`], of an open Roblox Studio.
 pub const STUDIO: &str = "studio";
@@ -261,7 +264,7 @@ impl ToolRun<'_> {
     /// A program that is missing is `capability_unavailable` (`program_missing`), one that runs out
     /// of time `timeout` (`time_limit`), one that a cancel stops `cancelled` (its reason), and one
     /// that exits with a failure, says or uses too much or whose result can't be read whole
-    /// `internal` (`program_failed`, `too_much_output`, `too_much_memory`,
+    /// `internal` (`program_failed`, `program_killed`, `too_much_output`, `too_much_memory`,
     /// `tools_use_too_much_memory`, `result_lost`); each name is the error's `details.reason`.
     pub fn program(&self, command: Command) -> Result<ProgramOutput, OperationError> {
         self.program_within(command, PROGRAM_MEMORY, PROGRAM_OUTPUT_BYTES)
@@ -312,6 +315,15 @@ impl ToolRun<'_> {
                 stdout: finished.stdout,
                 stderr: finished.stderr,
             }),
+            Ended::Exited(status) if was_killed(status) => Err(OperationError {
+                retriable: true,
+                ..broke(
+                    "program_killed",
+                    "was killed by something else on this computer, most likely because its memory ran \
+                     out. Close other programs, or try again later"
+                        .into(),
+                )
+            }),
             Ended::Exited(status) => {
                 // The end of its words goes in the message too: some agents see only that.
                 let words = one_line(stderr.trim());
@@ -332,13 +344,22 @@ impl ToolRun<'_> {
                 "too_much_output",
                 "wrote far too much, so it was stopped".into(),
             )),
-            Ended::TooMuchMemory(Over::Own) => Err(broke(
-                "too_much_memory",
-                format!(
-                    "used more than {} GB of memory, so it was stopped",
-                    memory_bytes >> 30
-                ),
-            )),
+            // It would be no better if it ran alone.
+            Ended::TooMuchMemory(over @ (Over::Own | Over::Alone)) => {
+                let (most, half) = match over {
+                    Over::Own => (memory_bytes, ""),
+                    _ => (process::shared_bytes(), ", half of what this computer has"),
+                };
+                let mut err = broke(
+                    "too_much_memory",
+                    format!(
+                        "used more than {:.1} GB of memory{half}, so it was stopped",
+                        most as f64 / f64::from(1 << 30)
+                    ),
+                );
+                err.details.as_mut().expect("it has some")["limit_bytes"] = json!(most);
+                Err(err)
+            }
             Ended::TooMuchMemory(Over::Shared) => Err(OperationError {
                 retriable: true,
                 ..broke(
@@ -359,6 +380,20 @@ impl ToolRun<'_> {
                 )
             }),
         }
+    }
+}
+
+/// Whether a program was killed from outside. BetterStudio's own kills don't end up as an exit.
+fn was_killed(status: std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        const SIGKILL: i32 = 9;
+        std::os::unix::process::ExitStatusExt::signal(&status) == Some(SIGKILL)
+    }
+    #[cfg(windows)]
+    {
+        let _ = status;
+        false
     }
 }
 
@@ -542,16 +577,51 @@ fn check_file(
 
 /// The tool runs going on in the daemon.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Runs(Arc<AtomicUsize>);
+pub(crate) struct Runs(Arc<Mutex<Vec<Arc<Going>>>>);
+
+/// A run that goes on.
+#[derive(Debug)]
+struct Going {
+    project: ProjectId,
+    /// When its result is given up. If it goes on after that, it waits for a disk that doesn't answer, or
+    /// the tool has a mistake.
+    given_up: Instant,
+}
 
 /// One of the [`MOST_RUNS`] places, given back when dropped.
-struct Place(Arc<AtomicUsize>);
+struct Place(Runs, Arc<Going>);
 
 impl Runs {
-    fn take(&self) -> Result<Place, OperationError> {
-        let place = Place(Arc::clone(&self.0));
-        if self.0.fetch_add(1, Ordering::SeqCst) < MOST_RUNS {
-            return Ok(place);
+    fn all(&self) -> MutexGuard<'_, Vec<Arc<Going>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Gives a place to a run in `project` that is to end at `ends`. A run that was given up has none any
+    /// more: it only counts against its own project, so that a drive that hangs holds up no other.
+    fn take(&self, project: &ProjectId, ends: Instant) -> Result<Place, OperationError> {
+        let mut all = self.all();
+        let now = Instant::now();
+        let (going, stuck): (Vec<_>, Vec<_>) = all.iter().partition(|run| run.given_up > now);
+        if stuck.iter().filter(|run| run.project == *project).count() >= MOST_STUCK {
+            return Err(OperationError {
+                retriable: true,
+                ..failure(
+                    ErrorCode::CapabilityUnavailable,
+                    format!(
+                        "{MOST_STUCK} earlier tool runs in this project never ended, so no more are \
+                         started in it until one does. The drive it is on may not answer"
+                    ),
+                    json!({ "reason": "runs_never_ended", "limit": MOST_STUCK }),
+                )
+            });
+        }
+        if going.len() < MOST_RUNS {
+            let going = Arc::new(Going {
+                project: project.clone(),
+                given_up: ends + Duration::from_secs(STOP_SECONDS.into()),
+            });
+            all.push(Arc::clone(&going));
+            return Ok(Place(self.clone(), going));
         }
         Err(OperationError {
             retriable: true,
@@ -566,7 +636,7 @@ impl Runs {
 
 impl Drop for Place {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.all().retain(|run| !Arc::ptr_eq(run, &self.1));
     }
 }
 
@@ -717,7 +787,7 @@ impl<T: Tool> Handler for ToolHandler<T> {
         } else {
             // It may have been cancelled while it waited for the connection's earlier requests.
             run.check_time()?;
-            let _place = self.runs.take()?;
+            let _place = self.runs.take(ctx.project_session()?.project_id(), ends)?;
             let answer = crate::deadline::within(ends, || self.tool.run(&run, input));
             if !run.all_gone.get() {
                 run.warn_first(

@@ -41,6 +41,8 @@ mod system;
 #[cfg(windows)]
 use windows as system;
 
+#[cfg(feature = "test-support")]
+pub use memory::share_only;
 pub use memory::{Over, shared_bytes};
 
 /// How long [`run`] may take past its time limit, at most: killing the group, seeing it gone and

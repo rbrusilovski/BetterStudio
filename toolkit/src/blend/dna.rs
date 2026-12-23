@@ -1,5 +1,9 @@
 //! A `.blend` file's description of itself: the names, types and places of every field of every
 //! struct in it. So it can be read whatever Blender wrote it.
+//!
+//! Blender reads the same description, and then brings each field into the shape it has now. So this
+//! takes only what Blender can't take for something else: a file could be checked as one thing and
+//! read as another.
 
 use std::collections::{HashMap, HashSet};
 
@@ -7,6 +11,32 @@ use super::{BlendError, Result};
 
 /// Far more names, types and structs than any Blender has.
 const MOST: usize = 200_000;
+/// Blender counts in 16 bits with a sign: types, names, fields, and the bytes in a struct.
+const MOST_SHORT: usize = i16::MAX as usize;
+
+/// The types of plain numbers, with their sizes. Blender goes by their places in a file's list, not by
+/// their names, and by sizes of its own.
+pub(super) const NUMBERS: [(&str, usize); 12] = [
+    ("char", 1),
+    ("uchar", 1),
+    ("short", 2),
+    ("ushort", 2),
+    ("int", 4),
+    ("long", 4),
+    ("ulong", 4),
+    ("float", 4),
+    ("double", 8),
+    ("int64_t", 8),
+    ("uint64_t", 8),
+    ("void", 0),
+];
+/// One more, which files have since Blender 2.9.
+const LATER_NUMBER: (&str, usize) = ("int8_t", 1);
+
+/// What structs that Blender renamed were called. It takes them for the ones with the new names, so a
+/// file with both would have two.
+const RENAMED: [&str; 2] = ["Group", "GroupObject"];
+
 /// How deep structs may be inside structs.
 const MOST_DEEP: usize = 24;
 
@@ -80,7 +110,12 @@ impl<'a> Cursor<'a> {
 
     fn short(&mut self) -> Result<usize> {
         let two = self.take(2)?.try_into().expect("2 bytes");
-        Ok(usize::from(u16::from_le_bytes(two)))
+        let found = usize::from(u16::from_le_bytes(two));
+        if found > MOST_SHORT {
+            Err(WRONG)
+        } else {
+            Ok(found)
+        }
     }
 
     fn names(&mut self) -> Result<Vec<String>> {
@@ -110,6 +145,22 @@ impl Dna {
             .iter()
             .map(|_| from.short())
             .collect::<Result<Vec<_>>>()?;
+        let is_type = |at: usize, (name, size): (&str, usize)| {
+            types.get(at).is_some_and(|found| found == name) && sizes[at] == size
+        };
+        let known = NUMBERS
+            .iter()
+            .enumerate()
+            .all(|(at, one)| is_type(at, *one));
+        let mut different = HashSet::new();
+        if !known
+            || !types.iter().all(|name| different.insert(name.as_str()))
+            || RENAMED.iter().any(|name| different.contains(name))
+        {
+            return Err(WRONG);
+        }
+        let is_number =
+            |at: usize| at < NUMBERS.len() || at == NUMBERS.len() && is_type(at, LATER_NUMBER);
         from.mark(b"STRC")?;
         let count = from.count()?;
         let mut raw = Vec::new();
@@ -139,7 +190,8 @@ impl Dna {
                 let (kind, each) = match (pointers, by_name.get(of)) {
                     (Some(deep), _) => (Kind::Pointer(deep), 8),
                     (None, Some(&inner)) => (Kind::Struct(inner), sizes[kind]),
-                    (None, None) => (Kind::Number(sizes[kind]), sizes[kind]),
+                    (None, None) if is_number(kind) => (Kind::Number(sizes[kind]), sizes[kind]),
+                    (None, None) => return Err(WRONG),
                 };
                 let bytes = each.checked_mul(count).ok_or(WRONG)?;
                 if bytes == 0 || !seen.insert(named.to_string()) {
@@ -167,6 +219,16 @@ impl Dna {
             });
         }
         let mut dna = Self { structs, by_name };
+        // Blender takes its two halves by their places, and so does what cleans a list.
+        let list = dna.find("ListBase").map(|at| &dna.structs[at].fields);
+        let list = list
+            .into_iter()
+            .flatten()
+            .map(|half| (half.name.as_str(), half.kind, half.count));
+        let halves = ["first", "last"].map(|name| (name, Kind::Pointer(1), 1));
+        if !list.eq(halves) {
+            return Err(WRONG);
+        }
         let plain: Vec<bool> = (0..dna.structs.len())
             .map(|n| dna.is_plain(n, 0))
             .collect::<Result<_>>()?;
@@ -236,8 +298,13 @@ impl Field {
         self.of == "float" || self.of == "double"
     }
 
-    /// One whole number of its type.
+    /// One number of its type, without what is behind its point.
     pub(super) fn whole(&self, bytes: &[u8]) -> Option<i64> {
+        match (self.of.as_str(), bytes) {
+            ("float", _) => return Some(f32::from_le_bytes(bytes.try_into().ok()?) as i64),
+            ("double", _) => return Some(f64::from_le_bytes(bytes.try_into().ok()?) as i64),
+            _ => {}
+        }
         let unsigned = self.of.starts_with('u');
         Some(match *bytes {
             [a] if unsigned => i64::from(a),
@@ -251,19 +318,34 @@ impl Field {
 }
 
 /// Takes apart a name such as `*next`, `mat[4][4]` or `(*free)()`: the name itself, how many
-/// pointers deep if it is one, and how many of them.
+/// pointers deep if it is one, and how many of them. Blender reads one letter by letter, and finds a
+/// length in what isn't a name at all.
 fn parse(full: &str) -> Result<(&str, Option<usize>, usize)> {
+    let is_name = |name: &str| {
+        let mut letters = name.bytes();
+        !name.is_empty() && letters.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    };
     if let Some(function) = full.strip_prefix("(*") {
-        let name = function.split(')').next().unwrap_or_default();
-        return Ok((name, Some(0), 1));
+        let name = function.strip_suffix(")()").ok_or(WRONG)?;
+        return if is_name(name) {
+            Ok((name, Some(0), 1))
+        } else {
+            Err(WRONG)
+        };
     }
     let name = full.trim_start_matches('*');
     let stars = full.len() - name.len();
     let mut parts = name.split('[');
     let name = parts.next().unwrap_or_default();
+    if !is_name(name) {
+        return Err(WRONG);
+    }
     let mut count = 1usize;
     for part in parts {
         let part = part.strip_suffix(']').ok_or(WRONG)?;
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(WRONG);
+        }
         let part: usize = part.parse().map_err(|_| WRONG)?;
         count = count.checked_mul(part).ok_or(WRONG)?;
     }
@@ -271,7 +353,8 @@ fn parse(full: &str) -> Result<(&str, Option<usize>, usize)> {
 }
 
 /// One struct in the file, read by its fields' names. A field it doesn't have reads as nothing,
-/// because older and newer files have others.
+/// because older and newer files have others. Where a file has several numbers or pointers in place of
+/// one, or one of another type, Blender takes the first and makes it fit, and so does this.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct View<'a> {
     dna: &'a Dna,
@@ -315,11 +398,10 @@ impl<'a> View<'a> {
 
     /// A whole number.
     pub(super) fn int(&self, name: &str) -> Option<i64> {
-        let (field, bytes) = self.field(name)?;
-        if field.count != 1 || field.is_float() {
-            return None;
+        match self.field(name)? {
+            (field, bytes) if let Kind::Number(size) = field.kind => field.whole(&bytes[..size]),
+            _ => None,
         }
-        field.whole(bytes)
     }
 
     pub(super) fn floats(&self, name: &str) -> Vec<f32> {
@@ -345,9 +427,7 @@ impl<'a> View<'a> {
     /// Where a pointer leads. 0 is nowhere.
     pub(super) fn pointer(&self, name: &str) -> u64 {
         match self.field(name) {
-            Some((field, bytes)) if matches!(field.kind, Kind::Pointer(_)) && field.count == 1 => {
-                address(bytes)
-            }
+            Some((field, bytes)) if matches!(field.kind, Kind::Pointer(_)) => address(bytes),
             _ => 0,
         }
     }

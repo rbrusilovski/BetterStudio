@@ -15,6 +15,7 @@
 //!   is just starting something else.
 //! - `big <pids file>`: as `hang`, with many threads and much memory, so it takes a while to die.
 //! - `eat`: uses more and more memory, up to 2 GB, and then hangs.
+//! - `eat-some <n>`: uses `n` MB, keeps them for three seconds, and exits.
 //! - `eat-second`: starts a second program that does.
 //! - `env`: writes the names of its environment variables, one on each line, and then its folder.
 //!
@@ -64,6 +65,14 @@ fn main() {
             }
             std::hint::black_box(&eaten);
             hang();
+        }
+        "eat-some" => {
+            let mut eaten = Vec::new();
+            for _ in 0..arg(1).parse().expect("a number") {
+                eaten.push(vec![1u8; 1 << 20]);
+            }
+            std::thread::sleep(Duration::from_secs(3));
+            std::hint::black_box(&eaten);
         }
         "eat-second" => {
             let program = std::env::current_exe().unwrap();

@@ -33,7 +33,7 @@ use std::path::Path;
 
 use dna::{Dna, View};
 pub use facts::{
-    Facts, ImageFacts, ItemRef, Lean, MaterialFacts, ObjectFacts, Part, Side, TreeFacts,
+    Facts, ImageFacts, ItemRef, Lean, MaterialFacts, ObjectFacts, Part, Side, TreeFacts, Why,
 };
 
 /// The newest Blender whose files the list of what is kept was checked against. A later one may
@@ -45,6 +45,9 @@ const OLDEST_READ: (u32, u32) = (2, 80);
 
 /// The most a file may hold once it is unpacked.
 const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const TOO_MUCH: BlendError = BlendError::TooLarge(
+    "it is over 2 GB once it is unpacked. Move some of its objects to another file",
+);
 /// The most blocks a file may have. Ten thousand objects take a few hundred thousand.
 const MOST_BLOCKS: usize = 4_000_000;
 /// The longest block that is read into memory whole.
@@ -61,8 +64,8 @@ pub enum BlendError {
     Unsupported(&'static str),
     /// It doesn't hold together. Says what is wrong.
     Damaged(&'static str),
-    /// It is too large once it is unpacked.
-    TooLarge,
+    /// It is over one of the limits here. Says which.
+    TooLarge(&'static str),
     /// It, or the copy, couldn't be read or written.
     Io(io::Error),
 }
@@ -72,8 +75,9 @@ impl fmt::Display for BlendError {
         match self {
             Self::NotABlend => write!(f, "it isn't a .blend file"),
             Self::Newer(version) => write!(f, "it was saved by Blender {version}"),
-            Self::Unsupported(what) | Self::Damaged(what) => write!(f, "{what}"),
-            Self::TooLarge => write!(f, "it is too large once it is unpacked"),
+            Self::Unsupported(what) | Self::Damaged(what) | Self::TooLarge(what) => {
+                write!(f, "{what}")
+            }
             Self::Io(err) => write!(f, "{err}"),
         }
     }
@@ -96,6 +100,8 @@ pub struct Blend {
     /// Which of the two layouts of a block's header it has.
     wide: bool,
     saved_by: (u32, u32),
+    /// The Blender that is to open the copy.
+    opens_in: (u32, u32),
     dna: Dna,
     blocks: Vec<Block>,
     items: Vec<Item>,
@@ -158,7 +164,7 @@ impl Blend {
     fn read(plain: File, newest: (u32, u32)) -> Result<Self> {
         let total = plain.metadata()?.len();
         if total > MOST_BYTES {
-            return Err(BlendError::TooLarge);
+            return Err(TOO_MUCH);
         }
         let mut reader = BufReader::new(&plain);
         reader.rewind()?;
@@ -180,6 +186,7 @@ impl Blend {
             header,
             wide,
             saved_by,
+            opens_in: newest,
             dna,
             blocks,
             items: Vec::new(),
@@ -558,7 +565,10 @@ fn read_blocks(
             return Err(cut_short());
         }
         if blocks.len() == MOST_BLOCKS {
-            return Err(BlendError::TooLarge);
+            return Err(BlendError::TooLarge(
+                "it has more than 4,000,000 parts. Each point with a weight is one, and so is each \
+                 curve of an animation. Move some of its objects to another file",
+            ));
         }
         blocks.push(Block {
             code,
@@ -575,7 +585,9 @@ fn read_blocks(
 
 fn load(mut plain: &File, block: &Block) -> Result<Vec<u8>> {
     if block.bytes > MOST_IN_MEMORY {
-        return Err(BlendError::TooLarge);
+        return Err(BlendError::TooLarge(
+            "one of its parts is over 256 MB, and isn't a list of plain numbers",
+        ));
     }
     let mut bytes = vec![0; block.bytes as usize];
     plain.seek(SeekFrom::Start(block.offset))?;
@@ -595,7 +607,7 @@ fn unpack(from: &mut impl Read, into: &mut File, already: u64) -> Result<u64> {
         };
         written += read as u64;
         if written > MOST_BYTES {
-            return Err(BlendError::TooLarge);
+            return Err(TOO_MUCH);
         }
         into.write_all(&buffer[..read])?;
     }

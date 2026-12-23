@@ -191,13 +191,13 @@ fn only_names_get_into_a_copy_and_every_pointer_leads_somewhere() {
 
 /// Why each object that might be somewhere else is, by its name. This is for one file: what puts
 /// several together is in `core`.
-fn doubted(facts: &Facts) -> BTreeMap<String, &'static str> {
+fn doubted(facts: &Facts) -> BTreeMap<String, Why> {
     let mut found = facts.doubts.clone();
     let mut at = 0;
     while let Some((on, why)) = found.get(at).cloned() {
         for lean in facts.leans.iter().filter(|lean| lean.on == on) {
             if !found.iter().any(|(part, _)| *part == lean.what) {
-                found.push((lean.what.clone(), lean.why.unwrap_or(why)));
+                found.push((lean.what.clone(), lean.why.clone().unwrap_or(why.clone())));
             }
         }
         at += 1;
@@ -785,6 +785,93 @@ fn only_a_formula_blender_works_out_itself_is_in_a_copy() {
         assert_eq!(uncertain(&folder, &made).is_empty(), is_kept, "{formula}");
         let facts = folder.open(&made.file()).unwrap().facts().unwrap();
         assert_eq!(facts.has_scripts, !is_kept, "{formula}");
+    }
+}
+
+/// Blender cuts off a text that is longer than its own room for it, so another one than was checked
+/// would get to it: here `e`, which Python knows.
+#[test]
+fn a_text_that_blender_would_cut_off_is_refused() {
+    let folder = Folder::new();
+    let spaces = |count| " ".repeat(count);
+    let with = |from: &str, to: &str, formula: &str, variable: &str| {
+        let mut made = Made::described(from, to);
+        let object = made.item("Object", "OBDriven");
+        let (_, driver) = drive(&mut made, object, formula);
+        let own = made.part("DATA", "DriverVar", 1);
+        made.set(own, "name", To::Text(variable));
+        made.list(driver, "variables", &[own]);
+        folder.clean(&made.file()).err().map(|err| err.to_string())
+    };
+    let too_long = Some("a text in it is longer than Blender has room for".to_string());
+    let formula = |end: &str| format!("0*frame{}+{end}", spaces(248 - end.len()));
+    let long = ("char expression[256]", "char expression[264]");
+    assert_eq!(with("", "", &formula("e1")[1..], "e1"), None);
+    assert_eq!(with(long.0, long.1, &formula("e1")[1..], "e1"), None);
+    assert_eq!(with(long.0, long.1, &formula("e1"), "e1"), too_long);
+    // A variable that Blender would know by another name than the formula uses.
+    let long = ("char name[64], DriverTarget", "char name[72], DriverTarget");
+    let name = "e".repeat(64);
+    assert_eq!(with(long.0, long.1, &name[1..], &name[1..]), None);
+    assert_eq!(with(long.0, long.1, &name, &name), too_long);
+    // Before Blender 5 the names of data-blocks were shorter, too.
+    let mut made = Made::new();
+    made.header = b"BLENDER17-01v0405".to_vec();
+    made.item("Object", &format!("OB{}", "a".repeat(64)));
+    std::fs::write(folder.path("long"), made.file()).unwrap();
+    for (opens_in, is_refused) in [((5, 2), false), ((4, 5), true)] {
+        let blend = Blend::open(&folder.path("long"), &folder.path("plain"), opens_in).unwrap();
+        let copy = blend.write_clean(&folder.path("copy"), &[]);
+        assert_eq!(copy.is_err(), is_refused, "{opens_in:?}");
+        std::fs::remove_file(folder.path("copy")).unwrap();
+    }
+}
+
+/// Blender reads a file's description of itself in its own way. One that it could take for something
+/// else than is taken for it here is refused.
+#[test]
+fn a_description_that_can_be_read_in_two_ways_is_refused() {
+    let folder = Folder::new();
+    let damaged = |file: &[u8]| matches!(folder.open(file), Err(BlendError::Damaged(_)));
+    for (from, to) in [
+        // It counts in 16 bits, so it would find what comes after these somewhere else.
+        ("ChannelDriver: ", "ChannelDriver: char far[40000], "),
+        ("ChannelDriver: ", "ChannelDriver: char far[4294967297], "),
+        ("ChannelDriver: ", "ChannelDriver: char far[+4], "),
+        ("ChannelDriver: ", "ChannelDriver: char fa:r[4], "),
+        ("ChannelDriver: ", "ChannelDriver: void (*far[4])(), "),
+        ("void *first, void *last", "void *last, void *first"),
+        ("RigidBodyOb: ", "Group: int own\nRigidBodyOb: "),
+    ] {
+        assert!(damaged(&Made::described(from, to).file()), "{to}");
+    }
+    // Which type a number has goes by the type's place in the list.
+    let file = Made::new().file();
+    assert!(!damaged(&file));
+    for (from, to) in [
+        (&b"char\0uchar\0short\0"[..], &b"short\0uchar\0char\0"[..]),
+        (b"TLEN\x01\0\x01\0\x02\0", b"TLEN\x01\0\x01\0\x01\0"),
+    ] {
+        let at = file.windows(from.len()).position(|found| found == from);
+        let at = at.expect("it is in there");
+        let mut other = file.clone();
+        other[at..at + to.len()].copy_from_slice(to);
+        assert!(damaged(&other), "{to:?}");
+    }
+}
+
+/// A file can have a number where Blender has another kind of it. Then this takes it as Blender does.
+#[test]
+fn a_formula_is_found_whatever_type_its_drivers_kind_has() {
+    let folder = Folder::new();
+    for to in ["int type[2]", "int64_t type"] {
+        let mut made = Made::described(
+            "char expression[256], int type",
+            &format!("char expression[256], {to}"),
+        );
+        let object = made.item("Object", "OBDriven");
+        drive(&mut made, object, "len((1,2))");
+        assert_eq!(uncertain(&folder, &made).len(), 1, "{to}");
     }
 }
 

@@ -8,6 +8,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 
 use super::Blend;
+use super::dna::NUMBERS;
 
 /// `struct: type name, type name, …`, in the names files have.
 const STRUCTS: &str = "
@@ -69,14 +70,6 @@ bConstraintTarget: bConstraintTarget *next, bConstraintTarget *prev, Object *tar
 bTransformCacheConstraint: void *cache_file, char object_path[1024]
 ";
 
-const NUMBERS: [(&str, usize); 5] = [
-    ("char", 1),
-    ("short", 2),
-    ("int", 4),
-    ("float", 4),
-    ("int64_t", 8),
-];
-
 /// What a field is set to.
 #[derive(Debug, Clone)]
 pub enum To<'a> {
@@ -129,16 +122,26 @@ impl Default for Made {
 
 impl Made {
     pub fn new() -> Self {
-        let mut made = Self::without_scene();
+        Self::described("", "")
+    }
+
+    pub fn without_scene() -> Self {
+        Self::of(STRUCTS)
+    }
+
+    /// As [`Made::new`], but where the file describes its structs, it says `to` in place of `from`.
+    pub fn described(from: &str, to: &str) -> Self {
+        assert!(STRUCTS.contains(from), "nothing says {from}");
+        let mut made = Self::of(STRUCTS.replace(from, to).leak());
         made.scene = made.item("Scene", "SCScene");
         made.set(made.global, "curscene", To::Part(made.scene));
         made
     }
 
-    pub fn without_scene() -> Self {
+    fn of(described: &'static str) -> Self {
         let mut structs: Vec<Struct> = Vec::new();
         let mut sizes: HashMap<&str, usize> = NUMBERS.into_iter().collect();
-        for line in STRUCTS.lines().filter(|line| !line.is_empty()) {
+        for line in described.lines().filter(|line| !line.is_empty()) {
             let (name, fields) = line.split_once(':').expect("a name");
             // Structs inside others come first, except where one is only named.
             structs.push(Struct {
@@ -161,12 +164,17 @@ impl Made {
                 let mut offset = 0;
                 let mut is_known = true;
                 for field in &mut structure.fields {
-                    let each = match field.full.starts_with('*') {
+                    let each = match field.full.starts_with(['*', '(']) {
                         true => Some(8),
                         false => sizes.get(field.of).copied(),
                     };
                     let many: usize = match field.full.split_once('[') {
-                        Some((_, many)) => many.trim_end_matches(']').parse().expect("a number"),
+                        Some((_, many)) => many
+                            .split(']')
+                            .next()
+                            .unwrap_or(many)
+                            .parse()
+                            .expect("a number"),
                         None => 1,
                     };
                     is_known &= each.is_some();
@@ -428,7 +436,6 @@ impl Made {
     fn description(&self) -> Vec<u8> {
         let mut names: Vec<&str> = Vec::new();
         let mut types: Vec<(&str, usize)> = NUMBERS.to_vec();
-        types.push(("void", 0));
         types.extend(self.structs.iter().map(|one| (one.name, one.size)));
         let place = |list: &mut Vec<&'static str>, name: &'static str| {
             let known = list.iter().position(|one| *one == name);

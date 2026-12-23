@@ -558,6 +558,31 @@ fn one_run_too_many_is_refused_until_another_ends() {
 }
 
 #[test]
+fn runs_that_never_end_only_hold_up_their_own_project() {
+    let runs = Runs::default();
+    let [stuck, other] = ["prj_1", "prj_2"].map(|id| ProjectId::parse(id).unwrap());
+    let now = Instant::now();
+    let past = now - Duration::from_secs(u64::from(STOP_SECONDS) + 1);
+    let refusal = |project, ends| {
+        let refused = runs.take(project, ends).err()?;
+        assert!(refused.retriable);
+        Some(refused.details.unwrap()["reason"].clone())
+    };
+    let mut places: Vec<_> = (0..MOST_STUCK)
+        .map(|_| runs.take(&stuck, past).unwrap())
+        .collect();
+    assert_eq!(refusal(&stuck, now), Some(json!("runs_never_ended")));
+    // The other project still has all the places.
+    let taken: Vec<_> = (0..MOST_RUNS)
+        .map(|_| runs.take(&other, now).unwrap())
+        .collect();
+    assert_eq!(refusal(&other, now), Some(json!("too_many_runs")));
+    drop(taken);
+    places.pop();
+    assert_eq!(refusal(&stuck, now), None);
+}
+
+#[test]
 fn a_tool_that_forgot_its_file_limit_breaks_without_a_crash() {
     let info = ToolInfo {
         file_bytes: None,

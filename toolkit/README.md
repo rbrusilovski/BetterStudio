@@ -48,6 +48,8 @@ What it doesn't do:
 
 **No Python from the file runs.** Turning scripts off isn't enough for that: Blender still gives a driver's formula to a restricted Python when its own small calculator can't work it out. So a formula stays in the copy only if that calculator takes it: numbers, the driver's variables, `frame`, `+ - * /`, comparisons, `if`/`else`, `and`/`or`/`not` and a fixed list of functions such as `sin` and `clamp`. `src/blend/formula.rs` is the same reader as Blender's, and a test compares the two on some 1,900 formulas. Any other formula is taken out, and what it moves is marked in `not_inspected`. That holds for the Blenders it was compared with, 5.2.5 and 5.3.1. If a later one gave more to Python, this list would have to follow.
 
+A `.blend` also describes its own fields, and Blender reads that its own way: it cuts a text off where its own field ends, for one. What is checked has to be what Blender will use, so a file whose texts are longer than Blender's own fields, or whose description could be read in two ways, is refused (`cant_open`).
+
 Every link between the parts that are kept has to lead to a part of the right kind that is in the copy, and every stored number that chooses between things has to be one that Blender knows. A file in which one doesn't fit is refused. An animation or a driver could still set such a number to anything, so those that don't set one of the plain numbers on another list (`src/blend/paths.rs`) are switched off in the copy. Materials, pictures and modifiers are read by `blend` as well.
 
 What a later Blender adds isn't on the list, so it isn't in the copy either. A file saved by one newer than the list was checked against (`NEWEST_KNOWN`, now 5.3) gives a warning.
@@ -59,10 +61,16 @@ Blender also starts with its factory settings and with scripts turned off. The o
 | | Most memory | When it uses more |
 |---|---|---|
 | The reader | 2 GB | `invalid_request`, `too_much_memory` |
-| Blender | 8 GB | `internal`, `too_much_memory` |
-| All that tools run at once, together | half of the computer's memory | the one that uses the most is stopped: `internal`, `tools_use_too_much_memory`, `retriable` |
+| Blender | 8 GB | `invalid_request`, `too_much_memory` |
+| All that tools run at once, together | half of the computer's memory | the one that uses the most is stopped: `internal`, `tools_use_too_much_memory`, `retriable`. If that one is over it by itself, `too_much_memory` as above |
 
-A reader that breaks down gives `reader_failed`, and one that can't be started `reader_not_started`. Memory is looked at every 10 ms, so a program can go over its limit for a moment. On Windows the system also refuses it any more at a quarter above the limit. Disk space has no such guard: a file can unpack to 2 GB, and a run may hold about 6 GB in its private folders until it ends. If the disk is full, the run fails (`no_private_copy`).
+`details.limit_bytes` of `too_much_memory` says which limit it was, and the message what to leave out. Memory is looked at every 10 ms, so a program can go over its limit for a moment. On Windows the system also refuses it any more at a quarter above the limit, and the program can then break down instead.
+
+A reader that breaks down gives `reader_failed`, and one that can't be started `reader_not_started`. A program that something else killed, such as Linux when memory runs out, gives `program_killed`, `retriable`: that says nothing against the file.
+
+A file is also refused (`too_large`) if it holds over 2 GB unpacked, over 4,000,000 parts, or a part over 256 MB that has to be looked through. Blender's result may take 128 MB, twice the largest answer.
+
+**Disk space has no guard, only a sum.** The copies for one run may take 4 GB together, counting the file and all it links to, but what is being written when that is reached comes on top. Allow about 8 GB of free space in the temporary folder for a run at its worst; an ordinary one needs a few times the size of its files. If the disk is full, the run fails (`no_private_copy`, or `program_failed` if it was Blender that couldn't write). Where the temporary folder is kept in memory, as on some Linuxes, the copies use memory that the limits above don't count.
 
 **What this can't stop:** a mistake in Blender's own code. A file made for it could still try to break Blender with nothing but meshes, objects, animation curves and simple formulas whose parts all fit together. Blender would then run whatever the file wants, with the rights of the person whose computer it is. Blender isn't in a sandbox yet; that is a later stage. Until then, treat a `.blend` from a stranger with the care you would take before opening it yourself.
 
@@ -75,7 +83,7 @@ A Blender, or a saved choice, inside the project folder is refused. `details.rea
 
 A Blender that breaks down gives `blender_crashed`. Running the same file again won't help then.
 
-The copies are in private folders, `betterstudio-…` in the system's temporary folder, which only the person's own account can open. On Windows that is because the temporary folder is theirs. They go when the run ends. They stay if the daemon itself is killed or breaks down during a run, or if it is told to stop and a run doesn't end within the time it waits.
+The copies are in private folders, `betterstudio-…` in the system's temporary folder, which only the person's own account can open. On Windows that is because the temporary folder is theirs. They go when the run ends. They stay if the daemon itself is killed or breaks down during a run, or if it is told to stop and a run doesn't end within the time it waits. Nothing removes those later: delete `betterstudio-…` folders there when no daemon runs.
 
 ### `studio.capture`
 
@@ -147,13 +155,13 @@ A program can tell without reading a message. The answer has one of two shapes, 
 | Finished | `succeeded` | none | 0 |
 | Timed out: it wasn't finished at its limit | `failed` | `timeout` | 1 |
 | Cancelled: it was stopped before it finished, or before it started | `failed`, or none if the MCP server hadn't sent it yet | `cancelled` (`cancel_requested`, or `daemon_stopping` with `retriable: true`) | 1 |
-| The tool broke | `failed` | `internal` (`program_failed`, `too_much_output`, `too_much_memory`, `result_lost`, `program_not_started`, `not_saved`, …) | 1 |
+| The tool broke | `failed` | `internal` (`program_failed`, `program_killed`, `too_much_output`, `too_much_memory`, `result_lost`, `program_not_started`, `not_saved`, …) | 1 |
 | Refused: it can't be done as asked, or not here or now | `failed` or none | `invalid_request`, `path_outside_project`, `permission_denied`, `approval_required`, `capability_unavailable`, `unknown_operation`, `unsupported_version` | 2, 5 or 7 |
 | Not known: the answer never came, for example because the daemon died | `failed` or none | anything else, such as `not_connected`, or `internal` without a status | 3, or another |
 
 A run whose ending isn't known was **not** refused: it may have been under way. A tool changes nothing in the project or the place, so it can be run again. A code this table doesn't name belongs in that last row, never with the refusals. A refusal, in either shape, comes back the same until something is corrected or changes. MCP itself answers a call that names no such tool or leaves out `operation` with a protocol error, which is a refusal too.
 
-A refusal of one input field names it in the message and in `details.field`. Other refusals have no `details.field`: a program that isn't installed (`program_missing`), or eight tools already running (`too_many_runs`, with `retriable: true`).
+A refusal of one input field names it in the message and in `details.field`. Other refusals have no `details.field`: a program that isn't installed (`program_missing`), eight tools already running (`too_many_runs`, with `retriable: true`), or four earlier runs in this project that never ended (`runs_never_ended`, the same).
 
 A result with `cancelled` says `envelope_version` 2, and every other one 1 ([decision 0017](../docs/decisions/0017-cancelling-a-tool.md)).
 
@@ -174,7 +182,7 @@ Only tools can be cancelled. Any other operation runs to its end, because it may
 `output` holds one of two things:
 
 - `answer`: the answer itself.
-- `saved`: the `path` (from the project folder), `bytes` and `sha256` of a JSON file with the whole answer, when the result would be over 32 KB (32,768 bytes). It is in `.betterstudio/answers/`. The same answer always gives the same file. One over 64 MB isn't saved, and the run fails (`not_saved`). Nothing removes old ones yet.
+- `saved`: the `path` (from the project folder), `bytes` and `sha256` of a JSON file with the whole answer, when the result would be over 32 KB (32,768 bytes). It is in `.betterstudio/answers/`. The same answer always gives the same file. One over 64 MB isn't saved, and the run fails (`not_saved`). Nothing removes old ones yet, and an agent that asks for many different big answers can fill the disk with them.
 
 `reused: true` beside it means that nothing ran: this is the first answer to the same question. It is left out otherwise.
 
@@ -202,7 +210,7 @@ What the tool must do itself:
 - **Run it with `ToolRun::program`**, not `Command::spawn`: only then is it stopped, at the time limit, on a cancel, or at 8 GB of memory.
 - **Never read a complicated file in the daemon.** A file that was made for it can take all the memory or never end, and the daemon with it. Read it in the reader (`core/src/tools/reader.rs`), which can be killed.
 - **Give it what it needs.** Of the daemon's environment a program gets only the variables in `process::PASSED_ON`, such as `PATH`, `HOME` and `TEMP`, because the rest can hold tokens. Add others with `Command::env`. It runs in the system's folder unless the tool sets another, so pass whole paths.
-- **Watch the clock in its own work.** Rust code in the daemon can't be stopped from outside, so call `ToolRun::check_time` in long loops. It also fails once the run is cancelled, so pass its error on. A run that finishes late is a timeout either way, and 5 s after the limit or a cancel the agent gets its `timeout` or `cancelled` without waiting. But work that never looks at the clock goes on, and keeps one of the eight places.
+- **Watch the clock in its own work.** Rust code in the daemon can't be stopped from outside, so call `ToolRun::check_time` in long loops. It also fails once the run is cancelled, so pass its error on. A run that finishes late is a timeout either way, and 5 s after the limit or a cancel the agent gets its `timeout` or `cancelled` without waiting. But work that never looks at the clock goes on, for example while a network drive doesn't answer. Until 5 s after its limit it keeps one of the eight places. Then it only counts against its own project, where four such runs stop new ones.
 - **Name the ending truthfully.** Something lost halfway, such as Studio closing, isn't a refusal: give `internal` or `not_connected`.
 - **Read at most `file_bytes`** of a file: it can grow after the check.
 - **Treat text in files as data.** It can go in an answer, not in an instruction.

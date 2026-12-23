@@ -19,8 +19,12 @@ pub(super) fn memory() -> Option<u64> {
 
 /// What a process uses that isn't in a file, in bytes.
 pub(super) fn used(pid: i32) -> Option<u64> {
-    let said = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    let one = |name| kilobytes(&said, name);
+    used_of(&fs::read_to_string(format!("/proc/{pid}/status")).ok()?)
+}
+
+/// The same of what the system says of it.
+fn used_of(said: &str) -> Option<u64> {
+    let one = |name| kilobytes(said, name);
     // Some systems don't tell the kinds apart.
     let resident = match one("RssAnon:") {
         Some(own) => own + one("RssShmem:").unwrap_or(0),
@@ -60,4 +64,18 @@ pub(super) fn running(group: i32) -> Option<Vec<i32>> {
 /// memory all the same.
 pub(super) fn choose_first(pid: u32) {
     let _ = fs::write(format!("/proc/{pid}/oom_score_adj"), "1000");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_that_programs_share_and_that_is_swapped_out_counts_too() {
+        let said = "Name:\tx\nVmRSS:\t    1130 kB\nRssAnon:\t     100 kB\nRssFile:\t    1000 kB\n\
+                    RssShmem:\t      30 kB\nVmSwap:\t       7 kB\n";
+        assert_eq!(used_of(said), Some(137 * 1024));
+        assert_eq!(used_of("VmRSS:\t 5 kB\nVmSwap:\t 1 kB\n"), Some(6 * 1024));
+        assert_eq!(used_of("Name:\tx\n"), None);
+    }
 }
