@@ -127,7 +127,7 @@ fn render(output: &Value, studio_id: Option<&str>, warnings: &[&str]) -> String 
             text.push_str(&format!("    baseline: {}\n", baseline.join(", ")));
         }
     }
-    render_doubt(&mut text, output, !warnings.is_empty());
+    render_doubt(&mut text, output);
     for warning in warnings {
         text.push_str(&format!("Warning: {warning}\n"));
     }
@@ -138,8 +138,8 @@ fn render(output: &Value, studio_id: Option<&str>, warnings: &[&str]) -> String 
 /// what to run. Both cover this daemon run only, and the text says so. Then the changes never
 /// confirmed, from before a restart too, and the command that lists them (decision 0012 rule 12);
 /// nothing when there are none or the count is left out (a warning then says why). The lists hold only
-/// property changes, so with a warning, which can be about another change in doubt, they say so.
-fn render_doubt(text: &mut String, output: &Value, warned: bool) {
+/// property changes, and the text says so: an import in doubt is a warning.
+fn render_doubt(text: &mut String, output: &Value) {
     let list = |name: &str| output[name].as_array().cloned().unwrap_or_default();
     let (in_doubt, lost) = (list("in_doubt"), list("lost"));
     let names = |entry: &Value| {
@@ -159,11 +159,7 @@ fn render_doubt(text: &mut String, output: &Value, warned: bool) {
         output["daemon_started"].as_str().unwrap_or("unknown"),
     ));
     if in_doubt.is_empty() && lost.is_empty() {
-        text.push_str(if warned {
-            "  no property change in doubt or lost; the warnings below may name other changes\n"
-        } else {
-            "  nothing in doubt or lost\n"
-        });
+        text.push_str("  nothing in doubt or lost among the property changes\n");
     }
     if !in_doubt.is_empty() {
         text.push_str(
