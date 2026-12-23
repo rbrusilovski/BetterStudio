@@ -4,14 +4,17 @@
 //! Nearly every test ends by checking that the camera is where it started: that must hold however a
 //! capture ends.
 
+use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use betterstudio_adapter_studio::capture::{CameraView, CaptureRequest, Captured, Mode};
+use betterstudio_adapter_studio::capture::{CameraView, CaptureRequest, Captured, Mode, Viewport};
 use betterstudio_adapter_studio::connection::deadline;
 use betterstudio_adapter_studio::test_support::{call, connection, cut_next_call, linger};
 use betterstudio_adapter_studio::{ReadRequest, StudioAdapter, StudioTool};
 use betterstudio_protocol::{ErrorCode, OperationError};
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 
 use crate::support::{LogDir, STUDIO, adapter, adapter_with_timeout, fixtures, world_config};
 
@@ -185,6 +188,77 @@ async fn a_hidden_views_picture_shows_nothing() {
     }
 }
 
+/// `shot` with another picture, of a view of `width` by `height`.
+fn pictured(shot: &Captured, picture: DynamicImage, (width, height): (f64, f64)) -> Captured {
+    let mut bytes = Cursor::new(Vec::new());
+    picture.write_to(&mut bytes, ImageFormat::Png).unwrap();
+    Captured {
+        picture: bytes.into_inner(),
+        viewport: Viewport { width, height },
+        ..shot.clone()
+    }
+}
+
+/// How real Studio draws its cube in a small view isn't known. This is the worst that `CUBE` allows
+/// for: three times as big as in the real picture, whose view was 848 by 670, in every other view.
+#[tokio::test]
+async fn a_hidden_view_shows_nothing_at_any_size() {
+    let log = LogDir::new();
+    let a = adapter("capture=hidden", &log);
+    let shot = take(&a, &here()).await.unwrap();
+    a.shutdown().await;
+    let real = image::load_from_memory(&shot.picture).unwrap();
+    let as_it_was = pictured(&shot, real.clone(), (848.0, 670.0)).check(STUDIO);
+    assert_eq!(reason(&as_it_was.unwrap_err()), "blank_picture");
+    let cube = real.crop_imm(real.width() - 170, 0, 170, 196);
+
+    for view in [
+        (361.0, 300.0),
+        (300.0, 361.0),
+        (330.0, 863.0),
+        (640.0, 370.0),
+        (800.0, 330.0),
+        (848.0, 670.0),
+        (2732.0, 2160.0),
+    ] {
+        // Studio's pictures are 1080 high.
+        let width = (1080.0 * view.0 / view.1) as u32;
+        let grown = |side: u32| (f64::from(side) * 3.0 * 670.0 / view.1) as u32;
+        let cube = cube.resize_exact(grown(170), grown(196), FilterType::Triangle);
+        let mut picture = RgbImage::from_pixel(width, 1080, Rgb([255; 3]));
+        let left = i64::from(width) - i64::from(cube.width());
+        image::imageops::overlay(&mut picture, &cube.into_rgb8(), left, 0);
+        let err = pictured(&shot, picture.into(), view).check(STUDIO);
+        assert_eq!(reason(&err.unwrap_err()), "blank_picture", "{view:?}");
+    }
+}
+
+/// Leaving out the corner costs no more good pictures than it must.
+#[tokio::test]
+async fn a_shown_view_passes_wherever_something_shows_outside_the_corner() {
+    let log = LogDir::new();
+    let a = adapter("capture=real", &log);
+    let shot = take(&a, &here()).await.unwrap();
+    a.shutdown().await;
+    let real = image::load_from_memory(&shot.picture).unwrap();
+    for view in [(361.0, 300.0), (300.0, 361.0), (330.0, 863.0)] {
+        let shown = pictured(&shot, real.clone(), view).check(STUDIO);
+        assert!(shown.is_ok(), "{view:?}: {shown:?}");
+    }
+
+    for (place, x, y) in [
+        ("top left", 100, 100),
+        ("bottom left", 100, 900),
+        ("bottom right", 1200, 900),
+    ] {
+        let mut picture = RgbImage::from_pixel(1366, 1080, Rgb([255; 3]));
+        let thing = RgbImage::from_pixel(60, 60, Rgb([90; 3]));
+        image::imageops::overlay(&mut picture, &thing, x, y);
+        let shown = pictured(&shot, picture.into(), (848.0, 670.0)).check(STUDIO);
+        assert!(shown.is_ok(), "{place}: {shown:?}");
+    }
+}
+
 #[tokio::test]
 async fn without_a_view_to_show_it_refuses_and_takes_no_picture() {
     for (scenario, why) in [
@@ -193,6 +267,7 @@ async fn without_a_view_to_show_it_refuses_and_takes_no_picture() {
         ("playtest=silent", "studio_busy"),
         ("capture=other_view", "other_view"),
         ("capture=not_drawing", "not_drawing"),
+        ("capture=small_view", "view_too_small"),
         ("capture=no_camera", "no_camera"),
         ("capture=frames_unknown", "drawing_unknown"),
     ] {

@@ -278,7 +278,7 @@ async fn live_capture_by_hand() {
     }
     live.until("edit", "press Stop", |t| mode(t, Mode::Edit))
         .await;
-    minimised(&mut live).await;
+    minimised(&mut live, MINIMISE).await;
     let ask = "bring Studio's window back, with the 3D view in front";
     live.until("shown", ask, |t| mode(t, Mode::Edit)).await;
     let ask = "open any script in the fixture, so its tab covers the 3D view";
@@ -308,16 +308,16 @@ async fn live_capture_by_hand() {
 
 /// Minimised, Studio may go on drawing. Then its picture must be a live one: from a camera that no
 /// picture before it was from.
-async fn minimised(live: &mut Live) {
+async fn minimised(live: &mut Live, wait: Duration) {
     let before = live.take("before-minimising", None).await;
     let Ok(before) = before else {
         return live.missed.push("a picture before minimising".into());
     };
     say(&format!(
         "NEEDS YOU: minimise Studio's window within {} s, and leave it so until the next line",
-        MINIMISE.as_secs()
+        wait.as_secs()
     ));
-    tokio::time::sleep(MINIMISE).await;
+    tokio::time::sleep(wait).await;
     let taken = live.take("minimised", Some(above())).await;
     let live_picture = taken
         .as_ref()
@@ -377,5 +377,9 @@ async fn the_live_check_tells_a_hidden_view_from_a_shown_one() {
     let mut live = Live::with(adapter, fake, folder.path().into(), "shown").await;
     let taken = live.take("view", None).await;
     assert!(taken.is_ok(), "{taken:?}");
+    // That fake gives the same picture from any camera, as a Studio with only an old one would.
+    minimised(&mut live, Duration::ZERO).await;
+    assert_eq!(live.missed, ["minimised"]);
+    live.missed.clear();
     live.finish().await;
 }

@@ -5,7 +5,8 @@
 //! The answers' shape is `screen_capture`'s as the 0.2 spike saw it (one JPEG, no text). A picture
 //! shows one scene from where the camera starts and another from anywhere else, so a test can tell
 //! which camera it was taken with. Pictures and templates here are made up, but for two pictures from
-//! real Studio: `hidden` and `real`.
+//! real Studio: `hidden` and `real`. Their pixels are Studio's. The files also hold a signed label
+//! that says Claude provided them, added when they were handed over.
 //!
 //! Logs `luau capture <step>`, `camera <x>, <y>, <z>` whenever a camera is somewhere else than
 //! before, and `picture <Edit or Client>`.
@@ -17,7 +18,8 @@
 //! - The view: `not_drawing`, `frames_unknown` (they can't be counted), `no_camera`, `other_view`
 //!   (a playtest showing the server's side), `ignores_aim` (the camera stays where it was),
 //!   `aim_errors` (the chunk moves the camera and then fails), `stuck` (it can't be put back), `silent_on_back` (`done` doesn't say whether it is),
-//!   `forgets` (nothing is kept between chunks), `forgets_the_move` (nor what `aim` kept), `other_viewport` (a square one).
+//!   `forgets` (nothing is kept between chunks), `forgets_the_move` (nor what `aim` kept), `other_viewport` (a square one),
+//!   `small_view` (360 by 300).
 //! - Something happens as the picture is taken: `person_moves` (the camera), `play_begins`,
 //!   `play_ends`, `play_ends_early` (already as the capture first looks), `closes` (the place), `other_place` (another place is open).
 //!
@@ -262,8 +264,11 @@ impl Fake {
                     out["frames"] = json!(frames);
                 }
                 out["camera"] = self.cameras.view(client).clone();
-                let square = self.capture("other_viewport");
-                out["viewport"] = json!([if square { 720 } else { 1280 }, 720]);
+                out["viewport"] = match true {
+                    _ if self.capture("other_viewport") => json!([720, 720]),
+                    _ if self.capture("small_view") => json!([360, 300]),
+                    _ => json!([1280, 720]),
+                };
             }
             "aim" => {
                 let kept = &self.cameras.kept[view];

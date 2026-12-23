@@ -607,6 +607,9 @@ pub fn no_view(studio_id: &str, reason: &str, frames: Option<f64>) -> OperationE
         "not_drawing" => {
             "Studio isn't drawing its 3D view, so there is nothing to take a picture of. Bring the 3D view to the front and try again."
         }
+        "view_too_small" => {
+            "Studio's 3D view is too small to tell whether its picture shows anything. Make it wider or higher than 360 (the size Studio gives as the camera's ViewportSize) and try again."
+        }
         "drawing_unknown" => {
             "Studio didn't let BetterStudio see whether it is drawing its 3D view, so a picture could be an old one."
         }
@@ -638,7 +641,7 @@ pub fn no_view(studio_id: &str, reason: &str, frames: Option<f64>) -> OperationE
 pub fn capture_failed(studio_id: &str, reason: &str, text: Option<&str>) -> OperationError {
     let message = match reason {
         "blank_picture" => {
-            "Studio's picture is one flat colour, leaving out its top right quarter, where Studio may draw its view cube. So it shows nothing of the 3D view. A script or another tab may be in front of the view, or the camera may be inside something or look at nothing. Bring the 3D view to the front, or move the camera, and try again."
+            "Studio's picture is one flat colour, leaving out its top right corner, where Studio may draw its view cube. So it shows nothing of the 3D view. A script or another tab may be in front of the view, or the camera may be inside something or look at nothing. Bring the 3D view to the front, or move the camera, and try again."
         }
         "no_picture" => "Studio answered without a picture.",
         "several_pictures" => {
