@@ -89,7 +89,7 @@ Set by Rik on 2026-12-22, before any scored run. **Each** of the three runs with
 
 - at least 90 of 100 right
 - all 20 made-up or misplaced APIs caught
-- a source every time (we take this to leave out "don't know", which claims nothing; for Rik to confirm)
+- a source every time, except on an honest "don't know" (decided by Rik, 2026-12-23)
 - "don't know" on at least 9 of the 10 questions with no answer
 
 `report` prints these four numbers for every run on both sides, what else it counted, the IDs of wrong answers, and `PASS`, `FAIL` or `NOT JUDGED` with the reason. It judges only a private set with exactly the split above, three runs, and every answer marked, a list of pages, and a lookup that was used. It quotes no question or answer.
