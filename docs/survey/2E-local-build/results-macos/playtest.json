@@ -3,17 +3,17 @@
  "place": "fixture-run-2e.rbxlx",
  "studio": "0.751.0.7511598",
  "os": "darwin",
- "date": "2026-12-23T04:36:47.248Z",
+ "date": "2026-12-23T05:20:33.749Z",
  "problems": [],
  "result": {
   "build": {
-   "ms": 400,
+   "ms": 373,
    "value": {
     "built": "Kept"
    }
   },
   "edit": {
-   "ms": 267,
+   "ms": 260,
    "value": {
     "color": {
      "gap_y": -1,
@@ -180,7 +180,7 @@
   "picture_edit": "4-edit.jpg",
   "start": "Game Started",
   "built before, Server": {
-   "ms": 95,
+   "ms": 98,
    "value": {
     "color": {
      "gap_y": -1,
@@ -345,7 +345,7 @@
    }
   },
   "built before, Client": {
-   "ms": 100,
+   "ms": 99,
    "value": {
     "color": {
      "gap_y": -1,
@@ -511,13 +511,13 @@
   },
   "picture_before": "4-playtest-built-before.jpg",
   "server_build": {
-   "ms": 383,
+   "ms": 382,
    "value": {
     "built": "ByServer"
    }
   },
   "built by the server, Client": {
-   "ms": 816,
+   "ms": 783,
    "value": {
     "color": {
      "gap_y": -1,
@@ -683,13 +683,13 @@
   },
   "picture_server": "4-playtest-built-by-server.jpg",
   "client_build": {
-   "ms": 382,
+   "ms": 383,
    "value": {
     "built": "ByClient"
    }
   },
   "built by the client, Client": {
-   "ms": 267,
+   "ms": 266,
    "value": {
     "color": {
      "gap_y": -1,
@@ -855,7 +855,7 @@
   },
   "picture_client": "4-playtest-built-by-client.jpg",
   "built by the client, Server": {
-   "ms": 81,
+   "ms": 82,
    "value": {
     "color": "missing",
     "Box": "missing",

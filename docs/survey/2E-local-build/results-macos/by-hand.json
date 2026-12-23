@@ -3,48 +3,45 @@
  "place": "fixture-run-2e.rbxlx",
  "studio": "0.751.0.7511598",
  "os": "darwin",
- "date": "2026-12-23T04:38:52.727Z",
+ "date": "2026-12-23T05:22:52.778Z",
  "problems": [],
  "result": {
   "early": {
    "build": {
-    "ms": 13735,
+    "ms": 13976,
     "value": {
      "make_content": {
       "ok": true,
-      "heartbeats": 3,
       "waited": true,
-      "ms": 43.62
+      "ms": 36.57
      },
      "after_wait": {
       "recording": true,
-      "t": 86650.86507508333,
+      "t": 89290.22784924999,
       "transparency": 0
      },
      "start": {
       "recording": true,
-      "t": 86637.26259624999,
+      "t": 89276.39533883333,
       "transparency": 0
      },
      "mode": "early",
      "make_color": {
       "ok": true,
-      "heartbeats": 1,
       "waited": true,
-      "ms": 17.29
+      "ms": 16.56
      },
      "wait": {
       "ok": true,
-      "heartbeats": 812,
       "waited": true,
-      "ms": 13532.45
+      "ms": 13766.92
      }
     }
    },
    "by_hand": [
     {
      "name": "Awkward",
-     "t": 86640.91548175001
+     "t": 89281.17806116666
     }
    ],
    "landed_during_the_wait": true,
@@ -53,7 +50,7 @@
     "value": [
      {
       "model_there": true,
-      "next_undo": "Assistant 8",
+      "next_undo": "Assistant 19",
       "copies_of_Awkward": 2
      },
      {
@@ -76,52 +73,49 @@
   },
   "late": {
    "build": {
-    "ms": 13646,
+    "ms": 14050,
     "value": {
      "make_content": {
       "ok": true,
-      "heartbeats": 3,
       "waited": true,
-      "ms": 40.58
+      "ms": 44.82
      },
      "after_wait": {
       "recording": true,
-      "t": 86664.76428820833,
+      "t": 89304.52665975,
       "transparency": 0
      },
      "start": {
       "recording": true,
-      "t": 86651.24764458335,
+      "t": 89290.60792450001,
       "transparency": 0
      },
      "mode": "late",
      "make_color": {
       "ok": true,
-      "heartbeats": 1,
       "waited": true,
-      "ms": 16.43
+      "ms": 16.07
      },
      "wait": {
       "ok": true,
-      "heartbeats": 807,
       "waited": true,
-      "ms": 13449.64
+      "ms": 13850.03
      }
     }
    },
    "by_hand": [
     {
      "name": "Awkward",
-     "t": 86654.73097741668
+     "t": 89293.87711754168
     }
    ],
    "landed_during_the_wait": true,
    "undo_from_newest": {
-    "ms": 84,
+    "ms": 83,
     "value": [
      {
       "model_there": true,
-      "next_undo": "Assistant 12",
+      "next_undo": "Assistant 23",
       "copies_of_Awkward": 2
      },
      {
@@ -131,12 +125,12 @@
      },
      {
       "model_there": false,
-      "next_undo": "Assistant 11",
+      "next_undo": "Assistant 22",
       "copies_of_Awkward": 1
      },
      {
       "model_there": false,
-      "next_undo": "Assistant 8",
+      "next_undo": "Assistant 19",
       "copies_of_Awkward": 1
      }
     ]
@@ -144,24 +138,22 @@
   },
   "prepare": {
    "build": {
-    "ms": 13831,
+    "ms": 14113,
     "value": {
      "make_content": {
       "ok": true,
-      "heartbeats": 2,
       "waited": true,
-      "ms": 28.52
+      "ms": 43.82
      },
      "after_wait": {
       "recording": true,
-      "t": 86678.84736941668,
+      "t": 89318.89267341667,
       "transparency": 0
      },
      "count": {
       "ok": true,
-      "heartbeats": 1,
       "waited": true,
-      "ms": 17.18
+      "ms": 16.75
      },
      "triangles": {
       "counted": 20000,
@@ -169,21 +161,19 @@
      },
      "start": {
       "recording": true,
-      "t": 86665.12809808334,
+      "t": 89304.90800733335,
       "transparency": 0
      },
      "mode": "prepare",
      "make_color": {
       "ok": true,
-      "heartbeats": 1,
       "waited": true,
-      "ms": 17.09
+      "ms": 16.5
      },
      "wait": {
       "ok": true,
-      "heartbeats": 819,
       "waited": true,
-      "ms": 13648.69
+      "ms": 13899.23
      }
     }
    },
@@ -192,9 +182,8 @@
     "value": {
      "whole": {
       "ok": true,
-      "heartbeats": 0,
       "waited": false,
-      "ms": 0.18
+      "ms": 0.86
      },
      "own_recording": false,
      "read_back": {
@@ -213,7 +202,7 @@
    "by_hand": [
     {
      "name": "Awkward",
-     "t": 86668.41394679167
+     "t": 89308.02575741668
     }
    ],
    "landed_during_the_wait": true,
@@ -222,7 +211,7 @@
     "value": [
      {
       "model_there": true,
-      "next_undo": "Assistant 17",
+      "next_undo": "Assistant 28",
       "copies_of_Awkward": 2
      },
      {
@@ -232,12 +221,12 @@
      },
      {
       "model_there": false,
-      "next_undo": "Assistant 15",
+      "next_undo": "Assistant 26",
       "copies_of_Awkward": 1
      },
      {
       "model_there": false,
-      "next_undo": "Assistant 12",
+      "next_undo": "Assistant 23",
       "copies_of_Awkward": 1
      }
     ]
@@ -247,12 +236,12 @@
    "events": [
     {
      "model_there": false,
-     "step": "Assistant 21",
+     "step": "Assistant 32",
      "what": "undo"
     },
     {
      "model_there": true,
-     "step": "Assistant 21",
+     "step": "Assistant 32",
      "what": "redo"
     }
    ],

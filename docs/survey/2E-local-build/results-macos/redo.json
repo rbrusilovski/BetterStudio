@@ -3,26 +3,25 @@
  "place": "fixture-run-2e.rbxlx",
  "studio": "0.751.0.7511598",
  "os": "darwin",
- "date": "2026-12-23T04:33:04.273Z",
+ "date": "2026-12-23T05:16:59.674Z",
  "problems": [],
  "result": {
   "prepare": {
-   "ms": 401,
+   "ms": 385,
    "value": {
     "built": "Redo"
    }
   },
   "add": {
-   "ms": 83,
+   "ms": 82,
    "value": {
     "ok": true,
-    "heartbeats": 0,
     "waited": false,
-    "ms": 4.24
+    "ms": 0.74
    }
   },
   "before": {
-   "ms": 266,
+   "ms": 265,
    "value": {
     "color": {
      "gap_y": -1,
@@ -187,7 +186,7 @@
    }
   },
   "undo_redo": {
-   "ms": 95,
+   "ms": 91,
    "value": {
     "before": true,
     "after_redo": true,
@@ -195,7 +194,7 @@
    }
   },
   "after": {
-   "ms": 289,
+   "ms": 260,
    "value": {
     "color": {
      "gap_y": -1,

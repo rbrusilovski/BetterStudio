@@ -59,7 +59,7 @@ if MODE == "prepare" then
 	end)
 	out.triangles = { sent = nt, counted = #back:GetFaces() }
 	back:Destroy()
-	shared.Trial2E = { model = model, mesh = meshContent, color = color, size = part.Size, triangles = out.triangles.counted }
+	shared.Trial2E = { model = model, first = first, second = part, mesh = meshContent, color = color, size = part.Size, triangles = out.triangles.counted }
 end
 out.after_wait = look()
 if MODE == "late" then

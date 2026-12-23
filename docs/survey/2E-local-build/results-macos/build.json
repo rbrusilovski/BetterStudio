@@ -3,95 +3,87 @@
  "place": "fixture-run-2e.rbxlx",
  "studio": "0.751.0.7511598",
  "os": "darwin",
- "date": "2026-12-23T04:39:06.460Z",
+ "date": "2026-12-23T05:16:58.259Z",
  "problems": [],
  "result": {
   "probe": {
-   "ms": 1997,
+   "ms": 1996,
    "value": {
     "textures": {
      "Nothing": {
-      "ms": 1.73,
-      "heartbeats": 0,
+      "ok": false,
       "waited": false,
       "error": "AssetService:CreateSurfaceAppearance: No Content Maps provided",
-      "ok": false
+      "ms": 0.27
      },
      "OnlyEmissive": {
-      "ok": true,
+      "ms": 0.19,
       "NormalMap": "None",
       "RoughnessMap": "None",
+      "MetalnessMap": "None",
       "waited": false,
       "EmissiveMask": "Object:same image",
-      "MetalnessMap": "None",
-      "heartbeats": 0,
-      "ms": 0.08,
+      "ok": true,
       "ColorMap": "None"
      },
      "OnlyMetalness": {
-      "ok": true,
+      "ms": 0.12,
       "NormalMap": "None",
       "RoughnessMap": "None",
+      "MetalnessMap": "Object:same image",
       "waited": false,
       "EmissiveMask": "None",
-      "MetalnessMap": "Object:same image",
-      "heartbeats": 0,
-      "ms": 0.19,
+      "ok": true,
       "ColorMap": "None"
      },
      "OnlyRoughness": {
-      "ok": true,
+      "ms": 0.08,
       "NormalMap": "None",
       "RoughnessMap": "Object:same image",
+      "MetalnessMap": "None",
       "waited": false,
       "EmissiveMask": "None",
-      "MetalnessMap": "None",
-      "heartbeats": 0,
-      "ms": 0.08,
+      "ok": true,
       "ColorMap": "None"
      },
      "OnlyColor": {
-      "ok": true,
+      "ms": 0.09,
       "NormalMap": "None",
       "RoughnessMap": "None",
+      "MetalnessMap": "None",
       "waited": false,
       "EmissiveMask": "None",
-      "MetalnessMap": "None",
-      "heartbeats": 0,
-      "ms": 0.19,
+      "ok": true,
       "ColorMap": "Object:same image"
      },
      "OnlyNormal": {
-      "ok": true,
+      "ms": 0.12,
       "NormalMap": "Object:same image",
       "RoughnessMap": "None",
+      "MetalnessMap": "None",
       "waited": false,
       "EmissiveMask": "None",
-      "MetalnessMap": "None",
-      "heartbeats": 0,
-      "ms": 0.11,
+      "ok": true,
       "ColorMap": "None"
      },
      "All": {
-      "ok": true,
+      "ms": 0.13,
       "NormalMap": "Object:same image",
       "RoughnessMap": "Object:same image",
+      "MetalnessMap": "Object:same image",
       "waited": false,
       "EmissiveMask": "None",
-      "MetalnessMap": "Object:same image",
-      "heartbeats": 0,
-      "ms": 0.31,
+      "ok": true,
       "ColorMap": "Object:same image"
      },
      "Metal": {
-      "ok": true,
+      "ms": 0.14,
       "NormalMap": "None",
       "RoughnessMap": "Object",
+      "MetalnessMap": "Object:same image",
       "waited": false,
       "EmissiveMask": "None",
-      "MetalnessMap": "Object:same image",
-      "heartbeats": 0,
-      "ms": 0.09,
+      "ok": true,
       "ColorMap": "Object"
      }
     },
@@ -99,9 +91,8 @@
     "steps": {
      "create_mesh": {
       "ok": true,
-      "heartbeats": 0,
       "waited": false,
-      "ms": 0.13
+      "ms": 0.32
      }
     },
     "running": false,
@@ -318,10 +309,9 @@
      "Hull": {
       "ok": true,
       "waited": true,
-      "upright_hit_y": 4,
       "mesh_id": "",
-      "ms": 16.26,
-      "heartbeats": 1,
+      "ms": 17.37,
+      "upright_hit_y": 4,
       "mesh_size": [
        6,
        4,
@@ -340,10 +330,9 @@
      "PreciseConvexDecomposition": {
       "ok": true,
       "waited": true,
-      "upright_hit_y": 4,
       "mesh_id": "",
-      "ms": 15.95,
-      "heartbeats": 1,
+      "ms": 15.38,
+      "upright_hit_y": 4,
       "mesh_size": [
        6,
        4,
@@ -361,11 +350,10 @@
      },
      "Default": {
       "ok": true,
-      "waited": false,
-      "upright_hit_y": 4,
+      "waited": true,
       "mesh_id": "",
-      "ms": 12.98,
-      "heartbeats": 0,
+      "ms": 11.96,
+      "upright_hit_y": 4,
       "mesh_size": [
        6,
        4,
@@ -384,10 +372,9 @@
      "Box": {
       "ok": true,
       "waited": false,
-      "upright_hit_y": 4,
       "mesh_id": "",
-      "ms": 0.59,
-      "heartbeats": 0,
+      "ms": 0.38,
+      "upright_hit_y": 4,
       "mesh_size": [
        6,
        4,

@@ -77,11 +77,11 @@ export class Studio {
     writeFileSync(join(HERE, folder, file), Buffer.from(img.data, "base64"));
     return file;
   }
-  // Only the status: the full answer names the file's folder, which on Windows holds the person's name.
+  // `file` is for comparing only, never for the results: on Windows its folder holds the person's name.
   async save() {
     await this.guard();
     const text = (await this.tool("save_place", { studio_id: this.id })).text ?? "";
-    return /"status":\s*"(\w+)"/.exec(text)?.[1] ?? "no status in the answer";
+    return { status: /"status":\s*"(\w+)"/.exec(text)?.[1] ?? "none", file: JSON.parse(/"filePath":\s*("(?:[^"\\]|\\.)*")/.exec(text)?.[1] ?? "null") };
   }
   async close() {
     await this.conn.close();
@@ -89,8 +89,8 @@ export class Studio {
 }
 
 // Results go to a public repo, and a path can hold a person's name. So every absolute path in them is blanked,
-// spaces included: from the drive or root up to a quote, a line break or the end.
-const PATHS = /(?:\b[A-Za-z]:[\\/]|\\\\|(?<![\w.])\/(?:Users|home|root|tmp|private|var|Volumes|Applications)\b)[^"'\r\n]*/g;
+// spaces included: from the drive or root up to a double quote, a line break or the end.
+const PATHS = /(?:\b[A-Za-z]:[\\/]|\\\\|(?<![\w.])\/(?:Users|home|root|tmp|private|var|Volumes|Applications)\b)[^"\r\n]*/g;
 export const scrub = (v) =>
   typeof v === "string" ? v.replace(PATHS, "<path>")
   : Array.isArray(v) ? v.map(scrub)

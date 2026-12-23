@@ -8,11 +8,11 @@ local function problem()
 	if kept == nil then
 		return "nothing was prepared"
 	end
-	local model, second = kept.model, kept.model:FindFirstChild("Second")
+	local model, second = kept.model, kept.second
 	if workspace:FindFirstChild(model.Name) then
 		return "the name is taken"
 	end
-	if #model:GetDescendants() ~= 2 or not model:FindFirstChild("First") or not second then
+	if #model:GetDescendants() ~= 2 or kept.first.Parent ~= model or second.Parent ~= model then
 		return "the prepared parts have changed"
 	end
 	if second.MeshContent ~= kept.mesh or second.TextureContent ~= kept.color or second.Size ~= kept.size then

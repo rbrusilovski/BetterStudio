@@ -3,17 +3,17 @@
  "place": "fixture-run-2e.rbxlx",
  "studio": "0.751.0.7511598",
  "os": "darwin",
- "date": "2026-12-23T04:37:26.120Z",
+ "date": "2026-12-23T05:20:41.734Z",
  "problems": [],
  "result": {
   "build": {
-   "ms": 377,
+   "ms": 378,
    "value": {
     "built": "Kept"
    }
   },
   "before": {
-   "ms": 266,
+   "ms": 267,
    "value": {
     "color": {
      "gap_y": -1,
@@ -180,31 +180,31 @@
   "save": "Saved",
   "file": {
    "EmissiveMaskContent": {
-    "times": 8,
+    "times": 15,
     "saved_as": [
      "<null></null>"
     ]
    },
    "MetalnessMapContent": {
-    "times": 8,
+    "times": 15,
     "saved_as": [
      "<null></null>"
     ]
    },
    "NormalMapContent": {
-    "times": 8,
+    "times": 15,
     "saved_as": [
      "<null></null>"
     ]
    },
    "RoughnessMapContent": {
-    "times": 8,
+    "times": 15,
     "saved_as": [
      "<null></null>"
     ]
    },
    "TextureContent": {
-    "times": 16,
+    "times": 28,
     "saved_as": [
      "<uri>rbxassetid://6372755229</uri>",
      "<uri>rbxasset://textures/SpawnLocation.png</uri>",
@@ -212,13 +212,13 @@
     ]
    },
    "MeshContent": {
-    "times": 14,
+    "times": 26,
     "saved_as": [
      "<null></null>"
     ]
    },
    "ColorMapContent": {
-    "times": 6,
+    "times": 13,
     "saved_as": [
      "<null></null>"
     ]
@@ -227,7 +227,7 @@
   "closed": true,
   "opened": true,
   "after": {
-   "ms": 100,
+   "ms": 99,
    "value": {
     "color": {
      "gap_y": -1,

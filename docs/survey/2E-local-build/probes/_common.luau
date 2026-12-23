@@ -88,21 +88,20 @@ local function image(size, pixel)
 	return img
 end
 
--- Runs fn and says how long it took and whether other Luau got to run meanwhile (it waited).
+-- Runs fn in its own thread and says how long it took and whether it waited: a thread that waits gives control back
+-- before it is done.
 local function timed(fn)
-	local ranOther = false
-	local beats = 0
-	local conn = RunService.Heartbeat:Connect(function()
-		beats += 1
-	end)
-	task.defer(function()
-		ranOther = true
-	end)
+	local r, ms
 	local t0 = os.clock()
-	local r = table.pack(pcall(fn))
-	local ms = (os.clock() - t0) * 1000
-	conn:Disconnect()
-	local info = { ok = r[1], ms = math.round(ms * 100) / 100, waited = ranOther, heartbeats = beats }
+	task.spawn(function()
+		r = table.pack(pcall(fn))
+		ms = (os.clock() - t0) * 1000
+	end)
+	local waited = r == nil
+	while r == nil do
+		task.wait()
+	end
+	local info = { ok = r[1], ms = math.round(ms * 100) / 100, waited = waited }
 	if not r[1] then
 		info.error = tostring(r[2])
 		return info, nil, nil
