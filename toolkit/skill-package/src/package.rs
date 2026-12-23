@@ -6,7 +6,8 @@ use std::path::Path;
 use betterstudio_protocol::digest::sha256_hex;
 
 use crate::finding::{Findings, Refused};
-use crate::folder::{self, LineEndings};
+use crate::folder::{self, LineEndings, MOST_FILES};
+use crate::forms::path_problem;
 use crate::licenses::{self, Source};
 use crate::manifest::{self, Manifest};
 use crate::text::check_laid_out;
@@ -48,6 +49,48 @@ impl Package {
         let folder = &folder::package_folder(folder)?;
         folder::refuse_newer(folder)?;
         let paths = folder::list(folder)?;
+        Self::build(paths, |path, found| {
+            folder::read(folder, path, endings, found)
+        })
+    }
+
+    /// Reads a package from files that are already in memory, such as one built into BetterStudio.
+    /// Line endings are read as [`Package::read_folder`] reads them, because a build on Windows can
+    /// have checked the files out with CRLF.
+    pub fn from_files<'a>(
+        files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    ) -> Result<Self, Refused> {
+        let files: BTreeMap<&str, &[u8]> = files.into_iter().collect();
+        let mut found = Findings::default();
+        if files.len() > MOST_FILES {
+            found.folder(format!("the package has more than {MOST_FILES} files"));
+        }
+        for path in files.keys() {
+            if let Some(problem) = path_problem(path) {
+                found.folder(format!("a file can't be in a package: {problem}"));
+            }
+        }
+        found.done()?;
+        let paths = files.keys().map(|&path| path.to_owned()).collect();
+        Self::build(paths, |path, found| {
+            let bytes = files[path].to_vec();
+            Ok(folder::text(path, Some(bytes), LineEndings::Folder, found))
+        })
+    }
+
+    /// `paths` are sorted and in form. `read` gives one file's text, or none after saying why in the
+    /// findings.
+    fn build(
+        paths: Vec<String>,
+        read: impl Fn(&str, &mut Findings) -> Result<Option<String>, Refused>,
+    ) -> Result<Self, Refused> {
+        let read = |path: &str, found: &mut Findings| {
+            let text = read(path, found)?;
+            if let Some(text) = &text {
+                check_laid_out(path, text, found);
+            }
+            Ok(text)
+        };
         let mut found = Findings::default();
         for path in [MANIFEST_FILE, LICENSES_FILE] {
             if !paths.iter().any(|p| p == path) {
@@ -57,7 +100,7 @@ impl Package {
         found.done()?;
 
         let mut found = Findings::default();
-        let text = read_text(folder, MANIFEST_FILE, endings, &mut found)?;
+        let text = read(MANIFEST_FILE, &mut found)?;
         found.done()?;
         let text = text.unwrap_or_default();
         let (manifest, places) = manifest::read(&text)?;
@@ -84,7 +127,7 @@ impl Package {
         let mut files = BTreeMap::from([(MANIFEST_FILE.to_owned(), text)]);
         for path in paths {
             if path != MANIFEST_FILE
-                && let Some(text) = read_text(folder, &path, endings, &mut found)?
+                && let Some(text) = read(&path, &mut found)?
             {
                 files.insert(path, text);
             }
@@ -157,17 +200,4 @@ impl Package {
     pub fn checksum(&self) -> String {
         sha256_hex(self.checksum_list().as_bytes())
     }
-}
-
-fn read_text(
-    folder: &Path,
-    path: &str,
-    endings: LineEndings,
-    found: &mut Findings,
-) -> Result<Option<String>, Refused> {
-    let text = folder::read(folder, path, endings, found)?;
-    if let Some(text) = &text {
-        check_laid_out(path, text, found);
-    }
-    Ok(text)
 }

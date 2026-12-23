@@ -2,6 +2,9 @@
 
 use std::collections::BTreeMap;
 
+use serde::Serialize;
+
+use crate::FORMAT_VERSION;
 use crate::finding::{Finding, Findings, Reason, Refused};
 use crate::forms::{SkillId, SkillVersion, is_sha256};
 use crate::manifest::skill_version;
@@ -100,6 +103,41 @@ impl LockFile {
         }
         found.done()?;
         Ok(file)
+    }
+
+    /// The file's text: skills in the order of their IDs, plain line endings, and the same bytes on
+    /// every computer.
+    pub fn to_text(&self) -> String {
+        #[derive(Serialize)]
+        struct File<'a> {
+            format_version: i64,
+            skills: BTreeMap<&'a str, Entry<'a>>,
+        }
+        #[derive(Serialize)]
+        struct Entry<'a> {
+            version: String,
+            sha256: &'a str,
+            from: &'static str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            previous: Option<Box<Entry<'a>>>,
+        }
+        fn entry<'a>(pin: &'a Pin, previous: Option<&'a Pin>) -> Entry<'a> {
+            Entry {
+                version: pin.version.to_string(),
+                sha256: &pin.sha256,
+                from: pin.from.word(),
+                previous: previous.map(|pin| Box::new(entry(pin, None))),
+            }
+        }
+        let skills = self.skills.iter();
+        let file = File {
+            format_version: FORMAT_VERSION,
+            skills: skills
+                .map(|(id, l)| (id.as_str(), entry(&l.current, l.previous.as_ref())))
+                .collect(),
+        };
+        let text = serde_json::to_string_pretty(&file).expect("plain values always serialize");
+        text + "\n"
     }
 }
 

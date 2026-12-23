@@ -171,6 +171,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "betterstudio-skill-store"
+version = "0.0.0"
+dependencies = [
+ "betterstudio-protocol",
+ "betterstudio-skill-package",
+ "betterstudio-skill-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "betterstudio-toolkit"
 version = "0.0.0"
 dependencies = [

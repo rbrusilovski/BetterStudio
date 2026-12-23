@@ -40,7 +40,7 @@ pub use check::{
     WORKFLOW_TOKENS,
 };
 pub use finding::{Finding, Reason, Refused};
-pub use folder::{MOST_FILE_BYTES, MOST_FILES};
+pub use folder::{MOST_FILE_BYTES, MOST_FILES, changed_files, read_at_most};
 pub use forms::{SkillId, SkillVersion};
 pub use licenses::Source;
 pub use lock::{LOCK_FILE, LockFile, Locked, MOST_LOCK_BYTES, Origin, Pin};

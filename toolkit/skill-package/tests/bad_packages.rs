@@ -1780,7 +1780,10 @@ fn an_entry_page_without_its_headings() {
     let copy = Copy::new();
     copy.edit("SKILL.md", "## Steps", "</details>\n## Steps");
     let refused = copy.check().unwrap_err().to_string();
-    assert!(refused.contains("leave an empty line above it"), "{refused}");
+    assert!(
+        refused.contains("leave an empty line above it"),
+        "{refused}"
+    );
     copy.edit("SKILL.md", "</details>\n", "</details>\n\n");
     assert_eq!(copy.check(), Ok(vec![]));
     // An example of a page inside the page counts for nothing.

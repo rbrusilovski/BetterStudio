@@ -45,6 +45,19 @@ fn the_records_example_is_good() {
     assert_eq!(lock.skills.keys().next().unwrap().as_str(), "mesh-check");
 }
 
+/// So two computers that record the same skills never differ.
+#[test]
+fn it_is_written_as_the_example_and_the_fixture_are() {
+    let example =
+        include_str!("../../../docs/survey/2B-skill-format/example/betterstudio.lock.json");
+    for text in [good(), example.to_owned()] {
+        let plain = text.replace("\r\n", "\n");
+        assert_eq!(LockFile::parse(text.as_bytes()).unwrap().to_text(), plain);
+    }
+    let none = LockFile::default();
+    assert_eq!(LockFile::parse(none.to_text().as_bytes()).unwrap(), none);
+}
+
 #[test]
 fn no_skills_and_skills_out_of_order_are_fine() {
     let none = LockFile::parse(br#"{"format_version":1,"skills":{}}"#).unwrap();
