@@ -913,7 +913,7 @@ impl Connection {
             }
             let exit = async {
                 #[cfg(feature = "test-support")]
-                tokio::time::sleep(lingers).await;
+                lingers.await;
                 let _ = child.start_kill();
                 drop(client);
                 child.wait().await
@@ -953,22 +953,25 @@ impl Connection {
     /// it was waiting for, so this sees the servers it leaves behind off: the operation's answer
     /// still says which of them may be running, and only those. Work that calls Studio is cut short
     /// here and nowhere else.
-    pub(crate) async fn unless<T>(
+    ///
+    /// `work` goes to the heap before the future this returns is made: an operation is many calls
+    /// deep, more than a thread's stack holds in a debug build if each level carries it along.
+    pub(crate) fn unless<T>(
         &self,
         cut_short: impl Future<Output = T>,
         work: impl Future<Output = T>,
-    ) -> T {
-        // On the heap: an operation is many calls deep, more than a thread's stack holds in a debug
-        // build.
+    ) -> impl Future<Output = T> {
         let mut work = Box::pin(work);
-        let cut = tokio::select! {
-            biased;
-            cut = cut_short => cut,
-            done = &mut work => return done,
-        };
-        drop(work);
-        self.see_off_dropped().await;
-        cut
+        async move {
+            let cut = tokio::select! {
+                biased;
+                cut = cut_short => cut,
+                done = &mut work => return done,
+            };
+            drop(work);
+            self.see_off_dropped().await;
+            cut
+        }
     }
 
     /// Waits a moment at most, in all, for the servers that nobody needs any longer to exit. Those
@@ -1049,6 +1052,12 @@ impl Connection {
     #[cfg(feature = "test-support")]
     pub(crate) fn linger(&self, time: Duration) {
         self.hooks.linger(time);
+    }
+
+    /// Test-only: ends the time that [`Self::linger`] gave the servers stopped so far.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn linger_no_more(&self) {
+        self.hooks.go();
     }
 
     /// Test-only: counts `pid` as a server that is slow to exit.
