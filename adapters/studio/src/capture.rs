@@ -5,19 +5,27 @@
 //! and only what was the same before and after is said of the picture:
 //!
 //! 1. Which data model the view shows (`get_studio_state`).
-//! 2. If a camera was asked for, move it there (the template's `aim` step). `screen_capture` can take
-//!    a camera itself, but doesn't say whether it did, nor where it leaves the person's.
-//! 3. Wait until Studio has drawn the view, and read the camera (`look`). A Studio that draws nothing
-//!    has only an old picture to give.
+//! 2. Wait until Studio has drawn the view, and read the camera (the template's `look` step). A
+//!    Studio that draws nothing, or can't say, has maybe only an old picture to give.
+//! 3. If a camera was asked for, move it there (`aim`), and `look` again. `screen_capture` can take a
+//!    camera itself, but doesn't say whether it did, nor where it leaves the person's.
 //! 4. Take the picture.
 //! 5. Read the camera again, and put it back if it was moved (`done`). This is also done when
-//!    anything after step 2 failed or was cancelled, in time kept back for it.
+//!    anything from step 3 on failed or was cancelled, in time kept back for it.
 //! 6. The view must still show the same data model.
+//!
+//! Studio itself keeps where the person's camera was, under a token of this capture. So the camera
+//! goes back even if BetterStudio never hears whether it was moved, or is killed: then Studio puts it
+//! back when this run's time is up, or the next capture does, whichever daemon runs it.
+//!
+//! What fails before anything was moved or a picture asked for is a refusal. What fails later isn't
+//! (`toolkit/README.md`, "How a run ends").
 //!
 //! Whether the picture shows anything is the caller's to check. Studio's and the place's text is
 //! data: it goes in fields or an error's `details`, never in its `message`.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -29,13 +37,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::StudioAdapter;
-use crate::connection::{Answer, CallError, deadline};
+use crate::connection::{Answer, deadline};
 use crate::contract::Feature;
 use crate::errors::{self, ReplyContext};
 use crate::luau;
 use crate::probe::InstanceState;
 use crate::tools::StudioTool;
-use crate::write::{in_phase, maybe_sent};
+use crate::write::in_phase;
 
 /// The template, compiled in (0007 rule 10: templates are versioned with the adapter).
 pub const CAPTURE_LUAU: &str = include_str!("../luau/capture.luau");
@@ -51,13 +59,13 @@ pub const FURTHEST: f64 = 1_000_000.0;
 /// The least distance between a camera and what it looks at, in studs.
 pub const NEAREST: f64 = 0.01;
 
-/// The time kept back to put the camera back: enough to start a new server if the old one hangs.
+/// The time kept back to put the camera back, in at most two tries: enough to start a new server if
+/// the old one hangs.
 const PUT_BACK: Duration = Duration::from_secs(8);
 
-/// Once cancelled, how long a call that is moving the camera may still take to say where it was, and
-/// then how long putting it back may take. Together less than the 5 s a cancel may take.
-const AIM_GRACE: Duration = Duration::from_millis(1500);
-const PUT_BACK_CANCELLED: Duration = Duration::from_millis(2500);
+/// How long one of those tries may still take once the capture is cancelled. Two of them take less
+/// than the 5 s a cancel may take.
+const PUT_BACK_CANCELLED: Duration = Duration::from_millis(1200);
 
 /// How long one picture may take (Studio's took about 0.4 s), so that one that never comes leaves
 /// time to put the camera back.
@@ -66,9 +74,13 @@ const PICTURE_CALL: Duration = Duration::from_secs(15);
 /// How long Studio lets one step run, in seconds. The longest waits 1 s.
 const STEP_SECONDS: u64 = 5;
 
-/// When Studio puts the camera back by itself, in seconds after it was moved, if nobody else has.
-/// Longer than any capture.
-const HOLD_SECONDS: u64 = 60;
+/// How long before the end of the run's time Studio puts the camera back by itself, if it is still
+/// moved then: some time to spare, so that it is back when the time is up.
+const BACK_BEFORE: Duration = Duration::from_secs(1);
+
+/// The least times Studio must have drawn the view. That it began a second frame shows that it has
+/// finished one since the camera was set.
+const FRAMES: f64 = 2.0;
 
 /// How often a wait looks whether it was cancelled.
 const LOOK: Duration = Duration::from_millis(50);
@@ -90,7 +102,7 @@ pub struct CaptureRequest {
     /// The Studio to take the picture in, from `studio.probe`. Never chosen for the agent.
     pub studio_id: String,
     /// Where to take it from. Left out: from where the person's camera is. The camera is moved there
-    /// for about a second and then put back.
+    /// for a second or two and then put back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<CameraView>,
 }
@@ -160,6 +172,9 @@ pub struct Captured {
     pub camera_after: Option<CameraAt>,
     /// The 3D view's size.
     pub viewport: Viewport,
+    /// How often Studio was seen drawing the view just before the picture. It isn't waited for more
+    /// than 3 times.
+    pub frames: f64,
     /// When the picture came, as RFC 3339 in UTC.
     pub taken_at: String,
     /// The picture's bytes, as Studio sent them.
@@ -182,26 +197,36 @@ struct StepAnswer {
     refused: Option<String>,
     #[serde(default)]
     camera: Option<CameraState>,
-    /// `aim`: the camera before it was moved.
-    #[serde(default)]
-    was: Option<CameraState>,
     /// `look`: how often Studio drew the view; left out when that couldn't be counted.
     #[serde(default)]
     frames: Option<f64>,
     #[serde(default)]
     viewport: Option<[f64; 2]>,
+    /// `look`: what became of the camera an earlier capture left moved.
+    #[serde(default)]
+    earlier: Option<Earlier>,
     /// `done`: whether the camera is where it was.
     #[serde(default)]
     is_back: Option<bool>,
 }
 
+/// What became of a camera that an earlier capture moved and never put back itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Earlier {
+    /// This capture put it back.
+    PutBack,
+    /// Studio had put it back when that run's time was up.
+    ByItself,
+    /// It can't be put back.
+    NotBack,
+}
+
 /// A camera as the template reads it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 struct CameraState {
     /// `CFrame:GetComponents()`: the position, then the rotation matrix by rows.
     cframe: [f64; 12],
-    focus: [f64; 12],
-    camera_type: String,
     field_of_view: f64,
 }
 
@@ -268,17 +293,15 @@ impl CameraView {
     }
 }
 
-/// What became of the person's camera.
-enum Moved {
-    /// Nothing moved it.
-    No,
-    /// It was moved from `was` to `to`.
-    To {
-        was: Box<CameraState>,
-        to: Box<CameraState>,
-    },
-    /// A call that moves it was sent, and its answer never came.
-    Unknown,
+/// How far a capture got: what it may have left behind, and so whether a failure is a refusal.
+#[derive(Debug)]
+struct Reached {
+    /// This capture's name in Studio. Never used twice, also not by another daemon.
+    token: String,
+    /// The camera may have been moved.
+    moved: bool,
+    /// A picture was asked for.
+    asked: bool,
 }
 
 /// The picture as it came, and what was read just before it.
@@ -288,6 +311,9 @@ struct Shot {
     look: StepAnswer,
     camera: CameraState,
     viewport: [f64; 2],
+    frames: f64,
+    /// What the first `look` found.
+    earlier: Option<Earlier>,
 }
 
 impl StudioAdapter {
@@ -303,89 +329,55 @@ impl StudioAdapter {
     ) -> Result<Captured, OperationError> {
         let studio_id = request.studio_id.as_str();
         let ends = deadline::phase_end().map(|end| end.checked_sub(PUT_BACK).unwrap_or(end));
-        let mut moved = Moved::No;
         let mode = in_phase(ends, or_stopped(stopped, studio_id, self.mode(studio_id))).await?;
-        let shot = Box::pin(self.shoot(request, mode, &mut moved, stopped));
+        let mut reached = Reached {
+            token: token(),
+            moved: false,
+            asked: false,
+        };
+        let shot = Box::pin(self.shoot(request, mode, &mut reached, stopped));
         let shot = in_phase(ends, shot).await;
+        if !reached.moved && !reached.asked {
+            return Err(shot
+                .err()
+                .unwrap_or_else(|| errors::capture_stopped(studio_id)));
+        }
 
-        let (was, to) = match moved {
-            Moved::Unknown => {
-                // It fails: `shoot` gives no picture without that answer.
-                let error = shot.err();
-                let error = error.unwrap_or_else(|| errors::capture_stopped(studio_id));
-                return Err(errors::with_camera_maybe_moved(error));
+        let token = reached.moved.then_some(reached.token.as_str());
+        let done = Box::pin(self.done(studio_id, mode, token, stopped)).await;
+        let mut is_back =
+            token.is_none() || done.as_ref().is_ok_and(|done| done.is_back == Some(true));
+        let taken = match (shot, done) {
+            (Err(error), _) | (_, Err(error)) => Err(error),
+            (_, Ok(_)) if !is_back => {
+                Err(errors::capture_failed(studio_id, "camera_not_back", None))
             }
-            Moved::No if shot.is_err() => return Err(shot.err().expect("just looked")),
-            Moved::No => (None, None),
-            Moved::To { was, to } => (Some(was), Some(to)),
+            (Ok(shot), Ok(done)) => taken(request, mode, shot, &done),
         };
-        let budget = if stopped() {
-            PUT_BACK_CANCELLED
-        } else {
-            PUT_BACK
-        };
-        let done = Box::pin(self.done(studio_id, mode, was.as_deref(), to.as_deref()));
-        let done = deadline::within(Instant::now() + budget, done).await;
-        let left = |error| match was {
-            Some(_) => errors::with_camera_maybe_moved(error),
-            None => error,
-        };
-        let shot = match (&done, shot) {
-            (Ok(done), Err(error)) if done.is_back == Some(true) => return Err(error),
-            (_, Err(error)) => return Err(left(error)),
-            (_, Ok(shot)) => shot,
-        };
-        let done = done.map_err(|error| left(errors::capture_unsure(error)))?;
-        if was.is_some() && done.is_back != Some(true) {
-            let error = errors::capture_failed(studio_id, "camera_not_back", None);
-            return Err(left(error));
-        }
-        let after = done.camera.as_ref();
-        let after = after.ok_or_else(|| errors::capture_failed(studio_id, "no_camera", None))?;
-
+        // Also after a failure: a playtest that ended explains it better than what it led to.
         let now = or_stopped(stopped, studio_id, self.view_mode(studio_id)).await;
-        let same_place = (&shot.look.place_name, shot.look.place_id as u64)
-            == (&done.place_name, done.place_id as u64);
-        if now.map_err(errors::capture_unsure)? != mode || !same_place {
-            return Err(errors::capture_failed(studio_id, "view_changed", None));
+        let changed = match &now {
+            Ok(now) => *now != mode,
+            Err(error) => reason_of(error) == Some("other_view"),
+        };
+        if mode == Mode::Play && matches!(now, Ok(Mode::Edit)) {
+            // Its camera went with the playtest.
+            is_back = true;
         }
-        let still = shot.camera.sees_as(after);
-        if request.camera.is_some() && !still {
-            return Err(errors::capture_failed(studio_id, "camera_moved", None));
-        }
-
-        let mut warnings = Vec::new();
-        if !still {
-            warnings.push(
-                "The camera was moving, so the picture was taken somewhere between camera and \
-                 camera_after."
-                    .to_string(),
-            );
-        }
-        if shot.look.frames.is_none() {
-            warnings.push(
-                "Studio didn't let BetterStudio check that it is drawing its 3D view, so the \
-                 picture may be older than taken_at."
-                    .to_string(),
-            );
-        }
-        let place_id = shot.look.place_id as u64;
-        Ok(Captured {
-            picture: picture_in(studio_id, &shot.answer)?,
-            place: Place {
-                name: shot.look.place_name,
-                place_id: (place_id > 0).then_some(place_id),
-            },
-            studio_build: shot.look.build,
-            mode,
-            camera: shot.camera.at(),
-            camera_after: (!still).then(|| after.at()),
-            viewport: Viewport {
-                width: shot.viewport[0],
-                height: shot.viewport[1],
-            },
-            taken_at: shot.taken_at,
-            warnings,
+        let gone = |error: &OperationError| error.code == ErrorCode::NotConnected;
+        let taken = match taken {
+            Err(error) if gone(&error) || stopped() => Err(error),
+            _ if changed => Err(errors::capture_failed(studio_id, "view_changed", None)),
+            Err(error) => Err(error),
+            Ok(taken) => now.map(|_| taken),
+        };
+        taken.map_err(|error| {
+            let error = errors::capture_unsure(error);
+            if is_back {
+                error
+            } else {
+                errors::with_camera_maybe_moved(error)
+            }
         })
     }
 
@@ -433,33 +425,33 @@ impl StudioAdapter {
         &self,
         request: &CaptureRequest,
         mode: Mode,
-        moved: &mut Moved,
+        reached: &mut Reached,
         stopped: &impl Fn() -> bool,
     ) -> Result<Shot, OperationError> {
         let studio_id = request.studio_id.as_str();
+        let look = json!({ "token": reached.token });
+        let first = self.seen(studio_id, mode, &look);
+        let mut seen = or_stopped(stopped, studio_id, first).await?;
+        let earlier = seen.earlier;
+        if earlier == Some(Earlier::NotBack) {
+            let error = errors::no_view(studio_id, "earlier_camera_not_back", None);
+            return Err(errors::with_camera_maybe_moved(error));
+        }
         if let Some(view) = &request.camera {
-            self.aim(studio_id, mode, view, moved, stopped).await?;
+            let aim = Box::pin(self.aim(studio_id, mode, view, reached));
+            or_stopped(stopped, studio_id, aim).await?;
+            let again = self.seen(studio_id, mode, &look);
+            seen = or_stopped(stopped, studio_id, again).await?;
         }
-        let look = self.step(studio_id, mode, "look", json!({}));
-        let look = or_stopped(stopped, studio_id, look).await?;
-        let (Some(camera), Some(viewport)) = (look.camera.clone(), look.viewport) else {
-            return Err(errors::no_view(studio_id, "no_camera"));
-        };
-        if look.frames == Some(0.0) || viewport.iter().any(|side| *side < 2.0) {
-            return Err(errors::no_view(studio_id, "not_drawing"));
-        }
-        if request
-            .camera
-            .as_ref()
-            .is_some_and(|v| !v.is_met_by(&camera))
-        {
+        let (camera, viewport, frames) = drawn(studio_id, &seen)?;
+        let asked = request.camera.as_ref();
+        if asked.is_some_and(|view| !view.is_met_by(&camera)) {
             return Err(errors::capture_failed(studio_id, "camera_not_taken", None));
         }
         let tool = StudioTool::ScreenCapture;
         // Studio's names for them end in a number. Never the same one, so that no answer can be an
         // earlier picture.
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let capture_id = format!("ScreenCapture_{}", now.unwrap_or_default().as_millis());
+        let capture_id = format!("ScreenCapture_{}", unix_ms(SystemTime::now()));
         let args = Map::from_iter([
             ("studio_id".to_string(), json!(studio_id)),
             ("datamodel_type".to_string(), json!(mode.data_model())),
@@ -470,104 +462,92 @@ impl StudioAdapter {
             let answer = deadline::within(Instant::now() + PICTURE_CALL, call).await;
             answer.map_err(|e| errors::from_call_error(&e))
         };
+        reached.asked = true;
         let answer = or_stopped(stopped, studio_id, picture).await?;
         Ok(Shot {
             answer,
             taken_at: rfc3339(SystemTime::now()),
-            look,
+            look: seen,
             camera,
             viewport,
+            frames,
+            earlier,
         })
     }
 
-    /// Moves the camera, and notes in `moved` where it was. Even when stopped it waits a moment for
-    /// that: only then can the camera be put back.
+    /// The `look` step, if Studio draws a view.
+    async fn seen(
+        &self,
+        studio_id: &str,
+        mode: Mode,
+        params: &Value,
+    ) -> Result<StepAnswer, OperationError> {
+        let answer = self.step(studio_id, mode, "look", params.clone()).await?;
+        // A camera that can't be put back matters more than whether it is drawn.
+        if answer.earlier != Some(Earlier::NotBack) {
+            drawn(studio_id, &answer)?;
+        }
+        Ok(answer)
+    }
+
+    /// Moves the camera. Whatever becomes of this call, `done` puts the camera back, and keeps a call
+    /// that Studio gets to later from moving it.
     async fn aim(
         &self,
         studio_id: &str,
         mode: Mode,
         view: &CameraView,
-        moved: &mut Moved,
-        stopped: &impl Fn() -> bool,
+        reached: &mut Reached,
     ) -> Result<(), OperationError> {
+        let left = deadline::time_left().unwrap_or(PICTURE_CALL) + PUT_BACK;
+        let back = SystemTime::now() + left.saturating_sub(BACK_BEFORE);
         let params = json!({
+            "token": reached.token,
             "position": view.position,
             "look_at": view.look_at,
-            "hold_seconds": HOLD_SECONDS,
+            "ends_ms": unix_ms(back) as u64,
         });
-        if stopped() {
-            return Err(errors::capture_stopped(studio_id));
+        reached.moved = true;
+        let answer = self.step(studio_id, mode, "aim", params).await;
+        if answer.as_ref().err().and_then(reason_of) == Some("camera_not_kept") {
+            reached.moved = false;
         }
-        let mut call = Box::pin(self.call_step(studio_id, mode, "aim", params));
-        let answer = tokio::select! {
-            biased;
-            answer = &mut call => Some(answer),
-            () = until(stopped) => tokio::time::timeout(AIM_GRACE, &mut call).await.ok(),
-        };
-        let answer = match answer {
-            Some(Ok(answer)) => answer,
-            Some(Err(error)) => {
-                if maybe_sent(StudioTool::ExecuteLuau, &error) {
-                    *moved = Moved::Unknown;
-                }
-                return Err(errors::from_call_error(&error));
-            }
-            None => {
-                *moved = Moved::Unknown;
-                return Err(errors::capture_stopped(studio_id));
-            }
-        };
-        let answer = read_step(studio_id, mode, "aim", &answer).inspect_err(|error| {
-            // Studio has no such place any more, or the place no camera: nothing was moved.
-            let nothing_there = error.code == ErrorCode::NotConnected
-                || error
-                    .details
-                    .as_ref()
-                    .is_some_and(|d| d["reason"] == "no_camera");
-            if !nothing_there {
-                *moved = Moved::Unknown;
-            }
-        })?;
-        let (Some(was), Some(to)) = (answer.was, answer.camera) else {
-            *moved = Moved::Unknown;
-            return Err(errors::capture_failed(studio_id, "camera_not_taken", None));
-        };
-        *moved = Moved::To {
-            was: Box::new(was),
-            to: Box::new(to),
-        };
-        Ok(())
+        answer.map(drop)
     }
 
-    /// Reads the camera after the picture, and puts it back to `was`. Asked once more if the answer
-    /// is lost, and then the camera is put back only if it is still where it was moved `to`: the
-    /// first may have done it, and the person moved it since.
+    /// Reads the camera after the picture and, with a `token`, puts it back. Asked once more if the
+    /// answer is lost: putting it back twice does nothing the second time.
     async fn done(
         &self,
         studio_id: &str,
         mode: Mode,
-        was: Option<&CameraState>,
-        to: Option<&CameraState>,
+        token: Option<&str>,
+        stopped: &impl Fn() -> bool,
     ) -> Result<StepAnswer, OperationError> {
-        let tries = Instant::now() + deadline::time_left().unwrap_or(PUT_BACK) / 2;
-        let first = self.step(studio_id, mode, "done", json!({ "was": was }));
-        let first = deadline::within(tries, first).await;
-        let (Err(_), Some(was), Some(to)) = (&first, was, to) else {
-            return first;
+        let params = json!({ "token": token });
+        let once = async || {
+            let step = Box::pin(self.step(studio_id, mode, "done", params.clone()));
+            let step = deadline::within(Instant::now() + PUT_BACK / 2, step);
+            tokio::select! {
+                biased;
+                done = step => done,
+                () = async {
+                    until(stopped).await;
+                    tokio::time::sleep(PUT_BACK_CANCELLED).await;
+                } => Err(errors::capture_stopped(studio_id)),
+            }
         };
-        let params = json!({ "was": was, "only_if_at": to.cframe });
-        let second = self.step(studio_id, mode, "done", params).await?;
-        // Nothing to put back any more, so it is where the first try or the person put it.
-        let is_back = second.is_back.or_else(|| {
-            let camera = second.camera.as_ref()?;
-            Some(!camera.sees_as(to))
-        });
-        // What the camera did at the picture isn't known now.
-        Ok(StepAnswer {
-            is_back,
-            camera: None,
-            ..second
-        })
+        match once().await {
+            Err(_) if token.is_some() => {
+                let again = once().await?;
+                // What the camera did at the picture isn't known now.
+                Ok(StepAnswer {
+                    camera: None,
+                    ..again
+                })
+            }
+            first => first,
+        }
     }
 
     /// Runs one of the template's steps and reads its answer.
@@ -576,32 +556,18 @@ impl StudioAdapter {
         studio_id: &str,
         mode: Mode,
         step: &str,
-        params: Value,
-    ) -> Result<StepAnswer, OperationError> {
-        let answer = self.call_step(studio_id, mode, step, params).await;
-        let answer = answer.map_err(|e| errors::from_call_error(&e))?;
-        read_step(studio_id, mode, step, &answer)
-    }
-
-    async fn call_step(
-        &self,
-        studio_id: &str,
-        mode: Mode,
-        step: &str,
         mut params: Value,
-    ) -> Result<Answer, CallError> {
+    ) -> Result<StepAnswer, OperationError> {
         params["step"] = json!(step);
-        let params = luau::long_bracket(&params.to_string());
         let args = Map::from_iter([
             ("studio_id".to_string(), json!(studio_id)),
             ("datamodel_type".to_string(), json!(mode.data_model())),
-            (
-                "code".to_string(),
-                json!(CAPTURE_LUAU.replacen(PLACEHOLDER, &params, 1)),
-            ),
+            ("code".to_string(), json!(code(&params))),
             ("timeout".to_string(), json!(STEP_SECONDS)),
         ]);
-        self.connection().call(StudioTool::ExecuteLuau, args).await
+        let answer = self.connection().call(StudioTool::ExecuteLuau, args).await;
+        let answer = answer.map_err(|e| errors::from_call_error(&e))?;
+        read_step(studio_id, mode, step, &answer)
     }
 
     /// Calls `tool` and turns a reply that is an error into one.
@@ -618,6 +584,109 @@ impl StudioAdapter {
             None => Ok(answer),
         }
     }
+}
+
+/// The template with `params` in it.
+fn code(params: &Value) -> String {
+    CAPTURE_LUAU.replacen(PLACEHOLDER, &luau::long_bracket(&params.to_string()), 1)
+}
+
+/// Milliseconds since 1970.
+fn unix_ms(at: SystemTime) -> u128 {
+    at.duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+
+/// A new capture's name in Studio.
+fn token() -> String {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let (now, process) = (unix_ms(SystemTime::now()), std::process::id());
+    format!("{now}-{process}-{}", COUNT.fetch_add(1, Ordering::Relaxed))
+}
+
+fn reason_of(error: &OperationError) -> Option<&str> {
+    error.details.as_ref()?["reason"].as_str()
+}
+
+/// The camera, the view's size and how often it was drawn, from a `look` that found Studio drawing.
+fn drawn(
+    studio_id: &str,
+    look: &StepAnswer,
+) -> Result<(CameraState, [f64; 2], f64), OperationError> {
+    let (Some(camera), Some(viewport)) = (&look.camera, look.viewport) else {
+        return Err(errors::no_view(studio_id, "no_camera", None));
+    };
+    let Some(frames) = look.frames else {
+        return Err(errors::no_view(studio_id, "drawing_unknown", None));
+    };
+    if frames < FRAMES || viewport.iter().any(|side| *side < 2.0) {
+        return Err(errors::no_view(studio_id, "not_drawing", Some(frames)));
+    }
+    Ok((camera.clone(), viewport, frames))
+}
+
+/// What can be said of `shot`, now that `done` has read the camera after it.
+fn taken(
+    request: &CaptureRequest,
+    mode: Mode,
+    shot: Shot,
+    done: &StepAnswer,
+) -> Result<Captured, OperationError> {
+    let studio_id = request.studio_id.as_str();
+    let failed = |reason| Err(errors::capture_failed(studio_id, reason, None));
+    let picture = picture_in(studio_id, &shot.answer)?;
+    let place = |step: &StepAnswer| (step.place_name.clone(), step.place_id as u64);
+    let (name, place_id) = place(&shot.look);
+    if (&name, place_id) != (&done.place_name, done.place_id as u64) {
+        return failed("view_changed");
+    }
+    let Some(after) = &done.camera else {
+        return failed("camera_lost");
+    };
+    let still = shot.camera.sees_as(after);
+    if request.camera.is_some() && !still {
+        return failed("camera_moved");
+    }
+    let mut warnings = Vec::new();
+    match shot.earlier {
+        Some(Earlier::PutBack) => warnings.push(
+            "An earlier capture was cut off and had left the camera moved. This one put it back \
+             first."
+                .to_string(),
+        ),
+        Some(Earlier::ByItself) => warnings.push(
+            "An earlier capture was cut off and had left the camera moved. Studio has put it back \
+             since."
+                .to_string(),
+        ),
+        _ => {}
+    }
+    if !still {
+        warnings.push(
+            "The camera was moving, so the picture was taken somewhere between camera and \
+             camera_after."
+                .to_string(),
+        );
+    }
+    Ok(Captured {
+        picture,
+        place: Place {
+            name,
+            place_id: (place_id > 0).then_some(place_id),
+        },
+        studio_build: shot.look.build,
+        mode,
+        camera: shot.camera.at(),
+        camera_after: (!still).then(|| after.at()),
+        viewport: Viewport {
+            width: shot.viewport[0],
+            height: shot.viewport[1],
+        },
+        frames: shot.frames,
+        taken_at: shot.taken_at,
+        warnings,
+    })
 }
 
 pub(crate) fn about(studio_id: &str) -> ReplyContext<'_> {
@@ -669,7 +738,8 @@ fn read_step(
     };
     match read.refused.as_deref() {
         None => Ok(read),
-        Some("no_camera") => Err(errors::no_view(studio_id, "no_camera")),
+        Some("no_camera") => Err(errors::no_view(studio_id, "no_camera", None)),
+        Some("not_kept") => Err(errors::no_view(studio_id, "camera_not_kept", None)),
         Some(_) => Err(errors::capture_failed(
             studio_id,
             "camera_not_taken",
@@ -686,7 +756,7 @@ fn picture_in(studio_id: &str, answer: &Answer) -> Result<Vec<u8>, OperationErro
     };
     let tool = StudioTool::ScreenCapture;
     if let Some(error) = errors::from_reply(tool, &answer.reply, about(studio_id)) {
-        return Err(errors::capture_unsure(error));
+        return Err(error);
     }
     match answer.pictures.as_slice() {
         [] => failed("no_picture"),
@@ -700,14 +770,15 @@ fn picture_in(studio_id: &str, answer: &Answer) -> Result<Vec<u8>, OperationErro
 }
 
 #[cfg(test)]
+mod template_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     fn camera(cframe: [f64; 12]) -> CameraState {
         CameraState {
             cframe,
-            focus: [0.0; 12],
-            camera_type: "Fixed".into(),
             field_of_view: 70.0,
         }
     }
@@ -789,6 +860,7 @@ mod tests {
             ".Parent",
             "SetAttribute",
             "Instance.new",
+            "SetTag",
             ".Source",
         ] {
             assert!(!CAPTURE_LUAU.contains(banned), "{banned}");

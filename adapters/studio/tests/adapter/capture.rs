@@ -156,6 +156,7 @@ async fn without_a_view_to_show_it_refuses_and_takes_no_picture() {
         ("capture=other_view", "other_view"),
         ("capture=not_drawing", "not_drawing"),
         ("capture=no_camera", "no_camera"),
+        ("capture=frames_unknown", "drawing_unknown"),
     ] {
         // Only a view that is there can have its camera moved.
         let view = scenario.starts_with("capture=");
@@ -167,7 +168,7 @@ async fn without_a_view_to_show_it_refuses_and_takes_no_picture() {
             assert!(refused.contains(&err.code), "{scenario}: {err:?}");
             assert_eq!(log.count("tools/call screen_capture"), 0, "{scenario}");
             assert!(!maybe_moved(&err), "{scenario}: {err:?}");
-            assert!(never_moved(&log) || moved_and_back(&log), "{scenario}");
+            assert!(never_moved(&log), "{scenario}");
         }
     }
 }
@@ -244,10 +245,6 @@ async fn a_camera_that_isnt_taken_gives_no_picture() {
     let err = fails("capture=ignores_aim", &aside(), &log).await;
     assert_eq!(reason(&err), "camera_not_taken");
     assert_eq!(log.count("tools/call screen_capture"), 0);
-    // The chunk failed after moving the camera, so where it was is lost.
-    let log = LogDir::new();
-    let err = fails("capture=aim_errors", &aside(), &log).await;
-    assert!(maybe_moved(&err), "{err:?}");
 }
 
 #[tokio::test]
@@ -259,11 +256,103 @@ async fn a_camera_that_cant_be_put_back_is_said() {
 }
 
 #[tokio::test]
-async fn frames_that_cant_be_counted_are_a_warning() {
+async fn a_studio_that_keeps_nothing_never_has_its_camera_moved() {
     let log = LogDir::new();
-    let a = adapter("capture=frames_unknown", &log);
+    let err = fails("capture=forgets", &aside(), &log).await;
+    assert_eq!(reason(&err), "camera_not_kept");
+    assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
+    assert!(never_moved(&log) && !maybe_moved(&err));
+    // From the person's camera it works.
+    let log = LogDir::new();
+    let a = adapter("capture=forgets", &log);
+    take(&a, &here()).await.unwrap();
+    a.shutdown().await;
+}
+
+/// Nothing that fails after the camera was moved, or a picture asked for, reads as a refusal: then
+/// something had happened, and trying again can help.
+#[tokio::test]
+async fn a_failure_halfway_is_never_a_refusal() {
+    for (scenario, request) in [
+        ("answer_unreadable=1:screen_capture", here()),
+        ("answer_unreadable=1:screen_capture", aside()),
+        ("answer_unreadable=2:execute_luau", aside()),
+        ("answer_unreadable=3:execute_luau", aside()),
+        ("capture=aim_errors", aside()),
+        ("capture=ignores_aim", aside()),
+        ("capture=error", here()),
+        ("playtest=already,capture=play_ends", here()),
+        ("playtest=already,capture=play_ends", aside()),
+    ] {
+        let log = LogDir::new();
+        let err = fails(scenario, &request, &log).await;
+        assert_eq!(err.code, ErrorCode::Internal, "{scenario}: {err:?}");
+        assert!(err.retriable, "{scenario}: {err:?}");
+        if scenario.ends_with("play_ends") {
+            assert_eq!(reason(&err), "view_changed");
+            assert!(!maybe_moved(&err), "its camera went with it: {err:?}");
+        } else if request.camera.is_some() && scenario != "capture=ignores_aim" {
+            assert!(!maybe_moved(&err), "{scenario}: {err:?}");
+            assert!(never_moved(&log) || moved_and_back(&log), "{scenario}");
+        }
+    }
+}
+
+/// The camera is moved and nobody puts it back: the server's answers stop, and BetterStudio with it.
+async fn lose_a_capture(log: &LogDir) {
+    let lost = "never_answer=3:execute_luau";
+    let a = StudioAdapter::new(world_config(lost, log, Duration::from_secs(60)));
+    let request = aside();
+    let nobody_asks = || false;
+    let capture = a.capture(&request, &nobody_asks);
+    let moved = async {
+        while log.count("luau capture look") < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        done = capture => panic!("{done:?}"),
+        () = moved => {}
+    }
+    a.shutdown().await;
+    assert!(!moved_and_back(log));
+}
+
+/// What a new BetterStudio's first capture gives after that.
+async fn after_a_lost_capture(next: &CaptureRequest) -> (Captured, LogDir) {
+    let log = LogDir::new();
+    lose_a_capture(&log).await;
+    let b = StudioAdapter::new(world_config("normal", &log, Duration::from_secs(5)));
+    let shot = take(&b, next).await.unwrap();
+    b.shutdown().await;
+    (shot, log)
+}
+
+#[tokio::test]
+async fn the_capture_after_a_lost_one_gives_the_person_their_own_camera_back() {
+    let other = from([0.0, 90.0, 0.0], [0.0; 3]);
+    let (shot, log) = after_a_lost_capture(&other).await;
+    assert_eq!(shot.camera.position, [0.0, 90.0, 0.0]);
+    assert_eq!(shot.warnings.len(), 1, "it says so: {:?}", shot.warnings);
+    assert!(moved_and_back(&log), "{:?}", log.lines());
+
+    let (shot, log) = after_a_lost_capture(&here()).await;
+    assert_eq!(shot.camera.position, [8.0, 12.0, 40.0]);
+    assert_eq!(shot.picture, picture("scene.jpg"));
+    assert!(moved_and_back(&log), "{:?}", log.lines());
+}
+
+#[tokio::test]
+async fn studio_puts_the_camera_back_itself_by_the_end_of_the_lost_runs_time() {
+    let log = LogDir::new();
+    let ends = Instant::now() + Duration::from_secs(12);
+    deadline::within(ends, lose_a_capture(&log)).await;
+    tokio::time::sleep_until(ends.into()).await;
+    let a = StudioAdapter::new(world_config("normal", &log, Duration::from_secs(5)));
     let shot = take(&a, &here()).await.unwrap();
-    assert_eq!(shot.warnings.len(), 1, "{:?}", shot.warnings);
+    let said = &shot.warnings[0];
+    assert!(said.contains("Studio has put it back"), "{said}");
+    assert!(moved_and_back(&log));
     a.shutdown().await;
 }
 
@@ -280,9 +369,9 @@ async fn studios_server_dying_during_the_picture_still_puts_the_camera_back() {
 
 #[tokio::test]
 async fn a_lost_answer_to_the_putting_back_is_asked_for_again() {
-    // The third chunk puts it back, and its answer never comes.
+    // The fourth chunk puts it back, and its answer never comes.
     let log = LogDir::new();
-    let config = world_config("never_answer=3:execute_luau", &log, Duration::from_secs(20));
+    let config = world_config("never_answer=4:execute_luau", &log, Duration::from_secs(20));
     let a = StudioAdapter::new(config);
     let err = take(&a, &aside()).await.unwrap_err();
     assert!(!maybe_moved(&err), "{err:?}");
@@ -343,17 +432,46 @@ async fn a_cancel_puts_the_camera_back_first() {
     assert!(!maybe_moved(&err), "{err:?}");
     assert!(moved_and_back(&log), "{:?}", log.lines());
 
-    // While the camera is being moved: it waits for where it was.
-    let log = LogDir::new();
-    let err = stopped_at("answer_late=1:execute_luau:600", "luau capture aim", &log).await;
-    assert_eq!(reason(&err), "capture_stopped");
-    assert!(!maybe_moved(&err), "{err:?}");
-    assert!(moved_and_back(&log), "{:?}", log.lines());
+    // While the camera is being moved, and that answer comes late or never.
+    for scenario in [
+        "answer_late=2:execute_luau:600",
+        "never_answer=2:execute_luau",
+    ] {
+        let log = LogDir::new();
+        let err = stopped_at(scenario, "luau capture aim", &log).await;
+        assert_eq!(reason(&err), "capture_stopped");
+        assert!(!maybe_moved(&err), "{err:?}");
+        assert!(moved_and_back(&log), "{:?}", log.lines());
+    }
 
-    // And if that never comes, it says so.
+    // While Studio hasn't got to the move yet: it may not happen any more after that.
     let log = LogDir::new();
-    let err = stopped_at("never_answer=1:execute_luau", "luau capture aim", &log).await;
+    let late = "work_late=2:execute_luau:300";
+    let config = world_config(late, &log, Duration::from_secs(60));
+    let a = StudioAdapter::new(config);
+    let request = aside();
+    let asked = || log.count("tools/call execute_luau") >= 2;
+    let err = a.capture(&request, &asked).await.unwrap_err();
+    assert!(!maybe_moved(&err), "{err:?}");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(log.count("luau capture aim"), 1);
+    assert!(never_moved(&log), "{:?}", log.lines());
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_cancel_while_the_camera_is_put_back_ends_in_time_and_says_what_it_knows() {
+    // The put-back's answer never comes, nor the second try's.
+    let log = LogDir::new();
+    let silent = "never_answer=4:execute_luau,never_answer=5:execute_luau";
+    let err = stopped_at(silent, "luau capture done", &log).await;
+    assert_eq!(reason(&err), "capture_stopped");
     assert!(maybe_moved(&err), "{err:?}");
+    // The first is lost and the second comes.
+    let log = LogDir::new();
+    let err = stopped_at("never_answer=4:execute_luau", "luau capture done", &log).await;
+    assert!(!maybe_moved(&err), "{err:?}");
+    assert!(moved_and_back(&log));
 }
 
 #[tokio::test]

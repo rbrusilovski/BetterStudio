@@ -19,6 +19,8 @@ clap = { version = "4", default-features = false, features = ["std", "derive", "
 # Opens a captured picture to check it (the toolkit): JPEG, which Studio sends, and PNG. Everything
 # else it can read is off. MIT OR Apache-2.0.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# Luau itself, built from source, to run BetterStudio's own templates in tests. Never shipped. MIT.
+mlua = { version = "0.11", default-features = false, features = ["luau", "serialize"] }
 # The MCP SDK, pinned exactly (decision 0003 rule 3): an upgrade is its own PR that re-runs the
 # live Studio tests. The Studio adapter uses the client side (decision 0007).
 rmcp = { version = "=3.13.0", default-features = false }
@@ -54,3 +56,6 @@ uuid = { version = "1", features = ["v4"] }
 # Windows only: the named pipe's security descriptor and the current user's SID (decision 0006
 # rule 3). The version tokio already resolves to on Windows; each crate names its own features.
 windows-sys = { version = "0.61", default-features = false }
+# The JPEG decoder inside `image`, asked for directly because only it can be told to refuse a damaged
+# picture (the toolkit). MIT OR Apache-2.0 OR Zlib.
+zune-jpeg = "0.5"

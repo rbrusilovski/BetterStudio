@@ -2,7 +2,8 @@
 //! as `LIVE_CAPTURE.md` says, with a `fixture-run-*` copy of the fixture place open; the shared
 //! guard refuses any other place. It moves the view's camera and puts it back, and changes nothing
 //! else. Each test writes `<test>.json` and its pictures to `BETTERSTUDIO_EVIDENCE_DIR`, which must
-//! be outside the repo: a picture shows whatever Studio's 3D view does.
+//! be outside the repo: a picture shows whatever Studio's 3D view does. What happens when BetterStudio
+//! is killed is in `core/tests/live_capture.rs`, which has a daemon to kill.
 
 #[allow(dead_code)]
 mod live_common;
@@ -16,7 +17,7 @@ use betterstudio_adapter_studio::capture::{CameraAt, CameraView, CaptureRequest,
 use betterstudio_protocol::OperationError;
 use betterstudio_toolkit::picture;
 use live_common::{Evidence, choose_fixture, fake_adapter, ms, say};
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// How long a step waits for the person.
 const WAIT: Duration = Duration::from_secs(90);
@@ -67,23 +68,37 @@ impl Live {
         }
     }
 
-    /// Takes a picture, checks it as the tool does, saves it, and records all of it as `step`.
+    /// Takes a picture, and saves and records it as `step`. Fails if it doesn't open or is blank.
     async fn take(
         &mut self,
         step: &str,
         camera: Option<CameraView>,
     ) -> Result<Captured, OperationError> {
-        let request = self.request(camera);
         let started = Instant::now();
+        let request = self.request(camera);
         let taken = self.adapter.capture(&request, &|| false).await;
-        let mut said = json!({ "ms": ms(started) });
+        let opened = self.record(step, started, &taken);
+        assert!(opened, "{step}: see its picture and the evidence");
+        taken
+    }
+
+    /// Saves the picture and what was said of it. `false` if it doesn't open or is blank.
+    fn record(
+        &mut self,
+        step: &str,
+        started: Instant,
+        taken: &Result<Captured, OperationError>,
+    ) -> bool {
         self.taken += 1;
         let step = format!("{:02}-{step}", self.taken);
-        match &taken {
+        let mut said = json!({ "ms": ms(started) });
+        let mut is_picture = true;
+        match taken {
             Ok(shot) => {
                 let name = format!("{step}.jpg");
                 std::fs::write(self.folder.join(&name), &shot.picture).unwrap();
                 let opened = picture::check(&shot.picture);
+                is_picture = opened.is_ok();
                 said["file"] = json!(name);
                 said["opened"] = json!(format!("{opened:?}"));
                 said["mode"] = json!(shot.mode);
@@ -91,20 +106,19 @@ impl Live {
                 said["camera"] = json!(shot.camera);
                 said["camera_after"] = json!(shot.camera_after);
                 said["viewport"] = json!(shot.viewport);
+                said["frames"] = json!(shot.frames);
                 said["taken_at"] = json!(shot.taken_at);
                 said["warnings"] = json!(shot.warnings);
-                self.evidence.set(&step, said);
-                assert!(opened.is_ok(), "{step}: {opened:?}");
             }
-            Err(error) => {
-                said["error"] = json!(error);
-                self.evidence.set(&step, said);
-            }
+            // The frames that were counted are in its details.
+            Err(error) => said["error"] = json!(error),
         }
-        taken
+        self.evidence.set(&step, said);
+        is_picture
     }
 
-    /// Asks the person for something, and takes pictures until one ends as `wanted` says.
+    /// Asks the person for something, and takes pictures until one ends as `wanted` says. Only that
+    /// one is saved, or else the last.
     async fn until(
         &mut self,
         step: &str,
@@ -113,12 +127,16 @@ impl Live {
     ) {
         say(&format!("NEEDS YOU: {ask}"));
         let ends = Instant::now() + WAIT;
+        let request = self.request(None);
         loop {
-            let taken = self.take(step, None).await;
-            if wanted(&taken) {
+            let started = Instant::now();
+            let taken = self.adapter.capture(&request, &|| false).await;
+            let seen = wanted(&taken);
+            if seen || started > ends {
+                self.record(step, started, &taken);
+                assert!(seen, "{step}: not seen; the last one is in the evidence");
                 return say(&format!("{step}: seen"));
             }
-            assert!(Instant::now() < ends, "{step}: not seen; last: {taken:?}");
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
@@ -141,9 +159,13 @@ fn same(a: &CameraAt, b: &CameraAt) -> bool {
     near(a.position, b.position) && near(a.direction, b.direction)
 }
 
-fn reason(taken: &Result<Captured, OperationError>) -> Option<Value> {
-    let details = taken.as_ref().err()?.details.as_ref()?;
-    Some(details["reason"].clone())
+/// Refused because Studio wasn't drawing its view.
+fn hidden(taken: &Result<Captured, OperationError>) -> bool {
+    let details = taken
+        .as_ref()
+        .err()
+        .and_then(|error| error.details.as_ref());
+    details.is_some_and(|details| details["reason"] == "not_drawing")
 }
 
 /// From where the person looks, from two other cameras, and cancelled at five moments: each time the
@@ -202,34 +224,6 @@ async fn live_capture_in_edit() {
     live.finish().await;
 }
 
-/// BetterStudio is gone while the camera is moved, as when its daemon is killed: Studio puts the
-/// camera back by itself within the template's 60 s. Needs nothing from the person, about a minute.
-#[tokio::test]
-#[ignore = "needs live Studio"]
-async fn live_capture_abandoned() {
-    let mut live = Live::start("live_capture_abandoned").await;
-    let here = live.take("before", None).await.expect("a picture");
-    let mut left = here.clone();
-    for wait in [300, 500, 800, 1200] {
-        let request = live.request(Some(aside()));
-        let capture = live.adapter.capture(&request, &|| false);
-        let _ = tokio::time::timeout(Duration::from_millis(wait), capture).await;
-        left = live.take("abandoned", None).await.expect("a picture");
-        if !same(&left.camera, &here.camera) {
-            break;
-        }
-    }
-    assert!(
-        !same(&left.camera, &here.camera),
-        "inconclusive: never caught it with the camera moved; run it again"
-    );
-    say("waiting 65 s for Studio to put the camera back by itself; don't touch it");
-    tokio::time::sleep(Duration::from_secs(65)).await;
-    let back = live.take("after-65-s", None).await.expect("a picture");
-    assert!(same(&back.camera, &here.camera), "{:?}", back.camera);
-    live.finish().await;
-}
-
 /// Asks the person for one thing after another: a playtest, a minimised window, a script tab.
 #[tokio::test]
 #[ignore = "needs live Studio"]
@@ -246,10 +240,8 @@ async fn live_capture_by_hand() {
     let after = live.take("play-back", None).await;
     live.until("edit", "press Stop", |t| mode(t, Mode::Edit))
         .await;
-    live.until("minimised", "minimise Studio's window", |t| {
-        reason(t) == Some(json!("not_drawing"))
-    })
-    .await;
+    live.until("minimised", "minimise Studio's window", hidden)
+        .await;
     live.until("shown", "bring Studio's window back", |t| {
         mode(t, Mode::Edit)
     })
@@ -257,7 +249,7 @@ async fn live_capture_by_hand() {
     live.until(
         "script-tab",
         "open any script in the fixture, so its tab covers the 3D view",
-        |t| reason(t) == Some(json!("not_drawing")),
+        hidden,
     )
     .await;
     live.until("view-again", "go back to the 3D view's tab", |t| {

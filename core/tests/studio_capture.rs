@@ -26,7 +26,8 @@ struct World {
     address: TestAddress,
     log: FakeLog,
     project: TempDir,
-    _daemon: Daemon,
+    server: OsString,
+    daemon: Daemon,
 }
 
 impl World {
@@ -38,18 +39,37 @@ impl World {
     async fn with_server(server: OsString, scenario: &str) -> Self {
         let address = TestAddress::new();
         let log = FakeLog::new();
-        let env = [
-            ("BETTERSTUDIO_STUDIO_MCP", server),
-            ("BETTERSTUDIO_FAKE_SCENARIO", OsString::from(scenario)),
-            ("BETTERSTUDIO_FAKE_LOG", log.path().into_os_string()),
-        ];
-        let daemon = Daemon::start_with_env(&address, &env).await;
+        let project = project_dir(AccessLevel::ReadOnly);
+        let daemon = Self::start(&address, &log, &server, scenario).await;
         Self {
             address,
             log,
-            project: project_dir(AccessLevel::ReadOnly),
-            _daemon: daemon,
+            project,
+            server,
+            daemon,
         }
+    }
+
+    /// The fake's world is in a file beside its log, so Studio outlives the daemon and its server.
+    async fn start(
+        address: &TestAddress,
+        log: &FakeLog,
+        server: &OsString,
+        scenario: &str,
+    ) -> Daemon {
+        let studio = log.path().with_extension("world").into_os_string();
+        let env = [
+            ("BETTERSTUDIO_STUDIO_MCP", server.clone()),
+            ("BETTERSTUDIO_FAKE_SCENARIO", OsString::from(scenario)),
+            ("BETTERSTUDIO_FAKE_LOG", log.path().into_os_string()),
+            ("BETTERSTUDIO_FAKE_STATE", studio),
+        ];
+        Daemon::start_with_env(address, &env).await
+    }
+
+    /// Starts another daemon after a kill, with Studio as the last one left it.
+    async fn restart(&mut self, scenario: &str) {
+        self.daemon = Self::start(&self.address, &self.log, &self.server, scenario).await;
     }
 
     async fn agent(&self) -> Client {
@@ -293,11 +313,38 @@ async fn a_capture_cancelled_in_line_never_touches_studio() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_that_loses_the_camera_says_so() {
-    let world = World::new("never_answer=1:execute_luau").await;
-    let (result, took) = cancelled_after(&world, "luau capture aim").await;
+    // While it is put back: neither try gets an answer.
+    let silent = "never_answer=4:execute_luau,never_answer=5:execute_luau";
+    let world = World::new(silent).await;
+    let (result, took) = cancelled_after(&world, "luau capture done").await;
     assert!(took < Duration::from_secs(5), "{took:?}");
     let error = &result.errors[0];
     assert_eq!(error.code, ErrorCode::Cancelled, "{result:?}");
     assert_eq!(error.details.as_ref().unwrap()["camera"], "maybe_moved");
     assert!(error.message.contains("couldn't confirm"), "{result:?}");
+}
+
+/// The daemon is killed while the camera is moved. The next one's first capture, from another
+/// camera, still ends with the person's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_killed_daemons_camera_is_put_back_by_the_next_ones_capture() {
+    let mut world = World::new("never_answer=3:execute_luau").await;
+    let mut agent = world.agent().await;
+    let request = agent.request("studio.capture", 1, aside());
+    let lost = tokio::spawn(async move { agent.call(&request).await.is_err() });
+    world.logged("luau capture look", 2).await;
+    world.daemon.kill();
+    assert!(lost.await.unwrap());
+    assert!(!world.camera_is_back());
+
+    world.restart("normal").await;
+    let elsewhere = json!({ "position": [0, 90, 0], "look_at": [0, 0, 0] });
+    let input = json!({ "studio_id": STUDIO, "camera": elsewhere });
+    let result = world.capture(input).await;
+    assert_eq!(
+        answer(&result)["camera"]["position"],
+        json!([0.0, 90.0, 0.0])
+    );
+    assert_eq!(result.warnings.len(), 1, "it says so: {result:?}");
+    assert!(world.camera_is_back(), "{:?}", world.log.lines());
 }

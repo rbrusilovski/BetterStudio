@@ -33,6 +33,8 @@ test-support = []
 [dev-dependencies]
 # This crate itself, with its test-only feature on, for its own tests (see [features]).
 betterstudio-adapter-studio = { path = ".", features = ["test-support"] }
+# Runs luau/capture.luau in the real Luau, with a stand-in for Roblox around it.
+mlua.workspace = true
 tempfile.workspace = true
 
 # Test-only, built only with the test-support feature: the stand-in for Studio's MCP server that

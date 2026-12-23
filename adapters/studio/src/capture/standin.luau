@@ -1,0 +1,174 @@
+-- The little of Roblox that luau/capture.luau uses, made up for template_tests.rs: one camera, a
+-- clock that only moves when a chunk waits or a test says so, and threads that outlive their chunk.
+-- The tests set `studio`; `pass(seconds)` lets time go by.
+studio = { draws = true, counts = true, threads = true, edit = true }
+
+local Vector3Type = {}
+Vector3Type.__index = function(v, key)
+	if key == "Magnitude" then
+		return math.sqrt(v.X ^ 2 + v.Y ^ 2 + v.Z ^ 2)
+	elseif key == "Unit" then
+		return Vector3.new(v.X / v.Magnitude, v.Y / v.Magnitude, v.Z / v.Magnitude)
+	end
+	return nil
+end
+Vector3Type.__sub = function(a, b)
+	return Vector3.new(a.X - b.X, a.Y - b.Y, a.Z - b.Z)
+end
+Vector3 = {}
+function Vector3.new(x, y, z)
+	return setmetatable({ X = x, Y = y, Z = z }, Vector3Type)
+end
+Vector3.yAxis = Vector3.new(0, 1, 0)
+Vector3.zAxis = Vector3.new(0, 0, 1)
+
+local function cross(a, b)
+	return Vector3.new(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X)
+end
+
+local CFrameType = {}
+CFrameType.__index = CFrameType
+function CFrameType:GetComponents()
+	return table.unpack(self, 1, 12)
+end
+CFrame = {}
+function CFrame.new(x, y, z, ...)
+	if type(x) == "table" then
+		x, y, z = x.X, x.Y, x.Z
+	end
+	local turn = { ... }
+	if #turn == 0 then
+		turn = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }
+	end
+	local made = setmetatable({ x, y, z, table.unpack(turn) }, CFrameType)
+	made.Position = Vector3.new(x, y, z)
+	made.LookVector = Vector3.new(-turn[3], -turn[6], -turn[9])
+	return made
+end
+function CFrame.lookAt(from, to, up)
+	local back = (from - to).Unit
+	local right = cross(up, back).Unit
+	local top = cross(back, right)
+	-- stylua: ignore
+	return CFrame.new(from.X, from.Y, from.Z,
+		right.X, top.X, back.X, right.Y, top.Y, back.Y, right.Z, top.Z, back.Z)
+end
+
+Enum = { CameraType = {} }
+for _, name in { "Fixed", "Custom", "Scriptable" } do
+	Enum.CameraType[name] = { Name = name }
+end
+
+-- The camera refuses to move while `studio.stuck`.
+local real = {
+	CFrame = CFrame.new(8, 12, 40),
+	Focus = CFrame.new(8, 12, 38),
+	CameraType = Enum.CameraType.Fixed,
+	FieldOfView = 70,
+	ViewportSize = { X = 1280, Y = 720 },
+}
+camera = setmetatable({}, {
+	__index = real,
+	__newindex = function(_, key, value)
+		if studio.stuck then
+			error("the camera can't be moved")
+		end
+		real[key] = value
+	end,
+})
+workspace = { CurrentCamera = camera }
+
+local clock = 1000
+local listeners = {}
+local waiting = {}
+
+local function wake()
+	for thread, at in table.clone(waiting) do
+		if at <= clock then
+			waiting[thread] = nil
+			assert(coroutine.resume(thread))
+		end
+	end
+end
+
+function pass(seconds)
+	local ends = clock + seconds
+	while clock < ends do
+		clock += 0.05
+		if studio.draws then
+			for listener in table.clone(listeners) do
+				listener()
+			end
+		end
+		wake()
+	end
+end
+
+local spawned = {}
+task = {}
+function task.wait(seconds)
+	if spawned[coroutine.running()] then
+		waiting[coroutine.running()] = clock + (seconds or 0)
+		coroutine.yield()
+	else
+		pass(0.05)
+	end
+end
+function task.spawn(work)
+	local thread = coroutine.create(work)
+	spawned[thread] = true
+	-- Without threads, the thread ends with its chunk: it gets no further than its first wait.
+	assert(coroutine.resume(thread))
+	if not studio.threads then
+		waiting[thread] = nil
+	end
+end
+
+os = {
+	clock = function()
+		return clock
+	end,
+}
+DateTime = {
+	now = function()
+		return { UnixTimestampMillis = clock * 1000 }
+	end,
+}
+version = function()
+	return "0.751.0.7511598"
+end
+shared = {}
+
+local services = {
+	HttpService = {
+		JSONDecode = function(_, text)
+			return json_decode(text)
+		end,
+		JSONEncode = function(_, value)
+			return json_encode(value)
+		end,
+	},
+	RunService = {
+		IsEdit = function()
+			return studio.edit
+		end,
+		PreRender = {
+			Connect = function(_, listener)
+				assert(studio.counts, "PreRender can't be used here")
+				listeners[listener] = true
+				return {
+					Disconnect = function()
+						listeners[listener] = nil
+					end,
+				}
+			end,
+		},
+	},
+}
+game = {
+	Name = "place.rbxl",
+	PlaceId = 0,
+	GetService = function(_, name)
+		return services[name]
+	end,
+}

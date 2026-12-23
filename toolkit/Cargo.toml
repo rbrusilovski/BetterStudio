@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 # Opens pictures (`picture`).
 image.workspace = true
+zune-jpeg.workspace = true
 # What an inspected rig is read from and described as (`rig`).
 schemars.workspace = true
 serde.workspace = true

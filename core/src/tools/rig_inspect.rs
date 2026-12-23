@@ -49,16 +49,19 @@ impl Tool for RigInspect {
             version: 1,
             // Short: MCP clients cut the text that holds every tool's. The output schema and
             // `toolkit/README.md` say the rest.
-            description: "Lists the joints of a rig in the open place (Motor6D, Bone, \
-                          AnimationConstraint), what each connects and what is wrong with them, \
-                          or says it isn't a rig.",
+            description: "Lists a rig's joints in the open place (Motor6D, Bone, \
+                          AnimationConstraint), what each connects and what is wrong, or says it \
+                          isn't a rig.",
             duration: DurationClass::Seconds,
-            cost: "One execute_luau call, in turn with live edits.",
+            cost: "One execute_luau call; adds an undo step and empties Redo.",
             needs: &[(
                 STUDIO,
                 "Roblox Studio with the place open and its MCP server on.",
             )],
-            changes: &[("undo_waypoints", "An empty step in Studio's undo history.")],
+            changes: &[(
+                "undo_waypoints",
+                "A step in Studio's undo history that changes nothing, but empties Redo.",
+            )],
             time_seconds: 60,
             file_bytes: None,
         }
