@@ -96,7 +96,7 @@ If the add's own answer is lost, the mark it leaves in memory shows that it ran.
 
 **Have only one Studio open.** With it at its start page and its MCP server on, copy the fixture outside the repo as `fixture-run-<x>.rbxlx` and open the copy (see [the fixture's README](../../../fixtures/roblox/README.md)). The scripts run nothing in any other place, and `reopen` stops, before it closes anything, if `COPY_PATH` isn't the very file that is open.
 
-**An exception to the fixture's rules:** `reopen` uses Studio MCP's `save_place`, because what a save keeps is one of the questions. It saves only an unpublished `fixture-run-*` copy, to its own local file. Decision 0018 rule 8 proposes this.
+**An exception to the fixture's rules:** `reopen` uses Studio MCP's `save_place`, because what a save keeps is one of the questions. It saves only an unpublished `fixture-run-*` copy, to its own local file. Decision 0018 rule 8 allows this.
 
 ```sh
 (cd fixtures/roblox/checker && npm ci)

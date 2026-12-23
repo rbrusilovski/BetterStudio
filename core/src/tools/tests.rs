@@ -63,9 +63,30 @@ enum Part {
     Near(Camera),
 }
 
+/// A choice nothing marks, with a field that several forms have, and a choice inside it.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+#[allow(dead_code)]
+enum Size {
+    Height(Camera),
+    Both(Both),
+    Named(Part),
+    Many(Vec<f64>),
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Both {
+    height: f64,
+    width: f64,
+}
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 struct Input {
+    #[allow(dead_code)]
+    size: Option<Size>,
     #[allow(dead_code)]
     part: Option<Part>,
     #[allow(dead_code)]
@@ -429,6 +450,17 @@ fn input_that_doesnt_fit_is_refused_by_field() {
             "part.near.heigth",
             "unknown_field",
         ),
+        (
+            json!({ "size": { "height": 1, "width": "secret" } }),
+            "size.width",
+            "wrong_type",
+        ),
+        (
+            json!({ "size": { "height": 1, "widht": 2 } }),
+            "size.widht",
+            "unknown_field",
+        ),
+        (json!({ "size": { "secret": 1 } }), "size", "bad_value"),
         (json!({ "part": "secret" }), "part", "bad_value"),
         (json!({ "part": { "secret": 1 } }), "part", "bad_value"),
         (json!({ "part": 5 }), "part", "bad_value"),
@@ -449,7 +481,18 @@ fn input_that_doesnt_fit_is_refused_by_field() {
     for allowed in ["\"all\"", "\"nothing\"", "\"none\"", "{\"named\": …}"] {
         assert!(message.contains(allowed), "{allowed}: {message}");
     }
+    let which = world.run(json!({ "size": true }));
+    let message = &which.errors[0].message;
+    assert!(
+        message.contains("\"nothing\""),
+        "the inner forms: {message}"
+    );
     for fine in [
+        json!({ "size": { "height": 1 } }),
+        json!({ "size": { "height": 1, "width": 2 } }),
+        json!({ "size": { "near": { "height": 1 } } }),
+        json!({ "size": [1, 2.5] }),
+        json!({ "size": null }),
         json!({ "part": "nothing" }),
         json!({ "part": "all" }),
         json!({ "part": { "near": { "height": 1 } } }),

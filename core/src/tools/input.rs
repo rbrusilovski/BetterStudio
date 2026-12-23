@@ -206,46 +206,38 @@ fn in_number(rules: &Map<String, Value>, number: f64, at: &str) -> Option<Misfit
     None
 }
 
-/// Whether `value` has one of the `forms`. When it means to have a certain one, only that one is
-/// looked at, so what is wrong inside it is named.
+/// Whether `value` has one of the `forms`. When it has none but means to have a certain one, what is
+/// wrong with it there is named.
 fn in_choice(root: &Value, forms: &[Value], value: &Value, at: &str) -> Option<Misfit> {
-    // `null` is the form of an `Option` that nobody means by giving something else.
-    let is_null = |form: &Value| resolve(root, form).get("type") == Some(&Value::from("null"));
-    if value.is_null() && forms.iter().any(is_null) {
-        return None;
-    }
-    let forms: Vec<&Value> = forms.iter().filter(|form| !is_null(form)).collect();
-    if let Some(meant) = forms.iter().find(|form| means(resolve(root, form), value)) {
-        return misfit(root, meant, value, at);
-    }
     let mut problems = Vec::new();
-    for form in &forms {
+    for form in forms {
         // `?`: it fits this one, so nothing is wrong.
         problems.push(misfit(root, form, value, at)?);
     }
-    if problems.len() == 1
-        || problems
-            .iter()
-            .all(|p| p.reason == "wrong_type" && p.field == at)
-    {
-        let same = problems
-            .windows(2)
-            .all(|two| two[0].problem == two[1].problem);
-        if same {
-            return problems.pop();
-        }
+    let forms: Vec<&Value> = forms.iter().map(|form| resolve(root, form)).collect();
+    if let Some(meant) = meant(&forms, value) {
+        return Some(problems.swap_remove(meant));
+    }
+    // `null` is the form of an `Option` that nobody means by giving something else.
+    let (forms, mut problems): (Vec<&Value>, Vec<Misfit>) = forms
+        .into_iter()
+        .zip(problems)
+        .filter(|(form, _)| form.get("type") != Some(&Value::from("null")))
+        .unzip();
+    let wrong_type = |p: &Misfit| p.reason == "wrong_type" && p.field == at;
+    let same = |two: &[Misfit]| two[0].problem == two[1].problem;
+    if problems.len() == 1 || problems.iter().all(wrong_type) && problems.windows(2).all(same) {
+        return problems.pop();
     }
     // With a tag (serde's `kind`), it is the tag that is missing or wrong.
     if value.is_object()
-        && let Some((tag, _)) = forms.iter().find_map(|form| tag(resolve(root, form)))
+        && let Some((name, _)) = forms.iter().find_map(|form| tag(form))
     {
-        let tags = forms
-            .iter()
-            .filter_map(|form| self::tag(resolve(root, form)));
+        let tags = forms.iter().filter_map(|form| tag(form));
         let one_of: Vec<String> = tags.map(|(_, only)| only.to_string()).collect();
         let one_of = one_of.join(", ");
-        let field = inside(at, tag);
-        return match value.get(tag) {
+        let field = inside(at, name);
+        return match value.get(name) {
             None => bad(
                 &field,
                 "missing",
@@ -254,22 +246,31 @@ fn in_choice(root: &Value, forms: &[Value], value: &Value, at: &str) -> Option<M
             Some(_) => bad(&field, "bad_value", format!(" must be one of {one_of}")),
         };
     }
-    let labels: Vec<String> = forms
-        .iter()
-        .map(|form| label(resolve(root, form)))
-        .collect();
+    let labels: Vec<String> = forms.iter().map(|form| label(root, form)).collect();
     let problem = format!(" must be one of {}", labels.join(", "));
     bad(at, "bad_value", problem)
 }
 
-/// Whether `value` is an object marked as this form: it has the form's tag, or the one field that
-/// is the form's name (serde's two ways to write a choice).
-fn means(form: &Value, value: &Value) -> bool {
-    match (tag(form), only_field(form)) {
-        (Some((name, only)), _) => value.get(name) == Some(only),
-        (None, Some(name)) => value.get(name).is_some(),
-        (None, None) => false,
+/// Which of the `forms` an object means to have: the one whose tag it has, or else, of those without
+/// a tag, the one that knows most of its fields. Serde's default way to write a choice, an object
+/// with the form's name as its only field, is the simplest case of that.
+fn meant(forms: &[&Value], value: &Value) -> Option<usize> {
+    let given = value.as_object()?;
+    let has_tag =
+        |form: &&Value| tag(form).is_some_and(|(name, only)| given.get(name) == Some(only));
+    if let Some(tagged) = forms.iter().position(has_tag) {
+        return Some(tagged);
     }
+    let known = |form: &&Value| {
+        let fields = form.get("properties").and_then(Value::as_object);
+        let fields = fields.filter(|_| tag(form).is_none());
+        fields.map_or(0, |f| {
+            given.keys().filter(|name| f.contains_key(*name)).count()
+        })
+    };
+    let known: Vec<usize> = forms.iter().map(known).collect();
+    let most = *known.iter().max().filter(|most| **most > 0)?;
+    known.iter().position(|count| *count == most)
 }
 
 /// The field of `form` that always has the same value, and that value.
@@ -285,8 +286,15 @@ fn only_field(form: &Value) -> Option<&str> {
     (fields.len() == 1 && required.len() == 1).then(|| required[0].as_str())?
 }
 
-/// A form in a list of the allowed ones: the texts it can be, `{"name": …}`, or what kind of value.
-fn label(form: &Value) -> String {
+/// A form in a list of the allowed ones: the texts it can be, `{"name": …}`, what kind of value, or
+/// the forms it is itself a choice between.
+fn label(root: &Value, form: &Value) -> String {
+    for choice in ["oneOf", "anyOf"] {
+        if let Some(Value::Array(forms)) = form.get(choice) {
+            let labels = forms.iter().map(|form| label(root, resolve(root, form)));
+            return labels.collect::<Vec<_>>().join(", ");
+        }
+    }
     if let Some(only) = form.get("const") {
         return only.to_string();
     }

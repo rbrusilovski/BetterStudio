@@ -158,6 +158,8 @@ pub struct ToolRun<'a> {
     files: Vec<CheckedFile>,
     warnings: RefCell<Vec<Warning>>,
     reused: Cell<bool>,
+    /// Whether every program it ran so far was seen to be gone.
+    all_gone: Cell<bool>,
 }
 
 impl ToolRun<'_> {
@@ -202,13 +204,15 @@ impl ToolRun<'_> {
             return Ok(());
         }
         let seconds = self.info.time_seconds;
+        let all_gone = self.all_gone.get();
+        let left = if all_gone { "" } else { NOT_SEEN_GONE };
         Err(failure(
             ErrorCode::Timeout,
             format!(
-                "{} wasn't finished at its {seconds} s limit, so it gives no result",
+                "{} wasn't finished at its {seconds} s limit, so it gives no result{left}",
                 self.info.name
             ),
-            json!({ "reason": "time_limit", "limit_seconds": seconds, "all_gone": true }),
+            json!({ "reason": "time_limit", "limit_seconds": seconds, "all_gone": all_gone }),
         ))
     }
 
@@ -252,7 +256,9 @@ impl ToolRun<'_> {
                 json!({ "reason": reason }),
             )
         })?;
-        let all_gone = finished.all_gone;
+        // What an earlier program of this run left behind counts too.
+        let all_gone = self.all_gone.get() && finished.all_gone;
+        self.all_gone.set(all_gone);
         let left = if all_gone { "" } else { NOT_SEEN_GONE };
         let stderr = String::from_utf8_lossy(&finished.stderr);
         let broke = |reason: &str, what: String| {
@@ -265,18 +271,10 @@ impl ToolRun<'_> {
             )
         };
         match finished.ended {
-            Ended::Exited(status) if status.success() => {
-                if !all_gone {
-                    self.warn_first(
-                        "The program this tool ran, or one it started, may still be running: the \
-                         computer didn't confirm in time that it is gone.",
-                    );
-                }
-                Ok(ProgramOutput {
-                    stdout: finished.stdout,
-                    stderr: finished.stderr,
-                })
-            }
+            Ended::Exited(status) if status.success() => Ok(ProgramOutput {
+                stdout: finished.stdout,
+                stderr: finished.stderr,
+            }),
             Ended::Exited(status) => {
                 // The end of its words goes in the message too: some agents see only that.
                 let words = one_line(stderr.trim());
@@ -304,7 +302,8 @@ impl ToolRun<'_> {
     }
 }
 
-const NOT_SEEN_GONE: &str = ", but the computer didn't confirm in time that all of it is gone";
+const NOT_SEEN_GONE: &str =
+    "; the computer didn't confirm in time that everything it started is gone";
 
 fn warning(message: &str) -> Warning {
     Warning {
@@ -322,13 +321,14 @@ fn last(text: &str, most: usize) -> String {
 
 /// The error of a run whose program was stopped at the time limit.
 fn timed_out(name: &str, seconds: u32, all_gone: bool) -> OperationError {
-    let left = if all_gone { "" } else { NOT_SEEN_GONE };
+    let left = if all_gone {
+        ", with everything it started"
+    } else {
+        NOT_SEEN_GONE
+    };
     failure(
         ErrorCode::Timeout,
-        format!(
-            "{name} wasn't finished at its {seconds} s limit, so it was stopped, with everything \
-             it started{left}"
-        ),
+        format!("{name} wasn't finished at its {seconds} s limit, so it was stopped{left}"),
         json!({ "reason": "time_limit", "limit_seconds": seconds, "all_gone": all_gone }),
     )
 }
@@ -610,6 +610,7 @@ impl<T: Tool> Handler for ToolHandler<T> {
             files,
             warnings: RefCell::default(),
             reused: Cell::default(),
+            all_gone: Cell::new(true),
         };
         let mut outcome = Outcome::empty();
         if ctx.dry_run() {
@@ -617,6 +618,12 @@ impl<T: Tool> Handler for ToolHandler<T> {
         } else {
             let _place = self.runs.take()?;
             let answer = crate::deadline::within(ends, || self.tool.run(&run, input));
+            if !run.all_gone.get() {
+                run.warn_first(
+                    "A program this tool ran, or one it started, may still be running: the \
+                     computer didn't confirm in time that everything is gone.",
+                );
+            }
             match answer.and_then(|answer| run.check_time().map(|()| answer)) {
                 Ok(answer) => {
                     let warnings = run.warnings.borrow();

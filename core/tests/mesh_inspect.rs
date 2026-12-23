@@ -437,7 +437,7 @@ fn a_file_that_changes_while_it_is_read_gives_no_answer() {
         world.write("a.blend", [&file[..], &vec![b' '; n]].concat());
         assert!(!world.reused(&input), "nothing was kept");
         assert!(world.reused(&input));
-        world.write("a.blend", &[&file[..], b"another"].concat());
+        world.write("a.blend", [&file[..], b"another"].concat());
     }
 }
 

@@ -378,6 +378,31 @@ fn a_program_that_leaves_its_group_is_reported() {
     assert_eq!(whole["output"]["answer"]["said"], "whole", "{whole}");
     let first = whole["warnings"][0]["message"].as_str().unwrap();
     assert!(first.contains("may still be running"), "{whole}");
+
+    // The same program, and then the tool itself works past its limit.
+    let late = world.run(&json!({ "mode": "escape_quietly", "seconds": 4 }));
+    let late = late.json();
+    assert_eq!(ending(&late), "timed out", "{late}");
+    assert_eq!(late["errors"][0]["details"]["all_gone"], false, "{late}");
+
+    // The same program, and then another, which leaves nothing behind itself.
+    for (mode, ends) in [("hang", "timed out"), ("crash", "broke")] {
+        let run = world.run(&json!({ "first": "escape_quietly", "mode": mode }));
+        let run = run.json();
+        assert_eq!(ending(&run), ends, "{run}");
+        let error = &run["errors"][0];
+        assert_eq!(error["details"]["all_gone"], false, "{run}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("didn't confirm"), "{run}");
+        assert!(!message.contains("with everything it started"), "{run}");
+    }
+    let after = world.run(&json!({ "first": "escape_quietly", "mode": "say", "letters": 1 }));
+    let after = after.json();
+    assert_eq!(ending(&after), "finished", "{after}");
+    let warnings = after["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{after}");
+    let first = warnings[0]["message"].as_str().unwrap();
+    assert!(first.contains("may still be running"), "{after}");
 }
 
 /// A front door refuses some runs itself, in its own shape. Run again, they are refused again, so

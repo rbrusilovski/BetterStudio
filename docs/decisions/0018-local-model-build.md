@@ -1,6 +1,6 @@
 # 0018. Building a model locally in Studio
 
-- **Status:** proposed
+- **Status:** accepted (by Rik, 2026-12-23, on the macOS trial; Windows trial still to run)
 - **Date:** 2026-12-22
 - **Proposed by:** Rik's agent
 - **Roadmap IDs:** 2E (shapes 3B, 3C, 3E and 3G)
