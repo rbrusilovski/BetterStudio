@@ -1,0 +1,245 @@
+//! What a good package reads as, and what makes no difference to it.
+
+mod support;
+
+use std::fs;
+use std::path::Path;
+
+use betterstudio_skill_package::{Package, PartKind, Stage, tokens};
+use support::{Copy, fixtures, operation, operations};
+
+fn sums() -> Vec<(String, String)> {
+    let sums = fs::read_to_string(fixtures().join("SHA256SUMS")).unwrap();
+    let pair = |line: &str| {
+        let (sum, name) = line.split_once("  ").unwrap();
+        (name.to_owned(), sum.to_owned())
+    };
+    sums.lines().map(pair).collect()
+}
+
+#[test]
+fn the_fixtures_are_good_and_have_the_checksums_sha256sum_gives() {
+    assert_eq!(sums().len(), 2);
+    for (name, sum) in sums() {
+        let package = Package::read_folder(&fixtures().join(&name)).unwrap();
+        assert_eq!(package.manifest().id.as_str(), name);
+        assert_eq!(package.checksum(), sum, "{name}");
+        assert_eq!(package.check(&operations()), Ok(vec![]), "{name}");
+    }
+}
+
+/// The record's own example: its checksum list, checksum and token counts were made without this
+/// code.
+#[test]
+fn the_records_example_is_good() {
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/survey/2B-skill-format/example");
+    let package = Package::read_folder(&example.join("mesh-check")).unwrap();
+    let list = fs::read_to_string(example.join("mesh-check.sha256")).unwrap();
+    assert_eq!(package.checksum_list(), list);
+    let tokens = |path| tokens::count(package.text(path).unwrap());
+    assert_eq!(tokens("SKILL.md"), 507);
+    assert_eq!(tokens("knowledge/mesh-faults.md"), 456);
+    assert_eq!(tokens("workflows/fix-and-recheck.md"), 293);
+
+    assert_eq!(package.check(&operations()), Ok(vec![]));
+    // A BetterStudio without `mesh.inspect` says so and doesn't refuse.
+    let notes = package.check(&[]).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].field.as_deref(), Some("tools[0].name"));
+}
+
+#[test]
+fn every_field_is_read() {
+    let package = Package::read_folder(&fixtures().join("full-fixture")).unwrap();
+    let m = package.manifest();
+    assert_eq!(m.version.to_string(), "1.4.0");
+    assert_eq!(m.status, Stage::Preview);
+    assert_eq!(m.tags, ["fixture", "test-only", "3d"]);
+    assert_eq!(
+        (&m.requires[..], &m.optional[..]),
+        (&["blender".into()][..], &["studio".into()][..])
+    );
+    assert_eq!(m.changes, ["saved_answers"]);
+    assert_eq!(m.conflicts[0].as_str(), "other-fixture");
+    assert_eq!(m.mentions[0].as_str(), "studio.read");
+    assert_eq!(
+        m.tools[0]
+            .versions
+            .iter()
+            .map(|v| v.get())
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert!(!m.tools[0].optional && m.tools[1].optional);
+    let needed = &m.skills[0];
+    assert_eq!(
+        (
+            needed.id.as_str(),
+            needed.from.to_string(),
+            needed.below.to_string(),
+            needed.optional
+        ),
+        ("small-fixture", "0.1.0".into(), "0.2.0".into(), true)
+    );
+    assert_eq!(m.parts.len(), 7);
+    assert_eq!(m.parts[6].kind, PartKind::Notice);
+    assert_eq!(m.parts[6].sources, [package.sources()[0].id.clone()]);
+    assert_eq!(
+        package.sources()[0].notice.as_deref(),
+        Some("notices/made-up.txt")
+    );
+    assert_eq!(package.files().len(), 9);
+}
+
+/// Git on Windows can check every file out with CRLF. That mustn't look like a change, but in an
+/// installed copy it is one.
+#[test]
+fn windows_line_endings_make_no_difference_in_a_folder_only() {
+    let good = Copy::new();
+    let copy = Copy::new();
+    for (path, text) in good.read().unwrap().files() {
+        copy.write(path, text.replace('\n', "\r\n"));
+    }
+    let windows = copy.read().unwrap();
+    assert_eq!(windows.checksum(), good.read().unwrap().checksum());
+    assert_eq!(
+        windows.text("SKILL.md"),
+        good.read().unwrap().text("SKILL.md")
+    );
+
+    let refused = Package::read_copy(&copy.path()).unwrap_err();
+    assert!(refused.to_string().contains("carriage return"), "{refused}");
+    let installed = Package::read_copy(&good.path()).unwrap();
+    assert_eq!(installed.checksum(), windows.checksum());
+}
+
+#[test]
+fn any_change_gives_another_checksum() {
+    let before = Copy::new().read().unwrap().checksum();
+    let changed = |change: &dyn Fn(&Copy)| {
+        let copy = Copy::new();
+        change(&copy);
+        assert_ne!(copy.read().unwrap().checksum(), before);
+    };
+    changed(&|c| {
+        c.edit("SKILL.md", "Read", "read");
+    });
+    changed(&|c| {
+        c.add("knowledge/facts.csv", "\n");
+    });
+    changed(&|c| {
+        c.add("skill.toml", "# A comment counts.\n");
+    });
+    changed(&|c| {
+        c.edit("licenses.json", "  ", " ");
+    });
+    // The same text under another name.
+    changed(&|c| {
+        c.write("knowledge/other.csv", c.text("knowledge/facts.csv"));
+        c.remove("knowledge/facts.csv")
+            .edit("skill.toml", "facts.csv", "other.csv");
+    });
+}
+
+#[test]
+fn empty_folders_are_ignored() {
+    let copy = Copy::new();
+    for path in ["empty/in/empty", ".Odd Name"] {
+        fs::create_dir_all(copy.path().join(path)).unwrap();
+    }
+    assert_eq!(
+        copy.read().unwrap().checksum(),
+        Copy::new().read().unwrap().checksum()
+    );
+}
+
+#[test]
+fn the_limits_themselves_are_allowed() {
+    let copy = Copy::new();
+    // `x` and a space, over and over: 3 words and 3 spaces are 4 tokens.
+    let text = |tokens: usize| "x x x ".repeat(tokens / 4) + &".".repeat(tokens % 4);
+    let page = copy.text("SKILL.md");
+    let page = page.clone() + &".".repeat(1700 - tokens::count(&page));
+    copy.write("SKILL.md", page);
+    copy.write("workflows/one.md", text(1500));
+    // The longest part there can be: every word as cheap as a word gets.
+    let longest = format!("X{}", "x".repeat(7499));
+    assert_eq!(tokens::count(&longest), 2500);
+    copy.write("knowledge/facts.csv", &longest);
+    // And one with Windows line endings, which takes twice the room until they are read as plain.
+    copy.write("examples/hello.luau", "\r\n".repeat(2500));
+    let use_when = text(40);
+    copy.edit("skill.toml", "Only in BetterStudio's own tests.", &use_when);
+    assert_eq!(copy.check(), Ok(vec![]));
+
+    copy.add("workflows/one.md", ".").add("SKILL.md", ".");
+    copy.edit("skill.toml", &use_when, &(use_when.clone() + "."));
+    assert_eq!(copy.check().unwrap_err().findings.len(), 3);
+}
+
+#[test]
+fn a_hundred_files_are_allowed() {
+    let copy = Copy::new();
+    let mut parts = String::new();
+    for n in copy.read().unwrap().files().len()..100 {
+        copy.write(&format!("many/{n}.md"), "Text.\n");
+        parts += &format!(
+            "[[parts]]\npath = \"many/{n}.md\"\nkind = \"example\"\nsummary = \"One.\"\nsources = []\n"
+        );
+    }
+    copy.add("skill.toml", &parts);
+    assert_eq!(copy.read().unwrap().files().len(), 100);
+
+    copy.write("many/100.md", "Text.\n");
+    let refused = copy.read().unwrap_err().to_string();
+    assert_eq!(refused, "the package has more than 100 files");
+}
+
+/// What is only reported: the skill can still be right on another BetterStudio.
+#[test]
+fn notes_dont_refuse() {
+    let note = |copy: &Copy, operations: &[_], field: &str, says: &str| {
+        let notes = copy.read().unwrap().check(operations).unwrap();
+        let hit = |n: &&_| {
+            let n: &betterstudio_skill_package::Finding = n;
+            n.field.as_deref() == Some(field) && n.message.contains(says)
+        };
+        assert!(notes.iter().any(|n| hit(&n)), "{field}, {says}: {notes:?}");
+    };
+    let copy = Copy::new();
+    note(
+        &copy,
+        &[],
+        "tools[0].name",
+        "isn't an operation this BetterStudio has",
+    );
+    note(
+        &copy,
+        &[],
+        "mentions[0]",
+        "isn't an operation this BetterStudio has",
+    );
+    // Only a version it wasn't tested with, whatever that one needs.
+    let newer = [operation("mesh.inspect", 3, Some((&["other"], &[])))];
+    note(
+        &copy,
+        &newer,
+        "tools[0].name",
+        "only in versions that aren't in `versions`",
+    );
+    copy.edit("SKILL.md", "`studio.read`", "that");
+    note(
+        &copy,
+        &operations(),
+        "mentions[0]",
+        "isn't named in any part",
+    );
+    copy.edit("SKILL.md", "`knowledge/facts.csv`", "the facts");
+    note(
+        &copy,
+        &operations(),
+        "parts[2].path",
+        "isn't named in `SKILL.md`",
+    );
+}

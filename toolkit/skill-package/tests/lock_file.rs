@@ -1,0 +1,232 @@
+//! Reading a lock file, all or nothing.
+
+mod support;
+
+use std::fs;
+
+use betterstudio_skill_package::{
+    LOCK_FILE, LockFile, MOST_LOCK_BYTES, Origin, Package, Reason, SkillId,
+};
+use support::{Copy, SECRET, fixtures};
+
+fn good() -> String {
+    fs::read_to_string(fixtures().join(LOCK_FILE)).unwrap()
+}
+
+#[test]
+fn a_good_lock_file_names_the_fixtures() {
+    // Git on Windows can check it out with CRLF.
+    for text in [good(), good().replace('\n', "\r\n")] {
+        let lock = LockFile::parse(text.as_bytes()).unwrap();
+        assert_eq!(lock.skills.len(), 2);
+        for (id, locked) in &lock.skills {
+            let package = Package::read_copy(&fixtures().join(id.as_str())).unwrap();
+            locked.current.check(id, &package).unwrap();
+        }
+        let id = |id| SkillId::parse(id).unwrap();
+        let (full, small) = (
+            &lock.skills[&id("full-fixture")],
+            &lock.skills[&id("small-fixture")],
+        );
+        assert_eq!(
+            (full.current.from, small.current.from),
+            (Origin::Folder, Origin::Betterstudio)
+        );
+        assert_eq!(full.previous.as_ref().unwrap().version.to_string(), "1.3.0");
+        assert_eq!(small.previous, None);
+    }
+}
+
+#[test]
+fn the_records_example_is_good() {
+    let example =
+        include_str!("../../../docs/survey/2B-skill-format/example/betterstudio.lock.json");
+    let lock = LockFile::parse(example.as_bytes()).unwrap();
+    assert_eq!(lock.skills.keys().next().unwrap().as_str(), "mesh-check");
+}
+
+#[test]
+fn no_skills_and_skills_out_of_order_are_fine() {
+    let none = LockFile::parse(br#"{"format_version":1,"skills":{}}"#).unwrap();
+    assert_eq!(none, LockFile::default());
+    let text = good().replace("full-fixture", "z-fixture");
+    assert_eq!(LockFile::parse(text.as_bytes()).unwrap().skills.len(), 2);
+}
+
+/// Refuses the good file with one change, and returns what it said.
+fn refuse(from: &str, to: &str) -> String {
+    let text = good();
+    assert!(text.contains(from), "{from:?}");
+    let refused = LockFile::parse(text.replacen(from, to, 1).as_bytes());
+    let refused = match refused {
+        Err(refused) => refused,
+        Ok(_) => panic!("{from:?} to {to:?} wasn't refused"),
+    };
+    assert_eq!(refused.findings[0].file.as_deref(), Some(LOCK_FILE));
+    let shown = refused.to_string();
+    assert!(!shown.contains(SECRET), "repeats a value: {shown}");
+    shown
+}
+
+#[test]
+fn a_wrong_value_refuses_the_whole_file_without_repeating_it() {
+    let sha = "beb392900a9c7939d4ebe4473005226a4fb0d42ffd8fb140630165148476a17f";
+    let upper = sha.to_uppercase();
+    for (from, to, says) in [
+        ("\"full-fixture\"", "\"../zqx\"", "`skills`: entry 0"),
+        ("\"small-fixture\"", "\"Zqx\"", "`skills`: entry 1"),
+        ("\"small-fixture\"", "\"con\"", "`skills`: entry 1"),
+        (
+            "\"1.4.0\"",
+            "\"../zqx\"",
+            "`skills.full-fixture.version`: must be",
+        ),
+        ("\"1.4.0\"", "1", "`skills.full-fixture.version`: must be"),
+        (
+            "\"1.3.0\"",
+            "\"zqx\"",
+            "`skills.full-fixture.previous.version`: must be",
+        ),
+        (sha, "zqx", "`skills.full-fixture.sha256`: must be"),
+        (sha, &upper, "`skills.full-fixture.sha256`: must be"),
+        (sha, &sha[1..], "`skills.full-fixture.sha256`: must be"),
+        (
+            "\"folder\"",
+            "\"zqx\"",
+            "`skills.full-fixture.from`: must be",
+        ),
+        (
+            "\"betterstudio\"",
+            "\"BetterStudio\"",
+            "`skills.small-fixture.from`: must be",
+        ),
+        (
+            "\"from\": \"folder\",",
+            "\"from\": \"folder\", \"zqx\": 1,",
+            "`skills.full-fixture`: has a field",
+        ),
+        (
+            "\"version\": \"1.3.0\"",
+            "\"zqx\": 1, \"version\": \"1.3.0\"",
+            "`skills.full-fixture.previous`: has a field",
+        ),
+        ("\"skills\"", "\"zqx\": 1, \"skills\"", "json: has a field"),
+        (
+            "\"version\": \"1.4.0\",",
+            "",
+            "`skills.full-fixture.version`: is missing",
+        ),
+        (
+            "\"previous\": {",
+            "\"previous\": null, \"zqx\": {",
+            "`skills.full-fixture.previous`: must be a table",
+        ),
+        ("\"skills\"", "\"Skills\"", "`skills`: is missing"),
+        (
+            "1.3.0",
+            "1.4.0",
+            "`skills.full-fixture.previous`: is the same version",
+        ),
+        (
+            "\"format_version\": 1",
+            "\"format_version\": 0",
+            "`format_version`: must be 1",
+        ),
+    ] {
+        let shown = refuse(from, to);
+        assert!(shown.contains(says), "{says}: {shown}");
+    }
+}
+
+#[test]
+fn a_name_given_twice_refuses_the_whole_file() {
+    for (from, to) in [
+        ("small-fixture", "full-fixture"),
+        // Spelled differently, but the same once read.
+        ("small-fixture", "\\u0066ull-fixture"),
+        ("\"version\"", "\"version\": \"0.0.1\", \"version\""),
+        ("\"skills\"", "\"skills\": {}, \"skills\""),
+    ] {
+        let shown = refuse(from, to);
+        assert!(shown.contains("gives the same name twice"), "{shown}");
+    }
+}
+
+#[test]
+fn a_file_git_didnt_finish_merging() {
+    let skill = "    \"small-fixture\"";
+    let shown = refuse(
+        skill,
+        &format!("<<<<<<< HEAD\n=======\n>>>>>>> zqx\n{skill}"),
+    );
+    assert!(
+        shown.starts_with("betterstudio.lock.json, line 14: has Git's conflict marks"),
+        "{shown}"
+    );
+    // With only the middle mark left it is still no JSON.
+    assert!(refuse(skill, &format!("=======\n{skill}")).contains("isn't valid JSON"));
+}
+
+#[test]
+fn a_newer_format_is_called_newer() {
+    let text = good().replace(
+        "\"format_version\": 1",
+        "\"format_version\": 2, \"new\": []",
+    );
+    let refused = LockFile::parse(text.as_bytes()).unwrap_err();
+    assert_eq!(refused.reason, Reason::NewerFormat);
+    assert!(refused.to_string().contains("update BetterStudio"));
+}
+
+#[test]
+fn what_isnt_a_lock_file() {
+    let refuse = |bytes: &[u8]| LockFile::parse(bytes).unwrap_err().to_string();
+    assert!(refuse(b"").contains("isn't valid JSON"));
+    assert!(refuse(b"[]").contains("must be a table"));
+    assert!(refuse(b"\xff").contains("isn't UTF-8"));
+    assert!(refuse(&good().as_bytes()[..100]).contains("isn't valid JSON"));
+    assert!(refuse((good() + "{}").as_bytes()).contains("isn't valid JSON"));
+    assert!(refuse(&vec![b'['; 100_000]).contains("isn't valid JSON"));
+    assert!(refuse(&vec![b' '; MOST_LOCK_BYTES + 1]).contains("is over"));
+}
+
+#[test]
+fn a_package_that_isnt_the_locked_one() {
+    let lock = LockFile::parse(good().as_bytes()).unwrap();
+    let id = SkillId::parse("full-fixture").unwrap();
+    let pin = &lock.skills[&id].current;
+    let refuse = |change: &dyn Fn(&Copy), says: &str| {
+        let copy = Copy::new();
+        change(&copy);
+        let package = Package::read_copy(&copy.path()).unwrap();
+        let shown = pin.check(&id, &package).unwrap_err().to_string();
+        assert!(shown.contains(says), "{shown}");
+    };
+    refuse(
+        &|c| {
+            c.add("SKILL.md", " ");
+        },
+        "checksum isn't the expected one",
+    );
+    refuse(
+        &|c| {
+            c.edit("skill.toml", "1.4.0", "1.4.1");
+        },
+        "`version`: isn't the version",
+    );
+    refuse(
+        &|c| {
+            c.edit("skill.toml", "full-fixture", "zqx-fixture");
+        },
+        "`id`: isn't the ID",
+    );
+    // A lock file that gives the right checksum under another name.
+    let package = Copy::new().read().unwrap();
+    let other = SkillId::parse("other-fixture").unwrap();
+    assert!(
+        pin.check(&other, &package)
+            .unwrap_err()
+            .to_string()
+            .contains("`id`")
+    );
+}

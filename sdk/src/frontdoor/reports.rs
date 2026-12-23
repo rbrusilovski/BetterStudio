@@ -33,7 +33,9 @@ pub struct ErrorBody {
     /// More for programs, when there is any. The MCP server puts a readback here after a change
     /// whose daemon restarted while it ran: `{"readback": <the read's result envelope, or its
     /// error>}` (decision 0010 rule 19). Never script text unless the read was
-    /// `sync.read_script`.
+    /// `sync.read_script`. `skills check` puts what it found here: `{"reason", "findings": [{"file"?,
+    /// "line"?, "field"?, "message"}], "more"}`, where `reason` is `broken`, `newer_format` or
+    /// `unreadable`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<serde_json::Value>,
 }
@@ -166,6 +168,52 @@ pub struct SyncMapReport {
     /// Things the person should check, such as a `dir` whose last part isn't the Studio
     /// instance's name, or a folder that doesn't exist yet.
     pub warnings: Vec<String>,
+}
+
+/// What `betterstudio skills check --json` prints for a good package (roadmap 2B, decision 0019). It
+/// holds none of the package's own text but its ID, version and paths, because no person has
+/// approved the package.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SkillCheckReport {
+    /// The skill's ID.
+    pub id: String,
+    /// Its version.
+    pub version: String,
+    /// The package's checksum, as a lock file has it.
+    pub sha256: String,
+    /// Its parts, in the order of `skill.toml`.
+    pub parts: Vec<SkillPartReport>,
+    /// What is worth knowing but no reason to refuse it.
+    pub notes: Vec<SkillNote>,
+}
+
+/// One part of a checked skill package.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SkillPartReport {
+    /// Its path in the package.
+    pub path: String,
+    /// Its kind, such as `workflow`.
+    pub kind: String,
+    /// About how many tokens it is. The estimate can be too low (0019 rule 8).
+    pub tokens: usize,
+    /// The most a part of its kind may have.
+    pub most_tokens: usize,
+}
+
+/// One thing `skills check` noticed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SkillNote {
+    /// The file it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The line, from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    /// The field, such as `tools[0].name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    /// What was noticed.
+    pub message: String,
 }
 
 /// Which `betterstudio daemon` command printed a [`DaemonReport`].

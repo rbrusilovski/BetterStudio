@@ -1,0 +1,18 @@
+[package]
+name = "betterstudio-skill-package"
+version = "0.0.0"
+description = "Reads and checks skill packages and the project's lock file (roadmap 2B, decision 0019)."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Error codes, operation names and the one SHA-256 helper.
+betterstudio-protocol = { path = "../../sdk/protocol" }
+serde.workspace = true
+serde_json.workspace = true
+# `skill.toml`, with the line of each value.
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

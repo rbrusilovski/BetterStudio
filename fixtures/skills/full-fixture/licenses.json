@@ -1,0 +1,13 @@
+{
+  "format_version": 1,
+  "sources": [
+    {
+      "id": "made-up-source",
+      "title": "A made-up source",
+      "link": "https://example.com/made-up",
+      "license": "MIT",
+      "credit": "Based on \"A made-up source\" (https://example.com/made-up), MIT. Changed by BetterStudio.",
+      "notice": "notices/made-up.txt"
+    }
+  ]
+}

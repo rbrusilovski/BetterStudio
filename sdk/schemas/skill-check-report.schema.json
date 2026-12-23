@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SkillCheckReport",
+  "description": "What `betterstudio skills check --json` prints for a good package (roadmap 2B, decision 0019). It\nholds none of the package's own text but its ID, version and paths, because no person has\napproved the package.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "description": "The skill's ID.",
+      "type": "string"
+    },
+    "notes": {
+      "description": "What is worth knowing but no reason to refuse it.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SkillNote"
+      }
+    },
+    "parts": {
+      "description": "Its parts, in the order of `skill.toml`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SkillPartReport"
+      }
+    },
+    "sha256": {
+      "description": "The package's checksum, as a lock file has it.",
+      "type": "string"
+    },
+    "version": {
+      "description": "Its version.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "sha256",
+    "parts",
+    "notes"
+  ],
+  "$defs": {
+    "SkillNote": {
+      "description": "One thing `skills check` noticed.",
+      "type": "object",
+      "properties": {
+        "field": {
+          "description": "The field, such as `tools[0].name`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file": {
+          "description": "The file it is about.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "The line, from 1.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        },
+        "message": {
+          "description": "What was noticed.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ]
+    },
+    "SkillPartReport": {
+      "description": "One part of a checked skill package.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "Its kind, such as `workflow`.",
+          "type": "string"
+        },
+        "most_tokens": {
+          "description": "The most a part of its kind may have.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "path": {
+          "description": "Its path in the package.",
+          "type": "string"
+        },
+        "tokens": {
+          "description": "About how many tokens it is. The estimate can be too low (0019 rule 8).",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "path",
+        "kind",
+        "tokens",
+        "most_tokens"
+      ]
+    }
+  }
+}

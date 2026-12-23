@@ -1,6 +1,6 @@
 # 2B · The skill format in full
 
-For [decision 0019](../../decisions/0019-skill-package-and-lock.md). The fields, limits and names here are part of it. The measurements are why some of them are what they are.
+For [decision 0019](../../decisions/0019-skill-package-and-lock.md). The fields, limits and names here are part of it. The measurements are why some of them are what they are. What this page left open and the code had to settle is under [Filled in with the code](#filled-in-with-the-code), which counts as much as the rest.
 
 [`example/`](example/) is a project's side of one skill. It is written as if the skill came with BetterStudio. It doesn't: `mesh.inspect` isn't merged yet, and nobody has run this skill.
 
@@ -96,6 +96,31 @@ The entry page has six headings, from spec §13.4: When to use, When not to use,
   "credit": "Based on \"<title>\" (<link>) by Roblox Corporation, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changed by BetterStudio. Not endorsed by Roblox."
 }
 ```
+
+## Filled in with the code
+
+Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-package/README.md), pull request 2 of 2B. The page didn't say these things. None changes a rule of 0019.
+
+**In a package**
+
+- **No message repeats a value.** The checker names the file, the line, the field and, for a character that isn't allowed, its code. It gives a file's path, a skill's ID and version, and the names of BetterStudio's own operations, needs and changes. Rule 6 keeps every other text of a package nobody approved away from an agent, and an error message is a way to reach one.
+- **Hidden characters are refused in comments too.** The rule on characters also covers the text of `skill.toml` and `licenses.json` as it stands, apart from the line feeds and tabs that lay it out. This is stricter than "the values as they are read": a comment could otherwise mislead the person who reads the file.
+- **The entry page's six headings** are each there once, written `## When to use` and so on, in the order above. Other headings are fine.
+- **Refused as contradictions:** an entry that repeats an earlier one of its list, blank text, a tool without a version, a need in both `requires` and `optional`, a `below` that isn't later than `from`, and a skill that needs itself, conflicts with itself or conflicts with one it needs.
+- **An optional tool's needs** must be in `requires` or `optional`.
+- **A tool this BetterStudio has only in versions the skill doesn't list** is reported, not refused. Its needs and changes can't be checked then. Also only reported: a name in `mentions` that no part has, and a part that `SKILL.md` doesn't name.
+- **A tag** has at most 40 characters.
+- **`notice`** in `licenses.json` is the path of a part whose kind is `notice`.
+- **`skill.toml` is TOML 1.1.** The 64 KB are counted after CRLF is read as LF. Looking through the folder stops at 1,000 folders, empty ones included.
+- **Only for a version that is new to the lock file:** the token limits, the six headings, and everything about operations and tools. The rest is the form, which every read checks.
+
+**In the lock file**
+
+- Skills out of alphabetical order are accepted, because a merge done by hand can leave them so. BetterStudio writes them in order.
+- It is at most 1 MB (1,048,576 bytes).
+- A `previous` with the current version and another checksum is refused, like any ID and version with two checksums.
+
+**`skills check <folder>`** exits 0 for a good package and 2 for a refused one. It needs no daemon and no project, and with `--json` prints [`skill-check-report`](../../../sdk/schemas/skill-check-report.schema.json) or the usual error with the findings in `details`.
 
 ## `betterstudio.lock.json`
 

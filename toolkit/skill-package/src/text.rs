@@ -1,0 +1,109 @@
+//! Which characters a package may hold (the format page, "Characters").
+
+use crate::finding::Findings;
+use crate::unicode::REFUSED;
+
+/// Whether nothing in a package may hold `c`, not counting line feeds and tabs where they lay a
+/// text out.
+pub(crate) fn is_refused(c: char) -> bool {
+    let c = u32::from(c);
+    let after = REFUSED.partition_point(|&(first, _)| first <= c);
+    after > 0 && c <= REFUSED[after - 1].1
+}
+
+/// What a message says about a character that isn't allowed.
+pub(crate) fn describe(c: char) -> String {
+    let hint = match c {
+        '\t' => " (a tab)",
+        '\n' => " (a line feed)",
+        '\r' => " (a carriage return)",
+        '\u{1b}' => " (a terminal escape)",
+        '\u{a0}' => " (a space that never breaks, often copied from a web page)",
+        '\u{200d}' => " (the invisible joiner in some emoji)",
+        '\u{fe0e}' | '\u{fe0f}' => " (the invisible second half of some emoji)",
+        '\u{feff}' => " (a byte order mark)",
+        '\u{2800}' => " (it looks blank)",
+        _ => "",
+    };
+    format!("U+{:04X}{hint}", u32::from(c))
+}
+
+/// Checks a text that may be laid out with line feeds and tabs. Names the first character that
+/// isn't allowed, with its line, and says how many more there are.
+pub(crate) fn check_laid_out(path: &str, text: &str, found: &mut Findings) {
+    let mut bad = text
+        .char_indices()
+        .filter(|&(_, c)| c != '\n' && c != '\t' && is_refused(c));
+    let Some((at, c)) = bad.next() else {
+        return;
+    };
+    let more = match bad.count() {
+        0 => String::new(),
+        more => format!(", and {more} more like it"),
+    };
+    let what = describe(c);
+    let line = line_at(text, at);
+    found.line(
+        path,
+        line,
+        format!("has the character {what}, which isn't allowed{more}"),
+    );
+}
+
+/// The line, from 1, that byte `at` of `text` is on.
+pub(crate) fn line_at(text: &str, at: usize) -> usize {
+    let before = &text.as_bytes()[..at.min(text.len())];
+    1 + before.iter().filter(|&&b| b == b'\n').count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_is_in_order_and_doesnt_overlap() {
+        assert!(REFUSED.iter().all(|(first, last)| first <= last));
+        assert!(REFUSED.windows(2).all(|w| w[0].1 < w[1].0));
+    }
+
+    #[test]
+    fn one_character_of_every_kind_the_page_names() {
+        for (kind, c) in [
+            ("control", '\u{0}'),
+            ("control", '\u{1b}'),
+            ("control", '\u{7f}'),
+            ("control", '\u{85}'),
+            ("format", '\u{ad}'),
+            ("format", '\u{202e}'),
+            ("format", '\u{feff}'),
+            ("format", '\u{e0041}'),
+            ("private use", '\u{e000}'),
+            ("private use", '\u{10fffd}'),
+            ("unassigned", '\u{378}'),
+            ("unassigned", '\u{ffff}'),
+            // Assigned only in Unicode 16.
+            ("unassigned", '\u{1c89}'),
+            ("line separator", '\u{2028}'),
+            ("paragraph separator", '\u{2029}'),
+            ("default ignorable", '\u{34f}'),
+            ("default ignorable", '\u{115f}'),
+            ("default ignorable", '\u{3164}'),
+            ("variation selector", '\u{fe0f}'),
+            ("variation selector", '\u{e0100}'),
+            ("looks blank", '\u{2800}'),
+            ("space", '\u{a0}'),
+            ("space", '\u{3000}'),
+        ] {
+            assert!(is_refused(c), "{kind} U+{:04X}", u32::from(c));
+        }
+    }
+
+    #[test]
+    fn ordinary_text_is_allowed() {
+        for c in " azAZ09~!é–“”…→✓检אبไ😀\u{301}\u{2801}".chars() {
+            assert!(!is_refused(c), "U+{:04X}", u32::from(c));
+        }
+        // New in Unicode 15.1.
+        assert!(!is_refused('\u{2ffc}'));
+    }
+}

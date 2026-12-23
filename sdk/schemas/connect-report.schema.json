@@ -120,7 +120,7 @@
           "$ref": "#/$defs/ErrorCode"
         },
         "details": {
-          "description": "More for programs, when there is any. The MCP server puts a readback here after a change\nwhose daemon restarted while it ran: `{\"readback\": <the read's result envelope, or its\nerror>}` (decision 0010 rule 19). Never script text unless the read was\n`sync.read_script`."
+          "description": "More for programs, when there is any. The MCP server puts a readback here after a change\nwhose daemon restarted while it ran: `{\"readback\": <the read's result envelope, or its\nerror>}` (decision 0010 rule 19). Never script text unless the read was\n`sync.read_script`. `skills check` puts what it found here: `{\"reason\", \"findings\": [{\"file\"?,\n\"line\"?, \"field\"?, \"message\"}], \"more\"}`, where `reason` is `broken`, `newer_format` or\n`unreadable`."
         },
         "message": {
           "description": "What happened and what to do next, for people.",

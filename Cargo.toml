@@ -1,6 +1,6 @@
 # Cargo workspace for BetterStudio's Rust code (decisions 0003 and 0004).
 [workspace]
-members = ["core", "sdk", "sdk/cli", "sdk/protocol", "adapters/studio", "adapters/filesystem", "toolkit", "toolkit/model-file", "verification"]
+members = ["core", "sdk", "sdk/cli", "sdk/protocol", "adapters/studio", "adapters/filesystem", "toolkit", "toolkit/model-file", "toolkit/skill-package", "verification"]
 resolver = "3"
 
 [workspace.package]
@@ -39,6 +39,10 @@ serde_path_to_error = "0.1"
 sha2 = { version = "0.11", default-features = false }
 # Dev-dependency only: throwaway project folders and socket directories in tests (roadmap 1.2).
 tempfile = "3"
+# Reads a skill package's `skill.toml` (decision 0019), with the line of each value. Only
+# `betterstudio-skill-package` uses it. Default features off leaves out writing and serde; the
+# parser brings toml_parser, toml_datetime, serde_spanned and winnow, all MIT OR Apache-2.0 or MIT.
+toml = { version = "1.2", default-features = false, features = ["parse", "std"] }
 # The async runtime (decision 0003 rule 2): the daemon's channel, signals and the SDK's client.
 # Each crate turns on only the features it uses (roadmap 1.2 plan, Conventions).
 tokio = { version = "1", default-features = false }
