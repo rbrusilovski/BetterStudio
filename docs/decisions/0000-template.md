@@ -3,28 +3,28 @@
 - **Status:** proposed | accepted | superseded by NNNN
 - **Date:** YYYY-MM-DD
 - **Proposed by:** Rik, Tay, or Rik's / Tay's agent
-- **Roadmap IDs:** for example 0.4
+- **Roadmap IDs:** for example 2A
 - **Supersedes:** NNNN, or none
 
-## Context
+## Why
 
-What problem or question forced a choice? What constraints apply? Link the spec sections involved.
+What forced a choice, and what limits it.
 
 ## Decision
 
-What we chose, stated plainly enough that an agent can follow it.
+What we chose, plainly enough to follow.
 
-## Options considered
+## What we didn't choose
 
-The alternatives, and why each was not chosen.
+The real alternatives, and why not.
 
-## Consequences
+## What it costs
 
-What this makes easier, what it makes harder, and what would make us revisit it.
+What gets harder, and what would make us change it.
 
 <!--
-How to use this template:
-1. Copy it to docs/decisions/NNNN-short-title.md, using the next free number (0001, 0002, ...).
-2. Leave the status as proposed. Only Rik or Tay change it to accepted.
-3. To replace an accepted decision, write a new one that lists it under Supersedes, then set the old one's status to "superseded by NNNN" in the same PR. Don't delete old decisions.
+Only for choices that would be hard to undo. Two pages at most; put long evidence in a separate file and link it.
+Use the next free number. Only Rik or Tay change the status to accepted.
+To replace an accepted decision, write a new one, name the old one under Supersedes and set the old one's status in the same PR.
+If only some rules change, leave the old one as it is and say in the new one which rules it replaces.
 -->

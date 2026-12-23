@@ -1,7 +1,8 @@
 name: Roadmap IDs
 
-# Reads each pull request for "completes 2.3" / "progresses 2.3" and leaves one
+# Reads each pull request for "completes 1.8" / "progresses 2A" and leaves one
 # comment listing the roadmap items it touches. Free: no API keys, no AI.
+# Phases 0 and 1 use IDs like 1.8. From Phase 2 on, stages use IDs like 2A and FA.
 
 on:
   pull_request:
@@ -28,9 +29,12 @@ jobs:
             const MARK = '<!-- roadmap-ids -->';
             const pr = context.payload.pull_request;
 
-            // Known IDs come from the index in roadmap/ROADMAP.md: lines like "- `2.3` Title (Pivotal)"
+            const ID = '(?:[0-9F]\\.\\d+|[2-9F][A-Z]\\b)';
+
+            // Known IDs come from the index in roadmap/ROADMAP.md: lines like "- `2A` Title (Pivotal)"
             const known = {};
-            for (const m of fs.readFileSync('roadmap/ROADMAP.md', 'utf8').matchAll(/^- `([0-9F]\.\d+)` (.+?) \((Pivotal|Non-pivotal|Optional)\)$/gm)) {
+            const index = new RegExp(`^- \`(${ID})\` (.+?) \\((Pivotal|Non-pivotal|Optional)\\)$`, 'gm');
+            for (const m of fs.readFileSync('roadmap/ROADMAP.md', 'utf8').matchAll(index)) {
               known[m[1]] = { title: m[2], tag: m[3] };
             }
 
@@ -40,20 +44,20 @@ jobs:
             const text = [pr.title, pr.body || '', ...commits.map(c => c.commit.message)].join('\n');
 
             const found = { completes: new Set(), progresses: new Set() };
-            const re = /\b(completes|progresses)\s+((?:[0-9F]\.\d+)(?:\s*(?:,|and)\s*[0-9F]\.\d+)*)/gi;
+            const re = new RegExp(`\\b(completes|progresses)\\s+(${ID}(?:\\s*(?:,\\s*and\\b|,|and\\b)\\s*${ID})*)`, 'gi');
             for (const m of text.matchAll(re)) {
-              for (const id of m[2].match(/[0-9F]\.\d+/g)) found[m[1].toLowerCase()].add(id.toUpperCase());
+              for (const id of m[2].match(new RegExp(ID, 'gi'))) found[m[1].toLowerCase()].add(id.toUpperCase());
             }
             for (const id of found.completes) found.progresses.delete(id);
 
             const line = id => known[id]
               ? `- \`${id}\` ${known[id].title} (${known[id].tag})`
-              : `- \`${id}\` is not a roadmap ID. Check the number in [roadmap/ROADMAP.md](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/blob/main/roadmap/ROADMAP.md).`;
+              : `- \`${id}\` is not a roadmap ID. Check it in [roadmap/ROADMAP.md](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/blob/main/roadmap/ROADMAP.md). Numbers like 2.3 became stages like 2A: see [old-ids.md](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/blob/main/roadmap/old-ids.md).`;
             const sort = s => [...s].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
             let body = `${MARK}\n### Roadmap check\n\n`;
             if (!found.completes.size && !found.progresses.size) {
-              body += 'No roadmap IDs found. If this PR finishes or advances a roadmap item, add `completes 2.3` or `progresses 2.3` to the title or description.';
+              body += 'No roadmap IDs found. If this PR finishes or advances a roadmap item, add `completes 2A` or `progresses 2A` to the title or description.';
             } else {
               if (found.completes.size) body += `**Completes**\n${sort(found.completes).map(line).join('\n')}\n\n`;
               if (found.progresses.size) body += `**Progresses**\n${sort(found.progresses).map(line).join('\n')}\n\n`;
