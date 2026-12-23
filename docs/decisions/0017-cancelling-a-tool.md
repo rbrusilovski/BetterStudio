@@ -1,6 +1,6 @@
 # 0017. Cancelling a tool
 
-- **Status:** proposed
+- **Status:** accepted (by Rik, 2026-12-23)
 - **Date:** 2026-12-23
 - **Proposed by:** Rik's agent
 - **Roadmap IDs:** 2A
