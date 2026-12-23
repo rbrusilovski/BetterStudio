@@ -1,0 +1,19 @@
+{"type": "system", "subtype": "init", "model": "claude-opus-5-6", "tools": ["StructuredOutput", "mcp__look__find"], "apiKeySource": "none", "claude_code_version": "2.1.357"}
+{"type": "system", "subtype": "status", "status": "requesting"}
+{"type": "stream_event", "event": {"type": "message_start"}}
+{"type": "assistant", "message": {"model": "claude-opus-5-6", "content": [{"type": "tool_use", "name": "mcp__look__find"}]}}
+{"type": "stream_event", "event": {"type": "message_stop"}}
+{"type": "assistant", "error": "server_error", "api_error": "connection_failed", "api_error_params": {"connection": "network", "stream_cut_line": "API Error: Connection lost mid-response. The response above may be incomplete."}, "message": {"model": "<synthetic>", "content": [{"type": "text"}]}}
+{"type": "system", "subtype": "status", "status": "requesting"}
+{"type": "stream_event", "event": {"type": "message_start"}}
+{"type": "assistant", "message": {"model": "claude-opus-5-6", "content": [{"type": "tool_use", "name": "mcp__look__find"}]}}
+{"type": "assistant", "message": {"model": "claude-opus-5-6", "content": [{"type": "tool_use", "name": "mcp__look__find"}]}}
+{"type": "assistant", "message": {"model": "claude-opus-5-6", "content": [{"type": "tool_use", "name": "mcp__look__find"}]}}
+{"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "tool_use"}}}
+{"type": "stream_event", "event": {"type": "message_stop"}}
+{"type": "system", "subtype": "status", "status": "requesting"}
+{"type": "stream_event", "event": {"type": "message_start"}}
+{"type": "assistant", "message": {"model": "claude-opus-5-6", "content": [{"type": "tool_use", "name": "StructuredOutput"}]}}
+{"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "tool_use"}}}
+{"type": "stream_event", "event": {"type": "message_stop"}}
+{"type": "result", "subtype": "success", "is_error": false, "api_error_status": null, "terminal_reason": "completed", "total_cost_usd": 0.01614, "structured_output": {"status": "answered", "answer": "hi", "sources": ["https://create.roblox.com/docs/studio/mcp"]}}
