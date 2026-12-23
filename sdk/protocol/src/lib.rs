@@ -41,8 +41,8 @@ pub use conflict::{
     ScriptConflict,
 };
 pub use envelope::{
-    Acknowledgement, Change, ChangeKind, ChangeState, ENVELOPE_VERSION, ErrorCode, Operation,
-    OperationError, OperationResult, Request, ResourceRef, Status, Warning,
+    Acknowledgement, CANCELLED_ENVELOPE_VERSION, Change, ChangeKind, ChangeState, ENVELOPE_VERSION,
+    ErrorCode, Operation, OperationError, OperationResult, Request, ResourceRef, Status, Warning,
 };
 pub use evidence::{
     EVIDENCE_FORMAT_VERSION, EvidenceCheck, EvidenceEnvironment, EvidenceKind, EvidenceRecord,

@@ -23,7 +23,7 @@
       "default": false
     },
     "envelope_version": {
-      "description": "Envelope format version; `1` today.",
+      "description": "Envelope format version: `1`, or `2` when an error's code is `cancelled`, which version 1\ndoesn't have (decision 0017 rule 3).",
       "type": "integer",
       "format": "uint32",
       "maximum": 4294967295,
@@ -267,6 +267,11 @@
           "description": "`internal`: a bug or unexpected failure inside BetterStudio.",
           "type": "string",
           "const": "internal"
+        },
+        {
+          "description": "`cancelled`: a tool's run was stopped before it finished, because its client asked or the\ndaemon was stopping. Only in a result whose `envelope_version` is 2 (decision 0017).",
+          "type": "string",
+          "const": "cancelled"
         }
       ]
     },

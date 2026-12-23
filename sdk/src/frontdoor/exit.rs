@@ -13,8 +13,8 @@ use crate::client::ClientError;
 /// `0`: success: `succeeded`, unless it is a test run that didn't pass ([`TESTS_NOT_PASSED`]), or
 /// `doctor` with nothing not ready.
 pub const SUCCESS: u8 = 0;
-/// `1`: failed for another reason: `timeout` with no change `unknown`, `internal`, or a local
-/// failure such as a file the CLI couldn't write.
+/// `1`: failed for another reason: `timeout` with no change `unknown`, `cancelled` (decision 0017
+/// rule 8), `internal`, or a local failure such as a file the CLI couldn't write.
 pub const FAILED: u8 = 1;
 /// `2`: the request is wrong: bad arguments, malformed `--input`, a folder with no project file,
 /// or the daemon's `invalid_request`, `unknown_operation`, `unsupported_version` or
@@ -71,7 +71,7 @@ fn tests_not_passed(result: &OperationResult) -> bool {
 /// The exit code a failed result's first error gives.
 pub fn exit_code_for_error(code: ErrorCode) -> u8 {
     match code {
-        ErrorCode::Timeout | ErrorCode::Internal => FAILED,
+        ErrorCode::Timeout | ErrorCode::Cancelled | ErrorCode::Internal => FAILED,
         ErrorCode::InvalidRequest
         | ErrorCode::UnknownOperation
         | ErrorCode::UnsupportedVersion
@@ -152,7 +152,7 @@ mod tests {
     };
 
     /// Every error code, checked complete by [`all_codes_listed`].
-    const CODES: [ErrorCode; 11] = [
+    const CODES: [ErrorCode; 12] = [
         ErrorCode::CapabilityUnavailable,
         ErrorCode::PermissionDenied,
         ErrorCode::NotConnected,
@@ -164,6 +164,7 @@ mod tests {
         ErrorCode::ApprovalRequired,
         ErrorCode::Timeout,
         ErrorCode::Internal,
+        ErrorCode::Cancelled,
     ];
 
     /// Fails to compile when 0005 gains a code, so [`CODES`] and the table below get it too.
@@ -180,15 +181,16 @@ mod tests {
             | ErrorCode::PathOutsideProject
             | ErrorCode::ApprovalRequired
             | ErrorCode::Timeout
-            | ErrorCode::Internal => {}
+            | ErrorCode::Internal
+            | ErrorCode::Cancelled => {}
         }
     }
 
-    /// 0008 rule 6's table, written out by code number so it reads like the record.
+    /// 0008 rule 6's table (and 0017 rule 8), written out by code number so it reads like the record.
     fn table(code: ErrorCode) -> u8 {
         let name = serde_json::to_value(code).unwrap();
         match name.as_str().unwrap() {
-            "timeout" | "internal" => 1,
+            "timeout" | "internal" | "cancelled" => 1,
             "invalid_request"
             | "unknown_operation"
             | "unsupported_version"

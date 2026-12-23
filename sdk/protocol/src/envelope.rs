@@ -17,6 +17,10 @@ use crate::ids::{
 /// The envelope format version this crate reads and writes (0005 rule 8).
 pub const ENVELOPE_VERSION: u32 = 1;
 
+/// The version of a result that holds the error code `cancelled`: version 1 plus that code
+/// (decision 0017 rule 3). Every other envelope says [`ENVELOPE_VERSION`].
+pub const CANCELLED_ENVELOPE_VERSION: u32 = 2;
+
 /// One operation request: what to run, where, and how carefully (spec §13.3).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -56,7 +60,8 @@ pub struct Request {
 /// The result of one operation (spec §13.3, §23).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OperationResult {
-    /// Envelope format version; `1` today.
+    /// Envelope format version: `1`, or `2` when an error's code is `cancelled`, which version 1
+    /// doesn't have (decision 0017 rule 3).
     #[schemars(range(min = 1, max = 4_294_967_295u32))]
     pub envelope_version: u32,
     /// The operation that ran.
@@ -274,6 +279,9 @@ pub enum ErrorCode {
     Timeout,
     /// `internal`: a bug or unexpected failure inside BetterStudio.
     Internal,
+    /// `cancelled`: a tool's run was stopped before it finished, because its client asked or the
+    /// daemon was stopping. Only in a result whose `envelope_version` is 2 (decision 0017).
+    Cancelled,
 }
 
 /// `{}`: the default request input.

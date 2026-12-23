@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::Path;
 
-use betterstudio_protocol::channel::{ControlHello, Hello, HelloReply};
+use betterstudio_protocol::channel::{Cancel, ControlHello, Hello, HelloReply};
 use betterstudio_protocol::{EnvelopeError, EvidenceRecord, OperationResult, Request};
 
 /// Why an invalid example must fail.
@@ -138,6 +138,10 @@ const INVALID: &[(&str, Expect)] = &[
         "result-change-evidence-not-listed.invalid.json",
         Rule("unlisted_change_evidence"),
     ),
+    (
+        "result-cancelled-in-version-1.invalid.json",
+        Rule("cancelled_needs_version_2"),
+    ),
     // Evidence records (decision 0012 rule 2).
     (
         "evidence-record-pass-with-failed-check.invalid.json",
@@ -184,6 +188,10 @@ const INVALID: &[(&str, Expect)] = &[
         "channel-welcome-unknown-type.invalid.json",
         Frame("unknown variant `accepted`"),
     ),
+    (
+        "channel-cancel-unknown-field.invalid.json",
+        Frame("unknown field `request`"),
+    ),
 ];
 
 /// Why an example failed.
@@ -216,6 +224,10 @@ fn check(name: &str, json: &str) -> Result<(), Failure> {
         ControlHello::from_json(json)
             .map(drop)
             .map_err(|err| Failure::Frame(err.to_string()))
+    } else if name.starts_with("channel-cancel") {
+        serde_json::from_str::<Cancel>(json)
+            .map(drop)
+            .map_err(|err| Failure::Frame(err.to_string()))
     } else if name.starts_with("channel-welcome-") {
         HelloReply::from_json(json)
             .map(drop)
@@ -229,7 +241,7 @@ fn check(name: &str, json: &str) -> Result<(), Failure> {
     } else {
         panic!(
             "{name}: example names start with request-, result-, evidence-record-, \
-             channel-hello-, channel-control-hello- or channel-welcome-"
+             channel-hello-, channel-control-hello-, channel-cancel or channel-welcome-"
         );
     }
 }
