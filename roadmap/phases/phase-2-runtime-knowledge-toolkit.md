@@ -141,18 +141,19 @@ Install a pinned skill, activate it, run one tool, catch a missing dependency an
 
 **Non-pivotal** · Shared
 
-**Result:** When BetterStudio opens a Blender file, a bad file can't reach anything else on the computer, or BetterStudio says plainly that this computer isn't protected.
+**Result:** When BetterStudio opens a Blender file, a bad file can't reach anything on the computer beyond what Blender needs to run, or BetterStudio says plainly that this computer isn't protected.
 
 **Done when:**
 
-- With real Blender, a file made to misbehave can't read, change or delete anything outside its run's own folder, or use the network.
+- In real Blender, code made to misbehave can't use the network, or read, change or delete anything outside its run's own folder. The one exception is reading the program files Blender needs to run.
+- The sandbox does this by itself. The code runs with no cleaning in the way and is blocked, and the same harmless attempt succeeds with the sandbox off.
 - Ordinary files give the same answers as before.
 - Every answer from Blender says whether the sandbox was on. A run without it never passes for one with it.
-- If Windows or macOS can't do this, the reason is written down and BetterStudio says so plainly.
+- Windows or macOS is let off only if a real trial on it shows why this can't work, and Rik or Tay accepts that. BetterStudio then says so plainly on that system.
 
 **Limits:** 2A gives Blender a cleaned copy of the file, and that stays. The sandbox is for what a cleaned copy can't stop, a fault inside Blender itself. It never weakens the computer's own protection.
 
-**Needs:** 2A. **Risky:** Yes. Protection that doesn't hold is worse than none. **Only Rik or Tay:** Run the trials on Rik's Mac and Tay's PC.
+**Needs:** 2A. **Risky:** Yes. Protection that doesn't hold is worse than none. **Only Rik or Tay:** Run the trials on Rik's Mac and Tay's PC, and accept or refuse letting a system off.
 
 ### 2H Search by meaning
 
