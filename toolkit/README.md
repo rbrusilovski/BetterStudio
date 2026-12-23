@@ -5,6 +5,7 @@ What BetterStudio's production tools share (spec §13.3, §19, §20; roadmap 2A)
 So far it holds:
 
 - `process::run`, in this folder's own crate: runs another program with a time limit and stops everything that program started.
+- `picture`, in the same crate: opens a PNG or JPEG all the way, and tells one flat colour from a picture that shows something.
 - [`model-file/`](model-file/README.md): reads a `.glb` model file into plain data, and lists what Studio can't take (roadmap 2E).
 
 Layout and conventions: [decision 0004](../docs/decisions/0004-repo-layout-and-conventions.md).
@@ -19,7 +20,31 @@ betterstudio tool describe <name>
 betterstudio tool run <name> --input '{...}' --json
 ```
 
-Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. Both ways ask the same daemon and get the same answer. BetterStudio has no real tool yet: 2A's later pull requests add the first ones.
+Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. Both ways ask the same daemon and get the same answer.
+
+## The tools
+
+### `studio.capture`
+
+Takes a picture of the 3D view of the place open in Studio, in Edit mode or in a playtest, and saves it in `.betterstudio/answers/`. It needs Studio, with its 3D view showing, and takes at most 60 s; usually a second or two.
+
+```sh
+betterstudio tool run studio.capture --input '{"studio_id":"<from studio.probe>"}' --json
+```
+
+With `"camera": {"position": [x, y, z], "look_at": [x, y, z]}` (studs, y is up) the picture is taken from there. The person's camera moves for about a second and is put back.
+
+The answer names the Studio, the place, `edit` or `play`, the camera's position and direction, the picture's size and file, and the time. BetterStudio reads what the picture is of before and after it is taken, and only says what was the same both times.
+
+| It fails with `details.reason` | Because |
+|---|---|
+| `not_drawing`, `no_camera`, `other_view` | There is no view to take: Studio is minimised, a script tab is in front, or a playtest shows the server's side. Nothing was taken |
+| `blank_picture`, `unreadable_picture`, `no_picture`, `several_pictures` | Studio's answer is no picture that shows something. Blank means one flat colour |
+| `camera_not_taken`, `camera_moved` | The picture isn't, or may not be, from the camera asked for |
+| `view_changed` | A playtest began or ended, or another place opened, meanwhile |
+| `camera_not_back`, or `details.camera` `maybe_moved` beside any reason | BetterStudio couldn't confirm that it put the person's camera back. Tell them |
+
+Each capture adds two "Assistant" steps to that Studio's undo history, or three with a camera; they change nothing in the place. It shows whatever the 3D view does, and nothing removes old pictures, so look before you share one. Whether real Studio does all of this is checked by hand: [`LIVE_CAPTURE.md`](../adapters/studio/tests/LIVE_CAPTURE.md).
 
 ## What a tool says about itself
 
@@ -108,4 +133,4 @@ If the computer doesn't confirm within 4 s that all of it is gone, the result sa
 
 ## Tests
 
-`cargo test -p betterstudio-toolkit --locked` stops a program that ignores a polite stop and has started a second one (`tests/support/stubborn.rs`). `core/src/tools/tests.rs` covers the checks and saved answers, and `sdk/cli/tests/tools.rs` a tool from both front doors on a real daemon.
+`cargo test -p betterstudio-toolkit --locked` stops a program that ignores a polite stop and has started a second one (`tests/support/stubborn.rs`). `core/src/tools/tests.rs` covers the checks and saved answers, and `sdk/cli/tests/tools.rs` a tool from both front doors on a real daemon. `studio.capture` is tested against a stand-in for Studio, in `core/tests/studio_capture.rs` and `adapters/studio/tests/adapter/capture.rs`.

@@ -7,6 +7,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# `screen_capture` sends its picture as base64 text.
+base64.workspace = true
 betterstudio-protocol = { path = "../../sdk/protocol" }
 # The client of Studio's MCP server over stdio (decisions 0003 rule 3, 0007 rule 2). Default
 # features (server, macros, schemars, chrono, base64) aren't needed by a client.
@@ -29,6 +31,8 @@ test-support = []
 [dev-dependencies]
 # This crate itself, with its test-only feature on, for its own tests (see [features]).
 betterstudio-adapter-studio = { path = ".", features = ["test-support"] }
+# Opens the live check's pictures as the tool does.
+betterstudio-toolkit = { path = "../../toolkit" }
 tempfile.workspace = true
 
 # Test-only, built only with the test-support feature: the stand-in for Studio's MCP server that

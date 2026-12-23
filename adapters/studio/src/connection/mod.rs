@@ -123,6 +123,13 @@ pub struct ToolReply {
     pub text: String,
 }
 
+/// A picture in a reply, as it came: nothing in it is checked yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawPicture {
+    /// The bytes, as base64 text.
+    pub(crate) data: String,
+}
+
 /// The server's name and version, as `initialize` reported them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct ServerInfo {
@@ -409,6 +416,8 @@ impl Shared {
 /// A tool's reply, the process that gave it, and when it was asked.
 pub(crate) struct Answer {
     pub(crate) reply: ToolReply,
+    /// The pictures in it, which only `screen_capture` sends.
+    pub(crate) pictures: Vec<RawPicture>,
     pub(crate) asked: Instant,
     process: Arc<Process>,
 }
@@ -753,7 +762,7 @@ impl Connection {
         };
         let error = match answer {
             Ok(Ok(result)) => {
-                let reply = reply_of(&result);
+                let (reply, pictures) = reply_of(&result);
                 let kind = crate::errors::reply_kind(&reply);
                 if tool == StudioTool::ListRobloxStudios {
                     for studio in parse_studios(&reply.text).into_iter().flatten() {
@@ -770,6 +779,7 @@ impl Connection {
                 }
                 return Ok(Sent::Answered(Answer {
                     reply,
+                    pictures,
                     process,
                     asked,
                 }));
@@ -950,10 +960,15 @@ impl Connection {
             // Cleared before asking, so a change made while the list is on its way is asked about
             // too; set again unless the list came, so that nothing goes out unchecked.
             live.list_changed.store(false, Ordering::SeqCst);
+            // Also if whoever asked is dropped meanwhile, as a cancelled capture is.
+            let due = StillDue(Some(Arc::clone(&live.list_changed)));
             match list_tools(&live.client, cap).await {
-                Ok(tools) => live.contract = self.check(&tools),
+                Ok(tools) => {
+                    due.done();
+                    live.contract = self.check(&tools);
+                }
                 Err(e) => {
-                    live.list_changed.store(true, Ordering::SeqCst);
+                    drop(due);
                     if given_up_for(&e) {
                         live.process.give_up();
                         self.let_go(slot).await;
@@ -1100,6 +1115,23 @@ impl Connection {
     }
 }
 
+/// Notes again, when dropped, that the tools must be listed again, unless they were.
+struct StillDue(Option<Arc<AtomicBool>>);
+
+impl StillDue {
+    fn done(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for StillDue {
+    fn drop(&mut self) {
+        if let Some(list_changed) = &self.0 {
+            list_changed.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
 /// Test-only: sends `params` through `peer`, waits until its request is written to the server's
 /// stdin, then `after` more (keeping any answer that comes meanwhile), and reports. The caller
 /// kills the server and fails the call, whatever was answered.
@@ -1137,7 +1169,7 @@ async fn test_hooks_cut(
         written_after_ms: (written_at - asked).as_millis() as u64,
         cut_after_ms: written_at.elapsed().as_millis() as u64,
         answer_before_cut: match answer {
-            Some(Ok(result)) => Some(reply_of(&result)),
+            Some(Ok(result)) => Some(reply_of(&result).0),
             _ => None,
         },
         killed_pid: None,
@@ -1210,7 +1242,8 @@ fn service_error(stage: Stage, e: ServiceError) -> CallError {
     }
 }
 
-fn reply_of(result: &rmcp::model::CallToolResult) -> ToolReply {
+/// A reply's flag and text, and its pictures.
+fn reply_of(result: &rmcp::model::CallToolResult) -> (ToolReply, Vec<RawPicture>) {
     // Read the content through its JSON form, so new content kinds can't break the match.
     let value = serde_json::to_value(result).unwrap_or(Value::Null);
     let text = value["content"]
@@ -1223,10 +1256,18 @@ fn reply_of(result: &rmcp::model::CallToolResult) -> ToolReply {
                 .join("\n")
         })
         .unwrap_or_default();
-    ToolReply {
+    let pictures = value["content"].as_array().into_iter().flatten();
+    let pictures = pictures
+        .filter(|c| c["type"] == "image")
+        .map(|c| RawPicture {
+            data: c["data"].as_str().unwrap_or_default().to_string(),
+        })
+        .collect();
+    let reply = ToolReply {
         is_error: result.is_error.unwrap_or(false),
         text,
-    }
+    };
+    (reply, pictures)
 }
 
 #[cfg(test)]
@@ -1236,7 +1277,7 @@ mod tests {
 
     fn reply(result: Value) -> ToolReply {
         let result: rmcp::model::CallToolResult = serde_json::from_value(result).unwrap();
-        reply_of(&result)
+        reply_of(&result).0
     }
 
     #[test]
@@ -1286,6 +1327,7 @@ mod tests {
                 is_error: true,
                 text: text.into(),
             },
+            pictures: Vec::new(),
             process: Arc::new(Process::new(&shared)),
             asked,
         };

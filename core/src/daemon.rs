@@ -63,8 +63,8 @@ async fn serve() -> ExitCode {
         }
     };
 
-    #[cfg_attr(not(feature = "test-support"), allow(unused_mut))]
     let mut registry = Registry::builtin();
+    registry.add_tool(crate::tools::studio_capture::StudioCapture);
     #[cfg(feature = "test-support")]
     crate::tools::test_tool::add_if_asked(&mut registry);
     let dispatcher = Arc::new(Dispatcher::new(
