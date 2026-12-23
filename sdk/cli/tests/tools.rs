@@ -1,0 +1,472 @@
+//! Tools through both front doors and a real daemon (roadmap 2A), with the test-only `test.tool`,
+//! which runs the toolkit's stubborn program. What the tests of the core and the toolkit already
+//! cover isn't repeated: here it is that an agent can find and run a tool from either side, gets
+//! the same answer, can tell how it ended, and leaves nothing running.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use betterstudio_core::tools::test_tool::{FILE_BYTES, PIDS_VAR, PROGRAM_VAR, TIME_SECONDS};
+use betterstudio_protocol::AccessLevel;
+use betterstudio_protocol::digest::sha256_hex;
+use serde_json::{Value, json};
+use support::*;
+use tempfile::TempDir;
+
+const LIMIT: Duration = Duration::from_secs(TIME_SECONDS as u64);
+/// How long after its limit a tool's programs may still be there.
+const GONE_WITHIN: Duration = Duration::from_secs(5);
+/// The most bytes of an answer.
+const MOST: usize = 32 * 1024;
+
+/// A daemon with `test.tool`, and a project to run it in.
+struct World {
+    env: Env,
+    project: TempDir,
+    pids: PathBuf,
+}
+
+impl World {
+    fn new() -> Self {
+        let mut env = Env::new();
+        let pids = env.base().join("pids");
+        env.set(PROGRAM_VAR, env!("CARGO_BIN_EXE_betterstudio-cli-stubborn"));
+        env.set(PIDS_VAR, &pids);
+        let project = project(AccessLevel::ReadOnly);
+        std::fs::write(project.path().join("small file é.bin"), "12345").unwrap();
+        let big = vec![0; FILE_BYTES as usize + 1];
+        std::fs::write(project.path().join("big.bin"), big).unwrap();
+        Self { env, project, pids }
+    }
+
+    /// `betterstudio tool run test.tool --json`.
+    fn run(&self, input: &Value) -> Run {
+        self.env.cli(&self.args(&input.to_string(), &["--json"]))
+    }
+
+    fn args<'a>(&'a self, input: &'a str, more: &[&'a str]) -> Vec<&'a str> {
+        let folder = self.project.path().to_str().unwrap();
+        let mut args = vec!["tool", "run", "test.tool", "--input", input];
+        args.extend(["--project", folder]);
+        args.extend(more);
+        args
+    }
+
+    /// Waits until the stubborn program has written its process ID and the second one's.
+    fn pids(&self) -> Vec<u32> {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&self.pids) {
+                let pids: Vec<u32> = text.split(' ').map(|p| p.parse().unwrap()).collect();
+                assert_eq!(pids.len(), 2, "{text}");
+                return pids;
+            }
+            assert!(Instant::now() < deadline, "the program never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// How a run ended, told from what a front door gave alone, as `toolkit/README.md` says.
+fn ending(given: &Value) -> &'static str {
+    let status = given["status"].as_str();
+    let code = match status {
+        Some(_) => given["errors"][0]["code"].as_str(),
+        None => given["error"]["code"].as_str(),
+    };
+    match (status, code) {
+        (Some("succeeded"), None) => "finished",
+        (Some("failed"), Some("timeout")) => "timed out",
+        (Some("failed"), Some("internal")) => "broke",
+        (
+            Some("failed") | None,
+            Some(
+                "invalid_request"
+                | "path_outside_project"
+                | "permission_denied"
+                | "approval_required"
+                | "capability_unavailable"
+                | "unknown_operation"
+                | "unsupported_version",
+            ),
+        ) => "refused",
+        _ => "not known",
+    }
+}
+
+#[test]
+fn tools_are_listed_and_described_on_both_sides() {
+    let world = World::new();
+    let _daemon = Foreground::start(&world.env);
+    let env = &world.env;
+
+    let list = env.cli(&["tool", "list", "--json"]);
+    assert_eq!(list.code, 0, "{list:?}");
+    let list = list.json();
+    let tools = list["operations"].as_array().unwrap();
+    assert_eq!(tools.len(), 1, "only the tool: {list}");
+    assert!(env.cli(&["tool", "list"]).stdout.contains("test.tool v7"));
+
+    let described = env.cli(&["tool", "describe", "test.tool", "--json"]);
+    assert_eq!(described.code, 0, "{described:?}");
+    let described = described.json();
+    assert_eq!(described, tools[0]);
+    let text = env.cli(&["tool", "describe", "test.tool"]).stdout;
+    for said in [
+        "test.tool v7",
+        "side effects: read_only",
+        "stubborn_program: The test's own program.",
+        "test_pids: The program writes its process IDs to a file.",
+        "saved_answers:",
+        "3 s to finish; files up to 1000 bytes; answers up to 32768 bytes",
+        "input schema:",
+        "output schema:",
+    ] {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+
+    // `tool` is only for tools; `op` has them all.
+    for command in ["describe", "run"] {
+        let run = env.cli_in(
+            Some(world.project.path()),
+            &["tool", command, "daemon.status", "--json"],
+        );
+        assert_eq!(run.code, 2, "{run:?}");
+        assert!(run.stdout.contains("not a tool"), "{run:?}");
+    }
+
+    runtime().block_on(async {
+        let mcp = env.mcp(world.project.path(), &[]).await;
+        let listed = mcp.tools().await;
+        let tool = listed.iter().find(|t| t.name == "tools").expect("tools");
+        assert_eq!(
+            tool.annotations.as_ref().unwrap().read_only_hint,
+            Some(true)
+        );
+        let description = tool.description.as_ref().unwrap();
+        for said in [
+            "test.tool (version 7)",
+            "stubborn_program",
+            "saved_answers",
+            "3 s to finish",
+        ] {
+            assert!(description.contains(said), "{said}: {description}");
+        }
+        let one = json!({ "operation": "test.tool" });
+        let result = mcp.call("describe_operation", one).await;
+        assert_eq!(structured(&result), described);
+        mcp.close().await;
+    });
+}
+
+#[test]
+fn both_sides_give_the_same_answer_and_say_how_it_ended() {
+    let world = World::new();
+    let _daemon = Foreground::start(&world.env);
+    let cases = [
+        // (input, how it ends, the CLI's exit code, what the text says)
+        (json!({ "mode": "say", "letters": 3 }), "finished", 0, "xxx"),
+        (
+            json!({ "mode": "say", "file": "small file é.bin" }),
+            "finished",
+            0,
+            "\"file_bytes\": 5",
+        ),
+        (json!({ "mode": "leave" }), "finished", 0, "left"),
+        (json!({ "mode": "sing" }), "refused", 2, "`mode`"),
+        (json!({}), "refused", 2, "`mode` is missing"),
+        (
+            json!({ "mode": "say", "letters": 1_000_001 }),
+            "refused",
+            2,
+            "`letters` must be at most",
+        ),
+        (
+            json!({ "mode": "hang", "file": "../x" }),
+            "refused",
+            2,
+            "`file`: path refused",
+        ),
+        (
+            json!({ "mode": "hang", "file": "big.bin" }),
+            "refused",
+            2,
+            "`file` names a file of 1001 bytes",
+        ),
+        (json!({ "mode": "crash" }), "broke", 1, "it broke"),
+        (json!({ "mode": "hang" }), "timed out", 1, "3 s limit"),
+        (
+            json!({ "mode": "say", "letters": 500_000 }),
+            "finished",
+            0,
+            ".betterstudio/answers/test.tool-",
+        ),
+        // Just small enough to be given: many times longer if it were indented carelessly.
+        (
+            json!({ "mode": "say", "letters": 31_000 }),
+            "finished",
+            0,
+            "xxx",
+        ),
+    ];
+    runtime().block_on(async {
+        let mcp = world.env.mcp(world.project.path(), &[]).await;
+        for (input, ends, exit, says) in cases {
+            let _ = std::fs::remove_file(&world.pids);
+            let started = Instant::now();
+            let run = world.run(&input);
+            // Time for the tool's limit and for its programs to be gone, checked below.
+            assert!(started.elapsed() < LIMIT + GONE_WITHIN, "{input}");
+            assert_eq!(run.code, exit, "{input}: {run:?}");
+            let envelope = run.json();
+            assert_eq!(ending(&envelope), ends, "{input}: {envelope}");
+            assert_eq!(envelope["operation"]["version"], 7);
+            assert!(run.stdout.trim_end().len() <= MOST, "{input}");
+            // A refused run never started the program.
+            let started = world.pids.exists();
+            assert_eq!(
+                started,
+                input["mode"] == "hang" && ends == "timed out" || input["mode"] == "leave"
+            );
+            if started {
+                for pid in world.pids() {
+                    assert!(!process_exists(pid), "{input}: {pid} is still running");
+                }
+            }
+
+            let _ = std::fs::remove_file(&world.pids);
+            let call = json!({ "operation": "test.tool", "input": input });
+            let result = mcp.call("tools", call).await;
+            assert_eq!(structured(&result), envelope, "{input}");
+            if started {
+                for pid in world.pids() {
+                    assert!(!process_exists(pid), "{input}: {pid} is still running");
+                }
+            }
+            assert_eq!(result.is_error, Some(ends != "finished"), "{input}");
+            let text = text(&result);
+            assert!(text.contains(says), "{says}: {text}");
+            assert!(text.len() <= MOST, "{input}: {} bytes", text.len());
+
+            let saved = &envelope["output"]["saved"];
+            if input["letters"] == 500_000 {
+                let path = world.project.path().join(saved["path"].as_str().unwrap());
+                let bytes = std::fs::read(path).unwrap();
+                assert_eq!(saved["bytes"], bytes.len() as u64);
+                assert_eq!(saved["sha256"], sha256_hex(&bytes));
+                let answer: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(answer["said"].as_str().unwrap().len(), 500_000);
+            } else {
+                assert!(saved.is_null(), "{input}: {envelope}");
+            }
+        }
+        mcp.close().await;
+    });
+    // `op run` is another way to the same tool.
+    let folder = world.project.path().to_str().unwrap();
+    let input = r#"{"mode":"say","letters":3}"#;
+    let op = ["op", "run", "test.tool", "--json", "--input", input];
+    let op = world.env.cli(&[&op[..], &["--project", folder]].concat());
+    assert_eq!(
+        op.json(),
+        world.run(&serde_json::from_str(input).unwrap()).json()
+    );
+}
+
+/// Programs are stopped at the limit; a tool's own work in the daemon can't be. It still never
+/// comes back as finished, and nobody waits for it for long.
+#[test]
+fn a_tool_that_works_past_its_limit_is_timed_out() {
+    let world = World::new();
+    let _daemon = Foreground::start(&world.env);
+    // The first ends by itself a little late, the second long after anyone waits.
+    for seconds in [4, 20] {
+        let started = Instant::now();
+        let run = world.run(&json!({ "mode": "work", "seconds": seconds }));
+        let took = started.elapsed();
+        assert_eq!(run.code, 1, "{run:?}");
+        assert_eq!(ending(&run.json()), "timed out", "{run:?}");
+        let slack = Duration::from_secs(3);
+        assert!(took < LIMIT + GONE_WITHIN + slack, "{seconds}: {took:?}");
+    }
+    let next = world.run(&json!({ "mode": "say", "letters": 1 }));
+    assert_eq!(ending(&next.json()), "finished", "{next:?}");
+}
+
+/// What a program left behind where nothing finds it: an answer that may be cut short is no answer,
+/// and a whole one says that something may still run, whatever else there is to say.
+#[cfg(unix)]
+#[test]
+fn a_program_that_leaves_its_group_is_reported() {
+    let world = World::new();
+    let _daemon = Foreground::start(&world.env);
+    let lost = world.run(&json!({ "mode": "escape" }));
+    assert_eq!(lost.code, 1, "{lost:?}");
+    let lost = lost.json();
+    assert_eq!(ending(&lost), "broke", "{lost}");
+    let details = &lost["errors"][0]["details"];
+    assert_eq!(details["reason"], "result_lost");
+    assert_eq!(details["all_gone"], false);
+
+    let whole = world.run(&json!({ "mode": "escape_quietly", "warnings": 30 }));
+    let whole = whole.json();
+    assert_eq!(whole["output"]["answer"]["said"], "whole", "{whole}");
+    let first = whole["warnings"][0]["message"].as_str().unwrap();
+    assert!(first.contains("may still be running"), "{whole}");
+}
+
+/// A front door refuses some runs itself, in its own shape. Run again, they are refused again, so
+/// they must not read as "not known".
+#[test]
+fn what_a_front_door_refuses_itself_reads_as_refused() {
+    let world = World::new();
+    let _daemon = Foreground::start(&world.env);
+    for input in ["{broken", "[1]", "no-such-file.json"] {
+        let run = world.env.cli(&world.args(input, &["--json"]));
+        assert_eq!(run.code, 2, "{run:?}");
+        assert!(run.json().get("status").is_none(), "{run:?}");
+        assert_eq!(ending(&run.json()), "refused", "{run:?}");
+    }
+    // A folder that isn't a project.
+    let folder = tempfile::tempdir().unwrap();
+    let run = world.env.cli(&[
+        "tool",
+        "run",
+        "test.tool",
+        "--json",
+        "--project",
+        folder.path().to_str().unwrap(),
+    ]);
+    assert_eq!(ending(&run.json()), "refused", "{run:?}");
+
+    runtime().block_on(async {
+        let mcp = world.env.mcp(world.project.path(), &[]).await;
+        let call = json!({ "operation": "test.tool", "input": [1] });
+        let result = mcp.call("tools", call).await;
+        assert_eq!(result.is_error, Some(true));
+        let given = structured(&result);
+        assert!(given.get("status").is_none(), "{given}");
+        assert_eq!(ending(&given), "refused", "{given}");
+        mcp.close().await;
+    });
+}
+
+/// A project from someone else can hold a file with any name.
+#[test]
+fn typed_input_is_never_taken_for_a_file() {
+    let world = World::new();
+    let _daemon = Foreground::start(&world.env);
+    let typed = r#"{"mode":"say","letters":3}"#;
+    let folder = world.project.path();
+    let other = r#"{"mode":"say","letters":9}"#;
+    for name in [typed, "{}", "[1]", "7"] {
+        // Windows allows no quotes in a name.
+        let written = std::fs::write(folder.join(name), other);
+        assert!(written.is_ok() || cfg!(windows), "{name}");
+    }
+    let args = ["tool", "run", "test.tool", "--json", "--input"];
+    let run = |input| {
+        world
+            .env
+            .cli_in(Some(folder), &[&args[..], &[input]].concat())
+    };
+    assert_eq!(run(typed).json()["output"]["answer"]["said"], "xxx");
+    for refused in ["{}", "[1]", "7"] {
+        let run = run(refused);
+        assert_eq!(run.code, 2, "{refused}: {run:?}");
+        assert_eq!(ending(&run.json()), "refused", "{run:?}");
+    }
+}
+
+/// Spec §13.3 writes `--input request.json`.
+#[test]
+fn the_input_can_be_a_file() {
+    let world = World::new();
+    let _daemon = Foreground::start(&world.env);
+    let file = world.env.base().join("my request é.json");
+    std::fs::write(&file, r#"{"mode":"say","letters":3}"#).unwrap();
+    let file = file.to_str().unwrap();
+    for input in [file, &format!("@{file}")] {
+        let run = world.env.cli(&world.args(input, &[]));
+        assert_eq!(run.code, 0, "{run:?}");
+        assert!(run.stdout.contains("xxx"), "{run:?}");
+        assert!(!run.stdout.contains("--write"), "it has none: {run:?}");
+    }
+    let run = world.env.cli(&world.args("no-such-file.json", &[]));
+    assert_eq!(run.code, 2, "{run:?}");
+    assert!(run.stderr.contains("no file"), "not bad JSON: {run:?}");
+}
+
+/// What ships until the first real tool: nothing is wrong with the daemon, and nothing says so.
+#[test]
+fn a_daemon_without_tools_says_so() {
+    let env = Env::new();
+    let project = project(AccessLevel::ReadOnly);
+    let _daemon = Foreground::start(&env);
+    let list = env.cli(&["tool", "list"]);
+    assert_eq!(list.code, 0, "{list:?}");
+    assert!(list.stdout.contains("no tools"), "{list:?}");
+    let folder = project.path().to_str().unwrap();
+    let run = env.cli(&["tool", "run", "mesh.none", "--project", folder]);
+    assert_eq!(run.code, 2, "{run:?}");
+    assert!(!run.stdout.contains("--write"), "it has none: {run:?}");
+    runtime().block_on(async {
+        let mcp = env.mcp(project.path(), &[]).await;
+        assert!(mcp.tools().await.iter().all(|tool| tool.name != "tools"));
+        mcp.close().await;
+    });
+}
+
+/// The daemon's death is the one ending it can't clean up after itself.
+#[test]
+fn a_killed_daemon_leaves_no_program_running() {
+    let world = World::new();
+    let daemon = Foreground::start(&world.env);
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| world.run(&json!({ "mode": "hang" })));
+        let pids = world.pids();
+        assert!(pids.iter().all(|pid| process_exists(*pid)));
+        let started = Instant::now();
+        daemon.kill();
+        // At once, not when the guard's own time is up, some seconds after the limit.
+        while pids.iter().any(|pid| process_exists(*pid)) {
+            assert!(started.elapsed() < LIMIT, "still running: {pids:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // It was under way, so it must not read as refused. Exit 3: it may be run again.
+        let run = running.join().unwrap();
+        assert_eq!(run.code, 3, "{run:?}");
+        assert_eq!(ending(&run.json()), "not known", "{run:?}");
+    });
+}
+
+/// One agent's long run doesn't hold up another's.
+#[test]
+fn two_agents_run_the_same_tool_at_once() {
+    let world = World::new();
+    let _daemon = Foreground::start(&world.env);
+    std::thread::scope(|scope| {
+        let long = scope.spawn(|| world.run(&json!({ "mode": "hang" })).json());
+        let pids = world.pids();
+        let quick = world.run(&json!({ "mode": "say", "letters": 1 })).json();
+        assert_eq!(ending(&quick), "finished", "{quick}");
+        assert!(!long.is_finished(), "the long run was still going");
+        assert!(pids.iter().all(|pid| process_exists(*pid)));
+        assert_eq!(ending(&long.join().unwrap()), "timed out");
+        assert!(!pids.iter().any(|pid| process_exists(*pid)));
+    });
+}
+
+#[test]
+fn a_missing_program_is_told_apart_from_a_broken_tool() {
+    let mut world = World::new();
+    let nowhere = Path::new("betterstudio-no-such-program");
+    world.env.set(PROGRAM_VAR, nowhere);
+    let _daemon = Foreground::start(&world.env);
+    let run = world.run(&json!({ "mode": "say" }));
+    let error = &run.json()["errors"][0];
+    assert_eq!(error["code"], "capability_unavailable", "{error}");
+    assert_eq!(error["details"]["reason"], "program_missing");
+}

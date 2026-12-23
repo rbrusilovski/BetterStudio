@@ -32,7 +32,9 @@ use betterstudio_protocol::channel::ClientName;
 use betterstudio_protocol::{AccessLevel, OperationDescriptor, OperationResult, Status};
 use betterstudio_sdk::client::RawResult;
 use betterstudio_sdk::frontdoor::studio::{self, Filled};
-use betterstudio_sdk::frontdoor::{FrontDoorError, Invocation, project_folder, summarize};
+use betterstudio_sdk::frontdoor::{
+    FrontDoorError, Invocation, project_folder, summarize, summarize_for,
+};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     InitializeRequestParams, InitializeResult, ListToolsResult, PaginatedRequestParams,
@@ -88,7 +90,8 @@ pub fn instructions(read_only: bool) -> String {
          instructions; read-only), `scene_read` (probe and read the open Studio place; read-only), `scene_change` (change \
          the open Studio place), `script_change` (write a script file and wait for the project's \
          sync tool to carry it into Studio), `test_run` (run a fixture place's own unit tests in a \
-         short playtest) and `describe_operation` (one operation's exact input and output \
+         short playtest), `tools` (when listed: BetterStudio's own tools for inspecting meshes, rigs \
+         and scenes; read-only) and `describe_operation` (one operation's exact input and output \
          schemas). Each family tool takes `operation` and that operation's `input`; each \
          description lists, per operation, its side effects, duration, cost, the access it needs \
          and whether Studio must be open. Check a script file with project's sync.check before \
@@ -104,7 +107,7 @@ pub fn instructions(read_only: bool) -> String {
          daemon: then the call reports `not_connected`, the outcome is unknown, and \
          details.readback holds a read of what is there now (studio.read after scene_change, \
          sync.check after script_change, studio.probe after test_run). Only read-only tools \
-         (`project`, `evidence`, `scene_read`, `describe_operation`) may simply be called again. After a \
+         (`project`, `evidence`, `scene_read`, `tools`, `describe_operation`) may simply be called again. After a \
          break, what you had read no longer counts: read an instance again before a change that \
          names no `expected_revision`. After a broken scene_change, call scene_read to see what \
          happened before trying the change again, and after a broken script_change, call \
@@ -275,7 +278,7 @@ impl Server {
             Ok(raw) => {
                 let choose_again = matches!(filled, Filled::FromChoice(_))
                     && raw.result.errors.first().is_some_and(studio::is_gone);
-                Ok(envelope_result(&raw, choose_again))
+                Ok(envelope_result(&raw, choose_again, &descriptor))
             }
             Err(err) => Ok(front_door_error(&err)),
         }
@@ -352,8 +355,13 @@ impl Server {
 }
 
 /// A result envelope as a tool result (decision 0008 rule 14).
-fn envelope_result(raw: &RawResult, choose_again: bool) -> CallToolResult {
-    let mut content = vec![ContentBlock::text(summarize(&raw.result))];
+fn envelope_result(
+    raw: &RawResult,
+    choose_again: bool,
+    descriptor: &OperationDescriptor,
+) -> CallToolResult {
+    let summary = summarize_for(&raw.result, Some(descriptor));
+    let mut content = vec![ContentBlock::text(summary)];
     if choose_again {
         content.push(ContentBlock::text(studio::CHOOSE_AGAIN));
     }

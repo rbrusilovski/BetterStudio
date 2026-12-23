@@ -1,0 +1,242 @@
+//! macOS and Linux: a process group with a guard in it.
+//!
+//! The guard is `/bin/sh`, reading a pipe that only this process can write to. It starts first and
+//! leads the group, and the program joins it, which gives three things. When this process dies,
+//! however it dies, the pipe closes and the guard kills the group. If the pipe stays open anyway,
+//! the guard kills the group a little after the time limit. And because the guard isn't waited for
+//! until the group has been killed, the group's ID can't have passed to another program.
+//!
+//! A second guard waits outside the group, for when this process dies in the very instant the
+//! program starts another.
+
+use std::io;
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::thread;
+use std::time::Instant;
+
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, kill_process_group};
+
+use super::{GONE_WAIT, POLL};
+
+/// Waits for the pipe to close, or for `$1` seconds, and then kills its own group. It ignores the
+/// polite signals, so a program that sends one to its group doesn't lose its guard.
+const GUARD: &str = "trap '' HUP INT TERM
+(/bin/sleep \"$1\"; kill -KILL 0) &
+read -r line
+kill -KILL 0";
+
+/// Waits outside group `$1` for its own pipe to close, and then kills the group until nothing in it
+/// answers. The guard inside can kill only once, since it dies of it too, and macOS can miss a
+/// program that is just being started. The dead nobody waits for can answer for ever on Linux, so
+/// it stops trying after some seconds.
+const SECOND_GUARD: &str = "trap '' HUP INT TERM
+read -r line
+tries=0
+while [ \"$tries\" -lt 100 ] && kill -KILL \"-$1\" 2>/dev/null; do
+  tries=$((tries + 1))
+  /bin/sleep 0.05
+done";
+
+/// How long after the time limit the guard acts by itself, in seconds. [`super::run`] kills the
+/// group at the limit, so this is only for when it can't.
+const GUARD_LATER: u64 = 2;
+
+pub(super) struct Group {
+    id: Pid,
+    /// Taken when the group is ended.
+    running: Option<Running>,
+}
+
+struct Running {
+    /// Leads the group.
+    guard: Child,
+    second_guard: Child,
+    child: Child,
+}
+
+/// Starts one of the guards, in a new group that it leads.
+fn start_guard(script: &str, value: &str) -> io::Result<Child> {
+    Command::new("/bin/sh")
+        .args(["-c", script, "betterstudio-guard", value])
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+}
+
+impl Group {
+    /// Starts the guard, then `command` in its group.
+    pub(super) fn start(mut command: Command, ends: Instant) -> io::Result<Self> {
+        // On macOS a new pipe can be inherited by a program another thread starts at that moment,
+        // which would keep a guard's pipe open. One start at a time keeps that from happening
+        // between two tools; the guard's own time limit covers the rest.
+        static STARTS: Mutex<()> = Mutex::new(());
+        let _one = STARTS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        let seconds = ends.saturating_duration_since(Instant::now()).as_secs() + 1 + GUARD_LATER;
+        let mut guard = start_guard(GUARD, &seconds.to_string())?;
+        let id = Pid::from_child(&guard);
+        let number = id.as_raw_nonzero();
+        let mut second_guard = match start_guard(SECOND_GUARD, &number.to_string()) {
+            Ok(second_guard) => second_guard,
+            Err(err) => {
+                let _ = kill_process_group(id, Signal::KILL);
+                let _ = guard.wait();
+                return Err(err);
+            }
+        };
+        match command.process_group(number.get()).spawn() {
+            Ok(child) => Ok(Self {
+                id,
+                running: Some(Running {
+                    guard,
+                    second_guard,
+                    child,
+                }),
+            }),
+            Err(err) => {
+                stop(&mut second_guard);
+                let _ = kill_process_group(id, Signal::KILL);
+                let _ = guard.wait();
+                Err(err)
+            }
+        }
+    }
+
+    pub(super) fn child(&mut self) -> &mut Child {
+        let running = self.running.as_mut();
+        &mut running.expect("the group hasn't ended").child
+    }
+
+    /// Kills everything in the group and waits until it is gone. `false` if that couldn't be
+    /// confirmed in time.
+    ///
+    /// It kills again on every pass: macOS signals a copy of the group's list, so a program that is
+    /// just then starting another can be missed. That is safe because the guard isn't waited for
+    /// until the end: dead or not, it keeps the group's ID from passing to anyone else.
+    pub(super) fn end(&mut self) -> bool {
+        let Some(mut running) = self.running.take() else {
+            return true;
+        };
+        let deadline = Instant::now() + GONE_WAIT;
+        let gone = loop {
+            let killed = kill_process_group(self.id, Signal::KILL);
+            // A big program takes a moment to die, and stays as a dead entry if nobody waits.
+            let waited = matches!(running.child.try_wait(), Ok(Some(_)));
+            if waited && all_dead(self.id, killed) {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            thread::sleep(POLL);
+        };
+        // Before the guard, whose ID it would kill by.
+        stop(&mut running.second_guard);
+        if gone {
+            let _ = running.guard.wait();
+        } else {
+            thread::spawn(move || {
+                let _ = running.child.wait();
+                let _ = running.guard.wait();
+            });
+        }
+        gone
+    }
+}
+
+fn stop(guard: &mut Child) {
+    let _ = guard.kill();
+    let _ = guard.wait();
+}
+
+/// Whether nothing in the group runs any more. The dead nobody has waited for yet still belong to
+/// it: the guard always, and whatever a program left behind until the system gets to it, which in
+/// some containers is seconds later or never.
+#[cfg(target_os = "linux")]
+fn all_dead(group: Pid, _killed: Result<(), Errno>) -> bool {
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    let group = group.as_raw_nonzero().to_string();
+    !processes.flatten().any(|process| {
+        let is_process = process.file_name().as_encoded_bytes()[0].is_ascii_digit();
+        // "<pid> (<name>) <state> <parent> <group> …", where the name can hold anything.
+        let stat = is_process.then(|| std::fs::read(process.path().join("stat")));
+        let Some(Ok(stat)) = stat else { return false };
+        let stat = String::from_utf8_lossy(&stat);
+        let mut fields = stat.rsplit(')').next().unwrap_or_default().split(' ');
+        let state = fields.nth(1).unwrap_or_default();
+        let ours = fields.nth(1) == Some(&group);
+        // A program whose first thread is dead reads as dead while others still run.
+        let threads = fields.nth(14).and_then(|n| n.parse::<u32>().ok());
+        ours && !(matches!(state, "Z" | "X") && threads.unwrap_or(0) <= 1)
+    })
+}
+
+/// Whether nothing in the group runs any more: macOS answers "not permitted" when all that is left
+/// is dead and waits for its parent.
+#[cfg(not(target_os = "linux"))]
+fn all_dead(_group: Pid, killed: Result<(), Errno>) -> bool {
+    matches!(killed, Err(Errno::PERM | Errno::SRCH))
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// The guard's second half: the pipe is still open, but nobody ends the group at its limit.
+    #[test]
+    fn the_guard_ends_the_group_by_itself_a_little_after_the_limit() {
+        let mut program = Command::new("/bin/sleep");
+        program.arg("60");
+        let started = Instant::now();
+        let mut group = Group::start(program, started).unwrap();
+        while group.child().try_wait().unwrap().is_none() {
+            assert!(started.elapsed() < Duration::from_secs(10), "still running");
+            thread::sleep(POLL);
+        }
+        assert!(started.elapsed() >= Duration::from_secs(GUARD_LATER));
+        assert!(group.end());
+    }
+
+    /// When this process dies, each guard sees its pipe close and is enough by itself. The second
+    /// is there for what the first one's only kill can miss.
+    #[test]
+    fn either_guard_ends_the_group_when_its_pipe_closes() {
+        for second in [false, true] {
+            let mut program = Command::new("/bin/sleep");
+            program.arg("60");
+            let started = Instant::now();
+            let mut group = Group::start(program, started + Duration::from_secs(50)).unwrap();
+            let running = group.running.as_mut().unwrap();
+            let (alone, other) = if second {
+                (&mut running.second_guard, &mut running.guard)
+            } else {
+                (&mut running.guard, &mut running.second_guard)
+            };
+            other.kill().unwrap();
+            drop(alone.stdin.take());
+            while group.child().try_wait().unwrap().is_none() {
+                assert!(started.elapsed() < Duration::from_secs(10), "still running");
+                thread::sleep(POLL);
+            }
+            assert!(group.end());
+        }
+    }
+}

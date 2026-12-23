@@ -4,6 +4,8 @@
 //! - [`AccessLevel`]: what a session may do (0006 rule 8).
 //! - [`OperationDescriptor`]: how the registry describes an operation to both front doors, with
 //!   its [`SideEffects`] and [`DurationClass`] (0006 rule 9, spec §13.3).
+//! - [`ToolFacts`]: what a tool adds to its descriptor: what it needs, what it leaves behind and
+//!   its limits (roadmap 2A, spec §19).
 //! - [`OperationList`]: every descriptor, as `daemon.operations` returns them (0008 rule 11).
 //! - [`StudioChoice`]: the Studio a person chose with `betterstudio connect`,
 //!   `.betterstudio/studio.json` (0008 rule 8).
@@ -104,7 +106,8 @@ pub enum DurationClass {
 pub struct OperationDescriptor {
     /// The operation's name, such as `project.info`.
     pub name: OperationName,
-    /// The version of its input and output.
+    /// The version of its input and output. A tool's goes up whenever the same input could give
+    /// another answer, also when neither shape changed: a changed measurement, or a fixed mistake.
     pub version: OperationVersion,
     /// What it does, in one line.
     pub description: String,
@@ -130,6 +133,53 @@ pub struct OperationDescriptor {
     pub input_schema: Value,
     /// The JSON Schema of its `output`, generated from its output type.
     pub output_schema: Value,
+    /// Given exactly when the operation is a tool: one that `betterstudio tool` and the MCP
+    /// server's `tools` run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<ToolFacts>,
+}
+
+/// The most bytes a tool's result envelope may take as JSON. A bigger answer is saved in the
+/// project, and the result says where.
+pub const TOOL_ANSWER_BYTES: u64 = 32 * 1024;
+
+/// What a tool says about itself beyond what every operation says (spec §13.3, §19): enough to
+/// decide, before running it, whether it can run here and whether it may.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolFacts {
+    /// What has to be there for it to run, such as `studio`. Empty when it needs nothing beyond
+    /// BetterStudio.
+    pub needs: Vec<ToolFact>,
+    /// What a run can leave behind besides its answer, such as `saved_answers`. Whatever isn't
+    /// listed here stays as it was.
+    pub changes: Vec<ToolFact>,
+    /// How far a run may go.
+    pub limits: ToolLimits,
+}
+
+/// One thing a tool needs or changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolFact {
+    /// Its name in snake_case, for programs to compare. New names can be added. A reader accepts a
+    /// description that has a name it doesn't know, but not the thing itself: an unknown need
+    /// counts as not available, and an unknown change as not allowed. It never counts as nothing.
+    pub name: String,
+    /// What it means for this tool, for people.
+    pub description: String,
+}
+
+/// How far a tool's run may go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolLimits {
+    /// The longest a run may work, in seconds. One that isn't finished by then fails with
+    /// `timeout`, answered within 5 more seconds, and the programs it started are stopped.
+    pub time_seconds: u32,
+    /// The largest file it reads, in bytes. Left out when it reads none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_bytes: Option<u64>,
+    /// The largest result envelope it gives, in bytes of JSON. A bigger answer is saved to a file
+    /// in the project instead.
+    pub answer_bytes: u64,
 }
 
 /// What `daemon.operations` returns (decision 0008 rule 11): every registered operation's
