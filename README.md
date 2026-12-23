@@ -59,7 +59,6 @@ roadmap/
   ROADMAP.md                             agent-facing roadmap summary and ID index
   phases/                                one detailed file per phase
   plans/                                 execution plans for groups of subphases, one folder each
-spikes/                                  throwaway Phase 0 evidence, removed as Phase 1 replaces it
 .github/
   workflows/ci.yml                       format, lint and tests on Windows and macOS
   workflows/roadmap-ids.yml              comments roadmap IDs found in each PR

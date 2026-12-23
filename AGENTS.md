@@ -12,7 +12,7 @@ Progress lives in the [progress sheet](https://docs.google.com/spreadsheets/d/1l
 
 ## Verify your work
 
-Run these from the repo root before you open a PR. CI runs them on Windows and macOS for every PR, plus two narrower checks in [`ci.yml`](.github/workflows/ci.yml): the SDK's tests again with serde_json's `preserve_order` on, and the 0.4 spike's manifest still loading outside the workspace. Clippy also type-checks.
+Run these from the repo root before you open a PR. CI runs them on Windows and macOS for every PR, plus one narrower check in [`ci.yml`](.github/workflows/ci.yml): the SDK's tests again with serde_json's `preserve_order` on. Clippy also type-checks.
 
 ```sh
 cargo fmt --all --check
@@ -22,7 +22,7 @@ cargo test --workspace --locked
 
 - **Tests that need Studio** are marked `#[ignore = "needs live Studio"]`. Run them with `cargo test --workspace --locked -- --ignored`, with Studio open, its MCP server on and a fixture place loaded, never a real project.
 - **Generated schemas:** after changing a type in the schema registry, run `cargo run -p betterstudio-sdk --bin gen-schemas` and commit `sdk/schemas/`.
-- **Changes with no Rust in them** (docs, spikes, fixtures): say in the PR exactly how you checked them. The READMEs in `fixtures/roblox/`, `fixtures/blender/` and `fixtures/roblox/checker/` list those folders' tests, which CI's `fixtures` job runs.
+- **Changes with no Rust in them** (docs, fixtures): say in the PR exactly how you checked them. The READMEs in `fixtures/roblox/`, `fixtures/blender/` and `fixtures/roblox/checker/` list those folders' tests, which CI's `fixtures` job runs.
 - First-time setup: [`docs/setup.md`](docs/setup.md).
 
 ## Before you start

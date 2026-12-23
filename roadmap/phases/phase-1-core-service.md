@@ -13,9 +13,9 @@ The local service every other part plugs into: project identity, the agent conne
 
 Two agent clients each complete a read → edit → test loop on the fixture place, and disconnect and conflict tests pass.
 
-## Before deleting a spike
+## The Phase 0 spikes
 
-Decision 0004 rule 2 has the Phase 1 PR that replaces a spike delete it. Roadmap 1.3 retired the 0.2 spike, `spikes/studio-bridge/`: its fixture checker moved to [`fixtures/roblox/checker/`](../../fixtures/roblox/checker/), CI's `fixtures` job runs the fixture tests, and links to its evidence point at commit `f0281a1`. `spikes/stack-0.4/` remains.
+Both are gone (decision 0004 rule 2). Roadmap 1.3 retired the 0.2 spike, `spikes/studio-bridge/`: its fixture checker moved to [`fixtures/roblox/checker/`](../../fixtures/roblox/checker/), CI's `fixtures` job runs the fixture tests, and links to its evidence point at commit `f0281a1`. The Phase 1 cleanup deleted the 0.4 spike, `spikes/stack-0.4/`, and links to its evidence point at commit `be98cdc`.
 
 ## Subphases
 
