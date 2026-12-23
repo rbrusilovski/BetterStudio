@@ -12,7 +12,7 @@ Spec §16 wants every source's license checked before import. This assumes Bette
 
 ## Decision
 
-Rik or Tay can accept or refuse each row alone. **A source that isn't listed is a no.**
+Rik or Tay can accept or refuse each row alone. A source that isn't listed is a no.
 
 | # | Source | Answer | What would make a no a yes |
 |---|---|---|---|
@@ -34,9 +34,7 @@ Other noes, and what would change them:
 - **Docs pages with their own license** (three kits and `education/`)**:** Roblox putting them under CC BY 4.0.
 - **Images, logos and all other file types:** a license that names them. **A bulk class listing read out of Studio:** same as row 4.
 
-### The exception for row 3b
-
-Roblox says twice that people may use these files "in your own projects", but not that they may pass them on or sell them. Unclear means no. If Rik or Tay accept that risk, we store and ship the fields with credit A. We suggest accepting: 2D has no other source for exact lookups.
+**The exception for row 3b.** Roblox says twice that people may use these files "in your own projects", but not that they may pass them on or sell them. Unclear means no. If Rik or Tay accept that risk, we store and ship the fields with credit A. We suggest accepting: 2D has no other source for exact lookups.
 
 ### What each yes allows
 
@@ -55,7 +53,7 @@ Roblox says twice that people may use these files "in your own projects", but no
 
 Dates (UTC) are the folder's in rows 1 to 3a, the branch's elsewhere. Fetch from `https://codeload.github.com/<repository>/tar.gz/refs/heads/<branch>`.
 
-- **Credit A**, on each record, with no added terms or locks on the CC BY parts: `Based on "<title>" (<link to the file>) by Roblox Corporation, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changed by BetterStudio. Not endorsed by Roblox.` The title is the page's `title`, or `name` in row 3a.
+- **Credit A**, on each record, with no added terms or locks on the CC BY parts: `Based on "<title>" (<link to the file>) by Roblox Corporation, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changed by BetterStudio. Not endorsed by Roblox.` For row 3a, the title is `name`.
 - **Credit B**, in a notices file that ships with the product: the repository's link, the copyright line above, then the full MIT text from its license file.
 
 ### Rules for 2D's importer
