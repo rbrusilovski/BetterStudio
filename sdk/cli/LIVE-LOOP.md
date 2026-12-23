@@ -17,7 +17,7 @@ The by-hand check for roadmap 1.9 ([decision 0013](../../docs/decisions/0013-sec
 
    `betterstudio op run sync.check --json` must now list `scripts/ServerScriptService/FixtureDoorLogic.luau` as `integrated`.
 3. Copy that file to `door-original.luau` **next to** the folder, not in it. Step 3 compares with it.
-4. Register BetterStudio in both agents, as [`docs/setup.md`](../../docs/setup.md) says for each. In each, `/mcp` lists `betterstudio` with eight tools. Codex must trust the folder, or it ignores the folder's own configuration; so must Copilot CLI, unless its command trusts it for one run, as in step 2.
+4. Register BetterStudio in both agents, as [`docs/setup.md`](../../docs/setup.md) says for each. In each, `/mcp` lists `betterstudio` with nine tools. Codex must trust the folder, or it ignores the folder's own configuration; so must Copilot CLI, unless its command trusts it for one run, as in step 2.
 
 Run steps 1 to 3 for the first agent, then again for the second.
 

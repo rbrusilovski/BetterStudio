@@ -214,3 +214,65 @@ fn show_match(text: &mut String, found: &Match) {
         line("Classes that inherit from it: ", &found.children.join(", "));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use betterstudio_knowledge::lookup::{
+        Deprecated, Members, Parameter, Returned, RobloxSays, Split,
+    };
+
+    use super::*;
+
+    /// A crafted snapshot could hold characters that turn a terminal's text around, in any field.
+    #[test]
+    fn every_field_of_a_match_is_shown_escaped() {
+        let hostile = || "a\u{202e}\u{1b}b".to_string();
+        let found = Match {
+            name: hostile(),
+            kind: hostile(),
+            source: hostile(),
+            inherited_by: Some(hostile()),
+            hides: vec![hostile()],
+            signature: Some(hostile()),
+            security: Some(Security::Split(Split {
+                read: hostile(),
+                write: hostile(),
+            })),
+            capabilities: Some(vec![hostile()]),
+            thread_safety: Some(hostile()),
+            not_given: vec![hostile()],
+            deprecated: Some(Deprecated {
+                tagged: Some(true),
+                roblox_says: Some(hostile()),
+            }),
+            deprecated_types: vec![hostile()],
+            tags: vec![hostile()],
+            inherits: Some(vec![hostile()]),
+            parameters: vec![Parameter {
+                name: Some(hostile()),
+                of_type: None,
+                default: None,
+                roblox_says: Some(hostile()),
+            }],
+            returns: vec![Returned {
+                of_type: None,
+                roblox_says: Some(hostile()),
+            }],
+            other: [(hostile(), json!(hostile()))].into_iter().collect(),
+            roblox_says: RobloxSays {
+                summary: Some(hostile()),
+                text: Some(hostile()),
+            },
+            members: vec![Members {
+                kind: hostile(),
+                names: vec![hostile()],
+            }],
+            children: vec![hostile()],
+        };
+        let mut text = String::new();
+        show_match(&mut text, &found);
+        assert!(!text.contains(['\u{202e}', '\u{1b}']), "{text:?}");
+        // All of them were shown.
+        assert!(text.matches("202e").count() >= 22, "{text}");
+    }
+}

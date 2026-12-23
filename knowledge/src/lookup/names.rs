@@ -33,6 +33,8 @@ const GIVES_SERVICES: &str = "GetService";
 /// The class of the whole game. Its page doesn't list the services it gives out, and those of the
 /// other classes that do name theirs.
 const WHOLE_GAME: &str = "DataModel";
+/// How the page of a service says that it is one of Studio's settings, which aren't the game's.
+const STUDIO_SETTINGS: &str = "Studio's settings";
 /// Objects of a class with this method have children, which code can also reach by their names.
 const HAS_CHILDREN: &str = "FindFirstChild";
 /// Roblox's tag for a service.
@@ -78,6 +80,8 @@ pub(super) struct Names {
     /// The services that each class with [`GIVES_SERVICES`] names on its page. Empty without engine
     /// data.
     given: HashMap<At, Vec<At>>,
+    /// The services whose own page puts them in Studio's settings. Empty without engine data.
+    studio_settings: HashSet<At>,
     /// What each operator takes: left and right. Empty without engine data.
     operands: HashMap<At, (String, String)>,
     engine_data: bool,
@@ -303,7 +307,8 @@ impl Names {
             return Ok(());
         }
         for at in 0..self.all.len() {
-            if self.all[at].kind != "class" || !self.has(at, GIVES_SERVICES) {
+            let gives = self.all[at].kind == "class" && self.has(at, GIVES_SERVICES);
+            if !gives && !self.services.contains(&at) {
                 continue;
             }
             let text: String = snapshot
@@ -315,6 +320,13 @@ impl Names {
                     |row| row.get(0),
                 )
                 .map_err(unreadable)?;
+            let words: Vec<&str> = text.split_whitespace().collect();
+            if self.services.contains(&at) && words.join(" ").contains(STUDIO_SETTINGS) {
+                self.studio_settings.insert(at);
+            }
+            if !gives {
+                continue;
+            }
             let named: HashSet<&str> = text
                 .split("Class.")
                 .skip(1)
@@ -331,13 +343,14 @@ impl Names {
         Ok(())
     }
 
-    /// Whether the reference supports that `giver` gives `service` out: its page names it, or it is
-    /// the whole game's and no other page does.
+    /// Whether `service` counts as one of `giver`'s: its page names it, or it is the whole game's
+    /// and no other page, nor the service's own, says something else.
     fn gives(&self, giver: At, service: At) -> bool {
         let names = |at: &At| self.given.get(at).is_some_and(|of| of.contains(&service));
         names(&giver)
             || (self.all[giver].name == WHOLE_GAME
                 && self.has(giver, GIVES_SERVICES)
+                && !self.studio_settings.contains(&service)
                 && !self.given.keys().any(names))
     }
 
@@ -484,7 +497,13 @@ impl Names {
         let text = asked.strip_suffix("()").unwrap_or(asked);
         // Globals can be written with `Global.` in front, the variable `Enum` too.
         let text = match text.strip_prefix("Global.") {
-            Some(rest) if rest.split_once('.').is_some_and(|(word, _)| word == ENUM) => rest,
+            Some(rest)
+                if rest
+                    .strip_prefix(ENUM)
+                    .is_some_and(|rest| rest.starts_with(['.', ':'])) =>
+            {
+                rest
+            }
             _ => text,
         };
         let mut readings = vec![Reading { kind: None, text }];
@@ -511,6 +530,9 @@ impl Names {
         }
         if has_arguments(text) {
             return Resolved::not_a_name("leave out the brackets and what is in them");
+        }
+        if text.starts_with(['.', ':']) || text.ends_with(['.', ':']) {
+            return Resolved::not_a_name("a part of the name is missing");
         }
         // With a word such as `Class.` in front, that is how it was meant.
         let reading = readings[readings.len() - 1];
@@ -783,8 +805,9 @@ impl Names {
                     "`{member}` is a service: a class of its own, not a member of `{giver}`"
                 )),
                 note: Some(format!(
-                    "`{GIVES_SERVICES}` gives a script the service. `{owner}.{member}` can reach \
-                     it only as a child with that name."
+                    "Scripts ask for services with `{GIVES_SERVICES}`, but Roblox keeps some for \
+                     itself or for plugins: read the page of `{member}` first. `{owner}.{member}` \
+                     can reach it only as a child with that name."
                 )),
                 ..Resolved::new(Status::Found)
             }
@@ -806,9 +829,16 @@ impl Names {
                 .map(|(at, _)| self.all[*at].name.as_str())
                 .collect();
             givers.sort_unstable();
-            notes.extend(givers.first().map(|giver| {
-                format!("`{member}` is a service, but one that the reference puts under `{giver}`.")
-            }));
+            if let Some(giver) = givers.first() {
+                notes.push(format!(
+                    "`{member}` is a service, but one that the reference puts under `{giver}`."
+                ));
+            } else if self.studio_settings.contains(service) {
+                notes.push(format!(
+                    "`{member}` is a service that its own page describes as one of Roblox Studio's \
+                     settings. The reference doesn't say what gives it out."
+                ));
+            }
         }
         // A name in code can be a child's, which no reference can list.
         if sign == '.'
@@ -860,12 +890,20 @@ impl Names {
             0 => String::new(),
             more => format!(" and {more} more"),
         };
-        format!(
-            "`{owner}` is in it only as {}{more}, not as a {}.",
-            some.join(", "),
-            // What `Global.` is in front of needn't be a list of globals: a variable has members.
-            kind.filter(|kind| *kind != "global").unwrap_or("type")
-        )
+        let some = some.join(", ");
+        let is_type = named.iter().any(|at| self.all[*at].owner == *at);
+        let is_global = |at: &At| self.all[self.all[*at].owner].kind == "global";
+        // What `Global.` is in front of needn't be a list of globals: a variable has members.
+        let not = match kind {
+            Some("global") if is_type && named.iter().any(is_global) => {
+                return format!("`{owner}` is in it as {some}{more}.");
+            }
+            Some("global") if is_type => "global",
+            None | Some("global") => "type",
+            Some(kind) => kind,
+        };
+        let a = if not == "enum" { "an" } else { "a" };
+        format!("`{owner}` is in it only as {some}{more}, not as {a} {not}.")
     }
 
     /// Everything called exactly `name`: types, then members and globals.

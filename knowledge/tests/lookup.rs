@@ -305,6 +305,19 @@ tags:
 deprecation_message: ''
 ";
 
+/// A service whose own page puts it in Studio's settings, and no other page names.
+const DIAL: &str = "\
+name: Dial
+type: class
+summary: |
+  Is found in Roblox Studio's
+  settings, on the wall.
+inherits: []
+tags:
+  - Service
+deprecation_message: ''
+";
+
 /// A service that no page names. The class with the name BetterStudio knows the whole game by
 /// gives it out.
 const LAMP: &str = "\
@@ -387,6 +400,7 @@ fn world() -> World {
         ("classes/Foreman", FOREMAN),
         ("classes/Kiln", KILN),
         ("classes/Lamp", LAMP),
+        ("classes/Dial", DIAL),
         ("classes/DataModel", WHOLE_SHOP),
         ("datatypes/Enum", ONE_ENUM),
         (
@@ -856,6 +870,9 @@ fn odd_input_is_refused_or_answered_plainly() {
         ("return Widget.Speed", "not questions or code"),
         ("return Enum.Colour.Red", "not questions or code"),
         ("(Widget.Speed", "not questions or code"),
+        (".Widget.Speed", "a part of the name is missing"),
+        ("...Widget.Speed", "a part of the name is missing"),
+        ("Widget.", "a part of the name is missing"),
         ("Widget.Speed = 0", "not questions or code"),
         // Near to a real name with a space in it.
         ("Sprocket.Rim Offset = 0", "not questions or code"),
@@ -1283,6 +1300,22 @@ fn what_roblox_does_have_is_never_denied() {
             "Global.whirr.foo",
             "`whirr` is in it only as whirr (function), not as a type",
         ),
+        (
+            "Global.Span.Cut",
+            "only as Span (datatype), not as a global",
+        ),
+        (
+            "Global.Widget.Speed",
+            "only as Widget (class), not as a global",
+        ),
+        (
+            "Global.bench.foo",
+            "only as bench (library), not as a global",
+        ),
+        (
+            "Enum.Widget.Speed",
+            "only as Widget (class), not as an enum",
+        ),
         ("Class.Span.Cut", "only as Span (datatype), not as a class"),
         ("oddments.Weight", "global variable of type `Heap`"),
         ("Global.oddments.Weight", "global variable of type `Heap`"),
@@ -1304,12 +1337,16 @@ fn what_roblox_does_have_is_never_denied() {
         assert_eq!(plain.elsewhere, global.elsewhere, "{asked}");
     }
 
+    // Forms of one function are one place.
+    assert_eq!(shop.ask("Widget.new").elsewhere, ["Span.new (constructor)"]);
+
     // A type or global with the asked name counts as much as a member.
     for (asked, elsewhere) in [
         ("Zeppelin.Span", "Span (datatype)"),
         ("Widget.Sprocket", "Sprocket (class)"),
         ("Widget.whirr", "whirr (function)"),
         ("Span.Finish", "Class.Finish (class)"),
+        ("Widget.new", "Span.new (constructor)"),
     ] {
         let answer = shop.ask(asked);
         assert_eq!(answer.status, Status::Misplaced, "{asked}");
@@ -1342,6 +1379,11 @@ fn what_every_enum_can_do_is_found_on_each_of_them() {
     let variable = shop.ask("Global.Enum");
     assert_eq!(variable.matches.len(), 1);
     assert_eq!(variable.matches[0].kind, "property");
+    for sign in ['.', ':'] {
+        let asked = format!("Enum{sign}ListTints");
+        let (plain, global) = (shop.ask(&asked), shop.ask(&format!("Global.{asked}")));
+        assert_eq!((plain.matches, plain.says), (global.matches, global.says));
+    }
     // `Enum` itself is the list of all of them.
     let all = shop.ask("Enum:ListPalettes");
     assert_eq!(names(&all), ["Palettes:ListPalettes"]);
@@ -1378,6 +1420,13 @@ fn a_service_asked_for_on_what_hands_it_out_is_known_as_a_class() {
         let said =
             format!("`{service}` is a service: a class of its own, not a member of `{giver}`");
         assert!(answer.says.contains(&said), "{}", answer.says);
+        // Some services are Roblox's own, so it never promises one.
+        assert!(!answer.says.contains("gives"), "{}", answer.says);
+        assert!(
+            answer.says.contains("keeps some for itself"),
+            "{}",
+            answer.says
+        );
     }
     // Not from an object that the reference doesn't connect with it.
     for (asked, service) in [
@@ -1388,7 +1437,18 @@ fn a_service_asked_for_on_what_hands_it_out_is_known_as_a_class() {
         let answer = shop.ask(asked);
         assert_eq!(answer.status, Status::Misplaced, "{asked}: {}", answer.says);
         assert_eq!(answer.elsewhere, [service], "{asked}");
-        assert!(!answer.says.contains("gives a script"), "{}", answer.says);
+        assert!(!answer.says.contains("Scripts ask"), "{}", answer.says);
+    }
+    // Its page says where it is, though not what gives it out.
+    for asked in ["yard.Dial", "Foreman.Dial"] {
+        let answer = shop.ask(asked);
+        assert_eq!(answer.status, Status::Misplaced, "{asked}: {}", answer.says);
+        assert_eq!(answer.elsewhere, ["Dial (class)"]);
+        assert!(
+            answer.says.contains("as one of Roblox Studio's settings"),
+            "{}",
+            answer.says
+        );
     }
     let kiln = shop.ask("yard.Kiln").says;
     assert!(
@@ -1517,6 +1577,61 @@ fn no_refusal_names_a_folder_of_this_computer() {
     }
 }
 
+fn words(code: &str) -> impl Iterator<Item = String> + '_ {
+    code.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .map(str::to_string)
+}
+
+/// What in `code` can reach something that downloads, however it is imported.
+fn downloads(code: &str) -> Option<String> {
+    const NEVER: [&str; 6] = ["download", "fetch", "Curl", "Command", "net", "extern"];
+    // A `*` or another name for the whole crate would hide what is used.
+    let hidden = [
+        "crate::*",
+        "crate as",
+        "super as",
+        "self as",
+        "process::*",
+        "std::*",
+    ];
+    if let Some(hidden) = hidden.iter().find(|hidden| code.contains(**hidden)) {
+        return Some((*hidden).to_string());
+    }
+    reached(code)
+        .into_iter()
+        .find(|word| NEVER.contains(&&**word))
+}
+
+/// Every word of `code`'s imports, and of the paths written out where they are used.
+fn reached(code: &str) -> Vec<String> {
+    let imports = code.split("use ").skip(1);
+    let imports = imports.map(|rest| rest.split(';').next().unwrap());
+    let paths = code.split(|c: char| !c.is_alphanumeric() && !"_:".contains(c));
+    let paths = paths.filter(|path| path.contains("::"));
+    imports.chain(paths).flat_map(words).collect()
+}
+
+#[test]
+fn every_way_to_import_a_download_is_noticed() {
+    for code in [
+        "use crate::fetch::fetch;",
+        "use super::fetch::*;",
+        "use super::super::download::Curl;",
+        "use crate::{\n    error::Error,\n    fetch as get,\n};",
+        "use crate::*;",
+        "use std::process::{Command, Stdio};",
+        "use std::{fs, process::Command};",
+        "use std::process as p;\nfn a() { p::Command::new(\"curl\") }",
+        "use std::net::TcpStream;",
+        "fn a() { crate::fetch::fetch() }",
+        "fn a() { std::process::Command::new(\"curl\") }",
+    ] {
+        assert!(downloads(code).is_some(), "{code}");
+    }
+    let fine = "use crate::store::FETCH_AGAIN;\nlet fetched_at = \"run `knowledge fetch`\";";
+    assert_eq!(downloads(fine), None);
+}
+
 /// Decision 0006 rule 8: the daemon looks names up, and must never download. It uses only `error`,
 /// `lookup` and `place` (a test in the core checks that), so none of what those use may either.
 #[test]
@@ -1540,20 +1655,10 @@ fn nothing_a_lookup_uses_can_download() {
                 .lines()
                 .filter(|line| !line.trim_start().starts_with("//"));
             let code = code.collect::<Vec<_>>().join("\n");
-            for never in [
-                "std::net",
-                "process::Command",
-                "Curl",
-                "crate::{",
-                "crate as",
-            ] {
-                assert!(!code.contains(never), "{never} in {}", file.display());
-            }
-            let words = |rest: &str| {
-                let word = |c: char| c.is_alphanumeric() || c == '_';
-                rest.split(|c| !word(c)).next().unwrap().to_string()
-            };
-            next.extend(code.split("crate::").skip(1).map(words));
+            let found = downloads(&code);
+            assert!(found.is_none(), "{found:?} in {}", file.display());
+            let known = |word: &String| src.join(format!("{word}.rs")).is_file();
+            next.extend(reached(&code).into_iter().filter(known));
         }
         seen.push(module);
     }
