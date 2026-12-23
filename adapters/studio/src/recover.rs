@@ -14,12 +14,12 @@ use std::time::Instant;
 
 use serde_json::{Map, Value, json};
 
-use crate::StudioAdapter;
 use crate::connection::deadline;
 use crate::contract::ToolStatus;
 use crate::errors::ReplyKind;
 use crate::luau::{self, Step};
 use crate::tools::StudioTool;
+use crate::{StudioAdapter, TIME_AFTER_STOP};
 
 /// How the recovery ended (decision 0010 rule 13's `details.recovery.state`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,28 +130,38 @@ fn failure_reason(e: &betterstudio_protocol::OperationError) -> &'static str {
     }
 }
 
+/// A readback that found nothing, and why.
+fn not_attempted(reason: &'static str) -> Readback {
+    Readback {
+        state: RecoveryState::NotAttempted,
+        reason: Some(reason),
+        server_restarted: false,
+        readback_ms: None,
+        seen: None,
+    }
+}
+
 impl StudioAdapter {
     /// Reads `target` back after its write was cut off, within the recovery budget (or the
-    /// current phase, if that ends sooner). Call it with the instance already in doubt: a
-    /// readback that finds its Studio gone drops the Studio, moving the record to the lost list.
+    /// current phase, or the time a stopping daemon has, if that ends sooner). Call it with the
+    /// instance already in doubt: a readback that finds its Studio gone drops the Studio, moving
+    /// the record to the lost list.
     pub(crate) async fn recovery_readback(&self, target: &Target<'_>) -> Readback {
         let config = self.connection().config();
         let end = Instant::now() + config.recovery_budget;
         let starts = self.connection().starts();
-        let mut back = deadline::within(end, self.readback_in_budget(target)).await;
+        let readback = deadline::within(end, self.readback_in_budget(target));
+        let no_time = async {
+            self.stopping_for(TIME_AFTER_STOP).await;
+            not_attempted("deadline")
+        };
+        let mut back = self.unless(no_time, readback).await;
         back.server_restarted = self.connection().starts() > starts;
         back
     }
 
     async fn readback_in_budget(&self, target: &Target<'_>) -> Readback {
         let config = self.connection().config();
-        let not_attempted = |reason| Readback {
-            state: RecoveryState::NotAttempted,
-            reason: Some(reason),
-            server_restarted: false,
-            readback_ms: None,
-            seen: None,
-        };
         // 1. The next call: a new server if the old one is gone, and the contract check.
         let contract = match self.connection().contract().await {
             Ok(contract) => contract,

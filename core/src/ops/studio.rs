@@ -138,7 +138,8 @@ impl Handler for StudioProbe {
         let host = ctx.daemon().studio();
         let adapter = host.adapter();
         let named = input.studio_id.as_deref();
-        let mut report = host.run(adapter.probe_without_luau(named))?;
+        let probe = async { Ok(adapter.probe_without_luau(named).await) };
+        let mut report = host.run(adapter.read_before_the_daemon_stops(named, probe))??;
         let mut warnings = Vec::new();
         if let Some(studio_id) = named
             && report.studio.is_none()
@@ -148,7 +149,9 @@ impl Handler for StudioProbe {
             report.add_studio(match ctx.edit_turn(studio_id) {
                 Ok(turn) => {
                     warnings.extend(turn.warning());
-                    host.run(adapter.studio_details(studio_id))?
+                    let details = async { Ok(adapter.studio_details(studio_id).await) };
+                    let details = adapter.read_before_the_daemon_stops(named, details);
+                    host.run(details)?.unwrap_or_else(ProbePart::err)
                 }
                 Err(why) => ProbePart::err(why),
             });
@@ -201,7 +204,10 @@ impl Handler for StudioRead {
     ) -> Result<Outcome<ReadOutput>, OperationError> {
         let host = ctx.daemon().studio();
         let agent = ctx.project_session()?.revisions();
-        let (output, warnings) = host.run(host.adapter().read_for(&input, agent))??;
+        let adapter = host.adapter();
+        let read = adapter.read_for(&input, agent);
+        let (output, warnings) =
+            host.run(adapter.read_before_the_daemon_stops(Some(&input.studio_id), read))??;
         Ok(Outcome {
             warnings,
             ..Outcome::output(output)

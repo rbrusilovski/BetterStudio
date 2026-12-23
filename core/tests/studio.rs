@@ -923,6 +923,199 @@ async fn lifecycle_a_daemon_asked_to_stop_as_studios_server_starts_answers_the_c
     }
 }
 
+/// The answer of `operation`, in a daemon that is asked to stop once the fake has logged `line` `n`
+/// times: it comes before the daemon gives up on its requests (decision 0006 rule 5). RoundTrip is
+/// read first when `read_first`.
+async fn stopped_during(
+    scenario: &str,
+    read_first: bool,
+    (operation, version, input): (&str, u32, Value),
+    (line, n): (&str, usize),
+) -> (OperationResult, FakeLog) {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let mut daemon = daemon(&address, scenario, &log).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut c = client(&address, &project, AccessLevel::ReadWrite).await;
+    if read_first {
+        revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
+    }
+    let run = call_version(&mut c, operation, version, input);
+    let stop = async {
+        let deadline = Instant::now() + TIMEOUT;
+        while log.count(line) < n {
+            assert!(Instant::now() < deadline, "{scenario}: {:#?}", log.lines());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        shutdown(&address, &mut daemon).await;
+    };
+    let (result, ()) = tokio::join!(run, stop);
+    let stderr = daemon.stderr();
+    assert!(!stderr.contains("requests still running"), "{stderr}");
+    all_fakes_gone(&log).await;
+    (result, log)
+}
+
+/// That `error` says the daemon is stopping, with `code`.
+fn says_stopping(error: &Value, code: &str) {
+    assert_eq!(error["code"], code, "{error:#}");
+    assert_eq!(error["details"]["reason"], "daemon_stopping", "{error:#}");
+}
+
+fn error_value(result: &OperationResult) -> Value {
+    serde_json::to_value(&result.errors[0]).unwrap()
+}
+
+/// A read that Studio doesn't answer, or whose server is still starting, when the daemon is asked
+/// to stop: its caller is told so.
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_a_stopping_daemon_answers_reads_that_hang() {
+    let probe = ("studio.probe", 1, json!({}));
+    let instance = json!({ "studio_id": STUDIO, "path": ROUND_TRIP });
+    let read = ("studio.read", 2, instance);
+    let starting = ("slow_start_ms=60000", ("initialize", 1));
+    let hung = "normal,never_answer=1:inspect_instance";
+    let hung = (hung, ("tools/call inspect_instance", 1));
+    let run = |(scenario, line), operation| stopped_during(scenario, false, operation, line);
+    let (a, b, c) = tokio::join!(
+        run(starting, probe),
+        run(starting, read.clone()),
+        run(hung, read)
+    );
+    for (result, _) in [a, b, c] {
+        assert_eq!(result.status, Status::Failed, "{result:#?}");
+        says_stopping(&error_value(&result), "capability_unavailable");
+    }
+}
+
+/// A Studio that is only slow is still waited for: an answer that comes 2 s after the daemon was
+/// asked to stop is the result, as it is without a stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_a_stopping_daemon_still_waits_for_studio() {
+    let instance = json!({ "studio_id": STUDIO, "path": ROUND_TRIP });
+    let (read, edit) = tokio::join!(
+        stopped_during(
+            "normal,answer_late=1:inspect_instance:2000",
+            false,
+            ("studio.read", 2, instance),
+            ("tools/call inspect_instance", 1)
+        ),
+        stopped_during(
+            "normal,answer_late=1:execute_luau:2000",
+            true,
+            ("studio.set_properties", 2, transparency(0.5)),
+            ("luau set_properties", 1)
+        ),
+    );
+    let (result, _) = read;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    let (result, _) = edit;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert_eq!(states(&result), [ChangeState::Verified]);
+}
+
+/// A probe that had the rest already gives it.
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_a_stopping_daemon_answers_a_probe_whose_details_hang() {
+    let probe = ("studio.probe", 1, json!({ "studio_id": STUDIO }));
+    let hung = "normal,never_answer=1:execute_luau";
+    let line = ("tools/call execute_luau", 1);
+    let (result, _) = stopped_during(hung, false, probe, line).await;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    let output = result.output.unwrap();
+    assert_eq!(output["server"]["value"]["name"], "RobloxStudio");
+    says_stopping(&output["studio"]["error"], "capability_unavailable");
+}
+
+/// An edit that hangs when the daemon is asked to stop says what is known of it: that it wasn't
+/// sent, that nobody can tell whether it landed, or that it landed and wasn't read back.
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_a_stopping_daemon_says_what_became_of_an_edit() {
+    let edit = || ("studio.set_properties", 2, transparency(0.5));
+    let inspect = "tools/call inspect_instance";
+    let (unsent, unknown, landed) = tokio::join!(
+        stopped_during(
+            "normal,never_answer=2:inspect_instance",
+            true,
+            edit(),
+            (inspect, 2)
+        ),
+        stopped_during(
+            "normal,never_answer=1:execute_luau",
+            true,
+            edit(),
+            ("luau set_properties", 1)
+        ),
+        stopped_during(
+            "normal,never_answer=3:inspect_instance",
+            true,
+            edit(),
+            (inspect, 3)
+        ),
+    );
+
+    let (result, log) = unsent;
+    assert_eq!(result.status, Status::Failed, "{result:#?}");
+    says_stopping(&error_value(&result), "capability_unavailable");
+    assert_eq!(states(&result), [ChangeState::Planned]);
+    assert_eq!(log.count("luau set_properties"), 0, "never sent");
+
+    let (result, log) = unknown;
+    assert_eq!(states(&result), [ChangeState::Unknown], "{result:#?}");
+    let error = error_value(&result);
+    says_stopping(&error, "timeout");
+    assert_eq!(error["retriable"], false);
+    let recovery = &error["details"]["recovery"];
+    assert_eq!(recovery["state"], "not_attempted", "{error:#}");
+    assert_eq!(recovery["reason"], "deadline", "{error:#}");
+    assert_eq!(log.count("luau set_properties"), 1, "sent once");
+
+    let (result, _) = landed;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert_eq!(states(&result), [ChangeState::Synced]);
+    let said = |w: &betterstudio_protocol::Warning| w.message.contains("daemon is stopping");
+    assert!(result.warnings.iter().any(said), "{result:#?}");
+}
+
+/// So does a look at an edit's evidence: Studio couldn't be read, so nobody says it is current.
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_a_stopping_daemon_answers_a_look_at_evidence() {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    // The read's inspect, the edit's two, then the look's.
+    let hung = "normal,never_answer=4:inspect_instance";
+    let mut daemon = daemon(&address, hung, &log).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let mut c = client(&address, &project, AccessLevel::ReadWrite).await;
+    revision_of(&read(&mut c, STUDIO, ROUND_TRIP).await);
+    let edited = call_version(&mut c, "studio.set_properties", 2, transparency(0.5)).await;
+    assert_eq!(states(&edited), [ChangeState::Verified], "{edited:#?}");
+    let look = call(
+        &mut c,
+        "evidence.inspect",
+        json!({ "id": edited.evidence_ids[0] }),
+    );
+    let stop = async {
+        let deadline = Instant::now() + TIMEOUT;
+        while log.count("tools/call inspect_instance") < 4 {
+            assert!(Instant::now() < deadline, "{:#?}", log.lines());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        shutdown(&address, &mut daemon).await;
+    };
+    let (result, ()) = tokio::join!(look, stop);
+    let stderr = daemon.stderr();
+    assert!(!stderr.contains("requests still running"), "{stderr}");
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    let freshness = &result.output.as_ref().unwrap()["freshness"];
+    assert_eq!(freshness["state"], "unconfirmed", "{freshness:#}");
+    assert!(
+        freshness.to_string().contains("studio_unavailable"),
+        "{freshness:#}"
+    );
+    all_fakes_gone(&log).await;
+}
+
 /// Decision 0013 rule 4: a daemon asked to stop while tests run ends them there and stops their
 /// playtest before it closes Studio's server, because afterwards nothing could.
 #[tokio::test(flavor = "multi_thread")]
