@@ -15,13 +15,14 @@ use betterstudio_sdk::frontdoor::mcp_family;
 use serde_json::{Value, json};
 use support::*;
 
-const FAMILY_TOOLS: [&str; 8] = [
+const FAMILY_TOOLS: [&str; 9] = [
     "project",
     "evidence",
     "scene_read",
     "scene_change",
     "script_change",
     "test_run",
+    "knowledge",
     "tools",
     "describe_operation",
 ];
@@ -698,7 +699,7 @@ fn facts_of(tools: &[&OperationDescriptor]) -> Facts {
 }
 
 #[test]
-fn mcp_tools_lists_exactly_the_eight_tools_with_honest_hints() {
+fn mcp_tools_lists_exactly_the_nine_tools_with_honest_hints() {
     let env = Env::new();
     let daemon = Foreground::start(&env);
     let project = connected_project();
@@ -760,7 +761,7 @@ fn mcp_tools_lists_exactly_the_eight_tools_with_honest_hints() {
                 for key in ["input", "expected_revision", "dry_run", "idempotency_key"] {
                     let given_back = ["expected_revision", "idempotency_key"].contains(&key);
                     // Neither has a first result worth giving back, nor a revision.
-                    let runs = ["test_run", "tools"].contains(&tool.name.as_ref());
+                    let runs = ["test_run", "knowledge", "tools"].contains(&tool.name.as_ref());
                     let offered = !(runs && given_back);
                     let listed = schema["properties"].get(key).is_some();
                     assert_eq!(listed, offered, "{}: {key}", tool.name);

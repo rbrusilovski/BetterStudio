@@ -16,7 +16,8 @@ Exit codes:
   4  the outcome needs a readback (partially applied, or a change is unknown)
   5  refused (permission denied, or approval required)
   6  conflict (stale revision)
-  7  Studio isn't available (not connected, or a capability is missing)
+  7  Studio, or something else it needs, isn't available (not connected, no usable
+     knowledge snapshot for a lookup, or another capability is missing)
   8  doctor found something not ready
   9  the tests ran and at least one failed, or none ran (op run studio.run_tests)
 `daemon run` exits like betterstudio-daemon instead: 0 stopped, 1 couldn't start,
@@ -36,6 +37,8 @@ Read-only commands (they change nothing and never start the daemon):
   sync status            Show the project's script sync and what the daemon tracks
   evidence list          List the saved evidence of changes, newest first
   evidence inspect       Show one evidence record and look again at whether it still holds
+  knowledge lookup <name>  Look up a Roblox API by its exact name: its signature, security,
+                         what it inherits and its source
   knowledge status       Show this computer's knowledge snapshot and check it for damage
   knowledge leaks        Look for text copied from the snapshot before you commit or publish
   daemon status          Show whether the daemon runs, its version and who is connected
@@ -254,6 +257,11 @@ pub struct EvidenceInspectArgs {
 /// reach `fetch` through BetterStudio: a person runs it in a terminal.
 #[derive(Debug, Subcommand)]
 pub enum KnowledgeCommand {
+    /// [read-only] Look up exact Roblox API names in this computer's snapshot: signature, where
+    /// each is, security, inheritance, deprecation and source. A name that isn't in Roblox's
+    /// reference is said not to be, and never guessed. Uses no internet. Exits 0 whenever the
+    /// reference could be read, and 7 without a usable snapshot.
+    Lookup(LookupArgs),
     /// [read-only] Show this computer's knowledge snapshot: its sources, commits and dates, the
     /// Studio build it is for and what is missing. Reads all of it to check for damage. Exits 1
     /// when there is none or it is damaged.
@@ -271,6 +279,42 @@ pub enum KnowledgeCommand {
     /// decision 0016 row 3b) out of this computer's snapshot and keep them out of later fetches.
     /// Everything else still works.
     RemoveEngineData,
+}
+
+/// `knowledge lookup`'s arguments.
+#[derive(Debug, Args)]
+pub struct LookupArgs {
+    /// Exact names, capitals included, at most 20: `Type`, `Type.Member`, `Type:Method`,
+    /// `Enum.Name.Item`. `Class.`, `Datatype.`, `Enum.`, `Library.` or `Global.` in front says
+    /// which one is meant.
+    #[arg(required = true, value_name = "NAME")]
+    pub names: Vec<String>,
+    /// Show only this part of one name, to read the rest of a long one.
+    #[arg(long, value_enum, value_name = "PART")]
+    pub read: Option<LookupPart>,
+    /// Where in that part to begin.
+    #[arg(long, value_name = "N", requires = "read")]
+    pub from: Option<u32>,
+}
+
+/// The parts of a lookup that can be long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LookupPart {
+    Members,
+    Elsewhere,
+    Children,
+    Text,
+}
+
+impl From<LookupPart> for betterstudio_knowledge::lookup::Part {
+    fn from(part: LookupPart) -> Self {
+        match part {
+            LookupPart::Members => Self::Members,
+            LookupPart::Elsewhere => Self::Elsewhere,
+            LookupPart::Children => Self::Children,
+            LookupPart::Text => Self::Text,
+        }
+    }
 }
 
 /// `knowledge fetch`'s arguments.

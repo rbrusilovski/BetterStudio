@@ -5,11 +5,18 @@
 
 use std::collections::BTreeMap;
 
+use betterstudio_knowledge::archive;
+use betterstudio_knowledge::download::{Curl, Download as _};
 use betterstudio_knowledge::leaks::Index;
+use betterstudio_knowledge::lookup::{MOST_TOKENS, Query, Reader, Reference, Status};
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::sources::Sources;
 use betterstudio_knowledge::store::{DATABASE, EngineData, Snapshot};
+use betterstudio_skill_package::tokens;
 use rusqlite::{Connection, OpenFlags};
+use serde_json::{Map, Value, json};
+use yaml_rust2::parser::{Event, EventReceiver, Parser};
+use yaml_rust2::scanner::TScalarStyle;
 
 fn snapshot() -> (Place, Snapshot, Connection) {
     let place = Place::of_this_user().unwrap();
@@ -61,6 +68,437 @@ fn only_accepted_files_at_the_pinned_commits_each_with_a_credit() {
     }
     println!("records: {counts:?}");
     assert_eq!(counts.len(), pinned.repositories.len());
+}
+
+/// Checks 5, 6 and 12: every name there is can be asked for, is found first and fits. The snapshot
+/// is the one lookups trust.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn every_real_name_can_be_looked_up() {
+    let place = Place::of_this_user().unwrap();
+    let reference = Reader::default().open(&place).unwrap();
+    assert!(reference.is_up_to_date(), "fetch it again first");
+    let every = reference.every_name();
+    let mut longest = 0;
+    for (ask, id) in &every {
+        let query = Query {
+            names: vec![ask.clone()],
+            ..Query::default()
+        };
+        let lookup = reference.look_up(&query).unwrap();
+        let answer = &lookup.answers[0];
+        assert_eq!(answer.status, Status::Found, "{id}");
+        assert_eq!(&answer.matches[0].name, ask, "{id}");
+        assert!(answer.close_names.is_empty(), "{id}");
+        assert!(!lookup.sources.is_empty(), "{id} has no source");
+        let text = serde_json::to_string_pretty(&lookup).unwrap();
+        longest = longest.max(tokens::count(&text));
+    }
+    println!(
+        "{} names, all found; the longest answer is {longest} tokens",
+        every.len()
+    );
+    assert!(every.len() > 10_000 && longest <= MOST_TOKENS);
+}
+
+/// Roblox's own files, read here without the crate's YAML reader and importer: every value as text,
+/// except lists, maps and what isn't there.
+#[derive(Default)]
+struct Plain {
+    open: Vec<(Value, Option<String>)>,
+    done: Option<Value>,
+}
+
+impl Plain {
+    fn read(text: &str) -> Value {
+        let mut plain = Self::default();
+        Parser::new_from_str(text).load(&mut plain, false).unwrap();
+        plain.done.unwrap()
+    }
+
+    fn put(&mut self, value: Value) {
+        match self.open.last_mut() {
+            None => self.done = Some(value),
+            Some((Value::Array(list), _)) => list.push(value),
+            Some((Value::Object(map), key)) => match key.take() {
+                Some(key) => drop(map.insert(key, value)),
+                None => *key = Some(value.as_str().unwrap().into()),
+            },
+            Some(_) => unreachable!("only lists and maps are open"),
+        }
+    }
+}
+
+impl EventReceiver for Plain {
+    fn on_event(&mut self, event: Event) {
+        match event {
+            Event::Scalar(text, style, ..) => {
+                let nothing = ["", "~", "null", "Null", "NULL"].contains(&&*text);
+                self.put(if nothing && style == TScalarStyle::Plain {
+                    Value::Null
+                } else {
+                    text.into()
+                });
+            }
+            Event::SequenceStart(..) => self.open.push((json!([]), None)),
+            Event::MappingStart(..) => self.open.push((json!({}), None)),
+            Event::SequenceEnd | Event::MappingEnd => {
+                let (value, _) = self.open.pop().unwrap();
+                self.put(value);
+            }
+            Event::Alias(_) => panic!("the files have no aliases"),
+            _ => {}
+        }
+    }
+}
+
+const MEMBERS: [(&str, &str); 9] = [
+    ("properties", "property"),
+    ("methods", "method"),
+    ("events", "event"),
+    ("callbacks", "callback"),
+    ("constructors", "constructor"),
+    ("functions", "function"),
+    ("constants", "constant"),
+    ("math_operations", "math_operation"),
+    ("items", "enum_item"),
+];
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().trim().to_string()
+}
+
+fn list(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Without what an answer leaves out: nothing, and empty lists, maps and texts.
+fn tidy(fields: Map<String, Value>) -> Value {
+    let given = |name: &str, value: &Value| match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(list) => !list.is_empty() || name == "capabilities",
+        Value::Object(map) => !map.is_empty(),
+        _ => true,
+    };
+    let kept = fields.into_iter();
+    kept.filter(|(name, value)| given(name, value)).collect()
+}
+
+fn deprecated(entry: &Value) -> Value {
+    let tagged = list(&entry["tags"]).iter().any(|tag| tag == "Deprecated");
+    let says = text(&entry["deprecation_message"]);
+    match (tagged, says.is_empty()) {
+        (false, true) => Value::Null,
+        (_, true) => json!({ "tagged": tagged }),
+        _ => json!({ "tagged": tagged, "roblox_says": says }),
+    }
+}
+
+/// What an answer has to say about one entry of the type `of`, worked out from the file alone.
+/// Its `name` is left to the caller, since how to ask for it depends on every other name.
+fn expected(of: &Value, entry: &Value, kind: &str, file: &str) -> Value {
+    let is_type = of == entry;
+    let mut rest = entry.as_object().unwrap().clone();
+    let mut take = |field: &str| rest.remove(field).unwrap_or_default();
+    let name = text(&take("name"));
+    let mut fields = Map::new();
+    fields.insert("source".into(), file.into());
+    fields.insert("kind".into(), kind.into());
+    fields.insert("deprecated".into(), deprecated(entry));
+    take("deprecation_message");
+    fields.insert("tags".into(), take("tags"));
+    let says = [
+        ("summary", text(&take("summary"))),
+        ("text", text(&take("description"))),
+    ];
+    let says = says.map(|(field, says)| (field.into(), says.into()));
+    fields.insert("roblox_says".into(), tidy(says.into_iter().collect()));
+    take("code_samples");
+    if is_type {
+        take("type");
+        // `inherits` is the whole line of classes above, which the caller adds.
+        take("inherits");
+        fields.insert("children".into(), take("descendants"));
+        for (field, _) in MEMBERS {
+            take(field);
+        }
+    } else {
+        if !deprecated(of).is_null() {
+            fields.insert("deprecated_types".into(), json!([text(&of["name"])]));
+        }
+        let (parameters, returns) = (take("parameters"), take("returns"));
+        let mut not_given: Vec<&str> = Vec::new();
+        let signature = match kind {
+            "enum_item" => format!(
+                "Enum.{}.{name} = {}",
+                text(&of["name"]),
+                text(&take("value"))
+            ),
+            "math_operation" => {
+                let mut part = |field| text(&take(field));
+                let (left, right) = (part("type_a"), part("type_b"));
+                format!(
+                    "{left} {} {right}: {}",
+                    part("operation"),
+                    part("return_type")
+                )
+            }
+            "property" | "constant" => format!("{name}: {}", text(&take("type"))),
+            _ => {
+                if returns.is_null() && kind != "event" {
+                    not_given.push("returns");
+                }
+                let some = list(&parameters).iter().map(|parameter| {
+                    let mut some = text(&parameter["name"]);
+                    if !parameter["type"].is_null() {
+                        some += &format!(": {}", text(&parameter["type"]));
+                    }
+                    let default = parameter["default"].as_str().unwrap_or_default();
+                    if !default.is_empty() {
+                        some += &format!(" = {default}");
+                    }
+                    some
+                });
+                let some: Vec<String> = some.collect();
+                let back = list(&returns)
+                    .iter()
+                    .map(|returned| text(&returned["type"]));
+                let back: Vec<String> = back.collect();
+                let back = match back.as_slice() {
+                    [] => String::new(),
+                    [one] => format!(": {one}"),
+                    many => format!(": ({})", many.join(", ")),
+                };
+                format!("{name}({}){back}", some.join(", "))
+            }
+        };
+        fields.insert("signature".into(), signature.into());
+        for (field, all, label) in [
+            ("parameters", &parameters, "name"),
+            ("returns", &returns, "type"),
+        ] {
+            let said = list(all)
+                .iter()
+                .filter(|one| !text(&one["summary"]).is_empty());
+            let said =
+                said.map(|one| json!({label: one[label], "roblox_says": text(&one["summary"])}));
+            fields.insert(field.into(), said.collect());
+        }
+        for field in ["security", "capabilities", "thread_safety"] {
+            if !entry.as_object().unwrap().contains_key(field)
+                && !["enum_item", "math_operation"].contains(&kind)
+            {
+                not_given.push(field);
+            }
+            fields.insert(field.into(), take(field));
+        }
+        fields.insert("not_given".into(), json!(not_given));
+    }
+    // Here even an empty text is something the file states.
+    let stated = rest.into_iter().filter(|(_, value)| {
+        let empty = value.as_object().is_some_and(Map::is_empty);
+        !value.is_null() && !empty && value.as_array().is_none_or(|list| !list.is_empty())
+    });
+    fields.insert("other".into(), stated.collect());
+    tidy(fields)
+}
+
+/// Everything an answer says about `name`, its long parts read to the end.
+fn whole(reference: &Reference, name: &str) -> Vec<Value> {
+    let mut query = Query {
+        names: vec![name.into()],
+        ..Query::default()
+    };
+    let first = reference.look_up(&query).unwrap().answers.remove(0);
+    let mut matches = serde_json::to_value(&first.matches).unwrap();
+    let mut more = first.more;
+    while let Some(rest) = more.pop() {
+        (query.read, query.from) = (Some(rest.read), Some(rest.from));
+        let next = reference.look_up(&query).unwrap().answers.remove(0);
+        for (all, part) in matches
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(&next.matches)
+        {
+            let part = serde_json::to_value(part).unwrap();
+            for list in ["members", "children"] {
+                let entries = part[list].as_array().cloned().unwrap_or_default();
+                if all[list].is_null() {
+                    all[list] = json!([]);
+                }
+                let all = all[list].as_array_mut().unwrap();
+                for entry in entries {
+                    match all.last_mut() {
+                        // One kind of members, begun in the part before.
+                        Some(last) if list == "members" && last["kind"] == entry["kind"] => {
+                            let names = entry["names"].as_array().cloned().unwrap();
+                            last["names"].as_array_mut().unwrap().extend(names);
+                        }
+                        _ => all.push(entry),
+                    }
+                }
+            }
+            if let Some(text) = part["roblox_says"]["text"].as_str() {
+                let before = all["roblox_says"]["text"].as_str().unwrap_or_default();
+                all["roblox_says"]["text"] = format!("{before}{text}").into();
+            }
+        }
+        more.extend(next.more);
+    }
+    let matches = matches.as_array().unwrap().iter();
+    matches
+        .map(|found| found.as_object().unwrap().clone())
+        .map(tidy)
+        .collect()
+}
+
+/// Check 5: every field of every entry, against Roblox's own files at the pinned commit, downloaded
+/// again and read separately. What differs is counted by field, never shown.
+#[test]
+#[ignore = "needs the real knowledge snapshot and the internet"]
+fn every_answer_says_what_robloxs_own_files_say() {
+    const FOLDER: &str = "content/en-us/reference/engine/";
+    let sources = Sources::pinned();
+    let docs = sources
+        .repositories
+        .iter()
+        .find(|repo| repo.takes(&format!("{FOLDER}classes/A.yaml")));
+    let docs = docs.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let download = dir.path().join("docs");
+    Curl.get(&docs.archive_url(), &download).unwrap();
+    let (_, repo) = docs.name.split_once('/').unwrap_or(("", &docs.name));
+    let files = archive::read(
+        std::fs::File::open(&download).unwrap(),
+        &format!("{repo}-{}", docs.commit),
+        |path| path.starts_with(FOLDER) && path.ends_with(".yaml"),
+    )
+    .unwrap();
+    let types: Vec<(String, Value)> = files
+        .iter()
+        .map(|(path, bytes)| {
+            let read = Plain::read(std::str::from_utf8(bytes).unwrap());
+            (path[FOLDER.len()..].to_string(), read)
+        })
+        .collect();
+    let parents: BTreeMap<String, Vec<String>> = types
+        .iter()
+        .filter(|(_, of)| of["type"] == "class")
+        .map(|(_, of)| {
+            (
+                text(&of["name"]),
+                list(&of["inherits"]).iter().map(text).collect(),
+            )
+        })
+        .collect();
+    let above = |class: &str| {
+        let mut line: Vec<String> = Vec::new();
+        let mut next = parents[class].clone();
+        while !next.is_empty() {
+            line.extend(next.iter().cloned());
+            next = next
+                .iter()
+                .filter_map(|class| parents.get(class))
+                .flatten()
+                .cloned()
+                .collect();
+            next.retain(|class| !line.contains(class));
+        }
+        line
+    };
+
+    let reference = Reader::default()
+        .open(&Place::of_this_user().unwrap())
+        .unwrap();
+    assert!(reference.is_up_to_date(), "fetch it again first");
+    let (mut entries, mut fields, mut wrong) = (0, 0, BTreeMap::<String, u32>::new());
+    let mut compare = |ask: &str, wanted: Value| {
+        let kind = &wanted["kind"];
+        let same_kind =
+            |found: &Value| found["kind"] == *kind && found["source"] == wanted["source"];
+        let found: Vec<Value> = whole(&reference, ask)
+            .into_iter()
+            .filter(same_kind)
+            .map(|mut found| {
+                let found_fields = found.as_object_mut().unwrap();
+                found_fields.remove("name");
+                // Worked out from the other classes, not stated for this entry.
+                found_fields.remove("hides");
+                if let Some(text) = found["roblox_says"]["text"].as_str() {
+                    found["roblox_says"]["text"] = text.trim().into();
+                }
+                found
+            })
+            .collect();
+        entries += 1;
+        fields += wanted.as_object().unwrap().len();
+        if !found.contains(&wanted) {
+            let near = found.first().cloned().unwrap_or(json!({}));
+            let mut names: Vec<&String> = wanted.as_object().unwrap().keys().collect();
+            names.extend(near.as_object().unwrap().keys());
+            names.sort();
+            names.dedup();
+            for name in names {
+                if near.get(name) != wanted.get(name) {
+                    *wrong.entry(format!("{name} of a {kind}")).or_default() += 1;
+                }
+            }
+        }
+    };
+    for (file, of) in &types {
+        let (name, kind) = (text(&of["name"]), of["type"].as_str().unwrap());
+        let word = format!("{}{}", kind[..1].to_uppercase(), &kind[1..]);
+        let mut wanted = expected(of, of, kind, file);
+        let mut members: Vec<Value> = Vec::new();
+        for (field, kind) in MEMBERS {
+            for entry in list(&of[field]) {
+                let full = text(&entry["name"]);
+                let short = match full.strip_prefix(&*name) {
+                    Some(rest) if rest.starts_with(['.', ':']) => rest[1..].trim(),
+                    _ => &full,
+                };
+                let ask = match (kind, &*word) {
+                    ("math_operation", _) => {
+                        let part = |field| text(&entry[field]);
+                        format!(
+                            "{} {} {}",
+                            part("type_a"),
+                            part("operation"),
+                            part("type_b")
+                        )
+                    }
+                    (_, "Global") => format!("Global.{short}"),
+                    _ => format!("{word}.{name}.{short}"),
+                };
+                let listed = match kind {
+                    "math_operation" => ask.clone(),
+                    "enum_item" => format!("{short} = {}", text(&entry["value"])),
+                    _ => short.to_string(),
+                };
+                match members.last_mut() {
+                    Some(last) if last["kind"] == kind => {
+                        last["names"].as_array_mut().unwrap().push(listed.into());
+                    }
+                    _ => members.push(json!({ "kind": kind, "names": [listed] })),
+                }
+                compare(&ask, expected(of, entry, kind, file));
+            }
+        }
+        if !members.is_empty() {
+            wanted["members"] = members.into();
+        }
+        if kind == "class" && !above(&name).is_empty() {
+            wanted["inherits"] = json!(above(&name));
+        }
+        compare(&format!("{word}.{name}"), wanted);
+    }
+    println!(
+        "{} files, {entries} entries, {fields} fields; different: {wrong:?}",
+        types.len()
+    );
+    assert!(entries > 10_000 && wrong.is_empty());
 }
 
 /// Check 3, on real text: a sentence of each kind is found, and the finding doesn't show it.

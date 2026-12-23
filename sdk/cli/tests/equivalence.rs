@@ -15,6 +15,9 @@ mod support;
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use betterstudio_knowledge::place::Place;
+use betterstudio_knowledge::store::DATABASE;
+use betterstudio_knowledge::testing::World;
 use betterstudio_protocol::{OperationDescriptor, OperationResult};
 use betterstudio_sdk::frontdoor::{exit, mcp_family};
 use serde_json::{Value, json};
@@ -245,6 +248,16 @@ fn script_write(content: &str, revision: &str) -> Case {
     case
 }
 
+/// Cuts the end off a made-up knowledge snapshot.
+fn damage(place: &Place) {
+    let mut entries = std::fs::read_dir(place.root()).unwrap();
+    let snapshot = entries
+        .find_map(|entry| Some(entry.unwrap().path().join(DATABASE)).filter(|db| db.is_file()))
+        .unwrap();
+    let bytes = std::fs::read(&snapshot).unwrap();
+    std::fs::write(&snapshot, &bytes[..bytes.len() - 100]).unwrap();
+}
+
 #[test]
 fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
     let mut env = Env::new();
@@ -252,6 +265,8 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
     let folder = project.path();
     let holder = tempfile::tempdir().unwrap();
     map_scripts(&mut env, folder, holder.path());
+    let knowledge = Place::at(env.base().join("knowledge")).unwrap();
+    env.set("BETTERSTUDIO_KNOWLEDGE_DIR", knowledge.root());
     let daemon = Foreground::start(&env);
     let ops = operations(&env);
     runtime().block_on(async {
@@ -557,6 +572,54 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             .await;
         assert_eq!(got["errors"][0]["code"], "path_outside_project", "{got}");
 
+        // Names in the knowledge snapshot (roadmap 2D, check 11): with none, with a made-up one and
+        // with that one damaged. `knowledge lookup`, which needs no daemon, gives the same output.
+        let lookup = |names: &[&str]| Case::new("knowledge.lookup", json!({ "names": names }));
+        let widget = lookup(&["Widget"]);
+        let c = &mut compared;
+        let got = sides.compare(&widget, false, "no snapshot", c).await;
+        assert_eq!(got["errors"][0]["code"], "capability_unavailable", "{got}");
+        assert_eq!(
+            got["errors"][0]["details"]["reason"], "no_snapshot",
+            "{got}"
+        );
+        let said = got["errors"][0]["message"].as_str().unwrap();
+        assert!(said.contains("betterstudio knowledge fetch"), "{said}");
+        World::new().fetch(&knowledge).unwrap();
+        for (names, status) in [
+            (&["Widget"][..], "found"),
+            (&["Widget:Assemble", "Finish", "Widget.Speed"], "found"),
+            (&["Finish.Speed"], "misplaced"),
+            (&["Widget.Glossy"], "cant_tell"),
+            (&["Widget.Asemble"], "not_in_reference"),
+            (&["what is a widget"], "not_a_name"),
+        ] {
+            let got = sides.compare(&lookup(names), false, status, c).await;
+            assert_eq!(got["output"]["answers"][0]["status"], status, "{got}");
+            assert_eq!(got["output"]["snapshot"]["studio_build"], "0.1.2.3");
+            let mut args = vec!["knowledge", "lookup", "--json"];
+            args.extend(names);
+            let run = env.cli(&args);
+            assert_eq!(run.code, 0, "{run:?}");
+            assert_eq!(run.json(), got["output"], "{names:?}");
+        }
+        let got = sides.compare(&lookup(&[]), false, "no names", c).await;
+        assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
+        damage(&knowledge);
+        let got = sides.compare(&widget, false, "damaged", c).await;
+        assert_eq!(
+            got["errors"][0]["details"]["reason"], "damaged_snapshot",
+            "{got}"
+        );
+        // The command refuses in the operation's own words, and neither names a folder.
+        let run = env.cli(&["knowledge", "lookup", "--json", "Widget"]);
+        assert_eq!(run.code, 7, "{run:?}");
+        let error = &run.json()["error"];
+        for field in ["code", "message", "details"] {
+            assert_eq!(error[field], got["errors"][0][field], "{error}");
+        }
+        let said = error["message"].as_str().unwrap();
+        assert!(!said.contains(['/', '\\']), "{said}");
         // A tool, refused before it needs Studio. What a run gives is compared in `tests/tools.rs`.
         let nowhere = json!({ "position": [1, 2, 3], "look_at": [1, 2, 3] });
         let input = json!({ "studio_id": "<studio-id-1>", "camera": nowhere });
