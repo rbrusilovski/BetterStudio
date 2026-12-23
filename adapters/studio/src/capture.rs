@@ -584,17 +584,17 @@ impl StudioAdapter {
     }
 
     /// `work`, unless `stopped` says so first.
-    async fn or_stopped<T>(
+    fn or_stopped<T>(
         &self,
         stopped: &impl Fn() -> bool,
         studio_id: &str,
         work: impl Future<Output = Result<T, OperationError>>,
-    ) -> Result<T, OperationError> {
+    ) -> impl Future<Output = Result<T, OperationError>> {
         let cut_short = async {
             until(stopped).await;
             Err(errors::capture_stopped(studio_id))
         };
-        self.connection().unless(cut_short, work).await
+        self.connection().unless(cut_short, work)
     }
 
     /// Runs one of the template's steps and reads its answer.

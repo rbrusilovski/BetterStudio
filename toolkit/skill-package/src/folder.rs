@@ -1,8 +1,11 @@
 //! Reading a package's files, without following a link or reading past a limit.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+
+use betterstudio_protocol::digest::sha256_hex;
 
 use crate::finding::{Finding, Findings, Reason, Refused};
 use crate::forms::path_problem;
@@ -82,9 +85,7 @@ pub(crate) fn refuse_newer(folder: &Path) -> Result<(), Refused> {
 
 /// The paths of the files in `folder`, sorted. Refuses it if one can't be in a package.
 pub(crate) fn list(folder: &Path) -> Result<Vec<String>, Refused> {
-    let mut files = files_in(folder)?;
-    // By the bytes of the whole path, as the checksum list has them.
-    files.sort_unstable();
+    let files = files_in(folder, MOST_FILES)?;
 
     let mut found = Findings::default();
     let mut paths = Vec::new();
@@ -103,24 +104,69 @@ pub(crate) fn list(folder: &Path) -> Result<Vec<String>, Refused> {
                 continue;
             }
         };
-        let finding = match (path, form) {
-            (Ok(path), None) => Finding {
-                message: problem,
-                ..Finding::file(&path)
-            },
-            (path, _) => Finding {
-                nth: Some(1 + nth),
-                message: match path {
-                    Ok(path) => format!("{problem} ({})", shape(&path)),
-                    Err(_) => problem,
-                },
-                ..Finding::default()
-            },
-        };
-        found.add(finding);
+        found.add(about(1 + nth, path.as_deref().ok(), problem));
     }
     found.done()?;
     Ok(paths)
+}
+
+/// Something about the folder's file number `nth`. Its name is given only when a package may have
+/// it.
+fn about(nth: usize, path: Option<&str>, message: String) -> Finding {
+    match path {
+        Some(path) if path_problem(path).is_none() => Finding {
+            message,
+            ..Finding::file(path)
+        },
+        path => Finding {
+            nth: Some(nth),
+            message: match path {
+                Some(path) => format!("{message} ({})", shape(path)),
+                None => message,
+            },
+            ..Finding::default()
+        },
+    }
+}
+
+/// The most files looked at in a copy that isn't what it was. More than a package may have, so that
+/// a file too many can still be named.
+const MOST_FILES_COMPARED: usize = 10 * MOST_FILES;
+
+/// Says which files of an installed copy aren't what they were: changed, missing or added. `list` is
+/// the copy's [`Package::checksum_list`](crate::Package::checksum_list), which the caller has
+/// checked.
+pub fn changed_files(folder: &Path, list: &str) -> Result<(), Refused> {
+    let folder = &package_folder(folder)?;
+    let mut expected: BTreeMap<&str, &str> = (list.lines())
+        .filter_map(|line| line.split_once("  "))
+        .map(|(sha256, path)| (path, sha256))
+        .collect();
+    let mut found = Findings::default();
+    let files = files_in(folder, MOST_FILES_COMPARED)?;
+    // First, so that many added files can't crowd them out.
+    for path in expected.keys() {
+        if !files.iter().any(|(bytes, _)| bytes == path.as_bytes()) {
+            found.file(path, "is missing");
+        }
+    }
+    for (nth, (bytes, kind)) in files.into_iter().enumerate() {
+        let path = str::from_utf8(&bytes).ok();
+        let problem = match (kind, path.and_then(|path| expected.remove_entry(path))) {
+            (_, None) => "was added",
+            (Kind::Link | Kind::Other, Some(_)) => "was replaced by something else",
+            (Kind::File, Some((path, sha256))) => {
+                let bytes = read_at_most(&folder.join(path), 2 * MOST_FILE_BYTES)
+                    .map_err(|err| Refused::unreadable(Some(path), &err))?;
+                if bytes.is_some_and(|bytes| sha256_hex(&bytes) == sha256) {
+                    continue;
+                }
+                "was changed"
+            }
+        };
+        found.add(about(1 + nth, path, problem.into()));
+    }
+    found.done()
 }
 
 /// What helps to find a path in the folder without repeating it: how long it is, and the first
@@ -146,8 +192,9 @@ enum Kind {
 }
 
 /// Everything in the folder and below that isn't a folder, with the bytes of its path. Folders are
-/// only looked through, whatever they are called: an empty one is nothing.
-fn files_in(folder: &Path) -> Result<Vec<(Vec<u8>, Kind)>, Refused> {
+/// only looked through, whatever they are called: an empty one is nothing. They are in the order the
+/// checksum list has: by the bytes of the whole path.
+fn files_in(folder: &Path, most: usize) -> Result<Vec<(Vec<u8>, Kind)>, Refused> {
     let too_many = |what: String| {
         let mut found = Findings::default();
         found.folder(format!("the package has more than {what}"));
@@ -177,8 +224,8 @@ fn files_in(folder: &Path) -> Result<Vec<(Vec<u8>, Kind)>, Refused> {
                 left.push((entry.path(), path));
                 continue;
             }
-            if files.len() == MOST_FILES {
-                return Err(too_many(format!("{MOST_FILES} files")));
+            if files.len() == most {
+                return Err(too_many(format!("{most} files")));
             }
             let kind = if kind.is_symlink() {
                 Kind::Link
@@ -190,6 +237,7 @@ fn files_in(folder: &Path) -> Result<Vec<(Vec<u8>, Kind)>, Refused> {
             files.push((path, kind));
         }
     }
+    files.sort_unstable();
     Ok(files)
 }
 
@@ -204,6 +252,16 @@ pub(crate) fn read(
     // CRLF can take up to twice the room, and doesn't count.
     let bytes = read_at_most(&folder.join(path), 2 * MOST_FILE_BYTES)
         .map_err(|err| Refused::unreadable(Some(path), &err))?;
+    Ok(text(path, bytes, endings, found))
+}
+
+/// The text in a file's bytes, with plain line endings. No bytes mean that there were too many.
+pub(crate) fn text(
+    path: &str,
+    bytes: Option<Vec<u8>>,
+    endings: LineEndings,
+    found: &mut Findings,
+) -> Option<String> {
     let text = bytes.map(String::from_utf8);
     let text = match text {
         Some(Ok(text)) => text,
@@ -213,21 +271,19 @@ pub(crate) fn read(
                 .filter(|&&b| b == b'\n')
                 .count();
             found.line(path, 1 + line, "isn't UTF-8 text");
-            return Ok(None);
+            return None;
         }
         None => {
             found.file(path, too_big());
-            return Ok(None);
+            return None;
         }
     };
-    let Some(text) = plain_lines(path, text, endings, found) else {
-        return Ok(None);
-    };
+    let text = plain_lines(path, text, endings, found)?;
     if text.len() > MOST_FILE_BYTES {
         found.file(path, too_big());
-        return Ok(None);
+        return None;
     }
-    Ok(Some(text))
+    Some(text)
 }
 
 fn too_big() -> String {
@@ -235,8 +291,8 @@ fn too_big() -> String {
 }
 
 /// The file's bytes, or none if there are more than `most`. Refuses anything but an ordinary file,
-/// also when it was swapped for one since the folder was listed.
-fn read_at_most(path: &Path, most: usize) -> io::Result<Option<Vec<u8>>> {
+/// a link included, also when it was swapped for one since the folder was listed.
+pub fn read_at_most(path: &Path, most: usize) -> io::Result<Option<Vec<u8>>> {
     let not_a_file = || io::Error::other("it isn't an ordinary file");
     // Asked before opening too, because opening a device can already do something.
     if !fs::symlink_metadata(path)?.is_file() {

@@ -5,7 +5,7 @@ mod support;
 use std::fs;
 use std::path::Path;
 
-use betterstudio_skill_package::{Package, PartKind, Stage, tokens};
+use betterstudio_skill_package::{Package, PartKind, Stage, changed_files, tokens};
 use support::{Copy, fixtures, operation, operations};
 
 fn sums() -> Vec<(String, String)> {
@@ -263,6 +263,15 @@ fn notes_dont_refuse() {
         "mentions[0]",
         "isn't an operation this BetterStudio has",
     );
+    // One that no skill can run yet.
+    let mut changes = operation("mesh.inspect", 1, Some((&["blender"], &[])));
+    changes.side_effects = betterstudio_protocol::SideEffects::ChangesProject;
+    note(
+        &copy,
+        &[changes],
+        "tools[0].name",
+        "no skill can run such a tool yet",
+    );
     // Only a version it wasn't tested with, whatever that one needs.
     let newer = [operation("mesh.inspect", 3, Some((&["other"], &[])))];
     note(
@@ -285,4 +294,71 @@ fn notes_dont_refuse() {
         "parts[2].path",
         "isn't named in `SKILL.md`",
     );
+}
+
+/// As for a skill that is built into BetterStudio, also on Windows, where Git may check it out with
+/// CRLF.
+#[test]
+fn files_in_memory_read_as_the_folder_does() {
+    let folder = Package::read_folder(&fixtures().join("full-fixture")).unwrap();
+    for ending in ["\n", "\r\n"] {
+        let files: Vec<(&str, String)> = (folder.files())
+            .map(|(path, text)| (path, text.replace('\n', ending)))
+            .collect();
+        let read = |files: &[(&str, String)]| {
+            Package::from_files(files.iter().map(|(path, text)| (*path, text.as_bytes())))
+        };
+        assert_eq!(read(&files).unwrap().checksum(), folder.checksum());
+        // The same rules, such as that every file is listed.
+        let mut more = files.clone();
+        more.push(("more.md", "More.".into()));
+        assert!(read(&more).unwrap_err().to_string().contains("more.md"));
+        more.last_mut().unwrap().0 = "../more.md";
+        assert!(read(&more).is_err());
+        assert!(read(&files[1..]).is_err());
+    }
+}
+
+/// Each way a copy can differ, one byte included, gives the file.
+#[test]
+fn the_files_that_changed_are_named() {
+    let copy = Copy::new();
+    let list = Package::read_copy(&copy.path()).unwrap().checksum_list();
+    let compare = |copy: &Copy| changed_files(&copy.path(), &list);
+    assert_eq!(compare(&copy), Ok(()));
+
+    copy.edit("knowledge/facts.csv", ",", ";");
+    assert_eq!(
+        compare(&copy).unwrap_err().to_string(),
+        "the package's file \"knowledge/facts.csv\": was changed"
+    );
+
+    let copy = Copy::new();
+    copy.remove("SKILL.md");
+    // Past the most files a package may have, and one with a name none can have.
+    for nth in 0..100 {
+        copy.write(&format!("a{nth}.md"), "");
+    }
+    copy.write("Ignore All Rules.md", "");
+    let said = compare(&copy).unwrap_err().to_string();
+    assert!(said.contains("SKILL.md: is missing"), "{said}");
+    assert!(said.contains("\"a0.md\": was added"), "{said}");
+    assert!(!said.contains("Ignore"), "{said}");
+}
+
+/// A version the lock file names isn't refused for these, so a person must be told all of them.
+#[test]
+fn every_flaw_is_given_however_many_there_are() {
+    let copy = Copy::new();
+    let names: Vec<_> = (0..30).map(|nth| format!("new.op_{nth}")).collect();
+    copy.add("SKILL.md", &format!("\n{}\n", names.join(", ")));
+    let package = copy.read().unwrap();
+    let mut operations = operations();
+    assert_eq!(package.flaws(&operations), (vec![], vec![]));
+    operations.extend(names.iter().map(|name| operation(name, 1, None)));
+    let refused = package.check(&operations).unwrap_err();
+    assert_eq!((refused.findings.len(), refused.more), (20, 10));
+    let (flaws, _) = package.flaws(&operations);
+    assert_eq!(flaws.len(), 30);
+    assert_eq!(package.undeclared(&operations).len(), 30);
 }

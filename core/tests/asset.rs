@@ -384,13 +384,15 @@ fn a_cancelled_import_says_so_soon_and_adds_nothing() {
 fn a_cancelled_tool_names_the_server_it_leaves_running() {
     for operation in ["asset.import", "asset.check"] {
         let s = Setup::with_server(&[], ",slow_start_ms=60000");
-        s.h.linger(Duration::from_secs(3));
+        // It stays until the answer is here, however slow the machine is.
+        s.h.linger(Duration::from_secs(60));
         let starts = || s.h.log.count("initialize") == 1;
-        let (result, _) = s.cancel(operation, "Crate", starts);
+        let (result, took) = s.cancel(operation, "Crate", starts);
         assert_eq!(result.errors[0].code, ErrorCode::Cancelled, "{result:#?}");
         let pid = format!("(process {})", s.h.log.pids()[0]);
         let named = |w: &betterstudio_protocol::Warning| w.message.contains(&pid);
-        assert!(result.warnings.iter().any(named), "{result:#?}");
+        assert!(result.warnings.iter().any(named), "{took:?}: {result:#?}");
+        s.h.linger_no_more();
         s.h.finish();
     }
 }

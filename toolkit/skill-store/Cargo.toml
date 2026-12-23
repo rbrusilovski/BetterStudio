@@ -1,0 +1,26 @@
+[package]
+name = "betterstudio-skill-store"
+version = "0.0.0"
+description = "Installs skills into a project, exactly as its lock file names them (roadmap 2B, decision 0019)."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Error codes, operation descriptors, the one SHA-256 helper and times.
+betterstudio-protocol = { path = "../../sdk/protocol" }
+# Reads and checks the packages and the lock file.
+betterstudio-skill-package = { path = "../skill-package" }
+serde.workspace = true
+serde_json.workspace = true
+# Names for temporary files and folders.
+uuid.workspace = true
+
+[features]
+# Test-only (spec §24): skills from a folder as if they came with BetterStudio, and stopping or
+# failing at any step of a change. No shipped build has it.
+test-support = []
+
+[dev-dependencies]
+betterstudio-skill-store = { path = ".", features = ["test-support"] }
+tempfile.workspace = true

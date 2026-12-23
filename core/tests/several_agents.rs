@@ -547,6 +547,8 @@ fn stopping_the_daemon_refuses_the_edits_still_in_line() {
     assert_eq!(error.code, ErrorCode::CapabilityUnavailable, "{tests:#?}");
     let details = error.details.as_ref().unwrap();
     assert_eq!(details["reason"], "daemon_stopping", "{tests:#?}");
+    let says = "didn't start the tests";
+    assert!(tests.errors[0].message.contains(says), "{tests:#?}");
     landed(&first);
     one_at_a_time(&h, 1);
     alone(&h, 0);
