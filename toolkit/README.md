@@ -89,7 +89,7 @@ At the limit the program is killed at once, with everything it started; it isn't
 - **macOS and Linux:** they share a process group with a small guard, `/bin/sh`, which kills the group when the daemon is gone. A program that deliberately leaves the group (`setsid`) isn't found, so never choose one that does. If it still holds the output open, the run fails (`result_lost`). On macOS a kill can miss a program that is just being started, so the daemon kills until nothing answers, and a second guard outside the group does the same if the daemon is gone.
 - **Windows:** they are in a job object that Windows closes with the daemon. A daemon killed in the instant between starting a program and adding it to the job leaves that program behind, suspended, so it never does anything.
 
-If the computer doesn't confirm within 4 s that all of it is gone, the result says so: a failed run in `details.all_gone` (`false`), a finished one in its first warning.
+If the computer doesn't confirm within 4 s that all of it is gone, the result says so: the first warning of any run, and a failed run's `details.all_gone` (`false`) too. That counts every program the run started, not only the last.
 
 ## Tests
 
