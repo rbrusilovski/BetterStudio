@@ -57,7 +57,7 @@ impl Tool for RigInspect {
                           `may_be_several` warns when there is a sign of that, though its absence proves nothing, and each machine's own \
                           model is the one to inspect. It doesn't see a joint kept outside the \
                           inspected model, so what only that joint holds is called `not_connected` or \
-                          `missing_joint`. It doesn't judge where joints sit, how a mesh is skinned, or \
+                          `missing_joint`. A machine that only stands beside something anchored is called `not_connected` too: don't weld or anchor it on that alone. It doesn't judge where joints sit, how a mesh is skinned, or \
                           animations.",
             duration: DurationClass::Seconds,
             cost: "One execute_luau call, which adds one undo waypoint in that Studio and empties its \

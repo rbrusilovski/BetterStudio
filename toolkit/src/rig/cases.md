@@ -2,9 +2,9 @@
 
 Each time the way rigs are found was changed, a neighbouring case broke. So every case is written here, and `tests/cases.rs` reads this file and checks each one. **Add the case first, then change the code.**
 
-Each case has a place and what inspecting parts of it says. `.` is the whole place, the first line. Everything the answer to `.` lists must have a line too. The test also checks, for these and for thousands of random places, that every joint is either in something listed or among `other_joints`, and that everything listed can be inspected.
+Each case has a place and what inspecting parts of it says. `.` is the whole place, the first line. Everything the answer to `.` lists must have a line too. The test also checks, for these and for thousands of random places, that every joint is either in something listed or among `other_joints`, and that everything listed can be inspected, if no other has its path.
 
-In a place, a line is a name and what it is: a class, `part` (unanchored) or `anchored`. `R6` is a character with a `Humanoid`, `R6 Actor` one whose model is an `Actor`, and `without Neck` leaves that joint out, with a weld instead. `car` is a model with a `Chassis` and a `Wheel` model that has a joint of its own (`Tyre` to `Cap`) and hangs on a hinge. `A > B` is a `Motor6D` that moves B, `A = B` a weld, `A ~ B` a hinge.
+In a place, a line is a name and what it is: a class, `part` (unanchored) or `anchored`. `R6` is a character with a `Humanoid`, `R6 Actor` one whose model is an `Actor`, and `without Neck` leaves that joint out, with a weld instead. `car` is a model with a `Chassis` and a `Wheel` model that has a joint of its own (`Tyre` to `Cap`) and hangs on a hinge. `A > B` is a `Motor6D` that moves B, `A = B` a weld, `A x B` a weld that is off, `A ~ B` a hinge. A line that the test can't read fails it.
 
 ## Folders and maps
 
@@ -72,6 +72,35 @@ In a place, a line is a name and what it is: a class, `part` (unanchored) or `an
 
 - `.`: holds Crane; some hold others
 - `Crane`: maybe several rigs
+
+### Doors in folders, and a joint beside them
+
+    All Folder
+      Door1 Folder
+        Frame anchored
+        Leaf part
+        Frame > Leaf
+      Door2 Folder
+        Frame anchored
+        Leaf part
+        Frame > Leaf
+      Post anchored
+      Sign part
+      Post > Sign
+
+- `.`: holds Door1, Door2; 1 other joint
+- `Door1`, `Door2`: a rig
+
+### Cars of one name
+
+    All Folder
+      Car car
+      Car car
+      Bus car
+
+- `.`: holds Car, Car, Bus; some share a path
+- `Car`: refused, several have this path
+- `Bus`: a rig
 
 ### A door straight in a folder with a car
 
@@ -250,6 +279,16 @@ In a place, a line is a name and what it is: a class, `part` (unanchored) or `an
 - `.`: holds Map
 - `Map`: a rig
 
+### A character whose body is a model of its own
+
+    All Folder
+      Guard Model
+        Mind Humanoid
+        Body body
+
+- `.`: holds Guard
+- `Guard`: a rig
+
 ### Two characters held together
 
     All Folder
@@ -315,7 +354,18 @@ In a place, a line is a name and what it is: a class, `part` (unanchored) or `an
 - `.`: holds Truck, Trailer
 - `Truck`, `Trailer`: a rig
 
-### The same by a joint
+### Cars in a model, held together only by a weld that is off
+
+    All Folder
+      Fleet Model
+        Red car
+        Blue car
+        Red.Chassis x Blue.Chassis
+
+- `.`: holds Fleet.Red, Fleet.Blue
+- `Fleet.Red`, `Fleet.Blue`: a rig
+
+### A truck and its trailer, hitched by a joint
 
     All Folder
       Truck.Chassis > Trailer.Chassis
@@ -445,6 +495,28 @@ In a place, a line is a name and what it is: a class, `part` (unanchored) or `an
       Yoke > Barrel
 
 - `.`: maybe several rigs; not_connected Yoke
+
+### A crane held to its base only by a weld that is off
+
+    Crane Model
+      Base anchored
+      Yoke part
+      Barrel part
+      Base x Yoke
+      Yoke > Barrel
+
+- `.`: maybe several rigs; not_connected Yoke
+
+### A creature beside something anchored in its own model
+
+    Wolf Model
+      Mind AnimationController
+      RootPart part
+      Mesh part
+      Trigger anchored
+      RootPart > Mesh
+
+- `.`: maybe several rigs; not_connected RootPart
 
 ### A crane whose last arm came off
 

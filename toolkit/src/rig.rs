@@ -117,9 +117,11 @@ pub struct NotARig {
     /// `holds_rigs`: what in it can be inspected as a rig, at most 50: the models, or without one the
     /// folder or part, that each hold parts joined to each other. One can itself hold several, such as
     /// a map whose own parts are joined; `message` says so when joints in one may be a rig of their own.
+    /// To inspect one, put the inspected instance's own path and a dot before its `path`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rigs_inside: Vec<End>,
-    /// How many more there are than `rigs_inside` names. Inspect a smaller part to have them named.
+    /// How many more there are than `rigs_inside` names. Inspect a folder or model in it to have those
+    /// in it named. One whose path is known can be inspected without being named here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub more_rigs: Option<usize>,
     /// `holds_rigs`: the joints that are in none of its rigs, named or not, at most 50. Nothing says
@@ -186,10 +188,10 @@ pub enum JointType {
     AnimationConstraint,
 }
 
-/// An instance a joint or fault is about.
+/// An instance that an answer is about.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct End {
-    /// Its path.
+    /// Its path. It starts below the inspected instance, which itself is `.`.
     pub path: String,
     /// Its class.
     pub class_name: String,
@@ -252,7 +254,7 @@ pub enum FaultKind {
     /// A `Humanoid` says R6 and its body is R15, or the other way round.
     WrongRigType,
     /// Nothing joins a part, or a group of parts, to the rest, or to the anchored part of a machine,
-    /// and it isn't anchored.
+    /// and it isn't anchored. It may have come off, or only stand there by itself.
     NotConnected,
     /// A bone is in neither a part nor another bone.
     BoneMisplaced,
@@ -307,7 +309,9 @@ impl FaultKind {
             }
             Self::NotConnected => {
                 "Nothing joins this part, and the parts joined to it, to the rest of the rig or to \
-                 anything anchored, so they fall off."
+                 anything anchored. They may have come off, and then they fall. Or they may stand \
+                 there by themselves, as a creature or a car does beside something anchored. Don't \
+                 weld or anchor them because of this alone: a sound machine couldn't move any more."
             }
             Self::BoneMisplaced => {
                 "This bone is in neither a part nor another bone, so it is cut off from the \
@@ -349,9 +353,10 @@ const R6: [(&str, &str, &str); 6] = [
 const ROOT_PART: &str = "HumanoidRootPart";
 
 const MAY_BE_SEVERAL: &str = "This may be several rigs grouped in one model, or fixed to something \
-    they share, such as a map. If so, inspect the model or folder of each by itself, and don't act on the faults \
-    given here: separate rigs may share names, and nothing has to join them. If it is one rig, the \
-    faults are real.";
+    they share, such as a map. If so, inspect the model or folder of each by itself, and don't act on \
+    the faults given here: separate rigs may share names, and nothing has to join them. If it is one \
+    rig, they do count, but `not_connected` can still mean only that it stands beside something \
+    anchored.";
 
 /// The most rigs a [`NotARig`] names.
 const MOST_INSIDE: usize = 50;
@@ -829,6 +834,10 @@ fn not_a_rig(reader: &Reader<'_>, edges: &[Edge], container: bool) -> Option<Not
         message += " At least one of them holds others with joints of their own, which aren't named \
                     here. If its answer has `may_be_several`, inspect those too.";
     }
+    if rigs.iter().any(|i| reader.nth[*i].is_some()) {
+        message += " Some share a path, and a path that names several is refused: each needs a name of \
+                    its own before it can be inspected.";
+    }
     if !others.is_empty() {
         let (count, are) = match others.len() {
             1 => ("1 joint".into(), "is"),
@@ -863,8 +872,8 @@ struct Inside {
     is_nested: bool,
 }
 
-/// What in the inspected instance is each one rig; None when it is best taken as one itself, because
-/// nothing in it could be inspected instead of it.
+/// What in the inspected instance is each one rig; None when it is best taken as one itself: it has
+/// joints of its own, and no model and at most one folder or part inside to inspect instead.
 ///
 /// A rig is the smallest model that holds all parts that joints and links hold together, and those
 /// joints, or the character that model is part of. So a car is named once, and not its wheels, but a
@@ -973,9 +982,7 @@ fn rigs_inside(
     let by_place = grouped(&|at| at != 0 && !holds_found[at]);
     let left = || (0..held.len()).filter(|n| by_home[*n].is_none());
     // A joint straight in the inspected instance, and no model to inspect instead.
-    if found.is_empty() && left().any(|n| by_place[n].is_none()) {
-        return None;
-    }
+    let may_be_one = found.is_empty() && left().any(|n| by_place[n].is_none());
     found.extend(left().filter_map(|n| by_place[n]));
 
     // Whether each is in one that was found. One in another is part of it, or shows once that is
@@ -991,8 +998,14 @@ fn rigs_inside(
     let others = joints.filter(|i| in_found[*i].is_none() && !found.contains(i));
     let others = others.collect();
     let rigs = found.iter().copied().filter(|i| in_found[*i].is_none());
+    let rigs: BTreeSet<usize> = rigs.collect();
+    // With at most one other place it is one thing, such as a crane's folder with one for its lamp.
+    // Several places, such as doors, are better named.
+    if may_be_one && rigs.len() < 2 {
+        return None;
+    }
     Some(Inside {
-        rigs: rigs.collect(),
+        rigs,
         others,
         is_nested,
     })

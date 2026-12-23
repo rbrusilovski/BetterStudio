@@ -29,15 +29,18 @@ impl Scene {
     fn joint(&mut self, parent: usize, how: &str, a: usize, b: usize) {
         let (kind, class) = match how {
             ">" => ("joint", "Motor6D"),
-            "=" => ("link", "Weld"),
+            "=" | "x" => ("link", "Weld"),
             _ => ("link", "HingeConstraint"),
         };
-        self.add(Some(parent), joins(kind, class, a, b));
+        let joint = self.add(Some(parent), joins(kind, class, a, b));
+        self.list[joint]["enabled"] = json!(how != "x");
     }
 
     /// `what` is as `cases.md` describes it.
     fn thing(&mut self, parent: Option<usize>, name: &str, what: &str) -> usize {
         let (what, without) = what.split_once(" without ").unwrap_or((what, ""));
+        let is_joint = R6_BODY.iter().any(|(_, joint, _)| *joint == without);
+        assert!(without.is_empty() || (is_joint && ["R6", "R6 Actor", "body"].contains(&what)));
         let holder = |class: &str| json!({ "name": name, "class": class });
         match what {
             "part" | "anchored" => self.part(parent.unwrap(), name, what == "anchored"),
@@ -84,7 +87,8 @@ impl Scene {
                 }
                 body
             }
-            class => self.add(parent, holder(class)),
+            "Folder" | "Model" | "Actor" | "Tool" | "Accessory" => self.add(parent, holder(what)),
+            _ => panic!("`{name} {what}` can't be read"),
         }
     }
 
@@ -120,10 +124,15 @@ impl Scene {
         let mut joints = Vec::new();
         for line in lines {
             let depth = (line.len() - line.trim_start().len()) / 2;
+            let is_even = line.len() - line.trim_start().len() == 2 * depth;
+            assert!(
+                is_even && depth <= above.len(),
+                "`{line}` isn't below anything"
+            );
             above.truncate(depth);
             let mut parent = above.last().copied();
             let words: Vec<&str> = line.split_whitespace().collect();
-            if [">", "=", "~"].contains(&words[1]) {
+            if [">", "=", "~", "x"].contains(&words[1]) {
                 // Its number is kept: the order is the place's own.
                 let joint = scene.add(parent, json!({ "name": "" }));
                 joints.push((joint, parent.unwrap(), words));
@@ -261,6 +270,16 @@ fn in_words(rig: &Rig) -> String {
     if not.message.contains("holds others") {
         said += "; some hold others";
     }
+    let shares = not.rigs_inside.iter().any(|end| end.nth.is_some());
+    assert_eq!(
+        shares,
+        not.message.contains("share a path"),
+        "{}",
+        not.message
+    );
+    if shares {
+        said += "; some share a path";
+    }
     if !not.other_joints.is_empty() {
         let count = not.other_joints.len();
         assert!(
@@ -286,6 +305,15 @@ fn each_case_is_answered_as_written() {
             .filter_map(|l| l.strip_prefix("    "))
             .collect();
         let scene = Scene::read(&place);
+        for line in case.lines().skip(1) {
+            let is_known = ["    ", "- `", "## "]
+                .iter()
+                .any(|start| line.starts_with(start));
+            assert!(
+                line.is_empty() || is_known,
+                "{title}: `{line}` can't be read"
+            );
+        }
         let mut wants: BTreeMap<&str, &str> = BTreeMap::new();
         for line in case.lines().filter_map(|line| line.strip_prefix("- ")) {
             let (paths, answer) = line.split_once(": ").unwrap();
@@ -293,9 +321,17 @@ fn each_case_is_answered_as_written() {
                 wants.insert(path.trim_matches('`'), answer);
             }
         }
+        assert!(
+            wants.contains_key("."),
+            "{title}: nothing is written for `.`"
+        );
         for (path, wanted) in &wants {
             let top = if *path == "." { 0 } else { scene.find(0, path) };
-            let said = in_words(&scene.inspect(top));
+            let same = (0..scene.list.len()).filter(|i| scene.path(*i, 0) == *path);
+            let said = match same.count() {
+                1 => in_words(&scene.inspect(top)),
+                _ => "refused, several have this path".into(),
+            };
             if said != *wanted {
                 wrong.push(format!(
                     "{title}\n  {path}\n  wants {wanted}\n  says  {said}"
@@ -317,6 +353,20 @@ fn each_case_is_answered_as_written() {
     }
     assert!(count > 40, "{count} cases were read");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The message counts them all, also when there are more than it lists.
+#[test]
+fn more_other_joints_than_are_listed_are_counted() {
+    let mut place = vec!["All Folder", "  Car car", "  Post anchored", "  Sign part"];
+    place.extend(std::iter::repeat_n("  Post > Sign", 60));
+    let not = Scene::read(&place).inspect(0).not_a_rig.unwrap();
+    assert_eq!(not.other_joints.len(), 50);
+    assert!(
+        not.message.contains(" 60 joints are in none"),
+        "{}",
+        not.message
+    );
 }
 
 /// Whatever is in a place, every joint can be reached from the answer.
