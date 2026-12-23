@@ -3,7 +3,7 @@
 - **Directives:** Directives 002, 003 and the start of 007
 - **Unlocks when:** every pivotal item in Phase 1 is Complete
 - **Spec sections:** §13.4–13.5, §16, §19, §20 in [the spec](../../BetterStudio_AI_Capability_Platform.md)
-- **Stages:** 8 (5 pivotal)
+- **Stages:** 9 (5 pivotal)
 
 ## Goal
 
@@ -24,6 +24,7 @@ Install a pinned skill, activate it, run one tool, catch a missing dependency an
 | 2E | A safe way to bring a model into Studio | Pivotal | Studio side | Phase 1, and 2A to finish |
 | 2F | Catch wrong Roblox code | Non-pivotal | Asset side | 2D |
 | 2G | Knowledge updates you can undo | Non-pivotal | Asset side | 2D |
+| 2I | A sandbox for Blender | Non-pivotal | Shared | 2A |
 | 2H | Search by meaning | Optional | Asset side | 2D |
 
 ### 2A Tools that run safely
@@ -135,6 +136,23 @@ Install a pinned skill, activate it, run one tool, catch a missing dependency an
 - An answer says when its source is old or unchecked.
 
 **Needs:** 2D. **Risky:** No. **Only Rik or Tay:** Nothing extra.
+
+### 2I A sandbox for Blender
+
+**Non-pivotal** · Shared
+
+**Result:** When BetterStudio opens a Blender file, a bad file can't reach anything else on the computer, or BetterStudio says plainly that this computer isn't protected.
+
+**Done when:**
+
+- With real Blender, a file made to misbehave can't read, change or delete anything outside its run's own folder, or use the network.
+- Ordinary files give the same answers as before.
+- Every answer from Blender says whether the sandbox was on. A run without it never passes for one with it.
+- If Windows or macOS can't do this, the reason is written down and BetterStudio says so plainly.
+
+**Limits:** 2A gives Blender a cleaned copy of the file, and that stays. The sandbox is for what a cleaned copy can't stop, a fault inside Blender itself. It never weakens the computer's own protection.
+
+**Needs:** 2A. **Risky:** Yes. Protection that doesn't hold is worse than none. **Only Rik or Tay:** Run the trials on Rik's Mac and Tay's PC.
 
 ### 2H Search by meaning
 
