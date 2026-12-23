@@ -544,7 +544,8 @@ async fn a_cancel_while_the_camera_is_put_back_ends_in_time_and_says_what_it_kno
     assert!(maybe_moved(&err), "{err:?}");
     // The first is lost and the second comes. Each has 1.2 s to, so the second has until 2.4 s after
     // the cancel. It takes milliseconds, unless the machine holds the fake up. Only that excuses a
-    // capture that can't say that the camera is back, and only the fake's log can show it.
+    // capture that can't say that the camera is back, and only the fake's log can show it. The capture
+    // itself still gives up in time.
     for _ in 0..5 {
         let log = LogDir::new();
         let a = adapter_with_timeout("never_answer=4:execute_luau", &log, Duration::from_secs(60));
@@ -563,6 +564,8 @@ async fn a_cancel_while_the_camera_is_put_back_ends_in_time_and_says_what_it_kno
         if !maybe_moved(&err) {
             return;
         }
+        assert_eq!(reason(&err), "capture_stopped");
+        assert!(took < Duration::from_secs(3), "given up after {took:?}");
         let held_up = second > Duration::from_millis(1800) && took > Duration::from_millis(2300);
         assert!(held_up, "came after {second:?}, given up after {took:?}");
     }
