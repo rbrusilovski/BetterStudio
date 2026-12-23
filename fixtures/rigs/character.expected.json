@@ -1,0 +1,116 @@
+{
+  "fixture": "test-rigs/1",
+  "about": "Written by hand from build-test-rigs.luau, not from what rig.inspect says. A joint is [type, name, what it moves its child against, what it moves]; their order doesn't matter.",
+  "path": "Workspace.BetterStudioTestRigs.Läufer One",
+  "is_rig": true,
+  "root": "HumanoidRootPart",
+  "animated_by": [
+    "Humanoid"
+  ],
+  "rig_type": "R15",
+  "joints": [
+    [
+      "Motor6D",
+      "Root",
+      "HumanoidRootPart",
+      "LowerTorso"
+    ],
+    [
+      "Motor6D",
+      "Waist",
+      "LowerTorso",
+      "UpperTorso"
+    ],
+    [
+      "Motor6D",
+      "Neck",
+      "UpperTorso",
+      "Head"
+    ],
+    [
+      "Motor6D",
+      "LeftShoulder",
+      "UpperTorso",
+      "LeftUpperArm"
+    ],
+    [
+      "Motor6D",
+      "LeftElbow",
+      "LeftUpperArm",
+      "LeftLowerArm"
+    ],
+    [
+      "Motor6D",
+      "LeftWrist",
+      "LeftLowerArm",
+      "LeftHand"
+    ],
+    [
+      "Motor6D",
+      "RightShoulder",
+      "UpperTorso",
+      "RightUpperArm"
+    ],
+    [
+      "Motor6D",
+      "RightElbow",
+      "RightUpperArm",
+      "RightLowerArm"
+    ],
+    [
+      "Motor6D",
+      "RightWrist",
+      "RightLowerArm",
+      "RightHand"
+    ],
+    [
+      "Motor6D",
+      "LeftHip",
+      "LowerTorso",
+      "LeftUpperLeg"
+    ],
+    [
+      "Motor6D",
+      "LeftKnee",
+      "LeftUpperLeg",
+      "LeftLowerLeg"
+    ],
+    [
+      "Motor6D",
+      "LeftAnkle",
+      "LeftLowerLeg",
+      "LeftFoot"
+    ],
+    [
+      "Motor6D",
+      "RightHip",
+      "LowerTorso",
+      "RightUpperLeg"
+    ],
+    [
+      "Motor6D",
+      "RightKnee",
+      "RightUpperLeg",
+      "RightLowerLeg"
+    ],
+    [
+      "Motor6D",
+      "RightAnkle",
+      "RightLowerLeg",
+      "RightFoot"
+    ],
+    [
+      "Bone",
+      "Tail1",
+      "LowerTorso",
+      "LowerTorso.Tail1"
+    ],
+    [
+      "Bone",
+      "Tail 2",
+      "LowerTorso.Tail1",
+      "LowerTorso.Tail1.Tail 2"
+    ]
+  ],
+  "faults": []
+}

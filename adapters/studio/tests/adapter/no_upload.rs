@@ -360,6 +360,7 @@ fn only_the_templates_are_sent_as_luau() {
         "src/import/script.rs",
         "src/playtest.rs",
         "src/probe.rs",
+        "src/rig.rs",
         "src/write.rs",
     ];
     assert_eq!(

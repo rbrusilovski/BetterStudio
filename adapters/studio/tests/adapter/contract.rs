@@ -75,7 +75,8 @@ async fn a_missing_execute_luau_turns_off_writes_and_the_build_read_only() {
             Feature::SetProperties,
             Feature::RunTests,
             Feature::AssetImport,
-            Feature::Capture
+            Feature::Capture,
+            Feature::InspectRig
         ]
     );
     assert!(report.allows(Feature::Read));

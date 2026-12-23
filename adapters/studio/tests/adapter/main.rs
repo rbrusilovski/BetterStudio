@@ -23,6 +23,7 @@ mod probe;
 mod read;
 mod recovery;
 mod revisions;
+mod rig;
 mod scripts;
 mod side_by_side;
 mod support;

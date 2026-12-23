@@ -10,6 +10,8 @@ publish.workspace = true
 # `screen_capture` sends its picture as base64 text.
 base64.workspace = true
 betterstudio-protocol = { path = "../../sdk/protocol" }
+# Says what an inspected rig is (`rig`).
+betterstudio-toolkit = { path = "../../toolkit" }
 # The client of Studio's MCP server over stdio (decisions 0003 rule 3, 0007 rule 2). Default
 # features (server, macros, schemars, chrono, base64) aren't needed by a client.
 rmcp = { workspace = true, features = ["client", "transport-child-process"] }

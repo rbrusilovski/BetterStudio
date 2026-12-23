@@ -149,17 +149,20 @@ fn tools_are_listed_and_described_on_both_sides() {
     let list = list.json();
     let tools = list["operations"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
-    assert_eq!(
-        names,
-        ["asset.check", "asset.import", "studio.capture", "test.tool"],
-        "only the tools"
-    );
+    let tools_only = [
+        "asset.check",
+        "asset.import",
+        "rig.inspect",
+        "studio.capture",
+        "test.tool",
+    ];
+    assert_eq!(names, tools_only, "only the tools");
     assert!(env.cli(&["tool", "list"]).stdout.contains("test.tool v7"));
 
     let described = env.cli(&["tool", "describe", "test.tool", "--json"]);
     assert_eq!(described.code, 0, "{described:?}");
     let described = described.json();
-    assert_eq!(described, tools[3]);
+    assert_eq!(&described, tools.last().unwrap());
     let text = env.cli(&["tool", "describe", "test.tool"]).stdout;
     for said in [
         "test.tool v7",
@@ -197,7 +200,7 @@ fn tools_are_listed_and_described_on_both_sides() {
             "test.tool (version 7)",
             "stubborn_program",
             "saved_answers",
-            "3 s to finish",
+            "at most 3 s",
         ] {
             assert!(description.contains(said), "{said}: {description}");
         }
@@ -504,6 +507,40 @@ fn studio_capture_gives_both_sides_the_same_picture() {
     }
 }
 
+/// `rig.inspect` from both sides: the same answer, and the same words when there is no Studio. The
+/// rest of it is tested in `core/tests/rig_inspect.rs`.
+#[test]
+fn rig_inspect_gives_both_sides_the_same_answer() {
+    for (scenario, code) in [("normal", 0), ("no_studios", 7)] {
+        let env = Env::with_scenario(scenario);
+        let _daemon = Foreground::start(&env);
+        let project = project(AccessLevel::ReadOnly);
+        let path = "Workspace.BetterStudioTestRigs.クレーン v1.2";
+        let input = json!({ "studio_id": "<studio-id-1>", "path": path });
+        let (text, folder) = (input.to_string(), arg(project.path()));
+        let args = ["tool", "run", "rig.inspect", "--json", "--input", &text];
+        let run = env.cli(&[&args[..], &["--project", &folder]].concat());
+        assert_eq!(run.code, code, "{run:?}");
+        let without_the_time = |mut given: Value| {
+            if given["status"] == "succeeded" {
+                let at = given["output"]["answer"]["read_at"].take();
+                assert!(at.is_string(), "{given}");
+            }
+            given
+        };
+        let given = without_the_time(run.json());
+        let joints = given["output"]["answer"]["joints"].as_array();
+        assert_eq!(joints.map(Vec::len), (code == 0).then_some(3), "{given}");
+        runtime().block_on(async {
+            let mcp = env.mcp(project.path(), &[]).await;
+            let call = json!({ "operation": "rig.inspect", "input": input });
+            let other = structured(&mcp.call("tools", call).await);
+            assert_eq!(without_the_time(other), given);
+            mcp.close().await;
+        });
+    }
+}
+
 /// What ships, without the test's tool: the real tools, on both sides.
 #[test]
 fn the_shipped_tools_are_on_both_sides() {
@@ -513,6 +550,7 @@ fn the_shipped_tools_are_on_both_sides() {
     let list = env.cli(&["tool", "list"]);
     assert_eq!(list.code, 0, "{list:?}");
     assert!(list.stdout.contains("studio.capture v1"), "{list:?}");
+    assert!(list.stdout.contains("rig.inspect v1"), "{list:?}");
     assert!(!list.stdout.contains("test.tool"), "{list:?}");
     let folder = project.path().to_str().unwrap();
     let run = env.cli(&["tool", "run", "mesh.none", "--project", folder]);

@@ -439,14 +439,20 @@ impl Tool for AssetCheck {
         ToolInfo {
             name: "asset.check",
             version: 1,
-            // Kept short: what `tools` says over MCP has a length limit.
-            description: "Compares a model with the .glb file it was built from: matches, differs, empty \
-                          (as after a save and reopen) or not there. Takes asset.import's input, and \
-                          settles one that came back unknown.",
+            description: "Compares a model in the open test place with the .glb file it was built \
+                          from, or settles an asset.import that came back unknown. Changes nothing \
+                          in the place. Takes the same input as asset.import. Says whether the \
+                          model matches, differs, is empty (its meshes are gone, as after the place \
+                          is saved and reopened) or isn't there.",
             duration: DurationClass::Seconds,
-            cost: "A few calls to Studio, in line with edits.",
+            cost: "A few calls that read the model in Studio, more for a large one. Waits its turn \
+                   behind the live edits and imports in that Studio.",
             needs: NEEDS,
-            changes: &[("redo", "Studio's Redo is emptied.")],
+            changes: &[(
+                "undo_waypoints",
+                "Studio's undo history gets one step for each call that reads the model. They \
+                 change nothing in the place, but whatever the person could still Redo is lost.",
+            )],
             time_seconds: 90,
             file_bytes: IMPORT.file_bytes,
         }
