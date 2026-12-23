@@ -410,7 +410,11 @@ fn every_merged_circle_can_be_undone() {
         "{err:?}"
     );
     let done = world.remove("zz").unwrap();
-    assert!(done.notes[0].contains("`aa`"), "{done:?}");
+    let steps = "in this order: `top`, `user`, `aa`.";
+    assert!(done.notes[0].ends_with(steps), "{done:?}");
+    for name in ["top", "user", "aa"] {
+        world.remove(name).unwrap();
+    }
 }
 
 /// The two skills aren't linked if neither can use the version of the other.
@@ -517,7 +521,10 @@ fn a_version_outside_the_range_never_counts() {
 fn refusal(world: &World, name: &str) -> String {
     let before = world.lock_text();
     let message = world.install(name).unwrap_err().message;
-    assert!(!message.to_lowercase().contains("remove"), "{message}");
+    // Only as what a person may choose, for a skill that can't be read.
+    let choice = message.find("Or a person may decide that the project does without ");
+    let (advice, _) = message.split_at(choice.unwrap_or(message.len()));
+    assert!(!advice.to_lowercase().contains("remove"), "{message}");
     assert_eq!(world.lock_text(), before);
     message
 }
@@ -541,13 +548,30 @@ fn nothing_has_to_go_for_a_needed_skill() {
     let mut world = support::world(&[&user]);
     world.install_folder(&bases[0]).unwrap();
     world.shelf = Shelf::with([&user, &bases[1]].map(Make::package));
-    assert!(refusal(&world, "user").ends_with(there));
+    let own = "and this project has 1.0.0. That one is the project's own, from a folder. \
+               BetterStudio's skill of the same name is another one, and no update will change one \
+               into the other";
+    let message = refusal(&world, "user");
+    assert!(message.ends_with(own), "{message}");
+    let two = Some(version("2.0.0"));
+    let err = world.store().install(&id("base"), two, false).unwrap_err();
+    assert!(
+        err.message
+            .contains("no update will change one into the other"),
+        "{err:?}"
+    );
 
     // The one that likes another version does without, and isn't told to change it back and forth.
     let fan = make("fan", "1.0.0").needs("base", "2.0.0", "3.0.0", true);
     world.shelf = Shelf::with([&fan, &bases[1]].map(Make::package));
     let gaps = world.install("fan").unwrap().gaps;
-    assert!(gaps[0].ends_with(there), "{gaps:?}");
+    assert!(gaps[0].ends_with(own), "{gaps:?}");
+    // And whoever takes it out hears that nothing here brings it back.
+    let done = world.store().remove(&id("base"), true).unwrap();
+    assert!(
+        done.notes[0].contains("only the earlier betterstudio.lock.json"),
+        "{done:?}"
+    );
 }
 
 /// Why a needed skill can't be had is what the install of it would be refused for. BetterStudio is
@@ -636,6 +660,108 @@ fn the_real_reason_is_said_when_a_need_cant_be_met() {
     }
 }
 
+/// Another skill in the project waits for a version too, and both have to be able to use the one
+/// that is advised.
+#[test]
+fn a_version_is_picked_that_every_skill_can_use() {
+    let need = |name: &str, below| make(name, "1.0.0").needs("base", "1.0.0", below, false);
+    let bases = [make("base", "1.0.0"), make("base", "2.0.0")];
+    let (waits, user) = (need("waits", "2.0.0"), need("user", "3.0.0"));
+    let mut world = merged(&[&waits]);
+    world.shelf = Shelf::with([&waits, &user, &bases[0], &bases[1]].map(Make::package));
+    let message = refusal(&world, "user");
+    assert!(
+        message.contains("install base --version 1.0.0`"),
+        "{message}"
+    );
+    world.shelf = Shelf::with([&waits, &user, &bases[1]].map(Make::package));
+    let message = refusal(&world, "user");
+    let why = "no version is right for that and for what these need: `waits`";
+    assert!(message.contains(why), "{message}");
+}
+
+/// The other version of a refused skill that would do, with what that one needs.
+#[test]
+fn another_version_is_said_to_be_instead() {
+    let waits = make("waits", "1.0.0").needs("base", "1.0.0", "2.0.0", false);
+    // It needs the skill back that can't use it, which the project has.
+    let new = make("base", "2.0.0").needs("waits", "1.0.0", "2.0.0", false);
+    let old = make("base", "1.0.0");
+    let deep = make("base", "1.0.0").needs("floor", "1.0.0", "2.0.0", false);
+    let floor = make("floor", "1.0.0");
+    let base = "`betterstudio skills install base --version 1.0.0`";
+    let one = format!(". Install this one instead: {base}");
+    let two = format!(
+        ". Install these instead, in this order: `betterstudio skills install floor --version \
+         1.0.0`, {base}"
+    );
+    for (old, instead) in [(&old, one), (&deep, two)] {
+        let mut world = merged(&[&waits]);
+        world.shelf = Shelf::with([&waits, &new, old, &floor].map(Make::package));
+        let message = refusal(&world, "base");
+        let why = "`waits` needs `base`, version 1.0.0 or later, but earlier than 2.0.0, and this \
+                   is 2.0.0";
+        assert!(
+            message.contains(why) && message.ends_with(&instead),
+            "{message}"
+        );
+        assert!(!message.contains("this project has"), "{message}");
+    }
+}
+
+/// Every one of a skill's own needs is named, so the one with the reason is too.
+#[test]
+fn the_reason_is_never_cut() {
+    let name = |nth: usize| format!("base-{nth}");
+    let user = (0..30).fold(make("user", "1.0.0"), |make, nth| {
+        make.needs(&name(nth), "1.0.0", "2.0.0", false)
+    });
+    let mut bases: Vec<_> = (0..29).map(|nth| make(&name(nth), "1.0.0")).collect();
+    bases.push(make(&name(29), "1.0.0").list("conflicts", &["there"]));
+    let there = make("there", "1.0.0");
+    let world = world(&bases.iter().chain([&user, &there]).collect::<Vec<_>>());
+    world.install("there").unwrap();
+    let message = refusal(&world, "user");
+    assert!(
+        message.contains("`base-29` and `there` conflict"),
+        "{message}"
+    );
+}
+
+/// A skill that can't be read is what is in the way, whatever else would be.
+#[test]
+fn a_circle_isnt_blamed_while_a_skill_cant_be_read() {
+    let one = make("one", "1.0.0").needs("two", "1.0.0", "2.0.0", false);
+    let two = make("two", "1.0.0").needs("one", "1.0.0", "2.0.0", false);
+    let world = world(&[&one, &two, &make("there", "1.0.0")]);
+    world.install("there").unwrap();
+    std::fs::remove_file(world.copy("there").join("SKILL.md")).unwrap();
+    assert!(refusal(&world, "one").contains("while `there` can't be read"));
+}
+
+/// Far more versions than can be tried. It ends, and names something that is in the way.
+#[test]
+fn a_search_without_an_end_is_given_up() {
+    let name = |nth: usize| format!("base-{nth}");
+    let user = (0..12).fold(make("user", "1.0.0"), |make, nth| {
+        make.needs(&name(nth), "1.0.0", "99.0.0", false)
+    });
+    let user = user.needs("last", "1.0.0", "2.0.0", false);
+    let mut makes: Vec<_> = (0..12)
+        .flat_map(|nth| (1..=9).map(move |v| make(&name(nth), &format!("{v}.0.0"))))
+        .collect();
+    makes.push(make("last", "1.0.0").list("conflicts", &["there"]));
+    makes.push(make("there", "1.0.0"));
+    makes.push(user);
+    let world = world(&makes.iter().collect::<Vec<_>>());
+    world.install("there").unwrap();
+    let started = std::time::Instant::now();
+    let message = refusal(&world, "user");
+    assert!(message.contains("No way was found"), "{message}");
+    assert!(message.contains("conflict"), "{message}");
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
+
 /// Of two needs, the one that is no trouble isn't blamed.
 #[test]
 fn only_the_need_that_cant_be_met_is_blamed() {
@@ -668,6 +794,10 @@ fn a_needed_skill_that_would_be_refused_isnt_advised() {
     let message = refusal(&world, "user");
     assert!(message.contains("while `own` can't be read"), "{message}");
     assert!(message.contains("Put it right first: "), "{message}");
+    assert!(
+        message.ends_with("That is their choice, never an agent's"),
+        "{message}"
+    );
     world.install_folder(&own).unwrap();
     assert!(refusal(&world, "user").contains("install that first: "));
 

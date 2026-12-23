@@ -84,7 +84,12 @@ impl<'a> Planner<'a> {
             put: BTreeMap::new(),
         };
         let left = needs.iter().rev().map(|need| (id, *need)).collect();
-        self.meet(Goal { id, new }, left, &mut draft)
+        // One plan may take half of the work that is left, so the next ones still get some.
+        let rest = self.left / 2;
+        self.left -= rest;
+        let plan = self.meet(Goal { id, new }, left, &mut draft);
+        self.left += rest;
+        plan
     }
 
     /// Whether there is work left for another look at everything.

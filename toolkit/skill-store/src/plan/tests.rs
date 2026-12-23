@@ -79,6 +79,7 @@ fn install(set: &mut Set, shelf: &Shelf, package: &Package) -> Result<(), Operat
     let m = package.manifest();
     let member = Member {
         version: m.version,
+        own: false,
         package: Ok(package.clone()),
     };
     assert!(set.insert(m.id.clone(), member).is_none(), "an update");

@@ -233,12 +233,14 @@ struct Fact {
     /// How many of them mean something here. They are never left out: there are only so many of
     /// them, and the others can be anything.
     known: usize,
+    /// What to say if there is none.
+    none: &'static str,
 }
 
 impl Fact {
     fn in_full(&self) -> String {
         match self.items.is_empty() {
-            true => "nothing".into(),
+            true => self.none.into(),
             false => self.items.join(", "),
         }
     }
@@ -260,7 +262,8 @@ impl Fact {
             short.push_str(item);
         }
         match short.is_empty() {
-            true => "nothing".into(),
+            true if self.items.is_empty() => self.none.into(),
+            true => "none of those above".into(),
             false => short,
         }
     }
@@ -284,6 +287,7 @@ fn facts(about: &Value, known: &BTreeSet<&str>) -> Vec<Fact> {
             items,
             short,
             known,
+            none: "nothing",
         }
     };
     let list = |matters, name, key: &str| {
@@ -305,7 +309,6 @@ fn facts(about: &Value, known: &BTreeSet<&str>) -> Vec<Fact> {
     let tools = items(&about["tools"]).iter();
     let (ours, others): (Vec<_>, Vec<_>) =
         tools.partition(|tool| tool["name"].as_str().is_some_and(|n| known.contains(n)));
-    let known_tools = ours.len();
     let tools = ours.into_iter().chain(others).map(|tool| {
         let versions = items(&tool["versions"]).iter().map(Value::to_string);
         let versions = versions.collect::<Vec<_>>().join(", ");
@@ -316,9 +319,12 @@ fn facts(about: &Value, known: &BTreeSet<&str>) -> Vec<Fact> {
         };
         let (name, optional) = (field(tool, "name"), optional(tool));
         let full = format!("{name} (tested with version {versions}; {here}{optional})");
-        (full, format!("{name} ({here})"))
+        // One that it can't run is only named once there: with those that its pages name.
+        let short = tool["runs_version"].is_u64();
+        (full, short.then(|| format!("{name} ({here})")))
     });
-    let (tools, tools_short) = tools.unzip();
+    let (tools, tools_short): (_, Vec<_>) = tools.unzip();
+    let tools_short: Vec<_> = tools_short.into_iter().flatten().collect();
     // A tool that the skill itself can't run, such as in another version, is one more operation
     // that its pages name. The agent has it, and may do what they say.
     let mentioned = {
@@ -340,17 +346,25 @@ fn facts(about: &Value, known: &BTreeSet<&str>) -> Vec<Fact> {
             items: skills.collect(),
             short: Vec::new(),
             known: 0,
+            none: "nothing",
         },
-        list(true, "Says it needs", "requires"),
-        list(true, "Says it may leave behind", "changes"),
+        // Only the exact names are looked for, so it isn't said that there is nothing.
+        Fact {
+            none: "none that it says",
+            ..named(true, MENTIONS, mentioned)
+        },
         Fact {
             name: "Tools it may run",
             matters: true,
             items: tools,
+            // It runs only what BetterStudio has.
+            known: tools_short.len(),
             short: tools_short,
-            known: known_tools,
+            none: "nothing",
         },
-        named(true, MENTIONS, mentioned),
+        // Nearest to the question, whatever else there is to list.
+        list(true, "Says it needs", "requires"),
+        list(true, "Says it may leave behind", "changes"),
     ]
 }
 
@@ -374,10 +388,19 @@ pub fn question(package: &Package, plan: &Done, computer: &Computer) -> String {
         .collect();
     text.push_str(&ours(&format!("Its files: {}", files.join(", "))));
     let mut in_short = String::new();
-    for fact in facts(&about, &names_known(computer)) {
+    let undeclared: BTreeSet<_> = package.undeclared(&computer.operations);
+    for mut fact in facts(&about, &names_known(computer)) {
+        if fact.name == MENTIONS && undeclared.is_empty() {
+            fact.none = "none found by exact name";
+        }
         let (full, short) = (fact.in_full(), fact.in_short());
         if fact.matters {
             in_short.push_str(&ours(&format!("{}: {short}", fact.name)));
+        }
+        if fact.name == MENTIONS && !undeclared.is_empty() {
+            let names: Vec<_> = undeclared.iter().copied().collect();
+            let names = names.join(", ");
+            in_short.push_str(&ours(&format!("And these, WITHOUT SAYING SO: {names}")));
         }
         if !fact.matters || full != short {
             text.push_str(&ours(&format!("{}: {full}", fact.name)));
@@ -396,11 +419,6 @@ pub fn question(package: &Package, plan: &Done, computer: &Computer) -> String {
     text.push_str(&ours(""));
     text.push_str(&ours(&format!("{} {}, in short:", m.id, m.version)));
     text.push_str(&in_short);
-    let undeclared: BTreeSet<_> = package.undeclared(&computer.operations);
-    if !undeclared.is_empty() {
-        let names = undeclared.into_iter().collect::<Vec<_>>().join(", ");
-        text.push_str(&ours(&format!("And these, WITHOUT SAYING SO: {names}")));
-    }
     let count = |what: &[String], one: &str, more: &str| match what.len() {
         1 => format!("1 {one}"),
         many => format!("{many} {more}"),
@@ -471,6 +489,7 @@ mod tests {
     use std::path::Path;
 
     use betterstudio_core::ops::skills::computer;
+    use betterstudio_protocol::OperationDescriptor;
     use betterstudio_skill_store::{Approvals, Shelf, Store};
     use serde_json::json;
     use tempfile::TempDir;
@@ -594,8 +613,17 @@ mod tests {
         };
         let versions: Vec<_> = (1..=99).map(|nth| 4_000_000_000_u32 + nth).collect();
         let known = |names: &BTreeSet<String>| many("wants", names.iter().map(|n| &**n).collect());
-        for (declared, runs) in [(true, true), (false, true), (true, false), (false, false)] {
-            let mentions = if declared { &others[..] } else { &[] };
+        let id = "i".repeat(40);
+        // Where the operations are named that are no tools: in `mentions`, only on a page, or in
+        // `[[tools]]` with the tools. And whether the tools are there in a version that runs.
+        let all = ["mentions", "page", "tools"].map(|place| [(place, true), (place, false)]);
+        for (place, runs) in all.into_iter().flatten() {
+            let mentions = if place == "mentions" {
+                &others[..]
+            } else {
+                &[]
+            };
+            let in_tools = |op: &&OperationDescriptor| op.tool.is_some() || place == "tools";
             let text = ask(|path, text| match path {
                 "skill.toml" => {
                     let mut toml = String::new();
@@ -607,6 +635,10 @@ mod tests {
                             Some("changes") => known(&changes),
                             Some("mentions") => many("far.op", mentions.to_vec()),
                             Some("optional") => many("likes", Vec::new()),
+                            _ if line.starts_with("id = \"full") => {
+                                toml += &format!("id = {id:?}\n");
+                                continue;
+                            }
                             _ => {
                                 toml += &format!("{line}\n");
                                 continue;
@@ -617,7 +649,7 @@ mod tests {
                     let (before, rest) = toml.split_once("[[tools]]").unwrap();
                     let (_, rest) = rest.split_once("[[skills]]").unwrap();
                     let mut toml = before.to_owned();
-                    for tool in &tools {
+                    for tool in operations.iter().filter(in_tools) {
                         let mut versions = versions.clone();
                         if runs {
                             versions.insert(0, tool.version.get());
@@ -627,7 +659,7 @@ mod tests {
                             tool.name.as_str()
                         );
                     }
-                    for nth in 0..100 - tools.len() {
+                    for nth in 0..100 - operations.iter().filter(in_tools).count() {
                         toml += &format!(
                             "[[tools]]\nname = \"{}.{}_{nth}\"\nversions = [1]\n\
                              optional = true\n",
@@ -640,11 +672,16 @@ mod tests {
                 "SKILL.md" => text + &others.join(" ") + "\n",
                 _ => text,
             });
-            let short = text.split_once("in short:\n").unwrap().1;
-            let rows = short.lines().count() + ROWS_OF_THE_QUESTION;
+            let (_, short) = text.split_once("in short:\n").unwrap();
+            // With that line itself.
+            let rows = 1 + short.lines().count() + ROWS_OF_THE_QUESTION;
+            assert!(
+                text.contains(&format!("\n# {id} 1.4.0, in short:\n")),
+                "{text}"
+            );
             // Each new tool takes room here. If this fails because there are many now, say less of
             // each, and don't hide one.
-            assert!(rows <= 24, "{rows}: {short}");
+            assert!(rows <= 24, "{place}, {runs}: {rows}: {short}");
             // Rows are broken between words.
             let short = short.replace("\n# ", " ");
             let list = |names: &BTreeSet<String>| Vec::from_iter(names.clone()).join(", ");
@@ -652,22 +689,33 @@ mod tests {
             for said in [
                 format!("Says it needs: {} and ", list(&needs)),
                 format!("Says it may leave behind: {} and ", list(&changes)),
-                others.join(", "),
                 "more, listed above".into(),
                 "PROBLEMS and ".into(),
                 "notes, listed above.".into(),
             ] {
                 assert!(short.contains(&said), "{said}: {short}");
             }
-            for tool in &names_of_tools {
-                assert!(short.contains(&format!("{tool} (")), "{short}");
-            }
             // What the skill can't run itself, its pages can still ask an agent for.
-            let named = short.split_once(MENTIONS).unwrap().1;
+            let (named, run) = short.split_once("Tools it may run: ").unwrap();
+            assert!(named.contains(MENTIONS), "{short}");
             for tool in &names_of_tools {
+                assert_eq!(run.contains(&format!("{tool} (")), runs, "{tool}: {short}");
                 assert_eq!(named.contains(tool), !runs, "{tool}: {short}");
             }
-            assert_eq!(short.contains("WITHOUT SAYING SO"), !declared, "{short}");
+            for name in &others {
+                assert!(named.contains(name), "{name}: {short}");
+            }
+            assert_eq!(
+                short.contains("WITHOUT SAYING SO"),
+                place == "page",
+                "{short}"
+            );
+            // What scrolls away last.
+            let last = short.split_once("Says it may leave behind: ").unwrap().1;
+            assert!(
+                last.contains("PROBLEMS and ") && !last.contains("Tools"),
+                "{short}"
+            );
             // And everything is there in full further up.
             assert!(text.contains("4000000099"), "{text}");
         }
@@ -692,6 +740,18 @@ mod tests {
     /// The skill can't run these itself. The agent has them, and a page may say to run them.
     #[test]
     fn an_operation_that_a_page_names_is_never_called_harmless() {
+        // What isn't found is only said to be that.
+        let text = ask(|path, text| match path {
+            "skill.toml" => {
+                let (before, rest) = text.split_once("[[tools]]").unwrap();
+                let (_, rest) = rest.split_once("[[skills]]").unwrap();
+                before.replace("[\"studio.read\"]", "[]") + "[[skills]]" + rest
+            }
+            _ => text.replace("studio.read", "_studio.read_"),
+        });
+        let text = text.replace("\n# ", " ");
+        let none = format!("{MENTIONS}: none found by exact name");
+        assert!(text.contains(&none), "{text}");
         let tool = |name: &str, version: u32| {
             let text = ask(|path, text| match path {
                 "skill.toml" => {
@@ -710,7 +770,7 @@ mod tests {
             let short = text.split_once("in short:\n").unwrap().1;
             let short = short.replace("\n# ", " ");
             let named = short.split_once(MENTIONS).unwrap().1;
-            named.split_once(" PROBLEMS").unwrap().0.to_owned()
+            named.split_once(" Tools it may run").unwrap().0.to_owned()
         };
         // One that was tested in another version, and one that no skill may run.
         for (name, version) in [("studio.capture", 7), ("sync.write_script", 1)] {

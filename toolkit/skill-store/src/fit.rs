@@ -29,6 +29,8 @@ const MOST: usize = 10;
 #[derive(Debug, Clone)]
 pub(crate) struct Member {
     pub version: SkillVersion,
+    /// Whether it is from a folder, and not one that BetterStudio comes with.
+    pub own: bool,
     /// Or why it can't be used, already in words.
     pub package: Result<Package, OperationError>,
 }
@@ -279,8 +281,11 @@ impl<'a> Fit<'a> {
             };
             let unmet = needs(package).iter().filter(|need| !fits(need, &view));
             let (likes, requires): (Vec<_>, Vec<_>) = unmet.partition(|need| need.optional);
-            let mut stops: Vec<_> = requires.iter().map(|need| misfit(need, &view)).collect();
-            let (advice, all) = advise(&requires, &view, shelf, |needs| {
+            let mut stops: Vec<_> = requires
+                .iter()
+                .map(|need| misfit(need, &view, new))
+                .collect();
+            let (advice, all) = advise(&requires, set, new, shelf, |needs| {
                 planner.plan(id, new == Some(id), needs)
             });
             if all {
@@ -307,12 +312,12 @@ impl<'a> Fit<'a> {
             offer.stops = stops;
             for need in likes {
                 // It comes after the skill itself, which does without.
-                let (advice, _) = advise(&[need], &view, shelf, |needs| {
+                let (advice, _) = advise(&[need], set, new, shelf, |needs| {
                     planner.plan(id, false, needs)
                 });
                 (offer.gaps).push(format!(
                     "does without something optional, {}{}",
-                    misfit(need, &view).message,
+                    misfit(need, &view, new).message,
                     advice.concat()
                 ));
             }
@@ -452,7 +457,7 @@ impl<'a> Fit<'a> {
         };
         let refusal = match refusal {
             // Said before anyone is sent around it.
-            Refusal::Need(..) if !self.planned.contains(id) => {
+            Refusal::Need(..) if self.all_read_but(id) && !self.planned.contains(id) => {
                 circle_ahead(id, &self.view, self.shelf).map_or(refusal, Refusal::Circle)
             }
             _ => refusal,
@@ -475,7 +480,10 @@ impl<'a> Fit<'a> {
                 let instead = match planner.plan(other, false, &[need]) {
                     Ok(plan) => match &plan[..] {
                         [package] => format!(". Install this one instead: {}", command(package)),
-                        _ => what_to_do(&plan),
+                        _ => format!(
+                            ". Install these instead, in this order: {}",
+                            commands(&plan)
+                        ),
                     },
                     Err(_) => String::new(),
                 };
@@ -485,7 +493,13 @@ impl<'a> Fit<'a> {
         })
     }
 
-    /// Everything between `id`, those it needs and the others that stops it.
+    fn all_read_but(&self, id: &SkillId) -> bool {
+        let mut others = self.set.iter().filter(|(other, _)| *other != id);
+        others.all(|(_, member)| member.package.is_ok())
+    }
+
+    /// Everything between `id`, those it needs and the others that stops it. Its own problems are
+    /// all given, or the one with the reason might be left out.
     fn between(&self, id: &SkillId) -> OperationError {
         // What this computer lacks is no reason: the lock file is for all of the project's.
         let of = |by: &SkillId| {
@@ -494,14 +508,15 @@ impl<'a> Fit<'a> {
             stops.filter(|stop| BETWEEN.contains(&reason(stop)))
         };
         let mut problems: Vec<OperationError> = of(id).cloned().collect();
+        let most = problems.len() + MOST;
         for by in needed(id, &self.view).into_iter().filter(|by| *by != id) {
             problems.extend(of(by).map(|stop| OperationError {
                 message: format!("`{by}`, which it needs: {}", stop.message),
                 ..stop.clone()
             }));
         }
-        let more = problems.len().saturating_sub(MOST);
-        problems.truncate(MOST);
+        let more = problems.len().saturating_sub(most);
+        problems.truncate(most);
         let more = match more {
             0 => String::new(),
             _ => format!("\nand {more} more"),
@@ -620,6 +635,8 @@ pub(crate) const NONE_FITS: &str =
     "No version in this BetterStudio is one of those: update BetterStudio";
 pub(crate) const ASK: &str = "BetterStudio doesn't come with it: ask the person for the folder of a \
                               version that fits, and to install it from there, in a terminal";
+const OWN: &str = "That one is the project's own, from a folder. BetterStudio's skill of the same \
+                   name is another one, and no update will change one into the other";
 const UPDATE: &str = "Changing that is an update, which this BetterStudio can't do yet";
 
 /// What to do about each of these needs that a skill has and the project doesn't meet, as the end of
@@ -627,7 +644,8 @@ const UPDATE: &str = "Changing that is an update, which this BetterStudio can't 
 /// to be removed first is advised:** see `plan.rs`.
 fn advise<'a>(
     needs: &[&'a NeededSkill],
-    view: &View<'_>,
+    set: &Set,
+    new: Option<&SkillId>,
     shelf: &'a Shelf,
     mut plan: impl FnMut(&[&'a NeededSkill]) -> Result<Vec<&'a Package>, String>,
 ) -> (Vec<String>, bool) {
@@ -637,10 +655,18 @@ fn advise<'a>(
     let mut advice = Vec::new();
     for need in needs {
         let ours = shelf.of(&need.id).next().is_some();
-        advice.push(if ours && fitting(&need.id, &[need], shelf).is_empty() {
+        let there = set.get(&need.id);
+        advice.push(if there.is_some() && new == Some(&need.id) {
+            // Another version of the new one would do. Its refusal says which.
+            stuck = true;
+            String::new()
+        } else if ours && there.is_some_and(|there| there.own) {
+            stuck = true;
+            format!(". {OWN}")
+        } else if ours && fitting(&need.id, &[need], shelf).is_empty() {
             stuck = true;
             format!(". {NONE_FITS}")
-        } else if view.contains_key(&need.id) {
+        } else if there.is_some() {
             stuck = true;
             format!(". {UPDATE}")
         } else if !ours {
@@ -735,7 +761,11 @@ pub(crate) fn refusal<'a>(
         let mut needs = needs_of(by, view).iter().filter(|need| !need.optional);
         let lacks = needs.find(|need| !fits(need, view));
         if let Some(need) = lacks.filter(|_| !(but_needs && by == id)) {
-            return Some(Refusal::Need(by, need));
+            return Some(match need.id == *id {
+                // The project may have none, and another version of the new one would do.
+                true => Refusal::Unfit(by, need),
+                false => Refusal::Need(by, need),
+            });
         }
         let package = view.get(by).and_then(|here| here.package);
         if let Some(other) = package.and_then(|package| conflict(package, view)) {
@@ -784,34 +814,45 @@ fn unread_text(id: &SkillId) -> String {
 
 fn unread(id: &SkillId, why: &OperationError) -> String {
     format!(
-        "{}. Put it right first: {}",
+        "{}. Put it right first: {}\nOr a person may decide that the project does without `{id}`, and \
+         take it out: `betterstudio skills remove {id}`. That is their choice, never an agent's",
         unread_text(id),
         brief(id, &why.message)
     )
 }
 
 /// A need of a skill that the project doesn't meet. The message goes on from "needs".
-fn misfit(need: &NeededSkill, view: &View<'_>) -> OperationError {
+fn misfit(need: &NeededSkill, view: &View<'_>, new: Option<&SkillId>) -> OperationError {
     let text = format!("the skill `{}`, {}", need.id, range(need));
     match view.get(&need.id) {
         None => missing(
             "skill_missing",
             format!("{text}, which isn't in this project"),
         ),
-        Some(here) => refused(
-            "skill_version",
-            format!("{text}, and this project has {}", here.version),
-        ),
+        Some(here) => {
+            let whose = match new == Some(&need.id) {
+                true => "this is",
+                false => "this project has",
+            };
+            refused(
+                "skill_version",
+                format!("{text}, and {whose} {}", here.version),
+            )
+        }
     }
 }
 
 /// Goes on from what is missing.
 fn what_to_do(plan: &[&Package]) -> String {
-    let steps: Vec<_> = plan.iter().map(|package| command(package)).collect();
-    match &steps[..] {
-        [step] => format!(": install that first: {step}"),
-        _ => format!(". Install these first, in this order: {}", steps.join(", ")),
+    match plan {
+        [package] => format!(": install that first: {}", command(package)),
+        _ => format!(". Install these first, in this order: {}", commands(plan)),
     }
+}
+
+fn commands(plan: &[&Package]) -> String {
+    let all: Vec<_> = plan.iter().map(|package| command(package)).collect();
+    all.join(", ")
 }
 
 /// A circle that `id` is in or needs, or that would only be found after sending someone around it:
@@ -993,4 +1034,12 @@ pub(crate) fn users<'a>(id: &SkillId, view: &View<'a>, circles: &Circles<'_>) ->
 pub(crate) fn users_of<'a>(id: &SkillId, set: &'a Set) -> Users<'a> {
     let view = view(set);
     users(id, &view, &Circles::among(&view, false))
+}
+
+/// These skills and all that need them once `id` is gone, in an order in which each can be removed.
+pub(crate) fn to_remove<'a>(id: &SkillId, these: &[&'a SkillId], set: &'a Set) -> Vec<&'a SkillId> {
+    let mut view = view(set);
+    view.remove(id);
+    let circles = Circles::among(&view, false);
+    in_order(these, |id| users(id, &view, &circles).require)
 }

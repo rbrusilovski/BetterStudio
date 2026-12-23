@@ -771,6 +771,21 @@ mod tests {
         }
     }
 
+    /// Only what is wrong with the file is said to be.
+    #[test]
+    fn a_link_out_of_the_project_is_told_apart_from_a_scope() {
+        let said = |code| {
+            let err = OperationError {
+                code,
+                ..invalid("no")
+            };
+            lock_file_refused(err).message
+        };
+        let real = "It must be a real file";
+        assert!(said(ErrorCode::PathOutsideProject).contains(real));
+        assert!(!said(ErrorCode::PermissionDenied).contains(real));
+    }
+
     /// A session that may use only some of the project's files doesn't reach its skills, not even
     /// to look, and gets nothing changed.
     #[test]

@@ -263,7 +263,7 @@ impl<'a> Store<'a> {
         let (bytes, lock) = self.lock()?;
         let package = match lock.skills.get(id) {
             Some(locked) => {
-                self.same_version(id, &locked.current, version)?;
+                self.same_version(id, &locked.current, version, Origin::Betterstudio)?;
                 match self.shelf.exact(id, &locked.current) {
                     Some(package) => package.clone(),
                     // Only a person can bring it back, unless it is here and good.
@@ -313,11 +313,16 @@ impl<'a> Store<'a> {
             ));
         }
         let mut notes = Vec::new();
+        if self.shelf.exact(id, &pin).is_none() {
+            notes.push(self.way_back(id, &pin));
+        }
         if !users.in_circle.is_empty() {
+            let order = names(fit::to_remove(id, &users.in_circle, &set));
             let users = names(users.in_circle);
             notes.push(format!(
                 "These skills needed `{id}` in a circle, and still can't be used without a version \
-                 of it: {users}. Remove them too, or install one that doesn't need them back."
+                 of it: {users}. Install one that doesn't need them back, or remove these too, in \
+                 this order: {order}."
             ));
         }
         if !users.optional.is_empty() {
@@ -345,6 +350,26 @@ impl<'a> Store<'a> {
             tools: BTreeMap::new(),
             notes,
         })
+    }
+
+    /// What it takes to have a skill again that this BetterStudio can't bring back.
+    fn way_back(&self, id: &SkillId, pin: &Pin) -> String {
+        let which = format!("`{id}` {}", pin.version);
+        match pin.from {
+            Origin::Betterstudio => format!(
+                "This BetterStudio doesn't have {which}, so it can't install it again. The earlier \
+                 {LOCK_FILE}, from Git, still names it."
+            ),
+            Origin::Folder if self.shelf.of(id).next().is_some() => format!(
+                "{which} was the project's own, from a folder. BetterStudio comes with a skill of \
+                 that name too, so it can't be installed again: only the earlier {LOCK_FILE}, from \
+                 Git, brings it back."
+            ),
+            Origin::Folder => format!(
+                "{which} was the project's own, from a folder. No agent can bring it back: that \
+                 takes a person who has the folder, or the earlier {LOCK_FILE}, from Git."
+            ),
+        }
     }
 
     /// The released version that installing `id` would pick.
@@ -420,7 +445,7 @@ impl<'a> Store<'a> {
                     return Err(other_checksum(&id, &pin));
                 }
             }
-            self.same_version(&id, &locked.current, Some(pin.version))?;
+            self.same_version(&id, &locked.current, Some(pin.version), pin.from)?;
             pin.from = locked.current.from;
             if by_person {
                 let (found, more) = package.flaws(&self.computer.operations);
@@ -456,6 +481,7 @@ impl<'a> Store<'a> {
         let (mut set, _) = self.read(&others);
         let member = Member {
             version: pin.version,
+            own: pin.from == Origin::Folder,
             package: Ok(package.clone()),
         };
         set.insert(id.clone(), member);
@@ -517,8 +543,28 @@ impl<'a> Store<'a> {
         id: &SkillId,
         locked: &Pin,
         wanted: Option<SkillVersion>,
+        from: Origin,
     ) -> Result<(), OperationError> {
         match wanted {
+            // It isn't said of a version that nobody has.
+            Some(wanted)
+                if wanted != locked.version
+                    && from != locked.from
+                    && (from == Origin::Folder || self.shelf.version(id, wanted).is_some()) =>
+            {
+                let (this, other) = match from {
+                    Origin::Betterstudio => ("its own, from a folder", "BetterStudio's"),
+                    Origin::Folder => ("BetterStudio's", "the one in this folder"),
+                };
+                Err(refused(
+                    "already_installed",
+                    format!(
+                        "this project has `{id}` {}, which is {this}. {wanted} is {other}: another \
+                         skill of the same name, and no update will change one into the other",
+                        locked.version
+                    ),
+                ))
+            }
             Some(wanted) if wanted != locked.version => Err(refused(
                 "already_installed",
                 format!(
@@ -632,7 +678,14 @@ impl<'a> Store<'a> {
                 Ok(package) => (Ok(package), State::Ready),
                 Err(Unusable(state, why)) => (Err(why), state),
             };
-            set.insert(id.clone(), Member { version, package });
+            let own = locked.current.from == Origin::Folder
+                && self.shelf.exact(id, &locked.current).is_none();
+            let member = Member {
+                version,
+                own,
+                package,
+            };
+            set.insert(id.clone(), member);
             states.insert(id.clone(), state);
         }
         (set, states)
