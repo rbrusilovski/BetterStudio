@@ -60,6 +60,7 @@ Its tools, built from `daemon.operations` when the session opens:
 | Tool | Operations | Hints |
 |---|---|---|
 | `project` | `daemon.status`, `project.info`, `sync.status`, `sync.check`, `sync.read_script` | read-only |
+| `evidence` | `evidence.list`, `evidence.inspect` ([decision 0012](../../docs/decisions/0012-evidence-store.md) rule 14) | read-only |
 | `scene_read` | `studio.probe`, `studio.read` | read-only |
 | `scene_change` | `studio.set_properties` | not read-only, destructive, not idempotent |
 | `script_change` | `sync.write_script`: writes a script file in the project, then waits for the person's sync tool to carry it into Studio ([decision 0009](../../docs/decisions/0009-script-sync.md) rule 14) | not read-only, destructive, not idempotent |

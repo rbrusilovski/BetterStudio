@@ -86,7 +86,7 @@ pub enum UnmappedReason {
     PathOutsideProject,
     /// The file is in no folder the mapping covers.
     NotInMapping,
-    /// A feature 1.6 doesn't support (`.plugin.*` scripts, nested Rojo projects).
+    /// A feature BetterStudio doesn't support (`.plugin.*` scripts, nested Rojo projects).
     Unsupported,
 }
 
@@ -123,9 +123,9 @@ pub enum WarningReason {
     OutsideProjectFolder,
     /// A path in the mapping doesn't exist, or isn't the kind of entry it should be.
     MissingPath,
-    /// A feature 1.6 doesn't support; its files are unmapped.
+    /// A feature BetterStudio doesn't support; its files are unmapped.
     Unsupported,
-    /// A setting 1.6 ignores (`$properties`, `$ignoreUnknownInstances`, meta files,
+    /// A setting BetterStudio ignores (`$properties`, `$ignoreUnknownInstances`, meta files,
     /// `globIgnorePaths`).
     Ignored,
     /// A name in the mapping holds a `.`.
@@ -705,7 +705,7 @@ impl Builder {
                     WarningReason::OutsideProjectFolder,
                     Some(label),
                     format!(
-                        "`{label}` is under an extra root, not the project folder; 1.6 maps only files in the project folder"
+                        "`{label}` is under an extra root, not the project folder; BetterStudio maps only files in the project folder"
                     ),
                 );
                 None

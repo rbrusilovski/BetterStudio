@@ -48,13 +48,13 @@
 - *Pass signal:* draft is `false` and no check run has a conclusion other than `success` or `skipped`.
 
 **Completion criteria:**
-- [ ] Test passes
+- [x] Test passes
 - [ ] Checklist item 12 in `boss/BOSS.md` PASS
 - [ ] Sheet updated (or the PR says why not)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** PR 18 was marked ready on 2026-12-20. Every check passed at the merged head 5c60f68. Neither a PASS for checklist item 12 nor the sheet update is recorded here, so those lines stay open.
 
 ---
 
@@ -78,13 +78,13 @@ Rik's correction (2026-12-20): "i asked not to run the review at a deep level, j
 - *Pass signal:* the latest report's verdict is ✅ and its head SHA equals `gh api repos/rbrusilovski/BetterStudio/pulls/<n> --jq .head.sha`.
 
 **Completion criteria:**
-- [ ] Test passes
-- [ ] Every upheld item in every earlier report is fixed, and the re-review says so
-- [ ] Every report saved in `pr-reviews/` and linked here
+- [x] Test passes
+- [x] Every upheld item in every earlier report is fixed, and the re-review says so
+- [x] Every report saved in `pr-reviews/` and linked here
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Three rounds, all in standard mode, in `/mnt/project-files/pr-reviews/`: `pr-review_BetterStudio_18_a3b91fc.md` (merge after small fixes), `pr-review_BetterStudio_18_f6cc392.md` (changes required: where `sha2` lives, settled by Rik's decision card) and `pr-review_BetterStudio_18_5c60f68.md` (ready to merge, on the merged head).
 
 ---
 
@@ -105,10 +105,10 @@ Rik's correction (2026-12-20): "i asked not to run the review at a deep level, j
 - *Pass signal:* `.merged` is `true`.
 
 **Completion criteria:**
-- [ ] Test passes
+- [x] Test passes
 - [ ] Sheet row updated (not Complete)
 - [ ] Handoff sent
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Rik merged [PR #18](https://github.com/rbrusilovski/BetterStudio/pull/18) on 2026-12-20 (39ddbd1). Neither the sheet update nor the handoff message is recorded here, so those lines stay open.

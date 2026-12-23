@@ -42,7 +42,8 @@ sdk/                                     CLI, MCP, client integration (Rust)
   schemas/                               generated JSON Schemas; never edited by hand
 adapters/
   studio/                                supported Studio operations, capability probing (Rust)
-  blender/ threejs/ filesystem/          the other adapters, empty for now
+  filesystem/                            script files: sync mapping, revisions, writes, Git state (Rust)
+  blender/ threejs/                      the other adapters, empty for now
 verification/                            the evidence store (decision 0012); scenarios and evaluators later (Rust)
 native/ knowledge/ skills/ toolkit/      the other §26 folders, each with a README until work lands
 directives/ interface/
@@ -57,7 +58,6 @@ roadmap/
   phases/                                one detailed file per phase
   old-ids.md                             which stage each old subphase number became
   plans/                                 how Phases 0 and 1 were carried out, kept for its evidence
-spikes/                                  throwaway Phase 0 evidence, removed as Phase 1 replaces it
 .github/
   workflows/ci.yml                       format, lint and tests on Windows and macOS
   workflows/roadmap-ids.yml              comments roadmap IDs found in each PR

@@ -121,19 +121,22 @@ async fn scripts_read_issues_no_revision_or_baseline() {
 
 #[tokio::test]
 async fn scripts_missing_path_is_invalid_request_before_script_read() {
-    let log = LogDir::new();
-    let a = adapter("normal", &log);
-    let e = a
-        .read_script_source(STUDIO, "ServerScriptService.NoSuchScript")
-        .await
-        .unwrap_err();
-    assert_eq!(e.code, ErrorCode::InvalidRequest);
-    assert!(!e.retriable);
-    let d = e.details.unwrap();
-    assert_eq!(d["reply"], "instance_not_found");
-    assert_eq!(d["path"], "ServerScriptService.NoSuchScript");
-    assert_eq!(log.count("tools/call script_read"), 0);
-    assert!(a.shutdown().await.exited);
+    for path in [
+        "ServerScriptService.NoSuchScript",
+        "NoSuchService.NoSuchScript",
+    ] {
+        let log = LogDir::new();
+        let a = adapter("normal", &log);
+        let e = a.read_script_source(STUDIO, path).await.unwrap_err();
+        assert_eq!(e.code, ErrorCode::InvalidRequest, "{path}");
+        assert!(!e.retriable, "{path}");
+        let d = e.details.unwrap();
+        assert_eq!(d["reply"], "instance_not_found", "{path}");
+        assert_eq!(d["path"], path);
+        assert_eq!(log.count("tools/call search_game_tree"), 0, "{path}");
+        assert_eq!(log.count("tools/call script_read"), 0, "{path}");
+        assert!(a.shutdown().await.exited);
+    }
 }
 
 #[tokio::test]
@@ -294,8 +297,9 @@ async fn integration(
     let log = LogDir::new();
     let a = adapter(scenario, &log);
     let got = a
-        .check_integration(STUDIO, path, class, run_context)
+        .read_script_source(STUDIO, path)
         .await
+        .and_then(|script| script.integration(class, run_context))
         .unwrap_or_else(|e| panic!("{path}: {e:#?}"));
     assert!(a.shutdown().await.exited);
     (got, log)
@@ -311,7 +315,7 @@ async fn integration_of_an_enabled_script_is_integrated() {
     assert_eq!(got, Integration::Integrated);
     assert_eq!(log.count("tools/call inspect_instance"), 1);
     assert_eq!(log.count("tools/call search_game_tree"), 1);
-    assert_eq!(log.count("tools/call script_read"), 0);
+    assert_eq!(log.count("tools/call script_read"), 1);
     only_reads(&log);
 }
 
@@ -356,59 +360,6 @@ async fn integration_of_another_run_context_is_wrong_run_context() {
             found: "Legacy".into()
         })
     );
-}
-
-#[tokio::test]
-async fn integration_of_a_missing_path_is_missing_not_an_error() {
-    for path in [
-        "ServerScriptService.NoSuchScript",
-        "NoSuchService.NoSuchScript",
-    ] {
-        let (got, log) = integration("normal", path, "Script", Some("Server")).await;
-        assert_eq!(got, not(NotIntegrated::Missing), "{path}");
-        assert_eq!(log.count("tools/call search_game_tree"), 0, "{path}");
-    }
-}
-
-#[tokio::test]
-async fn integration_of_an_ambiguous_path_is_an_error() {
-    for scenario in ["twins_matches", "normal"] {
-        let log = LogDir::new();
-        let a = adapter(scenario, &log);
-        let e = a
-            .check_integration(
-                STUDIO,
-                "ServerScriptService.TwinModule",
-                "ModuleScript",
-                None,
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(e.code, ErrorCode::InvalidRequest, "{scenario}");
-        assert_eq!(reason(&e), "ambiguous_path", "{scenario}");
-        assert!(a.shutdown().await.exited);
-    }
-}
-
-#[tokio::test]
-async fn integration_errors_are_not_connected_and_contract() {
-    let log = LogDir::new();
-    let a = adapter("normal", &log);
-    let e = a
-        .check_integration("<studio-id-9>", DOOR, "Script", None)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code, ErrorCode::NotConnected);
-    assert!(a.shutdown().await.exited);
-    let log = LogDir::new();
-    let a = adapter("script_read_missing", &log);
-    let e = a
-        .check_integration(STUDIO, DOOR, "Script", None)
-        .await
-        .unwrap_err();
-    assert_eq!(e.code, ErrorCode::CapabilityUnavailable);
-    assert_eq!(reason(&e), "contract");
-    assert!(a.shutdown().await.exited);
 }
 
 #[tokio::test]

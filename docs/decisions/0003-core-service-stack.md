@@ -6,6 +6,7 @@
 - **Roadmap IDs:** 0.4 (shapes 0.5 and 1.1–1.5)
 - **Supersedes:** none
 - **Amended 2026-12-21 by [0012](0012-evidence-store.md) rules 1 and 13 (accepted by Rik, 2026-12-21):** the SQLite binding is `rusqlite`, project data lives in `.betterstudio/`, and a changed object's latest revision survives only as data in its evidence record. The edited sentences in rule 8 are marked.
+- **Amended 2026-12-22 (approved by Rik):** `spikes/stack-0.4/` is deleted, so consequence 7 is done and links to its evidence point at commit `be98cdc`. The edited sentence under "Applied" is marked.
 
 ## Context
 
@@ -15,9 +16,9 @@ Inputs:
 
 - **Spec §10** recommends Rust for the core development service, Python for Blender integration, TypeScript/JavaScript for Three.js analysis, MCP and a CLI for the agent interface, and SQLite FTS for knowledge retrieval. **§20** says to use Rust for service infrastructure, typed requests, manifests, local indexes and orchestration; Blender Python for geometry and rig operations; TypeScript for Three.js analysis; Luau for Studio integration; and not to port a mature algorithm into Rust just for consistency.
 - **Decision 0001** (accepted) puts all Studio access through Studio's built-in MCP server behind a BetterStudio adapter, and lists seven things the stack must support ("Consequences for 0.4"). For a Rust core it asked 0.4 to check that the official Rust SDK's client can reproduce 0.2's `preflight.mjs`.
-- **0.4 evidence**, gathered on Tay's Windows 10 machine on 2026-12-12, in [`spikes/stack-0.4/`](../../spikes/stack-0.4/).
+- **0.4 evidence**, gathered on Tay's Windows 10 machine on 2026-12-12, in [`spikes/stack-0.4/`](https://github.com/rbrusilovski/BetterStudio/tree/be98cdc7934928944e38b6ffa27d3aec5aaea158/spikes/stack-0.4).
 
-Evidence keys: **[0.4] `file`** = `spikes/stack-0.4/evidence/<file>`; **[0.2] `file`** = `spikes/studio-bridge/evidence/<file>`; **[rustup]** = rustup's guide to Windows MSVC prerequisites (`doc/user-guide/src/installation/windows-msvc.md` in `rust-lang/rustup`), read 2026-12-12.
+Evidence keys: **[0.4] `file`** = `spikes/stack-0.4/evidence/<file>` [at commit `be98cdc`](https://github.com/rbrusilovski/BetterStudio/tree/be98cdc7934928944e38b6ffa27d3aec5aaea158/spikes/stack-0.4/evidence); **[0.2] `file`** = `spikes/studio-bridge/evidence/<file>`; **[rustup]** = rustup's guide to Windows MSVC prerequisites (`doc/user-guide/src/installation/windows-msvc.md` in `rust-lang/rustup`), read 2026-12-12.
 
 ### What decision 0001 requires of the stack, and the Rust answer
 
@@ -74,7 +75,7 @@ What the layout Tay sets in 0.5 needs because of this decision:
 6. Setup notes for both kinds of machine: Windows (Build Tools components, MSVC toolchain) and macOS (rustup and Apple's command-line developer tools).
 7. `spikes/stack-0.4/` and `spikes/studio-bridge/` stay as evidence until Phase 1 replaces them.
 
-**Applied:** items 1–6 were made in 0.5 ([PR #5](https://github.com/rbrusilovski/BetterStudio/pull/5), commit `c54d59e`), as [decision 0004](0004-repo-layout-and-conventions.md) records. Item 7 still applies.
+**Applied:** items 1–6 were made in 0.5 ([PR #5](https://github.com/rbrusilovski/BetterStudio/pull/5), commit `c54d59e`), as [decision 0004](0004-repo-layout-and-conventions.md) records. Item 7 is done: roadmap 1.3 deleted `spikes/studio-bridge/`, and the Phase 1 cleanup deleted `spikes/stack-0.4/`. *[Updated 2026-12-22, approved by Rik. The original text was: "Item 7 still applies."]*
 
 ## What would make us revisit
 

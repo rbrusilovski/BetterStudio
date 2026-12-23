@@ -69,10 +69,6 @@ jobs:
       - name: SDK tests with serde_json's preserve_order on
         run: cargo test -p betterstudio-sdk --locked --features test-preserve-order
 
-      # Fails if the root Cargo.toml stops excluding spikes/ (decision 0004 rule 3).
-      - name: The 0.4 spike's manifest still loads outside the workspace
-        run: cargo metadata --manifest-path spikes/stack-0.4/rmcp-preflight/Cargo.toml --format-version 1 --no-deps > /dev/null
-
   # The fixture tests (fixtures/roblox, fixtures/blender and the Roblox fixture checker) need no
   # Studio and take seconds. The trigger above is shared with the rust jobs, so a paths filter
   # there would skip them too; instead this job's first step looks at the diff and the test

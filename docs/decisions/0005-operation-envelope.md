@@ -206,7 +206,7 @@ One more difference: the result file describes what BetterStudio writes (rule 9)
 
 ### MCP compatibility
 
-Checked against rmcp 3.13.0's source, read once from crates.io (`rmcp-3.13.0.crate`, SHA-256 `3649431065fbd379791432dfdf5568c27223f07b1ee12f3f911242c8766f2fe7`, the same checksum as `spikes/stack-0.4/rmcp-preflight/Cargo.lock`). rmcp is not a dependency of 1.1. Paths are inside the crate:
+Checked against rmcp 3.13.0's source, read once from crates.io (`rmcp-3.13.0.crate`, SHA-256 `3649431065fbd379791432dfdf5568c27223f07b1ee12f3f911242c8766f2fe7`, the same checksum as `spikes/stack-0.4/rmcp-preflight/Cargo.lock` at commit `be98cdc`). rmcp is not a dependency of 1.1. Paths are inside the crate:
 
 - `src/handler/server/common.rs:21` `schema_for_type` builds the deserialize schema with `SchemaSettings::draft2020_12()` (line 31); `schema_for_input` (line 96) uses it for a tool's `inputSchema`.
 - `src/handler/server/common.rs:38` `schema_for_serialized` builds the serialize schema with `SchemaSettings::draft2020_12().for_serialize()` (line 44); `schema_for_output` (line 134) uses it for a tool's `outputSchema`.

@@ -15,10 +15,11 @@ use betterstudio_protocol::{
     EvidenceEnvironment, EvidenceId, EvidenceKind, EvidenceRecord, EvidenceResult, OperationResult,
     ResourceRef, Revision, StaleMark, StaleReason, Status, Tested,
 };
-use betterstudio_verification::{Batch, EvidenceStore, Stored};
+use betterstudio_verification::Batch;
 use serde_json::{Map, Value, json};
 use support::harness::{
-    DOOR, DOOR_STUDIO, Harness, Options, ROUND_TRIP, SCRIPT, SCRIPT_STUDIO, STUDIO,
+    DOOR, DOOR_STUDIO, Harness, Options, ROUND_TRIP, SCRIPT, SCRIPT_STUDIO, STUDIO, instance, read,
+    revision_of, store, stored, world,
 };
 
 /// RoundTrip's `uniqueId` in the fake's world.
@@ -28,37 +29,11 @@ const INSPECT: &str = "tools/call inspect_instance";
 const SCRIPT_READ: &str = "tools/call script_read";
 const LUAU: &str = "tools/call execute_luau";
 
-fn store(h: &Harness) -> EvidenceStore {
-    h.dispatcher.state().evidence(h.session.project().as_ref())
-}
-
-fn stored(h: &Harness, id: &EvidenceId) -> Stored {
-    store(h)
-        .get(id)
-        .unwrap()
-        .unwrap_or_else(|| panic!("no record {id}"))
-}
-
 /// The one evidence ID of the one change in `result`.
 fn only_id(result: &OperationResult) -> EvidenceId {
     assert_eq!(result.changes.len(), 1, "{result:#?}");
     assert_eq!(result.evidence_ids.len(), 1, "{result:#?}");
     result.evidence_ids[0].clone()
-}
-
-fn read(h: &Harness, path: &str) -> OperationResult {
-    let (result, _) = h.run("studio.read", json!({ "studio_id": STUDIO, "path": path }));
-    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
-    result
-}
-
-fn revision_of(read: &OperationResult) -> Revision {
-    Revision::parse(read.output.as_ref().unwrap()["revision"].as_str().unwrap()).unwrap()
-}
-
-/// The instance `read` names, as a resource.
-fn instance(read: &OperationResult) -> ResourceRef {
-    serde_json::from_value(read.output.as_ref().unwrap()["resource"].clone()).unwrap()
 }
 
 /// `studio.set_properties` of `properties` on `path`, with `expected` if given.
@@ -158,21 +133,6 @@ fn person_sets_transparency(h: &Harness, value: f64) {
     h.edit_world(|world: &mut Map<String, Value>| {
         world[ROUND_TRIP][0]["properties"]["Transparency"] = json!(value);
     });
-}
-
-/// A harness on the fake in `scenario` with a world file and the 1.7 recovery timings.
-fn world(scenario: &str) -> Harness {
-    Harness::with(Options {
-        scenario,
-        world: true,
-        configure: |config| {
-            config.call_timeout = Duration::from_secs(5);
-            config.recovery_budget = Duration::from_secs(10);
-            config.second_readback_after = Duration::from_millis(100);
-            config.settle_after = Duration::from_millis(300);
-        },
-        ..Options::default()
-    })
 }
 
 /// A harness whose fake has the sync tool on for [`SCRIPT`] and [`DOOR`].

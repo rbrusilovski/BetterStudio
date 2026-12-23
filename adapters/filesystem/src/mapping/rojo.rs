@@ -34,7 +34,7 @@ impl Builder {
             self.warn(
                 WarningReason::Ignored,
                 Some(&file),
-                "globIgnorePaths isn't applied in 1.6, so files it would ignore are still listed",
+                "BetterStudio doesn't apply globIgnorePaths yet, so files it would ignore are still listed",
             );
         }
         let Some(tree) = fields
@@ -66,7 +66,7 @@ impl Builder {
             self.warn(
                 WarningReason::Unsupported,
                 Some("tree"),
-                "a `$path` on the DataModel itself isn't supported in 1.6",
+                "BetterStudio doesn't support a `$path` on the DataModel itself yet",
             );
         }
         self.rojo_children(roots, naming, &base, "", tree, None);
@@ -133,7 +133,7 @@ impl Builder {
                 "$properties" | "$ignoreUnknownInstances" | "$attributes" => self.warn(
                     WarningReason::Ignored,
                     Some(studio_path),
-                    format!("`{key}` is ignored in 1.6"),
+                    format!("BetterStudio ignores `{key}`"),
                 ),
                 _ => self.warn(
                     WarningReason::Ignored,
@@ -198,7 +198,7 @@ impl Builder {
                 self.warn(
                     WarningReason::Unsupported,
                     Some(given),
-                    "a folder holding a Rojo project file is a nested project, which 1.6 doesn't support; its files aren't mapped",
+                    "a folder holding a Rojo project file is a nested project, which BetterStudio doesn't support yet; its files aren't mapped",
                 );
                 inherited = Some(UnmappedReason::Unsupported);
             }
@@ -223,7 +223,7 @@ impl Builder {
                 self.warn(
                     WarningReason::Unsupported,
                     Some(given),
-                    "plugin scripts aren't supported in 1.6, so this file isn't mapped",
+                    "BetterStudio doesn't support plugin scripts yet, so this file isn't mapped",
                 );
                 self.add_file(
                     resolved.relative.clone(),
@@ -235,7 +235,7 @@ impl Builder {
                 self.warn(
                     WarningReason::Unsupported,
                     Some(given),
-                    "`$path` names a file that isn't a script (a model, a project or another file type), which 1.6 doesn't map",
+                    "`$path` names a file that isn't a script (a model, a project or another file type), which BetterStudio doesn't map",
                 );
                 return;
             }

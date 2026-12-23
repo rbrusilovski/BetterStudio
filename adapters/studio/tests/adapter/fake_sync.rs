@@ -7,7 +7,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::ReadRequest;
-use betterstudio_adapter_studio::scripts::{Integration, NotIntegrated, format_script_read};
+use betterstudio_adapter_studio::scripts::{Integration, format_script_read};
 use betterstudio_protocol::ErrorCode;
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
@@ -79,24 +79,16 @@ async fn fake_sync_delivers_a_written_file_on_the_next_read() {
     // The new script's file doesn't exist yet: Studio has no such script.
     let e = a.read_script_source(STUDIO, NEW_SCRIPT).await.unwrap_err();
     assert_eq!(e.code, ErrorCode::InvalidRequest);
-    assert_eq!(
-        a.check_integration(STUDIO, NEW_SCRIPT, "Script", Some("Server"))
-            .await
-            .unwrap(),
-        Integration::NotIntegrated {
-            reason: NotIntegrated::Missing
-        }
-    );
+    assert_eq!(e.details.unwrap()["reply"], "instance_not_found");
     // Write both: the next read sees them, CRLF and all, and the new script is created with
     // the class and run context its mapping names, under a new Folder.
     p.write(LOGIC_FILE, "return 'v2'\r\n");
     p.write(GREETER_FILE, "print('hi')");
     assert_eq!(source(&a, DOOR_LOGIC).await, "return 'v2'\r\n");
-    assert_eq!(source(&a, NEW_SCRIPT).await, "print('hi')");
+    let greeter = a.read_script_source(STUDIO, NEW_SCRIPT).await.unwrap();
+    assert_eq!(greeter.source, "print('hi')");
     assert_eq!(
-        a.check_integration(STUDIO, NEW_SCRIPT, "Script", Some("Server"))
-            .await
-            .unwrap(),
+        greeter.integration("Script", Some("Server")).unwrap(),
         Integration::Integrated
     );
     let folder = a
@@ -175,14 +167,8 @@ async fn fake_sync_never_delivers_after_the_start() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // A new file never becomes a script.
-    assert_eq!(
-        a.check_integration(STUDIO, NEW_SCRIPT, "Script", Some("Server"))
-            .await
-            .unwrap(),
-        Integration::NotIntegrated {
-            reason: NotIntegrated::Missing
-        }
-    );
+    let e = a.read_script_source(STUDIO, NEW_SCRIPT).await.unwrap_err();
+    assert_eq!(e.details.unwrap()["reply"], "instance_not_found");
     assert!(a.shutdown().await.exited);
 }
 
@@ -415,11 +401,10 @@ async fn fake_sync_empty_script_reads_back_as_an_empty_source() {
         let p = empty_project();
         let log = LogDir::new();
         let a = adapter_with_sync(scenario, &log, &p.mapping);
-        assert_eq!(source(&a, EMPTY_SCRIPT).await, "", "{scenario}");
+        let empty = a.read_script_source(STUDIO, EMPTY_SCRIPT).await.unwrap();
+        assert_eq!(empty.source, "", "{scenario}");
         assert_eq!(
-            a.check_integration(STUDIO, EMPTY_SCRIPT, "ModuleScript", None)
-                .await
-                .unwrap(),
+            empty.integration("ModuleScript", None).unwrap(),
             Integration::Integrated,
             "{scenario}"
         );

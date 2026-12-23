@@ -36,7 +36,7 @@ A connection may open with a `control_hello` instead (`channel-control-hello.sch
 - may run only `daemon.*` operations; anything else gets `permission_denied`;
 - sends every request with `project` set to `daemon` and `session` set to its `connection` ID, and no `scope` or `idempotency_key`.
 
-`betterstudio_sdk::client::Client::connect_control` opens one. It is for the CLI's `daemon stop` (1.4), run by the person. **The MCP server (1.5) must never open one**: agents work through project sessions.
+`betterstudio_sdk::client::Client::connect_control` opens one. It is for the CLI commands a person runs that need no project, such as `daemon start`, `daemon status`, `daemon stop`, `doctor` and `op list` ([decision 0008](../docs/decisions/0008-cli-and-mcp-server.md) rule 3). **The MCP server (1.5) must never open one**: agents work through project sessions.
 
 ### Stopping it
 
@@ -82,7 +82,7 @@ Each session counts as one agent ([decision 0014](../docs/decisions/0014-several
 
 ## Clients
 
-Don't talk to the daemon by hand. The CLI (roadmap 1.4) and the MCP server (1.5) are the real front doors; both build on `betterstudio_sdk::client`, which connects, sends the `hello` and reads results with a timeout. Only the CLI opens control connections. 1.2 adds no CLI commands and no auto-start.
+Don't talk to the daemon by hand. The CLI and its MCP server ([`sdk/cli/`](../sdk/cli/README.md)) are the real front doors; both build on `betterstudio_sdk::client`, which connects, sends the `hello` and reads results with a timeout. Only the CLI opens control connections. `connect`, `daemon start` and `mcp` start the daemon when none is running.
 
 ## Tests
 
