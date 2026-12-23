@@ -14,7 +14,7 @@
 //!   `two`, `error`.
 //! - The view: `not_drawing`, `frames_unknown` (they can't be counted), `no_camera`, `other_view`
 //!   (a playtest showing the server's side), `ignores_aim` (the camera stays where it was),
-//!   `aim_errors` (the chunk moves the camera and then fails), `stuck` (it can't be put back),
+//!   `aim_errors` (the chunk moves the camera and then fails), `stuck` (it can't be put back), `silent_on_back` (`done` doesn't say whether it is),
 //!   `forgets` (nothing is kept between chunks), `forgets_the_move` (nor what `aim` kept), `other_viewport` (a square one).
 //! - Something happens as the picture is taken: `person_moves` (the camera), `play_begins`,
 //!   `play_ends`, `play_ends_early` (already as the capture first looks), `closes` (the place), `other_place` (another place is open).
@@ -166,9 +166,11 @@ impl Fake {
         }
         let kept = &mut self.cameras.kept[usize::from(client)];
         let moved = kept["moved"].take();
-        kept["captures"][moved["token"].as_str().expect("a token")] = json!("closed");
         let mut camera = self.cameras.view(client).clone();
         let to_its_place = always || is_at(&camera["cframe"], &moved["aimed"]);
+        let state = if to_its_place { "closed" } else { "left_there" };
+        let kept = &mut self.cameras.kept[usize::from(client)];
+        kept["captures"][moved["token"].as_str().expect("a token")] = json!(state);
         if to_its_place {
             camera = moved["was"].clone();
         }
@@ -301,6 +303,9 @@ impl Fake {
                     let is_back = *state == "open" || *state == "closed";
                     *state = json!(if is_back { "closed" } else { "lost" });
                     out["is_back"] = json!(is_back);
+                }
+                if self.capture("silent_on_back") {
+                    out["is_back"] = Value::Null;
                 }
             }
         }

@@ -245,6 +245,48 @@ fn what_is_kept_is_checked_before_it_is_used() {
     assert_eq!(studio.done("a").is_back, Some(true));
 }
 
+/// Setting the camera can run a game's handler at once, in the middle of a step.
+#[test]
+fn a_games_handler_in_the_middle_of_a_step_runs_nothing_more_in_it() {
+    let handler = "ran = false
+        local trap = function() ran = true end
+        local trapped = { __index = trap, __newindex = trap, __iter = trap, __len = trap, __eq = trap }
+        function studio.changed()
+            local kept = rawget(_G, 'BetterStudioCapture1')
+            local moved = rawget(kept, 'moved')
+            local was = moved and rawget(moved, 'was')
+            for _, at in { rawget(kept, 'captures') or {}, was or {}, moved or {}, kept } do
+                table.clear(at)
+                setmetatable(at, trapped)
+            end
+        end";
+    for ends in ["done", "next", "time", "aim", "aim fails"] {
+        let studio = Studio::new();
+        studio.look("a");
+        let in_aim = ends.starts_with("aim");
+        if ends == "aim fails" {
+            studio.set("studio.stumbles = 'Focus'");
+        }
+        if in_aim {
+            studio.set(handler);
+        }
+        studio.aim("a", AWAY);
+        if !in_aim {
+            studio.set(handler);
+        }
+        match ends {
+            "done" => assert_eq!(studio.done("a").is_back, Some(true)),
+            "next" => assert_eq!(studio.look("b").earlier, Some(Earlier::PutBack)),
+            "time" => studio.pass(61.0),
+            _ => assert_eq!(studio.done("a").is_back, Some(false), "{ends}"),
+        }
+        assert_eq!(studio.is_home(), !in_aim, "{ends}");
+        studio.pass(61.0);
+        studio.look("c");
+        studio.set("assert(not ran)");
+    }
+}
+
 /// What an old daemon still had under way when this one started.
 #[test]
 fn another_captures_late_look_spoils_nothing() {
@@ -319,6 +361,34 @@ fn a_camera_that_cant_be_moved_or_put_back_is_said() {
     studio.set("studio.stuck = false");
     assert_eq!(studio.look("d").earlier, Some(Earlier::PutBack));
     assert!(studio.is_home());
+}
+
+/// The move fails halfway: the camera goes back at once, without waiting for done.
+#[test]
+fn a_move_that_fails_halfway_is_undone_at_once() {
+    let studio = Studio::new();
+    studio.look("a");
+    studio.set("studio.stumbles = 'Focus'");
+    assert_eq!(studio.aim("a", AWAY).refused.as_deref(), Some("cant_aim"));
+    assert!(studio.is_home());
+}
+
+/// Something closed this capture before its done, and left the camera where the person had moved it.
+#[test]
+fn a_camera_left_where_the_person_moved_it_is_not_said_to_be_back() {
+    for by_the_next in [true, false] {
+        let studio = Studio::new();
+        studio.look("a");
+        studio.aim("a", AWAY);
+        studio.set("camera.CFrame = CFrame.new(1, 2, 3)");
+        if by_the_next {
+            studio.look("b");
+        } else {
+            studio.pass(61.0);
+        }
+        assert_eq!(studio.done("a").is_back, Some(false));
+        assert_eq!(studio.camera().0, [1.0, 2.0, 3.0]);
+    }
 }
 
 #[test]
