@@ -77,16 +77,31 @@ impl LogDir {
             .collect()
     }
 
+    /// Whether the fake with this ID from [`Self::pids`] still runs. It locks its `.alive` file
+    /// until it exits. Its ID alone can't tell, because Windows soon gives a finished process's
+    /// ID to a new one. The ID is still asked about when the file is locked, because Windows may
+    /// let go of a finished process's lock a little late.
+    pub fn runs(&self, pid: u32) -> bool {
+        let alive = format!("{}.{pid}.alive", self.path().display());
+        let alive = std::fs::File::open(alive).expect("the fake made its .alive file");
+        // Shared, so two checks at once don't take each other for the fake.
+        match alive.try_lock_shared() {
+            Ok(()) => false,
+            Err(std::fs::TryLockError::WouldBlock) => process_exists(pid),
+            Err(std::fs::TryLockError::Error(err)) => panic!("check the .alive file: {err}"),
+        }
+    }
+
     /// Checks that every fake process this log names has exited, waiting up to 5 s for each.
     pub fn assert_all_gone(&self) {
         let pids = self.pids();
         assert!(!pids.is_empty(), "no fake logged its pid");
         for pid in pids {
             let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while process_exists(pid) && std::time::Instant::now() < until {
+            while self.runs(pid) && std::time::Instant::now() < until {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            assert!(!process_exists(pid), "fake {pid} is still running");
+            assert!(!self.runs(pid), "fake {pid} is still running");
         }
     }
 }
@@ -128,13 +143,15 @@ pub fn fake_args(scenario: &str, log: &LogDir) -> Vec<String> {
     ]
 }
 
-/// Whether a process with this ID still exists, asked of the OS (not of our handle).
-pub fn process_exists(pid: u32) -> bool {
+/// Whether any process has this ID, asked of the OS (not of our handle). For a fake, ask
+/// [`LogDir::runs`]: the ID may be another process's by now.
+fn process_exists(pid: u32) -> bool {
     if cfg!(windows) {
         let out = std::process::Command::new("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
             .output()
             .expect("run tasklist");
+        assert!(out.status.success(), "tasklist failed: {out:?}");
         String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
     } else {
         std::process::Command::new("kill")

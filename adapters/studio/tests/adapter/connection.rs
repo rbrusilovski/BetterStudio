@@ -11,7 +11,7 @@ use betterstudio_adapter_studio::test_support::call;
 use betterstudio_protocol::ErrorCode;
 use serde_json::Map;
 
-use crate::support::{LogDir, fake_args, fake_bin, process_exists};
+use crate::support::{LogDir, fake_args, fake_bin};
 
 pub fn connection(scenario: &str, log: &LogDir) -> Connection {
     let mut config = ConnectionConfig::new(LaunchPlan::Command(
@@ -73,7 +73,7 @@ async fn a_hung_call_times_out_and_the_child_is_stopped() {
         None,
         "the hung child is gone from the connection"
     );
-    assert!(!process_exists(pid), "the hung child was killed");
+    assert!(!log.runs(pid), "the hung child was killed");
 }
 
 #[tokio::test]
@@ -172,12 +172,12 @@ async fn shutdown_confirms_the_child_exited() {
     let c = connection("normal", &log);
     list(&c).await.unwrap();
     let pid = c.pid().await.expect("a running child");
-    assert!(process_exists(pid));
+    assert!(log.runs(pid));
     let report = c.shutdown().await;
     assert_eq!(report.pid, Some(pid));
     assert!(report.exited, "try_wait saw the exit");
     assert!(!report.killed, "the fake exits when its stdin closes");
-    assert!(!process_exists(pid));
+    assert!(!log.runs(pid));
     // A second shutdown has nothing to stop.
     assert_eq!(c.shutdown().await.pid, None);
 }
@@ -211,7 +211,7 @@ async fn shutdown_cuts_a_call_in_flight_short_and_is_final() {
         "the cut call is a lost connection: {err:?}"
     );
     if let Some(pid) = report.pid {
-        assert!(!process_exists(pid));
+        assert!(!log.runs(pid));
     }
     // Final: nothing starts again.
     assert!(c.is_stopping());
