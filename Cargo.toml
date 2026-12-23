@@ -1,6 +1,6 @@
 # Cargo workspace for BetterStudio's Rust code (decisions 0003 and 0004).
 [workspace]
-members = ["core", "sdk", "sdk/cli", "sdk/protocol", "adapters/studio", "adapters/filesystem", "verification"]
+members = ["core", "sdk", "sdk/cli", "sdk/protocol", "adapters/studio", "adapters/filesystem", "toolkit", "verification"]
 # Spike crates keep their own manifests and lockfiles; without this, Cargo refuses to build them.
 exclude = ["spikes"]
 resolver = "3"
@@ -26,9 +26,15 @@ rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled
 # Dev-dependency only: checks sdk/schemas/ with a general JSON Schema validator. Default features
 # off drops its HTTP and file resolvers, which these tests don't need.
 jsonschema = { version = "0.66", default-features = false }
+# Unix only: kills a tool's whole process group without `unsafe` (the toolkit). Already in
+# Cargo.lock through tempfile. Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT.
+rustix = { version = "1", default-features = false, features = ["process", "std"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Names the field in which a tool's input doesn't fit, which serde alone doesn't say for a wrong
+# type or value. MIT OR Apache-2.0.
+serde_path_to_error = "0.1"
 # SHA-256 for content revisions and long-value digests (`betterstudio_protocol::digest`;
 # decisions 0009 rule 6, 0011 rule 12). Already in Cargo.lock through rmcp, so nothing new is
 # downloaded. MIT OR Apache-2.0.

@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use betterstudio_protocol::schema::{input_schema, output_schema};
 use betterstudio_protocol::{
     Acknowledgement, Change, DurationClass, ErrorCode, Operation, OperationDescriptor,
-    OperationError, OperationName, OperationVersion, Request, Revision, SideEffects, Warning,
+    OperationError, OperationName, OperationVersion, Request, Revision, SideEffects, ToolFacts,
+    Warning,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -20,6 +21,7 @@ use crate::permissions;
 use crate::project::Project;
 use crate::session::{ControlConnection, Session};
 use crate::state::DaemonState;
+use crate::tools::{Tool, ToolHandler};
 use crate::turns::{NoTurn, Turn};
 
 /// What an operation says about itself; the registry adds the schemas and the derived fields to
@@ -63,6 +65,12 @@ pub trait Handler: Send + Sync + 'static {
     /// a crash would turn into the record of a change that was never made (decision 0012 rule 12).
     fn reports_changes(&self) -> bool {
         true
+    }
+
+    /// What the operation adds to its descriptor when it is a tool. Tools are written as a
+    /// [`Tool`](crate::tools::Tool) and added with [`Registry::add_tool`], which fills this in.
+    fn tool(&self) -> Option<ToolFacts> {
+        None
     }
 
     /// Runs the operation, or only plans it when [`Context::dry_run`] is true: then every change
@@ -320,8 +328,16 @@ pub(crate) trait Registered: Send + Sync {
     fn descriptor(&self) -> &OperationDescriptor;
     /// [`Handler::reports_changes`].
     fn reports_changes(&self) -> bool;
-    /// Parses the input into the handler's type, or gives serde's reason.
-    fn prepare(&self, input: Value) -> Result<Prepared<'_>, serde_json::Error>;
+    /// Parses the input into the handler's type, or says what doesn't fit.
+    fn prepare(&self, input: Value) -> Result<Prepared<'_>, BadInput>;
+}
+
+/// Why an input doesn't fit its operation's type.
+pub(crate) struct BadInput {
+    /// serde's reason, which may quote what the caller sent.
+    pub(crate) reason: String,
+    /// Where in the input it is, such as `camera.position`. Only for a tool.
+    pub(crate) field: Option<String>,
 }
 
 struct Typed<H: Handler> {
@@ -338,8 +354,15 @@ impl<H: Handler> Registered for Typed<H> {
         self.handler.reports_changes()
     }
 
-    fn prepare(&self, input: Value) -> Result<Prepared<'_>, serde_json::Error> {
-        let input: H::Input = serde_json::from_value(input)?;
+    fn prepare(&self, input: Value) -> Result<Prepared<'_>, BadInput> {
+        let input: H::Input = if self.descriptor.tool.is_some() {
+            crate::tools::parse(input)?
+        } else {
+            serde_json::from_value(input).map_err(|err| BadInput {
+                reason: err.to_string(),
+                field: None,
+            })?
+        };
         Ok(Box::new(move |ctx| {
             self.handler.run(ctx, input)?.try_map(|output| {
                 serde_json::to_value(output).map_err(|err| OperationError {
@@ -434,6 +457,7 @@ impl Registry {
             deadline_seconds: info.deadline_seconds,
             input_schema,
             output_schema: output_schema::<H::Output>().to_value(),
+            tool: handler.tool(),
         };
         let key = (name, version);
         assert!(
@@ -449,6 +473,17 @@ impl Registry {
                 descriptor,
             }),
         );
+    }
+
+    /// Registers a tool: an operation with the checks and limits every tool shares
+    /// ([`crate::tools`]).
+    ///
+    /// # Panics
+    ///
+    /// As [`Registry::add`], and if the tool's time limit isn't 1 to
+    /// [`MOST_SECONDS`](crate::tools::MOST_SECONDS) seconds.
+    pub fn add_tool<T: Tool>(&mut self, tool: T) {
+        self.add(ToolHandler::new(tool));
     }
 
     /// Every operation's descriptor, sorted by name, then version.

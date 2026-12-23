@@ -22,9 +22,10 @@ use betterstudio_protocol::{
 use serde_json::{Value, json};
 
 use crate::permissions;
-use crate::registry::{Caller, Context, Lookup, Outcome, Registry};
+use crate::registry::{BadInput, Caller, Context, Lookup, Outcome, Registry};
 use crate::session::{ControlConnection, Session, SessionTable};
 use crate::state::DaemonState;
+use crate::tools;
 
 /// How many idempotency keys are kept per project before the oldest is dropped (decision 0006
 /// rule 10).
@@ -108,7 +109,11 @@ impl Dispatcher {
     /// Runs one request frame from `session` and returns its result, which always passes
     /// `OperationResult::validate()`. Never panics because a handler did.
     pub fn handle(&self, session: &Session, bytes: &[u8]) -> OperationResult {
-        finalize(self.run(Caller::Session(session), bytes))
+        let result = finalize(self.run(Caller::Session(session), bytes));
+        match self.registry.descriptor(&result.operation) {
+            Some(descriptor) if descriptor.tool.is_some() => tools::fit(result),
+            _ => result,
+        }
     }
 
     /// Runs one request frame from a control connection, which may run only `daemon.*`
@@ -167,13 +172,19 @@ impl Dispatcher {
         }
         let prepared = match operation.prepare(request.input.clone()) {
             Ok(prepared) => prepared,
-            Err(err) => {
-                let reason = err.to_string();
+            Err(BadInput {
+                reason,
+                field: None,
+            }) => {
                 return fail(OperationError {
                     details: Some(json!({ "reason": reason })),
                     ..error(ErrorCode::InvalidRequest, &schema_mismatch_message(&reason))
                 });
             }
+            Err(BadInput {
+                reason,
+                field: Some(field),
+            }) => return fail(tools::bad_field(&field, &reason)),
         };
 
         // Dry runs change nothing, so they neither check nor record keys (0006 rule 10).

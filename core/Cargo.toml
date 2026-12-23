@@ -13,11 +13,15 @@ betterstudio-adapter-filesystem = { path = "../adapters/filesystem" }
 # The Studio adapter, which the daemon hosts (decision 0007 rules 1 and 12).
 betterstudio-adapter-studio = { path = "../adapters/studio" }
 betterstudio-protocol = { path = "../sdk/protocol" }
+# Runs the programs tools need, under their limits.
+betterstudio-toolkit = { path = "../toolkit" }
 # The evidence store the dispatcher saves every change's record in (decision 0012 rules 1 and 4).
 betterstudio-verification = { path = "../verification" }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Names the field in which a tool's input doesn't fit.
+serde_path_to_error.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
 uuid.workspace = true
 

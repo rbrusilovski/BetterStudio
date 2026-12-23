@@ -205,6 +205,7 @@ mod tests {
             deadline_seconds: None,
             input_schema: json!(true),
             output_schema: json!(true),
+            tool: None,
         }
     }
 
