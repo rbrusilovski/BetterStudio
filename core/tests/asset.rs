@@ -8,15 +8,18 @@ mod glb;
 mod mock_studio;
 mod support;
 
+use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
 use betterstudio_protocol::{
-    Acknowledgement, ChangeKind, ChangeState, ErrorCode, EvidenceResult, OperationResult, Status,
+    AccessLevel, Acknowledgement, ChangeKind, ChangeState, ErrorCode, EvidenceResult,
+    OperationResult, Status,
 };
 use betterstudio_toolkit::process::Stop;
 use mock_studio::{MockStudio, Then};
 use serde_json::{Value, json};
 use support::harness::{Harness, Options, STUDIO, stored};
+use support::{Daemon, FakeLog, TestAddress, connect, project_dir};
 
 struct Setup {
     studio: MockStudio,
@@ -345,9 +348,64 @@ fn a_cancel_after_the_add_leaves_a_finished_import() {
     assert_eq!(result.envelope_version, 1);
     assert_eq!(result.changes[0].state, ChangeState::Verified);
     let mut said = result.warnings.iter().map(|w| &w.message);
-    assert!(said.any(|w| w.contains("cancel came too late")));
+    assert!(said.any(|w| w.contains("cancel came too late") && w.contains("One undo in Studio")));
     assert_eq!(s.there("Crate"), 1);
+
+    // Where it is gone again, an undo would take back something else.
+    s.studio.then("import_add", 2, Then::Exit);
+    let next_read = s.studio.times_asked("import_read") + 1;
+    s.studio.before("import_read", next_read, "undo()");
+    let adding = || s.studio.count("import_add") == 2;
+    let (result, _) = s.cancel("asset.import", "Box", adding);
+    assert_eq!(output(&result)["result"], "not_there", "{result:#?}");
+    let mut said = result.warnings.iter().map(|w| &w.message);
+    let late = said.find(|w| w.contains("cancel came too late"));
+    assert!(!late.expect("it says so").contains("undo"), "{late:?}");
+    assert_eq!(s.there("Box"), 0);
     s.h.finish();
+}
+
+/// Through a real daemon. It gives other cancelled tools up after 5 s, but not an import that has
+/// sent its add: `cancelled` would then say that nothing was added while the model lands.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_daemon_waits_for_an_import_that_is_adding() {
+    let studio = MockStudio::open();
+    let busy = "local over = os.clock() + 7 while os.clock() < over do end";
+    studio.before("import_add", 1, busy);
+    let (address, log) = (TestAddress::new(), FakeLog::new());
+    let fake = env!("CARGO_BIN_EXE_betterstudio-core-fake-studio-mcp");
+    let env = [
+        ("BETTERSTUDIO_STUDIO_MCP", OsString::from(fake)),
+        ("BETTERSTUDIO_FAKE_SCENARIO", studio.scenario().into()),
+        ("BETTERSTUDIO_FAKE_LOG", log.path().into_os_string()),
+    ];
+    let _daemon = Daemon::start_with_env(&address, &env).await;
+    let project = project_dir(AccessLevel::ReadWrite);
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fixtures/glb/multi_material_prop.glb"
+    );
+    std::fs::copy(file, project.path().join("prop.glb")).unwrap();
+    let mut client = connect(&address, &project, AccessLevel::ReadWrite)
+        .await
+        .unwrap();
+    let input = json!({ "studio_id": STUDIO, "file": "prop.glb", "name": "Crate" });
+    let request = client.request("asset.import", 1, input);
+    let cancelled = std::cell::Cell::new(None);
+    let adding = async {
+        while studio.times_asked("import_add") == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        cancelled.set(Some(Instant::now()));
+    };
+    let answer = client.call_raw_until(&request, Duration::from_secs(60), adding);
+    let result = answer.await.unwrap().result;
+    let took = cancelled.get().expect("it was cancelled").elapsed();
+    assert!(took > Duration::from_secs(6), "{took:?}");
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Verified);
+    let mut said = result.warnings.iter().map(|w| &w.message);
+    assert!(said.any(|w| w.contains("cancel came too late")));
 }
 
 #[test]

@@ -7,7 +7,8 @@
 use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::import::{
-    Checked, Difference, ImportPlan, ImportRequest, LeftOutItem, ModelReport, SourceFile,
+    Checked, Difference, ImportPlan, ImportRequest, LeftOutItem, ModelReport, ModelResult,
+    SourceFile,
 };
 use betterstudio_adapter_studio::read::instance_resource;
 use betterstudio_adapter_studio::revisions::InstanceKey;
@@ -283,6 +284,10 @@ fn import(
     let may_add = || ctx.sends_change();
     let done = host.run(adapter.import_model(&plan, sid, source, ctx.dry_run(), stop, may_add))?;
     let mut warnings = done.warnings;
+    let seen = matches!(
+        done.report.result,
+        ModelResult::Matches | ModelResult::Differs | ModelResult::Empty
+    );
     if done
         .change
         .is_some_and(|state| state != ChangeState::Planned)
@@ -293,10 +298,15 @@ fn import(
         } else {
             "The cancel came too late"
         };
+        // Only for a model that was seen: with nothing there, an undo takes back something else.
+        let undo = if seen {
+            " One undo in Studio removes the model, if nothing was done there since."
+        } else {
+            ""
+        };
         warnings.push(Warning {
             message: format!(
-                "{what}: the model was already being added, so the import went on to its end. One \
-                 undo in Studio removes the model."
+                "{what}: the model was already being added, so the import went on to its end.{undo}"
             ),
             resource: None,
         });
@@ -497,6 +507,38 @@ mod tests {
         assert_eq!(named("a.glb", Some("Caisse n° 1")).unwrap(), "Caisse n° 1");
         for name in ["", "  ", "a\nb", &"x".repeat(101)] {
             assert_eq!(named("a.glb", Some(name)), Err(ErrorCode::InvalidRequest));
+        }
+    }
+
+    /// A cancel is heeded all the way through planning, not only before and after it.
+    #[test]
+    fn a_cancel_ends_the_planning_at_any_step() {
+        let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/../fixtures/glb");
+        let roots = crate::paths::ProjectRoots::new(fixtures.as_ref(), &[]).unwrap();
+        let file = CheckedFile {
+            path: roots.resolve("multi_material_prop.glb").unwrap(),
+            bytes: 0,
+        };
+        let request = json!({ "studio_id": "s", "file": "multi_material_prop.glb" });
+        let request: ImportRequest = serde_json::from_value(request).unwrap();
+        // Planned until the cancel comes at the nth step; gives the steps it took.
+        let steps = |nth: usize| {
+            let mut asked = 0;
+            let go_on = || {
+                asked += 1;
+                match asked < nth {
+                    true => Ok(()),
+                    false => Err(tools::cancelled(IMPORT.name, "cancel_requested", true)),
+                }
+            };
+            let code = plan(&file, &request, go_on).map(|_| ()).map_err(|e| e.code);
+            (asked, code)
+        };
+        let (all, planned) = steps(usize::MAX);
+        assert_eq!(planned, Ok(()));
+        assert!(all > 4, "{all}");
+        for nth in 1..=all {
+            assert_eq!(steps(nth), (nth, Err(ErrorCode::Cancelled)));
         }
     }
 }

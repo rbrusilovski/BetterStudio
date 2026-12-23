@@ -71,6 +71,9 @@ impl Template {
 pub(crate) enum Stopped {
     /// It didn't run, or it refused and changed nothing.
     Before(OperationError),
+    /// Studio's server says that this Studio isn't connected. The call most likely never reached it,
+    /// but only a look at the place can say so.
+    Gone(OperationError),
     /// Nobody can say whether it ran.
     Unsure(OperationError),
 }
@@ -78,7 +81,7 @@ pub(crate) enum Stopped {
 impl Stopped {
     pub(crate) fn error(self) -> OperationError {
         match self {
-            Stopped::Before(error) | Stopped::Unsure(error) => error,
+            Stopped::Before(error) | Stopped::Gone(error) | Stopped::Unsure(error) => error,
         }
     }
 }
@@ -126,7 +129,7 @@ impl StudioAdapter {
         if let Some(error) = errors::from_reply(tool, reply, cx) {
             self.drop_if_gone(&answer, studio_id);
             return Err(if errors::studio_gone(errors::reply_kind(reply)) {
-                Stopped::Before(error)
+                Stopped::Gone(error)
             } else {
                 Stopped::Unsure(error)
             });

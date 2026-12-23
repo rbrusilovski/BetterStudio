@@ -162,7 +162,8 @@ pub struct ImportOptions {
 pub enum ModelResult {
     /// A dry run: nothing was sent to Studio.
     Planned,
-    /// The whole model is there, and everything read back matches the file.
+    /// Everything the import makes of the file is there, and all that was read back is right.
+    /// `left_out` names what it doesn't make, or makes a little differently.
     Matches,
     /// Something is missing, different, or couldn't be read: see `differences`.
     Differs,
@@ -173,7 +174,9 @@ pub enum ModelResult {
     /// This import added nothing, and something else in Workspace has the name. It wasn't compared:
     /// `asset.check` does that.
     NameTaken,
-    /// Nobody could tell.
+    /// This import added nothing. Studio couldn't be read, so nobody can say what else has the name.
+    NotAdded,
+    /// Nobody can tell whether the model is in the place, or whether it is right.
     Unknown,
 }
 
@@ -221,7 +224,7 @@ pub struct Difference {
     pub found: Value,
 }
 
-/// Something of the file that Studio doesn't have as the file has it.
+/// Something of the file that isn't built, or not quite as the file has it.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct LeftOutItem {
     /// `object`, `mesh`, `material`, `image`, `animation`, `scene` or `file`.
@@ -230,11 +233,11 @@ pub struct LeftOutItem {
     pub index: usize,
     /// Its name.
     pub name: String,
-    /// What is left out or over a limit.
+    /// Why the import doesn't build it, or how it builds it instead.
     pub detail: String,
-    /// Whether it was only over one of Studio's limits, so that some of it may be there, such as a
-    /// shortened name.
-    pub still_there: bool,
+    /// `true`: the import builds it, but not quite as the file has it, to fit in Studio, such as
+    /// with a shorter name. `false`: it doesn't build it.
+    pub changed: bool,
 }
 
 /// A list that can be long, and is then shortened in an answer.
@@ -336,28 +339,36 @@ pub struct LocalBuild {
 }
 
 impl LocalBuild {
-    fn new(show: Show) -> Self {
+    /// `whole` if nothing of the file is left out.
+    fn new(show: Show, whole: bool) -> Self {
         let color = show == Show::Color;
         let good = if color {
             "Judging its shape, size, collision and color, in Edit and in a playtest of this place."
         } else {
-            "Judging its shape, size, collision and every texture map in Edit, and its shape and collision in a playtest."
+            "Judging its shape, size, collision and the texture maps built for it in Edit, and its shape and collision in a playtest."
         };
         let maps = if color {
-            "Judging normal, roughness or metalness maps: they aren't built. show: all_maps builds them for Edit."
+            "Judging normal, roughness or metalness maps: they aren't built. show: all_maps builds those that fit in Studio, for Edit."
         } else {
             "Judging its color in a playtest: none of its texture maps shows there."
         };
+        let mut not_good_for = Vec::new();
+        if !whole {
+            not_good_for.push(
+                "Judging what `left_out` names with `changed: false`: it isn't built.".into(),
+            );
+        }
+        not_good_for.extend([
+            "Keeping. Once the place is saved and reopened, its meshes and textures are gone: only empty parts with their names, places, sizes and collision are left.".into(),
+            "Publishing, or using in another place: it is no Roblox asset. Such a prop has to be imported by hand.".into(),
+            maps.into(),
+            "A picture taken in the first seconds of a playtest: Studio draws textures late there.".into(),
+        ]);
         Self {
             uploaded: false,
             roblox_asset_id: None,
             good_for: vec![good.into()],
-            not_good_for: vec![
-                "Keeping. Once the place is saved and reopened, its meshes and textures are gone: only empty parts with their names, places, sizes and collision are left.".into(),
-                "Publishing, or using in another place: it is no Roblox asset. Such a prop has to be imported by hand.".into(),
-                maps.into(),
-                "A picture taken in the first seconds of a playtest: Studio draws textures late there.".into(),
-            ],
+            not_good_for,
             units: "One unit in the file is one stud, and directions are the file's own. Every part is anchored.".into(),
         }
     }
@@ -388,7 +399,7 @@ pub struct ModelReport {
     pub local_build: LocalBuild,
     /// What in Studio isn't as the file has it. Never empty when `result` is `differs`.
     pub differences: Listed<Difference>,
-    /// What of the file was never meant to reach Studio, or not as it is.
+    /// What of the file isn't built, or is built a little differently to fit in Studio.
     pub left_out: Listed<LeftOutItem>,
     /// Every instance the file asks for, as read from Studio. Empty when nothing was read.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -469,8 +480,10 @@ enum Look {
     Free,
     /// The same, and somebody waits for the answer: no longer than [`LAST_LOOK`].
     Short,
-    /// The add call was sent.
+    /// The add call was sent, and it is known that it added nothing.
     AfterAdd,
+    /// The add call was sent, and only this look can say whether it added the model.
+    Decides,
 }
 
 /// Which model to read.
@@ -543,7 +556,7 @@ impl StudioAdapter {
         out.report.state = Some(ChangeState::Planned);
         if plan.thin_parts > 0 {
             out.warnings.push(warning(format!(
-                "{} of the parts are thinner than 0.001 studs in some direction, and Studio makes them that thick.",
+                "A side of a part can't be under 0.001 studs. {} of the parts would have one that is, so the import makes it 0.001 studs.",
                 plan.thin_parts
             )));
         }
@@ -586,6 +599,7 @@ impl StudioAdapter {
             Ok(()) => match self.add(plan, studio_id, &key).await {
                 Ok(()) => None,
                 Err(Stopped::Before(error)) => Some((error, Look::AfterAdd)),
+                Err(Stopped::Gone(error)) => Some((error, Look::Decides)),
                 Err(Stopped::Unsure(error)) => {
                     let settled =
                         Box::pin(self.settle_cut_off(plan, studio_id, &key, &error)).await;
@@ -751,8 +765,14 @@ impl StudioAdapter {
             Look::Short => tokio::time::timeout(LAST_LOOK, seen)
                 .await
                 .unwrap_or_else(|_| Err(errors::studio_busy(studio_id))),
-            Look::Free | Look::AfterAdd => seen.await,
+            Look::Free | Look::AfterAdd | Look::Decides => seen.await,
         };
+        if look == Look::Decides && seen.is_err() {
+            // A later look, such as asset.check's, can still settle it.
+            self.remember(in_doubt(plan, studio_id, key, &error));
+            unknown(plan, Settled::Not, error, out);
+            return false;
+        }
         let (there, result, says) = match &seen {
             Ok(page) if page.found > 0 => {
                 out.warnings.push(added_after_all(&error));
@@ -770,8 +790,8 @@ impl StudioAdapter {
             ),
             Err(_) => (
                 "not_read",
-                ModelResult::Unknown,
-                "but Studio couldn't be read to confirm it",
+                ModelResult::NotAdded,
+                "but Studio couldn't be read to say what else is there",
             ),
         };
         if look == Look::AfterAdd && seen.is_err() {
@@ -1043,23 +1063,21 @@ impl StudioAdapter {
         key: &str,
         error: &OperationError,
     ) -> Settled {
-        let import = InDoubtImport {
-            studio_id: studio_id.to_string(),
-            key: key.to_string(),
-            name: plan.name.clone(),
-            error: error.clone(),
-            since: SystemTime::now(),
-            cut_off: Instant::now(),
-        };
+        let import = in_doubt(plan, studio_id, key, error);
+        self.remember(import.clone());
+        self.settle(&import, true).await
+    }
+
+    /// Notes an import whose outcome is unknown, for a later read to settle.
+    fn remember(&self, import: InDoubtImport) {
         let oldest = {
             let mut imports = self.imports();
-            imports.push(import.clone());
+            imports.push(import);
             (imports.len() > MOST_IN_DOUBT).then(|| imports.remove(0))
         };
         if let Some(oldest) = oldest {
             self.lose(&oldest);
         }
-        self.settle(&import, true).await
     }
 
     /// Settles the earlier imports in this Studio that it can, with one look each, and gives the
@@ -1090,7 +1108,7 @@ impl StudioAdapter {
         let settled = deadline::within(end, async {
             loop {
                 let quiet = self.connection().quiet_since();
-                let sure = quiet.map(|quiet| quiet.max(import.cut_off) + config.settle_after);
+                let sure = cant_land_after(quiet, import.cut_off, config.settle_after);
                 let started = Instant::now();
                 match self.read_import(import).await {
                     Ok(page) if page.run == "added" || page.found > 0 => return Settled::Landed,
@@ -1133,8 +1151,34 @@ impl StudioAdapter {
     }
 }
 
+/// From when on a cut-off add can't land any more: some time after the cut-off, and after every server
+/// that was given up on has gone. `None` while one still runs, because it may hold the call.
+fn cant_land_after(
+    quiet_since: Option<Instant>,
+    cut_off: Instant,
+    settle_after: Duration,
+) -> Option<Instant> {
+    quiet_since.map(|quiet| quiet.max(cut_off) + settle_after)
+}
+
 fn same_tree(a: &Page, b: &Page) -> bool {
     (a.total, a.shape_of_tree, &a.path) == (b.total, b.shape_of_tree, &b.path)
+}
+
+fn in_doubt(
+    plan: &ImportPlan,
+    studio_id: &str,
+    key: &str,
+    error: &OperationError,
+) -> InDoubtImport {
+    InDoubtImport {
+        studio_id: studio_id.to_string(),
+        key: key.to_string(),
+        name: plan.name.clone(),
+        error: error.clone(),
+        since: SystemTime::now(),
+        cut_off: Instant::now(),
+    }
 }
 
 /// Whether a prepare call failed because the import's own time was up, not Studio's.
@@ -1193,7 +1237,10 @@ fn report(plan: &ImportPlan, studio_id: &str, file: SourceFile) -> ModelReport {
             parts: plan.parts().count(),
             triangles: plan.triangles(),
         },
-        local_build: LocalBuild::new(plan.options.show),
+        local_build: LocalBuild::new(
+            plan.options.show,
+            plan.left_out.iter().all(|item| item.changed),
+        ),
         differences: Listed::new(Vec::new()),
         left_out: Listed::new(plan.left_out.clone()),
         objects: Vec::new(),
@@ -1215,8 +1262,13 @@ fn fill(report: &mut ModelReport, plan: &ImportPlan, seen: &Seen) {
     let right = c.objects.iter().filter(|o| o.matches).count();
     (report.result, report.summary) = if whole {
         let built = format!(
-            "All {instances} instances this import makes of the file ({parts} parts, {} triangles) are in {path} and match it.",
-            plan.triangles()
+            "All {instances} instances this import makes of the file ({parts} parts, {} triangles) are in {path} and {}.",
+            plan.triangles(),
+            if plan.left_out.is_empty() {
+                "match it"
+            } else {
+                "are as they were planned"
+            }
         );
         let local = "This is a local build: it isn't on Roblox, and its meshes and textures are lost when the place is saved and reopened.";
         let text = [Some(built), left_out(plan), Some(local.into())];
@@ -1242,13 +1294,13 @@ fn fill(report: &mut ModelReport, plan: &ImportPlan, seen: &Seen) {
     };
 }
 
-/// That the model isn't all of its file, if so.
+/// What of the file isn't built, or is built differently, if anything.
 fn left_out(plan: &ImportPlan) -> Option<String> {
-    let changed = plan.left_out.iter().filter(|item| item.still_there).count();
+    let changed = plan.left_out.iter().filter(|item| item.changed).count();
     let gone = plan.left_out.len() - changed;
     let things = |many: usize| match many {
-        1 => "1 thing in it was".to_string(),
-        many => format!("{many} things in it were"),
+        1 => "1 thing in it is".to_string(),
+        many => format!("{many} things in it are"),
     };
     let mut said = Vec::new();
     if gone > 0 {
@@ -1259,7 +1311,7 @@ fn left_out(plan: &ImportPlan) -> Option<String> {
     }
     if changed > 0 {
         said.push(format!(
-            "{} over one of Studio's limits and changed there, named in `left_out`.",
+            "{} built a little differently to fit in Studio, named in `left_out`.",
             things(changed)
         ));
     }
@@ -1289,7 +1341,7 @@ fn unknown(plan: &ImportPlan, settled: Settled, error: OperationError, out: &mut
         "It may still appear. Run asset.check with the same input before anything else"
     };
     let message = format!(
-        "The answer of the call that adds the model was lost, and nobody can say yet whether {:?} is in the place: {} {next}.",
+        "The call that adds the model gave no answer to go by, and nobody can say yet whether {:?} is in the place: {} {next}.",
         plan.name,
         sentence(&error.message)
     );
@@ -1303,4 +1355,26 @@ fn unknown(plan: &ImportPlan, settled: Settled, error: OperationError, out: &mut
         retriable: false,
         ..error
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_add_can_land_as_long_as_its_server_runs() {
+        let (cut_off, after) = (Instant::now(), Duration::from_secs(5));
+        let second = Duration::from_secs(1);
+        assert_eq!(cant_land_after(None, cut_off, after), None);
+        let gone = cut_off + 3 * second;
+        assert_eq!(
+            cant_land_after(Some(gone), cut_off, after),
+            Some(gone + after)
+        );
+        let long_gone = cut_off.checked_sub(second).unwrap_or(cut_off);
+        assert_eq!(
+            cant_land_after(Some(long_gone), cut_off, after),
+            Some(cut_off + after)
+        );
+    }
 }

@@ -78,18 +78,65 @@ const NOT_IN_RUST: [&str; 12] = [
     "PostAsync",
 ];
 
-/// Where BetterStudio's code starts a program, and at how many places: a program could upload too.
-/// Each of these was looked at: Git, Studio's own MCP server, the daemon, a tool's own program, and
-/// what tests start.
-const STARTS_PROGRAMS: [(&str, usize); 7] = [
-    ("adapters/filesystem/src/git.rs", 1),
-    ("adapters/studio/src/connection/mod.rs", 1),
-    ("core/src/paths.rs", 1),
-    ("core/src/tools/test_tool.rs", 1),
-    ("sdk/cli/src/daemon.rs", 1),
-    // A test's `mkfifo`.
-    ("toolkit/skill-package/src/folder.rs", 1),
-    ("toolkit/src/process/unix.rs", 5),
+/// Where the workspace's code starts a program, at how many places, and what for: a program could
+/// upload too.
+const STARTS_PROGRAMS: [(&str, usize, &str); 11] = [
+    ("adapters/filesystem/src/git.rs", 1, "Git"),
+    (
+        "adapters/studio/src/connection/mod.rs",
+        1,
+        "Studio's own MCP server",
+    ),
+    (
+        "benchmarks/roblox-answers/src/model.rs",
+        2,
+        "Claude Code, which answers the benchmark's questions: BetterStudio isn't built from this",
+    ),
+    ("core/src/paths.rs", 1, "a test's Windows command"),
+    ("core/src/tools/test_tool.rs", 1, "a tool only tests have"),
+    ("knowledge/src/download.rs", 1, DOWNLOADS),
+    ("sdk/cli/src/daemon.rs", 1, "BetterStudio's own daemon"),
+    (
+        "sdk/cli/src/knowledge.rs",
+        1,
+        "Git, to read this repository",
+    ),
+    (
+        "toolkit/skill-package/src/folder.rs",
+        1,
+        "a test's `mkfifo`",
+    ),
+    (
+        "toolkit/src/process/unix.rs",
+        5,
+        "a shell that ends a tool's program in time, and its tests' `sleep`",
+    ),
+    (
+        "verification/src/store.rs",
+        2,
+        "a test's own program and its Windows command",
+    ),
+];
+
+/// The one way to the web: `curl` gets the public documentation that `betterstudio knowledge fetch`
+/// is asked for. It sends nothing: see [`the_one_program_that_reaches_the_web_only_downloads`].
+const DOWNLOADS: &str = "curl, which only downloads";
+
+/// Everything the download may tell `curl`. None of them sends a file or any other data, as
+/// `--upload-file`, `--data`, `--form`, `--json` or `--request` would.
+const CURL_OPTIONS: [&str; 12] = [
+    "--connect-timeout",
+    "--disable",
+    "--fail",
+    "--max-filesize",
+    "--max-time",
+    "--output",
+    "--proto",
+    "--retry",
+    "--show-error",
+    "--silent",
+    "--url",
+    "--write-out",
 ];
 
 /// Every library the workspace is built from, its tests included. One that isn't on the list has to
@@ -135,6 +182,11 @@ fn templates() -> Vec<(String, String)> {
         (path.display().to_string(), code.join("\n"))
     };
     found.iter().map(read).collect()
+}
+
+/// Every text in quotes in `code`, if none holds a quote itself.
+fn names_in_quotes(code: &str) -> Vec<&str> {
+    code.split('"').skip(1).step_by(2).collect()
 }
 
 /// What follows each `before` in `code`, up to the first character that isn't in a name.
@@ -188,9 +240,31 @@ fn no_template_can_upload_or_reach_the_web() {
     }
 }
 
-/// The parts the program is built from.
-fn parts() -> [PathBuf; 4] {
-    ["adapters", "core", "sdk", "toolkit"].map(|part| crate_dir().join("../..").join(part))
+/// The folder of every package in the workspace, as `Cargo.toml` has them, so that a new one is looked
+/// at too. The program is built from most of them.
+fn parts() -> Vec<PathBuf> {
+    let root = crate_dir().join("../..");
+    let text = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let (_, rest) = text.split_once("members = [").expect("a list of members");
+    let (members, _) = rest.split_once(']').unwrap();
+    let members: Vec<&str> = members.split('"').skip(1).step_by(2).collect();
+    assert!(
+        members.iter().all(|member| !member.contains('*')),
+        "{members:?}"
+    );
+    for known in ["core", "knowledge", "verification", "adapters/studio"] {
+        assert!(members.contains(&known), "{members:?}");
+    }
+    // One inside another, such as sdk/cli, is seen with that one.
+    let inside = |member: &str| {
+        (members.iter()).any(|other| {
+            member
+                .strip_prefix(other)
+                .is_some_and(|m| m.starts_with('/'))
+        })
+    };
+    let own = members.iter().filter(|member| !inside(member));
+    own.map(|member| root.join(member)).collect()
 }
 
 /// A file's path from the repository's root, with `/`.
@@ -284,22 +358,58 @@ fn it_starts_only_the_programs_that_were_looked_at() {
         .map(|(path, code)| (path, code.matches("Command::new(").count()))
         .filter(|(_, count)| *count > 0)
         .collect();
-    let known = STARTS_PROGRAMS.map(|(path, count)| (path.to_string(), count));
+    let known = STARTS_PROGRAMS.map(|(path, count, _)| (path.to_string(), count));
     assert_eq!(
         starts, known,
         "look at what it starts, then change the list"
     );
+    let downloads = STARTS_PROGRAMS.iter().find(|(.., what)| *what == DOWNLOADS);
+    let (downloads, ..) = downloads.unwrap();
     for (path, code) in rust_files() {
-        for word in ["\"curl", "\"wget", "Invoke-WebRequest", "Invoke-RestMethod"] {
-            assert!(!code.contains(word), "{path} holds {word}");
+        for word in [
+            "curl.exe",
+            "/curl",
+            "\"curl\"",
+            "\"wget",
+            "Invoke-WebRequest",
+            "Invoke-RestMethod",
+        ] {
+            assert!(
+                path == *downloads || !code.contains(word),
+                "{path} holds {word}"
+            );
         }
     }
 }
 
-/// Outside Studio, uploading takes a web request. Nothing in the program makes any: it has no
-/// library for them, no address of Roblox's and no key.
 #[test]
-fn the_program_has_no_way_to_the_web() {
+fn the_one_program_that_reaches_the_web_only_downloads() {
+    let files = rust_files();
+    let read = |wanted: &str| &files.iter().find(|(path, _)| path == wanted).unwrap().1;
+    let code = read("knowledge/src/download.rs");
+    let mut told = names_in_quotes(code);
+    told.retain(|text| text.starts_with('-'));
+    told.sort_unstable();
+    assert_eq!(told, CURL_OPTIONS, "look at what a new one does");
+    // An option that isn't in plain text there would come from somewhere else.
+    let given: Vec<&str> = names_after(code, ".arg(")
+        .into_iter()
+        .chain(names_after(code, ".args("))
+        .collect();
+    assert_eq!(
+        given
+            .iter()
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>(),
+        [&"to", &"url"]
+    );
+}
+
+/// Outside Studio, uploading takes a web request. The program has no library for one, no address of
+/// Roblox's that takes uploads and no key. Its one way to the web is the download in
+/// [`the_one_program_that_reaches_the_web_only_downloads`].
+#[test]
+fn nothing_the_program_is_built_from_uploads() {
     let root = crate_dir().join("../..");
     let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
     // What comes from outside has a source; the workspace's own packages have none.

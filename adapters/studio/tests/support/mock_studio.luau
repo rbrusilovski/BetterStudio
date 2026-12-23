@@ -221,6 +221,10 @@ local function log(object, field, before)
 		return
 	end
 	if inside(object, env.game) or (field == "parent" and before and inside(before, env.game)) then
+		-- With no recording open, Studio has nothing to undo it by.
+		if Studio.no_recording and not Studio.own_recording then
+			return
+		end
 		local step = Studio.step
 		if step == nil then
 			step = {}
@@ -644,9 +648,12 @@ local services = {
 			if Studio.busy_recording then
 				return nil
 			end
+			Studio.own_recording = true
 			return "own"
 		end,
-		FinishRecording = function() end,
+		FinishRecording = function()
+			Studio.own_recording = nil
+		end,
 	},
 	AssetService = AssetService,
 }
@@ -750,13 +757,14 @@ function person.other_picture(like)
 	buffer.fill(data.pixels, 0, 77)
 	return content({ Enum.ContentSourceType.Opaque, setmetatable({ _ = data }, {}) })
 end
--- The same picture, with every pixel twice as wide.
-function person.stretched(like)
+-- The same picture, with every pixel twice as wide, or twice as high.
+function person.stretched(like, up)
 	local old = data_of(like)
 	local w, h = old.size.X, old.size.Y
-	local data = new_image(env.Vector2.new(2 * w, h))
+	local data = new_image(up and env.Vector2.new(w, 2 * h) or env.Vector2.new(2 * w, h))
 	for i = 0, 2 * w * h - 1 do
-		buffer.writeu32(data.pixels, i * 4, buffer.readu32(old.pixels, i // 2 * 4))
+		local from = up and i // w // 2 * w + i % w or i // 2
+		buffer.writeu32(data.pixels, i * 4, buffer.readu32(old.pixels, from * 4))
 	end
 	return content({ Enum.ContentSourceType.Opaque, setmetatable({ _ = data }, {}) })
 end

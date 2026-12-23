@@ -513,7 +513,7 @@ pub(crate) fn check_file(
 /// Whether the change of a tool that changes something is on its way (decision 0017 rules 4 and 6).
 /// Its run says so right before it sends the change. Until then the channel can answer in its
 /// place, as for any tool, and the change is then never sent. From then on only the run itself can
-/// say what is there, so the channel waits for it.
+/// say what is there, or that nobody can, so the channel waits for it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ChangeGate(Arc<OnceLock<GateSide>>);
 

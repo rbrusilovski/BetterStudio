@@ -3,6 +3,7 @@ ahash
 aho-corasick
 allocator-api2
 anstyle
+arraydeque
 autocfg
 bit-set
 bit-vec
@@ -38,6 +39,7 @@ fallible-streaming-iterator
 fancy-regex
 fastrand
 fdeflate
+filetime
 find-msvc-tools
 flate2
 fluent-uri
@@ -53,6 +55,7 @@ futures-task
 futures-util
 getrandom
 hashbrown
+hashlink
 heck
 hybrid-array
 image
@@ -135,6 +138,7 @@ socket2
 strum
 strum_macros
 syn
+tar
 tempfile
 thiserror
 thiserror-impl
@@ -181,6 +185,7 @@ windows-sys
 windows-threading
 windows-time
 winnow
+yaml-rust2
 zerocopy
 zerocopy-derive
 zlib-rs

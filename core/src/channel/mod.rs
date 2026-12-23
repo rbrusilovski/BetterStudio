@@ -435,7 +435,8 @@ impl Inbox {
 /// Runs a request that runs a tool, reading the connection meanwhile (decision 0017 rules 5 to 7).
 /// Its result comes at most [`STOP_SECONDS`] after it is asked to stop, and otherwise by its
 /// deadline: if the tool's own work goes on after that, it does so by itself, and its result is
-/// dropped. Once a tool has sent a change it is waited for, since only it can say what is there now.
+/// dropped. Once a tool starts to send its change it is waited
+/// for, since only it can say what is there now, or that nobody can.
 async fn run_tool<S: AsyncRead + Unpin>(
     stream: &mut S,
     inbox: &mut Inbox,

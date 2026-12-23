@@ -137,8 +137,9 @@ fn render(output: &Value, studio_id: Option<&str>, warnings: &[&str]) -> String 
 /// The in-doubt and lost lists (decision 0010 rule 21): what BetterStudio isn't sure about, and
 /// what to run. Both cover this daemon run only, and the text says so. Then the changes never
 /// confirmed, from before a restart too, and the command that lists them (decision 0012 rule 12);
-/// nothing when there are none or the count is left out (a warning then says why). The lists hold only
-/// property changes, and the text says so: an import in doubt is a warning.
+/// nothing when there are none or the count is left out (a warning then says why). An
+/// import in doubt isn't in the first list but a warning, so an empty one speaks of property changes
+/// only. A lost import is in the second.
 fn render_doubt(text: &mut String, output: &Value) {
     let list = |name: &str| output[name].as_array().cloned().unwrap_or_default();
     let (in_doubt, lost) = (list("in_doubt"), list("lost"));
@@ -151,6 +152,8 @@ fn render_doubt(text: &mut String, output: &Value) {
                     .collect::<Vec<_>>()
                     .join(", ")
             })
+            .filter(|names| !names.is_empty())
+            .map(|names| format!(" ({names})"))
             .unwrap_or_default()
     };
     text.push_str(&format!(
@@ -171,7 +174,7 @@ fn render_doubt(text: &mut String, output: &Value) {
         let studio = entry["studio_id"].as_str().unwrap_or("?");
         let path = entry["path"].as_str().unwrap_or("?");
         text.push_str(&format!(
-            "  {path} ({}) in Studio {studio}, since {}, {}\n",
+            "  {path}{} in Studio {studio}, since {}, {}\n",
             names(entry),
             entry["since"].as_str().unwrap_or("?"),
             entry["error"]["code"].as_str().unwrap_or("unknown"),
@@ -190,7 +193,7 @@ fn render_doubt(text: &mut String, output: &Value) {
     }
     for entry in &lost {
         text.push_str(&format!(
-            "  {} ({}) in Studio {}, since {}: {}\n",
+            "  {}{} in Studio {}, since {}: {}\n",
             entry["path"].as_str().unwrap_or("?"),
             names(entry),
             entry["studio_id"].as_str().unwrap_or("?"),

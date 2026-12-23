@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::StudioAdapter;
 use betterstudio_adapter_studio::import::{
-    Collision, ImportOptions, ImportOutcome, ImportPlan, ModelReport, ModelResult, Show, SourceFile,
+    Collision, ImportOptions, ImportOutcome, ImportPlan, LeftOutItem, ModelReport, ModelResult,
+    Show, SourceFile,
 };
-use betterstudio_model_file::{Matrix, ModelFile, Why, read_bytes, read_file};
+use betterstudio_model_file::{ItemKind, LeftOut, Matrix, ModelFile, Why, read_bytes, read_file};
 use betterstudio_protocol::{ChangeState, ErrorCode, OperationError};
 use serde_json::{Value, json};
 
@@ -280,6 +281,14 @@ async fn the_add_is_one_call_that_never_waits_and_one_undo_takes_it_back() {
     s.studio.person::<()>("undo()");
     let after: usize = s.studio.person("return #workspace:GetDescendants()");
     assert_eq!((s.there("Prop"), after), (0, before));
+
+    // Where Studio has no recording of the call open, the import makes its own.
+    let s = Setup::new("awkward_prop");
+    s.studio.person::<()>("Studio.no_recording = true");
+    assert_done(&s.import("Prop").await);
+    assert_eq!(s.studio.person::<usize>("return #Studio.undo"), 1);
+    s.studio.person::<()>("undo()");
+    assert_eq!(s.there("Prop"), 0);
     assert_eq!(s.check("Prop").await.result, ModelResult::NotThere);
 }
 
@@ -427,6 +436,11 @@ async fn every_way_a_model_can_differ_is_named() {
             &["position"],
         ),
         ("part.CFrame = part.CFrame * turned", &["rotation"]),
+        // A small turn: the far end of a part 4 studs long is 0.006 studs off.
+        (
+            "part.CFrame = part.CFrame * CFrame.new(0, 0, 0, 0.9999989, -0.0015, 0, 0.0015, 0.9999989, 0, 0, 0, 1)",
+            &["rotation"],
+        ),
         (
             "part.PivotOffset = CFrame.new(0.0015, 0, 0) * part.PivotOffset",
             &["pivot"],
@@ -466,6 +480,10 @@ async fn every_way_a_model_can_differ_is_named() {
         ),
         (
             "part.TextureContent = stretched(part.TextureContent)",
+            &["color_picture"],
+        ),
+        (
+            "part.TextureContent = stretched(part.TextureContent, true)",
             &["color_picture"],
         ),
         ("part.TextureContent = nothing", &["color_picture"]),
@@ -600,7 +618,30 @@ async fn a_model_that_is_there_is_never_called_missing() {
     (1..=20).for_each(|nth| s.studio.then("import_read", nth, Then::Exit));
     let out = s.import("Prop").await;
     assert_eq!(out.report.result, ModelResult::Unknown, "{out:#?}");
+    assert_eq!(out.change, Some(ChangeState::Unknown));
+    let said = &out.errors[0].message;
+    assert!(!said.contains("not added"), "nobody knows that: {said}");
+    assert!(said.contains("asset.check"), "{said}");
     assert!(!out.errors[0].retriable);
+    // It is there, and the next look settles it.
+    assert_eq!(s.adapter.imports_in_doubt(None), 1);
+    (1..=20).for_each(|nth| s.studio.then("import_read", nth, Then::Answer));
+    assert_eq!(s.check("Prop").await.result, ModelResult::Matches);
+    assert_eq!(s.adapter.imports_in_doubt(None), 0);
+}
+
+/// The mark the add leaves says that it ran, also when its model is gone before anybody looked.
+#[tokio::test]
+async fn an_added_model_that_was_undone_at_once_was_still_added() {
+    let s = Setup::new("nested_parents");
+    s.studio.then("import_add", 1, Then::Silence);
+    s.studio.before("import_read", 1, "undo()");
+    let out = s.import("Prop").await;
+    assert_eq!(out.change, Some(ChangeState::Synced), "{out:#?}");
+    assert_eq!(out.report.result, ModelResult::NotThere);
+    let said = &out.errors[0].message;
+    assert!(said.contains("removed or undone"), "{said}");
+    assert_eq!(s.there("Prop"), 0);
 }
 
 /// The model was added, so nothing may invite an agent to send it again.
@@ -821,6 +862,11 @@ async fn a_cancel_doesnt_wait_for_a_busy_studio() {
     let out = s.import_until("Prop", begun).await;
     assert!(started.elapsed() < Duration::from_secs(4));
     assert_refused(&out, ErrorCode::Cancelled, "cancel_requested");
+    assert_eq!(
+        out.report.result,
+        ModelResult::NotAdded,
+        "nobody could look"
+    );
     // The call it left behind can't bring the model back, nor get into the next import's way.
     assert_done(&s.import("Prop").await);
     s.studio.do_the_rest();
@@ -856,6 +902,11 @@ async fn only_a_fixture_copy_in_edit_is_built_in() {
             "not_a_fixture",
         ),
         (",cloud", ErrorCode::PermissionDenied, "not_a_fixture"),
+        (
+            ",playtest=already",
+            ErrorCode::CapabilityUnavailable,
+            "not_edit",
+        ),
     ] {
         let s = Setup::with("nested_parents", more);
         let out = s.import("Prop").await;
@@ -871,6 +922,16 @@ async fn only_a_fixture_copy_in_edit_is_built_in() {
         ),
         (
             "workspace.BetterStudioFixture:Destroy()",
+            ErrorCode::PermissionDenied,
+            "not_a_fixture",
+        ),
+        (
+            "force(game, 'PlaceId', 7)",
+            ErrorCode::PermissionDenied,
+            "not_a_fixture",
+        ),
+        (
+            "force(game, 'GameId', 7)",
             ErrorCode::PermissionDenied,
             "not_a_fixture",
         ),
@@ -1018,12 +1079,24 @@ async fn an_object_scaled_to_nothing_is_named_as_left_out() {
         for row in &mut file.objects[object].world {
             row[keep..3].fill(0.0);
         }
+        file.left_out = vec![over(
+            ItemKind::Object,
+            &file.objects[object].name,
+            "it is scaled to nothing in at least one direction",
+        )];
         let s = Setup { file, ..s };
         let out = s.import("Prop").await;
         assert_done(&out);
-        let named = (out.report.left_out.first.iter())
-            .any(|i| i.name == "Hidden" && i.detail.contains("no triangle with an area"));
-        assert_eq!(named, keep < 2, "{keep}: {:#?}", out.report.left_out);
+        let named: Vec<_> = (out.report.left_out.first.iter())
+            .filter(|i| i.name == "Hidden")
+            .collect();
+        let [named] = named[..] else {
+            panic!("once: {named:#?}")
+        };
+        // Scaled to nothing in one direction it is a sheet, which is there, as thin as can be.
+        assert_eq!(named.changed, keep == 2, "{named:#?}");
+        let said = ["no triangle with an area", "makes it 0.001 studs"][usize::from(keep == 2)];
+        assert!(named.detail.contains(said), "{named:#?}");
     }
 }
 
@@ -1035,10 +1108,10 @@ async fn a_match_says_when_it_isnt_the_whole_file() {
     assert_done(&out);
     let left_out = &out.report.left_out;
     assert_eq!(left_out.first.len(), left_out.total);
-    let gone = left_out.first.iter().filter(|i| !i.still_there).count();
+    let gone = left_out.first.iter().filter(|i| !i.changed).count();
     assert!(gone > 1);
     let summary = &out.report.summary;
-    let said = format!("It isn't the whole file: {gone} things in it were left out");
+    let said = format!("It isn't the whole file: {gone} things in it are left out");
     assert!(summary.contains(&said), "{summary}");
 
     let mut file = s.file.clone();
@@ -1053,7 +1126,7 @@ async fn a_match_says_when_it_isnt_the_whole_file() {
     };
     let out = s.import("Prop").await;
     let summary = &out.report.summary;
-    assert!(summary.contains("1 thing in it was left out"), "{summary}");
+    assert!(summary.contains("1 thing in it is left out"), "{summary}");
     assert!(summary.contains("nothing to see"), "{summary}");
 
     let mut file = s.file.clone();
@@ -1069,6 +1142,102 @@ async fn a_match_says_when_it_isnt_the_whole_file() {
     assert_done(&out);
     assert_eq!(out.report.left_out.total, 0, "{:#?}", out.report.left_out);
     assert!(!out.report.summary.contains("whole file"));
+    assert!(out.report.summary.contains("and match it."));
+}
+
+/// An entry of the reader's list for something over one of Studio's limits.
+fn over(kind: ItemKind, name: &str, detail: &str) -> LeftOut {
+    LeftOut {
+        kind,
+        index: 0,
+        name: name.into(),
+        why: Why::WontFit,
+        detail: detail.into(),
+    }
+}
+
+/// Whatever the file goes over, the answer says what became of it in Studio: not built, built a
+/// little differently, or nothing, because it was built as it is.
+#[tokio::test]
+async fn what_is_over_a_limit_is_said_as_it_was_built() {
+    // A picture that is too large is never built.
+    for show in [Show::Color, Show::AllMaps] {
+        let mut s = Setup::new("multi_material_prop");
+        s.options.show = show;
+        s.file.left_out.clear();
+        for image in &mut s.file.images {
+            image.width = 2048;
+            let mut item = over(ItemKind::Image, &image.name, "it is 2048 by 64 pixels");
+            item.index = image.index;
+            s.file.left_out.push(item);
+        }
+        let out = s.import("Prop").await;
+        assert_done(&out);
+        let report = &out.report;
+        let items = &report.left_out.first;
+        assert!(items.iter().all(|i| !i.changed || i.kind == "object"));
+        for image in &s.file.images {
+            let named = |i: &&LeftOutItem| i.kind == "image" && i.index == image.index;
+            let item = items.iter().find(named).expect("it is named");
+            assert!(item.detail.ends_with("so it isn't built"), "{item:#?}");
+        }
+        assert!(report.summary.contains("It isn't the whole file"));
+        let said = format!("{:?}", report.local_build.good_for);
+        assert!(!said.contains("every"), "{said}");
+        let not = &report.local_build.not_good_for[0];
+        assert!(not.contains("`left_out`"), "{not}");
+        let worn: usize = s.studio.person(
+            "local n = 0 for _, d in workspace.Prop:GetDescendants() do \
+               if d:IsA('SurfaceAppearance') or d:IsA('MeshPart') and d.TextureContent ~= nothing then n += 1 end end return n",
+        );
+        assert_eq!(worn, 0, "no picture is there");
+    }
+
+    // An object that only its materials' parts make fit is built as the file has it.
+    let mut s = Setup::new("multi_material_prop");
+    s.file.left_out.clear();
+    let object = (s.file.objects.iter())
+        .position(|o| o.mesh.is_some_and(|m| s.file.meshes[m].pieces.len() > 1))
+        .unwrap();
+    let mesh = s.file.objects[object].mesh.unwrap();
+    let pieces = &mut s.file.meshes[mesh].pieces;
+    let first = pieces[0].material;
+    for piece in pieces.iter_mut().filter(|p| p.material != first) {
+        piece.positions.iter_mut().for_each(|p| p[0] += 2100.0);
+    }
+    let name = s.file.objects[object].name.clone();
+    (s.file.left_out).push(over(ItemKind::Object, &name, "it is 2101 by 1 by 1 studs"));
+    let out = s.import("Prop").await;
+    assert_done(&out);
+    let left_out = &out.report.left_out.first;
+    let of_size = |i: &&LeftOutItem| i.detail.contains("2101") || i.detail.contains("side is at");
+    assert_eq!(left_out.iter().find(of_size), None);
+
+    // A name that is too long is there, cut short.
+    let mut s = Setup::new("lopsided_axes");
+    s.file.left_out.clear();
+    s.file.objects[0].name = "é".repeat(130);
+    (s.file.left_out).push(over(ItemKind::Object, &s.file.objects[0].name, "its name"));
+    let out = s.import("Prop").await;
+    assert_done(&out);
+    let [item] = &out.report.left_out.first[..] else {
+        panic!("once: {:#?}", out.report.left_out)
+    };
+    assert!(
+        item.changed && item.detail.contains("cut short"),
+        "{item:#?}"
+    );
+    let summary = &out.report.summary;
+    assert!(
+        summary.contains("1 thing in it is built a little differently"),
+        "{summary}"
+    );
+    assert!(!summary.contains("whole file") && !summary.contains("match it"));
+    let there: bool = s.studio.person(&format!(
+        "return workspace.Prop:FindFirstChild('{}', true) ~= nil",
+        "é".repeat(100)
+    ));
+    assert!(there);
 }
 
 /// A file can hold as much work as it likes, so its planning can be ended at every step, and the

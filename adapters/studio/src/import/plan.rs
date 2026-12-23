@@ -193,12 +193,20 @@ impl ImportPlan {
             go_on,
         };
         let nodes = planner.nodes(&name)?;
-        let left_out = file.left_out.iter().map(|item| LeftOutItem {
+        // What the reader finds over a limit is only what the file asks for. An object that is, is
+        // refused, built as it is in several parts, or noted here as what was made of it. A picture
+        // that is, isn't built.
+        let of_reader = (file.left_out.iter())
+            .filter(|item| item.why == Why::NotCarried || item.kind != ItemKind::Object);
+        let left_out = of_reader.map(|item| LeftOutItem {
             kind: kind_name(item.kind).into(),
             index: item.index,
             name: short_name(&item.name),
-            detail: item.detail.clone(),
-            still_there: item.why == Why::WontFit,
+            detail: match item.why {
+                Why::NotCarried => item.detail.clone(),
+                Why::WontFit => format!("{}, so it isn't built", item.detail),
+            },
+            changed: false,
         });
         let mut left_out: Vec<LeftOutItem> = left_out.collect();
         left_out.append(&mut planner.notes);
@@ -271,6 +279,14 @@ enum Use {
     Channel(usize, u64),
 }
 
+/// A picture's pixels.
+#[derive(Clone)]
+struct Decoded {
+    rgba: Rc<[u8]>,
+    /// Whether any of them isn't solid.
+    see_through: bool,
+}
+
 struct Planner<'a> {
     file: &'a ModelFile,
     shapes: Vec<Shape>,
@@ -280,7 +296,7 @@ struct Planner<'a> {
     picture_keys: HashMap<(Option<usize>, Use), Option<usize>>,
     /// The pixels of every picture decoded so far, by where its bytes are, and `None` for one that
     /// can't be: a file can use the same picture in thousands of places.
-    decoded: HashMap<(*const u8, usize), Option<Rc<[u8]>>>,
+    decoded: HashMap<(*const u8, usize), Option<Decoded>>,
     data_bytes: usize,
     notes: Vec<LeftOutItem>,
     /// What was noted already, so that a material used twice is listed once.
@@ -314,7 +330,7 @@ impl Planner<'_> {
                 position: object.position,
                 rotation,
             };
-            let short = short_name(&object.name);
+            let short = self.shown_name("object", object.index, &object.name);
             if object.position.iter().any(|x| x.abs() > MAX_DISTANCE) {
                 wont_fit.push(format!(
                     "{short:?} is over {MAX_DISTANCE} studs from the place's origin, where Studio can't hold 0.001 studs"
@@ -341,6 +357,7 @@ impl Planner<'_> {
                 )));
             }
             let mut parts = Vec::new();
+            let mut thin = false;
             for (material, pieces) in groups {
                 let mesh = object.mesh.expect("it has pieces");
                 (self.go_on)()?;
@@ -361,6 +378,7 @@ impl Planner<'_> {
                 };
                 let part = self.part(shape, material, &pieces, pivot)?;
                 let shape = &self.shapes[shape];
+                thin |= shape.size.iter().any(|side| *side < MIN_PART_SIDE);
                 if let Some(side) = shape.size.iter().find(|side| **side > MAX_PART_SIDE) {
                     wont_fit.push(format!("{short:?} is {side:.3} studs long"));
                 } else if part.frame.position.iter().any(|x| x.abs() > MAX_DISTANCE) {
@@ -369,6 +387,14 @@ impl Planner<'_> {
                     ));
                 }
                 parts.push((material, part));
+            }
+            if thin {
+                let detail = if parts.len() > 1 {
+                    format!("some of its parts are {TOO_THIN}")
+                } else {
+                    format!("it is {TOO_THIN}")
+                };
+                self.note_changed("object", object.index, &object.name, &detail);
             }
             let own = if several {
                 None
@@ -383,9 +409,11 @@ impl Planner<'_> {
             });
             let object_node = nodes.len() - 1;
             for (material, part) in parts {
-                let name = material.map_or("No material", |m| &self.file.materials[m].name);
+                let name = material.map_or("No material".into(), |m| {
+                    self.shown_name("material", m, &self.file.materials[m].name)
+                });
                 nodes.push(Node {
-                    name: short_name(name),
+                    name,
                     parent: Some(object_node),
                     pivot,
                     part: Some(part),
@@ -506,7 +534,7 @@ impl Planner<'_> {
             maps.color = self.picture(Some(place), Use::Color(factor.map(f64::to_bits)))?;
             if maps.color.is_none() {
                 self.note("material", index, name, NO_COLOR_PICTURE);
-            } else if material.alpha != Alpha::Ignored {
+            } else if material.alpha != Alpha::Ignored && self.see_through(place) {
                 self.note("material", index, name, PICTURE_ALPHA);
             }
         }
@@ -557,7 +585,7 @@ impl Planner<'_> {
             None => Some((4, 4, vec![255; 4 * 4 * 4])),
             Some(place) => {
                 let image = &self.file.images[place];
-                (self.pixels(image)?).map(|p| (image.width, image.height, p.to_vec()))
+                (self.pixels(image)?).map(|p| (image.width, image.height, p.rgba.to_vec()))
             }
         };
         let place_made = match made {
@@ -577,17 +605,26 @@ impl Planner<'_> {
         Ok(place_made)
     }
 
-    fn pixels(&mut self, image: &Image) -> Result<Option<Rc<[u8]>>, OperationError> {
+    /// Whether a picture that was decoded has pixels that aren't solid.
+    fn see_through(&self, place: usize) -> bool {
+        let known = self.decoded.get(&place_of(&self.file.images[place]));
+        known.is_some_and(|picture| picture.as_ref().is_some_and(|p| p.see_through))
+    }
+
+    fn pixels(&mut self, image: &Image) -> Result<Option<Decoded>, OperationError> {
         if image.width.max(image.height) > MAX_IMAGE_SIDE {
             // The reader's own list has it.
             return Ok(None);
         }
-        let key = (image.data.as_ptr(), image.data.len());
+        let key = place_of(image);
         let pixels = match self.decoded.get(&key) {
             Some(known) => known.clone(),
             None => {
                 (self.go_on)()?;
-                let pixels = image.pixels().ok().map(Rc::from);
+                let pixels = image.pixels().ok().map(|rgba| Decoded {
+                    see_through: rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 255),
+                    rgba: Rc::from(rgba),
+                });
                 self.decoded.insert(key, pixels.clone());
                 pixels
             }
@@ -598,25 +635,54 @@ impl Planner<'_> {
         Ok(pixels)
     }
 
+    /// What an instance is called, which is noted if it isn't all of `name`.
+    fn shown_name(&mut self, kind: &'static str, index: usize, name: &str) -> String {
+        let length = name.chars().count();
+        if length > MAX_NAME_LENGTH {
+            let detail = format!(
+                "its name has {length} characters, and Studio takes at most {MAX_NAME_LENGTH}, so it is cut short"
+            );
+            self.note_changed(kind, index, name, &detail);
+        }
+        short_name(name)
+    }
+
+    /// Notes something that isn't built.
     fn note(&mut self, kind: &'static str, index: usize, name: &str, detail: &str) {
+        self.list(kind, index, name, detail, false);
+    }
+
+    /// Notes something that is built, but not quite as the file has it.
+    fn note_changed(&mut self, kind: &'static str, index: usize, name: &str, detail: &str) {
+        self.list(kind, index, name, detail, true);
+    }
+
+    fn list(&mut self, kind: &'static str, index: usize, name: &str, detail: &str, changed: bool) {
         if self.noted.insert((kind, index, detail.to_string())) {
             self.notes.push(LeftOutItem {
                 kind: kind.into(),
                 index,
                 name: short_name(name),
                 detail: detail.into(),
-                still_there: false,
+                changed,
             });
         }
     }
 }
 
+/// Where an image's bytes are, for [`Planner::decoded`].
+fn place_of(image: &Image) -> (*const u8, usize) {
+    (image.data.as_ptr(), image.data.len())
+}
+
+const TOO_THIN: &str =
+    "thinner than 0.001 studs, the least a part's side can be, so the import makes it 0.001 studs";
 const NO_TRIANGLES: &str =
     "its mesh has no triangle with an area, so it is built as an empty model";
 const NO_COLOR_PICTURE: &str =
     "its color picture, which can't be shown in Studio; its plain color is used";
 const PICTURE_ALPHA: &str = "the see-through parts of its color picture, which show as solid";
-const OTHER_MAPS: &str = "its normal, roughness and metalness pictures, because Studio hides the color in a playtest if they are there (show: all_maps builds them)";
+const OTHER_MAPS: &str = "its normal, roughness or metalness pictures, because Studio hides the color in a playtest if they are there (show: all_maps builds those that fit in Studio)";
 const VERTEX_COLORS: &str = "the colors on its meshes' vertices";
 const PIXELATED: &str = "the hard pixel edges of its pictures, which Studio smooths";
 const BROKEN_PICTURE: &str = "its picture is damaged and can't be decoded";
