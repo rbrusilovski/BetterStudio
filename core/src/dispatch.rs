@@ -2975,6 +2975,7 @@ mod tests {
 
     #[test]
     fn one_unreadable_note_doesnt_stop_the_others_becoming_records() {
+        use crate::evidence::{Unsettled, settle_within};
         let h = harness();
         let older = h.send(h.request("test.write", json!({ "input": { "path": "src/b.luau" } })));
         leave_note(&h, "src/a.luau");
@@ -2990,6 +2991,16 @@ mod tests {
                 "from_a_later_build": true
             })
             .to_string(),
+        );
+        // One use converts all three that can be read. It gets a long time here, because a slow
+        // disk may need more than the 2 s that `evidence.list` allows.
+        assert_eq!(
+            settle_within(
+                h.dispatcher.state(),
+                h.session.project(),
+                Duration::from_secs(60)
+            ),
+            Err(Unsettled::Unreadable(1))
         );
         for _ in 0..2 {
             let listed = h.send(h.request("evidence.list", json!({})));
