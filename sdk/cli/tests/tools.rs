@@ -724,9 +724,8 @@ fn a_tool_that_waits_for_its_turn_says_so() {
     let runs = mcp.next();
     let said = runs["params"]["message"].as_str().unwrap();
     let seconds = runs["params"]["progress"].as_f64().unwrap();
-    let waited = seconds - 5.0;
-    assert!(waited >= 5.0, "{runs}");
+    assert!(seconds >= 10.0, "{runs}");
     let start = "test.tool is still running after 5 s (it may take up to 60 s)";
-    assert_eq!(said, format!("{start}, after waiting {waited} s to start"));
+    assert_eq!(said, format!("{start}, {seconds} s after it was asked for"));
     assert_eq!(mcp.next()["id"], 2);
 }

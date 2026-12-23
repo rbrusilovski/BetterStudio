@@ -69,7 +69,7 @@ A result with `cancelled` says `envelope_version` 2, and every other one 1 ([dec
 
 A client that goes away cancels its run too, and `daemon stop` cancels every run. One agent's cancel never touches another's run. A cancel that comes when the tool has just finished changes nothing: the result says `succeeded`.
 
-Only tools can be cancelled. Any other operation runs to its end, because it may be changing something, and so does one that waits behind a cancelled tool. While a tool runs, at most 1,000 more requests or 16 MiB may wait on its connection. A client that sends more has its tools cancelled and its connection closed. Progress says how long the run has taken and how long it may, not how much is done.
+Only tools can be cancelled. Any other operation runs to its end, because it may be changing something. One that waits behind a cancelled tool still runs if its client can be answered. If the client's whole connection has closed, it is dropped without running, so a change that waited is not made. When an MCP client closes stdin, the server still does the calls that get their turn within about 5 s. While a tool runs, at most 1,000 more requests or 16 MiB may wait on its connection. A client that sends more has its tools cancelled and its connection closed. Progress says how long the run has taken and how long it may, not how much is done.
 
 ## Its answer
 

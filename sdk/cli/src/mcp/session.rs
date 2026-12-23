@@ -106,12 +106,13 @@ impl Waiter {
     /// Tells the client that its tool still runs.
     async fn tell(&self, progress: Progress) {
         let since = self.since.elapsed().as_secs() as u32;
-        let waited = since.saturating_sub(progress.seconds);
+        let since = since.max(progress.seconds);
         let mut message = progress.to_string();
-        if waited > 0 {
-            message.push_str(&format!(", after waiting {waited} s to start"));
+        // It waited for its turn, or an earlier try was lost with the daemon.
+        if since > progress.seconds {
+            message.push_str(&format!(", {since} s after it was asked for"));
         }
-        self.notify(progress.seconds + waited, message).await;
+        self.notify(since, message).await;
     }
 
     /// Sends the client a message, if it asked to hear of progress. The number is the seconds since
