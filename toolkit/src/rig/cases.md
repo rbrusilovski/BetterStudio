@@ -213,6 +213,65 @@ In a place, a line is a name and what it is: a class, `part` (unanchored) or `an
 - `.`: holds Lamp1, Lamp2, Lamp3, Lamp4, Lamp5; 1 other joint
 - `Lamp1`, `Lamp2`, `Lamp3`, `Lamp4`, `Lamp5`: a rig
 
+### The same with two of the five welded, which is less than half
+
+    Street Folder
+      Ground anchored
+      Lamp1 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Lamp2 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Lamp3 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Lamp4 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Lamp5 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Ground = Lamp1.Post
+      Ground = Lamp2.Post
+      Sign part
+      Ground > Sign
+
+- `.`: holds Lamp1, Lamp2, Lamp3, Lamp4, Lamp5; 1 other joint
+- `Lamp1`, `Lamp2`, `Lamp3`, `Lamp4`, `Lamp5`: a rig
+
+### The same with two of four welded, which is half
+
+    Street Folder
+      Ground anchored
+      Lamp1 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Lamp2 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Lamp3 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Lamp4 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Ground = Lamp1.Post
+      Ground = Lamp2.Post
+      Sign part
+      Ground > Sign
+
+- `.`: maybe several rigs; same_name Lamp1.Shade, Lamp2.Shade, Lamp3.Shade, Lamp4.Shade; not_connected Lamp3.Post; not_connected Lamp4.Post
+
 ### Doors in folders that are welded to a wall, and a sign's joint
 
     House Folder
