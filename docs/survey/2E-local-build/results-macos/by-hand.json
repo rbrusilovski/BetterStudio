@@ -1,95 +1,262 @@
 {
- "step": "by hand",
- "studio": "0.751.0.7511598",
+ "step": "by-hand",
  "place": "fixture-run-2e.rbxlx",
+ "studio": "0.751.0.7511598",
  "os": "darwin",
- "date": "2026-12-22",
- "how": "FixtureLab.Awkward was selected, a build with a 13.8 s wait was started, and Edit > Duplicate was pressed in Studio's own menu about 3 s in (by the agent, through computer use). Each row is the place after one more undo.",
- "early": {
-  "build": {
-   "start": {
-    "recording": true,
-    "t": 83872.85742866667,
-    "transparency": 0
+ "date": "2026-12-23T04:38:52.727Z",
+ "problems": [],
+ "result": {
+  "early": {
+   "build": {
+    "ms": 13735,
+    "value": {
+     "make_content": {
+      "ok": true,
+      "heartbeats": 3,
+      "waited": true,
+      "ms": 43.62
+     },
+     "after_wait": {
+      "recording": true,
+      "t": 86650.86507508333,
+      "transparency": 0
+     },
+     "start": {
+      "recording": true,
+      "t": 86637.26259624999,
+      "transparency": 0
+     },
+     "mode": "early",
+     "make_color": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 17.29
+     },
+     "wait": {
+      "ok": true,
+      "heartbeats": 812,
+      "waited": true,
+      "ms": 13532.45
+     }
+    }
    },
-   "mode": "early",
-   "after_wait": {
-    "recording": true,
-    "t": 83886.72366625,
-    "transparency": 0
-   },
-   "wait": {
-    "ok": true,
-    "heartbeats": 832,
-    "waited": true,
-    "ms": 13857.97
+   "by_hand": [
+    {
+     "name": "Awkward",
+     "t": 86640.91548175001
+    }
+   ],
+   "landed_during_the_wait": true,
+   "undo_from_newest": {
+    "ms": 84,
+    "value": [
+     {
+      "model_there": true,
+      "next_undo": "Assistant 8",
+      "copies_of_Awkward": 2
+     },
+     {
+      "model_there": true,
+      "next_undo": "DuplicateSelectionAction",
+      "copies_of_Awkward": 2
+     },
+     {
+      "model_there": false,
+      "next_undo": "Assistant 1",
+      "copies_of_Awkward": 1
+     },
+     {
+      "model_there": false,
+      "next_undo": false,
+      "copies_of_Awkward": 1
+     }
+    ]
    }
   },
-  "undo_from_newest": [
-   {
-    "copies_of_Awkward": 2,
-    "model_there": true,
-    "next_undo": "Assistant 68"
+  "late": {
+   "build": {
+    "ms": 13646,
+    "value": {
+     "make_content": {
+      "ok": true,
+      "heartbeats": 3,
+      "waited": true,
+      "ms": 40.58
+     },
+     "after_wait": {
+      "recording": true,
+      "t": 86664.76428820833,
+      "transparency": 0
+     },
+     "start": {
+      "recording": true,
+      "t": 86651.24764458335,
+      "transparency": 0
+     },
+     "mode": "late",
+     "make_color": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 16.43
+     },
+     "wait": {
+      "ok": true,
+      "heartbeats": 807,
+      "waited": true,
+      "ms": 13449.64
+     }
+    }
    },
-   {
-    "copies_of_Awkward": 2,
-    "model_there": true,
-    "next_undo": "DuplicateSelectionAction"
-   },
-   {
-    "copies_of_Awkward": 1,
-    "model_there": false,
-    "next_undo": "Assistant 67"
-   },
-   {
-    "copies_of_Awkward": 1,
-    "model_there": false,
-    "next_undo": "Assistant 64"
-   }
-  ]
- },
- "late": {
-  "build": {
-   "start": {
-    "recording": true,
-    "t": 83898.092733,
-    "transparency": 0
-   },
-   "mode": "late",
-   "after_wait": {
-    "recording": true,
-    "t": 83911.756261375,
-    "transparency": 0
-   },
-   "wait": {
-    "ok": true,
-    "heartbeats": 820,
-    "waited": true,
-    "ms": 13654.42
+   "by_hand": [
+    {
+     "name": "Awkward",
+     "t": 86654.73097741668
+    }
+   ],
+   "landed_during_the_wait": true,
+   "undo_from_newest": {
+    "ms": 84,
+    "value": [
+     {
+      "model_there": true,
+      "next_undo": "Assistant 12",
+      "copies_of_Awkward": 2
+     },
+     {
+      "model_there": false,
+      "next_undo": "DuplicateSelectionAction",
+      "copies_of_Awkward": 2
+     },
+     {
+      "model_there": false,
+      "next_undo": "Assistant 11",
+      "copies_of_Awkward": 1
+     },
+     {
+      "model_there": false,
+      "next_undo": "Assistant 8",
+      "copies_of_Awkward": 1
+     }
+    ]
    }
   },
-  "undo_from_newest": [
-   {
-    "copies_of_Awkward": 3,
-    "model_there": true,
-    "next_undo": "Assistant 73"
+  "prepare": {
+   "build": {
+    "ms": 13831,
+    "value": {
+     "make_content": {
+      "ok": true,
+      "heartbeats": 2,
+      "waited": true,
+      "ms": 28.52
+     },
+     "after_wait": {
+      "recording": true,
+      "t": 86678.84736941668,
+      "transparency": 0
+     },
+     "count": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 17.18
+     },
+     "triangles": {
+      "counted": 20000,
+      "sent": 20000
+     },
+     "start": {
+      "recording": true,
+      "t": 86665.12809808334,
+      "transparency": 0
+     },
+     "mode": "prepare",
+     "make_color": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 17.09
+     },
+     "wait": {
+      "ok": true,
+      "heartbeats": 819,
+      "waited": true,
+      "ms": 13648.69
+     }
+    }
    },
-   {
-    "copies_of_Awkward": 3,
-    "model_there": false,
-    "next_undo": "DuplicateSelectionAction"
+   "add": {
+    "ms": 83,
+    "value": {
+     "whole": {
+      "ok": true,
+      "heartbeats": 0,
+      "waited": false,
+      "ms": 0.18
+     },
+     "own_recording": false,
+     "read_back": {
+      "solid": true,
+      "color": true,
+      "counted_triangles": 20000,
+      "counted_mesh": true,
+      "size": [
+       10,
+       1.9972259998321533,
+       10
+      ]
+     }
+    }
    },
-   {
-    "copies_of_Awkward": 2,
-    "model_there": false,
-    "next_undo": "Assistant 72"
-   },
-   {
-    "copies_of_Awkward": 2,
-    "model_there": false,
-    "next_undo": "Assistant 68"
+   "by_hand": [
+    {
+     "name": "Awkward",
+     "t": 86668.41394679167
+    }
+   ],
+   "landed_during_the_wait": true,
+   "undo_from_newest": {
+    "ms": 83,
+    "value": [
+     {
+      "model_there": true,
+      "next_undo": "Assistant 17",
+      "copies_of_Awkward": 2
+     },
+     {
+      "model_there": false,
+      "next_undo": "DuplicateSelectionAction",
+      "copies_of_Awkward": 2
+     },
+     {
+      "model_there": false,
+      "next_undo": "Assistant 15",
+      "copies_of_Awkward": 1
+     },
+     {
+      "model_there": false,
+      "next_undo": "Assistant 12",
+      "copies_of_Awkward": 1
+     }
+    ]
    }
-  ]
- },
- "menu_undo_redo": "A late build of 500 triangles, then Edit > Undo and Edit > Redo from the menu: the model was back with 500 triangles. In a separate try, one Edit > Undo removed the model and kept the duplicate. Running any execute_luau call after an undo, even one that only reads, emptied Redo."
+  },
+  "menu": {
+   "events": [
+    {
+     "model_there": false,
+     "step": "Assistant 21",
+     "what": "undo"
+    },
+    {
+     "model_there": true,
+     "step": "Assistant 21",
+     "what": "redo"
+    }
+   ],
+   "same_after_redo": true
+  }
+ }
 }

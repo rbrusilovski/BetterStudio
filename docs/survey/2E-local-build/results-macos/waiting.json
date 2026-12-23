@@ -3,28 +3,41 @@
  "place": "fixture-run-2e.rbxlx",
  "studio": "0.751.0.7511598",
  "os": "darwin",
- "date": "2026-12-23T04:01:07.841Z",
+ "date": "2026-12-23T04:34:40.902Z",
+ "problems": [],
  "result": {
   "early, other edit: none": {
    "build": {
-    "ms": 799,
+    "ms": 829,
     "value": {
+     "make_content": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 25.07
+     },
+     "after_wait": {
+      "recording": true,
+      "t": 86415.54137387499,
+      "transparency": 0
+     },
      "start": {
       "recording": true,
-      "t": 84424.24004833333,
+      "t": 86414.79452033332,
       "transparency": 0
      },
      "mode": "early",
-     "after_wait": {
-      "recording": true,
-      "t": 84424.93656175002,
-      "transparency": 0
+     "make_color": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 16.04
      },
      "wait": {
       "ok": true,
-      "heartbeats": 41,
+      "heartbeats": 42,
       "waited": true,
-      "ms": 693.64
+      "ms": 700.81
      }
     }
    },
@@ -35,59 +48,65 @@
       "transparency": 0,
       "model": true,
       "first": true,
-      "next_undo": "Assistant 25",
+      "next_undo": "Assistant 120",
       "second": true
      },
      {
       "transparency": 0,
       "model": false,
       "first": false,
-      "next_undo": "Assistant 1",
+      "next_undo": "Assistant 116",
       "second": false
      },
      {
       "transparency": 0,
       "model": false,
       "first": false,
-      "next_undo": false,
+      "next_undo": "Assistant 114",
       "second": false
      },
      {
       "transparency": 0,
       "model": true,
       "first": true,
-      "next_undo": "Assistant 25",
+      "next_undo": "Assistant 120",
       "second": true
      }
     ]
    }
   },
   "early, other edit: ends first": {
-   "other": {
-    "ms": 81,
-    "value": {
-     "t": 84425.48756266668
-    }
-   },
    "build": {
-    "ms": 783,
+    "ms": 800,
     "value": {
+     "make_content": {
+      "ok": true,
+      "heartbeats": 0,
+      "waited": false,
+      "ms": 13.37
+     },
+     "after_wait": {
+      "recording": false,
+      "t": 86416.59059329168,
+      "transparency": 0.5
+     },
      "start": {
       "recording": true,
-      "t": 84425.18826866668,
+      "t": 86415.87575891666,
       "transparency": 0
      },
      "mode": "early",
-     "after_wait": {
-      "recording": false,
-      "t": 84425.88621204166,
-      "transparency": 0.5
+     "make_color": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 16.23
      },
      "wait": {
       "ok": true,
       "heartbeats": 41,
       "waited": true,
-      "ms": 696.19
+      "ms": 683.5
      }
     }
    },
@@ -98,116 +117,148 @@
       "transparency": 0.5,
       "model": true,
       "first": true,
-      "next_undo": "Assistant 28",
+      "next_undo": "Assistant 124",
       "second": true
      },
      {
       "transparency": 0,
       "model": false,
       "first": false,
-      "next_undo": "Assistant 27",
+      "next_undo": "Assistant 123",
       "second": false
      },
      {
       "transparency": 0,
       "model": false,
       "first": false,
-      "next_undo": "Assistant 25",
+      "next_undo": "Assistant 120",
       "second": false
      },
      {
       "transparency": 0.5,
       "model": true,
       "first": true,
-      "next_undo": "Assistant 28",
-      "second": true
-     }
-    ]
-   }
-  },
-  "early, other edit: ends last": {
-   "build": {
-    "ms": 767,
-    "value": {
-     "start": {
-      "recording": true,
-      "t": 84426.13837345832,
-      "transparency": 0
-     },
-     "mode": "early",
-     "after_wait": {
-      "recording": true,
-      "t": 84426.81970545833,
-      "transparency": 0.5
-     },
-     "wait": {
-      "ok": true,
-      "heartbeats": 40,
-      "waited": true,
-      "ms": 679.84
-     }
-    }
-   },
-   "undo": {
-    "ms": 83,
-    "value": [
-     {
-      "transparency": 0.5,
-      "model": true,
-      "first": true,
-      "next_undo": "Assistant 32",
-      "second": true
-     },
-     {
-      "transparency": 0,
-      "model": false,
-      "first": false,
-      "next_undo": "Assistant 31",
-      "second": false
-     },
-     {
-      "transparency": 0.5,
-      "model": false,
-      "first": false,
-      "next_undo": "Assistant 28",
-      "second": false
-     },
-     {
-      "transparency": 0.5,
-      "model": true,
-      "first": true,
-      "next_undo": "Assistant 32",
+      "next_undo": "Assistant 124",
       "second": true
      }
     ]
    },
    "other": {
-    "ms": 2598,
+    "ms": 82,
     "value": {
-     "t": 84426.43709483332
+     "t": 86416.17427925
     }
-   }
+   },
+   "landed_during_the_wait": true
   },
-  "late, other edit: none": {
+  "early, other edit: ends last": {
    "build": {
-    "ms": 817,
+    "ms": 783,
     "value": {
-     "start": {
-      "recording": true,
-      "t": 84429.13960133333,
-      "transparency": 0
+     "make_content": {
+      "ok": true,
+      "heartbeats": 0,
+      "waited": false,
+      "ms": 11.63
      },
-     "mode": "late",
      "after_wait": {
       "recording": true,
-      "t": 84429.85303191666,
+      "t": 86417.62439675,
+      "transparency": 0.5
+     },
+     "start": {
+      "recording": true,
+      "t": 86416.926927,
       "transparency": 0
+     },
+     "mode": "early",
+     "make_color": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 16.32
      },
      "wait": {
       "ok": true,
-      "heartbeats": 42,
+      "heartbeats": 40,
       "waited": true,
-      "ms": 711.15
+      "ms": 667.24
+     }
+    }
+   },
+   "undo": {
+    "ms": 84,
+    "value": [
+     {
+      "transparency": 0.5,
+      "model": true,
+      "first": true,
+      "next_undo": "Assistant 129",
+      "second": true
+     },
+     {
+      "transparency": 0,
+      "model": false,
+      "first": false,
+      "next_undo": "Assistant 128",
+      "second": false
+     },
+     {
+      "transparency": 0.5,
+      "model": false,
+      "first": false,
+      "next_undo": "Assistant 124",
+      "second": false
+     },
+     {
+      "transparency": 0.5,
+      "model": true,
+      "first": true,
+      "next_undo": "Assistant 129",
+      "second": true
+     }
+    ]
+   },
+   "other": {
+    "ms": 700,
+    "value": {
+     "t": 86417.22422599999
+    }
+   },
+   "landed_during_the_wait": true
+  },
+  "late, other edit: none": {
+   "build": {
+    "ms": 798,
+    "value": {
+     "make_content": {
+      "ok": true,
+      "heartbeats": 0,
+      "waited": false,
+      "ms": 10.94
+     },
+     "after_wait": {
+      "recording": true,
+      "t": 86418.72372716668,
+      "transparency": 0
+     },
+     "start": {
+      "recording": true,
+      "t": 86418.028109125,
+      "transparency": 0
+     },
+     "mode": "late",
+     "make_color": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 16.06
+     },
+     "wait": {
+      "ok": true,
+      "heartbeats": 40,
+      "waited": true,
+      "ms": 666.52
      }
     }
    },
@@ -218,269 +269,66 @@
       "transparency": 0,
       "model": true,
       "first": true,
-      "next_undo": "Assistant 35",
+      "next_undo": "Assistant 133",
       "second": true
      },
      {
       "transparency": 0,
       "model": false,
       "first": false,
-      "next_undo": "Assistant 34",
+      "next_undo": "Assistant 132",
       "second": false
      },
      {
       "transparency": 0.5,
       "model": false,
       "first": false,
-      "next_undo": "Assistant 32",
+      "next_undo": "Assistant 129",
       "second": false
      },
      {
       "transparency": 0,
       "model": true,
       "first": true,
-      "next_undo": "Assistant 35",
+      "next_undo": "Assistant 133",
       "second": true
      }
     ]
    }
   },
   "late, other edit: ends first": {
-   "other": {
-    "ms": 83,
-    "value": {
-     "t": 84430.40373083332
-    }
-   },
-   "build": {
-    "ms": 784,
-    "value": {
-     "after_wait": {
-      "recording": false,
-      "t": 84430.80336362499,
-      "transparency": 0.5
-     },
-     "start": {
-      "recording": true,
-      "t": 84430.10508270832,
-      "transparency": 0
-     },
-     "mode": "late",
-     "own_recording": true,
-     "wait": {
-      "ok": true,
-      "heartbeats": 41,
-      "waited": true,
-      "ms": 696.7
-     }
-    }
-   },
-   "undo": {
-    "ms": 83,
-    "value": [
-     {
-      "transparency": 0.5,
-      "model": true,
-      "first": true,
-      "next_undo": "BetterStudio build",
-      "second": true
-     },
-     {
-      "transparency": 0.5,
-      "model": false,
-      "first": false,
-      "next_undo": "Assistant 38",
-      "second": false
-     },
-     {
-      "transparency": 0,
-      "model": false,
-      "first": false,
-      "next_undo": "Assistant 37",
-      "second": false
-     },
-     {
-      "transparency": 0.5,
-      "model": true,
-      "first": true,
-      "next_undo": "BetterStudio build",
-      "second": true
-     }
-    ]
-   }
-  },
-  "late, other edit: ends last": {
-   "build": {
-    "ms": 766,
-    "value": {
-     "start": {
-      "recording": true,
-      "t": 84431.05589833335,
-      "transparency": 0
-     },
-     "mode": "late",
-     "after_wait": {
-      "recording": true,
-      "t": 84431.73602166667,
-      "transparency": 0.5
-     },
-     "wait": {
-      "ok": true,
-      "heartbeats": 40,
-      "waited": true,
-      "ms": 678.56
-     }
-    }
-   },
-   "undo": {
-    "ms": 83,
-    "value": [
-     {
-      "transparency": 0.5,
-      "model": true,
-      "first": true,
-      "next_undo": "Assistant 42",
-      "second": true
-     },
-     {
-      "transparency": 0,
-      "model": false,
-      "first": false,
-      "next_undo": "Assistant 41",
-      "second": false
-     },
-     {
-      "transparency": 0.5,
-      "model": false,
-      "first": false,
-      "next_undo": "BetterStudio build",
-      "second": false
-     },
-     {
-      "transparency": 0.5,
-      "model": true,
-      "first": true,
-      "next_undo": "Assistant 42",
-      "second": true
-     }
-    ]
-   },
-   "other": {
-    "ms": 2599,
-    "value": {
-     "t": 84431.35358175001
-    }
-   }
-  },
-  "prepare, other edit: none": {
    "build": {
     "ms": 783,
     "value": {
-     "start": {
-      "recording": true,
-      "t": 84434.03896216667,
-      "transparency": 0
-     },
-     "mode": "prepare",
-     "after_wait": {
-      "recording": true,
-      "t": 84434.73645570833,
-      "transparency": 0
-     },
-     "wait": {
-      "ok": true,
-      "heartbeats": 41,
-      "waited": true,
-      "ms": 695.15
-     }
-    }
-   },
-   "commit": {
-    "ms": 82,
-    "value": {
-     "recording": true,
-     "triangles": 4000,
-     "add": {
+     "make_content": {
       "ok": true,
       "heartbeats": 0,
       "waited": false,
-      "ms": 0.22
-     }
-    }
-   },
-   "undo": {
-    "ms": 83,
-    "value": [
-     {
-      "transparency": 0,
-      "model": true,
-      "first": true,
-      "next_undo": "Assistant 46",
-      "second": true
+      "ms": 12.93
      },
-     {
-      "transparency": 0,
-      "model": false,
-      "first": false,
-      "next_undo": "Assistant 44",
-      "second": false
-     },
-     {
-      "transparency": 0.5,
-      "model": false,
-      "first": false,
-      "next_undo": "Assistant 42",
-      "second": false
-     },
-     {
-      "transparency": 0,
-      "model": true,
-      "first": true,
-      "next_undo": "Assistant 46",
-      "second": true
-     }
-    ]
-   }
-  },
-  "prepare, other edit: ends first": {
-   "other": {
-    "ms": 81,
-    "value": {
-     "t": 84435.37037700001
-    }
-   },
-   "build": {
-    "ms": 767,
-    "value": {
-     "start": {
-      "recording": true,
-      "t": 84435.07131683335,
-      "transparency": 0
-     },
-     "mode": "prepare",
+     "own_recording": true,
      "after_wait": {
       "recording": false,
-      "t": 84435.75330908335,
+      "t": 86419.75682220832,
       "transparency": 0.5
+     },
+     "start": {
+      "recording": true,
+      "t": 86419.05943295834,
+      "transparency": 0
+     },
+     "mode": "late",
+     "make_color": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 16.37
      },
      "wait": {
       "ok": true,
       "heartbeats": 40,
       "waited": true,
-      "ms": 680.35
-     }
-    }
-   },
-   "commit": {
-    "ms": 84,
-    "value": {
-     "recording": true,
-     "triangles": 4000,
-     "add": {
-      "ok": true,
-      "heartbeats": 0,
-      "waited": false,
-      "ms": 0.16
+      "ms": 666.34
      }
     }
    },
@@ -491,151 +339,736 @@
       "transparency": 0.5,
       "model": true,
       "first": true,
-      "next_undo": "Assistant 51",
+      "next_undo": "BetterStudio build",
       "second": true
      },
      {
       "transparency": 0.5,
       "model": false,
       "first": false,
-      "next_undo": "Assistant 49",
+      "next_undo": "Assistant 137",
       "second": false
      },
      {
       "transparency": 0,
       "model": false,
       "first": false,
-      "next_undo": "Assistant 48",
+      "next_undo": "Assistant 136",
       "second": false
      },
      {
       "transparency": 0.5,
       "model": true,
       "first": true,
-      "next_undo": "Assistant 51",
+      "next_undo": "BetterStudio build",
       "second": true
      }
     ]
+   },
+   "other": {
+    "ms": 81,
+    "value": {
+     "t": 86419.35800079166
+    }
+   },
+   "landed_during_the_wait": true
+  },
+  "late, other edit: ends last": {
+   "build": {
+    "ms": 813,
+    "value": {
+     "make_content": {
+      "ok": true,
+      "heartbeats": 0,
+      "waited": false,
+      "ms": 8.73
+     },
+     "after_wait": {
+      "recording": true,
+      "t": 86420.83998875,
+      "transparency": 0.5
+     },
+     "start": {
+      "recording": true,
+      "t": 86420.12919770833,
+      "transparency": 0
+     },
+     "mode": "late",
+     "make_color": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 17.3
+     },
+     "wait": {
+      "ok": true,
+      "heartbeats": 41,
+      "waited": true,
+      "ms": 682.48
+     }
+    }
+   },
+   "undo": {
+    "ms": 83,
+    "value": [
+     {
+      "transparency": 0.5,
+      "model": true,
+      "first": true,
+      "next_undo": "Assistant 142",
+      "second": true
+     },
+     {
+      "transparency": 0,
+      "model": false,
+      "first": false,
+      "next_undo": "Assistant 141",
+      "second": false
+     },
+     {
+      "transparency": 0.5,
+      "model": false,
+      "first": false,
+      "next_undo": "BetterStudio build",
+      "second": false
+     },
+     {
+      "transparency": 0.5,
+      "model": true,
+      "first": true,
+      "next_undo": "Assistant 142",
+      "second": true
+     }
+    ]
+   },
+   "other": {
+    "ms": 696,
+    "value": {
+     "t": 86420.4077865
+    }
+   },
+   "landed_during_the_wait": true
+  },
+  "prepare, other edit: none": {
+   "build": {
+    "ms": 799,
+    "value": {
+     "make_content": {
+      "ok": true,
+      "heartbeats": 0,
+      "waited": false,
+      "ms": 12.01
+     },
+     "after_wait": {
+      "recording": true,
+      "t": 86421.89056629167,
+      "transparency": 0
+     },
+     "count": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 16.31
+     },
+     "triangles": {
+      "counted": 4000,
+      "sent": 4000
+     },
+     "start": {
+      "recording": true,
+      "t": 86421.17625591668,
+      "transparency": 0
+     },
+     "mode": "prepare",
+     "make_color": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 16.44
+     },
+     "wait": {
+      "ok": true,
+      "heartbeats": 40,
+      "waited": true,
+      "ms": 667.44
+     }
+    }
+   },
+   "add": {
+    "ms": 81,
+    "value": {
+     "whole": {
+      "ok": true,
+      "heartbeats": 0,
+      "waited": false,
+      "ms": 0.2
+     },
+     "own_recording": false,
+     "read_back": {
+      "solid": true,
+      "color": true,
+      "counted_triangles": 4000,
+      "counted_mesh": true,
+      "size": [
+       4.5,
+       1.9947079420089722,
+       4.5
+      ]
+     }
+    }
+   },
+   "undo": {
+    "ms": 83,
+    "value": [
+     {
+      "transparency": 0,
+      "model": true,
+      "first": true,
+      "next_undo": "Assistant 147",
+      "second": true
+     },
+     {
+      "transparency": 0,
+      "model": false,
+      "first": false,
+      "next_undo": "Assistant 145",
+      "second": false
+     },
+     {
+      "transparency": 0.5,
+      "model": false,
+      "first": false,
+      "next_undo": "Assistant 142",
+      "second": false
+     },
+     {
+      "transparency": 0,
+      "model": true,
+      "first": true,
+      "next_undo": "Assistant 147",
+      "second": true
+     }
+    ]
+   },
+   "count_later": {
+    "ms": 99,
+    "value": {
+     "ms": 15.37,
+     "heartbeats": 0,
+     "waited": false,
+     "ok": true,
+     "triangles": 4000
+    }
+   }
+  },
+  "prepare, other edit: ends first": {
+   "build": {
+    "ms": 833,
+    "value": {
+     "make_content": {
+      "ok": true,
+      "heartbeats": 0,
+      "waited": false,
+      "ms": 12.43
+     },
+     "after_wait": {
+      "recording": false,
+      "t": 86423.15727704167,
+      "transparency": 0.5
+     },
+     "count": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 17.21
+     },
+     "triangles": {
+      "counted": 4000,
+      "sent": 4000
+     },
+     "start": {
+      "recording": true,
+      "t": 86422.4095095,
+      "transparency": 0
+     },
+     "mode": "prepare",
+     "make_color": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 17.06
+     },
+     "wait": {
+      "ok": true,
+      "heartbeats": 42,
+      "waited": true,
+      "ms": 699.36
+     }
+    }
+   },
+   "add": {
+    "ms": 84,
+    "value": {
+     "whole": {
+      "ok": true,
+      "heartbeats": 0,
+      "waited": false,
+      "ms": 0.23
+     },
+     "own_recording": false,
+     "read_back": {
+      "solid": true,
+      "color": true,
+      "counted_triangles": 4000,
+      "counted_mesh": true,
+      "size": [
+       4.5,
+       1.9947079420089722,
+       4.5
+      ]
+     }
+    }
+   },
+   "undo": {
+    "ms": 83,
+    "value": [
+     {
+      "transparency": 0.5,
+      "model": true,
+      "first": true,
+      "next_undo": "Assistant 154",
+      "second": true
+     },
+     {
+      "transparency": 0.5,
+      "model": false,
+      "first": false,
+      "next_undo": "Assistant 152",
+      "second": false
+     },
+     {
+      "transparency": 0,
+      "model": false,
+      "first": false,
+      "next_undo": "Assistant 151",
+      "second": false
+     },
+     {
+      "transparency": 0.5,
+      "model": true,
+      "first": true,
+      "next_undo": "Assistant 154",
+      "second": true
+     }
+    ]
+   },
+   "other": {
+    "ms": 82,
+    "value": {
+     "t": 86422.70741758333
+    }
+   },
+   "landed_during_the_wait": true,
+   "count_later": {
+    "ms": 101,
+    "value": {
+     "ms": 15.08,
+     "heartbeats": 0,
+     "waited": false,
+     "ok": true,
+     "triangles": 4000
+    }
    }
   },
   "prepare, other edit: ends last": {
    "build": {
-    "ms": 784,
+    "ms": 798,
     "value": {
-     "start": {
-      "recording": true,
-      "t": 84436.08805525,
-      "transparency": 0
-     },
-     "mode": "prepare",
-     "after_wait": {
-      "recording": true,
-      "t": 84436.785852625,
-      "transparency": 0.5
-     },
-     "wait": {
-      "ok": true,
-      "heartbeats": 41,
-      "waited": true,
-      "ms": 696.2
-     }
-    }
-   },
-   "commit": {
-    "ms": 83,
-    "value": {
-     "recording": true,
-     "triangles": 4000,
-     "add": {
+     "make_content": {
       "ok": true,
       "heartbeats": 0,
       "waited": false,
-      "ms": 0.14
+      "ms": 10.89
+     },
+     "after_wait": {
+      "recording": true,
+      "t": 86424.39009766668,
+      "transparency": 0.5
+     },
+     "count": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 16.56
+     },
+     "triangles": {
+      "counted": 4000,
+      "sent": 4000
+     },
+     "start": {
+      "recording": true,
+      "t": 86423.67679116665,
+      "transparency": 0
+     },
+     "mode": "prepare",
+     "make_color": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 17.07
+     },
+     "wait": {
+      "ok": true,
+      "heartbeats": 40,
+      "waited": true,
+      "ms": 666.18
+     }
+    }
+   },
+   "add": {
+    "ms": 83,
+    "value": {
+     "whole": {
+      "ok": true,
+      "heartbeats": 0,
+      "waited": false,
+      "ms": 0.19
+     },
+     "own_recording": false,
+     "read_back": {
+      "solid": true,
+      "color": true,
+      "counted_triangles": 4000,
+      "counted_mesh": true,
+      "size": [
+       4.5,
+       1.9947079420089722,
+       4.5
+      ]
      }
     }
    },
    "undo": {
-    "ms": 82,
+    "ms": 84,
     "value": [
      {
       "transparency": 0.5,
       "model": true,
       "first": true,
-      "next_undo": "Assistant 55",
+      "next_undo": "Assistant 160",
       "second": true
      },
      {
       "transparency": 0.5,
       "model": false,
       "first": false,
-      "next_undo": "Assistant 54",
+      "next_undo": "Assistant 159",
       "second": false
      },
      {
       "transparency": 0,
       "model": false,
       "first": false,
-      "next_undo": "Assistant 53",
+      "next_undo": "Assistant 158",
       "second": false
      },
      {
       "transparency": 0.5,
       "model": true,
       "first": true,
-      "next_undo": "Assistant 55",
+      "next_undo": "Assistant 160",
       "second": true
      }
     ]
    },
    "other": {
-    "ms": 2598,
+    "ms": 764,
     "value": {
-     "t": 84436.38645612501
+     "t": 86423.974686
+    }
+   },
+   "landed_during_the_wait": true,
+   "count_later": {
+    "ms": 99,
+    "value": {
+     "ms": 15.14,
+     "heartbeats": 0,
+     "waited": false,
+     "ok": true,
+     "triangles": 4000
     }
    }
   },
-  "late build, client gives up": {
-   "call": {
-    "ms": 300,
-    "error": "MCP error -32001: Request timed out"
-   },
-   "right_after": {
-    "ms": 100,
+  "prepare, other edit: starts between the calls, ends last": {
+   "build": {
+    "ms": 849,
     "value": {
-     "began": true,
-     "in_place": false,
-     "ended": false
+     "make_content": {
+      "ok": true,
+      "heartbeats": 0,
+      "waited": false,
+      "ms": 12.63
+     },
+     "after_wait": {
+      "recording": true,
+      "t": 86425.69014724999,
+      "transparency": 0
+     },
+     "count": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 16.88
+     },
+     "triangles": {
+      "counted": 4000,
+      "sent": 4000
+     },
+     "start": {
+      "recording": true,
+      "t": 86424.94305379168,
+      "transparency": 0
+     },
+     "mode": "prepare",
+     "make_color": {
+      "ok": true,
+      "heartbeats": 1,
+      "waited": true,
+      "ms": 16.61
+     },
+     "wait": {
+      "ok": true,
+      "heartbeats": 42,
+      "waited": true,
+      "ms": 699.39
+     }
     }
    },
-   "later": {
-    "ms": 82,
+   "add": {
+    "ms": 84,
     "value": {
-     "began": true,
-     "in_place": false,
-     "ended": false
+     "whole": {
+      "ok": true,
+      "heartbeats": 0,
+      "waited": false,
+      "ms": 0.47
+     },
+     "own_recording": false,
+     "read_back": {
+      "solid": true,
+      "color": true,
+      "counted_triangles": 4000,
+      "counted_mesh": true,
+      "size": [
+       4.5,
+       1.9947079420089722,
+       4.5
+      ]
+     }
     }
-   }
-  },
-  "late build, server killed": {
-   "call": {
-    "ms": 303,
-    "error": "MCP error -32000: Connection closed"
    },
-   "right_after": {
-    "ms": 80,
-    "value": {
-     "began": true,
-     "in_place": false,
-     "ended": false
-    }
-   },
-   "later": {
+   "undo": {
     "ms": 83,
+    "value": [
+     {
+      "transparency": 0.5,
+      "model": true,
+      "first": true,
+      "next_undo": "Assistant 166",
+      "second": true
+     },
+     {
+      "transparency": 0,
+      "model": false,
+      "first": false,
+      "next_undo": "Assistant 164",
+      "second": false
+     },
+     {
+      "transparency": 0.5,
+      "model": false,
+      "first": false,
+      "next_undo": "Assistant 160",
+      "second": false
+     },
+     {
+      "transparency": 0.5,
+      "model": true,
+      "first": true,
+      "next_undo": "Assistant 166",
+      "second": true
+     }
+    ]
+   },
+   "other": {
+    "ms": 570,
     "value": {
+     "t": 86425.77456425
+    }
+   },
+   "landed_during_the_wait": false,
+   "count_later": {
+    "ms": 97,
+    "value": {
+     "ms": 15.74,
+     "heartbeats": 0,
+     "waited": false,
+     "ok": true,
+     "triangles": 4000
+    }
+   }
+  },
+  "add_refused": {
+   "nothing was prepared": {
+    "refused": "nothing was prepared",
+    "place_unchanged": true
+   },
+   "the name is taken": {
+    "refused": "the name is taken",
+    "place_unchanged": true
+   },
+   "a script was put in": {
+    "refused": "the prepared parts have changed",
+    "place_unchanged": true
+   },
+   "another mesh was put in": {
+    "refused": "the prepared mesh, color or size has changed",
+    "place_unchanged": true
+   }
+  },
+  "cut_off": {
+   "plain, client gives up": {
+    "call": {
+     "ms": 301,
+     "error": "MCP error -32001: Request timed out"
+    },
+    "right_after": {
+     "added": false,
      "began": true,
-     "in_place": true,
+     "in_place": false,
+     "prepared": false,
+     "ended": false
+    },
+    "later": {
+     "added": false,
+     "began": true,
+     "in_place": false,
+     "prepared": false,
+     "ended": false
+    }
+   },
+   "plain, server killed": {
+    "call": {
+     "ms": 302,
+     "error": "MCP error -32000: Connection closed"
+    },
+    "right_after": {
+     "added": false,
+     "began": true,
+     "in_place": false,
+     "prepared": false,
+     "ended": false
+    },
+    "later": {
+     "added": false,
+     "began": true,
+     "in_place": false,
+     "prepared": false,
      "ended": true
     }
+   },
+   "late, client gives up": {
+    "call": {
+     "ms": 301,
+     "error": "MCP error -32001: Request timed out"
+    },
+    "right_after": {
+     "added": false,
+     "began": true,
+     "in_place": false,
+     "prepared": false,
+     "ended": false
+    },
+    "later": {
+     "added": false,
+     "began": true,
+     "in_place": false,
+     "prepared": false,
+     "ended": false
+    }
+   },
+   "late, server killed": {
+    "call": {
+     "ms": 304,
+     "error": "MCP error -32000: Connection closed"
+    },
+    "right_after": {
+     "added": false,
+     "began": true,
+     "in_place": false,
+     "prepared": false,
+     "ended": false
+    },
+    "later": {
+     "added": false,
+     "began": true,
+     "in_place": true,
+     "prepared": false,
+     "ended": true
+    }
+   },
+   "prepare, client gives up": {
+    "call": {
+     "ms": 300,
+     "error": "MCP error -32001: Request timed out"
+    },
+    "right_after": {
+     "added": false,
+     "began": true,
+     "in_place": false,
+     "prepared": false,
+     "ended": false
+    },
+    "later": {
+     "added": false,
+     "began": true,
+     "in_place": false,
+     "prepared": false,
+     "ended": false
+    }
+   },
+   "prepare, server killed": {
+    "call": {
+     "ms": 304,
+     "error": "MCP error -32000: Connection closed"
+    },
+    "right_after": {
+     "added": false,
+     "began": true,
+     "in_place": false,
+     "prepared": false,
+     "ended": false
+    },
+    "later": {
+     "added": false,
+     "began": true,
+     "in_place": false,
+     "prepared": true,
+     "ended": true
+    }
+   }
+  },
+  "add_answer_lost": {
+   "call": {
+    "ms": 14,
+    "error": "MCP error -32000: Connection closed"
+   },
+   "later": {
+    "added": true,
+    "began": false,
+    "in_place": true,
+    "prepared": true,
+    "ended": false
    }
   }
  }

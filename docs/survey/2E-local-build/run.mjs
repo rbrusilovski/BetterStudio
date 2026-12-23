@@ -1,7 +1,10 @@
 // The 2E trial, step by step, in a real Studio that has a fixture copy open. Uploads and publishes nothing.
-//   node run.mjs <results folder> <copy name> [step ...]      steps: build limits waiting playtest precision reopen
+//   node run.mjs <results folder> <copy name> [step ...]
+//   steps: build limits redo waiting playtest precision reopen, and by-hand, which only runs when it is named
+// Exits with 1, and says why, when a call failed or an edit missed the moment it was meant to land in.
 // "reopen" saves the copy to its own local file, closes it and opens it again, so pass the file's path in COPY_PATH.
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 import { Studio, probe, report, sleep } from "./lib.mjs";
 import { sheet } from "./mesh-data.mjs";
 
@@ -14,7 +17,19 @@ const s = await Studio.open(copy);
 await s.guard();
 const shapes = probe("_ushapes.luau");
 const look = (name, model = "Edit") => s.luau(`${shapes}return lookAll("${name}")`, { model });
-const build = (name, y, model = "Edit") => s.luau(`${shapes}return buildAll("${name}", ${y})`, { model });
+const build = (name, y, model = "Edit", hold = false) => s.luau(`${shapes}return buildAll("${name}", ${y}, ${hold})`, { model });
+const LONG = 120_000; // Studio has no such limit itself: a slow PC should still finish and be timed.
+const problems = [];
+const wrong = (text) => problems.push(text);
+// Asks until the answer is good, for a slow PC.
+async function until(ask, good, ms = 60_000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const r = await ask();
+    if (good(r) || Date.now() > end) return r;
+    await sleep(500);
+  }
+}
 const FRONT = (y) => [[0, y + 2, 65], [0, y, -20]];
 
 const steps = {
@@ -28,9 +43,9 @@ const steps = {
   async limits() {
     const out = { meshes: {}, payload: {} };
     const cases = { "2,000 triangles": [2000], "20,000 triangles": [20000], "30,000 vertices": [10000, { shared: false }], "30,003 vertices": [10001, { shared: false }], "20,000 loose triangles": [20000, { shared: false }], "20,001 triangles": [20001], "60,001 vertices": [20000, { shared: false, extraVertices: 1 }] };
-    for (const [name, args] of Object.entries(cases)) out.meshes[name] = await s.luau(probe("2-limits.luau"), { data: sheet(...args) });
+    for (const [name, args] of Object.entries(cases)) out.meshes[name] = await s.luau(probe("2-limits.luau"), { data: sheet(...args), timeoutMs: LONG });
     for (const mb of [3, 12]) out.payload[`${mb} MB`] = await s.luau("return json({ length = #DATA })", { data: "A".repeat(mb * 1048576) });
-    // 16 MB got no answer on macOS. Its own connection, so a hang can't touch the other steps.
+    // 16 MB got no answer within 15 s on macOS. Its own connection, so a hang can't touch the other steps.
     const other = await Studio.open(copy);
     const r = await other.tool("execute_luau", { studio_id: other.id, datamodel_type: "Edit", code: `return #[====[${"A".repeat(16 * 1048576)}]====]` }, 15_000);
     out.payload["16 MB"] = { ms: Math.round(r.ms), value: r.text, error: r.error?.message };
@@ -39,48 +54,163 @@ const steps = {
     return out;
   },
 
+  // Prepared in one call, added in the next, then one undo and one redo: is everything back?
+  async redo() {
+    const out = { prepare: await build("Redo", 220, "Edit", true), add: await s.luau(`${shapes}return addHeld()`) };
+    out.before = await look("Redo");
+    out.undo_redo = await s.luau(`
+      local function there() return workspace:FindFirstChild("Redo") ~= nil end
+      local r = { before = there() }
+      ChangeHistoryService:Undo() r.after_undo = there()
+      ChangeHistoryService:Redo() r.after_redo = there()
+      return json(r)`);
+    out.after = await look("Redo");
+    out.same_after_redo = out.after.value !== undefined && JSON.stringify(out.before.value) === JSON.stringify(out.after.value);
+    out.picture = await s.picture(folder, "3-after-redo", "Edit", ...FRONT(220));
+    return out;
+  },
+
   async waiting() {
     const out = {};
     const data = sheet(4000);
-    for (const mode of ["early", "late", "prepare"])
-      for (const other of ["none", "ends first", "ends last"]) {
-        await s.luau(`for _, n in { "Waiting_early", "Waiting_late", "Waiting_prepare" } do local m = workspace:FindFirstChild(n) if m then m:Destroy() end end workspace.FixtureLab.RoundTrip.Transparency = 0 return json(true)`);
-        const building = s.luau(`local MODE = "${mode}"\n${probe("3-waiting.luau")}`, { data });
-        const row = {};
-        if (other !== "none") {
-          await sleep(300);
-          const edit = s.luau(`workspace.FixtureLab.RoundTrip.Transparency = 0.5 local t = os.clock() ${other === "ends last" ? "task.wait(2.5)" : ""} return json({ t = t })`);
-          if (other === "ends first") row.other = await edit;
-          else row.pending = edit;
-        }
-        row.build = await building;
-        if (mode === "prepare") row.commit = await s.luau(probe("3-commit.luau"));
-        row.undo = await s.luau(`local NAME, N = "Waiting_${mode}", 2\n${probe("3-undo-steps.luau")}`);
-        if (row.pending) row.other = await row.pending;
-        delete row.pending;
-        out[`${mode}, other edit: ${other}`] = row;
-      }
-    await s.luau("workspace.FixtureLab.RoundTrip.Transparency = 0 return json(true)");
-
-    // A build cut off 0.3 s in, while it waits: the client gives up (and says so to the server), or the server this
-    // script started is killed. "began" and "ended" are set by the build itself.
-    const state = `local m = workspace:FindFirstChild("Waiting_late") return json({ began = shared.began == true, ended = shared.ended == true, in_place = m ~= nil })`;
-    const cut = `shared.began = true local MODE = "late"\n${probe("3-waiting.luau").replace("return json(out)", "shared.ended = true return json(out)")}`;
-    for (const how of ["client gives up", "server killed"]) {
-      await s.luau(`shared.began, shared.ended = nil, nil local m = workspace:FindFirstChild("Waiting_late") if m then m:Destroy() end return json(true)`);
-      const other = await Studio.open(copy);
-      const call = other.luau(cut, { data, timeoutMs: how === "client gives up" ? 300 : 5000 });
-      if (how === "server killed") {
+    const clean = `for _, n in { "Waiting_early", "Waiting_late", "Waiting_prepare" } do local m = workspace:FindFirstChild(n) if m then m:Destroy() end end
+      workspace.FixtureLab.RoundTrip.Transparency = 0 shared.Trial2E, shared.began, shared.ended, shared.release = nil, nil, nil, nil return json(true)`;
+    // An edit by another agent. With `hold` its call stays open until the undo steps have been looked at.
+    const edit = (hold) =>
+      s.luau(`workspace.FixtureLab.RoundTrip.Transparency = 0.5 local t = os.clock() ${hold ? "while not shared.release and os.clock() - t < 25 do task.wait(0.05) end" : ""} return json({ t = t })`, { timeoutMs: LONG });
+    const add = () => s.luau(probe("3-add.luau"));
+    const undo = (mode) => s.luau(`local NAME, N = "Waiting_${mode}", 2\n${probe("3-undo-steps.luau")}`);
+    const cases = ["early", "late", "prepare"].flatMap((mode) => ["none", "ends first", "ends last"].map((other) => [mode, other]));
+    cases.push(["prepare", "starts between the calls, ends last"]);
+    for (const [mode, other] of cases) {
+      const name = `${mode}, other edit: ${other}`;
+      await s.luau(clean);
+      const building = s.luau(`local MODE = "${mode}"\n${probe("3-waiting.luau")}`, { data, timeoutMs: LONG });
+      const row = {};
+      let pending;
+      if (other.startsWith("ends")) {
         await sleep(300);
-        process.kill(other.conn.transport.pid, "SIGKILL");
+        pending = edit(other === "ends last");
       }
-      const row = { call: await call, right_after: await s.luau(state) };
-      await sleep(2500);
-      row.later = await s.luau(state);
-      await other.close();
-      out[`late build, ${how}`] = row;
+      row.build = await building;
+      if (other.startsWith("starts")) {
+        pending = edit(true);
+        await sleep(300);
+      }
+      if (other === "ends first") await pending;
+      if (mode === "prepare") {
+        row.add = await add();
+        if (row.add.value?.whole.waited !== false || !row.add.value.read_back) wrong(`${name}: the add waited or was refused`);
+      }
+      row.undo = await undo(mode);
+      await s.luau("shared.release = true return json(true)");
+      if (pending) {
+        row.other = await pending;
+        const [from, to, t] = [row.build.value?.start.t, row.build.value?.after_wait.t, row.other.value?.t];
+        row.landed_during_the_wait = t > from && t < to;
+        if (other.startsWith("ends") && !row.landed_during_the_wait) wrong(`${name}: the other edit missed the wait, so this row says nothing`);
+      }
+      // A later count of the model that was added. It may wait and changes nothing.
+      if (mode === "prepare")
+        row.count_later = await s.luau(`local m = workspace.Waiting_prepare.Second.MeshContent local info, back = timed(function() return AssetService:CreateEditableMeshAsync(m) end) info.triangles = back and #back:GetFaces() return json(info)`);
+      out[name] = row;
     }
-    await s.luau(`shared.began, shared.ended, shared.Trial2E = nil, nil, nil return json(true)`);
+
+    // What makes the add stop, and is the place unchanged then?
+    const count = `local n = #workspace:GetDescendants()`;
+    const spoil = {
+      "nothing was prepared": "shared.Trial2E = nil",
+      "the name is taken": `local f = Instance.new("Folder") f.Name = "Waiting_prepare" f.Parent = workspace`,
+      "a script was put in": `Instance.new("Script").Parent = shared.Trial2E.model.Second`,
+      // A copy of the same mesh: same size and triangle count, so only the content itself can tell.
+      "another mesh was put in": `local k = shared.Trial2E local e = AssetService:CreateEditableMeshAsync(k.mesh) local r, c = AssetService:CreateDataModelContentAsync(Content.fromObject(e)) local p = AssetService:CreateMeshPartAsync(c, { CollisionFidelity = Enum.CollisionFidelity.Box }) p.Name = "Second" p.Size = k.size p.TextureContent = k.color k.model.Second:Destroy() p.Parent = k.model`,
+    };
+    out.add_refused = {};
+    for (const [why, code] of Object.entries(spoil)) {
+      await s.luau(clean);
+      await s.luau(`local MODE = "prepare"\n${probe("3-waiting.luau")}`, { data: sheet(200), timeoutMs: LONG });
+      await s.luau(`${code} return json(true)`);
+      const before = (await s.luau(`${count} return json(n)`)).value;
+      const answer = (await add()).value;
+      out.add_refused[why] = { refused: answer?.refused, place_unchanged: before === (await s.luau(`${count} return json(n)`)).value };
+      if (!answer?.refused || !out.add_refused[why].place_unchanged) wrong(`add with "${why}" wasn't refused cleanly`);
+    }
+
+    // Calls cut off while they wait: the client gives up (and says so to the server), or the server this script
+    // started is killed. "began" and "ended" are set by the call itself. "plain" only waits a second.
+    const state = `local k = shared.Trial2E return json({ began = shared.began == true, ended = shared.ended == true, in_place = workspace:FindFirstChild("Waiting_late") ~= nil or workspace:FindFirstChild("Waiting_prepare") ~= nil, prepared = k ~= nil, added = k ~= nil and k.added == true })`;
+    const body = (mode) =>
+      mode === "plain" ? "shared.began = true task.wait(1) shared.ended = true return json(true)"
+      : `shared.began = true local MODE = "${mode}"\n${probe("3-waiting.luau").replace("return json(out)", "shared.ended = true return json(out)")}`;
+    out.cut_off = {};
+    for (const mode of ["plain", "late", "prepare"])
+      for (const how of ["client gives up", "server killed"]) {
+        await s.luau(clean);
+        const other = await Studio.open(copy);
+        const call = other.luau(body(mode), { data, timeoutMs: how === "client gives up" ? 300 : LONG });
+        if (how === "server killed") {
+          await sleep(300);
+          process.kill(other.conn.transport.pid, "SIGKILL");
+        }
+        const row = { call: await call, right_after: (await s.luau(state)).value };
+        if (!row.right_after?.began || row.right_after.ended) wrong(`${mode}, ${how}: it wasn't cut off during the wait, so this row says nothing`);
+        await sleep(4000);
+        row.later = (await s.luau(state)).value;
+        await other.close();
+        out.cut_off[`${mode}, ${how}`] = row;
+      }
+
+    // The add's own answer is lost: its server is killed right after it is sent. What prepare kept says whether it ran.
+    await s.luau(clean);
+    await s.luau(`local MODE = "prepare"\n${probe("3-waiting.luau")}`, { data: sheet(200), timeoutMs: LONG });
+    const lost = await Studio.open(copy);
+    const call = lost.luau(probe("3-add.luau"));
+    await sleep(10);
+    process.kill(lost.conn.transport.pid, "SIGKILL");
+    out.add_answer_lost = { call: await call };
+    await sleep(1000);
+    out.add_answer_lost.later = (await s.luau(state)).value;
+    await lost.close();
+    await s.luau(clean);
+    return out;
+  },
+
+  // A person's edit during a 20,000-triangle build, then Undo and Redo from Studio's menu. Say where the keys are
+  // pressed and by whom in the pull request. On a fast PC the wait is about 14 s.
+  async "by-hand"() {
+    const out = {};
+    const data = sheet(20000, { shared: false });
+    const copies = `local n = 0 for _, x in workspace.FixtureLab:GetChildren() do if x.Name == "Awkward" then n += 1 end end`;
+    for (const mode of ["early", "late", "prepare"]) {
+      await s.luau(`for _, n in { "Waiting_early", "Waiting_late", "Waiting_prepare" } do local m = workspace:FindFirstChild(n) if m then m:Destroy() end end
+        for i, x in workspace.FixtureLab:GetChildren() do if x.Name == "Awkward" and x ~= workspace.FixtureLab.Awkward then x:Destroy() end end
+        game:GetService("Selection"):Set({ workspace.FixtureLab.Awkward }) shared.Hand = {}
+        shared.HandSeen = workspace.FixtureLab.ChildAdded:Connect(function(x) table.insert(shared.Hand, { name = x.Name, t = os.clock() }) end) return json(true)`);
+      console.log(`${mode}: press Edit > Duplicate in Studio now, once`);
+      const row = { build: await s.luau(`local MODE = "${mode}"\n${probe("3-waiting.luau")}`, { data, timeoutMs: LONG }) };
+      if (mode === "prepare") row.add = await s.luau(probe("3-add.luau"));
+      row.by_hand = (await s.luau("shared.HandSeen:Disconnect() return json(shared.Hand)")).value;
+      const [from, to] = [row.build.value?.start.t, row.build.value?.after_wait.t];
+      row.landed_during_the_wait = row.by_hand?.length === 1 && row.by_hand[0].t > from && row.by_hand[0].t < to;
+      if (!row.landed_during_the_wait) wrong(`by hand, ${mode}: Duplicate wasn't pressed once during the wait, so this row says nothing`);
+      row.undo_from_newest = await s.luau(`
+        local function look() ${copies} local can, step = ChangeHistoryService:GetCanUndo() return { copies_of_Awkward = n, model_there = workspace:FindFirstChild("Waiting_${mode}") ~= nil, next_undo = can and step or false } end
+        local r = { look() } for _ = 1, 3 do if ChangeHistoryService:GetCanUndo() then ChangeHistoryService:Undo() end table.insert(r, look()) end
+        for _ = 1, 3 do ChangeHistoryService:Redo() end return json(r)`);
+      out[mode] = row;
+    }
+    // Menu undo and redo of a prepared build. The events are watched, because any call in between empties Redo.
+    await build("Menu", 260, "Edit", true);
+    await s.luau(`${shapes}return addHeld()`);
+    const before = await look("Menu");
+    await s.luau(`shared.Hand = {} local function on(what) return function(step) table.insert(shared.Hand, { what = what, step = step, model_there = workspace:FindFirstChild("Menu") ~= nil }) end end
+      shared.HandSeen = { ChangeHistoryService.OnUndo:Connect(on("undo")), ChangeHistoryService.OnRedo:Connect(on("redo")) } return json(true)`);
+    console.log("menu: press Edit > Undo and then Edit > Redo in Studio now, once each, within 30 s");
+    await sleep(30_000);
+    out.menu = { events: (await s.luau("for _, c in shared.HandSeen do c:Disconnect() end return json(shared.Hand)")).value };
+    const after = await look("Menu");
+    out.menu.same_after_redo = after.value !== undefined && JSON.stringify(before.value) === JSON.stringify(after.value);
+    if (out.menu.events?.length !== 2) wrong("by hand, menu: Undo and Redo weren't pressed once each");
     return out;
   },
 
@@ -89,6 +219,7 @@ const steps = {
     out.picture_edit = await s.picture(folder, "4-edit", "Edit", ...FRONT(100));
     out.start = (await s.play(true)).text;
     try {
+      for (const model of ["Server", "Client"]) await until(() => s.luau("return json(#workspace:GetChildren())", { model, quiet: true, timeoutMs: 5000 }), (r) => r.value > 0);
       await sleep(3000);
       for (const model of ["Server", "Client"]) out[`built before, ${model}`] = await look("Kept", model);
       out.picture_before = await s.picture(folder, "4-playtest-built-before", "Client", ...FRONT(100));
@@ -98,11 +229,15 @@ const steps = {
       out.picture_server = await s.picture(folder, "4-playtest-built-by-server", "Client", ...FRONT(140));
       out.client_build = await build("ByClient", 180, "Client");
       out["built by the client, Client"] = await look("ByClient", "Client");
+      await sleep(1000);
+      out.picture_client = await s.picture(folder, "4-playtest-built-by-client", "Client", ...FRONT(180));
       out["built by the client, Server"] = await look("ByClient", "Server");
     } finally {
       out.stop = (await s.play(false)).text;
     }
-    await sleep(1500);
+    // A call sent too soon after the stop is never answered.
+    await sleep(3000);
+    await until(() => s.luau("return json(true)", { quiet: true, timeoutMs: 5000 }), (r) => r.value === true);
     out.edit_after = await look("Kept");
     return out;
   },
@@ -112,23 +247,36 @@ const steps = {
   },
 
   async reopen() {
-    const path = process.env.COPY_PATH;
-    if (!path || !existsSync(path)) throw new Error("set COPY_PATH to the open copy's file");
+    // Checked first, so no other file is ever read or opened.
+    const path = process.env.COPY_PATH ?? "";
+    if (basename(path) !== `${copy}.rbxlx`) throw new Error(`set COPY_PATH to the full path of ${copy}.rbxlx`);
+    if (!readFileSync(path, "utf8").includes("BetterStudioFixture")) throw new Error("COPY_PATH isn't a copy of the fixture place");
     const out = { build: await build("Kept", 100), before: await look("Kept") };
     out.save = await s.save();
-    const file = readFileSync(path, "utf8");
-    // Every MeshPart in the copy is one of this trial's: the fixture has none.
-    const saved = [...file.matchAll(/<Content name="MeshContent">\s*(.*?)\s*<\/Content>/gs)].map((m) => m[1]);
-    out.file = { mesh_parts: saved.length, mesh_content_saved_as: [...new Set(saved)] };
-    out.close = (await s.tool("close_place", { studio_id: s.id }, 70_000)).text;
-    await sleep(2000);
-    // Only a window with nothing open can take it, so somebody's own place is never touched.
-    const start = (await s.list()).find((x) => x.name === null);
-    if (!start) throw new Error("no Studio window is at the start page: open the copy by hand");
-    // Only whether it opened: the full answer names this window's id.
-    out.opened = /"opened":\s*true/.test((await s.tool("open_place", { studio_id: start.id, file_path: path })).text ?? "");
+    // Every mesh part and SurfaceAppearance in the copy is one of this trial's: the fixture has none.
+    const saved = {};
+    for (const [, name, value] of readFileSync(path, "utf8").matchAll(/<Content name="(MeshContent|TextureContent|\w+Map(?:Content)?|EmissiveMask\w*)">\s*(.*?)\s*<\/Content>/gs)) {
+      const row = (saved[name] ??= { times: 0, saved_as: [] });
+      row.times += 1;
+      if (!row.saved_as.includes(value)) row.saved_as.push(value.slice(0, 80));
+    }
+    out.file = saved;
+    out.closed = /"closed":\s*true/.test((await s.tool("close_place", { studio_id: s.id }, 70_000)).text ?? "");
+    // The window's id can change some seconds after the close, so list again until an open works. Only a window with
+    // nothing open can take it, so somebody's own place is never touched.
+    out.opened = await until(async () => {
+      const windows = await s.list();
+      if (windows.some((x) => x.name === `${copy}.rbxlx`)) return true;
+      const start = windows.find((x) => x.name === null);
+      return start !== undefined && /"opened":\s*true/.test((await s.tool("open_place", { studio_id: start.id, file_path: path })).text ?? "");
+    }, Boolean);
+    if (!out.opened) {
+      wrong("reopen: the copy didn't open again. Open it by hand and look at Kept");
+      return out;
+    }
     await sleep(3000);
     await s.find();
+    await until(() => s.luau("return json(true)", { quiet: true, timeoutMs: 5000 }), (r) => r.value === true);
     await s.guard();
     out.after = await look("Kept");
     out.picture = await s.picture(folder, "6-reopened", "Edit", ...FRONT(100));
@@ -136,11 +284,21 @@ const steps = {
   },
 };
 
-for (const name of picked.length ? picked : Object.keys(steps)) {
+const all = Object.keys(steps).filter((name) => name !== "by-hand");
+for (const name of picked.length ? picked : all) {
+  if (!steps[name]) throw new Error(`no step is called ${name}`);
   const t = Date.now();
   const about = (await s.luau(`return json({ studio = version(), place = game.Name })`)).value;
-  const result = await steps[name]();
-  report(folder, `${name}.json`, { step: name, ...about, os: process.platform, date: new Date().toISOString(), result });
-  console.log(`${name}: ${Math.round((Date.now() - t) / 1000)} s`);
+  s.failures.length = problems.length = 0;
+  let result;
+  try {
+    result = await steps[name]();
+  } catch (e) {
+    wrong(`the step stopped: ${e.message}`);
+  }
+  for (const f of s.failures) wrong(`a call failed: ${f}`);
+  report(folder, `${name}.json`, { step: name, ...about, os: process.platform, date: new Date().toISOString(), problems: [...problems], result });
+  console.log(`${name}: ${Math.round((Date.now() - t) / 1000)} s${problems.length ? `, WITH PROBLEMS\n  ${problems.join("\n  ")}` : ""}`);
+  if (problems.length) process.exitCode = 1;
 }
 await s.close();

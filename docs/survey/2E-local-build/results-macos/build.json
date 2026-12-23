@@ -3,14 +3,15 @@
  "place": "fixture-run-2e.rbxlx",
  "studio": "0.751.0.7511598",
  "os": "darwin",
- "date": "2026-12-23T03:57:58.914Z",
+ "date": "2026-12-23T04:39:06.460Z",
+ "problems": [],
  "result": {
   "probe": {
-   "ms": 2000,
+   "ms": 1997,
    "value": {
     "textures": {
      "Nothing": {
-      "ms": 0.76,
+      "ms": 1.73,
       "heartbeats": 0,
       "waited": false,
       "error": "AssetService:CreateSurfaceAppearance: No Content Maps provided",
@@ -24,7 +25,7 @@
       "EmissiveMask": "Object:same image",
       "MetalnessMap": "None",
       "heartbeats": 0,
-      "ms": 0.09,
+      "ms": 0.08,
       "ColorMap": "None"
      },
      "OnlyMetalness": {
@@ -35,7 +36,7 @@
       "EmissiveMask": "None",
       "MetalnessMap": "Object:same image",
       "heartbeats": 0,
-      "ms": 0.13,
+      "ms": 0.19,
       "ColorMap": "None"
      },
      "OnlyRoughness": {
@@ -46,7 +47,7 @@
       "EmissiveMask": "None",
       "MetalnessMap": "None",
       "heartbeats": 0,
-      "ms": 0.11,
+      "ms": 0.08,
       "ColorMap": "None"
      },
      "OnlyColor": {
@@ -57,7 +58,7 @@
       "EmissiveMask": "None",
       "MetalnessMap": "None",
       "heartbeats": 0,
-      "ms": 0.08,
+      "ms": 0.19,
       "ColorMap": "Object:same image"
      },
      "OnlyNormal": {
@@ -68,7 +69,7 @@
       "EmissiveMask": "None",
       "MetalnessMap": "None",
       "heartbeats": 0,
-      "ms": 0.05,
+      "ms": 0.11,
       "ColorMap": "None"
      },
      "All": {
@@ -79,7 +80,7 @@
       "EmissiveMask": "None",
       "MetalnessMap": "Object:same image",
       "heartbeats": 0,
-      "ms": 0.11,
+      "ms": 0.31,
       "ColorMap": "Object:same image"
      },
      "Metal": {
@@ -90,7 +91,7 @@
       "EmissiveMask": "None",
       "MetalnessMap": "Object:same image",
       "heartbeats": 0,
-      "ms": 0.11,
+      "ms": 0.09,
       "ColorMap": "Object"
      }
     },
@@ -100,7 +101,7 @@
       "ok": true,
       "heartbeats": 0,
       "waited": false,
-      "ms": 0.23
+      "ms": 0.13
      }
     },
     "running": false,
@@ -319,7 +320,7 @@
       "waited": true,
       "upright_hit_y": 4,
       "mesh_id": "",
-      "ms": 16.6,
+      "ms": 16.26,
       "heartbeats": 1,
       "mesh_size": [
        6,
@@ -341,7 +342,7 @@
       "waited": true,
       "upright_hit_y": 4,
       "mesh_id": "",
-      "ms": 16.45,
+      "ms": 15.95,
       "heartbeats": 1,
       "mesh_size": [
        6,
@@ -363,7 +364,7 @@
       "waited": false,
       "upright_hit_y": 4,
       "mesh_id": "",
-      "ms": 12.44,
+      "ms": 12.98,
       "heartbeats": 0,
       "mesh_size": [
        6,
@@ -385,7 +386,7 @@
       "waited": false,
       "upright_hit_y": 4,
       "mesh_id": "",
-      "ms": 0.31,
+      "ms": 0.59,
       "heartbeats": 0,
       "mesh_size": [
        6,

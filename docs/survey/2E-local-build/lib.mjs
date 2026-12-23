@@ -17,6 +17,7 @@ export class Studio {
   static async open(copy) {
     const s = new Studio();
     s.copy = copy;
+    s.failures = []; // every Luau call that failed: run.mjs reports them and exits with 1
     s.conn = await connect();
     await s.find();
     return s;
@@ -43,11 +44,15 @@ export class Studio {
     throw new Error(`no Studio window has ${this.copy}.rbxlx open`);
   }
   // Runs Luau (with the shared guard in front) and returns { ms, value } or { ms, error }.
-  async luau(code, { model = "Edit", data = null, timeoutMs } = {}) {
+  async luau(code, { model = "Edit", data = null, timeoutMs, quiet = false } = {}) {
     const params = data === null ? "" : `local DATA = [====[${data}]====]\n`;
     const r = await this.tool("execute_luau", { studio_id: this.id, datamodel_type: model, code: COMMON + params + code }, timeoutMs);
     const ms = Math.round(r.ms);
-    if (!r.ok) return { ms, error: r.text ?? r.error?.message };
+    if (!r.ok) {
+      const error = r.text ?? r.error?.message;
+      if (!quiet) this.failures.push(error);
+      return { ms, error };
+    }
     try {
       return { ms, value: JSON.parse(r.text) };
     } catch {
@@ -72,16 +77,27 @@ export class Studio {
     writeFileSync(join(HERE, folder, file), Buffer.from(img.data, "base64"));
     return file;
   }
+  // Only the status: the full answer names the file's folder, which on Windows holds the person's name.
   async save() {
     await this.guard();
-    return (await this.tool("save_place", { studio_id: this.id })).text;
+    const text = (await this.tool("save_place", { studio_id: this.id })).text ?? "";
+    return /"status":\s*"(\w+)"/.exec(text)?.[1] ?? "no status in the answer";
   }
   async close() {
     await this.conn.close();
   }
 }
 
+// Results go to a public repo, and a path can hold a person's name. So every absolute path in them is blanked,
+// spaces included: from the drive or root up to a quote, a line break or the end.
+const PATHS = /(?:\b[A-Za-z]:[\\/]|\\\\|(?<![\w.])\/(?:Users|home|root|tmp|private|var|Volumes|Applications)\b)[^"'\r\n]*/g;
+export const scrub = (v) =>
+  typeof v === "string" ? v.replace(PATHS, "<path>")
+  : Array.isArray(v) ? v.map(scrub)
+  : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrub(x)]))
+  : v;
+
 export function report(folder, name, data) {
   mkdirSync(join(HERE, folder), { recursive: true });
-  writeFileSync(join(HERE, folder, name), JSON.stringify(data, null, 1) + "\n");
+  writeFileSync(join(HERE, folder, name), JSON.stringify(scrub(data), null, 1) + "\n");
 }

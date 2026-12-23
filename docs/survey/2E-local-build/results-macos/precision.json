@@ -3,9 +3,10 @@
  "place": "fixture-run-2e.rbxlx",
  "studio": "0.751.0.7511598",
  "os": "darwin",
- "date": "2026-12-23T03:54:57.721Z",
+ "date": "2026-12-23T04:35:24.902Z",
+ "problems": [],
  "result": {
-  "ms": 233,
+  "ms": 232,
   "value": {
    "vertices": [
     {

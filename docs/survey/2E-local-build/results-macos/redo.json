@@ -1,0 +1,365 @@
+{
+ "step": "redo",
+ "place": "fixture-run-2e.rbxlx",
+ "studio": "0.751.0.7511598",
+ "os": "darwin",
+ "date": "2026-12-23T04:33:04.273Z",
+ "problems": [],
+ "result": {
+  "prepare": {
+   "ms": 401,
+   "value": {
+    "built": "Redo"
+   }
+  },
+  "add": {
+   "ms": 83,
+   "value": {
+    "ok": true,
+    "heartbeats": 0,
+    "waited": false,
+    "ms": 4.24
+   }
+  },
+  "before": {
+   "ms": 266,
+   "value": {
+    "color": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      4,
+      220,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Box": {
+     "gap_y": 2,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      8,
+      220,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Box",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Default": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      0,
+      220,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Default",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "running": false,
+    "both": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "ColorMap": "Object 220,40,40",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      12,
+      220,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Hull": {
+     "gap_y": 2,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      -8,
+      220,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Hull",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "editable": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "ColorMap": "Object 220,40,40",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "triangles": 36,
+     "position": [
+      -12,
+      220,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "Object",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "client": true,
+    "content": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "ColorMap": "Object 220,40,40",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "triangles": 36,
+     "position": [
+      -4,
+      220,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "server": true
+   }
+  },
+  "undo_redo": {
+   "ms": 95,
+   "value": {
+    "before": true,
+    "after_redo": true,
+    "after_undo": false
+   }
+  },
+  "after": {
+   "ms": 289,
+   "value": {
+    "color": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      4,
+      220,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Box": {
+     "gap_y": 2,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      8,
+      220,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Box",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Default": {
+     "gap_y": -1,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      0,
+      220,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Default",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "running": false,
+    "both": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "ColorMap": "Object 220,40,40",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      12,
+      220,
+      -20
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "Hull": {
+     "gap_y": 2,
+     "surface": false,
+     "class": "MeshPart",
+     "upright_y": 2,
+     "texture_pixel": "Opaque 220,40,40",
+     "triangles": 36,
+     "position": [
+      -8,
+      220,
+      90
+     ],
+     "texture": "Opaque",
+     "mesh": "Opaque",
+     "fidelity": "Hull",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "editable": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "ColorMap": "Object 220,40,40",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "triangles": 36,
+     "position": [
+      -12,
+      220,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "Object",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "client": true,
+    "content": {
+     "gap_y": -1,
+     "surface": true,
+     "RoughnessMap": "Object 60,60,60",
+     "ColorMap": "Object 220,40,40",
+     "class": "MeshPart",
+     "upright_y": 2,
+     "NormalMap": "Object 128,128,255",
+     "MetalnessMap": "Object 200,200,200",
+     "triangles": 36,
+     "position": [
+      -4,
+      220,
+      -20
+     ],
+     "texture": "None",
+     "mesh": "Opaque",
+     "fidelity": "PreciseConvexDecomposition",
+     "size": [
+      6,
+      4,
+      2
+     ]
+    },
+    "server": true
+   }
+  },
+  "same_after_redo": true,
+  "picture": "3-after-redo.jpg"
+ }
+}
