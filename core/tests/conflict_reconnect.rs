@@ -29,38 +29,15 @@ use betterstudio_protocol::{
     Revision, Status,
 };
 use serde_json::{Value, json};
-use support::harness::{Harness, LOGIC_SOURCE, Options, ROUND_TRIP, SCRIPT, SCRIPT_STUDIO, STUDIO};
+use support::harness::{
+    Harness, LOGIC_SOURCE, ROUND_TRIP, SCRIPT, SCRIPT_STUDIO, STUDIO, scripts, world,
+};
 
 /// What the write template's line in the fake's log looks like.
 const LUAU_WRITE: &str = "luau set_properties";
 /// What the fake's person types at the top of a script (`studio_edit`).
 const PERSON_LINE: &str = "-- edited in Studio by a person";
 const BASEPLATE: &str = "Workspace.Baseplate";
-
-/// A harness on the fake in `scenario` with a world file, and the timings the adapter's own
-/// recovery tests use.
-fn world(scenario: &str) -> Harness {
-    Harness::with(Options {
-        scenario,
-        world: true,
-        configure: |config| {
-            config.call_timeout = Duration::from_secs(5);
-            config.recovery_budget = Duration::from_secs(10);
-            config.second_readback_after = Duration::from_millis(100);
-            config.settle_after = Duration::from_millis(300);
-        },
-        ..Options::default()
-    })
-}
-
-/// A harness whose fake has the sync tool on for [`SCRIPT`], which holds the fixture's source.
-fn scripts(scenario: &str) -> Harness {
-    Harness::with(Options {
-        scenario,
-        sync: true,
-        ..Options::default()
-    })
-}
 
 fn read(h: &Harness, path: &str) -> OperationResult {
     h.run("studio.read", json!({ "studio_id": STUDIO, "path": path }))
