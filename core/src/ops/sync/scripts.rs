@@ -296,9 +296,12 @@ impl Readback {
     }
 
     /// Reads the script at `studio_path` in `studio_id`: one `inspect_instance`, one
-    /// `search_game_tree` and one `script_read`, no Luau (0009 rules 7 and 11).
+    /// `search_game_tree` and one `script_read`, no Luau (0009 rules 7 and 11). A daemon that is
+    /// stopping ends it in time for the caller to be answered.
     pub fn read(host: &StudioHost, studio_id: &str, studio_path: &str) -> Self {
-        let read = match host.run(host.adapter().read_script_source(studio_id, studio_path)) {
+        let adapter = host.adapter();
+        let read = adapter.read_script_source(studio_id, studio_path);
+        let read = match host.run(adapter.read_before_the_daemon_stops(studio_id, read)) {
             Ok(read) => read,
             Err(err) => return Readback::Failed(err),
         };

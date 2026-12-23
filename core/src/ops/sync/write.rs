@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::memory::{Prior, Seen, Written};
-use super::scripts::{Readback, behind, code_name, read_relative};
+use super::scripts::{Readback, behind, code_name, details_str, read_relative};
 use crate::evidence::EvidenceDraft;
 use crate::ops::studio::StudioHost;
 use crate::permissions::FILE_KIND;
@@ -269,6 +269,8 @@ impl SyncWriteScript {
         let mut warnings = Vec::new();
         let pending = memory.pending_write(project_id, &path);
         let mut seen: Option<Prior> = None;
+        // Why Studio's copy couldn't be checked, when the write goes on without that.
+        let mut unchecked: Option<OperationError> = None;
         let (studio_checked, still_behind) =
             match (&input.studio_id, &input.expected_studio_revision) {
                 (None, Some(_)) => {
@@ -340,6 +342,7 @@ impl SyncWriteScript {
                             }));
                         }
                         Readback::Failed(err) => {
+                            unchecked = Some(err.clone());
                             warnings.push(Warning {
                         message: format!(
                             "Studio wasn't checked before the write ({}: {}); only the file's \
@@ -367,6 +370,26 @@ impl SyncWriteScript {
             let mut outcome = report.outcome(ChangeState::Planned, None, None, studio_checked);
             outcome.warnings = warnings;
             return Ok(outcome);
+        }
+
+        // A stopping daemon can't look at Studio again, so a write it couldn't check there isn't
+        // made: it could undo a person's edit. One that was checked finishes (decision 0006 rule 5).
+        if let Some(why) = unchecked
+            && ctx.daemon().shutdown().is_requested()
+        {
+            return Ok(report.studio_unread(OperationError {
+                code: ErrorCode::CapabilityUnavailable,
+                message: format!(
+                    "nothing was written: Studio's copy of the script couldn't be checked ({}: \
+                     {}), and the daemon is stopping, so it can't look again; start the daemon \
+                     again, check the file (sync.check), then send it again",
+                    code_name(why.code),
+                    why.message
+                ),
+                resource: Some(resource.clone()),
+                details: Some(json!({ "reason": errors::DAEMON_STOPPING })),
+                retriable: true,
+            }));
         }
 
         // Step 5: the write, still in the file's turn.
@@ -498,6 +521,23 @@ impl SyncWriteScript {
                 // and the wait goes on (decision 0010 rule 15). A Studio reply, such as its
                 // `studio_id` answering "not connected" (the place closed), ends it.
                 Readback::Failed(err) if errors::connection_broke(&err) => {}
+                // The daemon is stopping and had no more time for this read.
+                Readback::Failed(err)
+                    if details_str(&err, "reason") == Some(errors::DAEMON_STOPPING) =>
+                {
+                    if let Some(err) = replaced_since(roots, &report, &after) {
+                        break Waited::Replaced(err, text_when_replaced(reached, true));
+                    }
+                    let error = OperationError {
+                        message: "the file is written, but the daemon is stopping, so it no \
+                                  longer waits for Studio to get it; start the daemon again, \
+                                  then run sync.check"
+                            .to_string(),
+                        resource: Some(resource.clone()),
+                        ..err
+                    };
+                    break Waited::Stopped(error, reached);
+                }
                 Readback::Failed(err) => break Waited::Unreadable(err),
             }
             if started >= deadline {
@@ -525,6 +565,7 @@ impl SyncWriteScript {
 
         // The evidence of a wait that didn't end with Studio's copy matching.
         let unmatched = waited_check(&stop, &after, seen.as_ref(), wait);
+        let stopped = matches!(stop, Waited::Stopped(..));
         let mut outcome = match stop {
             Waited::Synced(source) => {
                 memory.clear_write(project_id, &path, &after);
@@ -568,8 +609,9 @@ impl SyncWriteScript {
             Waited::Differs(err)
             | Waited::TimedOut(err)
             | Waited::Unreachable(err)
+            | Waited::Stopped(err, _)
             | Waited::Unreadable(err) => {
-                let reason = if err.code == ErrorCode::Timeout {
+                let reason = if stopped || err.code == ErrorCode::Timeout {
                     "not_synced_yet".to_string()
                 } else {
                     code_name(err.code)
@@ -610,6 +652,9 @@ enum Waited {
     /// The time ran out and no read of Studio got an answer: every one ended with its
     /// connection broken. The operation's error is the same as [`Waited::TimedOut`]'s.
     Unreachable(OperationError),
+    /// The daemon was stopping, and its time ran out before Studio had the new text; with whether
+    /// any read of Studio got an answer.
+    Stopped(OperationError, bool),
     /// Studio couldn't be read.
     Unreadable(OperationError),
 }
@@ -859,6 +904,12 @@ fn waited_check(
             &format!(
                 "Studio couldn't be read: every read in {wait} s ended with its connection broken"
             ),
+        ),
+        Waited::Stopped(_, reached) => text_check(
+            text_when_replaced(*reached, true),
+            file,
+            seen,
+            "the daemon was stopping, so BetterStudio no longer waited for Studio to get this text",
         ),
         Waited::Unreadable(err) => text_check(
             EvidenceResult::Blocked,
