@@ -10,7 +10,7 @@ use betterstudio_adapter_studio::{StudioAdapter, StudioTool};
 use betterstudio_protocol::{ErrorCode, OperationError, digest::sha256_hex};
 use betterstudio_toolkit::rig::{FaultKind, JointType, Rig};
 
-use crate::support::{LogDir, STUDIO, adapter, adapter_with_timeout};
+use crate::support::{LogDir, STUDIO, adapter, adapter_with_timeout, patient_adapter};
 
 const CRANE: &str = "Workspace.BetterStudioTestRigs.クレーン v1.2";
 
@@ -27,14 +27,16 @@ async fn read(a: &StudioAdapter, path: &str) -> Result<(RigRead, Rig), Operation
     Ok((read, rig))
 }
 
+/// The error's reason, or "" for one without, such as a call that ran out of time.
 fn reason(err: &OperationError) -> &str {
-    err.details.as_ref().unwrap()["reason"].as_str().unwrap()
+    let details = err.details.as_ref();
+    details.and_then(|d| d["reason"].as_str()).unwrap_or("")
 }
 
 #[tokio::test]
 async fn a_rig_is_read_in_one_call_and_named_with_its_place() {
     let log = LogDir::new();
-    let a = adapter("cloud", &log);
+    let a = patient_adapter("cloud", &log);
     let (crane, rig) = read(&a, CRANE).await.unwrap();
     assert_eq!(crane.path, CRANE);
     assert_eq!(crane.class_name, "Model");
@@ -59,7 +61,7 @@ async fn a_rig_is_read_in_one_call_and_named_with_its_place() {
 #[tokio::test]
 async fn a_playtest_doesnt_change_which_place_is_read_and_is_said() {
     let log = LogDir::new();
-    let a = adapter("playtest=already", &log);
+    let a = patient_adapter("playtest=already", &log);
     let (crane, rig) = read(&a, CRANE).await.unwrap();
     assert!(crane.in_playtest && rig.is_rig);
     a.shutdown().await;
@@ -86,7 +88,7 @@ async fn what_it_cant_read_is_refused_or_fails_with_its_reason() {
         ),
     ] {
         let log = LogDir::new();
-        let a = adapter(scenario, &log);
+        let a = patient_adapter(scenario, &log);
         let err = read(&a, path).await.expect_err(scenario);
         assert_eq!((err.code, reason(&err)), (code, why), "{scenario}: {err:?}");
         // The place's and Studio's words are data: never in the message.
@@ -140,7 +142,7 @@ async fn a_read_cancelled_while_its_server_starts_warns_of_it() {
     linger(connection(&a), Duration::from_secs(4));
     let started = || log.count("initialize") == 1;
     let err = a.inspect_rig(&at(CRANE), &started).await.unwrap_err();
-    assert_eq!(reason(&err), "inspect_stopped");
+    assert_eq!(reason(&err), "inspect_stopped", "{err:?}");
     assert_eq!(a.servers_slow_to_exit(), [log.pids()[0]]);
     a.shutdown().await;
 }
@@ -159,7 +161,7 @@ async fn a_read_cancelled_while_its_server_exits_warns_of_it() {
             && lost.get_or_init(Instant::now).elapsed() > Duration::from_millis(200)
     };
     let err = a.inspect_rig(&at(CRANE), &stopped).await.unwrap_err();
-    assert_eq!(reason(&err), "inspect_stopped");
+    assert_eq!(reason(&err), "inspect_stopped", "{err:?}");
     assert_eq!(a.servers_slow_to_exit(), [log.pids()[0]]);
     a.shutdown().await;
 }

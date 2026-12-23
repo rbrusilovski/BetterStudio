@@ -174,14 +174,31 @@ pub fn adapter_with_timeout(
     log: &LogDir,
     call_timeout: std::time::Duration,
 ) -> betterstudio_adapter_studio::StudioAdapter {
+    let init_timeout = std::time::Duration::from_secs(5);
+    adapter_with_timeouts(scenario, log, call_timeout, init_timeout)
+}
+
+fn adapter_with_timeouts(
+    scenario: &str,
+    log: &LogDir,
+    call_timeout: std::time::Duration,
+    init_timeout: std::time::Duration,
+) -> betterstudio_adapter_studio::StudioAdapter {
     use betterstudio_adapter_studio::connection::{ConnectionConfig, LaunchCommand, LaunchPlan};
     let mut config = ConnectionConfig::new(LaunchPlan::Command(
         LaunchCommand::program(fake_bin()).with_args(fake_args(scenario, log)),
     ));
     config.call_timeout = call_timeout;
-    config.init_timeout = std::time::Duration::from_secs(5);
+    config.init_timeout = init_timeout;
     config.second_readback_after = std::time::Duration::from_millis(100);
     betterstudio_adapter_studio::StudioAdapter::new(config)
+}
+
+/// [`adapter`], for a test that isn't about time: it waits a minute for each answer, `initialize`'s
+/// too, so that a machine that pauses for some seconds doesn't fail it.
+pub fn patient_adapter(scenario: &str, log: &LogDir) -> betterstudio_adapter_studio::StudioAdapter {
+    let minute = std::time::Duration::from_secs(60);
+    adapter_with_timeouts(scenario, log, minute, minute)
 }
 
 /// [`adapter`], with the fake sync tool reading the mapping file `sync` (Phase 4.3).
