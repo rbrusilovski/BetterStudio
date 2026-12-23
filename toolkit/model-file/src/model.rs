@@ -1,0 +1,219 @@
+//! What a model file holds, as plain data.
+
+use serde::Serialize;
+
+/// A 4 by 4 matrix, row by row: a point is a column, and the last column holds the position.
+pub type Matrix = [[f64; 4]; 4];
+
+/// A model file that was read. Lists refer to each other by position, because names can repeat.
+///
+/// Serializing leaves out the bulk (vertices, triangles and image bytes) and keeps the counts.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ModelFile {
+    /// The SHA-256 of the bytes that were read.
+    pub sha256: String,
+    /// How many bytes that was.
+    pub bytes: u64,
+    /// The program that wrote the file, as the file claims.
+    pub made_with: Option<String>,
+    /// The objects of the scene the file shows. A parent always comes before its children.
+    pub objects: Vec<Object>,
+    /// Every mesh in the file, whether or not an object uses it.
+    pub meshes: Vec<Mesh>,
+    /// Every material in the file.
+    pub materials: Vec<Material>,
+    /// Every image that could be read.
+    pub images: Vec<Image>,
+    /// What isn't in the lists above, or is but won't fit in Studio.
+    pub left_out: Vec<LeftOut>,
+}
+
+/// One object. With no mesh it is an empty that only holds others.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Object {
+    /// Its name in the file, or `Unnamed object 3` (counted from 0) when it has none.
+    pub name: String,
+    /// Its parent, in [`ModelFile::objects`].
+    pub parent: Option<usize>,
+    /// Its mesh, in [`ModelFile::meshes`].
+    pub mesh: Option<usize>,
+    /// Where it sits relative to its parent.
+    pub local: Matrix,
+    /// Where it sits in the scene.
+    pub world: Matrix,
+    /// Its origin in the scene: the last column of [`Object::world`].
+    pub position: [f64; 3],
+    /// How long its mesh is along the object's own three axes, scale included. Not meaningful when
+    /// [`Object::sheared`].
+    pub size: Option<[f64; 3]>,
+    /// The box around its mesh, in the scene's axes.
+    pub bounds: Option<Bounds>,
+    /// Its scale turns it inside out, so its triangles have to be wound the other way when that
+    /// scale is worked into the mesh.
+    pub mirrored: bool,
+    /// Its axes aren't at right angles, so no position, rotation and size describe it: the slant
+    /// has to be worked into the mesh.
+    pub sheared: bool,
+}
+
+/// The lowest and highest corner of a box.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Bounds {
+    /// Lowest x, y and z.
+    pub min: [f64; 3],
+    /// Highest x, y and z.
+    pub max: [f64; 3],
+}
+
+/// One mesh, in the axes of the object that uses it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Mesh {
+    /// Its name in the file, or `Unnamed mesh 3`.
+    pub name: String,
+    /// Vertices in all its pieces. A file repeats a vertex where a normal, UV or material changes,
+    /// so this is usually more than the modelling program shows.
+    pub vertices: usize,
+    /// Triangles in all its pieces.
+    pub triangles: usize,
+    /// The box around it. None when it has no triangles.
+    pub bounds: Option<Bounds>,
+    /// Its surface, one piece per part of the file that has its own material.
+    pub pieces: Vec<Piece>,
+}
+
+/// The part of a mesh that has one material. The lists of vertex data are equally long.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Piece {
+    /// Its material, in [`ModelFile::materials`].
+    pub material: Option<usize>,
+    /// Only vertices that a triangle uses.
+    #[serde(skip)]
+    pub positions: Vec<[f32; 3]>,
+    /// One direction per vertex. Without them, glTF asks for flat shading.
+    #[serde(skip)]
+    pub normals: Option<Vec<[f32; 3]>>,
+    /// One texture position per vertex, with (0, 0) at the image's top left.
+    #[serde(skip)]
+    pub uvs: Option<Vec<[f32; 2]>>,
+    /// One color per vertex (linear red, green, blue, alpha), to multiply the material's by.
+    #[serde(skip)]
+    pub colors: Option<Vec<[f32; 4]>>,
+    /// Three positions in the lists above, counter-clockwise seen from the front.
+    #[serde(skip)]
+    pub triangles: Vec<[u32; 3]>,
+}
+
+/// How a surface looks. A number and an image for the same thing are multiplied.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Material {
+    /// Its name in the file, or `Unnamed material 3`.
+    pub name: String,
+    /// Linear red, green, blue and alpha, from 0 to 1.
+    pub color: [f64; 4],
+    /// 0 to 1.
+    pub metallic: f64,
+    /// 0 to 1.
+    pub roughness: f64,
+    /// Color map (sRGB), in [`ModelFile::images`].
+    pub color_image: Option<usize>,
+    /// Roughness in the green channel and metalness in the blue one, in [`ModelFile::images`].
+    pub metallic_roughness_image: Option<usize>,
+    /// Normal map (green points up), in [`ModelFile::images`].
+    pub normal_image: Option<usize>,
+    /// What the alpha does.
+    pub alpha: Alpha,
+    /// Whether the back of each triangle shows too.
+    pub double_sided: bool,
+}
+
+/// What a material's alpha does.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Alpha {
+    /// Nothing.
+    Ignored,
+    /// Shows the surface fully at this alpha or above, and not at all below it.
+    Cutoff(f64),
+    /// Blends with what is behind.
+    Blended,
+}
+
+/// An image, still in its own file format. Its header and structure were checked, its pixels not.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Image {
+    /// Its name in the file, or `Unnamed image 3`.
+    pub name: String,
+    /// The format its bytes are in, whatever the file claims.
+    pub format: ImageFormat,
+    /// In pixels.
+    pub width: u32,
+    /// In pixels.
+    pub height: u32,
+    /// The PNG or JPEG file.
+    #[serde(skip)]
+    pub data: Vec<u8>,
+}
+
+/// The image formats glTF allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageFormat {
+    /// PNG.
+    Png,
+    /// JPEG.
+    Jpeg,
+}
+
+/// Something that doesn't reach Studio as the file has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LeftOut {
+    /// What kind of thing it is, or belongs to.
+    pub kind: ItemKind,
+    /// That thing's name, exactly as the file has it.
+    pub name: String,
+    /// Whether it is missing from the answer.
+    pub why: Why,
+    /// What is left out, in a sentence. Names from the file are quoted and escaped in it.
+    pub detail: String,
+}
+
+/// The kinds of things [`LeftOut`] names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(missing_docs)]
+pub enum ItemKind {
+    Object,
+    Mesh,
+    Material,
+    Image,
+    Animation,
+}
+
+/// Why something is in [`ModelFile::left_out`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// It isn't in the answer.
+    NotCarried,
+    /// It is in the answer as the file has it, but is over one of Studio's limits.
+    WontFit,
+}
+
+impl LeftOut {
+    pub(crate) fn not_carried(kind: ItemKind, name: &str, detail: impl Into<String>) -> Self {
+        Self::new(kind, name, Why::NotCarried, detail)
+    }
+
+    pub(crate) fn wont_fit(kind: ItemKind, name: &str, detail: impl Into<String>) -> Self {
+        Self::new(kind, name, Why::WontFit, detail)
+    }
+
+    fn new(kind: ItemKind, name: &str, why: Why, detail: impl Into<String>) -> Self {
+        Self {
+            kind,
+            name: name.to_owned(),
+            why,
+            detail: detail.into(),
+        }
+    }
+}
