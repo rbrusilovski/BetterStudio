@@ -243,7 +243,7 @@
   },
   {
    "name": "skills",
-   "description": "Tested instructions for one kind of job. When a job fits a line below, run skills.use before you start and follow its page. When none fits, use none. Changes nothing, seconds, free. skills.list {query}; skills.inspect; skills.use {id}; skills.read {use, path}; skills.run {use, tool, input}; skills.report {use}.\nThis project's skills:\n",
+   "description": "Tested instructions for one kind of job. When a job fits a line below, run skills.use before you start and follow its page. When none fits, use none. Changes nothing, seconds, free. skills.list {query}; skills.inspect; skills.use {id}; skills.read {use, path}; skills.run {use, tool, input}; skills.report {use}. Add skill to reach one it needs.\nThis project's skills:\n",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -289,6 +289,15 @@
      },
      "input": {
       "type": "object"
+     },
+     "expected_revision": {
+      "type": "string"
+     },
+     "dry_run": {
+      "type": "boolean"
+     },
+     "idempotency_key": {
+      "type": "string"
      }
     },
     "required": [
