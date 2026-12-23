@@ -1,0 +1,214 @@
+# 2B · The skill format in full
+
+For [decision 0019](../../decisions/0019-skill-package-and-lock.md). The fields, limits and names here are part of it. The measurements are why some of them are what they are.
+
+[`example/`](example/) is a project's side of one skill. It is written as if the skill came with BetterStudio. It doesn't: `mesh.inspect` isn't merged yet, and nobody has run this skill.
+
+| In `example/` | What it is |
+|---|---|
+| `mesh-check/` | The package |
+| `mesh-check.sha256` | The list its checksum is made from. Installing keeps one beside the copy |
+| `betterstudio.lock.json` | The lock file with that skill |
+| `betterstudio.overrides/mesh-check.toml` | The project's own changes |
+| `AGENTS-block.md` | The block an agent without skill support finds in the project's `AGENTS.md` |
+
+## `skill.toml`
+
+Every field is required unless it says otherwise. "Tokens" are counted as [below](#counting-tokens).
+
+| Field | What it holds |
+|---|---|
+| `format_version` | `1`. A newer number is refused with "update BetterStudio" |
+| `id` | 2 to 40 of `a-z 0-9 -`, starting with a letter. No `--`, no `-` at the end, no Windows device name |
+| `version` | Three whole numbers, `1.4.0`, each from 0 to 99999 with no extra zeros in front |
+| `status` | `candidate` (not through its checks), `preview` (coverage incomplete, spec §14) or `stable` (spec §15) |
+| `use_when` | When to pick it. The only line shown at the start of a session. At most 40 tokens |
+| `not_when`, `description`, `outputs` | When not to, what it does, what it gives. At most 60 tokens each |
+| `tags` | Up to 8 words of `a-z 0-9 -` that the search matches |
+| `requires`, `optional` | Needs, each a name of 1 to 64 `a-z 0-9 _` starting with a letter. A required tool's needs must be in `requires` |
+| `changes` | What a run may leave behind, in names of the same form. Holds at least every change its tools have |
+| `conflicts` | IDs of skills that can't be in the same project. One side naming the other is enough |
+| `[[tools]]` | The toolkit tools it runs: `name`, `versions` (each one tested) and `optional`. May be left out |
+| `mentions` | Operations a page names but doesn't run through the skill, such as `studio.read`. Names here and in `[[tools]]` have 0005 rule 6's form for operations |
+| `[[skills]]` | `id`, `from` (that version or later), `below` (earlier than that) and `optional`. May be left out |
+| `[[parts]]` | `path`, `kind`, `summary` (at most 30 tokens) and `sources` (IDs from `licenses.json`; `[]` says it is all our own) |
+
+`skill.toml` and `licenses.json` aren't listed as parts. Everything else is.
+
+No list has more than 100 entries.
+
+**Characters.** Nothing in a package, and nothing in a project's changes, may hold a character that Unicode 15.1 calls control, format, private use, unassigned, a line or paragraph separator, or default ignorable (which covers variation selectors). Nor may it hold U+2800, which looks blank, or any space but the plain one. In `skill.toml`, `licenses.json` and a project's changes this is about the values as they are read, after escapes such as `\u001b` are decoded. The line feeds that lay those files out are fine. Parts, `notes` and replacement texts may also hold line feeds and tabs. Every other string is one line, and can't hold `<!--` or `-->` either. Parts can. So nothing is hidden from the person who approves a package, and a package can't write outside its line in `AGENTS.md`.
+
+**Naming an operation.** The checker looks in every part for the exact name of each operation this BetterStudio has. It counts unless the character before it is one of `A-Z a-z 0-9 _ .`, or the one after it is one of `A-Z a-z 0-9 _` or a dot followed by one of those. Capitals matter.
+
+- Each name found must be in `[[tools]]` or `mentions`, and not in both. Each name in `[[tools]]` must be in some part.
+- `[[tools]]` takes only toolkit tools: operations that `betterstudio tool list` shows. Any other known operation there is refused, and `skills.run` refuses it too.
+- A declared name this BetterStudio doesn't have is reported, not refused.
+- This is checked by `skills check`, and when a version that is new to the lock file is installed. A version the lock file already names, as current or earlier, is never refused because BetterStudio gained operations or a limit became stricter.
+- A page that describes a tool without naming it isn't caught here. `skills.run` refuses it later.
+
+| Kind of part | How many | Most tokens | Counts as |
+|---|---|---|---|
+| `entry` | one, `SKILL.md` | 1,700 | instructions |
+| `workflow` | any | 1,500 | instructions |
+| `knowledge`, `example`, `template` | any | 2,500 | the rest |
+| `notice`, such as a full MIT text | any | 2,500 | the rest |
+
+What BetterStudio adds around a page is at most 250. So an entry page, the project's notes and any one workflow always fit in 4,000, and any two other parts in 6,000. When a skill requires others, installing also checks that all their entry pages and notes and the largest workflow fit together, and refuses if not.
+
+The entry page has six headings, from spec §13.4: When to use, When not to use, Before you start, Steps, What to hand back, Done when. It names the parts to read, and when.
+
+## Files
+
+- UTF-8 text ending in `.md`, `.toml`, `.json`, `.csv`, `.txt` or `.luau`. A `.luau` file is an example to read. Nothing runs it.
+- A path is at most 80 characters, with `/` between folders. Each name in it is made of `a-z 0-9 - _ .`, starts with a letter or digit and doesn't end with a dot. Windows device names are refused, with an ending too (`con.md`). The entry page `SKILL.md` is the only name with capitals. No other file or folder may be called `skill.md`, so no two paths are the same when capitals are ignored.
+- At most 100 files. `skill.toml` and `licenses.json` are at most 64 KB each. Reading stops at the first limit passed.
+- Links are refused, not followed. Empty folders are ignored.
+- When a package is read from a folder, a file whose lines all end in CRLF is read as LF. One that mixes them, or has a lone carriage return, is refused. Installed copies have only LF.
+- The same ID and version with another checksum is refused. A package from a folder can't start using the ID of a skill that comes with BetterStudio. If BetterStudio later ships a skill with an ID a project already uses, the project keeps its own. An update never moves a skill from a folder to BetterStudio's one of the same name, or back. That takes removing one and installing the other.
+- The checksum list has one line for each file, `licenses.json` and `skill.toml` included, sorted by the bytes of the path: SHA-256 in lowercase hex, two spaces, path, line feed. To repeat it on Linux, inside the package:
+
+  ```sh
+  find . -type f | sed 's|^\./||' | LC_ALL=C sort | xargs sha256sum | sha256sum
+  ```
+
+## `licenses.json`
+
+`format_version` and `sources`. Each source has:
+
+| Field | What it holds |
+|---|---|
+| `id` | The same form as a skill's |
+| `title` | At most 60 tokens |
+| `link` | Starts with `https://`. At most 300 printable ASCII characters, no spaces |
+| `license` | One SPDX name: at most 64 of `A-Z a-z 0-9 . - +` |
+| `credit` | The line we owe. At most 200 tokens |
+| `notice` | Only when the full text is owed: the path of that part |
+
+ A part that names a source without an entry here is refused, and so is an entry no part names. The checker can't tell that a text came from somewhere if nobody says so. The example draws on no outside source. For Roblox's docs an entry would be:
+
+```json
+{
+  "id": "creator-docs-<page>",
+  "title": "<title>",
+  "link": "<link>",
+  "license": "CC-BY-4.0",
+  "credit": "Based on \"<title>\" (<link>) by Roblox Corporation, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changed by BetterStudio. Not endorsed by Roblox."
+}
+```
+
+## `betterstudio.lock.json`
+
+`format_version` and `skills`, by ID in alphabetical order. Each has `version`, `sha256` (the package's checksum), `from` (`betterstudio` or `folder`; never a reason to trust it) and, after an update, `previous` with those same three. The ID and version are the ones in the package's own `skill.toml`, and a package that says otherwise is refused. Unknown fields are refused. IDs and versions have the forms above, and a checksum is 64 of `0-9 a-f`. All of them, `previous` included, are checked before anything is shown or a path is made from one. If one is wrong, the whole file is refused, without repeating the value. It is read again just before it is replaced. If it changed meanwhile, nothing is done. A lock file with conflict marks, a skill named twice or a newer format is refused whole. Needs and conflicts are checked again at every use, because Git can merge two good lock files into a bad one.
+
+**Copies.** A copy stays as long as the lock file names it, in `previous` too, or an open use needs it. Only then may a clean-up remove it. BetterStudio can't get a package from a folder again, so without the earlier copy that skill couldn't be rolled back. If it is gone anyway, the rollback is refused before anything changes.
+
+**A rollback** puts `previous` back and removes it from the lock, so a second rollback has nothing to go back to and says so. It takes one or more IDs and changes only those, in one step. If the result doesn't fit another skill, for example one updated in the same step, it is refused and names the skills to roll back together.
+
+A skill that is in the lock but not on this computer gives the ID, version and checksum, and says whether to update BetterStudio or ask the person for the folder. If BetterStudio has it, it is simply put back. A skill another one needs can't be removed. If it is missing anyway, the one that needs it stops and names it.
+
+The person's approvals are in `.betterstudio/approved-skills.json` in their home folder, where 2A keeps the choice of Blender. Listing, inspecting, the start of a session and every command with a use ID check them. The `AGENTS.md` block doesn't: it is the same on every computer, and shows only the ID of a skill from a folder. For a package with no yes here, listing and inspecting give only the ID, version and checksum, and say that a person must approve it. The start of a session doesn't list it. It says in one line how many skills wait for a yes.
+
+## `betterstudio.overrides/<id>.toml`
+
+`format_version`, `skill`, `notes` (optional, at most 300 tokens, fits every version) and `[[replace]]` with `path`, `fits` (SHA-256s of the parts it was written for) and `text` (the same limits and allowed characters as the part). A part can have several replacements, so one text can be kept for the old version and another written for the new one. A checksum may be in only one of them for each part, so at most one applies. If it is in two, or none applies, the skill stops and names the file. The file's line endings are read as LF before anything is counted or shown. These files come with the project, so they deserve the same trust as its `AGENTS.md`.
+
+## Operations
+
+| Read-only, family `skills` | Changing, family `skills_change` |
+|---|---|
+| `skills.list`, `skills.inspect`, `skills.use`, `skills.read`, `skills.run`, `skills.report` | `skills.install`, `skills.update`, `skills.rollback`, `skills.remove` |
+
+On the command line they are `betterstudio skills list` and so on. It also has `skills check <folder>` for authors, and `skills index` for the `AGENTS.md` block.
+
+- `skills.use` takes `{id}`. `skills.read` takes `{use, skill?, path}`, and `skills.run` takes `{use, skill?, tool, input}`.
+- **A needed skill** is named in `skill`. It can be any skill the use fixed, directly or through another. Its entry page is read as `SKILL.md`. An agent that starts it with its own `skills.use` gets a separate use, at the version in the lock.
+- A skill's tool answers aren't counted in the 6,000. `skills.report` shows them apart.
+
+**A use** is the file `.betterstudio/skill-uses/<use ID>.json`. The ID is a UUID in lowercase, and anything else is refused before a file is looked for. The file holds the ID, version and checksum of the skill and of every skill it needs, a copy of the project's changes to them, the tokens sent so far and the time of the last command. It isn't trusted: on every command the values must have the right form, the checksum must be one BetterStudio released or the person approved, and the files must match it, the ID and version in their `skill.toml` included. The bytes that were checked are the bytes that are sent. A use that isn't there or has ended is refused, and the agent starts a new one.
+
+**`skills.run`:**
+
+- It gives the tool's own status, errors and warnings, unchanged. Its `output` is `{use, skill: {id, version}, tool: {name, version, tested}, result}`, where `result` is what the tool's `output` would be.
+- 2A's failed runs have no output, so pull request 5 adds this one, without `result`, to runs that failed, timed out or were cancelled. An answer with no status, and a refusal because the use isn't known, can't name the skill.
+- It can be cancelled like any tool. Its descriptor has the `tool` part, with no needs, `saved_answers` as its only change, and the longest limits a tool may have. Its description says that the tool it runs may need more and leave more behind. So [0017](https://github.com/rbrusilovski/BetterStudio/pull/34) applies as it is. Its name keeps it in the family `skills`, not `tools`. `tool list` leaves it out, and no skill can run it.
+- It is marked read-only, so it runs only read-only tools, which is every tool today. The first tool that changes something needs a decision on how a skill runs it.
+
+**The `AGENTS.md` block.** `skills index --write` puts it in the project's `AGENTS.md`, between the two marker lines in the example. Later changes to the lock file refresh it. Only the text between the markers is ever touched. If one is missing or there twice, nothing is written.
+
+- The same lock file gives the same block on every computer. The words around the list are fixed for `v1`, which the first marker names. Skills are in order of ID.
+- A skill with `from` `betterstudio` gets its `use_when` line. One from a folder gets only its ID and "ask `betterstudio skills list` when to use it", on every computer, also where it is approved.
+- A computer that can't make a line, because its BetterStudio is older and doesn't have that skill or because `from` isn't true, leaves the block as it is and says so.
+
+## Counting tokens
+
+Take the text as UTF-8, as it is sent. For a page over MCP or on the command line, that is the plain text with the lines BetterStudio adds. A limit on a part is on the file's own text.
+
+- **A word** is one letter, `A-Z` or `a-z`, and the `a-z` right after it. A capital always starts a new word. It costs its letters divided by 3, rounded up.
+- **Spaces** are added up over the whole text, and cost that number divided by 3, rounded up.
+- **Every other byte** costs one. That includes line feeds, tabs, carriage returns, digits, signs, and each byte of a letter outside `A-Z a-z`.
+
+| Text | Tokens |
+|---|---|
+| `Hello World` and a line feed | 6 |
+| `mesh.inspect` | 6 |
+| `检查` | 6 |
+| `SKILL.md`, `knowledge/mesh-faults.md` and `workflows/fix-and-recheck.md` in the example | 507, 456 and 293 |
+
+With `--json`, the command line sends the page inside the result envelope. That costs more, and the limits don't cover it, so the index tells agents to use the plain form.
+
+The 1,000 at the start covers one route: the two `skills` tools over MCP, or the `AGENTS.md` block. The block is for agents without MCP. An agent that reads both gets up to 2,000, and `skills index --write` says so.
+
+## What we measured
+
+On 2026-12-23, on Linux, with throwaway scripts.
+
+**The start of a session,** from `betterstudio mcp` on pull request 34 (`claude/project-thread-efpgdb`): the `initialize` instructions and the tool list, as compact JSON.
+
+| | Bytes | Tokens, our count | Public tokenizers |
+|---|---|---|---|
+| Instructions, today | 2,875 | 1,272 | 644 to 686 |
+| Seven tools, today | 24,162 | 11,144 | about 5,260 to 5,600 |
+| [The sketch](session-start-sketch.json), without skills | 5,192 | 2,685 | |
+| The sketch's two skills tools, with no skill listed | 1,416 | 737 | |
+
+The sketch has every field rule 11 keeps. That leaves 263 tokens for the project's skills: about 5 lines like the example's, and one line for skills that wait for a yes. If the lines don't all fit, only IDs are listed. The sketch shows the size, not the wording, and no agent has tried it. The spec's 1,000 to 2,000 (§13.5) doesn't say how to count. Public tokenizers give the whole sketch about 1,500.
+
+**The count** against the highest of `o200k_base`, `cl100k_base` and Anthropic's older public tokenizer. Below 1 is too low.
+
+| Text | One per 3 bytes | Our count |
+|---|---|---|
+| 995 Markdown files, from this repository, Rust and Node packages | | 1.34 or more, 1.80 in the middle |
+| The example's three pages | | 1.67 to 1.71 |
+| Luau, this repository's | 1.07 | 1.69 |
+| Luau with one-letter names | 0.75 | 1.32 |
+| Tool list, JSON | 1.44 | 1.99 |
+| Blender report, JSON | 1.03 | 1.70 |
+| Checksums | **0.56** | 1.47 |
+| Base64 | **0.47** | 1.02 |
+| Chinese | **0.88** | 2.65 |
+| Emoji | **0.48** | 1.44 |
+| One text, the Declaration of Human Rights, in 528 languages | | 97 below 1, the lowest **0.86**. Half are above 1.10 |
+| File extensions, one a line, as bullets, with commas | | **0.87, 0.96, 0.94** |
+| Random letters, unbroken | 0.63 | **0.63** |
+| Random words of 3 letters | | **0.69** |
+| Words picked to fool it, 3 tokens in 3 letters | | **0.50** |
+
+The review of this page cut the 528 texts differently and found 0.84 as the lowest. Counting every line feed as one token, not a third, took the list with one item a line from 0.61 to 0.87. It costs a normal page about 3%.
+
+**What that means for the limits.** 4,000 tokens by our count are about 2,400 real ones for pages like the example's, up to about 4,800 in the worst language tried, and 8,000 for text made to fool it. Nothing breaks when a page costs more: the agent has less room left. BetterStudio's own skills are in English, and a person approves any other. Even one token per byte isn't certain: Anthropic's older tokenizer gives the 3-byte sign ﷺ 15 tokens. Newer Claude models have one nobody can run offline. [One measurement](https://simonwillison.net/2026/Apr/20/claude-token-counts/) found 1.46 times as many tokens for plain text. Our count has room for that on most Markdown, JSON and this repository's Luau, and not on the rows near 1.
+
+**Sending a page.** An MCP result has two halves, and today both hold the whole output. Codex and Claude Code show their model the data half of a success, and Codex only "when there is any" (0013 rule 9). Copilot CLI hasn't been checked. A result with only the text half leaves a client nothing else to show, so no list of clients is needed. Pull request 5 tries it in each.
+
+## Where this differs from spec §13.4
+
+| Spec | Here |
+|---|---|
+| `entrypoint` | Always `SKILL.md` |
+| `knowledge_index`, `workflow_index` | `[[parts]]` |
+| `tool_manifest` | `[[tools]]`: names and versions from the toolkit. A package can't bring a tool |
+| `license_manifest` | Always `licenses.json`, the name decision 0002 uses |
+| `compatibility_manifest` | `requires`, `[[tools]]` and `[[skills]]` |
+| `requires = ["studio.observe"]` | 2A's names, such as `studio` |
+
+Its example needs these changes if 0019 is accepted.

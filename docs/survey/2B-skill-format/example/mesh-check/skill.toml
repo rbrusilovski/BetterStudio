@@ -1,0 +1,56 @@
+format_version = 1
+
+id = "mesh-check"
+version = "0.1.0"
+status = "candidate"
+
+# What an agent sees before it picks the skill. `use_when` is the line in the start of a session.
+use_when = "A Blender model must be checked, or its mesh faults fixed, before it goes into Studio."
+not_when = "The model is already in Studio, or a new model has to be made."
+description = "Finds the faults in a Blender mesh and says how to fix each one."
+outputs = "The faults by object, what was fixed, and what is left."
+tags = ["blender", "mesh", "model", "uv"]
+
+# What must be there, what helps if it is there, and what a run may leave behind.
+# These are the names 2A's tools use.
+requires = ["blender"]
+optional = []
+changes = ["saved_answers"]
+
+# IDs of skills that can't be in the same project.
+conflicts = []
+
+# Operations its pages name but don't run through the skill, such as "studio.read".
+mentions = []
+
+# The toolkit tools it may run, each with every version it was made and tested for.
+[[tools]]
+name = "mesh.inspect"
+versions = [1]
+optional = false
+
+# A skill it needs would be written like this:
+# [[skills]]
+# id = "studio-import"
+# from = "0.2.0"      # this version or later
+# below = "0.3.0"     # but earlier than this one
+# optional = true
+
+# Every other file in the package, each with the outside sources it draws on. [] means all our own.
+[[parts]]
+path = "SKILL.md"
+kind = "entry"
+summary = "How to check a model."
+sources = []
+
+[[parts]]
+path = "knowledge/mesh-faults.md"
+kind = "knowledge"
+summary = "What each fault means and how to fix it."
+sources = []
+
+[[parts]]
+path = "workflows/fix-and-recheck.md"
+kind = "workflow"
+summary = "How to fix faults without losing work."
+sources = []
