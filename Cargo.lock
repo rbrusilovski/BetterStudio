@@ -129,6 +129,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "betterstudio-roblox-answers"
+version = "0.0.0"
+dependencies = [
+ "betterstudio-protocol",
+ "clap",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "betterstudio-sdk"
 version = "0.0.0"
 dependencies = [

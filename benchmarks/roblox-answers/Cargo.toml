@@ -1,0 +1,20 @@
+[package]
+name = "betterstudio-roblox-answers"
+version = "0.0.0"
+description = "Scores answers to Roblox questions, with and without BetterStudio's lookup (roadmap 2D, spec §16.2)."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "score-answers"
+path = "src/main.rs"
+
+[dependencies]
+# The one SHA-256 helper every part shares.
+betterstudio-protocol = { path = "../../sdk/protocol" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The empty folder each model call starts in.
+tempfile.workspace = true

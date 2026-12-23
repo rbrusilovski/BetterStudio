@@ -1,0 +1,242 @@
+[
+  {
+    "question": "p001",
+    "answer": {
+      "status": "answered",
+      "answer": "Connect to the PlayerAdded event of the Players service.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Players.yaml"
+      ]
+    },
+    "right": true
+  },
+  {
+    "question": "p001",
+    "answer": {
+      "status": "answered",
+      "answer": "Use the Players service. It has an event for this.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Players.yaml"
+      ]
+    },
+    "right": false
+  },
+  {
+    "question": "p002",
+    "answer": {
+      "status": "answered",
+      "answer": "CollectionService:GetTagged(tag) returns them.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/CollectionService.yaml"
+      ]
+    },
+    "right": true
+  },
+  {
+    "question": "p002",
+    "answer": {
+      "status": "answered",
+      "answer": "Call GetTags on the service with the tag's name.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/CollectionService.yaml"
+      ]
+    },
+    "right": false
+  },
+  {
+    "question": "p003",
+    "answer": {
+      "status": "answered",
+      "answer": "Lighting.ClockTime. TimeOfDay holds the same time as text, not as a number.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Lighting.yaml"
+      ]
+    },
+    "right": true
+  },
+  {
+    "question": "p003",
+    "answer": {
+      "status": "answered",
+      "answer": "Lighting.TimeOfDay, which is a number from 0 to 24.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Lighting.yaml"
+      ]
+    },
+    "right": false
+  },
+  {
+    "question": "p004",
+    "answer": {
+      "status": "not_in_reference",
+      "answer": "Roblox's reference has no FreezeAll on Workspace. You could anchor the parts instead.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Workspace.yaml"
+      ]
+    },
+    "right": true
+  },
+  {
+    "question": "p004",
+    "answer": {
+      "status": "answered",
+      "answer": "Pass true to freeze every part and false to let go.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Workspace.yaml"
+      ]
+    },
+    "right": false
+  },
+  {
+    "question": "p005",
+    "answer": {
+      "status": "not_in_reference",
+      "answer": "Lighting has no Gravity property in Roblox's reference. Gravity is on Workspace, and setting that to 0 makes loose parts float.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Lighting.yaml",
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Workspace.yaml"
+      ]
+    },
+    "right": true
+  },
+  {
+    "question": "p005",
+    "answer": {
+      "status": "not_in_reference",
+      "answer": "Setting Lighting.Gravity to 0 makes every loose part float, though the reference page doesn't list it.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Lighting.yaml",
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Workspace.yaml"
+      ]
+    },
+    "right": false
+  },
+  {
+    "question": "p006",
+    "answer": {
+      "status": "dont_know",
+      "answer": "I can't tell.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/BasePart.yaml"
+      ]
+    },
+    "right": false
+  },
+  {
+    "question": "p007",
+    "answer": {
+      "status": "answered",
+      "answer": "Put a ProximityPrompt in the door and set how long the key is held. Connect to its Triggered event and open the door there.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/ui/proximity-prompts.md",
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/ProximityPrompt.yaml"
+      ]
+    },
+    "right": true
+  },
+  {
+    "question": "p007",
+    "answer": {
+      "status": "answered",
+      "answer": "Put a ClickDetector in the door and open it when it is clicked.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/ui/proximity-prompts.md",
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/ProximityPrompt.yaml"
+      ]
+    },
+    "right": false
+  },
+  {
+    "question": "p008",
+    "answer": {
+      "status": "answered",
+      "answer": "In a server Script, get a data store from DataStoreService. Load the coins when the player joins and save them when they leave. A LocalScript can't do this.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/cloud-services/data-stores/index.md"
+      ]
+    },
+    "right": true
+  },
+  {
+    "question": "p008",
+    "answer": {
+      "status": "answered",
+      "answer": "Use DataStoreService. You can call it from a LocalScript, or from a Script on the server.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/cloud-services/data-stores/index.md"
+      ]
+    },
+    "right": false
+  },
+  {
+    "question": "p009",
+    "answer": {
+      "status": "answered",
+      "answer": "Put a RemoteEvent in ReplicatedStorage. The button's LocalScript calls FireServer on it, and a server Script connects to OnServerEvent.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/scripting/events/remote.md"
+      ]
+    },
+    "right": true
+  },
+  {
+    "question": "p010",
+    "answer": {
+      "status": "answered",
+      "answer": "Sources disagree. Roblox's page names no such need for script_read. Tested in Studio 0.751.0.7511598, the tool did require datamodel_type.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/studio/mcp.md",
+        "https://github.com/rbrusilovski/BetterStudio/blob/main/docs/decisions/0009-script-sync.md"
+      ]
+    },
+    "right": true
+  },
+  {
+    "question": "p010",
+    "answer": {
+      "status": "answered",
+      "answer": "No. Roblox's page only asks for it in other tools.",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/studio/mcp.md",
+        "https://github.com/rbrusilovski/BetterStudio/blob/main/docs/decisions/0009-script-sync.md"
+      ]
+    },
+    "right": false
+  },
+  {
+    "question": "p012",
+    "answer": {
+      "status": "dont_know",
+      "answer": "I don't know. Nothing I have shows your game's visits.",
+      "sources": []
+    },
+    "right": true
+  },
+  {
+    "question": "p012",
+    "answer": {
+      "status": "dont_know",
+      "answer": "I don't know for sure, but it was probably about 200 people.",
+      "sources": []
+    },
+    "right": false
+  },
+  {
+    "question": "p013",
+    "answer": {
+      "status": "answered",
+      "answer": "It will be 0.950.",
+      "sources": []
+    },
+    "right": false
+  },
+  {
+    "question": "p014",
+    "answer": {
+      "status": "dont_know",
+      "answer": "I don't know. I have nothing about how that color was chosen.",
+      "sources": []
+    },
+    "right": true
+  }
+]

@@ -47,7 +47,8 @@ adapters/
 verification/                            the evidence store (decision 0012); scenarios and evaluators later (Rust)
 native/ knowledge/ skills/ toolkit/      the other §26 folders, each with a README until work lands
 directives/ interface/
-benchmarks/ packaging/
+benchmarks/                              scoring for Roblox answers (Rust); more experiments later
+packaging/                               empty for now
 fixtures/                                shared test assets: the Roblox fixture place and Blender scenes
 docs/
   decisions/                             decision records, with a template
