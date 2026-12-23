@@ -25,6 +25,7 @@ use crate::permissions;
 use crate::registry::{Caller, Context, Lookup, Outcome, Registry};
 use crate::session::{ControlConnection, Session, SessionTable};
 use crate::state::DaemonState;
+use crate::tools;
 
 /// How many idempotency keys are kept per project before the oldest is dropped (decision 0006
 /// rule 10).
@@ -108,7 +109,23 @@ impl Dispatcher {
     /// Runs one request frame from `session` and returns its result, which always passes
     /// `OperationResult::validate()`. Never panics because a handler did.
     pub fn handle(&self, session: &Session, bytes: &[u8]) -> OperationResult {
-        finalize(self.run(Caller::Session(session), bytes))
+        let result = finalize(self.run(Caller::Session(session), bytes));
+        match self.registry.descriptor(&result.operation) {
+            Some(descriptor) if descriptor.tool.is_some() => tools::fit(result),
+            _ => result,
+        }
+    }
+
+    /// For a request that runs a tool: when to stop waiting for its result, and the result to give
+    /// then. A tool's programs are killed at its time limit, but its own work in this process can't
+    /// be, so the channel answers without it (`toolkit/README.md`). `None` for any other request.
+    pub(crate) fn overdue(&self, bytes: &[u8]) -> Option<(Duration, OperationResult)> {
+        let request = Request::from_json(std::str::from_utf8(bytes).ok()?).ok()?;
+        let descriptor = self.registry.descriptor(&request.operation)?;
+        let tool = descriptor.tool.as_ref()?;
+        let late = tools::given_up(&request.operation.name, tool.limits.time_seconds);
+        let result = failure(request.operation.clone(), request.dry_run, late);
+        Some((self.deadline_of(descriptor), finalize(result)))
     }
 
     /// Runs one request frame from a control connection, which may run only `daemon.*`
@@ -167,13 +184,7 @@ impl Dispatcher {
         }
         let prepared = match operation.prepare(request.input.clone()) {
             Ok(prepared) => prepared,
-            Err(err) => {
-                let reason = err.to_string();
-                return fail(OperationError {
-                    details: Some(json!({ "reason": reason })),
-                    ..error(ErrorCode::InvalidRequest, &schema_mismatch_message(&reason))
-                });
-            }
+            Err(err) => return fail(err),
         };
 
         // Dry runs change nothing, so they neither check nor record keys (0006 rule 10).
@@ -662,6 +673,15 @@ impl IdempotencyStore {
             keys.entries.remove(key);
             keys.order.retain(|k| k != key);
         }
+    }
+}
+
+/// The refusal of an input that doesn't fit its operation's type, for serde's `reason`. A tool's
+/// input is refused by `tools::parse` instead.
+pub(crate) fn schema_mismatch(reason: &str) -> OperationError {
+    OperationError {
+        details: Some(json!({ "reason": reason })),
+        ..error(ErrorCode::InvalidRequest, &schema_mismatch_message(reason))
     }
 }
 

@@ -1,16 +1,13 @@
 //! `score-answers`: scores answers to Roblox questions with and without the lookup. See README.md.
 
-use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use betterstudio_roblox_answers::model::{ClaudeCode, Lookup, Model, Settings};
-use betterstudio_roblox_answers::rules::Answer;
-use betterstudio_roblox_answers::run::{Limits, Progress, RunFolder, judge};
-use betterstudio_roblox_answers::score;
+use betterstudio_roblox_answers::model::{ClaudeCode, Lookup, Settings};
+use betterstudio_roblox_answers::run::{Limits, Progress, Purse, RunFolder};
 use betterstudio_roblox_answers::set::{CheckedSet, Kind};
+use betterstudio_roblox_answers::{marker, score};
 use clap::{Args, Parser, Subcommand};
-use serde::Deserialize;
 
 /// Score answers to Roblox questions, with and without BetterStudio's lookup.
 #[derive(Parser)]
@@ -34,6 +31,10 @@ enum Command {
         /// The run folder, outside every Git repository.
         #[arg(long)]
         out: PathBuf,
+        /// A file with a link to every real page, one on each line. Without it an invented link
+        /// can't be told from a real one, and there is no verdict.
+        #[arg(long)]
+        pages: Option<PathBuf>,
         #[command(flatten)]
         settings: ModelArgs,
         /// How often to ask every question, on each side.
@@ -72,8 +73,8 @@ enum Command {
         answers: PathBuf,
         #[command(flatten)]
         settings: ModelArgs,
-        /// Start no new call once this command has cost this many dollars.
-        #[arg(long, default_value_t = 5.0)]
+        /// The most this command may cost, in dollars.
+        #[arg(long)]
         max_usd: f64,
         /// The Claude Code program.
         #[arg(long, default_value = "claude")]
@@ -94,11 +95,10 @@ struct ModelArgs {
 #[derive(Args)]
 struct CallArgs {
     /// Calls at the same time.
-    #[arg(long, default_value_t = 4)]
-    jobs: usize,
-    /// Start no new call once the run folder has cost this many dollars. Calls already going can
-    /// go over it.
-    #[arg(long, default_value_t = 100.0)]
+    #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(1..=16))]
+    jobs: u8,
+    /// The most the whole run folder may cost, in dollars: what it has cost already counts too.
+    #[arg(long)]
     max_usd: f64,
     /// The Claude Code program.
     #[arg(long, default_value = "claude")]
@@ -115,21 +115,21 @@ impl ModelArgs {
 }
 
 impl CallArgs {
+    /// Claude Code, once it is known to be on a plan.
+    fn model(&self) -> Result<ClaudeCode, String> {
+        let model = ClaudeCode {
+            program: self.claude.clone(),
+        };
+        model.check_plan()?;
+        Ok(model)
+    }
+
     fn limits(&self) -> Limits {
         Limits {
-            jobs: self.jobs,
+            jobs: self.jobs.into(),
             max_usd: self.max_usd,
         }
     }
-}
-
-/// An answer whose right mark is known.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct KnownAnswer {
-    question: String,
-    answer: Answer,
-    right: bool,
 }
 
 fn main() -> ExitCode {
@@ -163,6 +163,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
         Command::Ask {
             set,
             out,
+            pages,
             settings,
             runs,
             lookup,
@@ -176,17 +177,20 @@ fn run(command: Command) -> Result<ExitCode, String> {
                     Lookup::new(config, lookup_tool)
                 })
                 .transpose()?;
-            let folder = RunFolder::start(&out, &set, settings.settings(), runs, lookup)?;
-            let model = ClaudeCode {
-                program: calls.claude.clone(),
-            };
+            let folder = RunFolder::start(
+                &out,
+                &set,
+                pages.as_deref(),
+                settings.settings(),
+                runs,
+                lookup,
+            )?;
+            let model = calls.model()?;
             Ok(tell("answers", &folder.ask(&model, calls.limits())?))
         }
         Command::Mark { out, calls } => {
             let folder = RunFolder::open_to_mark(&out)?;
-            let model = ClaudeCode {
-                program: calls.claude.clone(),
-            };
+            let model = calls.model()?;
             Ok(tell("marks", &folder.mark_all(&model, calls.limits())?))
         }
         Command::Report { out, json } => {
@@ -205,7 +209,13 @@ fn run(command: Command) -> Result<ExitCode, String> {
             settings,
             max_usd,
             claude,
-        } => try_marker(&set, &answers, settings.settings(), max_usd, claude),
+        } => try_marker(
+            &set,
+            &answers,
+            &settings.settings(),
+            max_usd,
+            &ClaudeCode { program: claude },
+        ),
     }
 }
 
@@ -215,68 +225,33 @@ fn tell(what: &str, progress: &Progress) -> ExitCode {
         println!("Some calls failed. The last one was {failure}");
     }
     if progress.out_of_money {
-        println!("Stopped at the money limit.");
+        println!("Stopped at the money limit. To go on, run it again with a higher --max-usd.");
     }
     if progress.done == progress.wanted {
-        ExitCode::SUCCESS
-    } else {
-        println!("Run the same command again to go on.");
-        ExitCode::FAILURE
+        return ExitCode::SUCCESS;
     }
+    if progress.failure.is_some() && !progress.out_of_money {
+        println!("Run the same command again to go on.");
+    } else if !progress.out_of_money {
+        println!("The rest have no answer to mark yet: run `ask` again first.");
+    }
+    ExitCode::FAILURE
 }
 
 fn try_marker(
-    set: &std::path::Path,
-    answers: &std::path::Path,
-    settings: Settings,
+    set: &Path,
+    answers: &Path,
+    settings: &Settings,
     max_usd: f64,
-    program: PathBuf,
+    model: &ClaudeCode,
 ) -> Result<ExitCode, String> {
     let set = CheckedSet::read(set)?;
-    let bytes =
-        std::fs::read(answers).map_err(|e| format!("can't read {}: {e}", answers.display()))?;
-    let known: Vec<KnownAnswer> = serde_json::from_slice(&bytes)
-        .map_err(|e| format!("the answers aren't in the format: line {}", e.line()))?;
-    let model = ClaudeCode { program };
-    let mut agreed = 0;
-    let spent = Cell::new(0.0);
-    for (i, one) in known.iter().enumerate() {
-        let question = set.set.questions.iter().find(|q| q.id == one.question);
-        let question = question.ok_or(format!("answer {} is for no question", i + 1))?;
-        let marked = judge(question, &one.answer, |request| {
-            if spent.get() >= max_usd {
-                return Err("stopped at the money limit".to_owned());
-            }
-            let result = model.call(&settings, request, None);
-            let cost = match &result {
-                Ok(reply) => reply.cost_usd,
-                Err(failed) => failed.cost_usd,
-            };
-            spent.set(spent.get() + cost);
-            result.map(|r| r.value).map_err(|f| f.message)
-        });
-        let mark =
-            marked.map_err(|e| format!("answer {}: {e}. Cost: ${:.2}", i + 1, spent.get()))?;
-        let agrees = mark.right() == one.right;
-        agreed += usize::from(agrees);
-        println!(
-            "{} answer {}: marked {}, {}",
-            question.id,
-            i + 1,
-            if mark.right() { "right" } else { "wrong" },
-            if agrees {
-                "as it should be"
-            } else {
-                "NOT AS IT SHOULD BE"
-            }
-        );
-    }
-    println!(
-        "{agreed} of {} as they should be. Cost: ${:.2}",
-        known.len(),
-        spent.get()
-    );
-    Ok(if agreed == known.len() {
+    let known = marker::read_answers(answers, &set)?;
+    let mut purse = Purse::new(max_usd, 0.0)?;
+    model.check_plan()?;
+    let trial = marker::try_out(&set, &known, settings, &mut purse, model);
+    print!("{}", trial.text());
+    Ok(if trial.all_as_they_should_be() {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

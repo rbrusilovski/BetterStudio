@@ -13,8 +13,27 @@ path = "src/main.rs"
 [dependencies]
 # The one SHA-256 helper every part shares.
 betterstudio-protocol = { path = "../../sdk/protocol" }
+# Runs Claude Code under a time limit, with a clean environment, and leaves nothing running.
+betterstudio-toolkit = { path = "../../toolkit" }
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The empty folder each model call starts in.
 tempfile.workspace = true
+
+[features]
+# Test-only: builds the stand-in for Claude Code below. Only this crate's dev-dependency turns it on.
+test-support = []
+
+[dev-dependencies]
+# This crate itself, with its test-only feature on, for its own tests (see [features]).
+betterstudio-roblox-answers = { path = ".", features = ["test-support"] }
+
+# Test-only: answers like Claude Code, so the command line can be tried without a model.
+[[bin]]
+name = "betterstudio-fake-claude"
+path = "tests/support/fake_claude.rs"
+required-features = ["test-support"]
+test = false
+bench = false
+doc = false

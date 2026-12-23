@@ -236,6 +236,7 @@ mod tests {
             deadline_seconds: None,
             input_schema: json!({ "type": "object", "required": required }),
             output_schema: json!({}),
+            tool: None,
         }
     }
 

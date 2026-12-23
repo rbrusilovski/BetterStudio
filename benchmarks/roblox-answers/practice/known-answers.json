@@ -25,7 +25,7 @@
     "question": "p002",
     "answer": {
       "status": "answered",
-      "answer": "CollectionService:GetTagged(tag) returns them.",
+      "answer": "CollectionService:GetTagged returns them.",
       "sources": [
         "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/CollectionService.yaml"
       ]

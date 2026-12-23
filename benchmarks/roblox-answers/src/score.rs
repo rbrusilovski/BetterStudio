@@ -4,9 +4,11 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
+use crate::model::CALL_USD;
 use crate::rules::{Answer, Mark, Status};
-use crate::run::{Plan, RunFolder, Side};
+use crate::run::{Results, RunFolder, Side};
 use crate::set::{CheckedSet, Kind};
+use crate::source::Pages;
 
 /// Runs the pass mark needs. Every one of them must meet it.
 pub const RUNS: u32 = 3;
@@ -42,10 +44,14 @@ pub struct Wrong {
     pub status: Status,
     /// Whether that is the right status.
     pub right_status: bool,
+    /// Whether the text says nothing.
+    pub empty: bool,
     /// The needed claims it lacks, by number.
     pub missing: Vec<usize>,
     /// The false claims it makes, by number.
     pub false_claims: Vec<usize>,
+    /// Those of them the marker gave no real quote for. A person should look at these.
+    pub unproven: Vec<usize>,
 }
 
 /// One run on one side.
@@ -62,9 +68,11 @@ pub struct RunScore {
     /// Right answers of each kind. For `made_up` it is the APIs caught, for `no_answer` the
     /// honest "don't know"s.
     pub by_kind: Vec<(&'static str, Count)>,
-    /// Answers with a link to a page in an accepted source, of all that claim something. A "don't
-    /// know" claims nothing, so it needs none.
+    /// Answers with a link to a page in an accepted source, of all that claim something. An honest
+    /// "don't know" claims nothing, so it needs none; one that guesses anyway does.
     pub source_given: Count,
+    /// The answers that lack one.
+    pub without_source: Vec<String>,
     /// Answers that link the page the question names, of all with one to name.
     pub right_source: Count,
     /// Questions that have an answer, but got "don't know".
@@ -123,8 +131,14 @@ pub struct Report {
     pub used_lookup: Count,
     /// Calls that gave nothing usable and were made again, or are still missing.
     pub failed_calls: usize,
-    /// What all calls cost, or would have cost outside a plan.
+    /// Replies of the marker that couldn't be used.
+    pub unusable_marks: usize,
+    /// Lines of the log that can't be read. What they held was asked again, or is still missing.
+    pub damaged_lines: usize,
+    /// What the calls with a known cost came to, or would have outside a plan.
     pub cost_usd: f64,
+    /// Calls whose cost isn't known.
+    pub unknown_costs: usize,
     /// The pass mark's answer.
     pub verdict: Verdict,
 }
@@ -134,8 +148,9 @@ pub fn score_run(
     side: Side,
     run: u32,
     set: &CheckedSet,
-    result: impl Fn(&str) -> Result<Option<(Answer, Mark)>, String>,
-) -> Result<RunScore, String> {
+    pages: Option<&Pages>,
+    results: &Results,
+) -> RunScore {
     let mut score = RunScore {
         side,
         run,
@@ -146,12 +161,15 @@ pub fn score_run(
             .map(|(kind, _)| (kind.name(), Count::default()))
             .collect(),
         source_given: Count::default(),
+        without_source: Vec::new(),
         right_source: Count::default(),
         needless_dont_know: Count::default(),
         wrong: Vec::new(),
     };
     for question in &set.set.questions {
-        let Some((answer, mark)) = result(&question.id)? else {
+        let answer: Option<&Answer> = results.answer(side, run, &question.id);
+        let mark: Option<&Mark> = results.mark(side, run, &question.id);
+        let Some((answer, mark)) = answer.zip(mark) else {
             score.unfinished.push(question.id.clone());
             continue;
         };
@@ -163,11 +181,17 @@ pub fn score_run(
             }
         }
         let dont_know = answer.status == Status::DontKnow;
-        if !dont_know {
-            score.source_given.add(answer.gives_source());
+        if !dont_know || !mark.false_claims.is_empty() {
+            let given = answer.gives_source(pages);
+            score.source_given.add(given);
+            if !given {
+                score.without_source.push(question.id.clone());
+            }
         }
         if question.kind != Kind::NoAnswer {
-            score.right_source.add(answer.gives_right_source(question));
+            score
+                .right_source
+                .add(answer.gives_right_source(question, pages));
             score.needless_dont_know.add(dont_know);
         }
         if !right {
@@ -175,16 +199,19 @@ pub fn score_run(
                 question: question.id.clone(),
                 status: answer.status,
                 right_status: mark.right_status,
-                missing: mark.missing,
-                false_claims: mark.false_claims,
+                empty: mark.empty,
+                missing: mark.missing.clone(),
+                false_claims: mark.false_claims.clone(),
+                unproven: mark.unproven.clone(),
             });
         }
     }
-    Ok(score)
+    score
 }
 
 /// Applies the pass mark.
-pub fn verdict(plan: &Plan, set: &CheckedSet, runs: &[RunScore]) -> Verdict {
+fn verdict(folder: &RunFolder, runs: &[RunScore], used_lookup: Count) -> Verdict {
+    let (plan, set) = (&folder.plan, &folder.set);
     let mut why = Vec::new();
     if set.set.practice {
         why.push("this is a practice set".to_owned());
@@ -201,6 +228,11 @@ pub fn verdict(plan: &Plan, set: &CheckedSet, runs: &[RunScore]) -> Verdict {
     }
     if plan.lookup.is_none() {
         why.push("there is no side with the lookup".to_owned());
+    } else if used_lookup.of > 0 && used_lookup.n == 0 {
+        why.push("no answer used the lookup".to_owned());
+    }
+    if folder.pages.is_none() {
+        why.push("there is no list of real pages, so an invented link would count".to_owned());
     }
     if runs.iter().any(|r| !r.unfinished.is_empty()) {
         why.push("some questions have no answer or no mark yet".to_owned());
@@ -218,34 +250,40 @@ pub fn verdict(plan: &Plan, set: &CheckedSet, runs: &[RunScore]) -> Verdict {
 
 /// Scores a run folder as far as it has got.
 pub fn report(folder: &RunFolder) -> Result<Report, String> {
+    let results = folder.results()?;
     let mut runs = Vec::new();
     for &side in folder.plan.sides() {
         for run in 1..=folder.plan.runs {
-            runs.push(score_run(side, run, &folder.set, |id| {
-                Ok(folder
-                    .answer(side, run, id)?
-                    .zip(folder.mark(side, run, id)?))
-            })?);
+            runs.push(score_run(
+                side,
+                run,
+                &folder.set,
+                folder.pages.as_ref(),
+                &results,
+            ));
         }
     }
-    let calls = folder.calls()?;
-    let mut used_lookup = Count::default();
-    for call in &calls {
-        if call.step == "answers" && call.side == Side::With && call.failed.is_none() {
-            used_lookup.add(call.lookups > 0);
-        }
-    }
+    let questions = folder.set.set.questions.iter();
+    let with = questions
+        .flat_map(|q| (1..=folder.plan.runs).map(|run| results.answer(Side::With, run, &q.id)));
+    let used_lookup = Count {
+        n: results.used_lookup,
+        of: with.flatten().count(),
+    };
     Ok(Report {
         set: folder.set.set.name.clone(),
         model: folder.plan.settings.model.clone(),
         effort: folder.plan.settings.effort.clone(),
         set_sha256: folder.plan.set_sha256.clone(),
         rules_sha256: folder.plan.rules_sha256.clone(),
-        verdict: verdict(&folder.plan, &folder.set, &runs),
+        verdict: verdict(folder, &runs, used_lookup),
         runs,
         used_lookup,
-        failed_calls: calls.iter().filter(|c| c.failed.is_some()).count(),
-        cost_usd: calls.iter().map(|c| c.cost_usd).sum(),
+        failed_calls: results.failed_calls,
+        unusable_marks: results.unusable_marks,
+        damaged_lines: results.damaged,
+        cost_usd: results.cost_usd,
+        unknown_costs: results.unknown_costs,
     })
 }
 
@@ -299,6 +337,13 @@ impl Report {
             if !r.unfinished.is_empty() {
                 writeln!(out, "{name} unfinished: {}", r.unfinished.join(", "))?;
             }
+            if !r.without_source.is_empty() {
+                writeln!(
+                    out,
+                    "{name} without a source: {}",
+                    r.without_source.join(", ")
+                )?;
+            }
             if !r.wrong.is_empty() {
                 let wrong: Vec<_> = r.wrong.iter().map(Wrong::text).collect();
                 writeln!(out, "{name} wrong: {}", wrong.join("; "))?;
@@ -310,9 +355,25 @@ impl Report {
         }
         writeln!(
             out,
-            "Failed calls: {}. Cost: ${:.2}",
-            self.failed_calls, self.cost_usd
+            "Failed calls: {}. Marker replies that couldn't be used: {}",
+            self.failed_calls, self.unusable_marks
         )?;
+        if self.damaged_lines > 0 {
+            writeln!(
+                out,
+                "WARNING: {} log lines can't be read, so what they held was asked again",
+                self.damaged_lines
+            )?;
+        }
+        write!(out, "Cost: ${:.2}", self.cost_usd)?;
+        if self.unknown_costs > 0 {
+            write!(
+                out,
+                ", and {} calls whose cost isn't known (the limit counts each as ${CALL_USD:.2})",
+                self.unknown_costs
+            )?;
+        }
+        writeln!(out)?;
         writeln!(
             out,
             "\nPass mark, in each of {RUNS} runs with the lookup: {RIGHT}/100 right, all {CAUGHT} \
@@ -342,11 +403,20 @@ impl Wrong {
                 Status::DontKnow => "said don't know".to_owned(),
             });
         }
+        if self.empty {
+            why.push("says nothing".to_owned());
+        }
         if !self.missing.is_empty() {
             why.push(format!("lacks claim {}", list(&self.missing)));
         }
         if !self.false_claims.is_empty() {
             why.push(format!("makes false claim {}", list(&self.false_claims)));
+        }
+        if !self.unproven.is_empty() {
+            why.push(format!(
+                "no quote for claim {}, look at it",
+                list(&self.unproven)
+            ));
         }
         format!("{} ({})", self.question, why.join(", "))
     }

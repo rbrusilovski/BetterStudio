@@ -1,0 +1,618 @@
+//! Tools: the operations that do production work, such as inspecting a mesh (roadmap 2A, spec
+//! §13.3, §19 and §20). `toolkit/README.md` says how to add one and how its runs end.
+//!
+//! A tool is an ordinary operation in the registry, so sessions, permissions, scopes and both front
+//! doors treat it like any other. Written as a [`Tool`] and added with
+//! [`Registry::add_tool`](crate::registry::Registry::add_tool), it also gets what every tool must
+//! have, once, here:
+//!
+//! - It says what it needs, what it can leave behind and its limits
+//!   ([`ToolFacts`](betterstudio_protocol::ToolFacts) in its descriptor).
+//! - A wrong input, or a file it may not read, is refused before any of it runs, and the message
+//!   names the field.
+//! - It has a time limit. A program it runs ([`ToolRun::program`]) is gone soon after it, with
+//!   everything that program started, and a run that goes past it is never a success.
+//! - At most [`MOST_RUNS`] runs go on at once in the daemon.
+//! - Its answer never takes more than [`TOOL_ANSWER_BYTES`]. A bigger one is saved in the
+//!   project's `.betterstudio/answers/`.
+//!
+//! Every tool is `read_only` for now: it changes nothing in the project or the place, so a
+//! read-only session can run it. One that changes something needs a way to report its changes
+//! first (roadmap 3B).
+
+mod answer;
+mod input;
+#[cfg(feature = "test-support")]
+pub mod test_tool;
+#[cfg(test)]
+mod tests;
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::fs;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use betterstudio_protocol::text::one_line;
+use betterstudio_protocol::{
+    DurationClass, ErrorCode, OperationError, OperationName, SideEffects, TOOL_ANSWER_BYTES,
+    ToolFact, ToolFacts, ToolLimits, Warning,
+};
+use betterstudio_toolkit::process::{self, Ended, Limits, STOP_TIME};
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+pub(crate) use answer::fit;
+pub use answer::{SavedFile, ToolOutput};
+pub(crate) use input::parse;
+
+use crate::paths::ScopedPath;
+use crate::registry::{Context, Handler, OperationInfo, Outcome};
+
+/// The most seconds any tool may work.
+pub const MOST_SECONDS: u32 = 120;
+
+/// How long after its time limit a tool's answer may come: its program is stopped first. The
+/// descriptor's `deadline_seconds` is the time limit plus this.
+pub const STOP_SECONDS: u32 = 5;
+const _: () = assert!(STOP_TIME.as_secs() < STOP_SECONDS as u64);
+
+/// The most tool runs at once, over all sessions. Each may be a program as heavy as Blender, so one
+/// more is refused, not kept waiting.
+pub const MOST_RUNS: usize = 8;
+
+/// The name, in [`ToolInfo::needs`], of an open Roblox Studio.
+pub const STUDIO: &str = "studio";
+
+/// The name, in [`ToolFacts::changes`], of the answers saved because they are too big. Every tool
+/// has it.
+pub const SAVED_ANSWERS: &str = "saved_answers";
+
+/// The most a tool's program may write to stdout.
+const PROGRAM_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+
+/// How many warnings one run may give, and how long each may be, so they never crowd out the
+/// answer.
+const MOST_WARNINGS: usize = 20;
+const WARNING_CHARS: usize = 300;
+
+/// What a tool says about itself.
+#[derive(Debug, Clone)]
+pub struct ToolInfo {
+    /// Two or more dotted lowercase segments, such as `mesh.inspect`.
+    pub name: &'static str,
+    /// The tool's version. It goes up whenever the same input could give another answer: a changed
+    /// input or output, but also a changed measurement or a fixed mistake. Skills name the version
+    /// they were made for.
+    pub version: u32,
+    /// What it does, in one line.
+    pub description: &'static str,
+    /// How long it is expected to take.
+    pub duration: DurationClass,
+    /// What it costs to run, for people.
+    pub cost: &'static str,
+    /// What has to be there for it to run: a snake_case name such as [`STUDIO`], and what it is
+    /// for.
+    pub needs: &'static [(&'static str, &'static str)],
+    /// What a run can leave behind besides a saved answer, such as a step in Studio's undo
+    /// history: a snake_case name and what it means.
+    pub changes: &'static [(&'static str, &'static str)],
+    /// The longest a run may work: 1 to [`MOST_SECONDS`].
+    pub time_seconds: u32,
+    /// The largest file it reads, if it reads any.
+    pub file_bytes: Option<u64>,
+}
+
+/// One tool. See the [module's documentation](self) for what it gets for free.
+pub trait Tool: Send + Sync + 'static {
+    /// Its input: a struct that refuses unknown fields (`#[serde(deny_unknown_fields)]`).
+    type Input: DeserializeOwned + JsonSchema;
+    /// Its answer. All numbers say their unit, and positions their axes (spec §19).
+    type Output: Serialize + JsonSchema;
+
+    /// Its name, version, needs, changes and limits.
+    fn info(&self) -> ToolInfo;
+
+    /// Refuses, with [`bad_value`], an input whose values are of the right type but can't be used.
+    fn check(&self, _input: &Self::Input) -> Result<(), OperationError> {
+        Ok(())
+    }
+
+    /// The files the input names, each with its field. They are checked before the tool runs, and
+    /// [`ToolRun::files`] has them in this order.
+    fn files<'i>(&self, _input: &'i Self::Input) -> Vec<(&'static str, &'i str)> {
+        Vec::new()
+    }
+
+    /// Does the work. An error with code `timeout` says it ran out of time; the other endings are
+    /// in `toolkit/README.md`.
+    fn run(&self, run: &ToolRun<'_>, input: Self::Input) -> Result<Self::Output, OperationError>;
+}
+
+/// A file a tool may read: inside the project and the session's scope, and not over the tool's
+/// size limit.
+#[derive(Debug, Clone)]
+pub struct CheckedFile {
+    /// Where it is, with links resolved.
+    pub path: ScopedPath,
+    /// Its size when it was checked.
+    pub bytes: u64,
+}
+
+/// One run of a tool, as the tool sees it.
+pub struct ToolRun<'a> {
+    ctx: &'a Context<'a>,
+    info: &'a ToolInfo,
+    ends: Instant,
+    files: Vec<CheckedFile>,
+    warnings: RefCell<Vec<Warning>>,
+}
+
+impl ToolRun<'_> {
+    /// The request, its session and the daemon.
+    pub fn ctx(&self) -> &Context<'_> {
+        self.ctx
+    }
+
+    /// When the tool's time is up.
+    pub fn ends(&self) -> Instant {
+        self.ends
+    }
+
+    /// The files [`Tool::files`] named, in its order.
+    pub fn files(&self) -> &[CheckedFile] {
+        &self.files
+    }
+
+    /// Tells the agent something that didn't stop the run. Only the first 20 are given.
+    pub fn warn(&self, message: &str) {
+        let mut warnings = self.warnings.borrow_mut();
+        warnings.push(warning(message));
+        warnings.truncate(MOST_WARNINGS);
+    }
+
+    /// As [`ToolRun::warn`], but it comes first, so no number of others can crowd it out.
+    fn warn_first(&self, message: &str) {
+        let mut warnings = self.warnings.borrow_mut();
+        warnings.insert(0, warning(message));
+        warnings.truncate(MOST_WARNINGS);
+    }
+
+    /// Fails with `timeout` once the tool's time is up. Work done in Rust can't be stopped from
+    /// outside, so a tool calls this in every loop that could be long.
+    pub fn check_time(&self) -> Result<(), OperationError> {
+        if Instant::now() < self.ends {
+            return Ok(());
+        }
+        let seconds = self.info.time_seconds;
+        Err(failure(
+            ErrorCode::Timeout,
+            format!(
+                "{} wasn't finished at its {seconds} s limit, so it gives no result",
+                self.info.name
+            ),
+            json!({ "reason": "time_limit", "limit_seconds": seconds, "all_gone": true }),
+        ))
+    }
+
+    /// Checks a file as those of [`Tool::files`] are, for one the tool only learns of while it
+    /// runs. `field` is the input's field to name in the refusal.
+    pub fn check_file(&self, field: &str, path: &str) -> Result<CheckedFile, OperationError> {
+        check_file(self.ctx, self.info, field, path)
+    }
+
+    /// Saves `bytes` in the project's `.betterstudio/answers/`, for something an answer points to,
+    /// such as a picture. `extension` has no dot. The same bytes always give the same file.
+    pub fn save(&self, extension: &str, bytes: &[u8]) -> Result<SavedFile, OperationError> {
+        let project = self.ctx.project_session()?.project();
+        answer::save(project, self.info.name, extension, bytes)
+    }
+
+    /// Runs a program until it exits or the tool's time is up. When this returns, the program and
+    /// everything it started is gone. Its stdin is empty, and it gets only the environment
+    /// [`process::run`] passes on.
+    ///
+    /// A program that is missing is `capability_unavailable` (`program_missing`), one that runs out
+    /// of time `timeout` (`time_limit`), and one that exits with a failure, says too much or whose
+    /// result can't be read whole `internal` (`program_failed`, `too_much_output`, `result_lost`);
+    /// each name is the error's `details.reason`.
+    pub fn program(&self, command: Command) -> Result<ProgramOutput, OperationError> {
+        let limits = Limits {
+            ends: self.ends,
+            stdout_bytes: PROGRAM_OUTPUT_BYTES,
+        };
+        let name = self.info.name;
+        let finished = process::run(command, limits).map_err(|err| {
+            let missing = err.kind() == std::io::ErrorKind::NotFound;
+            let (code, reason) = if missing {
+                (ErrorCode::CapabilityUnavailable, "program_missing")
+            } else {
+                (ErrorCode::Internal, "program_not_started")
+            };
+            failure(
+                code,
+                format!("the program {name} needs couldn't be started: {err}"),
+                json!({ "reason": reason }),
+            )
+        })?;
+        let all_gone = finished.all_gone;
+        let left = if all_gone { "" } else { NOT_SEEN_GONE };
+        let stderr = String::from_utf8_lossy(&finished.stderr);
+        let broke = |reason: &str, what: String| {
+            let details =
+                json!({ "reason": reason, "stderr": last(&stderr, 1000), "all_gone": all_gone });
+            failure(
+                ErrorCode::Internal,
+                format!("the program {name} runs {what}{left}"),
+                details,
+            )
+        };
+        match finished.ended {
+            Ended::Exited(status) if status.success() => {
+                if !all_gone {
+                    self.warn_first(
+                        "The program this tool ran, or one it started, may still be running: the \
+                         computer didn't confirm in time that it is gone.",
+                    );
+                }
+                Ok(ProgramOutput {
+                    stdout: finished.stdout,
+                    stderr: finished.stderr,
+                })
+            }
+            Ended::Exited(status) => {
+                // The end of its words goes in the message too: some agents see only that.
+                let words = one_line(stderr.trim());
+                let said = match last(&words, 300) {
+                    words if words.is_empty() => String::new(),
+                    words => format!("; the end of what it said: {words:?}"),
+                };
+                let mut err = broke("program_failed", format!("failed ({status}){said}"));
+                err.details.as_mut().expect("it has some")["exit_code"] = json!(status.code());
+                Err(err)
+            }
+            Ended::TimedOut => Err(timed_out(name, self.info.time_seconds, all_gone)),
+            Ended::TooMuchOutput => Err(broke(
+                "too_much_output",
+                "wrote far too much, so it was stopped".into(),
+            )),
+            Ended::Lost => Err(OperationError {
+                retriable: true,
+                ..broke(
+                    "result_lost",
+                    "ended, but its result couldn't be read whole".into(),
+                )
+            }),
+        }
+    }
+}
+
+const NOT_SEEN_GONE: &str = ", but the computer didn't confirm in time that all of it is gone";
+
+fn warning(message: &str) -> Warning {
+    Warning {
+        message: one_line(message).chars().take(WARNING_CHARS).collect(),
+        resource: None,
+    }
+}
+
+/// The last `most` characters of `text`.
+fn last(text: &str, most: usize) -> String {
+    let text = text.trim();
+    let skip = text.chars().count().saturating_sub(most);
+    text.chars().skip(skip).collect()
+}
+
+/// The error of a run whose program was stopped at the time limit.
+fn timed_out(name: &str, seconds: u32, all_gone: bool) -> OperationError {
+    let left = if all_gone { "" } else { NOT_SEEN_GONE };
+    failure(
+        ErrorCode::Timeout,
+        format!(
+            "{name} wasn't finished at its {seconds} s limit, so it was stopped, with everything \
+             it started{left}"
+        ),
+        json!({ "reason": "time_limit", "limit_seconds": seconds, "all_gone": all_gone }),
+    )
+}
+
+/// The error of a run whose own work in the daemon didn't end at its limit, nor
+/// [`STOP_SECONDS`] later.
+pub(crate) fn given_up(name: &OperationName, seconds: u32) -> OperationError {
+    failure(
+        ErrorCode::Timeout,
+        format!(
+            "{} wasn't finished {STOP_SECONDS} s after its {seconds} s limit, so its result was \
+             given up; its work may go on in the daemon for a while (a bug in the tool)",
+            name.as_str()
+        ),
+        json!({ "reason": "time_limit", "limit_seconds": seconds, "all_gone": false }),
+    )
+}
+
+/// What a program that succeeded said.
+#[derive(Debug)]
+pub struct ProgramOutput {
+    /// All it wrote to stdout.
+    pub stdout: Vec<u8>,
+    /// The last 8 KiB it wrote to stderr.
+    pub stderr: Vec<u8>,
+}
+
+/// The refusal of a value a tool can't use: `invalid_request`, naming `field`. `problem` completes
+/// the sentence, such as "must be 1 to 10".
+pub fn bad_value(field: &str, problem: &str) -> OperationError {
+    refuse_field(field, "bad_value", &format!(" {problem}"))
+}
+
+fn refuse_field(field: &str, reason: &str, problem: &str) -> OperationError {
+    failure(
+        ErrorCode::InvalidRequest,
+        format!("`{field}`{problem}"),
+        json!({ "field": field, "reason": reason }),
+    )
+}
+
+fn failure(code: ErrorCode, message: String, details: Value) -> OperationError {
+    OperationError {
+        code,
+        message,
+        resource: None,
+        details: Some(details),
+        retriable: false,
+    }
+}
+
+/// Checks a file a tool was given: inside the project, in scope, there, a file, and not too big.
+fn check_file(
+    ctx: &Context<'_>,
+    info: &ToolInfo,
+    field: &str,
+    path: &str,
+) -> Result<CheckedFile, OperationError> {
+    let Some(most) = info.file_bytes else {
+        return Err(failure(
+            ErrorCode::Internal,
+            format!(
+                "{} says it reads no files, but `{field}` names one (a bug in the tool)",
+                info.name
+            ),
+            json!({ "reason": "no_file_limit" }),
+        ));
+    };
+    let scoped = ctx.resolve_path(path).map_err(|mut err| {
+        err.message = format!("`{field}`: {}", err.message);
+        let details = err.details.get_or_insert_with(|| json!({}));
+        details["field"] = json!(field);
+        // The session's scope is the one thing that refuses a path without a reason of its own.
+        if err.code == ErrorCode::PermissionDenied && details.get("reason").is_none() {
+            details["reason"] = json!("outside_scope");
+        }
+        err
+    })?;
+    let found = match fs::metadata(scoped.path()) {
+        Ok(found) => found,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(refuse_field(
+                field,
+                "not_found",
+                " names a file that isn't there",
+            ));
+        }
+        Err(err) => {
+            let problem = format!(" names a file that can't be read: {err}");
+            return Err(refuse_field(field, "unreadable", &problem));
+        }
+    };
+    if !found.is_file() {
+        return Err(refuse_field(field, "not_a_file", " doesn't name a file"));
+    }
+    let bytes = found.len();
+    if bytes > most {
+        return Err(failure(
+            ErrorCode::InvalidRequest,
+            format!(
+                "`{field}` names a file of {bytes} bytes, and {} reads at most {most}",
+                info.name
+            ),
+            json!({ "field": field, "reason": "too_large", "bytes": bytes, "limit_bytes": most }),
+        ));
+    }
+    Ok(CheckedFile {
+        path: scoped,
+        bytes,
+    })
+}
+
+/// The tool runs going on in the daemon.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Runs(Arc<AtomicUsize>);
+
+/// One of the [`MOST_RUNS`] places, given back when dropped.
+struct Place(Arc<AtomicUsize>);
+
+impl Runs {
+    fn take(&self) -> Result<Place, OperationError> {
+        let place = Place(Arc::clone(&self.0));
+        if self.0.fetch_add(1, Ordering::SeqCst) < MOST_RUNS {
+            return Ok(place);
+        }
+        Err(OperationError {
+            retriable: true,
+            ..failure(
+                ErrorCode::CapabilityUnavailable,
+                format!("{MOST_RUNS} tools are running already; try again when one has ended"),
+                json!({ "reason": "too_many_runs", "limit": MOST_RUNS }),
+            )
+        })
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// A [`Tool`] as the registry's [`Handler`]: the checks before it, the time limit around it, and
+/// the size limit after it.
+pub(crate) struct ToolHandler<T> {
+    tool: T,
+    info: ToolInfo,
+    runs: Runs,
+}
+
+impl<T: Tool> ToolHandler<T> {
+    /// Panics if the tool describes itself wrongly ([`Registry::add_tool`]).
+    ///
+    /// [`Registry::add_tool`]: crate::registry::Registry::add_tool
+    pub(crate) fn new(tool: T, runs: Runs) -> Self {
+        let info = tool.info();
+        if let Err(problem) = described(&info).and_then(|()| {
+            let schema = betterstudio_protocol::schema::input_schema::<T::Input>();
+            input::checkable(&schema.to_value())
+        }) {
+            panic!("tool {}: {problem}", info.name);
+        }
+        Self { tool, info, runs }
+    }
+}
+
+fn described(info: &ToolInfo) -> Result<(), String> {
+    if !(1..=MOST_SECONDS).contains(&info.time_seconds) {
+        return Err(format!(
+            "its time limit must be 1 to {MOST_SECONDS} seconds"
+        ));
+    }
+    if info.file_bytes == Some(0) {
+        return Err("file_bytes is left out when it reads no files, not 0".into());
+    }
+    if info.description.trim().is_empty() {
+        return Err("it needs a description".into());
+    }
+    for (list, taken) in [(info.needs, None), (info.changes, Some(SAVED_ANSWERS))] {
+        let mut names: HashSet<&str> = taken.into_iter().collect();
+        for (name, description) in list {
+            let snake = name.starts_with(|c: char| c.is_ascii_lowercase())
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            if !snake {
+                return Err(format!("the name {name:?} isn't snake_case"));
+            }
+            if description.trim().is_empty() {
+                return Err(format!("{name} needs a description"));
+            }
+            if !names.insert(name) {
+                return Err(format!("{name} is given twice"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn facts(list: &[(&str, &str)]) -> Vec<ToolFact> {
+    list.iter()
+        .map(|(name, description)| ToolFact {
+            name: name.to_string(),
+            description: description.to_string(),
+        })
+        .collect()
+}
+
+impl<T: Tool> Handler for ToolHandler<T> {
+    type Input = T::Input;
+    type Output = ToolOutput<T::Output>;
+
+    fn info(&self) -> OperationInfo {
+        OperationInfo {
+            name: self.info.name,
+            version: self.info.version,
+            description: self.info.description,
+            side_effects: SideEffects::ReadOnly,
+            duration: self.info.duration,
+            cost: self.info.cost,
+            needs_editor: self.info.needs.iter().any(|(name, _)| *name == STUDIO),
+            deadline_seconds: Some(self.info.time_seconds + STOP_SECONDS),
+        }
+    }
+
+    fn tool(&self) -> Option<ToolFacts> {
+        let mut changes = facts(self.info.changes);
+        changes.extend(facts(&[(
+            SAVED_ANSWERS,
+            "An answer over the size limit is saved as a file in the project's \
+             .betterstudio/answers/.",
+        )]));
+        Some(ToolFacts {
+            needs: facts(self.info.needs),
+            changes,
+            limits: ToolLimits {
+                time_seconds: self.info.time_seconds,
+                file_bytes: self.info.file_bytes,
+                answer_bytes: TOOL_ANSWER_BYTES,
+            },
+        })
+    }
+
+    fn run(
+        &self,
+        ctx: &Context<'_>,
+        input: T::Input,
+    ) -> Result<Outcome<ToolOutput<T::Output>>, OperationError> {
+        let ends = Instant::now() + Duration::from_secs(self.info.time_seconds.into());
+        let project = ctx.project_session()?.project();
+        // A tool has no revision to compare (decision 0005 rule 2), and a repeat with a key would
+        // get the first answer, however old.
+        if ctx.request().expected_revision.is_some() {
+            return Err(refuse_field(
+                "expected_revision",
+                "not_taken",
+                " can't be given to a tool: there is no revision to compare it with",
+            ));
+        }
+        if ctx.request().idempotency_key.is_some() {
+            return Err(refuse_field(
+                "idempotency_key",
+                "not_taken",
+                " can't be given to a tool: a repeat would get the first answer, even if something \
+                 changed since",
+            ));
+        }
+        self.tool.check(&input)?;
+        let files = self
+            .tool
+            .files(&input)
+            .into_iter()
+            .map(|(field, path)| check_file(ctx, &self.info, field, path))
+            .collect::<Result<_, _>>()?;
+        let run = ToolRun {
+            ctx,
+            info: &self.info,
+            ends,
+            files,
+            warnings: RefCell::default(),
+        };
+        let mut outcome = Outcome::empty();
+        if ctx.dry_run() {
+            run.warn("Dry run: the input and its files are fine, and nothing ran.");
+        } else {
+            let _place = self.runs.take()?;
+            let answer = crate::deadline::within(ends, || self.tool.run(&run, input));
+            match answer.and_then(|answer| run.check_time().map(|()| answer)) {
+                Ok(answer) => {
+                    let warnings = run.warnings.borrow();
+                    outcome.output =
+                        Some(answer::give(project, self.info.name, answer, &warnings)?);
+                }
+                Err(err) => outcome.errors.push(err),
+            }
+        }
+        outcome.warnings = run.warnings.into_inner();
+        Ok(outcome)
+    }
+}

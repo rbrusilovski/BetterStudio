@@ -1,32 +1,43 @@
 //! The run folder: asks every question, then has every answer marked. Both can be stopped and
-//! started again; what is already there is kept and never asked twice.
+//! started again.
 //!
 //! ```text
-//! plan.json                 what was fixed when the run started
-//! set.json                  a copy of the question set
-//! calls.jsonl               every call made, with its cost and any failure
-//! answers/with/1/q001.json  one answer: side, run, question
-//! marks/with/1/q001.json    its mark
+//! plan.json   what was fixed when the run started
+//! set.json    a copy of the question set
+//! pages.txt   a copy of the list of real pages, if there is one
+//! log.jsonl   every call: its answer or mark, its cost, or why it failed
 //! ```
+//!
+//! The log is only ever added to, and is the only place answers and marks are kept. A question with
+//! an answer is never asked again, and an answer with a mark is never marked again, so there is
+//! nothing to delete that would give a question a second try. Lines are numbered, so a line taken
+//! out shows.
 
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use betterstudio_protocol::digest::sha256_hex;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use crate::model::{Failed, Lookup, Model, Reply, Request, Settings};
+use crate::model::{CALL_USD, Failed, Lookup, Model, Reply, Request, Settings};
 use crate::rules::{self, Answer, Mark};
-use crate::set::{CheckedSet, Question};
+use crate::set::{CheckedSet, Question, in_git};
+use crate::source::Pages;
 
 /// Failed calls after which a command stops, so a lost sign-in doesn't run through every question.
 const TOO_MANY_FAILURES: usize = 10;
 
+/// The most any command may be allowed to spend, in dollars: Rik's limit for all of 2D.
+pub const MOST_USD: f64 = 100.0;
+
 /// With or without the lookup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
     /// The model has the lookup.
@@ -36,7 +47,7 @@ pub enum Side {
 }
 
 impl Side {
-    /// The folder's name, and the name in reports.
+    /// The name in reports.
     pub fn name(self) -> &'static str {
         match self {
             Side::With => "with",
@@ -53,6 +64,9 @@ pub struct Plan {
     pub set_sha256: String,
     /// The rules' fingerprint ([`rules::digest`]).
     pub rules_sha256: String,
+    /// The SHA-256 of the list of real pages. Without one, links can't be checked, and there is no
+    /// verdict.
+    pub pages_sha256: Option<String>,
     /// The model that answers and marks.
     pub settings: Settings,
     /// How often every question is asked on each side.
@@ -72,24 +86,69 @@ impl Plan {
     }
 }
 
-/// One line of `calls.jsonl`.
+/// One line of the log.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Call {
-    /// `answers` or `marks`.
-    pub step: String,
-    /// Which side.
-    pub side: Side,
-    /// Which run, from 1.
-    pub run: u32,
-    /// The question's ID.
-    pub question: String,
-    /// What it cost.
-    pub cost_usd: f64,
+struct Entry {
+    /// The line's number, from 0.
+    line: usize,
+    side: Side,
+    run: u32,
+    question: String,
+    /// `None` when it can't be learned. Then it counts as [`CALL_USD`].
+    cost_usd: Option<f64>,
     /// How often the lookup was used.
-    pub lookups: u32,
-    /// Why there is no usable reply, if there is none.
-    pub failed: Option<String>,
+    lookups: u32,
+    result: Outcome,
+}
+
+/// What came of one call.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// An answer.
+    Answer(Answer),
+    /// A mark. The program decided it without a call when the cost and lookups are 0.
+    Mark(Mark),
+    /// Marks that can't be used, and why. The marker is asked again.
+    UnusableMarks(String),
+    /// No usable reply, and why.
+    Failed(String),
+}
+
+/// Money that may still be spent. Every call takes [`CALL_USD`] out before it starts and puts back
+/// what it didn't use, so calls at the same time can't pass the limit together.
+#[derive(Debug, Clone)]
+pub struct Purse {
+    left: f64,
+}
+
+impl Purse {
+    /// A purse with a limit, less what is spent already.
+    pub fn new(max_usd: f64, spent: f64) -> Result<Self, String> {
+        if !(max_usd > 0.0 && max_usd <= MOST_USD) {
+            return Err(format!(
+                "the money limit must be more than 0 and at most {MOST_USD}"
+            ));
+        }
+        Ok(Self {
+            left: max_usd - spent,
+        })
+    }
+
+    /// Takes out one call's money, if there is that much.
+    pub fn take(&mut self) -> bool {
+        let enough = self.left >= CALL_USD;
+        if enough {
+            self.left -= CALL_USD;
+        }
+        enough
+    }
+
+    /// Settles a call that took its money: an unknown cost keeps all of it.
+    pub fn settle(&mut self, cost_usd: Option<f64>) {
+        self.left += CALL_USD - cost_usd.unwrap_or(CALL_USD);
+    }
 }
 
 /// How a command may spend.
@@ -97,21 +156,102 @@ pub struct Call {
 pub struct Limits {
     /// Calls at the same time.
     pub jobs: usize,
-    /// No new call starts once the whole folder has cost this much.
+    /// What the whole folder may cost.
     pub max_usd: f64,
 }
 
 /// What a command got done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Progress {
-    /// Files there now.
+    /// How many there are now.
     pub done: usize,
-    /// Files there should be.
+    /// How many there should be.
     pub wanted: usize,
     /// The last failure, if a call failed.
     pub failure: Option<String>,
     /// Whether it stopped because of the money limit.
     pub out_of_money: bool,
+}
+
+type Key = (Side, u32, String);
+
+/// What the log holds.
+#[derive(Debug, Default)]
+pub struct Results {
+    answers: HashMap<Key, Answer>,
+    marks: HashMap<Key, Mark>,
+    /// Lines in the log.
+    lines: usize,
+    /// Lines that can't be read, such as one a crash cut off. What they held is asked again.
+    pub damaged: usize,
+    /// Calls that gave nothing usable.
+    pub failed_calls: usize,
+    /// Replies of the marker that couldn't be used.
+    pub unusable_marks: usize,
+    /// The known costs together.
+    pub cost_usd: f64,
+    /// Calls whose cost isn't known.
+    pub unknown_costs: usize,
+    /// Answers that had the lookup and used it.
+    pub used_lookup: usize,
+}
+
+impl Results {
+    /// One answer, if it was given.
+    pub fn answer(&self, side: Side, run: u32, id: &str) -> Option<&Answer> {
+        self.answers.get(&(side, run, id.to_owned()))
+    }
+
+    /// One answer's mark, if it was made.
+    pub fn mark(&self, side: Side, run: u32, id: &str) -> Option<&Mark> {
+        self.marks.get(&(side, run, id.to_owned()))
+    }
+
+    /// What the money limit counts: an unknown cost is as much as a call may cost.
+    pub fn counted_usd(&self) -> f64 {
+        self.cost_usd + self.unknown_costs as f64 * CALL_USD
+    }
+
+    fn read(text: &str) -> Result<Self, String> {
+        let mut out = Self::default();
+        for (line, text) in text.lines().enumerate() {
+            out.lines += 1;
+            let Ok(entry) = serde_json::from_str::<Entry>(text) else {
+                out.damaged += 1;
+                out.unknown_costs += 1;
+                continue;
+            };
+            if entry.line != line {
+                return Err("lines are missing from this run's log, so it can't be used".to_owned());
+            }
+            match entry.cost_usd {
+                Some(cost) => out.cost_usd += cost,
+                None => out.unknown_costs += 1,
+            }
+            let key = (entry.side, entry.run, entry.question);
+            let again = match entry.result {
+                Outcome::Answer(answer) => {
+                    out.used_lookup += usize::from(entry.lookups > 0);
+                    out.answers.insert(key, answer).is_some()
+                }
+                Outcome::Mark(mark) => {
+                    !out.answers.contains_key(&key) || out.marks.insert(key, mark).is_some()
+                }
+                Outcome::UnusableMarks(_) => {
+                    out.unusable_marks += 1;
+                    false
+                }
+                Outcome::Failed(_) => {
+                    out.failed_calls += 1;
+                    false
+                }
+            };
+            if again {
+                return Err("this run's log has been changed, so it can't be used".to_owned());
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// An open run folder.
@@ -122,8 +262,16 @@ pub struct RunFolder {
     pub plan: Plan,
     /// The questions.
     pub set: CheckedSet,
+    /// The pages that really exist.
+    pub pages: Option<Pages>,
     /// Held while the folder is open for calls, so two commands can't ask the same question.
     _lock: Option<File>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Ask,
+    Mark,
 }
 
 struct Item<'a> {
@@ -132,20 +280,28 @@ struct Item<'a> {
     question: &'a Question,
 }
 
+struct Shared {
+    log: File,
+    lines: usize,
+    purse: Purse,
+    failures: usize,
+    failure: Option<String>,
+    out_of_money: bool,
+    broken: Option<String>,
+}
+
 impl RunFolder {
     /// Starts a run, or goes on with the one in `path` when its plan is the same. The folder must
-    /// be outside every Git repository, and so must a set that isn't a practice one.
+    /// be outside every Git repository. `pages` is a file with a link to every real page.
     pub fn start(
         path: &Path,
         set_path: &Path,
+        pages: Option<&Path>,
         settings: Settings,
         runs: u32,
         lookup: Option<Lookup>,
     ) -> Result<Self, String> {
         let set = CheckedSet::read(set_path)?;
-        if !set.set.practice && in_git(set_path)? {
-            return Err("this question set is inside a Git repository; keep it outside".to_owned());
-        }
         if in_git(path)? {
             return Err(
                 "the run folder would be inside a Git repository; choose one outside".to_owned(),
@@ -154,9 +310,27 @@ impl RunFolder {
         if runs == 0 {
             return Err("ask for at least one run".to_owned());
         }
+        let pages_text = pages.map(read_text).transpose()?;
+        let pages = pages_text.as_deref().map(Pages::read).transpose()?;
+        if let Some(pages) = &pages {
+            let unreal: Vec<_> = set
+                .set
+                .questions
+                .iter()
+                .filter(|q| q.sources.iter().any(|s| pages.real(s).is_none()))
+                .map(|q| q.id.as_str())
+                .collect();
+            if !unreal.is_empty() {
+                return Err(format!(
+                    "these questions name a source that isn't on the list of pages: {}",
+                    unreal.join(", ")
+                ));
+            }
+        }
         let plan = Plan {
             set_sha256: set.sha256.clone(),
             rules_sha256: rules::digest(),
+            pages_sha256: pages_text.as_ref().map(|t| sha256_hex(t.as_bytes())),
             settings,
             runs,
             lookup,
@@ -167,19 +341,27 @@ impl RunFolder {
         if plan_path.exists() {
             if read_json::<Plan>(&plan_path)? != plan {
                 return Err(
-                    "this folder holds a run with another question set, model, effort, number of \
-                     runs, lookup or rules; use a new folder"
+                    "this folder holds a run with another question set, list of pages, model, \
+                     effort, number of runs, lookup or rules; use a new folder"
                         .to_owned(),
                 );
             }
         } else {
+            if path.join("log.jsonl").exists() {
+                return Err("this folder has a log but no plan; use a new folder".to_owned());
+            }
             write_whole(&path.join("set.json"), &set.bytes)?;
-            write_json(&plan_path, &plan)?;
+            if let Some(text) = &pages_text {
+                write_whole(&path.join("pages.txt"), text.as_bytes())?;
+            }
+            let bytes = serde_json::to_vec_pretty(&plan).map_err(|e| e.to_string())?;
+            write_whole(&plan_path, &bytes)?;
         }
         Ok(Self {
             path: path.to_owned(),
             plan,
             set,
+            pages,
             _lock: Some(lock),
         })
     }
@@ -194,15 +376,22 @@ impl RunFolder {
     /// Opens a run to read it.
     pub fn open(path: &Path) -> Result<Self, String> {
         let plan: Plan = read_json(&path.join("plan.json"))?;
-        let set = CheckedSet::read(&path.join("set.json"))?;
-        if set.sha256 != plan.set_sha256 {
-            return Err(
-                "the question set in this folder has changed since the run began".to_owned(),
-            );
-        }
         if rules::digest() != plan.rules_sha256 {
             return Err(
                 "the scoring rules have changed since this run began; use the version it began with"
+                    .to_owned(),
+            );
+        }
+        let set = CheckedSet::read(&path.join("set.json"))?;
+        let pages = match &plan.pages_sha256 {
+            Some(_) => Some(read_text(&path.join("pages.txt"))?),
+            None => None,
+        };
+        if set.sha256 != plan.set_sha256
+            || pages.as_ref().map(|t| sha256_hex(t.as_bytes())) != plan.pages_sha256
+        {
+            return Err(
+                "the question set or list of pages in this folder has changed since the run began"
                     .to_owned(),
             );
         }
@@ -210,8 +399,20 @@ impl RunFolder {
             path: path.to_owned(),
             plan,
             set,
+            pages: pages.as_deref().map(Pages::read).transpose()?,
             _lock: None,
         })
+    }
+
+    /// What the log holds so far.
+    pub fn results(&self) -> Result<Results, String> {
+        let path = self.path.join("log.jsonl");
+        if !path.exists() {
+            return Ok(Results::default());
+        }
+        // A crash can cut a character in half, which only damages its own line.
+        let bytes = std::fs::read(&path).map_err(|e| problem("read", &path, &e))?;
+        Results::read(&String::from_utf8_lossy(&bytes))
     }
 
     fn items(&self) -> Vec<Item<'_>> {
@@ -231,162 +432,62 @@ impl RunFolder {
         out
     }
 
-    fn file(&self, step: &str, side: Side, run: u32, id: &str) -> PathBuf {
-        self.path
-            .join(step)
-            .join(side.name())
-            .join(run.to_string())
-            .join(format!("{id}.json"))
-    }
-
-    /// One answer, if it was given.
-    pub fn answer(&self, side: Side, run: u32, id: &str) -> Result<Option<Answer>, String> {
-        read_if_there(&self.file("answers", side, run, id))
-    }
-
-    /// One mark, if it was made.
-    pub fn mark(&self, side: Side, run: u32, id: &str) -> Result<Option<Mark>, String> {
-        read_if_there(&self.file("marks", side, run, id))
-    }
-
-    /// Every call made so far.
-    pub fn calls(&self) -> Result<Vec<Call>, String> {
-        let path = self.path.join("calls.jsonl");
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        let text = std::fs::read_to_string(&path).map_err(|e| problem("read", &path, &e))?;
-        text.lines()
-            .map(|line| {
-                serde_json::from_str(line)
-                    .map_err(|_| format!("{} has a damaged line", path.display()))
-            })
-            .collect()
-    }
-
     /// Asks every question that has no answer yet.
     pub fn ask(&self, model: &dyn Model, limits: Limits) -> Result<Progress, String> {
-        self.work("answers", limits, |item, call| {
-            let lookup = match item.side {
-                Side::With => self.plan.lookup.as_ref(),
-                Side::Without => None,
-            };
-            let reply = call(&rules::answer_request(item.question), lookup, model)?;
-            let answer: Answer = serde_json::from_value(reply)
-                .map_err(|_| "the answer isn't in the asked format".to_owned())?;
-            to_json(&answer)
-        })
+        self.work(Step::Ask, model, limits)
     }
 
     /// Marks every answer that has no mark yet.
     pub fn mark_all(&self, model: &dyn Model, limits: Limits) -> Result<Progress, String> {
-        self.work("marks", limits, |item, call| {
-            let answer = self
-                .answer(item.side, item.run, &item.question.id)?
-                .ok_or("there is no answer to mark yet")?;
-            to_json(&judge(item.question, &answer, |r| call(r, None, model))?)
-        })
+        self.work(Step::Mark, model, limits)
     }
 
-    /// Runs `one` for every item without a file in `step`, several at a time, and saves what it
-    /// returns. Every model call goes through the function it is handed, which logs it.
-    fn work(
-        &self,
-        step: &str,
-        limits: Limits,
-        one: impl Fn(
-            &Item<'_>,
-            &dyn Fn(&Request, Option<&Lookup>, &dyn Model) -> Result<serde_json::Value, String>,
-        ) -> Result<Vec<u8>, String>
-        + Sync,
-    ) -> Result<Progress, String> {
+    fn work(&self, step: Step, model: &dyn Model, limits: Limits) -> Result<Progress, String> {
+        let results = self.results()?;
         let items = self.items();
-        let wanted = items.len();
-        let is_done = |i: &Item<'_>| self.file(step, i.side, i.run, &i.question.id).exists();
-        let todo: Vec<_> = items.iter().filter(|i| !is_done(i)).collect();
+        let is_done = |results: &Results, i: &Item<'_>| match step {
+            Step::Ask => results.answer(i.side, i.run, &i.question.id).is_some(),
+            Step::Mark => results.mark(i.side, i.run, &i.question.id).is_some(),
+        };
+        let can_do = |i: &Item<'_>| {
+            step == Step::Ask || results.answer(i.side, i.run, &i.question.id).is_some()
+        };
+        let todo: Vec<_> = items
+            .iter()
+            .filter(|i| !is_done(&results, i) && can_do(i))
+            .collect();
 
-        struct Shared {
-            log: File,
-            spent: f64,
-            failures: usize,
-            failure: Option<String>,
-            out_of_money: bool,
-            broken: Option<String>,
-        }
-        let log_path = self.path.join("calls.jsonl");
         let shared = Mutex::new(Shared {
-            spent: self.calls()?.iter().map(|c| c.cost_usd).sum(),
-            log: OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log_path)
-                .map_err(|e| problem("open", &log_path, &e))?,
+            purse: Purse::new(limits.max_usd, results.counted_usd())?,
+            log: self.open_log()?,
+            lines: results.lines,
             failures: 0,
             failure: None,
             out_of_money: false,
             broken: None,
         });
-        // Only a panic in another thread poisons it, and that panic ends the command anyway.
-        let locked = || shared.lock().unwrap_or_else(|e| e.into_inner());
         let next = AtomicUsize::new(0);
-
         std::thread::scope(|scope| {
             for _ in 0..limits.jobs.max(1).min(todo.len()) {
                 scope.spawn(|| {
                     while let Some(item) = todo.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        {
-                            let mut now = locked();
-                            now.out_of_money |= now.spent >= limits.max_usd;
-                            if now.out_of_money
-                                || now.failures >= TOO_MANY_FAILURES
-                                || now.broken.is_some()
-                            {
-                                return;
+                        let failed = match step {
+                            Step::Ask => self.ask_one(item, model, &shared),
+                            Step::Mark => {
+                                let answer = results.answer(item.side, item.run, &item.question.id);
+                                answer.map_or(Ok(()), |a| self.mark_one(item, a, model, &shared))
                             }
-                        }
-                        let call = |request: &Request,
-                                    lookup: Option<&Lookup>,
-                                    model: &dyn Model| {
-                            let result = model.call(&self.plan.settings, request, lookup);
-                            let (cost_usd, lookups, failed) = match &result {
-                                Ok(Reply {
-                                    cost_usd, lookups, ..
-                                }) => (*cost_usd, *lookups, None),
-                                Err(Failed { message, cost_usd }) => {
-                                    (*cost_usd, 0, Some(message.clone()))
-                                }
-                            };
-                            let line = Call {
-                                step: step.to_owned(),
-                                side: item.side,
-                                run: item.run,
-                                question: item.question.id.clone(),
-                                cost_usd,
-                                lookups,
-                                failed,
-                            };
-                            let mut now = locked();
-                            now.spent += cost_usd;
-                            let saved = serde_json::to_string(&line)
-                                .map_err(|e| e.to_string())
-                                .and_then(|l| writeln!(now.log, "{l}").map_err(|e| e.to_string()));
-                            if let Err(e) = saved {
-                                now.broken = Some(format!("can't write calls.jsonl: {e}"));
-                            }
-                            result.map(|r| r.value).map_err(|f| f.message)
                         };
-                        match one(item, &call) {
-                            Ok(bytes) => {
-                                let file = self.file(step, item.side, item.run, &item.question.id);
-                                if let Err(e) = write_whole(&file, &bytes) {
-                                    locked().broken = Some(e);
-                                }
-                            }
-                            Err(message) => {
-                                let mut now = locked();
-                                now.failures += 1;
-                                now.failure = Some(format!("{}: {message}", item.question.id));
-                            }
+                        let mut now = locked(&shared);
+                        if let Err(message) = failed {
+                            now.failures += 1;
+                            now.failure = Some(format!("{}: {message}", item.question.id));
+                        }
+                        if now.out_of_money
+                            || now.failures >= TOO_MANY_FAILURES
+                            || now.broken.is_some()
+                        {
+                            return;
                         }
                     }
                 });
@@ -397,43 +498,166 @@ impl RunFolder {
         if let Some(broken) = shared.broken {
             return Err(broken);
         }
+        let results = self.results()?;
         Ok(Progress {
-            done: items.iter().filter(|i| is_done(i)).count(),
-            wanted,
+            done: items.iter().filter(|i| is_done(&results, i)).count(),
+            wanted: items.len(),
             failure: shared.failure,
             out_of_money: shared.out_of_money,
         })
     }
+
+    /// Opens the log to add to it. A line a crash cut off is closed first, so it stays one line.
+    fn open_log(&self) -> Result<File, String> {
+        let path = self.path.join("log.jsonl");
+        let cut_off = std::fs::read(&path).is_ok_and(|b| b.last().is_some_and(|&b| b != b'\n'));
+        let mut log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| problem("open", &path, &e))?;
+        if cut_off {
+            log.write_all(b"\n")
+                .map_err(|e| problem("write", &path, &e))?;
+        }
+        Ok(log)
+    }
+
+    fn ask_one(
+        &self,
+        item: &Item<'_>,
+        model: &dyn Model,
+        shared: &Mutex<Shared>,
+    ) -> Result<(), String> {
+        let lookup = match item.side {
+            Side::With => self.plan.lookup.as_ref(),
+            Side::Without => None,
+        };
+        let request = rules::answer_request(item.question);
+        let read = |reply: &Value| match Answer::read(reply) {
+            Ok(answer) => Outcome::Answer(answer),
+            Err(message) => Outcome::Failed(message),
+        };
+        self.call(item, &request, lookup, model, shared, &read)
+            .map(|_| ())
+    }
+
+    fn mark_one(
+        &self,
+        item: &Item<'_>,
+        answer: &Answer,
+        model: &dyn Model,
+        shared: &Mutex<Shared>,
+    ) -> Result<(), String> {
+        let judged = judge(item.question, answer, |request, read| {
+            self.call(item, request, None, model, shared, read)
+        })?;
+        if let Judged::ByProgram(mark) = judged {
+            save(shared, item, Some(0.0), 0, Outcome::Mark(mark));
+        }
+        Ok(())
+    }
+
+    /// Makes one call and logs what came of it. Every model call of a run goes through here, so
+    /// none can start without its money or go unlogged. `None` means there was no money for it.
+    fn call(
+        &self,
+        item: &Item<'_>,
+        request: &Request,
+        lookup: Option<&Lookup>,
+        model: &dyn Model,
+        shared: &Mutex<Shared>,
+        read: &dyn Fn(&Value) -> Outcome,
+    ) -> Result<Option<Outcome>, String> {
+        {
+            let mut now = locked(shared);
+            if !now.purse.take() {
+                now.out_of_money = true;
+                return Ok(None);
+            }
+        }
+        let result = model.call(&self.plan.settings, request, lookup);
+        let (cost_usd, lookups, outcome) = match result {
+            Ok(Reply {
+                value,
+                cost_usd,
+                lookups,
+            }) => (cost_usd, lookups, read(&value)),
+            Err(Failed { message, cost_usd }) => (cost_usd, 0, Outcome::Failed(message)),
+        };
+        locked(shared).purse.settle(cost_usd);
+        save(shared, item, cost_usd, lookups, outcome.clone());
+        match outcome {
+            Outcome::Failed(message) => Err(message),
+            outcome => Ok(Some(outcome)),
+        }
+    }
 }
 
-/// Marks one answer. The marker is asked again, from nothing, when its marks can't be used.
+/// Only a panic in another thread poisons it, and that panic ends the command anyway.
+fn locked(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
+    shared.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn save(shared: &Mutex<Shared>, item: &Item<'_>, cost: Option<f64>, lookups: u32, result: Outcome) {
+    let mut now = locked(shared);
+    let entry = Entry {
+        line: now.lines,
+        side: item.side,
+        run: item.run,
+        question: item.question.id.clone(),
+        cost_usd: cost,
+        lookups,
+        result,
+    };
+    let saved = serde_json::to_vec(&entry)
+        .map_err(|e| e.to_string())
+        .and_then(|mut line| {
+            line.push(b'\n');
+            now.log.write_all(&line).map_err(|e| e.to_string())
+        });
+    now.lines += 1;
+    if let Err(e) = saved {
+        now.broken = Some(format!("can't write the log: {e}"));
+    }
+}
+
+/// How an answer got its mark.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Judged {
+    /// The program alone.
+    ByProgram(Mark),
+    /// The marker.
+    ByMarker(Mark),
+    /// Not at all: the caller had no money for the call.
+    NoMoney,
+}
+
+/// Marks one answer. The marker is asked again, from nothing, when its marks can't be used. `call`
+/// makes one call and reads the reply with the function it is handed.
 pub fn judge(
     question: &Question,
     answer: &Answer,
-    call: impl Fn(&Request) -> Result<serde_json::Value, String>,
-) -> Result<Mark, String> {
+    mut call: impl FnMut(&Request, &dyn Fn(&Value) -> Outcome) -> Result<Option<Outcome>, String>,
+) -> Result<Judged, String> {
     let request = match rules::marker_request(question, answer) {
         Ok(request) => request,
-        Err(mark) => return Ok(mark),
+        Err(mark) => return Ok(Judged::ByProgram(mark)),
+    };
+    let read = |reply: &Value| match rules::read_marks(question, answer, reply) {
+        Ok(mark) => Outcome::Mark(mark),
+        Err(problem) => Outcome::UnusableMarks(problem),
     };
     let mut problem = String::new();
     for _ in 0..rules::MARKER_TRIES {
-        match rules::read_marks(question, answer, &call(&request)?) {
-            Ok(mark) => return Ok(mark),
-            Err(e) => problem = e,
+        match call(&request, &read)? {
+            None => return Ok(Judged::NoMoney),
+            Some(Outcome::Mark(mark)) => return Ok(Judged::ByMarker(mark)),
+            Some(Outcome::UnusableMarks(why)) => problem = why,
+            Some(_) => return Err("the marker didn't give marks".to_owned()),
         }
     }
     Err(format!("the marker's marks can't be used: {problem}"))
-}
-
-/// Whether a path, which may not exist yet, is inside a Git repository.
-fn in_git(path: &Path) -> Result<bool, String> {
-    let full = std::path::absolute(path).map_err(|e| problem("find", path, &e))?;
-    let there = full
-        .ancestors()
-        .find_map(|p| p.canonicalize().ok())
-        .ok_or_else(|| format!("can't find {}", path.display()))?;
-    Ok(there.ancestors().any(|p| p.join(".git").exists()))
 }
 
 fn lock(folder: &Path) -> Result<File, String> {
@@ -448,21 +672,12 @@ fn problem(what: &str, path: &Path, error: &std::io::Error) -> String {
     format!("can't {what} {}: {error}", path.display())
 }
 
-fn to_json(value: &impl Serialize) -> Result<Vec<u8>, String> {
-    let mut bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
-    bytes.push(b'\n');
-    Ok(bytes)
-}
-
-fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
-    write_whole(path, &to_json(value)?)
+fn read_text(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| problem("read", path, &e))
 }
 
 /// Writes beside the file first, so a stop halfway never leaves half a file under its name.
 fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).map_err(|e| problem("create", folder, &e))?;
-    }
     let part = path.with_extension("part");
     std::fs::write(&part, bytes).map_err(|e| problem("write", &part, &e))?;
     std::fs::rename(&part, path).map_err(|e| problem("write", path, &e))
@@ -472,12 +687,4 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
     let bytes = std::fs::read(path).map_err(|e| problem("read", path, &e))?;
     // serde's own message can quote the file.
     serde_json::from_slice(&bytes).map_err(|_| format!("{} is damaged", path.display()))
-}
-
-fn read_if_there<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
-    if path.exists() {
-        read_json(path).map(Some)
-    } else {
-        Ok(None)
-    }
 }

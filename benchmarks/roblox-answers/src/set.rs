@@ -1,7 +1,7 @@
 //! The question set: one JSON file, checked before anything is asked.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use betterstudio_protocol::digest::sha256_hex;
 use serde::{Deserialize, Serialize};
@@ -102,11 +102,15 @@ pub struct CheckedSet {
 }
 
 impl CheckedSet {
-    /// Reads and checks a set.
+    /// Reads and checks a set. Only a practice set may be inside a Git repository.
     pub fn read(path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path)
             .map_err(|e| format!("can't read the question set {}: {e}", path.display()))?;
-        Self::from_bytes(bytes)
+        let set = Self::from_bytes(bytes)?;
+        if !set.set.practice && in_git(path)? {
+            return Err("this question set is inside a Git repository; keep it outside".to_owned());
+        }
+        Ok(set)
     }
 
     /// Checks a set. A refusal lists every problem by question ID and field, never by their text.
@@ -144,6 +148,25 @@ impl CheckedSet {
     }
 }
 
+/// Whether a path, which may not exist yet, is inside a Git repository.
+pub fn in_git(path: &Path) -> Result<bool, String> {
+    let full =
+        std::path::absolute(path).map_err(|e| format!("can't find {}: {e}", path.display()))?;
+    let (there, real) = full
+        .ancestors()
+        .find_map(|p| Some((p, p.canonicalize().ok()?)))
+        .ok_or_else(|| format!("can't find {}", path.display()))?;
+    // What doesn't exist yet can't be followed, so `..` there could lead anywhere.
+    let missing = full.strip_prefix(there).unwrap_or(&full);
+    if missing.components().any(|c| c == Component::ParentDir) {
+        return Err(format!(
+            "{} goes back out of a folder that isn't there",
+            path.display()
+        ));
+    }
+    Ok(real.ancestors().any(|p| p.join(".git").exists()))
+}
+
 fn valid_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     bytes.len() == 4 && bytes[0].is_ascii_lowercase() && bytes[1..].iter().all(u8::is_ascii_digit)
@@ -179,6 +202,10 @@ fn problems(set: &QuestionSet) -> Vec<String> {
             bad("ask must not be empty");
         } else if !asks.insert(q.ask.trim()) {
             bad("ask is the same as another question's");
+        }
+        // Claude Code would read these as a file to attach or a command.
+        if q.ask.contains('@') || q.ask.trim_start().starts_with('/') {
+            bad("ask can't hold an @ or start with a /");
         }
         if q.must_say
             .iter()

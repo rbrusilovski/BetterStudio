@@ -281,7 +281,7 @@ fn file_path(folder: &Path) -> PathBuf {
 
 /// Writes `bytes` to `config/name` through a temporary file in `config` and a rename, so a crash
 /// never leaves half a file; the temporary file is removed if anything fails.
-fn write_via_temp(config: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_via_temp(config: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let temp = config.join(format!("{name}.{}.tmp", uuid::Uuid::new_v4()));
     let written = write_new(&temp, bytes).and_then(|()| fs::rename(&temp, config.join(name)));
     if written.is_err() {

@@ -1,0 +1,169 @@
+//! The command line from start to end, with a stand-in for the `claude` program.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// A folder with its own copy of the stand-in, so tests at the same time can't mix their modes.
+struct Place(tempfile::TempDir);
+
+impl Place {
+    fn new(mode: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Path::new(env!("CARGO_BIN_EXE_betterstudio-fake-claude"));
+        std::fs::copy(fake, dir.path().join(fake.file_name().unwrap())).unwrap();
+        std::fs::write(dir.path().join("mode.txt"), mode).unwrap();
+        let config = r#"{"mcpServers":{"look":{"command":"look"}}}"#;
+        std::fs::write(dir.path().join("lookup.json"), config).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.0.path().join(name).to_str().unwrap().to_owned()
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let fake = Path::new(env!("CARGO_BIN_EXE_betterstudio-fake-claude"))
+            .file_name()
+            .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_score-answers"));
+        command.args(args);
+        if !["check", "report"].contains(&args[0]) {
+            command.arg("--claude").arg(self.0.path().join(fake));
+        }
+        command
+            .env("ANTHROPIC_API_KEY", "a key")
+            .env("CLAUDE_CODE_EFFORT_LEVEL", "low")
+            .output()
+            .unwrap()
+    }
+}
+
+fn practice(file: &str) -> String {
+    let folder: PathBuf = [env!("CARGO_MANIFEST_DIR"), "practice", file]
+        .iter()
+        .collect();
+    folder.to_str().unwrap().to_owned()
+}
+
+fn text(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr)
+}
+
+#[test]
+fn a_practice_run_from_start_to_end() {
+    let place = Place::new("");
+    let (set, pages) = (practice("questions.json"), practice("pages.txt"));
+    let (out, lookup) = (place.path("run"), place.path("lookup.json"));
+    assert!(place.run(&["check", &set]).status.success());
+    let ask = [
+        "ask",
+        &set,
+        "--out",
+        &out,
+        "--pages",
+        &pages,
+        "--runs",
+        "1",
+        "--max-usd",
+        "9",
+        "--lookup",
+        &lookup,
+        "--lookup-tool",
+        "mcp__look__knowledge",
+    ];
+    let asked = place.run(&ask);
+    assert!(asked.status.success(), "{}", text(&asked));
+    assert!(text(&asked).contains("28 of 28 answers"));
+    let marked = place.run(&["mark", &out, "--max-usd", "9"]);
+    assert!(marked.status.success(), "{}", text(&marked));
+    let report = place.run(&["report", &out]);
+    let report = text(&report);
+    assert!(report.contains("Used the lookup in 14 of 14"), "{report}");
+    assert!(
+        report.contains("NOT JUDGED: this is a practice set"),
+        "{report}"
+    );
+    assert!(!report.contains("PRIVATE"));
+
+    // No variable that could change who pays, or how hard the model thinks, got through.
+    let given = std::fs::read_to_string(place.path("env.txt")).unwrap();
+    assert!(given.contains("PATH"));
+    assert!(
+        !given.contains("ANTHROPIC") && !given.contains("CLAUDE"),
+        "{given}"
+    );
+}
+
+#[test]
+fn an_api_key_sign_in_is_refused_before_any_call() {
+    let place = Place::new("api key");
+    let out = place.path("run");
+    let set = practice("questions.json");
+    let known = practice("known-answers.json");
+    for args in [
+        &["ask", &set, "--out", &out, "--max-usd", "9"][..],
+        &["mark", &out, "--max-usd", "9"],
+        &["try-marker", &set, &known, "--max-usd", "9"],
+    ] {
+        let refused = place.run(args);
+        assert!(!refused.status.success());
+        assert!(
+            text(&refused).contains("isn't signed in to a Claude plan"),
+            "{}",
+            text(&refused)
+        );
+    }
+    assert!(!Path::new(&out).join("log.jsonl").exists());
+}
+
+#[test]
+fn a_call_that_ends_early_counts_its_whole_limit() {
+    let place = Place::new("no end");
+    let (set, out) = (practice("questions.json"), place.path("run"));
+    let asked = place.run(&["ask", &set, "--out", &out, "--max-usd", "3"]);
+    assert!(!asked.status.success());
+    assert!(
+        text(&asked).contains("Stopped at the money limit"),
+        "{}",
+        text(&asked)
+    );
+    let report = text(&place.run(&["report", &out]));
+    assert!(
+        report.contains("3 calls whose cost isn't known"),
+        "{report}"
+    );
+}
+
+#[test]
+fn the_marker_trial_shows_its_cost_and_disagreements() {
+    let place = Place::new("");
+    let (set, known) = (practice("questions.json"), practice("known-answers.json"));
+    let tried = place.run(&["try-marker", &set, &known, "--max-usd", "2"]);
+    // The stand-in marker says yes to nearly everything, so it can't be right about all of them.
+    assert!(!tried.status.success());
+    let tried = text(&tried);
+    assert!(
+        tried.contains("NOT AS IT SHOULD BE") && tried.contains("Cost: $0.19"),
+        "{tried}"
+    );
+}
+
+#[test]
+fn a_limit_that_isnt_one_is_refused() {
+    let place = Place::new("");
+    let (set, out) = (practice("questions.json"), place.path("run"));
+    for max in ["nan", "inf", "0", "101"] {
+        let refused = place.run(&["ask", &set, "--out", &out, "--max-usd", max]);
+        assert!(
+            text(&refused).contains("money limit must be"),
+            "{}",
+            text(&refused)
+        );
+    }
+    let many = place.run(&["ask", &set, "--out", &out, "--max-usd", "1", "--jobs", "99"]);
+    assert_eq!(many.status.code(), Some(2));
+    assert_eq!(
+        place.run(&["ask", &set, "--out", &out]).status.code(),
+        Some(2)
+    );
+}
