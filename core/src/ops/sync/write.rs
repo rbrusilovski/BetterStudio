@@ -651,10 +651,16 @@ fn no_file_turn(why: NoTurn, resource: &ResourceRef, waited: Duration) -> Operat
                 waited.as_secs_f64()
             ),
         ),
-        NoTurn::Closed | NoTurn::Stopped => (
+        NoTurn::Closed => (
             ErrorCode::NotConnected,
             "the daemon is stopping, so this write, still waiting for its file's turn, was never \
              made; start the daemon again, check the file (sync.check), then send it again"
+                .to_string(),
+        ),
+        // Only a tool's run can be cancelled, and those don't wait for a file.
+        NoTurn::Cancelled => (
+            ErrorCode::Cancelled,
+            "this write was cancelled while it waited for its file's turn, so it was never made"
                 .to_string(),
         ),
     };

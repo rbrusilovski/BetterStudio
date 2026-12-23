@@ -1,0 +1,578 @@
+//! `studio.capture`'s Studio side against the fake Studio (roadmap 2A). What the fake's camera and
+//! pictures do is in `tests/support/fake_capture.rs`.
+//!
+//! Nearly every test ends by checking that the camera is where it started: that must hold however a
+//! capture ends.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use betterstudio_adapter_studio::capture::{CameraView, CaptureRequest, Captured, Mode};
+use betterstudio_adapter_studio::connection::deadline;
+use betterstudio_adapter_studio::{ReadRequest, StudioAdapter};
+use betterstudio_protocol::{ErrorCode, OperationError};
+
+use crate::support::{LogDir, STUDIO, adapter, adapter_with_timeout, fixtures, world_config};
+
+/// Where the fake's camera starts, as it logs it.
+const HOME: &str = "camera 8.0, 12.0, 40.0";
+
+fn here() -> CaptureRequest {
+    CaptureRequest {
+        studio_id: STUDIO.into(),
+        camera: None,
+    }
+}
+
+fn from(position: [f64; 3], look_at: [f64; 3]) -> CaptureRequest {
+    CaptureRequest {
+        camera: Some(CameraView { position, look_at }),
+        ..here()
+    }
+}
+
+fn aside() -> CaptureRequest {
+    from([100.0, 50.0, 0.1], [0.0, 5.0, 0.0])
+}
+
+async fn take(a: &StudioAdapter, request: &CaptureRequest) -> Result<Captured, OperationError> {
+    a.capture(request, &|| false).await
+}
+
+/// What a capture in `scenario` fails with.
+async fn fails(scenario: &str, request: &CaptureRequest, log: &LogDir) -> OperationError {
+    let a = adapter(scenario, log);
+    let err = take(&a, request).await.expect_err(scenario);
+    a.shutdown().await;
+    err
+}
+
+fn reason(err: &OperationError) -> &str {
+    err.details.as_ref().unwrap()["reason"].as_str().unwrap()
+}
+
+fn maybe_moved(err: &OperationError) -> bool {
+    let said = err.details.as_ref().unwrap()["camera"] == "maybe_moved";
+    assert_eq!(said, err.message.contains("may be somewhere else"));
+    said
+}
+
+/// The camera moved, and its last move was back to where it started.
+fn moved_and_back(log: &LogDir) -> bool {
+    let lines = log.lines();
+    let mut moves = lines.iter().filter(|l| l.starts_with("camera "));
+    moves.clone().count() >= 2 && moves.next_back().unwrap() == HOME
+}
+
+fn never_moved(log: &LogDir) -> bool {
+    !log.lines().iter().any(|l| l.starts_with("camera "))
+}
+
+fn picture(name: &str) -> Vec<u8> {
+    std::fs::read(fixtures().join("pictures").join(name)).unwrap()
+}
+
+#[tokio::test]
+async fn a_picture_from_where_the_person_looks() {
+    let log = LogDir::new();
+    let a = adapter("normal", &log);
+    let shot = take(&a, &here()).await.unwrap();
+    assert_eq!(shot.picture, picture("scene.jpg"), "byte for byte");
+    assert_eq!(shot.mode, Mode::Edit);
+    assert_eq!(shot.place.name, "fixture-run-a.rbxlx");
+    assert_eq!(shot.place.place_id, None);
+    assert_eq!(shot.studio_build.as_deref(), Some("0.751.0.7511598"));
+    assert_eq!(shot.camera.position, [8.0, 12.0, 40.0]);
+    assert_eq!(shot.camera.direction, [0.0, 0.0, -1.0]);
+    assert_eq!(shot.camera.field_of_view_degrees, 70.0);
+    assert_eq!(shot.camera_after, None);
+    assert_eq!((shot.viewport.width, shot.viewport.height), (1280.0, 720.0));
+    assert!(shot.taken_at.ends_with('Z'), "{}", shot.taken_at);
+    assert!(shot.warnings.is_empty(), "{:?}", shot.warnings);
+    assert!(never_moved(&log));
+    // The mode is read before and after, and the camera too. (The list may be asked twice in a row
+    // at first, decision 0010 rule 11.)
+    let mut calls = log.lines();
+    calls.retain(|l| l.starts_with("tools/call "));
+    calls.dedup();
+    let calls: Vec<_> = calls.iter().map(|l| &l["tools/call ".len()..]).collect();
+    assert_eq!(
+        calls,
+        [
+            "list_roblox_studios",
+            "get_studio_state",
+            "execute_luau",
+            "screen_capture",
+            "execute_luau",
+            "get_studio_state",
+        ]
+    );
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_picture_from_the_camera_asked_for_and_the_persons_camera_goes_back() {
+    let log = LogDir::new();
+    let a = adapter("cloud", &log);
+    let shot = take(&a, &aside()).await.unwrap();
+    assert_eq!(shot.picture, picture("elsewhere.jpg"));
+    assert_eq!(shot.place.place_id, Some(123_456_789));
+    let at = shot.camera.position;
+    assert!((at[0] - 100.0).abs() < 0.001 && (at[1] - 50.0).abs() < 0.001);
+    let way = shot.camera.direction;
+    assert!(way[0] < -0.9 && way[1] < -0.4, "{way:?}");
+    assert_eq!(shot.camera_after, None);
+    assert!(moved_and_back(&log), "{:?}", log.lines());
+    // Straight down, where "up" can't be the world's; and one more picture is the person's again.
+    let down = take(&a, &from([0.0, 90.0, 0.0], [0.0; 3])).await.unwrap();
+    assert_eq!(down.camera.direction[1], -1.0);
+    assert!(moved_and_back(&log));
+    assert_eq!(
+        take(&a, &here()).await.unwrap().picture,
+        picture("scene.jpg")
+    );
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_playtest_is_seen_as_its_player_sees_it() {
+    let log = LogDir::new();
+    let a = adapter("playtest=already", &log);
+    for request in [here(), aside()] {
+        let shot = take(&a, &request).await.unwrap();
+        assert_eq!(shot.mode, Mode::Play);
+    }
+    assert_eq!(log.count("picture Client"), 2);
+    assert!(moved_and_back(&log));
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn without_a_view_to_show_it_refuses_and_takes_no_picture() {
+    for (scenario, why) in [
+        ("no_studios", "studio_not_listed"),
+        ("no_studio_connected", "studio_not_listed"),
+        ("playtest=silent", "studio_busy"),
+        ("capture=other_view", "other_view"),
+        ("capture=not_drawing", "not_drawing"),
+        ("capture=no_camera", "no_camera"),
+        ("capture=frames_unknown", "drawing_unknown"),
+    ] {
+        // Only a view that is there can have its camera moved.
+        let view = scenario.starts_with("capture=");
+        for request in [here(), aside()].iter().take(1 + usize::from(view)) {
+            let log = LogDir::new();
+            let err = fails(scenario, request, &log).await;
+            assert_eq!(reason(&err), why, "{scenario}: {err:?}");
+            let refused = [ErrorCode::NotConnected, ErrorCode::CapabilityUnavailable];
+            assert!(refused.contains(&err.code), "{scenario}: {err:?}");
+            assert_eq!(log.count("tools/call screen_capture"), 0, "{scenario}");
+            assert!(!maybe_moved(&err), "{scenario}: {err:?}");
+            assert!(never_moved(&log), "{scenario}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_studio_without_its_picture_tool_says_so() {
+    // The tool's schema isn't the one BetterStudio knows: `execute_luau` is missing.
+    let log = LogDir::new();
+    let err = fails("tool_missing", &here(), &log).await;
+    assert_eq!(err.code, ErrorCode::CapabilityUnavailable, "{err:?}");
+    assert_eq!(log.count("tools/call screen_capture"), 0);
+}
+
+#[tokio::test]
+async fn a_picture_that_isnt_one_is_a_failure_with_its_reason() {
+    for (scenario, why) in [
+        ("capture=none", "no_picture"),
+        ("capture=two", "several_pictures"),
+        ("capture=bad_base64", "unreadable_picture"),
+    ] {
+        let log = LogDir::new();
+        let err = fails(scenario, &aside(), &log).await;
+        assert_eq!((err.code, reason(&err)), (ErrorCode::Internal, why));
+        assert!(moved_and_back(&log), "{scenario}: {:?}", log.lines());
+    }
+    let log = LogDir::new();
+    let err = fails("capture=error", &aside(), &log).await;
+    assert_eq!(err.code, ErrorCode::Internal, "{err:?}");
+    // Studio's words are data: never in the message.
+    assert!(!err.message.contains("The fake Studio"), "{err:?}");
+    assert!(moved_and_back(&log));
+}
+
+#[tokio::test]
+async fn what_changes_under_the_picture_is_never_described_as_what_it_shows() {
+    for (scenario, why) in [
+        ("capture=play_begins", "view_changed"),
+        ("capture=other_place", "view_changed"),
+        ("capture=closes", "studio_not_listed"),
+    ] {
+        for request in [here(), aside()] {
+            let log = LogDir::new();
+            let err = fails(scenario, &request, &log).await;
+            assert!(err.retriable, "{err:?}");
+            if scenario == "capture=closes" {
+                assert_eq!(err.code, ErrorCode::NotConnected, "{err:?}");
+            } else {
+                assert_eq!((err.code, reason(&err)), (ErrorCode::Internal, why));
+                assert!(never_moved(&log) || moved_and_back(&log));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_person_moving_the_camera_fails_only_a_picture_from_a_camera_asked_for() {
+    let log = LogDir::new();
+    let a = adapter("capture=person_moves", &log);
+    let shot = take(&a, &here()).await.unwrap();
+    assert_eq!(shot.camera.position[0], 8.0);
+    assert_eq!(shot.camera_after.unwrap().position[0], -77.0);
+    assert_eq!(shot.warnings.len(), 1, "{:?}", shot.warnings);
+    a.shutdown().await;
+
+    let log = LogDir::new();
+    let err = fails("capture=person_moves", &aside(), &log).await;
+    assert_eq!(reason(&err), "camera_moved");
+    assert!(moved_and_back(&log));
+}
+
+#[tokio::test]
+async fn a_camera_that_isnt_taken_gives_no_picture() {
+    let log = LogDir::new();
+    let err = fails("capture=ignores_aim", &aside(), &log).await;
+    assert_eq!(reason(&err), "camera_not_taken");
+    assert_eq!(log.count("tools/call screen_capture"), 0);
+}
+
+#[tokio::test]
+async fn a_camera_that_cant_be_put_back_is_said() {
+    let log = LogDir::new();
+    let err = fails("capture=stuck", &aside(), &log).await;
+    assert_eq!(reason(&err), "camera_not_back");
+    assert!(maybe_moved(&err));
+    // Nothing said of it isn't a yes.
+    let err = fails("capture=silent_on_back", &aside(), &LogDir::new()).await;
+    assert_eq!(reason(&err), "camera_not_back");
+    assert!(maybe_moved(&err));
+}
+
+#[tokio::test]
+async fn a_studio_that_keeps_nothing_never_has_its_camera_moved() {
+    let log = LogDir::new();
+    let err = fails("capture=forgets", &aside(), &log).await;
+    assert_eq!(reason(&err), "camera_not_kept");
+    assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
+    assert!(never_moved(&log) && !maybe_moved(&err));
+    // From the person's camera it works.
+    let log = LogDir::new();
+    let a = adapter("capture=forgets", &log);
+    take(&a, &here()).await.unwrap();
+    a.shutdown().await;
+}
+
+/// Studio forgets where the camera was once it is moved: BetterStudio never says that it is back.
+#[tokio::test]
+async fn a_studio_that_forgets_the_move_is_never_said_to_have_its_camera_back() {
+    let log = LogDir::new();
+    let err = fails("capture=forgets_the_move", &aside(), &log).await;
+    assert_eq!(
+        (err.code, reason(&err)),
+        (ErrorCode::Internal, "camera_not_back")
+    );
+    assert!(maybe_moved(&err) && !moved_and_back(&log));
+    for scenario in [
+        "capture=forgets_the_move,die_on=screen_capture",
+        // The second try's answer is no better informed than the first's.
+        "capture=forgets_the_move,never_answer=4:execute_luau",
+    ] {
+        let log = LogDir::new();
+        let a = StudioAdapter::new(world_config(scenario, &log, Duration::from_secs(5)));
+        let err = take(&a, &aside()).await.unwrap_err();
+        assert!(maybe_moved(&err), "{scenario}: {err:?}");
+        a.shutdown().await;
+    }
+    let log = LogDir::new();
+    let silent = "capture=forgets_the_move,never_answer=1:screen_capture";
+    let err = stopped_at(silent, "tools/call screen_capture", &log).await;
+    assert!(maybe_moved(&err), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_playtest_that_ends_before_the_first_look_is_a_refusal_that_says_so() {
+    for request in [here(), aside()] {
+        let log = LogDir::new();
+        let scenario = "playtest=already,capture=play_ends_early";
+        let err = fails(scenario, &request, &log).await;
+        assert_eq!(reason(&err), "view_changed", "{err:?}");
+        assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
+        assert!(err.retriable && !maybe_moved(&err));
+    }
+}
+
+/// Nothing that fails after the camera was moved, or a picture asked for, reads as a refusal: then
+/// something had happened, and trying again can help.
+#[tokio::test]
+async fn a_failure_halfway_is_never_a_refusal() {
+    for (scenario, request) in [
+        ("answer_unreadable=1:screen_capture", here()),
+        ("answer_unreadable=1:screen_capture", aside()),
+        ("answer_unreadable=2:execute_luau", aside()),
+        ("answer_unreadable=3:execute_luau", aside()),
+        ("capture=aim_errors", aside()),
+        ("capture=ignores_aim", aside()),
+        ("capture=error", here()),
+        ("playtest=already,capture=play_ends", here()),
+        ("playtest=already,capture=play_ends", aside()),
+    ] {
+        let log = LogDir::new();
+        let err = fails(scenario, &request, &log).await;
+        assert_eq!(err.code, ErrorCode::Internal, "{scenario}: {err:?}");
+        assert!(err.retriable, "{scenario}: {err:?}");
+        if scenario.ends_with("play_ends") {
+            assert_eq!(reason(&err), "view_changed");
+            assert!(!maybe_moved(&err), "its camera went with it: {err:?}");
+        } else if request.camera.is_some() && scenario != "capture=ignores_aim" {
+            assert!(!maybe_moved(&err), "{scenario}: {err:?}");
+            assert!(never_moved(&log) || moved_and_back(&log), "{scenario}");
+        }
+    }
+}
+
+/// The camera is moved and nobody puts it back: the server's answers stop, and BetterStudio with it.
+async fn lose_a_capture(log: &LogDir) {
+    let moved = || log.count("luau capture look") == 2;
+    lose_a_capture_once(moved, "never_answer=3:execute_luau", log).await;
+}
+
+/// The same in `scenario`, once `happened`.
+async fn lose_a_capture_once(happened: impl Fn() -> bool, scenario: &str, log: &LogDir) {
+    let a = StudioAdapter::new(world_config(scenario, log, Duration::from_secs(60)));
+    let request = aside();
+    let nobody_asks = || false;
+    let capture = a.capture(&request, &nobody_asks);
+    let moved = async {
+        while !happened() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        done = capture => panic!("{done:?}"),
+        () = moved => {}
+    }
+    a.shutdown().await;
+    assert!(!moved_and_back(log));
+}
+
+/// What a new BetterStudio's first capture gives after that.
+async fn after_a_lost_capture(next: &CaptureRequest) -> (Captured, LogDir) {
+    let log = LogDir::new();
+    lose_a_capture(&log).await;
+    let b = StudioAdapter::new(world_config("normal", &log, Duration::from_secs(5)));
+    let shot = take(&b, next).await.unwrap();
+    b.shutdown().await;
+    (shot, log)
+}
+
+#[tokio::test]
+async fn the_capture_after_a_lost_one_gives_the_person_their_own_camera_back() {
+    let other = from([0.0, 90.0, 0.0], [0.0; 3]);
+    let (shot, log) = after_a_lost_capture(&other).await;
+    assert_eq!(shot.camera.position, [0.0, 90.0, 0.0]);
+    assert_eq!(shot.warnings.len(), 1, "it says so: {:?}", shot.warnings);
+    assert!(moved_and_back(&log), "{:?}", log.lines());
+
+    let (shot, log) = after_a_lost_capture(&here()).await;
+    assert_eq!(shot.camera.position, [8.0, 12.0, 40.0]);
+    assert_eq!(shot.picture, picture("scene.jpg"));
+    assert!(moved_and_back(&log), "{:?}", log.lines());
+}
+
+#[tokio::test]
+async fn a_camera_the_person_moved_after_a_lost_capture_is_said_to_be_left_there() {
+    let log = LogDir::new();
+    let scenario = "capture=person_moves,answer_late=1:screen_capture:20000";
+    let nudged = || log.lines().iter().any(|l| l.starts_with("camera -77.0"));
+    lose_a_capture_once(nudged, scenario, &log).await;
+    let b = StudioAdapter::new(world_config("normal", &log, Duration::from_secs(5)));
+    let shot = take(&b, &here()).await.unwrap();
+    b.shutdown().await;
+    assert_eq!(shot.camera.position[0], -77.0);
+    let said = &shot.warnings[0];
+    assert!(said.contains("left where it is now"), "{said}");
+}
+
+#[tokio::test]
+async fn studio_puts_the_camera_back_itself_by_the_end_of_the_lost_runs_time() {
+    let log = LogDir::new();
+    let ends = Instant::now() + Duration::from_secs(12);
+    deadline::within(ends, lose_a_capture(&log)).await;
+    tokio::time::sleep_until(ends.into()).await;
+    let a = StudioAdapter::new(world_config("normal", &log, Duration::from_secs(5)));
+    let shot = take(&a, &here()).await.unwrap();
+    let said = &shot.warnings[0];
+    assert!(said.contains("Studio has put it back"), "{said}");
+    assert!(moved_and_back(&log));
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn studios_server_dying_during_the_picture_still_puts_the_camera_back() {
+    let log = LogDir::new();
+    let config = world_config("die_on=screen_capture", &log, Duration::from_secs(5));
+    let a = StudioAdapter::new(config);
+    let err = take(&a, &aside()).await.unwrap_err();
+    assert!(!maybe_moved(&err), "{err:?}");
+    assert!(moved_and_back(&log), "{:?}", log.lines());
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_lost_answer_to_the_putting_back_is_asked_for_again() {
+    // The fourth chunk puts it back, and its answer never comes.
+    let log = LogDir::new();
+    let config = world_config("never_answer=4:execute_luau", &log, Duration::from_secs(20));
+    let a = StudioAdapter::new(config);
+    let err = take(&a, &aside()).await.unwrap_err();
+    assert!(!maybe_moved(&err), "{err:?}");
+    assert_eq!(err.code, ErrorCode::Internal, "{err:?}");
+    assert!(moved_and_back(&log), "{:?}", log.lines());
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_picture_that_never_comes_ends_in_time_to_put_the_camera_back() {
+    let log = LogDir::new();
+    let scenario = "never_answer=1:screen_capture";
+    let a = StudioAdapter::new(world_config(scenario, &log, Duration::from_secs(60)));
+    let ends = Instant::now() + Duration::from_secs(11);
+    let err = deadline::within(ends, take(&a, &aside()))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Timeout, "{err:?}");
+    assert!(Instant::now() < ends);
+    assert!(!maybe_moved(&err), "{err:?}");
+    assert!(moved_and_back(&log), "{:?}", log.lines());
+    a.shutdown().await;
+}
+
+/// Runs a capture in `scenario`, stops it once the fake has logged `line`, and says what it failed
+/// with. Fails if that took longer than a cancelled tool may (decision 0017).
+async fn stopped_at(scenario: &str, line: &str, log: &LogDir) -> OperationError {
+    let a = adapter_with_timeout(scenario, log, Duration::from_secs(60));
+    let stop = AtomicBool::new(false);
+    let request = aside();
+    let stopped = || stop.load(Ordering::Relaxed);
+    let watch = async {
+        let until = Instant::now() + Duration::from_secs(20);
+        while log.count(line) == 0 {
+            assert!(Instant::now() < until, "{line}: {:?}", log.lines());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        stop.store(true, Ordering::Relaxed);
+        Instant::now()
+    };
+    let (taken, asked) = tokio::join!(a.capture(&request, &stopped), watch);
+    assert!(asked.elapsed() < Duration::from_millis(4500), "{scenario}");
+    a.shutdown().await;
+    taken.expect_err(scenario)
+}
+
+#[tokio::test]
+async fn a_cancel_puts_the_camera_back_first() {
+    // While the picture is taken.
+    let log = LogDir::new();
+    let err = stopped_at(
+        "never_answer=1:screen_capture",
+        "tools/call screen_capture",
+        &log,
+    )
+    .await;
+    assert_eq!(reason(&err), "capture_stopped");
+    assert!(!maybe_moved(&err), "{err:?}");
+    assert!(moved_and_back(&log), "{:?}", log.lines());
+
+    // While the camera is being moved, and that answer comes late or never.
+    for scenario in [
+        "answer_late=2:execute_luau:600",
+        "never_answer=2:execute_luau",
+    ] {
+        let log = LogDir::new();
+        let err = stopped_at(scenario, "luau capture aim", &log).await;
+        assert_eq!(reason(&err), "capture_stopped");
+        assert!(!maybe_moved(&err), "{err:?}");
+        assert!(moved_and_back(&log), "{:?}", log.lines());
+    }
+
+    // While Studio hasn't got to the move yet: it may not happen any more after that.
+    let log = LogDir::new();
+    let late = "work_late=2:execute_luau:300";
+    let config = world_config(late, &log, Duration::from_secs(60));
+    let a = StudioAdapter::new(config);
+    let request = aside();
+    let asked = || log.count("tools/call execute_luau") >= 2;
+    let err = a.capture(&request, &asked).await.unwrap_err();
+    assert!(!maybe_moved(&err), "{err:?}");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(log.count("luau capture aim"), 1);
+    assert!(never_moved(&log), "{:?}", log.lines());
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_cancel_while_the_camera_is_put_back_ends_in_time_and_says_what_it_knows() {
+    // The put-back's answer never comes, nor the second try's.
+    let log = LogDir::new();
+    let silent = "never_answer=4:execute_luau,never_answer=5:execute_luau";
+    let err = stopped_at(silent, "luau capture done", &log).await;
+    assert_eq!(reason(&err), "capture_stopped");
+    assert!(maybe_moved(&err), "{err:?}");
+    // The first is lost and the second comes.
+    let log = LogDir::new();
+    let err = stopped_at("never_answer=4:execute_luau", "luau capture done", &log).await;
+    assert!(!maybe_moved(&err), "{err:?}");
+    assert!(moved_and_back(&log));
+}
+
+#[tokio::test]
+async fn a_cancel_before_the_start_does_nothing_in_studio() {
+    let log = LogDir::new();
+    let a = adapter("normal", &log);
+    let err = a.capture(&aside(), &|| true).await.unwrap_err();
+    assert_eq!(reason(&err), "capture_stopped");
+    assert!(never_moved(&log));
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn it_takes_the_picture_in_the_studio_it_was_asked_for() {
+    let log = LogDir::new();
+    let a = adapter("two_studios", &log);
+    let mut request = here();
+    request.studio_id = "<studio-id-2>".into();
+    take(&a, &request).await.unwrap();
+    request.studio_id = "<studio-id-3>".into();
+    let err = take(&a, &request).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotConnected, "{err:?}");
+    assert_eq!(log.count("tools/call screen_capture"), 1);
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_place_named_in_another_language_keeps_its_name() {
+    let log = LogDir::new();
+    let a = adapter("place=място 🏝️ 場所.rbxlx", &log);
+    let shot = take(&a, &here()).await.unwrap();
+    assert_eq!(shot.place.name, "място 🏝️ 場所.rbxlx");
+    // Other reads go on as before.
+    let read = ReadRequest {
+        since_revision: None,
+        studio_id: STUDIO.into(),
+        path: "Workspace.Baseplate".into(),
+        properties: None,
+    };
+    a.read(&read).await.unwrap();
+    a.shutdown().await;
+}

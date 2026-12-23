@@ -148,18 +148,18 @@ fn tools_are_listed_and_described_on_both_sides() {
     assert_eq!(list.code, 0, "{list:?}");
     let list = list.json();
     let tools = list["operations"].as_array().unwrap();
-    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
     assert_eq!(
         names,
-        ["asset.check", "asset.import", "test.tool"],
-        "only tools"
+        ["asset.check", "asset.import", "studio.capture", "test.tool"],
+        "only the tools"
     );
     assert!(env.cli(&["tool", "list"]).stdout.contains("test.tool v7"));
 
     let described = env.cli(&["tool", "describe", "test.tool", "--json"]);
     assert_eq!(described.code, 0, "{described:?}");
     let described = described.json();
-    assert_eq!(described, tools[2]);
+    assert_eq!(described, tools[3]);
     let text = env.cli(&["tool", "describe", "test.tool"]).stdout;
     for said in [
         "test.tool v7",
@@ -464,10 +464,68 @@ fn the_input_can_be_a_file() {
         let run = world.env.cli(&world.args(input, &[]));
         assert_eq!(run.code, 0, "{run:?}");
         assert!(run.stdout.contains("xxx"), "{run:?}");
+        assert!(!run.stdout.contains("--write"), "it has none: {run:?}");
     }
     let run = world.env.cli(&world.args("no-such-file.json", &[]));
     assert_eq!(run.code, 2, "{run:?}");
     assert!(run.stderr.contains("no file"), "not bad JSON: {run:?}");
+}
+
+/// `studio.capture` from both sides: the same picture, and the same words when there is no Studio.
+/// The rest of it is tested in `core/tests/studio_capture.rs`.
+#[test]
+fn studio_capture_gives_both_sides_the_same_picture() {
+    for (scenario, code) in [("normal", 0), ("no_studios", 7)] {
+        let env = Env::with_scenario(scenario);
+        let _daemon = Foreground::start(&env);
+        let project = project(AccessLevel::ReadOnly);
+        let input = json!({ "studio_id": "<studio-id-1>" });
+        let (text, folder) = (input.to_string(), arg(project.path()));
+        let args = ["tool", "run", "studio.capture", "--json", "--input", &text];
+        let run = env.cli(&[&args[..], &["--project", &folder]].concat());
+        assert_eq!(run.code, code, "{run:?}");
+        let without_the_time = |mut given: Value| {
+            if given["status"] == "succeeded" {
+                let at = given["output"]["answer"]["taken_at"].take();
+                assert!(at.is_string(), "{given}");
+            }
+            given
+        };
+        let given = without_the_time(run.json());
+        let picture = &given["output"]["answer"]["picture"]["file"]["path"];
+        assert_eq!(picture.is_string(), code == 0, "{given}");
+        runtime().block_on(async {
+            let mcp = env.mcp(project.path(), &[]).await;
+            let call = json!({ "operation": "studio.capture", "input": input });
+            let other = structured(&mcp.call("tools", call).await);
+            assert_eq!(without_the_time(other), given);
+            mcp.close().await;
+        });
+    }
+}
+
+/// What ships, without the test's tool: the real tools, on both sides.
+#[test]
+fn the_shipped_tools_are_on_both_sides() {
+    let env = Env::new();
+    let project = project(AccessLevel::ReadOnly);
+    let _daemon = Foreground::start(&env);
+    let list = env.cli(&["tool", "list"]);
+    assert_eq!(list.code, 0, "{list:?}");
+    assert!(list.stdout.contains("studio.capture v1"), "{list:?}");
+    assert!(!list.stdout.contains("test.tool"), "{list:?}");
+    let folder = project.path().to_str().unwrap();
+    let run = env.cli(&["tool", "run", "mesh.none", "--project", folder]);
+    assert_eq!(run.code, 2, "{run:?}");
+    assert!(!run.stdout.contains("--write"), "it has none: {run:?}");
+    runtime().block_on(async {
+        let mcp = env.mcp(project.path(), &[]).await;
+        let listed = mcp.tools().await;
+        let tools = listed.iter().find(|t| t.name == "tools").expect("tools");
+        let said = tools.description.as_ref().unwrap();
+        assert!(said.contains("studio.capture (version 1)"), "{said}");
+        mcp.close().await;
+    });
 }
 
 /// `asset.import` changes the place, so `tool run` runs it only with `--write`, and an MCP client
@@ -700,65 +758,6 @@ fn an_mcp_client_cancels_a_run_and_goes_on() {
     assert!(!world.pids.exists(), "the second one never ran");
 }
 
-/// `asset.import` is among the changes, and is a tool all the same: it can be cancelled from both
-/// front doors, and an MCP client that asks hears that it still runs (decision 0017).
-#[test]
-fn an_import_is_cancelled_from_both_front_doors() {
-    // Nothing gets past the list of open Studios.
-    let env = Env::with_scenario("normal,slow_reply_ms=20000");
-    let project = project(AccessLevel::ReadWrite);
-    let _daemon = Foreground::start(&env);
-    let fixture = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../fixtures/glb/nested_parents.glb"
-    );
-    std::fs::copy(fixture, project.path().join("prop.glb")).unwrap();
-    let input = json!({ "studio_id": "s", "file": "prop.glb" });
-
-    let mut mcp = RawMcp::start(&env, project.path());
-    let call = json!({
-        "name": "scene_change",
-        "arguments": { "operation": "asset.import", "input": input },
-        "_meta": { "progressToken": "p-3" },
-    });
-    mcp.request(1, "tools/call", call);
-    let said = mcp.next()["params"]["message"].to_string();
-    assert!(said.contains("asset.import is still running"), "{said}");
-    let cancelled = Instant::now();
-    mcp.notify("notifications/cancelled", json!({ "requestId": 1 }));
-    let info = json!({ "name": "project", "arguments": { "operation": "project.info" } });
-    mcp.request(2, "tools/call", info);
-    assert_eq!(mcp.next()["id"], 2, "the first gets no answer");
-    assert!(cancelled.elapsed() < GONE_WITHIN, "{cancelled:?}");
-
-    #[cfg(unix)]
-    {
-        let folder = project.path().to_str().unwrap();
-        let typed = input.to_string();
-        let args = ["tool", "run", "asset.import", "--write", "--json"];
-        let more = ["--project", folder, "--input", &typed];
-        let mut going = env.start(&[&args[..], &more].concat());
-        assert_eq!(env.wait_sessions(2), 2);
-        std::thread::sleep(Duration::from_millis(500));
-        going.ctrl_c();
-        let run = going.end();
-        assert_eq!(run.code, 1, "{run:?}");
-        assert_eq!(ending(&run.json()), "cancelled", "{run:?}");
-
-        // Leaving without the answer is no answer: it may have been added.
-        let mut going = env.start(&[&args[..], &more].concat());
-        assert_eq!(env.wait_sessions(2), 2);
-        std::thread::sleep(Duration::from_millis(500));
-        going.ctrl_c();
-        going.ctrl_c();
-        let run = going.end();
-        if ending(&run.json()) != "cancelled" {
-            assert_eq!(run.code, 4, "{run:?}");
-            assert!(run.stdout.contains("asset.check"), "{run:?}");
-        }
-    }
-}
-
 /// `daemon stop` with a tool running, once for each front door.
 #[test]
 fn a_daemon_that_is_told_to_stop_leaves_no_program_running() {
@@ -868,4 +867,63 @@ fn a_tool_that_waits_for_its_turn_says_so() {
     let start = "test.tool is still running after 5 s (it may take up to 60 s)";
     assert_eq!(said, format!("{start}, {seconds} s after it was asked for"));
     assert_eq!(mcp.next()["id"], 2);
+}
+
+/// `asset.import` is among the changes, and is a tool all the same: it can be cancelled from both
+/// front doors, and an MCP client that asks hears that it still runs (decision 0017).
+#[test]
+fn an_import_is_cancelled_from_both_front_doors() {
+    // Nothing gets past the list of open Studios.
+    let env = Env::with_scenario("normal,slow_reply_ms=20000");
+    let project = project(AccessLevel::ReadWrite);
+    let _daemon = Foreground::start(&env);
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/glb/nested_parents.glb"
+    );
+    std::fs::copy(fixture, project.path().join("prop.glb")).unwrap();
+    let input = json!({ "studio_id": "s", "file": "prop.glb" });
+
+    let mut mcp = RawMcp::start(&env, project.path());
+    let call = json!({
+        "name": "scene_change",
+        "arguments": { "operation": "asset.import", "input": input },
+        "_meta": { "progressToken": "p-3" },
+    });
+    mcp.request(1, "tools/call", call);
+    let said = mcp.next()["params"]["message"].to_string();
+    assert!(said.contains("asset.import is still running"), "{said}");
+    let cancelled = Instant::now();
+    mcp.notify("notifications/cancelled", json!({ "requestId": 1 }));
+    let info = json!({ "name": "project", "arguments": { "operation": "project.info" } });
+    mcp.request(2, "tools/call", info);
+    assert_eq!(mcp.next()["id"], 2, "the first gets no answer");
+    assert!(cancelled.elapsed() < GONE_WITHIN, "{cancelled:?}");
+
+    #[cfg(unix)]
+    {
+        let folder = project.path().to_str().unwrap();
+        let typed = input.to_string();
+        let args = ["tool", "run", "asset.import", "--write", "--json"];
+        let more = ["--project", folder, "--input", &typed];
+        let mut going = env.start(&[&args[..], &more].concat());
+        assert_eq!(env.wait_sessions(2), 2);
+        std::thread::sleep(Duration::from_millis(500));
+        going.ctrl_c();
+        let run = going.end();
+        assert_eq!(run.code, 1, "{run:?}");
+        assert_eq!(ending(&run.json()), "cancelled", "{run:?}");
+
+        // Leaving without the answer is no answer: it may have been added.
+        let mut going = env.start(&[&args[..], &more].concat());
+        assert_eq!(env.wait_sessions(2), 2);
+        std::thread::sleep(Duration::from_millis(500));
+        going.ctrl_c();
+        going.ctrl_c();
+        let run = going.end();
+        if ending(&run.json()) != "cancelled" {
+            assert_eq!(run.code, 4, "{run:?}");
+            assert!(run.stdout.contains("asset.check"), "{run:?}");
+        }
+    }
 }

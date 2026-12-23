@@ -45,7 +45,7 @@ const IMPORT_SECONDS: u32 = tools::MOST_SECONDS;
 
 const NEEDS: &[(&str, &str)] = &[(
     STUDIO,
-    "Roblox Studio with a copy of BetterStudio's fixture place open, in Edit mode.",
+    "A copy of BetterStudio's fixture place, open in Edit mode.",
 )];
 
 /// The import as a tool.
@@ -439,19 +439,14 @@ impl Tool for AssetCheck {
         ToolInfo {
             name: "asset.check",
             version: 1,
-            description: "Compares a model in the open test place with the .glb file it was built \
-                          from, and changes nothing. Takes the same input as asset.import. Says \
-                          whether it matches, differs, is empty (its meshes are gone, as after the \
-                          place is saved and reopened) or isn't there, and settles an asset.import \
-                          whose outcome is unknown.",
+            // Kept short: what `tools` says over MCP has a length limit.
+            description: "Compares a model with the .glb file it was built from: matches, differs, empty \
+                          (as after a save and reopen) or not there. Takes asset.import's input, and \
+                          settles one that came back unknown.",
             duration: DurationClass::Seconds,
-            cost: "A few calls that read the model in Studio, more for a large one. Waits its turn \
-                   behind the live edits and imports in that Studio.",
+            cost: "A few calls to Studio, in line with edits.",
             needs: NEEDS,
-            changes: &[(
-                "redo",
-                "Studio's Redo is emptied, as by any script that runs there.",
-            )],
+            changes: &[("redo", "Studio's Redo is emptied.")],
             time_seconds: 90,
             file_bytes: IMPORT.file_bytes,
         }

@@ -27,6 +27,7 @@
 
 mod answer;
 mod input;
+pub mod studio_capture;
 #[cfg(feature = "test-support")]
 pub mod test_tool;
 #[cfg(test)]

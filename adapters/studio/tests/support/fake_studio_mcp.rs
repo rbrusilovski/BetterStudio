@@ -156,6 +156,9 @@
 //! playing), `stop_ignored` ("Game Stopped", still playing) and `person_stops_later` (Stop is
 //! pressed once nobody has asked for a stop for 600 ms).
 //!
+//! **Pictures** (roadmap 2A): `screen_capture`, the capture template and the view's camera are in
+//! `fake_capture.rs`, with their `capture=<what>` options.
+//!
 //! Without a write scenario, the write template is emulated: a step whose baseline differs from
 //! the fake's world is a conflict (as the template's step 2; a `Vector3`, `Color3` or `CFrame`
 //! baseline is compared with the world's value read in that type); a property the instance
@@ -167,6 +170,8 @@
 // Decision 0003: on Windows, only the MSVC toolchain is supported.
 #[cfg(all(windows, not(target_env = "msvc")))]
 compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
+
+mod fake_capture;
 
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
@@ -363,6 +368,8 @@ struct Fake {
     changing: Option<(bool, u64)>,
     /// When a stop was last asked for, for `person_stops_later`.
     last_stop: Option<std::time::Instant>,
+    /// The views' cameras (roadmap 2A).
+    cameras: fake_capture::Cameras,
 }
 
 /// Every call, where an option counts calls from 1.
@@ -466,6 +473,7 @@ impl Fake {
             playing: false,
             changing: None,
             last_stop: None,
+            cameras: Default::default(),
         };
         fake.playing = fake.playtest("already");
         if fake.playtest("starting") {
@@ -672,6 +680,7 @@ impl Fake {
             self.created = saved["created"].as_u64().unwrap_or(0) as usize;
             self.late = saved["late"].as_str().map(str::to_string);
             self.playing = saved["playing"].as_bool().unwrap_or(false);
+            self.cameras = fake_capture::Cameras::load(&saved["cameras"]);
             self.changing = saved["changing"].as_array().map(|c| {
                 let (start, until) = (c[0].as_bool(), c[1].as_u64());
                 (start.expect("start or stop"), until.expect("a time"))
@@ -744,6 +753,7 @@ impl Fake {
             "late": self.late,
             "playing": self.playing,
             "changing": self.changing,
+            "cameras": self.cameras.save(),
             "world": world,
         });
         // Written whole, then renamed over the old file, so a process killed mid-save never
@@ -948,6 +958,7 @@ impl Fake {
         }
         self.calls += 1;
         self.finish_changing();
+        self.end_captures();
         let go_on = self.call(id, &tool, &args);
         self.held = None;
         self.save();
@@ -1107,6 +1118,11 @@ impl Fake {
             }
         }
         let (is_error, text) = self.answer(tool, args);
+        if tool == "screen_capture" && !is_error {
+            let pictures = self.pictures();
+            self.reply(id, json!({ "content": pictures, "isError": false }));
+            return true;
+        }
         if tool == "script_read"
             && !is_error
             && text.is_empty()
@@ -1197,7 +1213,7 @@ impl Fake {
         }
         let sid = args["studio_id"].as_str().unwrap_or("");
         let open = sid == self.studio_id() || (self.options.two_studios && sid == STUDIO_ID_2);
-        if !open || self.scenario == "no_studios" {
+        if !open || self.scenario == "no_studios" || self.cameras.closed {
             return (true, Self::unknown_id_text());
         }
         if matches!(
@@ -1228,6 +1244,9 @@ impl Fake {
             "search_game_tree" => self.search(args),
             "execute_luau" => {
                 let code = args["code"].as_str().unwrap_or("");
+                if code.starts_with("-- betterstudio:capture") {
+                    return self.capture_step(code, args["datamodel_type"].as_str());
+                }
                 match args["datamodel_type"].as_str() {
                     Some("Server") if !self.playing => recorded_playtest("server_in_edit"),
                     Some("Server") => self.server_luau(code),
@@ -1236,6 +1255,11 @@ impl Fake {
             }
             "start_stop_play" => self.start_stop_play(args["is_start"].as_bool() == Some(true)),
             "script_read" => self.script_read(args),
+            "screen_capture" => self.screen_capture(args),
+            "get_studio_state" if self.capture("other_view") => (
+                false,
+                "- Current Studio Mode: Play\n- Available DataModels: Client, Server\n- Focused DataModel in the viewport: Server".into(),
+            ),
             "get_studio_state" if self.playing => {
                 let listed: Value =
                     serde_json::from_str(&recorded_playtest("list_play").1).unwrap();
@@ -1246,7 +1270,7 @@ impl Fake {
             }
             "get_studio_state" => (
                 false,
-                "- Current Studio Mode: Edit\n- Available DataModels: Edit".into(),
+                "- Current Studio Mode: Edit\n- Available DataModels: Edit\n- Focused DataModel in the viewport: Edit".into(),
             ),
             _ => (true, format!("The fake server has no answer for {tool}")),
         }
@@ -1887,6 +1911,8 @@ struct Options {
     slow_start: Option<std::time::Duration>,
     /// `playtest=<what>` (roadmap 1.9, see the header).
     playtest: Vec<String>,
+    /// `capture=<what>` (roadmap 2A, see `fake_capture.rs`).
+    capture: Vec<String>,
     /// `place=<name>` (roadmap 1.9).
     place: Option<String>,
     /// `marker=<text>` (roadmap 1.9).
@@ -2026,6 +2052,8 @@ impl Options {
                 options.attach_after = Some(std::time::Duration::from_millis(ms));
             } else if let Some(what) = part.strip_prefix("playtest=") {
                 options.playtest.push(what.to_string());
+            } else if let Some(what) = part.strip_prefix("capture=") {
+                options.capture.push(what.to_string());
             } else if let Some(name) = part.strip_prefix("place=") {
                 options.place = Some(name.to_string());
             } else if let Some(text) = part.strip_prefix("marker=") {

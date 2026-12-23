@@ -458,7 +458,17 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
     })?;
     let hint = matches!(filled, Filled::FromChoice(_))
         && raw.result.errors.first().is_some_and(studio::is_gone);
-    print_result(out, &raw, Some(granted), hint, descriptor.as_ref());
+    // Of the tools, only one that changes something needs --write, whichever command runs it.
+    let hint_write = descriptor
+        .as_ref()
+        .map_or(!only_tools, |d| d.tool.is_none() || changes_something(d));
+    print_result(
+        out,
+        &raw,
+        Some((granted, hint_write)),
+        hint,
+        descriptor.as_ref(),
+    );
     Ok(exit::exit_code(&raw.result))
 }
 
@@ -565,11 +575,11 @@ async fn run_daemon_operation(
 }
 
 /// Prints a result: with `--json`, the envelope exactly as the daemon sent it; otherwise the
-/// session's access, with how to get more, and the summary.
+/// session's access, with how to get more if `granted` says so, and the summary.
 fn print_result(
     out: Output,
     raw: &RawResult,
-    granted: Option<AccessLevel>,
+    granted: Option<(AccessLevel, bool)>,
     choose_again: bool,
     descriptor: Option<&OperationDescriptor>,
 ) {
@@ -581,9 +591,12 @@ fn print_result(
         return;
     }
     let mut text = String::new();
-    if let Some(access) = granted {
+    if let Some((access, hint_write)) = granted {
         text.push_str(match access {
-            AccessLevel::ReadOnly => "session: read_only (pass --write to change anything)\n",
+            AccessLevel::ReadOnly if hint_write => {
+                "session: read_only (pass --write to change anything)\n"
+            }
+            AccessLevel::ReadOnly => "session: read_only\n",
             AccessLevel::ReadWrite => "session: read_write\n",
         });
     }

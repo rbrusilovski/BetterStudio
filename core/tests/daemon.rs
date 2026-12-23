@@ -608,6 +608,7 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
                 "evidence.inspect",
                 "evidence.list",
                 "project.info",
+                "studio.capture",
                 "studio.probe",
                 "studio.read",
                 "studio.run_tests",
@@ -636,8 +637,12 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
                 descriptor.name
             );
         }
-        // Each schema is the registry's own for that operation, unchanged (0006 rule 9).
-        assert_eq!(list.operations, expected);
+        // Each schema is the registry's own for that operation, unchanged (0006 rule 9). The daemon
+        // adds `studio.capture`; what it says is checked where it is tested.
+        let (added, builtin): (Vec<_>, Vec<_>) =
+            (list.operations.into_iter()).partition(|d| d.name.as_str() == "studio.capture");
+        assert_eq!(builtin, expected);
+        assert_eq!(added.len(), 1);
     }
 
     drop(session);

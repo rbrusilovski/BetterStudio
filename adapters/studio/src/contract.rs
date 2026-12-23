@@ -78,11 +78,14 @@ pub enum Feature {
     /// `asset.import` and `asset.check` (decision 0018).
     #[serde(rename = "asset.import")]
     AssetImport,
+    /// `studio.capture` (roadmap 2A).
+    #[serde(rename = "studio.capture")]
+    Capture,
 }
 
 impl Feature {
     /// Every feature.
-    pub const ALL: [Feature; 7] = [
+    pub const ALL: [Feature; 8] = [
         Feature::ProbeInstances,
         Feature::ProbeBuild,
         Feature::Read,
@@ -90,6 +93,7 @@ impl Feature {
         Feature::ScriptReadback,
         Feature::RunTests,
         Feature::AssetImport,
+        Feature::Capture,
     ];
 
     /// The tools this feature calls.
@@ -114,6 +118,12 @@ impl Feature {
                 StudioTool::StartStopPlay,
             ],
             Feature::AssetImport => &[StudioTool::ListRobloxStudios, StudioTool::ExecuteLuau],
+            Feature::Capture => &[
+                StudioTool::ListRobloxStudios,
+                StudioTool::GetStudioState,
+                StudioTool::ExecuteLuau,
+                StudioTool::ScreenCapture,
+            ],
         }
     }
 
@@ -127,6 +137,7 @@ impl Feature {
             Feature::ScriptReadback => "sync/script_readback",
             Feature::RunTests => "studio.run_tests",
             Feature::AssetImport => "asset.import",
+            Feature::Capture => "studio.capture",
         }
     }
 }
@@ -387,7 +398,8 @@ mod tests {
                 Feature::ProbeBuild,
                 Feature::SetProperties,
                 Feature::RunTests,
-                Feature::AssetImport
+                Feature::AssetImport,
+                Feature::Capture
             ]
         );
         assert!(report.allows(Feature::Read));

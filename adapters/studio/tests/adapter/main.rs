@@ -5,6 +5,7 @@
 
 mod agents;
 mod attach;
+mod capture;
 mod connection;
 mod contract;
 mod fake;

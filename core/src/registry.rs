@@ -302,10 +302,10 @@ impl Context<'_> {
             .take_unless(
                 studio_id.to_string(),
                 crate::deadline::turn_ends(),
-                tool.then_some(self.stop),
+                self.stop,
             )
             .map_err(|why| match why {
-                NoTurn::Stopped | NoTurn::Closed if tool => {
+                NoTurn::Cancelled | NoTurn::Closed if tool => {
                     let why = self.stop.asked().unwrap_or(tools::DAEMON_STOPPING);
                     tools::cancelled(operation.name.as_str(), why, true)
                 }
@@ -330,10 +330,15 @@ fn no_edit_turn(why: NoTurn, studio_id: &str, waited: Duration) -> OperationErro
                 waited.as_secs_f64()
             ),
         ),
-        NoTurn::Closed | NoTurn::Stopped => (
+        NoTurn::Closed => (
             ErrorCode::NotConnected,
             "the daemon is stopping, so this live edit, still waiting for its turn, was never \
              sent; start the daemon again, then send it again"
+                .to_string(),
+        ),
+        NoTurn::Cancelled => (
+            ErrorCode::Cancelled,
+            "cancelled while it waited for its turn in this Studio, so nothing was sent"
                 .to_string(),
         ),
     };

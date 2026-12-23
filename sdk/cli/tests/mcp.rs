@@ -704,8 +704,9 @@ fn mcp_tools_lists_exactly_the_eight_tools_with_honest_hints() {
                 assert_eq!(required, &[json!("operation")]);
                 for key in ["input", "expected_revision", "dry_run", "idempotency_key"] {
                     let given_back = ["expected_revision", "idempotency_key"].contains(&key);
-                    let takes_none = ["test_run", "tools"].contains(&tool.name.as_ref());
-                    let offered = !(takes_none && given_back);
+                    // Neither has a first result worth giving back, nor a revision.
+                    let runs = ["test_run", "tools"].contains(&tool.name.as_ref());
+                    let offered = !(runs && given_back);
                     let listed = schema["properties"].get(key).is_some();
                     assert_eq!(listed, offered, "{}: {key}", tool.name);
                 }

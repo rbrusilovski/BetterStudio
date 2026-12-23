@@ -5,6 +5,7 @@ allocator-api2
 anstyle
 arraydeque
 autocfg
+base64
 bit-set
 bit-vec
 bitflags
@@ -33,6 +34,7 @@ dyn-clone
 either
 email_address
 equivalent
+erased-serde
 errno
 fallible-iterator
 fallible-streaming-iterator
@@ -75,8 +77,6 @@ libsqlite3-sys
 linux-raw-sys
 lock_api
 log
-lua-src
-luajit-src
 luau0-src
 memchr
 micromap
@@ -90,6 +90,7 @@ num-bigint
 num-integer
 num-traits
 once_cell
+ordered-float
 outref
 parking_lot
 parking_lot_core
@@ -122,6 +123,7 @@ schemars
 schemars_derive
 scopeguard
 serde
+serde-value
 serde_core
 serde_derive
 serde_derive_internals
@@ -154,6 +156,7 @@ toml_writer
 tracing
 tracing-attributes
 tracing-core
+typeid
 typenum
 unicase
 unicode-general-category
@@ -169,7 +172,6 @@ wasm-bindgen
 wasm-bindgen-macro
 wasm-bindgen-macro-support
 wasm-bindgen-shared
-which
 windows
 windows-collections
 windows-core

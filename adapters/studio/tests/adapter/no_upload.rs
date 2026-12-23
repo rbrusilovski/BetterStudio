@@ -290,6 +290,10 @@ fn rust_files() -> Vec<(String, String)> {
     found.iter().map(read).collect()
 }
 
+/// The bits of Roblox that `capture`'s unit tests run its template in. Never sent: only the module of
+/// those tests reads it, and the program is built without that one.
+const STANDIN: &str = "adapters/studio/src/capture/standin.luau";
+
 /// Luau reaches Studio only as one of the templates.
 #[test]
 fn only_the_templates_are_sent_as_luau() {
@@ -300,13 +304,22 @@ fn only_the_templates_are_sent_as_luau() {
     }
     for path in luau.iter().map(|path| from_root(path)) {
         let template = path.starts_with("adapters/studio/luau/");
-        assert!(template, "{path} isn't where the templates are");
+        assert!(
+            template || path == STANDIN,
+            "{path} isn't where the templates are"
+        );
     }
     for (path, code) in rust_files() {
         for word in NOT_IN_RUST {
             assert!(!code.contains(word), "{path} holds {word}");
         }
+        let reads = code.contains("\"standin.luau") || code.contains("/standin.luau");
+        let its_tests = path == "adapters/studio/src/capture/template_tests.rs";
+        assert!(!reads || its_tests, "{path} reads {STANDIN}");
     }
+    let capture = crate_dir().join("src/capture.rs");
+    let capture = std::fs::read_to_string(capture).unwrap();
+    assert!(capture.contains("#[cfg(test)]\nmod template_tests;"));
     let mut sources = Vec::new();
     files(&crate_dir().join("src"), ".rs", &mut sources);
     let senders: BTreeSet<String> = sources
@@ -318,6 +331,7 @@ fn only_the_templates_are_sent_as_luau() {
         })
         .collect();
     let known = [
+        "src/capture.rs",
         "src/import/script.rs",
         "src/playtest.rs",
         "src/probe.rs",

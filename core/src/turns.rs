@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use betterstudio_toolkit::process::Stop;
 
-/// How often a wait looks whether it was asked to stop.
-const LOOK_AT_STOP: Duration = Duration::from_millis(50);
+/// How often a wait looks whether it was cancelled.
+const LOOK: Duration = Duration::from_millis(50);
 
 /// The lines of those who want a turn, one line per key.
 #[derive(Debug)]
@@ -40,8 +40,8 @@ pub enum NoTurn {
     TimedOut,
     /// The daemon is stopping.
     Closed,
-    /// Whoever waited was asked to stop.
-    Stopped,
+    /// Whoever wanted it was cancelled.
+    Cancelled,
 }
 
 /// A key's turn. Dropping it gives the turn to the next in line.
@@ -74,15 +74,15 @@ impl<K: Eq + Hash> Turns<K> {
     where
         K: Clone,
     {
-        self.take_unless(key, until, None)
+        self.take_unless(key, until, &Stop::default())
     }
 
-    /// As [`Self::take`], and until `stop` is asked for, if given.
+    /// As [`Turns::take`], but `stop` ends the wait too.
     pub fn take_unless(
         &self,
         key: K,
         until: Option<Instant>,
-        stop: Option<&Stop>,
+        stop: &Stop,
     ) -> Result<Turn<'_, K>, NoTurn>
     where
         K: Clone,
@@ -99,22 +99,17 @@ impl<K: Eq + Hash> Turns<K> {
             if lines.closed {
                 break NoTurn::Closed;
             }
-            if stop.is_some_and(|stop| stop.asked().is_some()) {
-                break NoTurn::Stopped;
-            }
             if lines.lines[&key].front() == Some(&ticket) {
                 return Ok(Turn { turns: self, key });
             }
-            let left = until.map(|until| until.saturating_duration_since(Instant::now()));
-            if left.is_some_and(|left| left.is_zero()) {
+            if stop.asked().is_some() {
+                break NoTurn::Cancelled;
+            }
+            let left = until.map_or(LOOK, |t| t.saturating_duration_since(Instant::now()));
+            if left.is_zero() {
                 break NoTurn::TimedOut;
             }
-            let look = stop.map(|_| LOOK_AT_STOP);
-            let Some(left) = left.into_iter().chain(look).min() else {
-                lines = self.moved.wait(lines).unwrap_or_else(|e| e.into_inner());
-                continue;
-            };
-            let waited = self.moved.wait_timeout(lines, left);
+            let waited = self.moved.wait_timeout(lines, left.min(LOOK));
             lines = waited.unwrap_or_else(|e| e.into_inner()).0;
         };
         self.leave(lines, &key, |t| t == ticket);
@@ -235,6 +230,22 @@ mod tests {
             drop(held);
         });
         assert_eq!(turns.take("b", None).unwrap_err(), NoTurn::Closed);
+        assert!(turns.lock().lines.is_empty());
+    }
+
+    #[test]
+    fn a_cancelled_wait_ends_and_leaves_the_line() {
+        let turns = Turns::default();
+        let stop = Stop::default();
+        let held = turns.take("a", None).unwrap();
+        std::thread::scope(|s| {
+            let waiting = s.spawn(|| turns.take_unless("a", None, &stop).map(drop));
+            in_line(&turns, "a", 2);
+            stop.ask("cancel_requested");
+            assert_eq!(waiting.join().unwrap(), Err(NoTurn::Cancelled));
+        });
+        in_line(&turns, "a", 1);
+        drop(held);
         assert!(turns.lock().lines.is_empty());
     }
 
