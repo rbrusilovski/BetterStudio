@@ -20,7 +20,7 @@ use super::answer::MOST_SAVED;
 use super::blend_files::{Handed, Key, absolute};
 use super::blender::{BLENDER, Blenders, Found};
 use super::reuse::{self, Kept, Seen, Source};
-use super::{Tool, ToolInfo, ToolRun, bad_value, failure};
+use super::{Tool, ToolInfo, ToolRun, bad_value, ended_early, failure};
 use crate::paths::display_path;
 
 /// The tool. Its default uses the Blender the person at this computer decided on.
@@ -459,7 +459,7 @@ fn inspect(
     let ran = run.program(script.command(&blender.program));
     let said = script.result(MOST_SAVED as u64);
     let ran = match ran {
-        Err(err) if err.code == ErrorCode::Timeout => return Err(err),
+        Err(err) if ended_early(&err) => return Err(err),
         ran => ran.map_err(|err| crashed(err, blender)),
     };
     // What was copied has to be what is there still, or the answer is about something that is gone.

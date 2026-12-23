@@ -1,9 +1,10 @@
 //! Running a program to its end or its time limit, and leaving nothing it started running.
 //!
 //! [`run`] puts the program in a group that holds everything it starts: a process group on macOS
-//! and Linux, a job object on Windows. When the program ends, runs out of time or says too much,
-//! the whole group is killed. Nothing is asked to stop politely first: a tool's program only
-//! reads, so it has nothing to finish, and one that ignores the request would only cost time.
+//! and Linux, a job object on Windows. When the program ends, runs out of time, says too much or is
+//! [stopped](Stop), the whole group is killed. Nothing is asked to stop politely first: a tool's
+//! program only reads, so it has nothing to finish, and one that ignores the request would only
+//! cost time.
 //!
 //! The group also ends when this process does, even if it is killed outright: Windows closes the
 //! job, and on macOS and Linux a small guard process in the group sees its pipe close.
@@ -16,6 +17,7 @@ use std::ffi::OsString;
 use std::io::{self, Read};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -53,6 +55,23 @@ pub struct Limits {
     pub stdout_bytes: usize,
 }
 
+/// Asks for a run to be stopped, from another thread. Its clones are one and the same, and the
+/// first reason given stays.
+#[derive(Debug, Clone, Default)]
+pub struct Stop(Arc<OnceLock<&'static str>>);
+
+impl Stop {
+    /// Asks for the stop, saying why: a snake_case word for programs.
+    pub fn ask(&self, why: &'static str) {
+        let _ = self.0.set(why);
+    }
+
+    /// Why it was asked for, once it was.
+    pub fn asked(&self) -> Option<&'static str> {
+        self.0.get().copied()
+    }
+}
+
 /// How a program ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
@@ -60,6 +79,8 @@ pub enum Ended {
     Exited(ExitStatus),
     /// It was still running at its time limit, so it was stopped.
     TimedOut,
+    /// [`Stop`] asked for it while it was running, so it was stopped.
+    Stopped,
     /// It wrote more to stdout than it may, so it was stopped.
     TooMuchOutput,
     /// It ran, but how it ended or all it wrote to stdout couldn't be learned, so there is no
@@ -90,7 +111,13 @@ pub struct Finished {
 /// Of this process's environment it gets only the variables in [`PASSED_ON`], because the rest can
 /// hold secrets such as tokens. `command`'s own `env` calls count on top of that. Unless `command`
 /// sets one, it runs in the system's folder, not in whatever folder this process was started in.
-pub fn run(mut command: Command, limits: Limits) -> io::Result<Finished> {
+pub fn run(command: Command, limits: Limits) -> io::Result<Finished> {
+    run_until(command, limits, &Stop::default())
+}
+
+/// As [`run`], but `stop` can end it early, just as its time limit does. Then it returns within
+/// [`STOP_TIME`] of being asked.
+pub fn run_until(mut command: Command, limits: Limits, stop: &Stop) -> io::Result<Finished> {
     clean_start(&mut command);
     command
         .stdin(Stdio::null())
@@ -118,6 +145,9 @@ pub fn run(mut command: Command, limits: Limits) -> io::Result<Finished> {
         }
         if let Some(status) = status {
             break Ended::Exited(status);
+        }
+        if stop.asked().is_some() {
+            break Ended::Stopped;
         }
         thread::sleep(POLL);
     };

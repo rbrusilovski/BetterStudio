@@ -152,6 +152,11 @@ impl Env {
     }
 
     fn cli_in_within(&self, cwd: Option<&Path>, timeout: Duration, args: &[&str]) -> Run {
+        Run::wait(self.spawn(cwd, args), args, timeout)
+    }
+
+    /// Starts `betterstudio <args>` in `cwd` without waiting for it.
+    fn spawn(&self, cwd: Option<&Path>, args: &[&str]) -> Child {
         let mut command = Command::new(env!("CARGO_BIN_EXE_betterstudio"));
         command
             .args(args)
@@ -162,11 +167,12 @@ impl Env {
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
-        Run::wait(
-            spawn_one_at_a_time(&mut command).expect("the betterstudio binary starts"),
-            args,
-            timeout,
-        )
+        spawn_one_at_a_time(&mut command).expect("the betterstudio binary starts")
+    }
+
+    /// Starts `betterstudio <args>`, for a test that does something to it while it runs.
+    pub fn start(&self, args: &[&str]) -> Going {
+        Going(Some(self.spawn(None, args)))
     }
 
     /// Whether a daemon answers at this test's address, asked with `daemon status` (which never
@@ -206,6 +212,132 @@ pub fn spawn_one_at_a_time(command: &mut Command) -> std::io::Result<Child> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     command.spawn()
+}
+
+/// A `betterstudio` run that is still going. Dropping it kills it.
+pub struct Going(Option<Child>);
+
+impl Going {
+    fn child(&mut self) -> &mut Child {
+        self.0.as_mut().expect("still going")
+    }
+
+    /// Presses Ctrl-C, as far as a program can: a terminal sends SIGINT too.
+    #[cfg(unix)]
+    pub fn ctrl_c(&mut self) {
+        let pid = self.child().id().to_string();
+        let sent = Command::new("kill").args(["-INT", &pid]).status();
+        assert!(sent.expect("run kill").success());
+    }
+
+    /// Kills it outright.
+    pub fn kill(mut self) {
+        self.child().kill().unwrap();
+        self.child().wait().unwrap();
+    }
+
+    /// Waits for it to end by itself.
+    pub fn end(mut self) -> Run {
+        let child = self.0.take().expect("still going");
+        Run::wait(child, &["(started by the test)"], TIMEOUT)
+    }
+}
+
+impl Drop for Going {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// `betterstudio mcp`, spoken to line by line, so that a test decides exactly what is sent and when
+/// stdin closes, and sees everything that comes back. Dropping it kills the server.
+pub struct RawMcp {
+    child: Child,
+    stdin: Option<std::process::ChildStdin>,
+    lines: mpsc::Receiver<Value>,
+}
+
+impl RawMcp {
+    /// Starts it for `project` and gets through `initialize`.
+    pub fn start(env: &Env, project: &Path) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_betterstudio"));
+        command
+            .arg("mcp")
+            .arg("--project")
+            .arg(project)
+            .envs(env.vars())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = spawn_one_at_a_time(&mut command).expect("betterstudio mcp starts");
+        let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufRead::lines(stdout).map_while(Result::ok) {
+                let _ = tx.send(serde_json::from_str(&line).expect("a JSON message"));
+            }
+        });
+        let stdin = child.stdin.take();
+        let mut mcp = Self {
+            child,
+            stdin,
+            lines,
+        };
+        let client = serde_json::json!({ "name": "betterstudio-test", "version": "0.0.0" });
+        let hello = serde_json::json!({
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": client,
+        });
+        mcp.request(0, "initialize", hello);
+        assert_eq!(mcp.next()["id"], 0);
+        mcp.notify("notifications/initialized", serde_json::json!({}));
+        mcp
+    }
+
+    fn send(&mut self, message: &Value) {
+        use std::io::Write;
+        let stdin = self.stdin.as_mut().expect("stdin is open");
+        writeln!(stdin, "{message}").expect("the server reads");
+    }
+
+    pub fn notify(&mut self, method: &str, params: Value) {
+        self.send(&serde_json::json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+    }
+
+    pub fn request(&mut self, id: u64, method: &str, params: Value) {
+        self.send(&serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": method, "params": params,
+        }));
+    }
+
+    /// The next message from the server.
+    pub fn next(&self) -> Value {
+        self.lines.recv_timeout(TIMEOUT).expect("a message")
+    }
+
+    /// Closes stdin, as a client does that is done.
+    pub fn close_stdin(&mut self) {
+        self.stdin = None;
+    }
+
+    /// Waits until the server has exited by itself, and gives what it still said.
+    pub fn exited(mut self) -> Vec<Value> {
+        let deadline = Instant::now() + TIMEOUT;
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "betterstudio mcp still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.lines.iter().collect()
+    }
+}
+
+impl Drop for RawMcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 /// One finished `betterstudio` run.

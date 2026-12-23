@@ -8,7 +8,7 @@ use betterstudio_protocol::{ErrorCode, OperationError};
 use betterstudio_toolkit::blender::{self, OLDEST, Version};
 use serde_json::json;
 
-use super::{ToolRun, failure};
+use super::{ToolRun, ended_early, failure};
 use crate::paths::display_path;
 
 /// What a tool that runs Blender says it needs.
@@ -138,9 +138,9 @@ fn in_project(run: &ToolRun<'_>, path: &Path) -> Result<bool, OperationError> {
 fn ask_version(run: &ToolRun<'_>, program: &Path) -> Result<Option<Version>, OperationError> {
     match run.program(blender::version(program)) {
         Ok(output) => Ok(blender::parse_version(&output.stdout)),
-        Err(err) if err.code == ErrorCode::Timeout => Err(err),
+        Err(err) if ended_early(&err) => Err(err),
         Err(_) => {
-            // PR 2A-2 adds other endings that aren't about the program; the clock is the one today.
+            // It may have failed just as the run ended, and then it says nothing about the program.
             run.check_time()?;
             Ok(None)
         }

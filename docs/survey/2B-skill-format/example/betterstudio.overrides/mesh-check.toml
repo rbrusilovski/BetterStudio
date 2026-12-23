@@ -1,0 +1,21 @@
+format_version = 1
+skill = "mesh-check"
+
+# Shown right after the entry page. It fits every version.
+notes = """
+Props in this game have at most 2,000 triangles each. Tell the person about any that have more.
+Our Blender files are in `art/`.
+"""
+
+# Takes the place of one part. `fits` holds the SHA-256 of each version of that part it was
+# written for. The skill stops if the installed part isn't one of them.
+[[replace]]
+path = "workflows/fix-and-recheck.md"
+fits = ["ab1a301cebc1b18ef6d16c9f89f2568cfe9aff19f2a385449cee5218335cab87"]
+text = '''
+# Fix and check again
+
+1. Fix the file in place. This project keeps its Blender files in Git, so no copy is needed.
+2. Fix one kind of fault at a time, and run `mesh.inspect` after each.
+3. Commit the file only when the person says so.
+'''

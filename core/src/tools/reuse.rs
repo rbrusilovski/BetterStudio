@@ -48,7 +48,7 @@ impl Seen {
 }
 
 /// Looks at the file at `path`, a path the tool learned while it ran. It is held to the same rules as
-/// one an agent gives. The only error is that time is up.
+/// one an agent gives. It fails only when the run is to end ([`ToolRun::check_time`]).
 pub(super) fn look(run: &ToolRun<'_>, path: &str) -> Result<Seen, OperationError> {
     look_into(run, path, None)
 }
@@ -106,7 +106,7 @@ fn read(run: &ToolRun<'_>, path: &Path, into: Option<&Path>) -> Result<Seen, Ope
     };
     let mut failed = None;
     let read = File::open(path).and_then(|file| {
-        sha256_hex_of(UntilTimeIsUp {
+        sha256_hex_of(UntilTheEnd {
             run,
             file: file.take(most + 1),
             into: into.as_mut(),
@@ -132,8 +132,8 @@ fn not_copied(err: &io::Error) -> OperationError {
     )
 }
 
-/// Reads a file until time is up, and writes what it read to another.
-struct UntilTimeIsUp<'r, R> {
+/// Reads a file until the run is to end, and writes what it read to another.
+struct UntilTheEnd<'r, R> {
     run: &'r ToolRun<'r>,
     file: R,
     into: Option<&'r mut File>,
@@ -141,10 +141,10 @@ struct UntilTimeIsUp<'r, R> {
     failed: &'r mut Option<io::Error>,
 }
 
-impl<R: Read> Read for UntilTimeIsUp<'_, R> {
+impl<R: Read> Read for UntilTheEnd<'_, R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if self.run.check_time().is_err() {
-            return Err(io::ErrorKind::TimedOut.into());
+            return Err(io::ErrorKind::Other.into());
         }
         let read = self.file.read(buffer)?;
         if let Some(into) = &mut self.into

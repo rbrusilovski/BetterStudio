@@ -8,7 +8,9 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use betterstudio_core::tools::test_tool::{FILE_BYTES, PIDS_VAR, PROGRAM_VAR, TIME_SECONDS};
+use betterstudio_core::tools::test_tool::{
+    FILE_BYTES, PIDS_VAR, PROGRAM_VAR, SECONDS_VAR, TIME_SECONDS,
+};
 use betterstudio_protocol::AccessLevel;
 use betterstudio_protocol::digest::sha256_hex;
 use betterstudio_toolkit::blender::{choice_file, write_choice};
@@ -42,6 +44,25 @@ impl World {
         Self { env, project, pids }
     }
 
+    /// With a tool that may take longer than these tests do, so nothing in them ends by its limit.
+    fn long() -> Self {
+        let mut world = Self::new();
+        world.env.set(SECONDS_VAR, "60");
+        world
+    }
+
+    /// Starts `test.tool` in the `hang` mode from the command line, and waits for its programs.
+    fn hang(&self) -> (Going, Vec<u32>) {
+        let going = self.env.start(&self.args(HANG, &["--json"]));
+        (going, self.pids())
+    }
+
+    /// As [`Self::hang`], as request `id` of an MCP client.
+    fn hang_in(&self, mcp: &mut RawMcp, id: u64) -> Vec<u32> {
+        mcp.request(id, "tools/call", tool_call(HANG, json!({})));
+        self.pids()
+    }
+
     /// `betterstudio tool run test.tool --json`.
     fn run(&self, input: &Value) -> Run {
         self.env.cli(&self.args(&input.to_string(), &["--json"]))
@@ -70,6 +91,26 @@ impl World {
     }
 }
 
+/// The input of a run that never ends by itself.
+const HANG: &str = r#"{"mode":"hang"}"#;
+
+/// What an MCP client sends to run `test.tool`.
+fn tool_call(input: &str, meta: Value) -> Value {
+    let input: Value = serde_json::from_str(input).unwrap();
+    let arguments = json!({ "operation": "test.tool", "input": input });
+    json!({ "name": "tools", "arguments": arguments, "_meta": meta })
+}
+
+/// Checks that the programs are gone within [`GONE_WITHIN`] of `since`, and that a next run can
+/// write its own process IDs.
+fn gone(world: &World, pids: &[u32], since: Instant) {
+    while pids.iter().any(|pid| process_exists(*pid)) {
+        assert!(since.elapsed() < GONE_WITHIN, "still running: {pids:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::remove_file(&world.pids).unwrap();
+}
+
 /// How a run ended, told from what a front door gave alone, as `toolkit/README.md` says.
 fn ending(given: &Value) -> &'static str {
     let status = given["status"].as_str();
@@ -80,6 +121,7 @@ fn ending(given: &Value) -> &'static str {
     match (status, code) {
         (Some("succeeded"), None) => "finished",
         (Some("failed"), Some("timeout")) => "timed out",
+        (Some("failed") | None, Some("cancelled")) => "cancelled",
         (Some("failed"), Some("internal")) => "broke",
         (
             Some("failed") | None,
@@ -561,4 +603,234 @@ fn a_missing_program_is_told_apart_from_a_broken_tool() {
     let error = &run.json()["errors"][0];
     assert_eq!(error["code"], "capability_unavailable", "{error}");
     assert_eq!(error["details"]["reason"], "program_missing");
+}
+
+/// Ctrl-C can't be sent to one program from a test on Windows; there it is tried by hand.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_stops_the_tool_and_says_so() {
+    let world = World::long();
+    let _daemon = Foreground::start(&world.env);
+    let (mut going, pids) = world.hang();
+    let pressed = Instant::now();
+    going.ctrl_c();
+    gone(&world, &pids, pressed);
+    let run = going.end();
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(run.stderr.contains("stopping test.tool"), "{run:?}");
+    let envelope = run.json();
+    assert_eq!(ending(&envelope), "cancelled", "{envelope}");
+    assert_eq!(envelope["envelope_version"], 2);
+    let details = &envelope["errors"][0]["details"];
+    assert_eq!(
+        details,
+        &json!({ "reason": "cancel_requested", "all_gone": true })
+    );
+
+    // What an earlier program of the run left behind counts too.
+    let input = r#"{"first":"escape_quietly","mode":"hang"}"#;
+    let mut going = world.env.start(&world.args(input, &["--json"]));
+    let pids = world.pids();
+    let pressed = Instant::now();
+    going.ctrl_c();
+    gone(&world, &pids, pressed);
+    let envelope = going.end().json();
+    assert_eq!(ending(&envelope), "cancelled", "{envelope}");
+    assert_eq!(envelope["errors"][0]["details"]["all_gone"], false);
+    let warnings = envelope["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{envelope}");
+
+    // A second one doesn't wait for a tool that takes its time.
+    let work = r#"{"mode":"work","seconds":10}"#;
+    let mut going = world.env.start(&world.args(work, &["--json"]));
+    assert_eq!(world.env.wait_sessions(1), 1);
+    std::thread::sleep(Duration::from_millis(500));
+    let pressed = Instant::now();
+    going.ctrl_c();
+    std::thread::sleep(Duration::from_millis(300));
+    going.ctrl_c();
+    let run = going.end();
+    assert!(pressed.elapsed() < Duration::from_secs(3), "{run:?}");
+    assert_eq!(run.code, 3, "{run:?}");
+    assert_eq!(ending(&run.json()), "not known", "{run:?}");
+}
+
+/// Each way an agent or its command can go away stops what it was running, and the daemon goes on.
+#[test]
+fn a_client_that_goes_away_leaves_no_program_running() {
+    let world = World::long();
+    let _daemon = Foreground::start(&world.env);
+
+    let (going, pids) = world.hang();
+    let left = Instant::now();
+    going.kill();
+    gone(&world, &pids, left);
+
+    let mut mcp = RawMcp::start(&world.env, world.project.path());
+    let pids = world.hang_in(&mut mcp, 1);
+    // Waits for its turn, and never has it.
+    mcp.request(2, "tools/call", tool_call(HANG, json!({})));
+    let left = Instant::now();
+    mcp.close_stdin();
+    gone(&world, &pids, left);
+    // At once: the MCP library itself stops waiting for running calls 5 s after stdin closes.
+    assert!(left.elapsed() < Duration::from_secs(3), "{left:?}");
+    let answers = mcp.exited();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    for answer in answers {
+        let given = &answer["result"]["structuredContent"];
+        assert_eq!(ending(given), "cancelled", "{answer}");
+        assert_eq!(given["status"].is_null(), answer["id"] == 2, "{answer}");
+        let error = given["errors"].get(0).unwrap_or(&given["error"]);
+        let details = json!({ "reason": "cancel_requested", "all_gone": true });
+        assert_eq!(error["details"], details, "{answer}");
+    }
+    assert!(!world.pids.exists(), "the second one never ran");
+
+    let mut mcp = RawMcp::start(&world.env, world.project.path());
+    let pids = world.hang_in(&mut mcp, 1);
+    let left = Instant::now();
+    drop(mcp);
+    gone(&world, &pids, left);
+
+    let next = world.run(&json!({ "mode": "say", "letters": 1 }));
+    assert_eq!(ending(&next.json()), "finished", "{next:?}");
+}
+
+/// MCP's own cancel: the client asked not to hear of that request again, and doesn't.
+#[test]
+fn an_mcp_client_cancels_a_run_and_goes_on() {
+    let world = World::long();
+    let _daemon = Foreground::start(&world.env);
+    let mut mcp = RawMcp::start(&world.env, world.project.path());
+    let pids = world.hang_in(&mut mcp, 1);
+    // This one waits for its turn, and is cancelled before it has it.
+    mcp.request(2, "tools/call", tool_call(HANG, json!({})));
+    let cancel = |id| json!({ "requestId": id, "reason": "not needed any more" });
+    mcp.notify("notifications/cancelled", cancel(2));
+    let cancelled = Instant::now();
+    mcp.notify("notifications/cancelled", cancel(1));
+    gone(&world, &pids, cancelled);
+    let say = r#"{"mode":"say","letters":3}"#;
+    mcp.request(3, "tools/call", tool_call(say, json!({})));
+    let answer = mcp.next();
+    assert_eq!(answer["id"], 3, "{answer}");
+    let answer = &answer["result"]["structuredContent"];
+    assert_eq!(answer["output"]["answer"]["said"], "xxx", "{answer}");
+    // One that comes too late changes nothing.
+    mcp.notify("notifications/cancelled", cancel(3));
+    mcp.request(4, "tools/call", tool_call(say, json!({})));
+    assert_eq!(mcp.next()["id"], 4);
+    assert!(!world.pids.exists(), "the second one never ran");
+}
+
+/// `daemon stop` with a tool running, once for each front door.
+#[test]
+fn a_daemon_that_is_told_to_stop_leaves_no_program_running() {
+    let world = World::long();
+    let daemon = Foreground::start(&world.env);
+    let (going, first) = world.hang();
+    std::fs::remove_file(&world.pids).unwrap();
+    let mut mcp = RawMcp::start(&world.env, world.project.path());
+    let second = world.hang_in(&mut mcp, 1);
+    let asked = Instant::now();
+    // Returns once the daemon has exited: by then the programs must be gone.
+    daemon.stop();
+    for pid in first.iter().chain(&second) {
+        assert!(!process_exists(*pid), "{pid} outlived the daemon");
+    }
+    assert!(asked.elapsed() < Duration::from_secs(10));
+    let run = going.end();
+    assert_eq!(run.code, 1, "{run:?}");
+    let answer = mcp.next();
+    for envelope in [&run.json(), &answer["result"]["structuredContent"]] {
+        assert_eq!(ending(envelope), "cancelled", "{envelope}");
+        let error = &envelope["errors"][0];
+        assert_eq!(error["details"]["reason"], "daemon_stopping");
+        assert_eq!(error["retriable"], true, "another daemon can run it");
+    }
+}
+
+/// Two agents running the same tool, and one of them cancels.
+#[test]
+fn a_cancel_leaves_another_agents_run_alone() {
+    let world = World::long();
+    let _daemon = Foreground::start(&world.env);
+    let mut one = RawMcp::start(&world.env, world.project.path());
+    let mut two = RawMcp::start(&world.env, world.project.path());
+    let first = world.hang_in(&mut one, 1);
+    std::fs::remove_file(&world.pids).unwrap();
+    // The same request ID as the other's, as real clients have.
+    let second = world.hang_in(&mut two, 1);
+    let cancelled = Instant::now();
+    one.notify("notifications/cancelled", json!({ "requestId": 1 }));
+    while first.iter().any(|pid| process_exists(*pid)) {
+        assert!(cancelled.elapsed() < GONE_WITHIN, "still running");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(second.iter().all(|pid| process_exists(*pid)), "{second:?}");
+}
+
+/// A run of six seconds is heard of once on the way: on stderr, and by the MCP client that asked.
+#[test]
+fn a_long_run_shows_that_it_still_runs() {
+    let world = World::long();
+    let _daemon = Foreground::start(&world.env);
+    let work = r#"{"mode":"work","seconds":6}"#;
+    let mut asks = RawMcp::start(&world.env, world.project.path());
+    let mut quiet = RawMcp::start(&world.env, world.project.path());
+    let going = world.env.start(&world.args(work, &["--json"]));
+    let token = json!({ "progressToken": "p-1" });
+    asks.request(1, "tools/call", tool_call(work, token));
+    quiet.request(1, "tools/call", tool_call(work, json!({})));
+
+    let said = "test.tool is still running after 5 s (it may take up to 60 s)";
+    let progress = asks.next();
+    assert_eq!(progress["method"], "notifications/progress", "{progress}");
+    let params = &progress["params"];
+    assert_eq!(params["progressToken"], "p-1");
+    assert_eq!(params["message"], said);
+    assert!(params["progress"].as_f64().unwrap() >= 5.0, "{params}");
+    assert!(params["total"].is_null(), "it isn't known");
+    for mcp in [&asks, &quiet] {
+        let answer = mcp.next();
+        assert_eq!(answer["id"], 1, "{answer}");
+        assert_eq!(ending(&answer["result"]["structuredContent"]), "finished");
+    }
+    let run = going.end();
+    assert_eq!(run.stderr.matches("still running").count(), 1, "{run:?}");
+    assert!(run.stderr.contains(said), "{run:?}");
+    assert_eq!(ending(&run.json()), "finished");
+}
+
+/// An MCP client's calls run one at a time. One that waits is heard of too, and its number of
+/// seconds is explained by what is said.
+#[test]
+fn a_tool_that_waits_for_its_turn_says_so() {
+    let world = World::long();
+    let _daemon = Foreground::start(&world.env);
+    // Heard of once while the first one works, whether this computer is quick or slow.
+    let first = r#"{"mode":"work","seconds":8}"#;
+    let work = r#"{"mode":"work","seconds":6}"#;
+    let mut mcp = RawMcp::start(&world.env, world.project.path());
+    mcp.request(1, "tools/call", tool_call(first, json!({})));
+    // So that this one comes second.
+    assert_eq!(world.env.wait_sessions(1), 1);
+    std::thread::sleep(Duration::from_millis(500));
+    let token = json!({ "progressToken": "p-2" });
+    mcp.request(2, "tools/call", tool_call(work, token));
+
+    let waits = mcp.next();
+    assert_eq!(waits["params"]["progress"], 5.0, "{waits}");
+    let said = waits["params"]["message"].as_str().unwrap();
+    assert!(said.contains("hasn't started"), "{waits}");
+    assert_eq!(mcp.next()["id"], 1);
+    let runs = mcp.next();
+    let said = runs["params"]["message"].as_str().unwrap();
+    let seconds = runs["params"]["progress"].as_f64().unwrap();
+    assert!(seconds >= 10.0, "{runs}");
+    let start = "test.tool is still running after 5 s (it may take up to 60 s)";
+    assert_eq!(said, format!("{start}, {seconds} s after it was asked for"));
+    assert_eq!(mcp.next()["id"], 2);
 }

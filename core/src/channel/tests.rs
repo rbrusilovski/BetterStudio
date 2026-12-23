@@ -17,6 +17,8 @@ use crate::project::{InitOptions, Project};
 use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
 use crate::session::SessionTable;
 
+mod cancel;
+
 /// Every read in these tests gives up after this, so a broken daemon fails a test instead of
 /// hanging it.
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -541,10 +543,14 @@ struct Gate {
 }
 
 impl Gate {
+    /// Counts a handler that entered, without holding it.
+    fn count(&self) {
+        self.state.lock().unwrap().0 += 1;
+    }
+
     fn enter(&self) {
+        self.count();
         let mut state = self.state.lock().unwrap();
-        state.0 += 1;
-        self.changed.notify_all();
         while !state.1 {
             state = self.changed.wait(state).unwrap();
         }
@@ -552,8 +558,13 @@ impl Gate {
 
     /// Waits, at most [`TIMEOUT`], until a handler has entered.
     async fn wait_entered(&self) {
+        self.wait_entries(1).await;
+    }
+
+    /// As [`Self::wait_entered`], for `n` handlers.
+    async fn wait_entries(&self, n: usize) {
         let deadline = tokio::time::Instant::now() + TIMEOUT;
-        while self.state.lock().unwrap().0 == 0 {
+        while self.state.lock().unwrap().0 < n {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "the handler started"

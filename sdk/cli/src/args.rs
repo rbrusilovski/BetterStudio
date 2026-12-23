@@ -366,8 +366,9 @@ pub enum ToolCommand {
     /// its time and size limits, and its input and output schemas.
     Describe(DescribeArgs),
     /// [read-only] Run one tool, in a read-only session. A run that isn't finished at its time limit
-    /// fails with `timeout`, and any program it started is stopped. An answer over 32 KB is saved in
-    /// the project's .betterstudio/answers/, and the result says where.
+    /// fails with `timeout`, and Ctrl-C ends it with `cancelled`; either way any program it started
+    /// is stopped. A long run says on stderr every 5 s that it still runs. An answer over 32 KB is
+    /// saved in the project's .betterstudio/answers/, and the result says where.
     Run(ToolRunArgs),
 }
 

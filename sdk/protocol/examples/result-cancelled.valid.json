@@ -1,0 +1,24 @@
+{
+  "envelope_version": 2,
+  "operation": {
+    "name": "mesh.inspect",
+    "version": 1
+  },
+  "dry_run": false,
+  "status": "failed",
+  "acknowledgement": "none",
+  "changes": [],
+  "warnings": [],
+  "evidence_ids": [],
+  "errors": [
+    {
+      "code": "cancelled",
+      "message": "mesh.inspect was cancelled, so it was stopped, with everything it started",
+      "details": {
+        "reason": "cancel_requested",
+        "all_gone": true
+      },
+      "retriable": false
+    }
+  ]
+}

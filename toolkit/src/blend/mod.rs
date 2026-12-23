@@ -56,7 +56,7 @@ pub enum BlendError {
     Damaged(&'static str),
     /// It is too large once it is unpacked.
     TooLarge,
-    /// Time is up.
+    /// The caller's clock said to stop.
     TimeIsUp,
     /// It, or the copy, couldn't be read or written.
     Io(io::Error),

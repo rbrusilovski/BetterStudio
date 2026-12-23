@@ -295,6 +295,36 @@ fn mcp_session_stdout_carries_only_mcp_messages_and_stdin_close_exits_0() {
     daemon.stop();
 }
 
+/// A client may pipe its requests in and close stdin at once. Only a tool is cancelled by that
+/// (decision 0017 rule 4): reads and changes still waiting for their turn are done and answered.
+#[test]
+fn mcp_session_reads_and_changes_are_done_after_stdin_closes() {
+    let env = Env::new();
+    let _daemon = Foreground::start(&env);
+    let project = connected_project();
+    let mut mcp = RawMcp::start(&env, project.path());
+    // A change needs a read before it.
+    let read = json!({ "name": "scene_read", "arguments": read_args() });
+    mcp.request(5, "tools/call", read);
+    assert_eq!(mcp.next()["result"]["isError"], false);
+    let info = json!({ "name": "project", "arguments": { "operation": "project.info" } });
+    let change = |to| json!({ "name": "scene_change", "arguments": set_args(to) });
+    let calls = [info.clone(), change(0.5), change(0.25), info];
+    for (id, call) in (1..).zip(calls) {
+        mcp.request(id, "tools/call", call);
+    }
+    mcp.close_stdin();
+    let answers = mcp.exited();
+    let mut done = Vec::new();
+    for answer in &answers {
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+        done.push(answer["id"].as_u64().unwrap());
+    }
+    done.sort_unstable();
+    assert_eq!(done, [1, 2, 3, 4], "{answers:?}");
+    assert_eq!(env.fake.count("luau set_properties"), 2);
+}
+
 /// Decision 0013 rule 8: the daemon learns which agent is connected from the MCP client's own
 /// `clientInfo`, and a person can see it. A client that gives no usable name is still told apart
 /// from the CLI.

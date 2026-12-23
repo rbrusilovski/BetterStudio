@@ -5,22 +5,21 @@
 //! - `result.json`: what it finds, whatever it is asked.
 //! - `runs`: it adds a line here for each script it runs.
 //! - `edit`: if there, the path of a file it adds a byte to while it runs.
+//! - `wait_version`, `wait`: if there, it never ends by itself when it is asked its version, or when it
+//!   runs a script.
 //! - `crash`: if there, it breaks down instead of giving a result.
 //!
-//! It leaves the `.blend` files it was given in `given/`, and what it was asked in `asked.json`.
+//! It adds a line to `versions` each time it is asked its version. It leaves the `.blend` files it was given in `given/`, and what it was asked in `asked.json`.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
+use std::time::Duration;
 
 fn main() {
     let beside = std::env::current_exe().unwrap();
     let beside = beside.parent().unwrap();
     let args: Vec<_> = std::env::args_os().collect();
-    if args.iter().any(|arg| arg == "--version") {
-        print!("{}", fs::read_to_string(beside.join("version")).unwrap());
-        return;
-    }
     let add = |file: PathBuf, text: &str| {
         let mut file = OpenOptions::new()
             .create(true)
@@ -29,7 +28,19 @@ fn main() {
             .unwrap();
         file.write_all(text.as_bytes()).unwrap();
     };
+    let wait_if = |name: &str| {
+        while beside.join(name).exists() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    if args.iter().any(|arg| arg == "--version") {
+        add(beside.join("versions"), "asked\n");
+        wait_if("wait_version");
+        print!("{}", fs::read_to_string(beside.join("version")).unwrap());
+        return;
+    }
     add(beside.join("runs"), "run\n");
+    wait_if("wait");
     if let Ok(edited) = fs::read_to_string(beside.join("edit")) {
         add(edited.into(), "x");
     }

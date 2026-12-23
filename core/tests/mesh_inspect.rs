@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use betterstudio_core::dispatch::{DEFAULT_IDEMPOTENCY_CAP, Dispatcher};
 use betterstudio_core::project::Project;
@@ -22,6 +22,7 @@ use betterstudio_protocol::{
 };
 use betterstudio_toolkit::blend::made::{Made, To, change};
 use betterstudio_toolkit::blender::{choice_file, installed, read_choice, write_choice};
+use betterstudio_toolkit::process::Stop;
 use serde_json::{Value, json};
 use support::{project_dir, project_dir_in};
 use tempfile::TempDir;
@@ -78,6 +79,10 @@ impl World {
     }
 
     fn run_in(&self, session: &Arc<Session>, input: Value) -> OperationResult {
+        self.run_until(session, input, &Stop::default())
+    }
+
+    fn run_until(&self, session: &Arc<Session>, input: Value, stop: &Stop) -> OperationResult {
         let request = json!({
             "envelope_version": 1,
             "project": session.project_id(),
@@ -85,9 +90,10 @@ impl World {
             "operation": { "name": "mesh.inspect", "version": 1 },
             "input": input,
         });
+        let request = request.to_string();
         let result = self
             .dispatcher
-            .handle(session, request.to_string().as_bytes());
+            .handle_until(session, request.as_bytes(), stop);
         result.validate().unwrap();
         result
     }
@@ -107,6 +113,31 @@ impl World {
 
     fn reused(&self, input: &Value) -> bool {
         self.answer(input.clone()).1
+    }
+
+    /// Cancels a run once `now` says so, and checks that it ends at once and says what happened.
+    fn cancelled(&self, input: &Value, now: impl Fn() -> bool) {
+        let stop = Stop::default();
+        std::thread::scope(|scope| {
+            let run = scope.spawn(|| self.run_until(&self.session, input.clone(), &stop));
+            let latest = Instant::now() + Duration::from_secs(60);
+            while !now() {
+                assert!(!run.is_finished(), "{:?}", run.join());
+                assert!(Instant::now() < latest, "it never came that far");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let asked = Instant::now();
+            stop.ask("cancel_requested");
+            let result = run.join().unwrap();
+            assert!(asked.elapsed() < Duration::from_secs(5), "{result:?}");
+            assert_eq!(result.status, Status::Failed, "{result:?}");
+            let error = &result.errors[0];
+            assert_eq!(error.code, ErrorCode::Cancelled, "{result:?}");
+            assert_eq!(
+                error.details,
+                Some(json!({ "reason": "cancel_requested", "all_gone": true }))
+            );
+        });
     }
 
     /// Runs it, and gives the code and reason with which it failed, and the message.
@@ -199,6 +230,11 @@ impl Fake {
     fn runs(&self) -> usize {
         let runs = fs::read_to_string(self.0.path().join("runs")).unwrap();
         runs.lines().count()
+    }
+
+    fn versions_asked(&self) -> usize {
+        let asked = fs::read_to_string(self.0.path().join("versions")).unwrap_or_default();
+        asked.lines().count()
     }
 
     /// The files the last run was given, by name.
@@ -846,6 +882,39 @@ fn what_blender_cant_do_is_told_apart_from_a_bad_file() {
         (ErrorCode::Internal, "blender_crashed")
     );
     assert!(message.contains("again won't help"), "{message}");
+}
+
+#[test]
+fn a_run_can_be_cancelled_wherever_it_is() {
+    let fake = Fake::new();
+    let world = World::new(Some(&fake.program()));
+    world.write("a.blend", file_named("a"));
+    let input = json!({ "file": "a.blend" });
+    // While Blender works.
+    fake.set("wait", "");
+    world.cancelled(&input, || fake.runs() == 1);
+    fake.unset("wait");
+    // Nothing was kept of it.
+    assert!(!world.reused(&input));
+    assert_eq!(fake.runs(), 2);
+
+    // While Blender is asked its version. That isn't a Blender that can't be used.
+    let fake = Fake::new();
+    world.choose(&fake.program());
+    fake.set("wait_version", "");
+    world.cancelled(&input, || fake.versions_asked() == 1);
+    fake.unset("wait_version");
+    assert!(!world.reused(&input));
+
+    // While the file is read, before Blender gets anything.
+    let large = fs::File::create(world.path("large.blend")).unwrap();
+    large.set_len(190 * 1024 * 1024).unwrap();
+    let (asked, runs) = (fake.versions_asked(), fake.runs());
+    let input = json!({ "file": "large.blend" });
+    world.cancelled(&input, || fake.versions_asked() > asked);
+    assert_eq!(fake.runs(), runs);
+    let (_, reason, _) = world.failed(input);
+    assert_eq!(reason, "not_a_blend");
 }
 
 #[test]
