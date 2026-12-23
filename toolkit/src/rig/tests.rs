@@ -831,7 +831,21 @@ fn a_model_that_may_hold_several_rigs_says_so() {
     wheel.push(within(part("Tyre", false), spare));
     let wheel = rig(json!(wheel));
     assert_eq!(kinds(&wheel), [FaultKind::NotConnected]);
-    assert!(wheel.may_be_several.is_some());
+    // A sound machine may only stand there: no text may send an agent to weld it.
+    let said = &wheel.faults[0].message;
+    assert!(
+        said.contains("they may stand there by themselves"),
+        "{said}"
+    );
+    assert!(
+        said.contains("Don't weld or anchor them because of this alone"),
+        "{said}"
+    );
+    let said = wheel.may_be_several.unwrap();
+    assert!(
+        said.contains("`not_connected` can still mean only that it stands beside"),
+        "{said}"
+    );
 
     // A character is one, sound or with a limb off; so is a machine in one piece.
     let elbow = |joint: &str| match joint {

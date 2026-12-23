@@ -117,7 +117,9 @@ pub struct NotARig {
     /// `holds_rigs`: what in it can be inspected as a rig, at most 50: the models, or without one the
     /// folder or part, that each hold parts joined to each other. One can itself hold several, such as
     /// a map whose own parts are joined; `message` says so when joints in one may be a rig of their own.
-    /// To inspect one, put the inspected instance's own path and a dot before its `path`.
+    /// To inspect one, put the inspected instance's own path and a dot before its `path`. That is
+    /// refused when anything else has the same path, also something not listed, such as an empty
+    /// folder.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rigs_inside: Vec<End>,
     /// How many more there are than `rigs_inside` names. Inspect a folder or model in it to have those
@@ -873,7 +875,8 @@ struct Inside {
 }
 
 /// What in the inspected instance is each one rig; None when it is best taken as one itself: it has
-/// joints of its own, and no model and at most one folder or part inside to inspect instead.
+/// joints of its own, no model inside to inspect instead, and at most one folder or part, or some that
+/// are held to what is around them.
 ///
 /// A rig is the smallest model that holds all parts that joints and links hold together, and those
 /// joints, or the character that model is part of. So a car is named once, and not its wheels, but a
@@ -999,9 +1002,13 @@ fn rigs_inside(
     let others = others.collect();
     let rigs = found.iter().copied().filter(|i| in_found[*i].is_none());
     let rigs: BTreeSet<usize> = rigs.collect();
-    // With at most one other place it is one thing, such as a crane's folder with one for its lamp.
-    // Several places, such as doors, are better named.
-    if may_be_one && rigs.len() < 2 {
+    // With at most one other place it is one thing, such as a crane's folder with one for its lamp. So
+    // it is if something holds a place to what is around it, such as a crane's arms to its base, also
+    // by a joint that is off. Several places on their own, such as doors, are better named.
+    let place = |i: usize| in_found[i].or(found.contains(&i).then_some(i));
+    let reaches_out =
+        |(ends, _): &(Vec<usize>, usize)| ends.len() == 2 && place(ends[0]) != place(ends[1]);
+    if may_be_one && (rigs.len() < 2 || held.iter().chain(&links).any(reaches_out)) {
         return None;
     }
     Some(Inside {
