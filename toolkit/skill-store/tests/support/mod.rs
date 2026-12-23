@@ -21,6 +21,7 @@ pub const SECRET: &str = "Zqx";
 pub struct Make {
     pub id: String,
     pub version: String,
+    pub status: &'static str,
     /// The lists of `skill.toml`, as TOML, such as `conflicts` and `["other"]`.
     pub lists: BTreeMap<&'static str, String>,
     /// Whole tables, as TOML.
@@ -32,6 +33,7 @@ pub fn make(id: &str, version: &str) -> Make {
     Make {
         id: id.into(),
         version: version.into(),
+        status: "preview",
         lists: BTreeMap::new(),
         tables: String::new(),
         body: String::new(),
@@ -39,6 +41,11 @@ pub fn make(id: &str, version: &str) -> Make {
 }
 
 impl Make {
+    pub fn status(mut self, status: &'static str) -> Self {
+        self.status = status;
+        self
+    }
+
     pub fn list(mut self, name: &'static str, items: &[&str]) -> Self {
         self.lists.insert(name, format!("{items:?}"));
         self
@@ -78,8 +85,8 @@ impl Make {
     /// Each file's path and text.
     fn files(&self) -> [(&'static str, String); 4] {
         let mut toml = format!(
-            "format_version = 1\nid = {:?}\nversion = {:?}\nstatus = \"preview\"\n",
-            self.id, self.version
+            "format_version = 1\nid = {:?}\nversion = {:?}\nstatus = {:?}\n",
+            self.id, self.version, self.status
         );
         for name in ["use_when", "not_when", "description", "outputs"] {
             toml += &format!("{name} = \"{SECRET} {name}.\"\n");

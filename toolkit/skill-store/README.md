@@ -22,7 +22,7 @@ A project's skills: installs and removes them, says how each one is, and hands o
 
 All three, each time it is read: the lock file names its checksum, its files give that checksum, and either this BetterStudio carries that same package or a person approved it here. Where the lock file says a skill came from is never a reason. Until then nothing the package says leaves this crate, only its ID, version and checksum, and the paths of changed files.
 
-**Advice about a needed skill** comes from `plan.rs`, which tries every step out before it is given. A test follows the advice in hundreds of random projects. When update exists (pull request 4), a shared skill can take fewer steps.
+**Advice about a needed skill** comes from `plan.rs`. It only adds skills, and `refusal` in `fit.rs` is the one check for both the command and every step advised, so the advice can't be less careful. Without a way, the message gives that check's refusal. A test follows the advice in hundreds of random projects, and tries everything where no way was found. Replacing a needed skill belongs to update (pull request 4), in one step.
 
 **What a person is asked about** is a dry run of `Store::install_approved`. Its `Done` has everything that is wrong: `flaws` a new version would be refused for, `stops`, `gaps` and `notes`. Show all of them. Never print the author's words next to ours without `sdk/cli/src/skill_text.rs`, which keeps them apart.
 

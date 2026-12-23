@@ -87,8 +87,8 @@ fn a_skill_is_installed_listed_inspected_and_removed() {
         "| It calls itself: preview",
         "Says it needs: blender",
         "Conflicts with: other-fixture",
-        "Tools it may run: mesh.inspect (tested with version 1, 2; can't run here), \
-         studio.look (tested with version 1; can't run here, optional)",
+        "Tools it may run: mesh.inspect (tested with version 1, 2; this skill can't run it \
+         here), studio.look (tested with version 1; this skill can't run it here, optional)",
         "Needs the skills: small-fixture (0.1.0 or later, earlier than 0.2.0, optional)",
         "| Source: ",
     ] {
@@ -210,6 +210,16 @@ fn a_person_sees_what_a_package_may_do_and_says_yes() {
         arg(&world.stranger()),
         arg(world.project.path())
     );
+    // The question would go to the file, and nobody would see the number.
+    let elsewhere = format!("{command} 2>'{}'", arg(&world.dir.path().join("said")));
+    let run = (Command::new("script").args(["-qec", &elsewhere, "/dev/null"]))
+        .envs(world.env.vars())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(5), "{run:?}");
+    assert!(run.stdout.is_empty(), "{run:?}");
+
     let answer = |answer: &str| {
         let mut child = Command::new("script")
             .args(["-qec", &command, "/dev/null"])

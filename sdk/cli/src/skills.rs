@@ -69,14 +69,16 @@ fn install_folder(
     project: Option<&Path>,
     dry_run: bool,
 ) -> Result<(), FrontDoorError> {
-    if out.json || !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+    // The question goes to the second output, so that has to be on the screen too.
+    let on_screen = std::io::stdout().is_terminal() && std::io::stderr().is_terminal();
+    if out.json || !std::io::stdin().is_terminal() || !on_screen {
         let folder = "betterstudio skills install --folder <folder>";
         return Err(FrontDoorError {
             code: ErrorCode::ApprovalRequired,
             message: format!(
                 "only a person can install a skill from a folder, after seeing what it may do: ask \
-                 them to run `{folder}` in a terminal, without --json. An agent can't answer for \
-                 them"
+                 them to run `{folder}` in a terminal, without --json and without sending what it \
+                 says to a file. An agent can't answer for them"
             ),
             exit: exit::REFUSED,
             details: None,

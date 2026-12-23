@@ -1,32 +1,32 @@
-//! How to get the skills that a skill needs into a project, step by step. What is said must work, so
-//! a plan is tried out to its end, with the same rules as the commands, before it is given.
+//! How to get the skills that a skill needs into a project. **A plan only adds skills that BetterStudio
+//! comes with.** It never removes or replaces one, because a step after that may be refused, and then
+//! something is lost that not everyone can bring back. Each step goes through the check of the command
+//! itself before the plan is given. Without a plan, the reason is what that check says.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use betterstudio_protocol::OperationDescriptor;
 use betterstudio_skill_package::{NeededSkill, Package, SkillId, SkillVersion};
 
-use crate::fit::{self, Circles, Here, View, fits, needs_of};
+use crate::fit::{self, NONE_FITS, View, fits, needs_of};
 use crate::shelf::Shelf;
 
-/// One thing to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Step<'a> {
-    Remove(&'a SkillId),
-    Install(&'a SkillId, SkillVersion),
-    /// Only a person has this one, and only they can bring it back.
-    Folder(&'a SkillId, SkillVersion),
-}
-
-/// In order.
-pub(crate) type Plan<'a> = [Step<'a>];
+/// What to install, in order.
+pub(crate) type Plan<'a> = Vec<&'a Package>;
 
 /// About how many needs all plans for one project may look at. A real project takes a tiny part of
 /// this. One that would take more isn't kept waiting: it gets no plan.
 const MOST_WORK: usize = 2_000_000;
+const TOO_MUCH_WORK: &str = "there are too many skills and versions to look for a way";
 
 pub(crate) struct Planner<'a> {
     project: View<'a>,
     shelf: &'a Shelf,
+    operations: &'a [OperationDescriptor],
+    /// Why nothing at all can be added.
+    closed: Option<String>,
+    /// What the packages were refused for by themselves.
+    checked: BTreeMap<(&'a SkillId, SkillVersion), Option<String>>,
     /// How many needs there are to look at.
     size: usize,
     left: usize,
@@ -43,189 +43,182 @@ struct Goal<'a> {
 /// What the project could become.
 struct Draft<'a> {
     view: View<'a>,
-    /// What is installed, or replaced.
     put: BTreeMap<&'a SkillId, &'a Package>,
 }
 
 impl<'a> Planner<'a> {
-    /// `project` holds the skills that plans are for, also one that isn't installed yet.
-    pub fn new(project: &View<'a>, shelf: &'a Shelf) -> Self {
+    /// `project` holds the skills that plans are for, also one that isn't installed yet. `closed` is
+    /// why nothing can be added to it, if that is so.
+    pub fn new(
+        project: &View<'a>,
+        shelf: &'a Shelf,
+        operations: &'a [OperationDescriptor],
+        closed: Option<String>,
+    ) -> Self {
         let needs = project.keys().map(|id| 1 + needs_of(id, project).len());
         Self {
             size: needs.sum(),
             project: project.clone(),
             shelf,
+            operations,
+            closed,
+            checked: BTreeMap::new(),
             left: MOST_WORK,
         }
     }
 
-    /// How to meet these needs of `id` and keep all that the project has. The newest versions that
-    /// work are taken. `None` if there is no way, or finding it takes too long.
+    /// How to meet these needs of `id`, none of which is in the project in any version. The newest
+    /// versions that work are taken. If there is no way, why the first one that was tried isn't.
     pub fn plan(
         &mut self,
         id: &'a SkillId,
         new: bool,
         needs: &[&'a NeededSkill],
-    ) -> Option<Vec<Step<'a>>> {
-        if !self.look() {
-            return None;
+    ) -> Result<Plan<'a>, String> {
+        if let Some(why) = &self.closed {
+            return Err(why.clone());
         }
+        self.look()?;
         let mut draft = Draft {
             view: self.project.clone(),
             put: BTreeMap::new(),
         };
-        let left = needs.iter().rev().copied().collect();
+        let left = needs.iter().rev().map(|need| (id, *need)).collect();
         self.meet(Goal { id, new }, left, &mut draft)
     }
 
     /// Whether there is work left for another look at everything.
-    fn look(&mut self) -> bool {
+    fn look(&mut self) -> Result<(), String> {
         let enough = self.left >= self.size;
         self.left = self.left.saturating_sub(self.size);
-        enough
+        enough.then_some(()).ok_or_else(|| TOO_MUCH_WORK.into())
     }
 
-    /// Meets the needs in `left`, the last one first, and those of every skill this brings.
+    /// Meets the needs in `left`, the last one first, and those of every skill this brings. Each is
+    /// with the skill that has it.
     fn meet(
         &mut self,
         goal: Goal<'a>,
-        mut left: Vec<&'a NeededSkill>,
+        mut left: Vec<(&'a SkillId, &'a NeededSkill)>,
         draft: &mut Draft<'a>,
-    ) -> Option<Vec<Step<'a>>> {
-        let need = loop {
+    ) -> Result<Plan<'a>, String> {
+        let (by, need) = loop {
             match left.pop() {
                 None => return self.steps(goal, draft),
-                Some(need) if !fits(need, &draft.view) => break need,
+                Some((by, need)) if !fits(need, &draft.view) => break (by, need),
                 Some(_) => {}
             }
         };
-        if draft.put.contains_key(&need.id) || need.id == *goal.id || !self.look() {
-            return None;
+        let what = fit::what(by, need);
+        if let Some(here) = draft.view.get(&need.id) {
+            return Err(format!("{what}, and not {}", here.version));
         }
-        let all = draft.view.keys().flat_map(|id| needs_of(id, &draft.view));
-        let required: Vec<_> = all
-            .filter(|other| other.id == need.id && !other.optional)
-            .chain([need])
-            .collect();
+        self.look()?;
+        let mut required = vec![need];
+        let mut others = Vec::new();
+        for &id in draft.view.keys().filter(|id| **id != by) {
+            let mut needs = needs_of(id, &draft.view).iter();
+            if let Some(other) = needs.find(|other| other.id == need.id && !other.optional) {
+                required.push(other);
+                others.push(id);
+            }
+        }
+        let mut first = None;
         for package in fit::fitting(&need.id, &required, self.shelf) {
-            if !self.look() {
-                return None;
-            }
+            self.look()?;
             let id = &package.manifest().id;
-            let before = draft.view.remove(id);
-            if !fit::conflicts(package, &draft.view) && !fit::closes_a_circle(package, &draft.view)
-            {
-                draft.view.insert(id, fit::here(package));
-                draft.put.insert(id, package);
-                let mut left = left.clone();
-                let more = fit::needs(package).iter().rev();
-                left.extend(more.filter(|need| !need.optional));
-                let steps = self.meet(goal, left, draft);
-                if steps.is_some() {
-                    return steps;
+            let tried = match fit::at_odds(package, &draft.view) {
+                Some(why) => Err(why),
+                None => {
+                    draft.view.insert(id, fit::here(package));
+                    draft.put.insert(id, package);
+                    let mut left = left.clone();
+                    let more = fit::needs(package).iter().rev();
+                    let more = more.filter(|need| !need.optional);
+                    left.extend(more.map(|need| (id, need)));
+                    let tried = self.meet(goal, left, draft);
+                    draft.put.remove(id);
+                    draft.view.remove(id);
+                    tried
                 }
-                draft.put.remove(id);
-                draft.view.remove(id);
-            }
-            if let Some(before) = before {
-                draft.view.insert(id, before);
+            };
+            match tried {
+                Ok(plan) => return Ok(plan),
+                Err(why) => first = first.or(Some(why)),
             }
         }
-        None
+        Err(first.unwrap_or_else(|| {
+            if self.shelf.of(&need.id).next().is_none() {
+                format!("{what}: {}", fit::ASK)
+            } else if fit::fitting(&need.id, &[need], self.shelf).is_empty() {
+                format!("{what}. {NONE_FITS}")
+            } else {
+                let others = fit::names(others);
+                format!(
+                    "{what}, and no version is right for that and for what these need: {others}"
+                )
+            }
+        }))
     }
 
-    /// The way from the project to the draft, if the commands would let someone go it.
-    fn steps(&mut self, goal: Goal<'a>, draft: &Draft<'a>) -> Option<Vec<Step<'a>>> {
+    /// The draft's new skills in an order in which the command would install each.
+    fn steps(&mut self, goal: Goal<'a>, draft: &Draft<'a>) -> Result<Plan<'a>, String> {
         let mut now = self.project.clone();
         if goal.new {
             now.remove(goal.id);
         }
-        // What is replaced goes, and first what requires it.
-        let mut back: BTreeMap<&SkillId, Vec<&SkillId>> = BTreeMap::new();
-        for &user in now.keys() {
-            for need in fit::links(user, &now, false) {
-                back.entry(need).or_default().push(user);
-            }
-        }
-        let replaced: Vec<_> = (draft.put.keys().copied())
-            .filter(|id| now.contains_key(id))
-            .collect();
-        let goes = in_order(&replaced, |id| back.get(id).cloned().unwrap_or_default());
-        let mut steps = Vec::new();
-        for &id in &goes {
-            if !self.look() {
-                return None;
-            }
-            let users = fit::users(id, &now, &Circles::among(&now, false));
-            if !users.require.is_empty() {
-                return None;
-            }
-            now.remove(id);
-            steps.push(Step::Remove(id));
-        }
-        // Then everything new comes, and what went comes back, each after what it requires.
-        let comes: BTreeSet<_> = draft.put.keys().chain(&goes).copied().collect();
+        let ids: Vec<_> = draft.put.keys().copied().collect();
         let needs = |id: &SkillId| {
             let needs = fit::links(id, &draft.view, false);
-            needs.filter(|id| comes.contains(id)).collect::<Vec<_>>()
+            needs.filter(|id| draft.put.contains_key(id)).collect()
         };
-        let comes: Vec<_> = comes.iter().copied().collect();
-        for id in in_order(&comes, needs) {
-            let here = *draft.view.get(id)?;
-            self.join(id, here, &mut now, None)?;
-            let ours = self.shelf.version(id, here.version);
-            let same = |ours: &Package| {
-                here.package
-                    .is_some_and(|package| package.checksum() == ours.checksum())
-            };
-            steps.push(match ours.is_some_and(same) {
-                true => Step::Install(id, here.version),
-                false => Step::Folder(id, here.version),
-            });
+        let mut plan = Vec::new();
+        for id in in_order(&ids, needs) {
+            let package = draft.put[id];
+            let which = format!("`{id}` {}", package.manifest().version);
+            let refused = |why| format!("{which} can't be installed: {why}");
+            if let Some(why) = self.check(package) {
+                return Err(refused(why));
+            }
+            now.insert(id, fit::here(package));
+            self.join(id, &now, false).map_err(refused)?;
+            plan.push(package);
         }
         if goal.new {
-            self.join(goal.id, *draft.view.get(goal.id)?, &mut now, Some(goal.id))?;
+            now.insert(goal.id, draft.view[goal.id]);
+            // What it still lacks no plan can bring, and is said in any case.
+            self.join(goal.id, &now, true)?;
         }
-        Some(steps)
+        Ok(plan)
     }
 
-    /// Adds a skill to `now` if installing it there would work. `goal` may still lack a skill that
-    /// BetterStudio doesn't come with, because no plan can bring that.
-    fn join(
-        &mut self,
-        id: &'a SkillId,
-        here: Here<'a>,
-        now: &mut View<'a>,
-        goal: Option<&SkillId>,
-    ) -> Option<()> {
-        if !self.look() || !self.look() || fit::conflicts(here.package?, now) {
-            return None;
+    /// Whether the command would install `id`, which is in `now` already, beside the others.
+    fn join(&mut self, id: &'a SkillId, now: &View<'a>, but_needs: bool) -> Result<(), String> {
+        self.look()?;
+        self.look()?;
+        match fit::refusal(id, now, self.shelf, but_needs) {
+            Some(refusal) => Err(refusal.text(id, now)),
+            None => Ok(()),
         }
-        now.insert(id, here);
-        for by in fit::needed(id, now) {
-            let mut needs = needs_of(by, now).iter().filter(|need| !need.optional);
-            let fine = |need: &NeededSkill| {
-                fits(need, now) || goal == Some(by) && self.shelf.of(&need.id).next().is_none()
-            };
-            if !needs.all(fine) {
-                return None;
-            }
-            // It is there already, and may be at odds with another one.
-            let package = now.get(by)?.package?;
-            if by != id && fit::conflicts(package, now) {
-                return None;
-            }
-        }
-        let good = fit::unfit(id, now).next().is_none()
-            && fit::circle_ahead(id, now, self.shelf).is_none()
-            && fit::too_long(id, now).is_none();
-        good.then_some(())
+    }
+
+    /// What the command would refuse this package for, whatever the project has.
+    fn check(&mut self, package: &'a Package) -> Option<String> {
+        let m = package.manifest();
+        let check = || {
+            package
+                .check(self.operations)
+                .err()
+                .map(|err| err.to_string())
+        };
+        let known = self.checked.entry((&m.id, m.version));
+        known.or_insert_with(check).clone()
     }
 }
 
 /// These and all that `before` gives for them, each after what `before` gives for it. In a circle,
 /// one of them comes too early.
-fn in_order<'a>(
+pub(crate) fn in_order<'a>(
     ids: &[&'a SkillId],
     before: impl Fn(&SkillId) -> Vec<&'a SkillId>,
 ) -> Vec<&'a SkillId> {

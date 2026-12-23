@@ -57,7 +57,9 @@ fn a_named_version_is_installed_and_another_one_is_an_update() {
     install("1.0.0").unwrap();
     let err = install("2.0.0").unwrap_err();
     assert_eq!(reason(&err), "already_installed");
-    assert!(err.message.contains("Remove `alpha` first"), "{err:?}");
+    // It may be one that can't be brought back, so removing it is nobody's advice.
+    assert!(err.message.contains("is an update, which this"), "{err:?}");
+    assert!(!err.message.to_lowercase().contains("remove"), "{err:?}");
     // Without a version it means the one the project has, never the newest.
     assert_eq!(
         world.install("alpha").unwrap().pin.version,
@@ -67,13 +69,7 @@ fn a_named_version_is_installed_and_another_one_is_an_update() {
 
 #[test]
 fn a_candidate_must_be_named() {
-    let dir = tempfile::tempdir().unwrap();
-    let folder = make("alpha", "1.0.0").write(dir.path());
-    let toml = fs::read_to_string(folder.join("skill.toml")).unwrap();
-    let toml = toml.replace("\"preview\"", "\"candidate\"");
-    fs::write(folder.join("skill.toml"), toml).unwrap();
-    let mut world = world(&[]);
-    world.shelf = betterstudio_skill_store::Shelf::from_folder(dir.path());
+    let world = world(&[&make("alpha", "1.0.0").status("candidate")]);
     let err = world.install("alpha").unwrap_err();
     assert_eq!(reason(&err), "version_not_released");
     assert!(err.message.contains("1.0.0"), "{err:?}");

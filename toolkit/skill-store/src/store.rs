@@ -523,7 +523,7 @@ impl<'a> Store<'a> {
                 "already_installed",
                 format!(
                     "this project has `{id}` {}, and changing that to {wanted} is an update, which \
-                     this BetterStudio can't do yet. Remove `{id}` first to install the other one",
+                     this BetterStudio can't do yet",
                     locked.version
                 ),
             )),

@@ -3,9 +3,10 @@
 //! A package's author chooses part of it, and may want it to look as if BetterStudio had written
 //! something else. So the author's own words are always apart from ours: spaces are never repeated,
 //! each row starts with `|`, and no row is wider than most terminals. Where that isn't enough, in
-//! the question before a yes, each of our rows starts with [`OURS`]. The author's words are shown
-//! with a few characters only, see [`is_plain`], and none of those looks like it. That is true at
-//! any width, however the terminal breaks the rows.
+//! the question before a yes, each of our rows starts with [`OURS`]. There the author's words are
+//! shown with a few characters only, see [`is_plain`], and none of those looks like it. That is true
+//! at any width, however the terminal breaks the rows. Elsewhere they are shown as written, in any
+//! language, apart from what can't be seen.
 //!
 //! What only the author says is never put as something BetterStudio found.
 
@@ -69,14 +70,25 @@ fn is_plain(c: char) -> bool {
     }
 }
 
+/// Where an author's words are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Question,
+    Elsewhere,
+}
+
 /// Words of a package's author.
-fn words(indent: &str, name: &str, text: &str) -> String {
+fn words(place: Place, indent: &str, name: &str, text: &str) -> String {
     let mut shown = String::new();
     for c in text.chars() {
         // Tabs and line breaks become spaces.
-        match is_plain(c) || c.is_ascii_whitespace() {
-            true => shown.push(c),
-            false => shown.extend(c.escape_unicode()),
+        match c {
+            _ if c.is_ascii_whitespace() => shown.push(' '),
+            _ if place == Place::Elsewhere => {
+                shown.push_str(&escape_invisible(c.encode_utf8(&mut [0; 4])))
+            }
+            _ if is_plain(c) => shown.push(c),
+            _ => shown.extend(c.escape_unicode()),
         }
     }
     rows(&format!("{indent}| "), &format!("{name}: {shown}"))
@@ -106,7 +118,7 @@ pub fn list(output: &Value) -> String {
             state(skill)
         ));
         if let Some(use_when) = skill["use_when"].as_str() {
-            text.push_str(&words("  ", "Use when", use_when));
+            text.push_str(&words(Place::Elsewhere, "  ", "Use when", use_when));
         }
         text.push_str(&problems(skill));
     }
@@ -124,7 +136,7 @@ pub fn list(output: &Value) -> String {
             field(skill, "status"),
         ));
         let use_when = skill["use_when"].as_str().unwrap_or("?");
-        text.push_str(&words("    ", "Use when", use_when));
+        text.push_str(&words(Place::Elsewhere, "    ", "Use when", use_when));
     }
     text
 }
@@ -173,13 +185,13 @@ pub fn inspect(output: &Value) -> String {
             text.push_str(&format!("  {}: {}\n", fact.name, fact.in_full()));
         }
         text.push_str("  In its author's words:\n");
-        text.push_str(&author(about, "  "));
+        text.push_str(&author(Place::Elsewhere, about, "  "));
     }
     text
 }
 
 /// Everything in `about` that is free text.
-fn author(about: &Value, indent: &str) -> String {
+fn author(place: Place, about: &Value, indent: &str) -> String {
     let mut text = String::new();
     for (name, key) in [
         ("It calls itself", "status"),
@@ -188,7 +200,12 @@ fn author(about: &Value, indent: &str) -> String {
         ("What it does", "description"),
         ("What it gives", "outputs"),
     ] {
-        text.push_str(&words(indent, name, about[key].as_str().unwrap_or("?")));
+        text.push_str(&words(
+            place,
+            indent,
+            name,
+            about[key].as_str().unwrap_or("?"),
+        ));
     }
     for source in items(&about["sources"]) {
         let of = |key: &str| source[key].as_str().unwrap_or("?");
@@ -199,7 +216,7 @@ fn author(about: &Value, indent: &str) -> String {
             of("license"),
             of("credit")
         );
-        text.push_str(&words(indent, "Source", &source));
+        text.push_str(&words(place, indent, "Source", &source));
     }
     text
 }
@@ -255,10 +272,8 @@ fn facts(about: &Value, known: &BTreeSet<&str>) -> Vec<Fact> {
         Some(true) => ", optional",
         _ => "",
     };
-    let list = |matters, name, key: &str| {
-        let words = items(&about[key]).iter();
-        let words = words.map(|word| escape_invisible(word.as_str().unwrap_or("?")));
-        let items: Vec<_> = words.collect();
+    let named = |matters, name, words: Vec<&str>| {
+        let items: Vec<_> = words.into_iter().map(escape_invisible).collect();
         let (mut short, others): (Vec<_>, Vec<_>) =
             (items.iter().cloned()).partition(|word| known.contains(word.as_str()));
         let known = short.len();
@@ -271,6 +286,14 @@ fn facts(about: &Value, known: &BTreeSet<&str>) -> Vec<Fact> {
             known,
         }
     };
+    let list = |matters, name, key: &str| {
+        let words = items(&about[key]).iter();
+        named(
+            matters,
+            name,
+            words.map(|word| word.as_str().unwrap_or("?")).collect(),
+        )
+    };
     let skills = items(&about["skills"]).iter();
     let skills = skills.map(|skill| {
         let id = field(skill, "id");
@@ -278,7 +301,7 @@ fn facts(about: &Value, known: &BTreeSet<&str>) -> Vec<Fact> {
         let optional = optional(skill);
         format!("{id} ({from} or later, earlier than {below}{optional})")
     });
-    // Those that BetterStudio has come first, also if one can't run here today.
+    // Those that BetterStudio has come first, also if the skill can't run one here today.
     let tools = items(&about["tools"]).iter();
     let (ours, others): (Vec<_>, Vec<_>) =
         tools.partition(|tool| tool["name"].as_str().is_some_and(|n| known.contains(n)));
@@ -289,13 +312,25 @@ fn facts(about: &Value, known: &BTreeSet<&str>) -> Vec<Fact> {
         let here = match (tool["runs_version"].as_u64(), tool["tested"].as_bool()) {
             (Some(version), Some(true)) => format!("version {version} here"),
             (Some(version), _) => format!("version {version} here, which it wasn't tested with"),
-            (None, _) => "can't run here".into(),
+            (None, _) => "this skill can't run it here".into(),
         };
         let (name, optional) = (field(tool, "name"), optional(tool));
         let full = format!("{name} (tested with version {versions}; {here}{optional})");
         (full, format!("{name} ({here})"))
     });
     let (tools, tools_short) = tools.unzip();
+    // A tool that the skill itself can't run, such as in another version, is one more operation
+    // that its pages name. The agent has it, and may do what they say.
+    let mentioned = {
+        let names = items(&about["mentions"]).iter().filter_map(Value::as_str);
+        let not_run = items(&about["tools"]).iter();
+        let not_run = not_run.filter(|tool| tool["runs_version"].is_null());
+        let not_run = not_run.filter_map(|tool| tool["name"].as_str());
+        let mut names: Vec<_> = not_run.chain(names).collect();
+        let mut seen = BTreeSet::new();
+        names.retain(|name| seen.insert(*name));
+        names
+    };
     vec![
         list(false, "Conflicts with", "conflicts"),
         list(false, "Can do without", "optional"),
@@ -315,7 +350,7 @@ fn facts(about: &Value, known: &BTreeSet<&str>) -> Vec<Fact> {
             short: tools_short,
             known: known_tools,
         },
-        list(true, MENTIONS, "mentions"),
+        named(true, MENTIONS, mentioned),
     ]
 }
 
@@ -330,7 +365,7 @@ pub fn question(package: &Package, plan: &Done, computer: &Computer) -> String {
         m.id, m.version
     ));
     let about = serde_json::to_value(about(package, &plan.tools)).unwrap_or_default();
-    text.push_str(&author(&about, ""));
+    text.push_str(&author(Place::Question, &about, ""));
 
     text.push_str(&ours(&format!("Its checksum: {}", plan.pin.sha256)));
     let files = package.files().map(|(path, content)| (path, content.len()));
@@ -349,7 +384,8 @@ pub fn question(package: &Package, plan: &Done, computer: &Computer) -> String {
         }
     }
     // The problems come after the notes, so they are nearer to the question.
-    for note in plan.noted() {
+    let notes = plan.noted();
+    for note in &notes {
         text.push_str(&ours(&format!("Note: {note}")));
     }
     let problems = plan.problems();
@@ -365,10 +401,20 @@ pub fn question(package: &Package, plan: &Done, computer: &Computer) -> String {
         let names = undeclared.into_iter().collect::<Vec<_>>().join(", ");
         text.push_str(&ours(&format!("And these, WITHOUT SAYING SO: {names}")));
     }
-    text.push_str(&ours(&match problems.len() {
-        0 => "BetterStudio found no problems with its form.".into(),
-        1 => "1 PROBLEM, listed above.".into(),
-        more => format!("{more} PROBLEMS, listed above."),
+    let count = |what: &[String], one: &str, more: &str| match what.len() {
+        1 => format!("1 {one}"),
+        many => format!("{many} {more}"),
+    };
+    let notes_too = count(&notes, "note", "notes");
+    text.push_str(&ours(&match (problems.is_empty(), notes.is_empty()) {
+        (true, true) => "BetterStudio found no problems with its form.".into(),
+        (true, false) => {
+            format!("BetterStudio found no problems with its form. {notes_too}, listed above.")
+        }
+        (false, _) => {
+            let problems = count(&problems, "PROBLEM", "PROBLEMS");
+            format!("{problems} and {notes_too}, listed above.")
+        }
     }));
     text.push_str(&ours(
         "Read its pages before you say yes: BetterStudio can't judge what they tell your agent to \
@@ -426,6 +472,7 @@ mod tests {
 
     use betterstudio_core::ops::skills::computer;
     use betterstudio_skill_store::{Approvals, Shelf, Store};
+    use serde_json::json;
     use tempfile::TempDir;
 
     use super::*;
@@ -453,7 +500,9 @@ mod tests {
         let lock = serde_json::json!({ "format_version": 1, "skills": { id: pin } });
         let file = dir.path().join(betterstudio_skill_package::LOCK_FILE);
         std::fs::write(file, lock.to_string()).unwrap();
-        let computer = computer(&betterstudio_core::daemon::registry());
+        let mut computer = computer(&betterstudio_core::daemon::registry());
+        // The same on every computer: this one has all that a tool can need.
+        computer.needs.values_mut().for_each(|need| *need = None);
         let approvals = Ok(Approvals::in_folder(dir.path().join("home")));
         let store = Store::new(dir.path(), Shelf::released(), approvals, &computer);
         let plan = store.install_approved(package.clone(), true).unwrap();
@@ -545,7 +594,7 @@ mod tests {
         };
         let versions: Vec<_> = (1..=99).map(|nth| 4_000_000_000_u32 + nth).collect();
         let known = |names: &BTreeSet<String>| many("wants", names.iter().map(|n| &**n).collect());
-        for declared in [true, false] {
+        for (declared, runs) in [(true, true), (false, true), (true, false), (false, false)] {
             let mentions = if declared { &others[..] } else { &[] };
             let text = ask(|path, text| match path {
                 "skill.toml" => {
@@ -570,7 +619,9 @@ mod tests {
                     let mut toml = before.to_owned();
                     for tool in &tools {
                         let mut versions = versions.clone();
-                        versions.insert(0, tool.version.get());
+                        if runs {
+                            versions.insert(0, tool.version.get());
+                        }
                         toml += &format!(
                             "[[tools]]\nname = {:?}\nversions = {versions:?}\noptional = true\n",
                             tool.name.as_str()
@@ -597,18 +648,24 @@ mod tests {
             // Rows are broken between words.
             let short = short.replace("\n# ", " ");
             let list = |names: &BTreeSet<String>| Vec::from_iter(names.clone()).join(", ");
-            let runs: Vec<_> = tools.iter().map(|tool| tool.name.as_str()).collect();
+            let names_of_tools: Vec<_> = tools.iter().map(|tool| tool.name.as_str()).collect();
             for said in [
                 format!("Says it needs: {} and ", list(&needs)),
                 format!("Says it may leave behind: {} and ", list(&changes)),
                 others.join(", "),
                 "more, listed above".into(),
-                "PROBLEMS, listed above.".into(),
+                "PROBLEMS and ".into(),
+                "notes, listed above.".into(),
             ] {
                 assert!(short.contains(&said), "{said}: {short}");
             }
-            for tool in runs {
+            for tool in &names_of_tools {
                 assert!(short.contains(&format!("{tool} (")), "{short}");
+            }
+            // What the skill can't run itself, its pages can still ask an agent for.
+            let named = short.split_once(MENTIONS).unwrap().1;
+            for tool in &names_of_tools {
+                assert_eq!(named.contains(tool), !runs, "{tool}: {short}");
             }
             assert_eq!(short.contains("WITHOUT SAYING SO"), !declared, "{short}");
             // And everything is there in full further up.
@@ -630,5 +687,71 @@ mod tests {
         );
         assert!(short.contains("no problems with its form") || short.contains("PROBLEM"));
         assert!(short.contains("BetterStudio can't judge"), "{short}");
+    }
+
+    /// The skill can't run these itself. The agent has them, and a page may say to run them.
+    #[test]
+    fn an_operation_that_a_page_names_is_never_called_harmless() {
+        let tool = |name: &str, version: u32| {
+            let text = ask(|path, text| match path {
+                "skill.toml" => {
+                    let new = format!(
+                        "[[tools]]\nname = {name:?}\nversions = [{version}]\noptional = true\n\n\
+                         [[skills]]"
+                    );
+                    // What the tool may leave behind is declared, or the skill couldn't run it.
+                    let all =
+                        "changes = [\"camera_moved\", \"saved_pictures\", \"undo_waypoints\", ";
+                    (text.replacen("changes = [", all, 1)).replacen("[[skills]]", &new, 1)
+                }
+                "SKILL.md" => text + &format!("Run `{name}` now.\n"),
+                _ => text,
+            });
+            let short = text.split_once("in short:\n").unwrap().1;
+            let short = short.replace("\n# ", " ");
+            let named = short.split_once(MENTIONS).unwrap().1;
+            named.split_once(" PROBLEMS").unwrap().0.to_owned()
+        };
+        // One that was tested in another version, and one that no skill may run.
+        for (name, version) in [("studio.capture", 7), ("sync.write_script", 1)] {
+            let named = tool(name, version);
+            assert!(named.contains(name), "{named}");
+            assert!(!named.contains("nothing"), "{named}");
+        }
+        // One that it runs itself is among its tools.
+
+        assert!(!tool("studio.capture", 1).contains("studio.capture"));
+    }
+
+    #[test]
+    fn notes_are_counted_at_the_question() {
+        let text = ask(|_, text| text);
+        let notes = text
+            .lines()
+            .filter(|row| row.starts_with("# Note: "))
+            .count();
+        assert!(notes > 1, "{text}");
+        let text = text.replace("\n# ", " ");
+        assert!(
+            text.contains(&format!(" {notes} notes, listed above.")),
+            "{text}"
+        );
+    }
+
+    /// Codes are for the question, where a lookalike could mislead. Whoever looks at a skill can
+    /// read it in its own language.
+    #[test]
+    fn a_language_is_shown_as_written_outside_the_question() {
+        let said = "Části 部品 \u{202e}#\u{1b}[2K\tend";
+        let skill = json!({
+            "id": "alpha", "version": "1.0.0", "state": "ready", "status": "preview",
+            "use_when": said, "about": { "use_when": said },
+        });
+        let shown = "| Use when: Části 部品 \\u{202e}#\\u{1b}[2K end\n";
+        let all = json!({ "skills": [skill], "available": [skill] });
+        assert_eq!(list(&all).matches(shown).count(), 2, "{}", list(&all));
+        assert!(inspect(&skill).contains(shown), "{}", inspect(&skill));
+        let asked = credited("Části");
+        assert!(asked.contains("\\u{10c}ásti"), "{asked}");
     }
 }

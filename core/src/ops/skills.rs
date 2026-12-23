@@ -74,11 +74,13 @@ fn on_this_computer(command: &LaunchCommand) -> bool {
 
 /// Says that it is about the lock file, which nobody named in the request.
 pub fn lock_file_refused(err: OperationError) -> OperationError {
+    // Such as a link out of the project. A session's scope is another matter.
+    let why = match err.code {
+        ErrorCode::PathOutsideProject => ". It must be a real file in the project's own folder",
+        _ => "",
+    };
     OperationError {
-        message: format!(
-            "{LOCK_FILE} can't be used: {}. It must be a real file in the project's own folder",
-            err.message
-        ),
+        message: format!("{LOCK_FILE} can't be used: {}{why}", err.message),
         ..err
     }
 }
