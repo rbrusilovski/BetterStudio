@@ -104,9 +104,13 @@ impl MockStudio {
         let serving = studio.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
+                // A test may kill the server while it asks. Windows then resets the connection, and
+                // the call never got here.
+                let Ok(mut stream) = stream else { continue };
                 let mut line = String::new();
-                BufReader::new(&stream).read_line(&mut line).unwrap();
+                if BufReader::new(&stream).read_line(&mut line).is_err() {
+                    continue;
+                }
                 let Ok(asked) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
