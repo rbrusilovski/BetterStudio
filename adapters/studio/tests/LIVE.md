@@ -10,7 +10,7 @@ What the tests do in Studio: they read and write properties of `Workspace.Fixtur
 them back, read `Workspace.FixtureLab.Twins.Twin` and, in `live_reads_side_by_side`, three more
 parts of `FixtureLab`, and start and stop three short playtests. They never
 save, open or close a place, insert or upload anything, or publish. Step 6 also builds models, and
-deletes all but one of them again. Each write and each probe adds an
+deletes all but one of them again. In step 7 **you** upload one file yourself, if Rik says yes to it. Each write and each probe adds an
 "Assistant" step to Studio's undo history: close the copy without saving when you're done (only step 6 has you save it).
 
 You need: this branch checked out, Rust installed ([`docs/setup.md`](../../../docs/setup.md)), and
@@ -248,7 +248,57 @@ for `BS import multi_material_prop Hull` the script expects one difference, `sol
 lists anything else in `wrong`, also a label that is solid after all. That was seen once; nobody has
 tried it on Windows yet.
 
-## 7. Clean up and send back
+## 7. Import a prop by hand (roadmap 2E)
+
+This checks `asset.import_by_hand`. **Part B uploads to Roblox and can't be undone. It needs Rik's yes for
+that one file, on each computer where it is done.** Part A uploads nothing. Read
+[`docs/upload-by-hand.md`](../../../docs/upload-by-hand.md) first.
+
+Use a new `fixture-run-hand.rbxlx` copy, with only that Studio window open. In the Assistant's
+permissions for this place, turn off "Publish & manage assets". Keep Auto-Reimport off.
+
+### Part A: without uploading
+
+1. In the folder from step 6.3 (`/tmp/bs-2e`, or `$env:TEMP\bs-2e` on Windows), choose this Studio with
+   `betterstudio connect`. Then make the input. On macOS:
+
+   ```sh
+   echo '{"file":"multi_material_prop.glb"}' > hand.json
+   ```
+
+   On Windows:
+
+   ```powershell
+   '{"file":"multi_material_prop.glb"}' | Set-Content -Encoding ascii hand.json
+   ```
+2. Run `betterstudio tool run asset.import_by_hand --json --input "@hand.json"`. It must say
+   `approval_required`, with the file's name and checksum, and give no steps.
+3. Run `betterstudio asset approve-upload multi_material_prop.glb` and type a wrong number. It must say
+   that there is no yes. Run it again with the right number. This uploads nothing.
+4. Run the command of 2 again. It must say `waiting_for_person` and give steps and settings.
+   **Don't do them yet.** Run it once more: `nothing_arrived`.
+5. In Studio, open the Avatar tab and add a block R15 character with Rig Builder. Its meshes are
+   Roblox's own, so this uploads nothing. Run the command again: it must say `not_this_file`. Keep the
+   answer. It shows whether Studio lets a mesh's triangles be counted (`triangles` in `found.parts`).
+6. Delete the character and run it again: `gone`.
+
+### Part B: the real import
+
+Only with Rik's yes for `multi_material_prop.glb`, from `fixtures/glb/`. It is a small crate of
+4,128 bytes that shows nothing of a game: 3 meshes and 1 picture.
+
+1. Run `approve-upload` again and type the number. This is the yes. Then run the tool for the steps.
+2. Compare each step and setting with what Studio shows. Write down every name that is different, and
+   every setting that isn't in the list. If something looks wrong, close the import window: nothing is
+   uploaded yet.
+3. Press Import once, wait until it is done, and run the tool again. It must say `arrived` and
+   `done: true`.
+4. Look at the model. Is it right, and does it have its picture? Save the place, close it and open it
+   again: is it still whole?
+
+Send back the answers of A5 and B3, what B2 found, and yes or no for B4.
+
+## 8. Clean up and send back
 
 1. Stop any playtest, then close the copy **without saving** (File > Close, then "Don't Save").
 2. Look through the evidence folder: every file should be there (`live_smoke.json`,

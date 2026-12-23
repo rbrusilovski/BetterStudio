@@ -1,0 +1,99 @@
+//! `betterstudio asset approve-upload`: a person says yes to uploading one version of one model file,
+//! once (roadmap 2E). It is no operation, because no agent may say yes: it runs here, asks on the
+//! terminal, and has no option that answers for them. It uploads nothing.
+
+use betterstudio_core::ops::asset::unreadable;
+use betterstudio_core::ops::by_hand::can_import;
+use betterstudio_core::ops::by_hand::steps::ACCOUNT;
+use betterstudio_core::ops::by_hand::yes::{Model, Yeses};
+use betterstudio_core::project::Project;
+use betterstudio_protocol::ErrorCode;
+use betterstudio_sdk::frontdoor::{FrontDoorError, exit, project_folder};
+
+use crate::args::ApproveUploadArgs;
+use crate::connect::{person_is_here, types_the_number};
+use crate::output::Output;
+use crate::skills::failure;
+
+/// `asset approve-upload`: returns the exit code.
+pub fn approve_upload(out: Output, args: &ApproveUploadArgs) -> u8 {
+    match run(out, args) {
+        Ok(()) => exit::SUCCESS,
+        Err(err) => out.fail(&err),
+    }
+}
+
+fn no_yes(message: &str) -> FrontDoorError {
+    FrontDoorError {
+        code: ErrorCode::ApprovalRequired,
+        message: message.into(),
+        exit: exit::REFUSED,
+        details: None,
+    }
+}
+
+fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
+    if !person_is_here(out) {
+        return Err(no_yes(
+            "only a person can say yes to an upload, after seeing what it is: ask them to run this \
+             command in a terminal, without --json and without sending what it says to a file. An \
+             agent can't answer for them",
+        ));
+    }
+    let project = Project::open(&project_folder(args.project.project.as_deref())?);
+    let project = project.map_err(|err| failure(err.to_operation_error()))?;
+    let path = project.roots().resolve(&args.file);
+    let path = path.map_err(|err| failure(err.to_operation_error()))?;
+    let spot = Yeses::in_home().spot(&project, &path).map_err(failure)?;
+    let model = Model::read(path.path()).map_err(|err| failure(unreadable(&err)))?;
+    can_import(&model).map_err(failure)?;
+    let earlier = spot.find();
+
+    let file = &model.file;
+    out.human(&format!(
+        "# Say yes to one upload to Roblox?\n\
+         # File: {:?}\n\
+         # SHA-256: {}\n\
+         # Size: {} bytes\n\
+         # Uploaded: {}, and whatever else is in the file\n\
+         # It can't be undone: what is on Roblox stays there.\n\
+         # Account: {ACCOUNT}\n\
+         # This command uploads nothing. You import the file yourself in Studio, and your agent gives\n\
+         # you the steps. Your yes is for exactly these bytes, and for one import.",
+        path.relative_string(),
+        file.sha256,
+        file.bytes,
+        model.uploads(),
+    ));
+    if let Ok(Some(yes)) = &earlier
+        && let Some(import) = &yes.import
+    {
+        let what = match &import.arrived {
+            Some(at) => format!("was imported already, and seen in Studio at {at}"),
+            None => format!(
+                "got its steps at {}, and may have been imported without BetterStudio seeing it",
+                import.since
+            ),
+        };
+        out.human(&format!(
+            "# NOTE: this file, or an earlier version of it, {what}. This would be another upload."
+        ));
+    } else if earlier.is_err() {
+        out.human(
+            "# NOTE: what was noted about an earlier yes for this file can't be read. If it was \
+             imported already, this would be another upload.",
+        );
+    }
+    let question = "# To say yes, type {number}. Anything else changes nothing: ";
+    if !types_the_number(question)? {
+        return Err(no_yes("that wasn't the number, so there is no yes"));
+    }
+    // The very bytes that were shown: the file isn't read again.
+    let named = path.relative_string();
+    spot.give(&named, &model).map_err(failure)?;
+    out.human(
+        "Your yes is noted, and nothing was uploaded. Tell your agent to go on: it runs \
+         asset.import_by_hand again, and gives you the steps.",
+    );
+    Ok(())
+}

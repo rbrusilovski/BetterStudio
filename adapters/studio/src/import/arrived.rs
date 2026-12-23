@@ -1,0 +1,579 @@
+//! What a person brought into the place by hand, compared with the file (roadmap 2E). BetterStudio
+//! never imports that way itself: Studio's own importer puts the meshes on Roblox, so a person does it.
+//!
+//! What arrived is told by its asset IDs. The IDs in the place are noted before the person gets the
+//! steps, and only a part whose mesh has another one counts afterwards. So nothing that was there
+//! before, and no local build, can be taken for it.
+//!
+//! Studio's importer arranges things its own way: it makes one part for each material, adds models
+//! around them, and changes names. So parts are matched by their size and triangles, and by name only
+//! where Studio doesn't let the triangles be counted.
+
+use std::collections::BTreeMap;
+
+use betterstudio_model_file::{Bounds, MIN_PART_SIDE, ModelFile, Object, Piece};
+use betterstudio_protocol::OperationError;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::script::{Stopped, Template};
+use super::{CALL_NODES, CALL_SECONDS, READ_TRIES};
+use crate::StudioAdapter;
+use crate::errors;
+
+/// The most mesh asset IDs a place may have before the import. Our own limit: they are sent with
+/// every look.
+const MOST_KNOWN: usize = 5000;
+/// How far a side may be off: 0.001 studs, and what 32-bit numbers lose on a long one.
+const SIDE_OFF: f64 = 0.001;
+const SIDE_OFF_PART: f64 = 1e-5;
+/// How many differences, and how many notes, an answer names.
+const MOST_NAMED: usize = 20;
+
+/// The kinds of picture, in the order of [`Found::pictures`].
+const PICTURES: [&str; 4] = ["color", "normal", "roughness", "metalness"];
+
+/// What was in the place before the import.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Before {
+    /// The place's name.
+    pub place: String,
+    /// The asset ID of every mesh there.
+    pub ids: Vec<String>,
+}
+
+/// What became of an import by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrivedResult {
+    /// Every part of the file is there, with its mesh and pictures on Roblox.
+    Arrived,
+    /// No part with a new mesh is in the place.
+    NothingArrived,
+    /// Something new is there, but not what is in this file.
+    NotThisFile,
+    /// Some of the file is there, and the rest isn't.
+    PartlyArrived,
+    /// The sizes are right, but the names aren't, and Studio didn't let the triangles be counted. So
+    /// it may be this file or another.
+    CantTell,
+}
+
+/// One part that arrived.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ArrivedPart {
+    /// Where it is.
+    pub path: String,
+    /// The object in the file it was matched with, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object: Option<String>,
+    /// Its size in studs, along its own x, y and z.
+    pub size: [f64; 3],
+    /// How many triangles its mesh has, if Studio let them be counted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub triangles: Option<usize>,
+    /// Its mesh's asset ID.
+    pub mesh_id: String,
+    /// Its pictures' asset IDs, by kind: `color`, `normal`, `roughness`, `metalness`.
+    pub picture_ids: BTreeMap<String, String>,
+}
+
+/// What is missing or wrong.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ArrivedDifference {
+    /// `missing`, `unexpected`, `picture_missing` or `no_asset_id`.
+    pub what: String,
+    /// The object in the file, or the part in Studio.
+    pub name: String,
+    /// More about it.
+    pub detail: String,
+}
+
+/// What of the file arrived.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct Arrival {
+    /// What became of it. An answer says so in its own words.
+    #[serde(skip)]
+    pub result: ArrivedResult,
+    /// The model it is in. None when nothing arrived, or it is in no model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// How many parts the file makes: one for each material of each object.
+    pub parts_in_file: usize,
+    /// How many of them were found.
+    pub parts_matched: usize,
+    /// Every new part in that model.
+    pub parts: Vec<ArrivedPart>,
+    /// What is missing or wrong: the first 20.
+    pub differences: Vec<ArrivedDifference>,
+    /// What Studio arranged differently from the file, which is no fault: the first 20.
+    pub arranged_differently: Vec<String>,
+    /// Other new models in the place, which aren't the one above.
+    pub also_there: Vec<String>,
+    /// Whether one of those is this file too, so that it was imported more than once.
+    pub twice: bool,
+}
+
+/// A part the file makes: one material's share of an object.
+#[derive(Debug)]
+struct Wanted<'a> {
+    object: &'a str,
+    /// The object, its mesh and its material, as [`plain`] has them.
+    names: Vec<String>,
+    /// Along the object's own axes. None if those aren't at right angles.
+    size: Option<[f64; 3]>,
+    /// The box around it, along the scene's axes.
+    around: [f64; 3],
+    triangles: usize,
+    /// Whether its material has a color picture, a normal one, and one for roughness and metalness.
+    pictures: [bool; 3],
+}
+
+/// A part in the place, as `import_arrived.luau` gives it.
+#[derive(Debug, Clone, Deserialize)]
+struct Found {
+    name: String,
+    path: String,
+    /// The names of what it is in, from the inside out, up to the outermost model.
+    above: Vec<String>,
+    /// The outermost model it is in, counted from 1.
+    model: Option<usize>,
+    size: [f64; 3],
+    mesh_id: String,
+    triangles: Option<usize>,
+    /// "" for none.
+    pictures: [String; 4],
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct FoundModel {
+    path: String,
+    without_id: usize,
+    first_without_id: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Page {
+    total: usize,
+    shape: u64,
+    models: Vec<FoundModel>,
+    parts: Vec<Found>,
+}
+
+/// Why a file can't be brought in this way, if it can't.
+pub fn cant_import(file: &ModelFile) -> Option<&'static str> {
+    if file.objects.iter().any(|object| object.on_bones) {
+        Some("it has a mesh on bones (a rig), and this is only for props")
+    } else if wanted(file).is_empty() {
+        Some("it has no mesh to import")
+    } else {
+        None
+    }
+}
+
+impl StudioAdapter {
+    /// Notes which meshes are in the place before a person imports something, under `mark`. The mark
+    /// stays in Studio's memory until the place is closed.
+    pub async fn before_import(
+        &self,
+        studio_id: &str,
+        mark: &str,
+    ) -> Result<Before, OperationError> {
+        let params = json!({ "mark": mark, "most": MOST_KNOWN });
+        self.look_for_arrival(studio_id, params).await
+    }
+
+    /// Looks for what a person imported since [`StudioAdapter::before_import`] with this `mark`, and
+    /// compares it with `file`.
+    pub async fn arrived(
+        &self,
+        studio_id: &str,
+        mark: &str,
+        known: &[String],
+        file: &ModelFile,
+    ) -> Result<Arrival, OperationError> {
+        'again: for _ in 0..READ_TRIES {
+            let mut parts: Vec<Found> = Vec::new();
+            let mut first = None;
+            loop {
+                let params = json!({
+                    "mark": mark, "known": known, "from": parts.len(),
+                    "page": CALL_NODES, "seconds": CALL_SECONDS,
+                });
+                let page: Page = self.look_for_arrival(studio_id, params).await?;
+                let seen = (page.total, page.shape);
+                if *first.get_or_insert(seen) != seen {
+                    continue 'again;
+                }
+                let none = page.parts.is_empty();
+                parts.extend(page.parts);
+                if parts.len() >= page.total || none {
+                    return Ok(compare(file, &page.models, &parts));
+                }
+            }
+        }
+        Err(errors::model_keeps_changing(studio_id))
+    }
+
+    async fn look_for_arrival<T: for<'a> Deserialize<'a>>(
+        &self,
+        studio_id: &str,
+        params: Value,
+    ) -> Result<T, OperationError> {
+        self.check_tools(crate::contract::Feature::AssetImport)
+            .await?;
+        self.check_place(studio_id, "").await?;
+        let answer = self
+            .import_call(studio_id, "", Template::Arrived, params, "")
+            .await
+            .map_err(Stopped::error)?;
+        T::deserialize(&answer)
+            .map_err(|e| errors::template_reply_unreadable(&e.to_string(), &answer.to_string()))
+    }
+}
+
+/// Every part the file makes.
+fn wanted(file: &ModelFile) -> Vec<Wanted<'_>> {
+    let mut all = Vec::new();
+    for object in &file.objects {
+        let Some(mesh) = object.mesh.map(|mesh| &file.meshes[mesh]) else {
+            continue;
+        };
+        for piece in &mesh.pieces {
+            let Some((size, around)) = sides(object, piece) else {
+                continue;
+            };
+            let material = piece.material.map(|at| &file.materials[at]);
+            let names = [
+                Some(&object.name),
+                Some(&mesh.name),
+                material.map(|m| &m.name),
+            ];
+            all.push(Wanted {
+                object: &object.name,
+                names: names
+                    .into_iter()
+                    .flatten()
+                    .map(|name| plain(name))
+                    .collect(),
+                size: (!object.sheared).then_some(size),
+                around,
+                triangles: piece.triangles.len(),
+                pictures: material.map_or([false; 3], |m| {
+                    [m.color_image, m.normal_image, m.metallic_roughness_image]
+                        .map(|image| image.is_some())
+                }),
+            });
+        }
+    }
+    all
+}
+
+/// How long a piece of an object is along the object's own axes, and along the scene's. None if it has
+/// no triangles.
+fn sides(object: &Object, piece: &Piece) -> Option<([f64; 3], [f64; 3])> {
+    if piece.triangles.is_empty() {
+        return None;
+    }
+    let world = &object.world;
+    let points = || piece.positions.iter().map(|p| p.map(f64::from));
+    let own = around(points());
+    let placed =
+        around(points().map(|p| {
+            [0, 1, 2].map(|r| (0..3).map(|c| world[r][c] * p[c]).sum::<f64>() + world[r][3])
+        }));
+    let long = |b: &Bounds, i: usize| b.max[i] - b.min[i];
+    let scale = |c: usize| (0..3).map(|r| world[r][c].powi(2)).sum::<f64>().sqrt();
+    Some((
+        [0, 1, 2].map(|i| (long(&own, i) * scale(i)).max(MIN_PART_SIDE)),
+        [0, 1, 2].map(|i| long(&placed, i).max(MIN_PART_SIDE)),
+    ))
+}
+
+fn around(points: impl Iterator<Item = [f64; 3]>) -> Bounds {
+    let none = Bounds {
+        min: [f64::INFINITY; 3],
+        max: [f64::NEG_INFINITY; 3],
+    };
+    points.fold(none, |b, p| Bounds {
+        min: [0, 1, 2].map(|i| b.min[i].min(p[i])),
+        max: [0, 1, 2].map(|i| b.max[i].max(p[i])),
+    })
+}
+
+/// A name without what an importer may change: capitals, spaces and signs.
+fn plain(name: &str) -> String {
+    let kept = name.chars().filter(|c| c.is_alphanumeric());
+    kept.flat_map(char::to_lowercase).collect()
+}
+
+/// How a part's size fits what the file makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SizeFit {
+    Same,
+    /// Its axes lie another way.
+    Turned,
+    No,
+}
+
+fn same_sides(a: [f64; 3], b: [f64; 3]) -> bool {
+    let near = |i: usize| (a[i] - b[i]).abs() <= SIDE_OFF + SIDE_OFF_PART * a[i].abs();
+    (0..3).all(near)
+}
+
+fn sorted(mut sides: [f64; 3]) -> [f64; 3] {
+    sides.sort_by(f64::total_cmp);
+    sides
+}
+
+fn size_fit(wanted: &Wanted<'_>, found: [f64; 3]) -> SizeFit {
+    if wanted.size.is_some_and(|size| same_sides(size, found)) {
+        return SizeFit::Same;
+    }
+    let turned = |size: [f64; 3]| same_sides(sorted(size), sorted(found));
+    match turned(wanted.around) || wanted.size.is_some_and(turned) {
+        true => SizeFit::Turned,
+        false => SizeFit::No,
+    }
+}
+
+/// What [`name_fit`] gives when no name fits.
+const NO_NAME: u8 = 3;
+
+/// How a part's names fit: its own and those of what it is in. 0 is the object's own name, 1 the start
+/// of one, 2 the mesh's or the material's.
+fn name_fit(wanted: &Wanted<'_>, names: &[String]) -> u8 {
+    let starts = |w: &String| !w.is_empty() && names.iter().any(|name| name.starts_with(w));
+    match wanted.names.iter().position(starts) {
+        Some(0) if names.contains(&wanted.names[0]) => 0,
+        Some(0) => 1,
+        Some(_) => 2,
+        None => NO_NAME,
+    }
+}
+
+/// The new parts of one model, matched with the file.
+struct Matched {
+    result: ArrivedResult,
+    /// Which part each wanted one is, as a position in `parts`.
+    of: Vec<Option<usize>>,
+    differences: Vec<ArrivedDifference>,
+}
+
+fn match_up(wanted: &[Wanted<'_>], parts: &[&Found], model: Option<&FoundModel>) -> Matched {
+    let names: Vec<Vec<String>> = (parts.iter())
+        .map(|part| {
+            let all = std::iter::once(&part.name).chain(&part.above);
+            all.map(|name| plain(name)).collect()
+        })
+        .collect();
+    let mut of = vec![None; wanted.len()];
+    let mut taken = vec![false; parts.len()];
+    // Longer names go first, so that `Crate` doesn't take what `Crate lid` needs.
+    let mut order: Vec<usize> = (0..wanted.len()).collect();
+    order.sort_by_key(|at| std::cmp::Reverse(wanted[*at].names[0].len()));
+    for pass in 0..=NO_NAME {
+        for &at in &order {
+            if of[at].is_some() {
+                continue;
+            }
+            let fits = |i: &usize| {
+                let (want, part) = (&wanted[at], parts[*i]);
+                !taken[*i]
+                    && name_fit(want, &names[*i]) == pass
+                    && size_fit(want, part.size) != SizeFit::No
+                    // Without a count, the name has to say it.
+                    && part.triangles.map_or(pass < NO_NAME, |count| count == want.triangles)
+            };
+            of[at] = (0..parts.len()).find(fits);
+            if let Some(i) = of[at] {
+                taken[i] = true;
+            }
+        }
+    }
+    let matched = of.iter().flatten().count();
+    let mut differences = Vec::new();
+    let studs = |s: [f64; 3]| format!("{:.3} x {:.3} x {:.3} studs", s[0], s[1], s[2]);
+    for (want, _) in wanted.iter().zip(&of).filter(|(_, i)| i.is_none()) {
+        differences.push(ArrivedDifference {
+            what: "missing".into(),
+            name: want.object.into(),
+            detail: format!(
+                "a part of {} with {} triangles",
+                studs(want.size.unwrap_or(want.around)),
+                want.triangles
+            ),
+        });
+    }
+    let extra = parts.len() > matched;
+    let mut could_be = extra && parts.len() <= wanted.len();
+    for (part, _) in parts.iter().zip(&taken).filter(|(_, taken)| !**taken) {
+        could_be &= part.triangles.is_none()
+            && (wanted.iter()).any(|want| size_fit(want, part.size) != SizeFit::No);
+        let triangles = part.triangles.map_or("unknown".into(), |n| n.to_string());
+        differences.push(ArrivedDifference {
+            what: "unexpected".into(),
+            name: part.path.clone(),
+            detail: format!("{} with {triangles} triangles", studs(part.size)),
+        });
+    }
+    for (want, i) in wanted.iter().zip(&of) {
+        let Some(part) = i.map(|i| parts[i]) else {
+            continue;
+        };
+        let [color, normal, roughness, metalness] =
+            part.pictures.each_ref().map(|id| !id.is_empty());
+        let kinds = ["color", "normal", "roughness or metalness"];
+        let there = [color, normal, roughness || metalness];
+        for (kind, name) in kinds.iter().enumerate() {
+            if want.pictures[kind] && !there[kind] {
+                differences.push(ArrivedDifference {
+                    what: "picture_missing".into(),
+                    name: part.path.clone(),
+                    detail: format!("the file gives it a {name} picture"),
+                });
+            }
+        }
+    }
+    for name in model.iter().flat_map(|model| &model.first_without_id) {
+        differences.push(ArrivedDifference {
+            what: "no_asset_id".into(),
+            name: name.clone(),
+            detail: "its mesh isn't on Roblox".into(),
+        });
+    }
+    let result = if could_be {
+        ArrivedResult::CantTell
+    } else if extra {
+        ArrivedResult::NotThisFile
+    } else if differences.is_empty() {
+        ArrivedResult::Arrived
+    } else {
+        ArrivedResult::PartlyArrived
+    };
+    Matched {
+        result,
+        of,
+        differences,
+    }
+}
+
+fn compare(file: &ModelFile, models: &[FoundModel], found: &[Found]) -> Arrival {
+    let wanted = wanted(file);
+    let mut arrival = Arrival {
+        result: ArrivedResult::NothingArrived,
+        path: None,
+        parts_in_file: wanted.len(),
+        parts_matched: 0,
+        parts: Vec::new(),
+        differences: Vec::new(),
+        arranged_differently: Vec::new(),
+        also_there: Vec::new(),
+        twice: false,
+    };
+    let mut groups: BTreeMap<Option<usize>, Vec<&Found>> = BTreeMap::new();
+    for part in found {
+        groups.entry(part.model).or_default().push(part);
+    }
+    let model_of = |at: Option<usize>| at.and_then(|at| models.get(at.checked_sub(1)?));
+    let mut all: Vec<_> = groups
+        .into_iter()
+        .map(|(at, parts)| {
+            let model = model_of(at);
+            (model, match_up(&wanted, &parts, model), parts)
+        })
+        .collect();
+    let rank = |matched: &Matched| {
+        let whole = matched.result == ArrivedResult::Arrived;
+        (whole, matched.of.iter().flatten().count())
+    };
+    // The first of the best.
+    let best = (0..all.len()).rev().max_by_key(|at| rank(&all[*at].1));
+    let Some((model, matched, parts)) = best.map(|at| all.remove(at)) else {
+        return arrival;
+    };
+    arrival.twice = all
+        .iter()
+        .any(|(_, m, _)| m.result == ArrivedResult::Arrived)
+        && matched.result == ArrivedResult::Arrived;
+    arrival.also_there = all
+        .iter()
+        .map(|(model, _, parts)| match model {
+            Some(model) => format!("{} ({} new parts)", model.path, parts.len()),
+            None => format!("{} new parts in no model", parts.len()),
+        })
+        .collect();
+    cut(&mut arrival.also_there, |more| format!("and {more} more"));
+    arrival.result = matched.result;
+    arrival.path = model.map(|model| model.path.clone());
+    arrival.parts_matched = matched.of.iter().flatten().count();
+    arrival.arranged_differently = arranged(&wanted, &matched, &parts);
+    let without_id = model.map_or(0, |m| m.without_id - m.first_without_id.len());
+    let more = matched.differences.len().saturating_sub(MOST_NAMED) + without_id;
+    arrival.differences = matched.differences;
+    arrival.differences.truncate(MOST_NAMED);
+    if more > 0 {
+        arrival.differences.push(ArrivedDifference {
+            what: "more".into(),
+            name: String::new(),
+            detail: format!("{more} more"),
+        });
+    }
+    arrival.parts = (parts.iter().enumerate())
+        .map(|(i, part)| {
+            let want = matched.of.iter().position(|found| *found == Some(i));
+            let ids = PICTURES.iter().zip(&part.pictures);
+            ArrivedPart {
+                path: part.path.clone(),
+                object: want.map(|at| wanted[at].object.into()),
+                size: part.size,
+                triangles: part.triangles,
+                mesh_id: part.mesh_id.clone(),
+                picture_ids: ids
+                    .filter(|(_, id)| !id.is_empty())
+                    .map(|(kind, id)| (kind.to_string(), id.clone()))
+                    .collect(),
+            }
+        })
+        .collect();
+    arrival
+}
+
+/// What isn't as in the file but is no fault.
+fn arranged(wanted: &[Wanted<'_>], matched: &Matched, parts: &[&Found]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (want, i) in wanted.iter().zip(&matched.of) {
+        let Some(part) = i.map(|i| parts[i]) else {
+            continue;
+        };
+        if part.name != want.object {
+            notes.push(format!(
+                "{:?} in the file is the part {:?}",
+                want.object, part.path
+            ));
+        }
+        if size_fit(want, part.size) == SizeFit::Turned {
+            notes.push(format!(
+                "The axes of {:?} lie another way than in the file",
+                part.path
+            ));
+        }
+        if part.triangles.is_none() {
+            notes.push(format!(
+                "Studio didn't let the triangles of {:?} be counted, so it was matched by name and size",
+                part.path
+            ));
+        }
+    }
+    cut(&mut notes, |more| format!("And {more} more like these"));
+    notes
+}
+
+/// Keeps the first of a long list, and says how many there were more.
+fn cut(list: &mut Vec<String>, say: impl Fn(usize) -> String) {
+    let more = list.len().saturating_sub(MOST_NAMED);
+    if more > 0 {
+        list.truncate(MOST_NAMED);
+        list.push(say(more));
+    }
+}

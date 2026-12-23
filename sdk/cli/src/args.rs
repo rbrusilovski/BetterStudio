@@ -58,6 +58,8 @@ Commands that change something:
   daemon start           Start the daemon in the background
   daemon stop            Stop the daemon, ending every session
   daemon run             Run the daemon in the foreground
+  asset approve-upload <file>  Say yes to uploading one model file to Roblox by hand, once
+                         (for a person; asks first and uploads nothing itself)
   blender use <program>  Choose the Blender the tools run, on this computer (asks first)
   sync map <dir> <path>  Declare a Script Sync folder in .betterstudio/sync.json (asks
                          first, or --yes)
@@ -116,6 +118,9 @@ pub enum Command {
     /// The BetterStudio daemon.
     #[command(subcommand)]
     Daemon(DaemonCommand),
+    /// Models that go to Roblox.
+    #[command(subcommand)]
+    Asset(AssetCommand),
     /// The Blender that BetterStudio's tools run.
     #[command(subcommand)]
     Blender(BlenderCommand),
@@ -390,6 +395,25 @@ pub enum DaemonCommand {
     /// [read-only] Show whether the daemon is running, its version, sessions and uptime. Never
     /// starts it; exits 3 if it isn't running.
     Status,
+}
+
+/// `asset` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum AssetCommand {
+    /// [changes something] Say yes to uploading one version of one .glb file to Roblox, once. Only a
+    /// person can: it shows what is uploaded, asks in a terminal, and has no flag to skip that. It
+    /// uploads nothing. It keeps the file and your yes in .betterstudio/imports/ in your home folder,
+    /// and asset.import_by_hand then gives the steps to import it in Studio yourself.
+    ApproveUpload(ApproveUploadArgs),
+}
+
+/// `asset approve-upload`'s arguments.
+#[derive(Debug, Args)]
+pub struct ApproveUploadArgs {
+    /// The .glb file, in the project.
+    pub file: String,
+    #[command(flatten)]
+    pub project: ProjectArgs,
 }
 
 /// `blender` subcommands.

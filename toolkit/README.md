@@ -93,6 +93,27 @@ The copies are in private folders, `betterstudio-…` in the system's temporary 
 
 `asset.check` reads that model again and compares it with the file. It changes nothing.
 
+### `asset.import_by_hand`
+
+For a prop to keep. Studio's own importer uploads the meshes and pictures, so a person does it, and BetterStudio never does. It works in the open test place, and only for props: a file with a mesh on bones is refused.
+
+1. Without the person's yes for this version of this file, it is refused with `approval_required`. The error says what to show them. They give the yes with `betterstudio asset approve-upload <file>`, which only works for a person at a terminal.
+2. With the yes, it notes which meshes are in the place, gives every step and setting, and answers `waiting_for_person`. Pass them on and end your turn.
+3. Run it again with the same input when the person is done, also from another session or after the daemon was restarted.
+
+| `result` | Means |
+|---|---|
+| `waiting_for_person`, `nothing_arrived` | It is the person's turn |
+| `arrived` | All of the file is there. Only this has `done: true` |
+| `partly_arrived` | Parts or pictures are missing |
+| `not_this_file` | Something else arrived, or it was changed |
+| `cant_tell` | The sizes fit, but the names don't, and Studio didn't let the triangles be counted |
+| `gone` | Something had arrived, and isn't there any more |
+
+Only a mesh with a Roblox asset ID that wasn't in the place before counts as arrived. So the place has to stay open from the steps to the check: after that nobody can tell what is new (`place_closed`, `another_studio`). It never moves, changes or deletes a model. What Studio arranged differently from the file, such as names, is listed and is no fault.
+
+How the yes could be faked, and what the check can't see: [`docs/upload-by-hand.md`](../docs/upload-by-hand.md).
+
 ### `studio.capture`
 
 Takes a picture of the 3D view of the place open in Studio, in Edit mode or in a playtest, and saves it in `.betterstudio/answers/`. It needs Studio, with its 3D view showing, and takes at most 60 s; usually a second or two. Put its input in a file, such as `capture.json`:

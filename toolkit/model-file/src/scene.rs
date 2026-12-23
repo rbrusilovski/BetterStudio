@@ -135,6 +135,7 @@ fn place(
         index,
         parent,
         mesh: mesh.and(node.mesh),
+        on_bones: node.mesh.is_some() && node.skin.is_some(),
         local,
         position: axis(&world, 3),
         size,

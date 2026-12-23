@@ -6,6 +6,7 @@
 //! Workspace. Then the model is read back and compared with the file. If the add call's answer is
 //! lost, it is never sent again: reading what is there settles whether it landed.
 
+pub mod arrived;
 mod compare;
 mod plan;
 mod script;

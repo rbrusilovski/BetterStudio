@@ -4,7 +4,10 @@
 //! Each module's tests run with `cargo test -p betterstudio-adapter-studio --locked <module>::`.
 
 mod agents;
+mod arrived;
 mod attach;
+#[path = "../support/by_hand.rs"]
+mod by_hand;
 mod capture;
 mod connection;
 mod contract;
