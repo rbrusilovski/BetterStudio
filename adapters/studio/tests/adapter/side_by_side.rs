@@ -19,7 +19,7 @@ use betterstudio_adapter_studio::{ReadRequest, StudioAdapter, StudioTool, ToolRe
 use betterstudio_protocol::{ErrorCode, Status};
 use serde_json::{Map, json};
 
-use crate::support::{LogDir, fake_args, fake_bin, process_exists};
+use crate::support::{LogDir, fake_args, fake_bin};
 
 const STUDIO: &str = "<studio-id-1>";
 const BASEPLATE: &str = "Workspace.Baseplate";
@@ -79,7 +79,7 @@ async fn logged(log: &LogDir, line: &str, n: usize) {
 async fn gone(log: &LogDir, n: usize) {
     let pid = log.pids()[n - 1];
     let until = Instant::now() + Duration::from_secs(10);
-    while process_exists(pid) {
+    while log.runs(pid) {
         assert!(Instant::now() < until, "server {n} is still running");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -155,7 +155,7 @@ async fn side_by_side_a_call_that_runs_out_of_time_cuts_nobody_off() {
         ran_out(hurried(list(&c)).await);
         assert!(!inspect(&c).await.unwrap().is_error);
         assert_eq!(c.starts(), 2);
-        assert!(process_exists(log.pids()[0]), "B still waits on it");
+        assert!(log.runs(log.pids()[0]), "B still waits on it");
         log.cue();
     };
     let b = async {
@@ -370,7 +370,7 @@ async fn side_by_side_shutdown_cuts_every_call_short() {
     assert!(report.exited);
     assert_eq!(c.starts(), 2);
     for pid in log.pids() {
-        assert!(!process_exists(pid), "gone when shutdown returns");
+        assert!(!log.runs(pid), "gone when shutdown returns");
     }
     assert!(list(&c).await.is_err());
     assert_eq!(c.starts(), 2, "nothing starts again");
