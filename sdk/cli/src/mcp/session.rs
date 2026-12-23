@@ -21,10 +21,13 @@ use betterstudio_protocol::{
     AccessLevel, ErrorCode, IdempotencyKey, OperationDescriptor, OperationList, SideEffects, Status,
 };
 use betterstudio_sdk::client::{Client, ClientError, RawResult};
+use betterstudio_sdk::frontdoor::running::{PROGRESS_EVERY, Progress, call_tool};
 use betterstudio_sdk::frontdoor::{FrontDoorError, Invocation, exit, read_timeout, readback};
-use rmcp::model::Implementation;
+use rmcp::RoleServer;
+use rmcp::model::{Implementation, ProgressNotificationParam};
+use rmcp::service::RequestContext;
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{Mutex, MutexGuard, watch};
 
 use super::{note, tools};
 use crate::daemon::{address, ensure_session};
@@ -41,6 +44,88 @@ const CONNECT_RETRY_WAIT: Duration = Duration::from_millis(500);
 
 /// How long to wait before asking again while the daemon says the key is still running.
 const STILL_RUNNING_WAIT: Duration = Duration::from_secs(1);
+
+/// The agent client's request that a call is for.
+pub struct Waiter {
+    context: RequestContext<RoleServer>,
+    /// Whether the client closed its side. `rmcp` tells a running request only 5 s later.
+    gone: watch::Receiver<bool>,
+    since: Instant,
+}
+
+impl Waiter {
+    /// The waiter for the request `context` belongs to.
+    pub fn new(context: RequestContext<RoleServer>, gone: watch::Receiver<bool>) -> Self {
+        Self {
+            context,
+            gone,
+            since: Instant::now(),
+        }
+    }
+
+    /// Whether the client cancelled the request or went away.
+    fn is_cancelled(&self) -> bool {
+        self.context.ct.is_cancelled() || *self.gone.borrow()
+    }
+
+    /// Returns once [`Self::is_cancelled`].
+    pub async fn cancelled(&self) {
+        let mut gone = self.gone.clone();
+        let gone = async {
+            if gone.wait_for(|gone| *gone).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            () = self.context.ct.cancelled() => {}
+            () = gone => {}
+        }
+    }
+
+    /// The daemon connection, once the client's earlier calls are done with it, or `None` if the
+    /// request is cancelled before that. Until then the client hears that it waits.
+    pub async fn turn<'a>(&self, daemon: &'a Mutex<Daemon>) -> Option<MutexGuard<'a, Daemon>> {
+        let telling = async {
+            let mut seconds = 0;
+            loop {
+                tokio::time::sleep(PROGRESS_EVERY).await;
+                seconds += PROGRESS_EVERY.as_secs() as u32;
+                let waits = "the tool hasn't started: it waits for this client's earlier calls";
+                self.notify(seconds, format!("{waits}, {seconds} s so far"))
+                    .await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = self.cancelled() => None,
+            daemon = daemon.lock() => Some(daemon),
+            () = telling => unreachable!("it goes on until its turn comes"),
+        }
+    }
+
+    /// Tells the client that its tool still runs.
+    async fn tell(&self, progress: Progress) {
+        let since = self.since.elapsed().as_secs() as u32;
+        let since = since.max(progress.seconds);
+        let mut message = progress.to_string();
+        // It waited for its turn, or an earlier try was lost with the daemon.
+        if since > progress.seconds {
+            message.push_str(&format!(", {since} s after it was asked for"));
+        }
+        self.notify(since, message).await;
+    }
+
+    /// Sends the client a message, if it asked to hear of progress. The number is the seconds since
+    /// its request came, which only ever goes up, as MCP asks. It has no total: how long the tool
+    /// will take isn't known, only how long it may.
+    async fn notify(&self, seconds: u32, message: String) {
+        if let Some(token) = self.context.meta.get_progress_token() {
+            let told = ProgressNotificationParam::new(token, seconds.into()).with_message(message);
+            // A client that can't be told is gone, which `cancelled` hears.
+            let _ = self.context.peer.notify_progress(told).await;
+        }
+    }
+}
 
 /// The session and what the daemon listed when it opened.
 pub struct Daemon {
@@ -201,10 +286,14 @@ impl Daemon {
     /// - A changing call in a `read_write` session goes through [`Self::change`]: the only path
     ///   that sends a changing request, and it sends one again only to the same `daemon_run`
     ///   with the same idempotency key (decision 0010 rule 19).
+    ///
+    /// A tool's run is cancelled when `waiter` no longer wants it, and `waiter` hears that it still
+    /// runs (decision 0017). Nothing else can be cancelled.
     pub async fn call(
         &mut self,
         invocation: &Invocation,
         descriptor: &OperationDescriptor,
+        waiter: Option<&Waiter>,
     ) -> Result<RawResult, FrontDoorError> {
         let changing = descriptor.side_effects != SideEffects::ReadOnly && !invocation.dry_run;
         if changing && self.connect().await?.welcome().access == AccessLevel::ReadWrite {
@@ -217,15 +306,23 @@ impl Daemon {
             let client = self.connect().await?;
             let request = invocation.to_request(client);
             // Wait as long as the daemon may take: the deadline plus 10 s (0010 rule 18).
-            match client
-                .call_raw_within(&request, read_timeout(Some(descriptor)))
-                .await
-            {
+            let answer = match waiter.filter(|_| descriptor.tool.is_some()) {
+                Some(waiter) => {
+                    let tell = |progress| waiter.tell(progress);
+                    call_tool(client, &request, descriptor, waiter.cancelled(), tell).await
+                }
+                None => {
+                    let wait = read_timeout(Some(descriptor));
+                    client.call_raw_within(&request, wait).await
+                }
+            };
+            match answer {
                 Ok(raw) => return Ok(raw),
                 Err(err) => {
                     let broke = self.drop_if_broken();
                     let unanswered = matches!(err, ClientError::Io(_) | ClientError::Closed);
-                    if broke && unanswered && !retried {
+                    let wanted = waiter.is_none_or(|waiter| !waiter.is_cancelled());
+                    if broke && unanswered && !retried && wanted {
                         note("the daemon connection broke; opening a new session");
                         retried = true;
                         continue;
@@ -808,7 +905,7 @@ mod tests {
         .await;
         let mut daemon = fake.daemon(Duration::from_millis(300));
         let (invocation, descriptor) = set_transparency();
-        let raw = daemon.call(&invocation, &descriptor).await.unwrap();
+        let raw = daemon.call(&invocation, &descriptor, None).await.unwrap();
         assert_eq!(raw.result.status, Status::Succeeded, "{}", raw.text);
         assert_eq!(raw.result.output, Some(json!({ "ran": "first" })));
         let sent = fake.seen(SET);
@@ -837,7 +934,7 @@ mod tests {
         .await;
         let mut daemon = fake.daemon(Duration::from_millis(300));
         let (invocation, descriptor) = set_transparency();
-        let raw = daemon.call(&invocation, &descriptor).await.unwrap();
+        let raw = daemon.call(&invocation, &descriptor, None).await.unwrap();
         assert_eq!(raw.result.output, Some(json!({ "ran": "first" })));
         assert_eq!(*fake.shared.reopened.lock().unwrap(), [false, true, false]);
     }
@@ -856,7 +953,10 @@ mod tests {
         let mut daemon = fake.daemon(wait);
         let (invocation, descriptor) = set_transparency();
         let started = Instant::now();
-        let err = daemon.call(&invocation, &descriptor).await.unwrap_err();
+        let err = daemon
+            .call(&invocation, &descriptor, None)
+            .await
+            .unwrap_err();
         assert!(started.elapsed() >= wait * 2, "it waited the wait twice");
         assert_eq!(err.code, ErrorCode::NotConnected, "{err:?}");
         assert_eq!(err.exit, exit::NEEDS_READBACK);
@@ -904,7 +1004,7 @@ mod tests {
         .await;
         let mut daemon = fake.daemon(Duration::from_secs(10));
         let (invocation, descriptor) = set_transparency();
-        let raw = daemon.call(&invocation, &descriptor).await.unwrap();
+        let raw = daemon.call(&invocation, &descriptor, None).await.unwrap();
         assert_eq!(raw.result.status, Status::Failed, "{}", raw.text);
         assert!(raw.text.contains("something else"), "{}", raw.text);
         assert_eq!(fake.seen(SET).len(), 2, "sent, then asked once by its key");
@@ -917,7 +1017,10 @@ mod tests {
         let fake = Fake::start(&[Some(RUN_A)], |_, _| Reply::Close).await;
         let mut daemon = fake.daemon(Duration::from_secs(10));
         let (invocation, descriptor) = set_transparency();
-        let err = daemon.call(&invocation, &descriptor).await.unwrap_err();
+        let err = daemon
+            .call(&invocation, &descriptor, None)
+            .await
+            .unwrap_err();
         assert_eq!(err.code, ErrorCode::NotConnected, "{err:?}");
         assert_eq!(err.exit, exit::NEEDS_READBACK);
         assert!(
@@ -953,7 +1056,10 @@ mod tests {
             .await;
             let mut daemon = fake.daemon(Duration::from_secs(10));
             let (invocation, descriptor) = set_transparency();
-            let err = daemon.call(&invocation, &descriptor).await.unwrap_err();
+            let err = daemon
+                .call(&invocation, &descriptor, None)
+                .await
+                .unwrap_err();
             assert_eq!(err.code, ErrorCode::NotConnected, "{runs:?}: {err:?}");
             assert_eq!(err.exit, exit::NEEDS_READBACK);
             assert!(
@@ -997,7 +1103,10 @@ mod tests {
         };
         let descriptor = find(&list, TESTS, None).expect("a built-in").clone();
         let invocation = Invocation::new(TESTS, 1, json!({ "studio_id": "s1" })).unwrap();
-        let err = daemon.call(&invocation, &descriptor).await.unwrap_err();
+        let err = daemon
+            .call(&invocation, &descriptor, None)
+            .await
+            .unwrap_err();
         assert_eq!(err.exit, exit::NEEDS_READBACK);
         assert!(
             err.message.contains("the playtest may still be running")
@@ -1022,7 +1131,10 @@ mod tests {
         let fake = Fake::start(&[Some(RUN_A), Some(RUN_B)], |_, _| Reply::Close).await;
         let mut daemon = fake.daemon(Duration::from_secs(10));
         let (invocation, descriptor) = set_transparency();
-        let err = daemon.call(&invocation, &descriptor).await.unwrap_err();
+        let err = daemon
+            .call(&invocation, &descriptor, None)
+            .await
+            .unwrap_err();
         assert_eq!(err.code, ErrorCode::NotConnected, "{err:?}");
         assert_eq!(err.exit, exit::NEEDS_READBACK);
         assert!(

@@ -10,7 +10,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use betterstudio_protocol::channel::{ControlHello, Hello, HelloReply};
+use betterstudio_protocol::channel::{Cancel, ControlHello, Hello, HelloReply};
 use betterstudio_protocol::{
     ConflictReport, EvidenceRecord, OperationDescriptor, OperationList, OperationResult,
     ProjectFile, Request, StudioChoice, SyncFile,
@@ -36,7 +36,8 @@ pub struct SchemaEntry {
 
 /// Every type whose JSON Schema is published in `sdk/schemas/`: the request and result envelope
 /// (spec §13.3, decision 0005), the project identity file (decision 0006 rule 6), the operation
-/// descriptor (decision 0006 rule 9), the channel's handshake frames (decision 0006 rule 4), the
+/// descriptor (decision 0006 rule 9), the channel's handshake frames (decision 0006 rule 4) and
+/// its `cancel` (decision 0017), the
 /// remembered Studio and the front doors' `--json` objects (decision 0008 rules 5, 8 and 9), and
 /// the declared sync mapping and `sync map`'s report (decision 0009 rules 3 and 13), and the
 /// conflict report in every `stale_revision` error's `details` (decision 0010 rule 1), and the
@@ -71,6 +72,11 @@ pub fn registry() -> Vec<SchemaEntry> {
         SchemaEntry {
             name: "channel-control-hello",
             schema: input_schema::<ControlHello>(),
+        },
+        // What a client sends to cancel a tool's run (decision 0017); read by the daemon.
+        SchemaEntry {
+            name: "channel-cancel",
+            schema: input_schema::<Cancel>(),
         },
         // The daemon's answer: `welcome`, or its other variants `control_welcome` and `refused`.
         SchemaEntry {

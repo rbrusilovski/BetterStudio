@@ -37,7 +37,7 @@ Every command but `daemon run` ends with one of these (decision 0008 rule 6). A 
 | Code | Meaning |
 |---|---|
 | `0` | success |
-| `1` | failed for another reason: `timeout`, `internal`, a file that couldn't be written |
+| `1` | failed for another reason: `timeout`, `cancelled` (a tool that Ctrl-C or the daemon's stop ended, [decision 0017](../../docs/decisions/0017-cancelling-a-tool.md)), `internal`, a file that couldn't be written |
 | `2` | the request is wrong: bad arguments or `--input`, not a project, `invalid_request`, `unknown_operation`, `unsupported_version`, `path_outside_project` |
 | `3` | the daemon isn't running or can't be reached: nothing was sent, or a read-only operation's connection broke |
 | `4` | the outcome needs a readback: `partially_applied`, a change `unknown`, or an `op run --write` of a changing operation whose connection broke or timed out after it was sent (it may have applied; the CLI never sends it again, and the message names the read that settles it, built from the request: `studio.read` for a property write, `sync.check` for a script write, `studio.probe` for a test run, which shows whether the playtest is still going) |

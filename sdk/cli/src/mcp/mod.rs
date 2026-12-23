@@ -18,22 +18,27 @@
 //!   error, so the text carries what the model needs: each error's code, a conflict report's
 //!   reason, property values and `next`, and a front door error's `details.readback`.
 //!
+//! A tool's run is cancelled when the client cancels its request or closes stdin, and a client that
+//! gives a progress token hears every few seconds that it still runs (decision 0017).
+//!
 //! When the client closes stdin, the server stops, closes its daemon connection and exits 0.
 
 pub mod session;
 pub mod tools;
 
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use betterstudio_protocol::channel::ClientName;
-use betterstudio_protocol::{AccessLevel, OperationDescriptor, OperationResult, Status};
+use betterstudio_protocol::{AccessLevel, ErrorCode, OperationDescriptor, OperationResult, Status};
 use betterstudio_sdk::client::RawResult;
 use betterstudio_sdk::frontdoor::studio::{self, Filled};
 use betterstudio_sdk::frontdoor::{
-    FrontDoorError, Invocation, project_folder, summarize, summarize_for,
+    FrontDoorError, Invocation, exit, project_folder, summarize, summarize_for,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -43,11 +48,12 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
 use serde_json::{Value, json};
+use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::{Mutex, watch};
 
 use crate::args::McpArgs;
 use crate::op::{describe_text, find};
-use session::{Daemon, agent_name};
+use session::{Daemon, Waiter, agent_name};
 use tools::{DESCRIBE, DescribeCall, FamilyCall, arguments, exposed};
 
 /// The name the server gives in `initialize`.
@@ -144,10 +150,12 @@ pub struct Server {
     attempt: watch::Sender<Attempt>,
     folder: PathBuf,
     read_only: bool,
+    /// Whether the client closed stdin.
+    gone: watch::Receiver<bool>,
 }
 
 impl Server {
-    fn new(folder: PathBuf, read_only: bool) -> Self {
+    fn new(folder: PathBuf, read_only: bool, gone: watch::Receiver<bool>) -> Self {
         let access = if read_only {
             AccessLevel::ReadOnly
         } else {
@@ -160,6 +168,7 @@ impl Server {
             attempt: watch::Sender::new(Attempt::Fine),
             folder,
             read_only,
+            gone,
         }
     }
 
@@ -231,14 +240,31 @@ impl Server {
             })
     }
 
-    /// Runs a family tool's operation, for the client called `agent`.
+    /// Runs a family tool's operation, for the client called `agent`. Only one of BetterStudio's
+    /// tools has a `waiter`: nothing else can be cancelled (decision 0017 rule 4).
     async fn run_family(
         &self,
         agent: ClientName,
         family: &str,
         call: FamilyCall,
+        waiter: Option<&Waiter>,
     ) -> Result<CallToolResult, McpError> {
-        let mut daemon = self.daemon.lock().await;
+        // Calls run one at a time. A tool that is cancelled while it waits for its turn is never
+        // sent.
+        let mut daemon = match waiter {
+            None => self.daemon.lock().await,
+            Some(waiter) => match waiter.turn(&self.daemon).await {
+                Some(daemon) => daemon,
+                None => {
+                    return Ok(front_door_error(&FrontDoorError {
+                        code: ErrorCode::Cancelled,
+                        message: "cancelled before it started".into(),
+                        exit: exit::FAILED,
+                        details: Some(json!({ "reason": "cancel_requested", "all_gone": true })),
+                    }));
+                }
+            },
+        };
         daemon.set_agent(agent);
         if let Err(err) = daemon.connect().await {
             return Ok(front_door_error(&err));
@@ -274,7 +300,7 @@ impl Server {
         // A read whose connection turned out to be broken is sent once more on a new session:
         // it changes nothing, so sending it again is safe. A change is sent again only to the
         // same daemon run with the same idempotency key (decision 0010 rule 19).
-        match daemon.call(&invocation, &descriptor).await {
+        match daemon.call(&invocation, &descriptor, waiter).await {
             Ok(raw) => {
                 let choose_again = matches!(filled, Filled::FromChoice(_))
                     && raw.result.errors.first().is_some_and(studio::is_gone);
@@ -478,7 +504,8 @@ impl ServerHandler for Server {
         } else if tools::FAMILIES.iter().any(|(family, _)| *family == name) {
             let call =
                 arguments(request.arguments).map_err(|m| McpError::invalid_params(m, None))?;
-            self.run_family(agent, name, call).await?
+            let waiter = (name == tools::TOOLS).then(|| Waiter::new(context, self.gone.clone()));
+            self.run_family(agent, name, call, waiter.as_ref()).await?
         } else {
             return Err(McpError::invalid_params(
                 format!(
@@ -519,10 +546,40 @@ pub fn main(args: McpArgs) -> ExitCode {
     code
 }
 
+/// stdin, saying when the client closes it. `rmcp` gives running requests 5 more seconds then, but
+/// nobody waits for a tool any longer, so it is cancelled at once (decision 0017 rule 5).
+struct Watched {
+    stdin: tokio::io::Stdin,
+    gone: watch::Sender<bool>,
+}
+
+impl AsyncRead for Watched {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let (before, room) = (buf.filled().len(), buf.remaining());
+        let read = Pin::new(&mut self.stdin).poll_read(cx, buf);
+        let closed = match &read {
+            Poll::Ready(Ok(())) => room > 0 && buf.filled().len() == before,
+            Poll::Ready(Err(_)) => true,
+            Poll::Pending => false,
+        };
+        if closed {
+            self.gone.send_replace(true);
+        }
+        read
+    }
+}
+
 async fn serve(folder: PathBuf, read_only: bool) -> ExitCode {
-    let server = Server::new(folder, read_only);
+    let (gone, client_gone) = watch::channel(false);
+    let server = Server::new(folder, read_only, client_gone);
     let daemon = server.daemon.clone();
-    let running = match server.serve(rmcp::transport::stdio()).await {
+    let (stdin, stdout) = rmcp::transport::stdio();
+    let stdin = Watched { stdin, gone };
+    let running = match server.serve((stdin, stdout)).await {
         Ok(running) => running,
         Err(err) => {
             note(&format!("the MCP session didn't start: {err}"));
