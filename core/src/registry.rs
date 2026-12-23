@@ -399,8 +399,9 @@ impl Registry {
     /// `daemon.shutdown` (decision 0006 rule 9), 1.3's `studio.probe`, `studio.read` and
     /// `studio.set_properties` (decision 0007 rule 12), 1.4's `daemon.operations` (decision 0008
     /// rule 11) and `sync.status` (decision 0008 rules 10 and 11), 1.6's and 1.7's other `sync.*`
-    /// operations, 1.8's `evidence.list` and `evidence.inspect` (decision 0012 rule 10), and 1.9's
-    /// `studio.run_tests` (decision 0013 rule 2).
+    /// operations, 1.8's `evidence.list` and `evidence.inspect` (decision 0012 rule 10), 1.9's
+    /// `studio.run_tests` (decision 0013 rule 2), and 2E's `asset.import` and `asset.check` (decision
+    /// 0018).
     pub fn builtin() -> Self {
         let mut registry = Self::new();
         crate::ops::register(&mut registry);
@@ -517,7 +518,10 @@ impl Registry {
 
 #[cfg(test)]
 mod tests {
+    use betterstudio_adapter_studio::import::ImportRequest;
+
     use super::*;
+    use crate::ops::asset::ModelAnswer;
     use crate::ops::evidence::{InspectInput, InspectOutput, ListInput, ListOutput};
     use crate::ops::studio::ProbeInput;
     use crate::ops::sync::{
@@ -528,6 +532,7 @@ mod tests {
         DaemonShutdown, DaemonStatus, NoInput, ProjectInfo, ProjectInfoOutput, ShutdownOutput,
         StatusOutput,
     };
+    use crate::tools::ToolOutput;
     use betterstudio_adapter_studio::{
         ProbeReport, ReadOutput, ReadRequest, RunTestsOutput, RunTestsRequest, SetPropertiesOutput,
         SetPropertiesRequest,
@@ -545,6 +550,8 @@ mod tests {
         assert_eq!(
             listed,
             [
+                ("asset.check".to_string(), 1, SideEffects::ReadOnly),
+                ("asset.import".to_string(), 1, SideEffects::ChangesProject),
                 ("daemon.operations".to_string(), 1, SideEffects::ReadOnly),
                 ("daemon.shutdown".to_string(), 1, SideEffects::ChangesDaemon),
                 ("daemon.status".to_string(), 1, SideEffects::ReadOnly),
@@ -588,6 +595,9 @@ mod tests {
             assert!(!descriptor.description.is_empty());
             // 0007 rule 12: the probe needs no open Studio; reads and writes do.
             let (duration, editor) = match name {
+                // An import sends and reads every mesh and picture.
+                "asset.import" => (DurationClass::Minutes, true),
+                "asset.check" => (DurationClass::Seconds, true),
                 "studio.probe" => (DurationClass::Seconds, false),
                 "studio.read" | "studio.set_properties" => (DurationClass::Instant, true),
                 // Decision 0012 rule 10: inspect reads Studio again, and answers without it.
@@ -693,6 +703,16 @@ mod tests {
     fn schemas_are_the_ones_the_sdk_registry_would_generate() {
         use betterstudio_sdk::schemas;
         let expected = [
+            (
+                "asset.check",
+                schemas::input_schema::<ImportRequest>(),
+                schemas::output_schema::<ToolOutput<ModelAnswer>>(),
+            ),
+            (
+                "asset.import",
+                schemas::input_schema::<ImportRequest>(),
+                schemas::output_schema::<ModelAnswer>(),
+            ),
             (
                 "daemon.operations",
                 schemas::input_schema::<NoInput>(),

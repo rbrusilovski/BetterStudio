@@ -51,7 +51,10 @@ pub const FAMILIES: [(&str, &str); 7] = [
          dry_run reports what would change and applies nothing. If the daemon connection breaks \
          mid-change, this server asks the same daemon for the result by the change's idempotency \
          key and never sends it to a restarted daemon: that answer is not_connected, outcome \
-         unknown, with a studio.read of the instance in details.readback.",
+         unknown, with a studio.read of the instance in details.readback. asset.import \
+         differs: it only adds a model, built from a .glb file in this project, so it takes no \
+         expected_revision, and after an unknown outcome the read is tools' asset.check with the \
+         same input.",
     ),
     (
         "script_change",
@@ -121,21 +124,16 @@ pub const TOOL_NAMES: [&str; 8] = [
 ];
 
 /// The families this server knows that `list` has no operation for. A daemon as old as this
-/// server lists at least one for each, except for `tools`: no tool ships yet (the first is roadmap
-/// 2A's `mesh.inspect`, which should end this exception).
+/// server lists at least one for each.
 pub fn missing(list: &[OperationDescriptor]) -> Vec<&'static str> {
-    let empty = |family: &&str| *family != TOOLS && exposed(list, Some(family)).is_empty();
+    let empty = |family: &&str| exposed(list, Some(family)).is_empty();
     let families = FAMILIES.iter().map(|(family, _)| *family);
     families.filter(empty).collect()
 }
 
 /// What to say when the daemon has no operation for `family`: it is still the one that ran before
 /// an update.
-/// `tools` is the exception, as in [`missing`].
 pub fn older_daemon(family: &str) -> String {
-    if family == TOOLS {
-        return "BetterStudio has no tools yet, so there is nothing for `tools` to run".into();
-    }
     format!(
         "the running BetterStudio daemon is older than this server and has nothing for {family}: \
          ask the person to run `betterstudio daemon stop`, then start this server again"
@@ -514,7 +512,6 @@ mod tests {
         list.retain(|d| d.name.as_str() != "studio.run_tests");
         assert_eq!(missing(&list), ["test_run"]);
         assert!(tools(&list).iter().all(|tool| tool.name != "test_run"));
-        assert!(!older_daemon(TOOLS).contains("stop"), "nothing is wrong");
         let said = older_daemon("test_run");
         assert!(said.contains("test_run") && said.contains("`betterstudio daemon stop`"));
     }

@@ -386,7 +386,8 @@ mod tests {
             [
                 Feature::ProbeBuild,
                 Feature::SetProperties,
-                Feature::RunTests
+                Feature::RunTests,
+                Feature::AssetImport
             ]
         );
         assert!(report.allows(Feature::Read));

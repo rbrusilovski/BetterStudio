@@ -47,27 +47,22 @@ const NEEDS: &[(&str, &str)] = &[(
 const IMPORT: ToolInfo = ToolInfo {
     name: "asset.import",
     version: 1,
-    description: "Builds a .glb model file inside the open test place, reads it back from Studio \
-                  and compares it with the file: names, parents, positions, sizes, triangles, \
-                  collision and materials. It only adds a new model to Workspace, and never \
-                  replaces, changes or deletes what is there. Nothing is uploaded: the model is \
-                  local, has no Roblox asset ID, and loses its meshes and textures when the place \
-                  is saved and reopened. Works only in a copy of BetterStudio's fixture place.",
+    description: "Builds a .glb file's model in the open test place, reads it back and compares names, \
+                  parents, positions, sizes, triangles, collision and materials with the file. Only \
+                  adds: it never replaces, changes or deletes anything. Nothing is uploaded: the \
+                  model is local, has no Roblox asset ID, and loses its meshes and textures once \
+                  the place is saved and reopened.",
     duration: DurationClass::Minutes,
-    cost: "Holds that Studio's edit turn until it is done, usually some seconds and at most 120 s \
-           in all, so other agents' edits there wait, and fail after 20 s if it takes longer. One \
-           undo removes the model. Empties Studio's Redo. A dry run reads the file and calls \
-           nothing.",
+    cost: "Holds that Studio's edit turn until it ends, usually seconds and at most 120 s; other \
+           agents' edits there fail after waiting 20 s. One undo removes the model. Empties \
+           Studio's Redo.",
     needs: NEEDS,
     changes: &[
-        (
-            "model",
-            "The new model in Workspace, as one step in Studio's undo history.",
-        ),
+        ("model", "The new model in Workspace."),
         (
             "studio_memory",
-            "What a run that stopped early had prepared stays in Studio's memory until the next \
-             import or until the place is closed.",
+            "What a run that stopped early had prepared, until the next import or the place is \
+             closed.",
         ),
     ],
     time_seconds: IMPORT_SECONDS,

@@ -612,7 +612,7 @@ fn paint(rgba: &mut [u8], how: Use) {
             Some([one.clone(), one.clone(), one])
         }
     };
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         if let Use::Channel(channel, _) = how {
             let value = pixel[channel];
             pixel[..3].fill(value);

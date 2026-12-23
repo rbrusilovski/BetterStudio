@@ -19,7 +19,14 @@ betterstudio tool describe <name>
 betterstudio tool run <name> --input '{...}' --json
 ```
 
-Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. Both ways ask the same daemon and get the same answer. BetterStudio has no real tool yet: 2A's later pull requests add the first ones.
+Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. Both ways ask the same daemon and get the same answer. A tool that changes something needs `--write`, and over MCP it is in the family for what it changes, such as `scene_change`, so that `tools` stays read-only.
+
+The tools so far:
+
+| Tool | What it does |
+|---|---|
+| `asset.import` | Builds a `.glb` file from the project as a new model in the open test place, in Studio only, and reads it back ([decision 0018](../docs/decisions/0018-local-model-build.md)). It uploads nothing. Studio keeps the names, places and sizes when the place is saved, but not the meshes and pictures |
+| `asset.check` | Reads that model again and compares it with the file. Changes nothing |
 
 ## What a tool says about itself
 
@@ -29,7 +36,7 @@ It is in the operation's descriptor (`sdk/schemas/operation-descriptor.schema.js
 |---|---|
 | `name`, `version` | The version goes up whenever the same input could give another answer: a changed input or output, but also a changed measurement or a fixed mistake. Skills name the version they were made for |
 | `input_schema`, `output_schema` | What it takes and returns |
-| `side_effects`, `required_access` | `read_only` for every tool so far |
+| `side_effects`, `required_access` | `read_only` and `read_only` access, or `changes_project` and `read_write` for one that changes something (`asset.import`) |
 | `tool.needs` | What has to be there, such as `studio`: a name and what it is for |
 | `tool.changes` | What a run can leave behind: a name and what it means. Every tool has `saved_answers` |
 | `tool.limits` | `time_seconds`, `file_bytes` (the largest file it reads, if it reads any), `answer_bytes` |
@@ -52,7 +59,7 @@ A program can tell without reading a message. The answer has one of two shapes, 
 | Refused: it can't be done as asked, or not here or now | `failed` or none | `invalid_request`, `path_outside_project`, `permission_denied`, `approval_required`, `capability_unavailable`, `unknown_operation`, `unsupported_version` | 2, 5 or 7 |
 | Not known: the answer never came, for example because the daemon died | `failed` or none | anything else, such as `not_connected`, or `internal` without a status | 3, or another |
 
-A run whose ending isn't known was **not** refused: it may have been under way. A tool changes nothing in the project or the place, so it can be run again. A code this table doesn't name belongs in that last row, never with the refusals. A refusal, in either shape, comes back the same until something is corrected or changes. MCP itself answers a call that names no such tool or leaves out `operation` with a protocol error, which is a refusal too. Cancelled comes with 2A's second pull request.
+A run whose ending isn't known was **not** refused: it may have been under way. A read-only tool can simply be run again. After one that changes something, such as `asset.import`, first read what is really there, with `asset.check`. A code this table doesn't name belongs in that last row, never with the refusals. A refusal, in either shape, comes back the same until something is corrected or changes. MCP itself answers a call that names no such tool or leaves out `operation` with a protocol error, which is a refusal too. Cancelled comes with 2A's second pull request.
 
 A refusal of one input field names it in the message and in `details.field`. Other refusals have no `details.field`: a program that isn't installed (`program_missing`), or eight tools already running (`too_many_runs`, with `retriable: true`).
 
@@ -69,6 +76,8 @@ The limit is on the result, as `--json` prints it. An MCP result carries it twic
 
 1. In `core/src/tools/`, write a type that implements `Tool`: `info` (the table above), `run`, and `files` and `check` if it needs them. `test_tool.rs` there is a small example.
 2. Add it with `registry.add_tool(...)` in `core/src/daemon.rs`. Both front doors list it by themselves.
+
+That is for a tool that only reads. One that changes something is a `Handler` whose descriptor carries `ToolInfo::facts()`, so that it settles its own lost answers: see `core/src/ops/asset.rs`.
 
 The rest is done for it: the input is checked against the schema the tool publishes, at every depth; the files `files` names are checked (inside the project after links are followed, in scope, not too big); its time is limited; at most eight tools run at once; and a big answer is saved. A tool that describes itself wrongly (a name that isn't snake_case or is given twice, an input type that would let an unknown field pass or that contains itself) stops the daemon from starting, so any test finds it.
 

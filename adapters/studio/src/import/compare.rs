@@ -548,8 +548,9 @@ fn alike(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn bytes_of_hex(text: &str) -> Option<Vec<u8>> {
-    let digits = text.as_bytes().chunks_exact(2);
+    let (digits, _) = text.as_bytes().as_chunks::<2>();
     digits
+        .iter()
         .map(|two| u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok())
         .collect()
 }

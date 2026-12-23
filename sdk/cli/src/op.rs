@@ -367,7 +367,7 @@ pub async fn run(out: Output, args: RunArgs) -> u8 {
     }
 }
 
-/// `betterstudio tool run <name>`: `op run` in a read-only session, for a tool.
+/// `betterstudio tool run <name>`: `op run`, for a tool.
 pub async fn run_tool(out: Output, args: ToolRunArgs) -> u8 {
     let args = RunArgs {
         name: args.name,
@@ -376,7 +376,7 @@ pub async fn run_tool(out: Output, args: ToolRunArgs) -> u8 {
         dry_run: args.dry_run,
         expected_revision: None,
         idempotency_key: None,
-        write: false,
+        write: args.write,
         project: args.project,
     };
     match run_inner(out, args, true).await {
@@ -452,15 +452,7 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
         })?;
     let hint = matches!(filled, Filled::FromChoice(_))
         && raw.result.errors.first().is_some_and(studio::is_gone);
-    // `tool run` has no --write to speak of.
-    let hint_write = !only_tools;
-    print_result(
-        out,
-        &raw,
-        Some((granted, hint_write)),
-        hint,
-        descriptor.as_ref(),
-    );
+    print_result(out, &raw, Some(granted), hint, descriptor.as_ref());
     Ok(exit::exit_code(&raw.result))
 }
 
@@ -511,11 +503,11 @@ async fn run_daemon_operation(
 }
 
 /// Prints a result: with `--json`, the envelope exactly as the daemon sent it; otherwise the
-/// session's access, with how to get more if `granted` says so, and the summary.
+/// session's access, with how to get more, and the summary.
 fn print_result(
     out: Output,
     raw: &RawResult,
-    granted: Option<(AccessLevel, bool)>,
+    granted: Option<AccessLevel>,
     choose_again: bool,
     descriptor: Option<&OperationDescriptor>,
 ) {
@@ -527,12 +519,9 @@ fn print_result(
         return;
     }
     let mut text = String::new();
-    if let Some((access, hint_write)) = granted {
+    if let Some(access) = granted {
         text.push_str(match access {
-            AccessLevel::ReadOnly if hint_write => {
-                "session: read_only (pass --write to change anything)\n"
-            }
-            AccessLevel::ReadOnly => "session: read_only\n",
+            AccessLevel::ReadOnly => "session: read_only (pass --write to change anything)\n",
             AccessLevel::ReadWrite => "session: read_write\n",
         });
     }

@@ -351,7 +351,10 @@ fn unbase64(text: &[u8]) -> Vec<u8> {
         b'/' => 63,
         _ => panic!("not base64: {c}"),
     };
-    assert!(!text.is_empty() && text.len() % 4 == 0, "not whole base64");
+    assert!(
+        !text.is_empty() && text.len().is_multiple_of(4),
+        "not whole base64"
+    );
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     for four in text.chunks(4) {
         let kept = four.iter().take_while(|c| **c != b'=').count();

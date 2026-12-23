@@ -53,6 +53,7 @@ Commands that change something:
   sync map <dir> <path>  Declare a Script Sync folder in .betterstudio/sync.json (asks
                          first, or --yes)
   op run --write <name>  Run an operation, letting it change the project or Studio
+  tool run --write <name>  The same for a tool, such as asset.import
   mcp                    Serve the operations to an MCP client (such as Claude Code) over
                          stdin and stdout; starts the daemon if needed
 
@@ -344,8 +345,9 @@ pub enum ToolCommand {
     /// [read-only] Show one tool: what it does, its version, what it needs and can leave behind,
     /// its time and size limits, and its input and output schemas.
     Describe(DescribeArgs),
-    /// [read-only] Run one tool, in a read-only session. A run that isn't finished at its time limit
-    /// fails with `timeout`, and any program it started is stopped. An answer over 32 KB is saved in
+    /// Run one tool. [read-only] by default: the session is read-only, so a tool that changes
+    /// something, such as asset.import, is refused (exit 5). [changes something] with --write. A
+    /// run that isn't finished at its time limit is stopped, with any program it started. An answer over 32 KB is saved in
     /// the project's .betterstudio/answers/, and the result says where.
     Run(ToolRunArgs),
 }
@@ -366,6 +368,10 @@ pub struct ToolRunArgs {
     /// Only check the input and its files, and run nothing.
     #[arg(long)]
     pub dry_run: bool,
+    /// Open a read-write session, so a tool may change the project or Studio. Without it, nothing
+    /// can change.
+    #[arg(long)]
+    pub write: bool,
     #[command(flatten)]
     pub project: ProjectArgs,
 }
@@ -414,7 +420,7 @@ mod tests {
         assert!(all.len() >= 7, "{all:?}");
         for (path, about) in all {
             let (r, c) = (listed(read_only, &path), listed(changes, &path));
-            if path == "op run" {
+            if path == "op run" || path == "tool run" {
                 // Read-only by default, changing with --write: listed once in each group.
                 assert_eq!((r, c), (1, 1), "{path}");
                 assert!(about.contains("[read-only]") && about.contains("[changes something]"));

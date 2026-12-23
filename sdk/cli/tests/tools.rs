@@ -106,13 +106,18 @@ fn tools_are_listed_and_described_on_both_sides() {
     assert_eq!(list.code, 0, "{list:?}");
     let list = list.json();
     let tools = list["operations"].as_array().unwrap();
-    assert_eq!(tools.len(), 1, "only the tool: {list}");
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        ["asset.check", "asset.import", "test.tool"],
+        "only tools"
+    );
     assert!(env.cli(&["tool", "list"]).stdout.contains("test.tool v7"));
 
     let described = env.cli(&["tool", "describe", "test.tool", "--json"]);
     assert_eq!(described.code, 0, "{described:?}");
     let described = described.json();
-    assert_eq!(described, tools[0]);
+    assert_eq!(described, tools[2]);
     let text = env.cli(&["tool", "describe", "test.tool"]).stdout;
     for said in [
         "test.tool v7",
@@ -417,29 +422,53 @@ fn the_input_can_be_a_file() {
         let run = world.env.cli(&world.args(input, &[]));
         assert_eq!(run.code, 0, "{run:?}");
         assert!(run.stdout.contains("xxx"), "{run:?}");
-        assert!(!run.stdout.contains("--write"), "it has none: {run:?}");
     }
     let run = world.env.cli(&world.args("no-such-file.json", &[]));
     assert_eq!(run.code, 2, "{run:?}");
     assert!(run.stderr.contains("no file"), "not bad JSON: {run:?}");
 }
 
-/// What ships until the first real tool: nothing is wrong with the daemon, and nothing says so.
+/// `asset.import` changes the place, so `tool run` runs it only with `--write`, and an MCP client
+/// finds it among the changes, not among the tools that only read.
 #[test]
-fn a_daemon_without_tools_says_so() {
+fn a_tool_that_changes_something_needs_write_access() {
     let env = Env::new();
-    let project = project(AccessLevel::ReadOnly);
+    let project = project(AccessLevel::ReadWrite);
     let _daemon = Foreground::start(&env);
-    let list = env.cli(&["tool", "list"]);
-    assert_eq!(list.code, 0, "{list:?}");
-    assert!(list.stdout.contains("no tools"), "{list:?}");
     let folder = project.path().to_str().unwrap();
-    let run = env.cli(&["tool", "run", "mesh.none", "--project", folder]);
-    assert_eq!(run.code, 2, "{run:?}");
-    assert!(!run.stdout.contains("--write"), "it has none: {run:?}");
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/glb/nested_parents.glb"
+    );
+    std::fs::copy(fixture, project.path().join("prop.glb")).unwrap();
+    let input = json!({ "studio_id": "s", "file": "prop.glb" });
+    let typed = input.to_string();
+    let import = |more: &[&str]| {
+        let args = [
+            "tool",
+            "run",
+            "asset.import",
+            "--project",
+            folder,
+            "--dry-run",
+        ];
+        env.cli(&[&args[..], &["--input", &typed], more].concat())
+    };
+    let refused = import(&[]);
+    assert_eq!(refused.code, 5, "{refused:?}");
+    assert!(refused.stdout.contains("pass --write"), "{refused:?}");
+    let planned = import(&["--write"]);
+    assert_eq!(planned.code, 0, "{planned:?}");
+    assert!(planned.stdout.contains("planned"), "{planned:?}");
+    let unknown = env.cli(&["tool", "run", "mesh.none", "--project", folder]);
+    assert_eq!(unknown.code, 2, "{unknown:?}");
+
     runtime().block_on(async {
+        let call = json!({ "operation": "asset.import", "input": input, "dry_run": true });
         let mcp = env.mcp(project.path(), &[]).await;
-        assert!(mcp.tools().await.iter().all(|tool| tool.name != "tools"));
+        let planned = structured(&mcp.call("scene_change", call.clone()).await);
+        assert_eq!(planned["output"]["result"], "planned", "{planned}");
+        assert!(mcp.try_call("tools", call).await.is_err());
         mcp.close().await;
     });
 }
