@@ -4,7 +4,7 @@ Each time the way rigs are found was changed, a neighbouring case broke. So ever
 
 Each case has a place and what inspecting parts of it says. `.` is the whole place, the first line. Everything the answer to `.` lists must have a line too. The test also checks, for these and for thousands of random places, that every joint is either in something listed or among `other_joints`, and that everything listed can be inspected, if no other has its path.
 
-In a place, a line is a name and what it is: a class, `part` (unanchored) or `anchored`. `R6` is a character with a `Humanoid`, `R6 Actor` one whose model is an `Actor`, and `without Neck` leaves that joint out, with a weld instead. `car` is a model with a `Chassis` and a `Wheel` model that has a joint of its own (`Tyre` to `Cap`) and hangs on a hinge. `A > B` is a `Motor6D` that moves B, `A = B` a weld, `A x B` a weld that is off, `A ~ B` a hinge. A line that the test can't read fails it.
+In a place, a line is a name and what it is: a class, `part` (unanchored) or `anchored`. `R6` is a character with a `Humanoid`, `R6 Actor` one whose model is an `Actor`, and `without Neck` leaves that joint out, with a weld instead. `car` is a model with a `Chassis` and a `Wheel` model that has a joint of its own (`Tyre` to `Cap`) and hangs on a hinge. `A > B` is a `Motor6D` that moves B, `A off B` one that is off, `A = B` a weld, `A x B` a weld that is off, `A ~ B` a hinge. A line that the test can't read fails it.
 
 ## Folders and maps
 
@@ -90,6 +90,175 @@ In a place, a line is a name and what it is: a class, `part` (unanchored) or `an
 
 - `.`: holds Door1, Door2; 1 other joint
 - `Door1`, `Door2`: a rig
+
+### A crane straight in a folder, with its arms in folders
+
+    Crane Folder
+      Base anchored
+      Left Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      Right Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      Base > Left.Upper
+      Base > Right.Upper
+
+- `.`: maybe several rigs; same_name Left.Upper, Right.Upper; same_name Left.Lower, Right.Lower
+
+### The same with one arm that came off
+
+    Crane Folder
+      Base anchored
+      Left Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      Right Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      Base > Left.Upper
+
+- `.`: maybe several rigs; same_name Left.Lower, Right.Lower; not_connected Right.Upper
+
+### The same with that arm's joint turned off
+
+    Crane Folder
+      Base anchored
+      Left Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      Right Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      Base > Left.Upper
+      Base off Right.Upper
+
+- `.`: maybe several rigs; disabled; same_name Left.Lower, Right.Lower
+
+### The same with both arms' joints turned off
+
+    Crane Folder
+      Base anchored
+      Left Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      Right Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      Base off Left.Upper
+      Base off Right.Upper
+
+- `.`: maybe several rigs; disabled; disabled; same_name Left.Lower, Right.Lower
+
+### A crane with one arm of four still on
+
+    Crane Folder
+      Base anchored
+      A Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      B Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      C Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      D Folder
+        Upper part
+        Lower part
+        Upper > Lower
+      Base > A.Upper
+
+- `.`: maybe several rigs; same_name A.Lower, B.Lower, C.Lower, D.Lower; not_connected B.Upper; not_connected C.Upper; not_connected D.Upper
+
+### Lamps in folders, one of them welded to the ground, and a sign's joint
+
+    Street Folder
+      Ground anchored
+      Lamp1 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Lamp2 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Lamp3 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Lamp4 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Lamp5 Folder
+        Post part
+        Shade part
+        Post > Shade
+      Ground = Lamp1.Post
+      Sign part
+      Ground > Sign
+
+- `.`: holds Lamp1, Lamp2, Lamp3, Lamp4, Lamp5; 1 other joint
+- `Lamp1`, `Lamp2`, `Lamp3`, `Lamp4`, `Lamp5`: a rig
+
+### Doors in folders that are welded to a wall, and a sign's joint
+
+    House Folder
+      Wall anchored
+      Door1 Folder
+        Frame part
+        Leaf part
+        Frame > Leaf
+      Door2 Folder
+        Frame part
+        Leaf part
+        Frame > Leaf
+      Wall = Door1.Frame
+      Wall = Door2.Frame
+      Sign part
+      Wall > Sign
+
+- `.`: maybe several rigs; same_name Door1.Leaf, Door2.Leaf
+
+### Cars in a folder with a controller of its own
+
+    All Folder
+      Show Folder
+        Mind AnimationController
+        Red car
+        Blue car
+
+- `.`: holds Show
+- `Show`: holds Red, Blue
+
+### Doors in folders, in a folder with a controller of its own
+
+    All Folder
+      Show Folder
+        Mind AnimationController
+        Door1 Folder
+          Frame anchored
+          Leaf part
+          Frame > Leaf
+        Door2 Folder
+          Frame anchored
+          Leaf part
+          Frame > Leaf
+
+- `.`: holds Show
+- `Show`: holds Door1, Door2
 
 ### Cars of one name
 
