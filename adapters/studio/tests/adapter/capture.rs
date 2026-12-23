@@ -691,6 +691,51 @@ async fn a_cancelled_capture_warns_of_the_server_it_was_the_last_to_use() {
 }
 
 #[tokio::test]
+async fn a_cancelled_capture_warns_of_no_server_that_another_agent_uses() {
+    // One agent's call gave the server up. It stays for the capture and for another agent's call,
+    // which still runs on it when the capture is cancelled.
+    let log = LogDir::new();
+    let scenario = "never_answer=1:list_roblox_studios,never_answer=1:execute_luau,\
+                    never_answer=1:inspect_instance";
+    let a = adapter_with_timeout(scenario, &log, Duration::from_secs(60));
+    let c = connection(&a);
+    c.server_info().await.unwrap();
+    let (given_up, cancelled) = (AtomicBool::new(false), AtomicBool::new(false));
+    let ask = |tool, time| {
+        let ask = call(c, tool, serde_json::Map::new());
+        deadline::within(Instant::now() + time, ask)
+    };
+    let sent = async |line: &str| {
+        while log.count(line) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let gives_up = async {
+        sent("tools/call inspect_instance").await;
+        let list = ask(StudioTool::ListRobloxStudios, Duration::from_secs(3));
+        list.await.unwrap_err();
+        assert_eq!(log.count("tools/call execute_luau"), 1, "both use it");
+        given_up.store(true, Ordering::Relaxed);
+    };
+    let stays = async {
+        let inspect = ask(StudioTool::InspectInstance, Duration::from_secs(8));
+        inspect.await.unwrap_err();
+        assert!(cancelled.load(Ordering::Relaxed), "it ran until then");
+    };
+    let captured = async {
+        sent("tools/call list_roblox_studios").await;
+        let stopped = || given_up.load(Ordering::Relaxed);
+        let err = a.capture(&here(), &stopped).await.unwrap_err();
+        assert_eq!(reason(&err), "capture_stopped");
+        assert!(a.servers_slow_to_exit().is_empty(), "it is still in use");
+        cancelled.store(true, Ordering::Relaxed);
+    };
+    tokio::join!(gives_up, stays, captured);
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
 async fn a_capture_cancelled_while_its_server_exits_warns_of_it() {
     // Its first call loses the server, and it waits for the exit when it is cancelled.
     let log = LogDir::new();

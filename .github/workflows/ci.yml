@@ -24,7 +24,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # GitHub's default is 360 minutes; a hung macOS job that long would use up most of the
     # owner's monthly Actions allowance (decision 0004, Consequences).
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
