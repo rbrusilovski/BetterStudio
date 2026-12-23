@@ -54,8 +54,9 @@ pub mod write;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use betterstudio_protocol::OperationError;
 use tokio::sync::watch;
 
 pub use agent::{AgentRevisions, Arrival};
@@ -79,8 +80,9 @@ pub struct StudioAdapter {
     /// The Studios whose playtest it couldn't confirm it stopped, and since when, until one is seen
     /// in Edit again.
     left_running: Mutex<BTreeMap<String, Instant>>,
-    /// Set once the daemon is stopping: a test run ends its tests and stops its playtest.
-    winding_down: watch::Sender<bool>,
+    /// When the daemon was asked to stop: a test run then ends its tests and stops its playtest, and
+    /// a script read gets [`TIME_AFTER_STOP`] more.
+    winding_down: watch::Sender<Option<Instant>>,
     /// The imports whose add call was cut off and that no read has settled yet.
     imports: Mutex<Vec<import::InDoubtImport>>,
     /// Test-only: skip the value comparison before sending a write, so the template's own
@@ -88,6 +90,10 @@ pub struct StudioAdapter {
     #[cfg(feature = "test-support")]
     skip_value_precheck: std::sync::atomic::AtomicBool,
 }
+
+/// How long a script read may still take once the daemon has been asked to stop. The daemon gives its
+/// requests 10 s then (decision 0006 rule 5), so its caller still gets an answer.
+const TIME_AFTER_STOP: Duration = Duration::from_secs(8);
 
 impl StudioAdapter {
     /// An adapter with this connection configuration. Starts nothing.
@@ -97,7 +103,7 @@ impl StudioAdapter {
             revisions: Mutex::new(Revisions::new()),
             playtests: watch::Sender::new(BTreeSet::new()),
             left_running: Mutex::default(),
-            winding_down: watch::Sender::new(false),
+            winding_down: watch::Sender::new(None),
             imports: Mutex::default(),
             #[cfg(feature = "test-support")]
             skip_value_precheck: std::sync::atomic::AtomicBool::new(false),
@@ -188,18 +194,53 @@ impl StudioAdapter {
     pub fn wind_down_handle(&self) -> impl Fn() + Send + Sync + 'static {
         let winding_down = self.winding_down.clone();
         move || {
-            winding_down.send_replace(true);
+            // The first call counts: `shutdown` calls it again.
+            winding_down.send_if_modified(|since| {
+                let first = since.is_none();
+                since.get_or_insert_with(Instant::now);
+                first
+            });
         }
     }
 
     pub(crate) fn is_winding_down(&self) -> bool {
-        *self.winding_down.borrow()
+        self.winding_down.borrow().is_some()
     }
 
     /// Returns once the daemon is stopping.
     pub(crate) async fn winding_down(&self) {
         // An error would mean the sender is gone, but this adapter owns it.
-        let _ = self.winding_down.subscribe().wait_for(|on| *on).await;
+        let _ = self
+            .winding_down
+            .subscribe()
+            .wait_for(Option::is_some)
+            .await;
+    }
+
+    /// Returns once the daemon has been stopping for [`TIME_AFTER_STOP`].
+    async fn stopped_long_enough(&self) {
+        let mut stopping = self.winding_down.subscribe();
+        // An error would mean the sender is gone, but this adapter owns it.
+        let since = stopping.wait_for(Option::is_some).await.map(|since| *since);
+        if let Ok(Some(since)) = since {
+            tokio::time::sleep_until((since + TIME_AFTER_STOP).into()).await;
+        }
+    }
+
+    /// `read`, which changes nothing in Studio, ended once the daemon has been stopping for
+    /// [`TIME_AFTER_STOP`]: `capability_unavailable`, `daemon_stopping`.
+    pub fn read_before_the_daemon_stops<T>(
+        &self,
+        studio_id: &str,
+        read: impl Future<Output = Result<T, OperationError>>,
+    ) -> impl Future<Output = Result<T, OperationError>> {
+        self.unless(
+            async move {
+                self.stopped_long_enough().await;
+                Err(errors::read_cut_short(studio_id))
+            },
+            read,
+        )
     }
 
     /// Whether a write skips its value comparison before sending: only ever with the

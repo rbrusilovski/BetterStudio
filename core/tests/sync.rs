@@ -476,6 +476,170 @@ fn edit(text: &str) -> String {
     format!("-- changed by sync.write_script\n{text}")
 }
 
+/// A write of `path`, waiting for `wait` seconds, to a daemon in `scenario` that is asked to stop
+/// once `so`: the answer, which comes although the daemon is stopping, and the project.
+async fn stopped_while_writing(
+    scenario: &str,
+    path: &str,
+    wait: u32,
+    so: impl Fn(&FakeLog, &Fixture) -> bool,
+) -> (OperationResult, Fixture) {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(true);
+    let mut daemon = daemon(&address, scenario, &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let text = String::from_utf8(fx.read(path)).unwrap();
+    let before = betterstudio_adapter_filesystem::file_revision(text.as_bytes());
+    let input = json!({
+        "studio_id": STUDIO, "path": path, "content": edit(&text), "wait_seconds": wait
+    });
+    let asked = async {
+        let deadline = Instant::now() + TIMEOUT;
+        while !so(&log, &fx) {
+            assert!(Instant::now() < deadline, "{scenario}: {:#?}", log.lines());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        stop(&address, &mut daemon, &log).await;
+    };
+    let write = write(&mut c, input, Some(before.as_str()), false, None);
+    let (result, ()) = tokio::join!(write, asked);
+    let stderr = daemon.stderr();
+    assert!(!stderr.contains("requests still running"), "{stderr}");
+    (result, fx)
+}
+
+/// That `result`'s error is that the daemon is stopping.
+#[track_caller]
+fn assert_stopping(result: &OperationResult) {
+    let error = &result.errors[0];
+    assert_eq!(error.code, ErrorCode::CapabilityUnavailable, "{result:#?}");
+    let details = error.details.as_ref().unwrap();
+    assert_eq!(details["reason"], "daemon_stopping", "{result:#?}");
+    assert!(error.retriable, "{result:#?}");
+}
+
+/// Whether the file at `path` has [`edit`]'s text.
+fn is_written(fx: &Fixture, path: &str) -> bool {
+    fx.read(path).starts_with(b"-- changed")
+}
+
+/// A daemon asked to stop before Studio's copy could be checked writes nothing: a person may have
+/// edited the script there. A Studio that can't be reached otherwise doesn't stop a write (0009
+/// rule 9).
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_a_stopping_daemon_never_writes_unchecked() {
+    let read = "tools/call script_read";
+    for (scenario, line, why) in [
+        ("slow_start_ms=60000", "initialize", "hadn't answered yet"),
+        (
+            "normal,never_answer=1:script_read",
+            read,
+            "hadn't answered yet",
+        ),
+        // The check fails for a reason of its own.
+        (
+            "normal,script_read_fail_from=1,answer_late=1:script_read:1000",
+            read,
+            "something other than a line-numbered script",
+        ),
+    ] {
+        let started = |log: &FakeLog, _: &Fixture| log.count(line) > 0;
+        let (result, fx) = stopped_while_writing(scenario, LOGIC, 30, started).await;
+        assert_stopping(&result);
+        assert!(result.errors[0].message.contains(why), "{result:#?}");
+        assert_eq!(result.status, Status::Failed, "{result:#?}");
+        assert_eq!(result.changes[0].state, ChangeState::Planned);
+        assert_eq!(fx.read(LOGIC), LOGIC_SOURCE.as_bytes(), "{scenario}");
+    }
+}
+
+/// A stopping daemon that has no more time for a write whose text Studio doesn't have, or that
+/// Studio doesn't answer, says that the file is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_a_stopping_daemon_says_the_file_is_written() {
+    for (scenario, path) in [
+        ("normal", EXTRA),
+        ("normal,never_answer=2:script_read", LOGIC),
+    ] {
+        let waiting = |log: &FakeLog, fx: &Fixture| {
+            is_written(fx, path) && (path == EXTRA || log.count("tools/call script_read") == 2)
+        };
+        let (result, fx) = stopped_while_writing(scenario, path, 30, waiting).await;
+        assert_stopping(&result);
+        assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+        assert_eq!(result.changes[0].state, ChangeState::Written);
+        let output = result.output.as_ref().unwrap();
+        assert_eq!(output["reason"], "not_synced_yet", "{output:#}");
+        assert_eq!(result.acknowledgement, Acknowledgement::Destination);
+        assert_eq!(result.warnings.len(), 0, "{result:#?}");
+        assert!(is_written(&fx, path), "{scenario}");
+    }
+}
+
+/// A file that someone else replaced while a stopping daemon waited for Studio's answer is
+/// reported as that, not as this write's.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_a_stopping_daemon_says_the_file_was_replaced() {
+    let theirs = "-- somebody else's\n";
+    let replaced = |log: &FakeLog, fx: &Fixture| {
+        let reading = is_written(fx, LOGIC) && log.count("tools/call script_read") == 2;
+        if reading {
+            fx.write(LOGIC, theirs);
+        }
+        reading
+    };
+    let hangs = "normal,never_answer=2:script_read";
+    let (result, fx) = stopped_while_writing(hangs, LOGIC, 30, replaced).await;
+    assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+    let error = &result.errors[0];
+    assert_eq!(error.code, ErrorCode::StaleRevision, "{result:#?}");
+    let details = error.details.as_ref().unwrap();
+    assert_eq!(details["reason"], "file_changed", "{result:#?}");
+    assert_eq!(details["cause"], "while_waiting", "{result:#?}");
+    assert_eq!(fx.read(LOGIC), theirs.as_bytes());
+}
+
+/// A daemon asked to stop after the write still waits for Studio (decision 0006 rule 5): whatever
+/// Studio shows in the time left is the answer, as it is without a stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_a_stopping_daemon_still_waits_for_studio() {
+    let written = |_: &FakeLog, fx: &Fixture| is_written(fx, LOGIC);
+    let arrives = "normal,sync_delay_ms=1500";
+    let (result, _) = stopped_while_writing(arrives, LOGIC, 30, written).await;
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    assert_eq!(result.changes[0].state, ChangeState::Integrated);
+
+    // Reads 2 to 5 of the script find the old text, for a second after the write.
+    for (scenario, wait, code, reason) in [
+        (
+            "normal,sync_never,script_read_fail_from=6",
+            30,
+            ErrorCode::CapabilityUnavailable,
+            "unexpected_reply",
+        ),
+        (
+            "normal,sync_never,studio_edit_at=6:ServerScriptService.FixtureDoorLogic",
+            30,
+            ErrorCode::StaleRevision,
+            "studio_differs",
+        ),
+        ("normal,sync_never", 0, ErrorCode::Timeout, "not_synced"),
+        ("normal,sync_never", 2, ErrorCode::Timeout, "not_synced"),
+    ] {
+        let (result, _) = stopped_while_writing(scenario, LOGIC, wait, written).await;
+        assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+        let error = &result.errors[0];
+        assert_eq!(error.code, code, "{scenario}: {result:#?}");
+        let details = error.details.clone().unwrap_or_default();
+        assert_eq!(
+            details["reason"].as_str().unwrap_or(""),
+            reason,
+            "{error:#?}"
+        );
+    }
+}
+
 /// The revision `sync.check` reports for `path`.
 async fn current(client: &mut Client, path: &str) -> String {
     let (_, output) = check(client, json!({ "studio_id": STUDIO, "paths": [path] })).await;
