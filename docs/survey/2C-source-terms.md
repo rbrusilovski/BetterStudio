@@ -134,7 +134,7 @@ A written line from Roblox, saying the repository's licenses apply whatever the 
 > We provide the generated YAML files in these directories so that you can view the source or use them in your own projects.
 
 - **3a, the written text** (`summary`, `description`, `deprecation_message`) is prose, so CC BY 4.0 covers it. We also keep the names of classes, members, enums and their items, datatypes, libraries and globals. The prose uses those names itself, and a summary has to say what it is about. Parameter names belong to 3b.
-- **3b, every other field**, `inherits` included, is neither prose nor code samples, so neither license clearly names it. That is also why credit C names no license. The starting point is a ban: the Terms above bar use outside Roblox's services unless Roblox expressly authorized it. The only permission we found is the two sentences above. They allow use in our own projects, and don't mention passing the files on or selling them. That may not be enough, so it is a no. In favor of a yes, the repository's `LICENSE` file makes no exception for these files.
+- **3b, every other field**, `inherits` included, is neither prose nor code samples, so neither license clearly names it. That is also why credit C names no license. The starting point is a ban: the Terms above bar use outside Roblox's services unless Roblox expressly authorized it. The only permission we found is the two sentences above. They allow use in our own projects, and don't mention passing the files on or selling them. That may not be enough, so we suggested a no until Roblox answers. In favor of a yes, the repository's `LICENSE` file makes no exception for these files. **On 2026-12-23 Rik chose to accept the risk**, so it is a yes. The doubt above still stands.
 
 What the files hold, checked across all 1,233 on 2026-12-23:
 
@@ -231,7 +231,7 @@ We ran the tests and write the results, so no one else's license applies. They c
 
 ## Rules for 2D's importer
 
-1. Take `.md`, `.mdx`, `.yaml` and code files, plus `STUDIO_VERSION`. From the engine reference, keep only what row 3a covers unless the 3b exception is accepted.
+1. Take `.md`, `.mdx`, `.yaml` and code files, plus `STUDIO_VERSION`. From the engine reference, keep rows 3a and 3b, marking which fields are 3b so they can be removed if Roblox objects.
 2. Skip any page that names its own license. A notice on an `index.md` covers its whole folder. Today's pages are listed under rows 1 and 2.
 3. Skip any `tests/` and `evals/` folder in rows 10 to 13.
 4. In rows 10 to 13, anything taken from another source follows that source's row for storing, shipping and credit. If that source is a no, the claim is only a lead to test.

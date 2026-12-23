@@ -18,7 +18,7 @@ Rik or Tay can accept or refuse each row alone. Anything not listed is a no.
 |---|---|---|---|
 | 1, 2 | Creator docs: 1, prose. 2, code samples | **Yes**, GitHub only | |
 | 3a | Engine reference: class, member and enum names, and text | **Yes**, GitHub only | |
-| 3b | Its other fields, such as parameter names, types and security | **No**, but see the exception | Roblox's permission |
+| 3b | Its other fields, such as parameter names, types and security | **Yes**, GitHub only, as an accepted risk | |
 | 4 | Roblox's API list (`API-Dump.json`) | **No** | An open license |
 | 5 | Its copies (Roblox-Client-Tracker, rbx-dom's database, luau-lsp's types) | **No** | Same as 4 |
 | 6 | Release notes | **No** | An open license |
@@ -30,26 +30,26 @@ Rik or Tay can accept or refuse each row alone. Anything not listed is a no.
 
 Also no, until an open license names them: the docs websites (links are fine), `luau-lang/rfcs`, docs pages with their own license, images, other file types, and bulk class listings from Studio.
 
-**The exception for 3b.** Roblox's Terms ban using its content outside its services unless it "expressly authorized" that. For these fields, all we have is Roblox saying people may use the files "in your own projects". That may not cover passing them on or selling them. We suggest asking Roblox first. If Rik or Tay accept the risk instead, we store and ship them with credit C.
+**The risk in 3b.** Roblox's Terms ban using its content outside its services unless it "expressly authorized" that. For these fields, all we have is Roblox saying people may use the files "in your own projects". That may not cover passing them on or selling them. We suggested a no until Roblox answers. On 2026-12-23 Rik accepted the risk instead, so we store and ship them with credit C.
 
-**Answers so far.** On 2026-12-23 Rik accepted 1, 2, 3a, 7 and 10 on this assumption: "Let's just assume that the open license wins over Roblox terms moving forward". Still open: 11 to 14, and 3b, which no license clearly covers.
+**Answers so far.** On 2026-12-23 Rik accepted 1, 2, 3a, 7 and 10 on this assumption: "Let's just assume that the open license wins over Roblox terms moving forward". Rik accepted 3b and 11 to 14 separately, so every yes is accepted. The noes and the record as a whole are not yet.
 
 ### What each yes allows
 
 - **Store:** the text and code in the folders below, on our machines. Committing it here counts as shipping.
-- **Ship:** our own short summaries plus links, and short code samples, except from row 11. Row 14 comes from this repository and the evidence store, and ships whole with each finding's date, test and Studio build, uncredited.
+- **Ship:** our own short summaries plus links, short code samples (none from row 11), and row 3b's fields. Row 14 comes from this repository and the evidence store, and ships whole with each finding's date, test and Studio build, uncredited.
 
 | # | Repository and folder | Last change | Credit |
 |---|---|---|---|
 | 1, 2 | `Roblox/creator-docs`, `content/en-us/` | 2026-12-19 | 1: A. 2: B, `2023 Roblox Corporation` |
-| 3a | Same, `reference/engine/` | 2026-12-19 | A |
+| 3a, 3b | Same, `reference/engine/` | 2026-12-19 | 3a: A. 3b: C |
 | 7 | `luau-lang/site`, `src/content/docs/` | 2026-12-18 | B, `2019-2026 Roblox Corporation` and `1994–2019 Lua.org, PUC-Rio.` |
 | 10 | `Roblox/roblox-studio-agent-plugin`, `skills/` | 2026-11-10 | B, `2026 Roblox Corporation` |
 | 11 | `nonlooped/roblox-suite`, `roblox*/` | 2026-12-11 | B, `2026 nonlooped` |
 | 12 | `TabooHarmony/roblox-brain`, `skills/` | 2026-12-02 | B, `2026 TabooHarmony` |
 | 13 | `RobLe3/cc-blender-skill`, `plugin/skills/`, `knowledge/` | 2026-10-12 | B, `2026 RobLe3` |
 
-Fetch `https://codeload.github.com/<repository>/tar.gz/refs/heads/main` (`master` for row 7). Dates (UTC) are the files' in rows 1 to 3a, the branch's elsewhere.
+Fetch `https://codeload.github.com/<repository>/tar.gz/refs/heads/main` (`master` for row 7). Dates (UTC) are the files' in rows 1 to 3b, the branch's elsewhere.
 
 - **A**, on each record: `Based on "<title>" (<link>) by Roblox Corporation, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changed by BetterStudio. Not endorsed by Roblox.`
 - **B**, in a notices file we ship: the link, `Copyright (c)` and the words above, and the full MIT text. Row 7 adds `Luau is a trademark of Roblox Corporation.`
@@ -57,9 +57,9 @@ Fetch `https://codeload.github.com/<repository>/tar.gz/refs/heads/main` (`master
 
 ## What 2D can answer with only the yeses
 
-How-to questions, class and member names and purposes, Luau, and what we measured. Gaps:
+How-to questions, class and member names and purposes, exact signatures, security, inheritance, Luau, and what we measured. Gaps:
 
-- **Without 3b, no exact signatures, security or inheritance.** With it, show `capabilities` beside security.
+- **Security alone isn't the whole answer.** Show `capabilities` beside it.
 - **Deprecation needs the tag (3b) and the message (3a).** Either can be missing.
 - **One Studio build per snapshot.** No member dates or class property defaults.
 - **Missing isn't proof of absence.** Say "not in Roblox's reference", never "doesn't exist".
