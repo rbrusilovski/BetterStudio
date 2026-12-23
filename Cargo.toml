@@ -16,11 +16,11 @@ base64 = { version = "0.22", default-features = false, features = ["std"] }
 # the answer scoring in benchmarks/. Default features off drops colour and suggestions, and their
 # crates; `derive` builds the parser from types.
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
-# Opens a captured picture to check it (the toolkit): JPEG, which Studio sends, and PNG. Everything
-# else it can read is off. MIT OR Apache-2.0.
+# Opens a captured picture to check it (the toolkit), and decodes the pictures in a model file (the
+# model reader): JPEG and PNG. Everything else it can read is off. MIT OR Apache-2.0.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # Luau itself, built from source, to run BetterStudio's own templates in tests. Never shipped. MIT.
-mlua = { version = "0.11", default-features = false, features = ["luau", "serialize"] }
+mlua = { version = "0.11", default-features = false, features = ["luau", "send", "serialize"] }
 # The MCP SDK, pinned exactly (decision 0003 rule 3): an upgrade is its own PR that re-runs the
 # live Studio tests. The Studio adapter uses the client side (decision 0007).
 rmcp = { version = "=3.13.0", default-features = false }

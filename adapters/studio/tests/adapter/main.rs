@@ -11,7 +11,13 @@ mod contract;
 mod fake;
 mod fake_restart;
 mod fake_sync;
+#[path = "../support/glb.rs"]
+mod glb;
+mod import;
 mod in_doubt;
+#[path = "../support/mock_studio.rs"]
+mod mock_studio;
+mod no_upload;
 mod playtest;
 mod probe;
 mod read;

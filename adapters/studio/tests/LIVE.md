@@ -9,8 +9,9 @@ What the tests do in Studio: they read and write properties of `Workspace.Fixtur
 (Transparency, Anchored, and in `live_typed_values` its Size, Color, CFrame and Material) and put
 them back, read `Workspace.FixtureLab.Twins.Twin` and, in `live_reads_side_by_side`, three more
 parts of `FixtureLab`, and start and stop three short playtests. They never
-save, open or close a place, insert or upload anything, or publish. Each write and each probe adds an
-"Assistant" step to Studio's undo history: close the copy without saving when you're done.
+save, open or close a place, insert or upload anything, or publish. Step 6 also builds models, and
+deletes all but one of them again. Each write and each probe adds an
+"Assistant" step to Studio's undo history: close the copy without saving when you're done (only step 6 has you save it).
 
 You need: this branch checked out, Rust installed ([`docs/setup.md`](../../../docs/setup.md)), and
 Roblox Studio signed in. **Studio must be 0.751.0.7511598 or newer, restarted once after its
@@ -78,7 +79,7 @@ From the repo root, the same command on both OSes. `--test-threads=1` runs one t
 `--nocapture` shows the prompts as they come:
 
 ```sh
-cargo test -p betterstudio-adapter-studio --locked --test live -- --ignored --test-threads=1 --nocapture --skip live_offline
+cargo test -p betterstudio-adapter-studio --locked --test live -- --ignored --test-threads=1 --nocapture --skip live_offline --skip import::
 ```
 
 The tests take a few minutes. Watch the terminal for lines starting `[live]`:
@@ -112,9 +113,9 @@ The tests take a few minutes. Watch the terminal for lines starting `[live]`:
   other tools changed: run it alone with
   `cargo test -p betterstudio-adapter-studio --locked --test live -- --ignored --nocapture live_run_tests`.
 
-Expected: `test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out`: every
-`live_*` test but `live_offline`, which step 5 runs (the two guard tests, which run without Studio,
-and `live_offline` are the 3 filtered out).
+Expected: `test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out`: every
+`live_*` test but `live_offline`, which step 5 runs, and the two of step 6. The 3 tests that run
+without Studio are filtered out too.
 
 Three tests need nothing from you but are new since the macOS runs of 2026-12-14:
 
@@ -163,18 +164,84 @@ To run one test again, name it, for example
 A failed call while offline is a finding, not a test failure: the test fails only if the adapter
 hangs or reports a call as `internal`. Note whether Studio showed any sign-in or connection message.
 
-## 6. Clean up and send back
+## 6. Build model files (roadmap 2E)
+
+These check `asset.import` and `asset.check` in one sitting. They build local models from
+`fixtures/glb/` and from meshes made in the test, and upload nothing. If you only want this step, do
+steps 1 to 3 first. Use a new `fixture-run-2e.rbxlx` copy, and keep only that one Studio window open:
+a second run of `live_import` on the same copy fails, because the first left a model there.
+
+1. Run, from the repo root, and don't touch Studio until it says it is done (some minutes):
+
+   ```sh
+   cargo test -p betterstudio-adapter-studio --locked --test live -- --ignored --exact --nocapture import::live_import
+   ```
+
+   It builds every fixture file, a mesh of 20,000 triangles and a model of 300 parts, and compares what
+   Studio has with the files and with the numbers from Blender. It kills Studio's MCP server at
+   different points of an import, cancels others halfway, checks that one undo takes a whole build away, and that an import
+   during a playtest is refused. It leaves one model in Workspace, `BS import left`.
+   If it says that Studio couldn't make a part "at its size", keep the two sizes it gives. Nobody knows
+   yet whether Studio's size of a mesh counts a corner that only a triangle with no area uses.
+2. Look at `BS import left`, a crate with a label. Does it look right?
+3. Build one with the real program, which the script doesn't do: it calls the inside of BetterStudio
+   directly, without the command line, the daemon and the edit turn. If `daemon stop` says that no
+   daemon runs, go on. macOS, from the repo root:
+
+   ```sh
+   cargo install --path sdk/cli --locked && betterstudio daemon stop
+   mkdir -p /tmp/bs-2e && cp fixtures/glb/*.glb /tmp/bs-2e/ && cd /tmp/bs-2e
+   echo '{"file":"multi_material_prop.glb","name":"Sitting color"}' > color.json
+   echo '{"file":"multi_material_prop.glb","name":"Sitting maps","show":"all_maps"}' > maps.json
+   betterstudio connect --init
+   betterstudio tool run asset.import --write --json --input "@color.json"
+   ```
+
+   Windows PowerShell, from the repo root:
+
+   ```powershell
+   cargo install --path sdk/cli --locked; betterstudio daemon stop
+   New-Item -ItemType Directory -Force "$env:TEMP\bs-2e" | Out-Null
+   Copy-Item fixtures\glb\*.glb "$env:TEMP\bs-2e"; Set-Location "$env:TEMP\bs-2e"
+   '{"file":"multi_material_prop.glb","name":"Sitting color"}' | Set-Content -Encoding ascii color.json
+   '{"file":"multi_material_prop.glb","name":"Sitting maps","show":"all_maps"}' | Set-Content -Encoding ascii maps.json
+   betterstudio connect --init
+   betterstudio tool run asset.import --write --json --input "@color.json"
+   ```
+
+   The answer must say `verified`.
+4. Press Play and wait 10 seconds. Is `Sitting color` there, with its colors? Walk into it: does it
+   stop you? Press Stop.
+5. Run the last command of step 3 again with `"@maps.json"`. Look at `Sitting maps` in Edit, then press
+   Undo once (Cmd+Z or Ctrl+Z). All of it must go, and `Sitting color` must stay.
+6. Save the copy (File > Save), close it and open it again. This is the one time you save it, and it is
+   your own copy. If you set `BETTERSTUDIO_LIVE_STUDIO_ID`, clear it: the ID is probably new. Then run,
+   from the repo root:
+
+   ```sh
+   cargo test -p betterstudio-adapter-studio --locked --test live -- --ignored --exact --nocapture import::live_import_reopened
+   ```
+
+   It passes when the model is reported as empty, and isn't filled or built twice.
+
+Send back yes or no for the looks in 2, 4 and 5, with what the terminal showed.
+
+The files are `live_import.json` (its `wrong` lists every problem) and `live_import_reopened.json`.
+Some parts of `multi_material_prop` are flat plates. If the only problem is `solid` on such a part, a
+ray doesn't hit a flat mesh in Studio: send that back as a finding.
+
+## 7. Clean up and send back
 
 1. Stop any playtest, then close the copy **without saving** (File > Close, then "Don't Save").
 2. Look through the evidence folder: every file should be there (`live_smoke.json`,
    `live_contract.json`, `live_error_texts.json`, `live_twins.json`, `live_partial_and_conflict.json`,
    `live_template_conflict.json`, `live_typed_values.json`, `live_reads_side_by_side.json`, `live_atomicity.json`, `live_undo_cost.json`, `live_offline.json`, `live_player_input_probe.json`,
-   `live_run_tests.json`,
+   `live_run_tests.json`, `live_import.json`, `live_import_reopened.json`,
    and `live_contract-snapshot.json` only if the contract changed). Studio ids are already replaced
    with `<studio-id>`; check that no file holds your user name or a home folder path.
 3. Send back to whoever is running the boss loop:
    - the evidence folder;
-   - the terminal output of steps 4 and 5 (copy it, or `2>&1 | tee` it into a file outside the repo);
+   - the terminal output of steps 4 to 6 (copy it, or `2>&1 | tee` it into a file outside the repo);
    - Studio's build (Help > About, or `probe.studio.value.build` in `live_smoke.json`);
    - your note on `live_atomicity`: confirm your Transparency edit went in after "NOW";
    - for Windows: that `BETTERSTUDIO_STUDIO_MCP` was unset (`live_smoke.json`'s `launch` reads

@@ -75,6 +75,9 @@ pub enum Feature {
     /// `studio.run_tests` (decision 0013 rule 2's row in 0007 rule 5's table).
     #[serde(rename = "studio.run_tests")]
     RunTests,
+    /// `asset.import` and `asset.check` (decision 0018).
+    #[serde(rename = "asset.import")]
+    AssetImport,
     /// `studio.capture` (roadmap 2A).
     #[serde(rename = "studio.capture")]
     Capture,
@@ -85,13 +88,14 @@ pub enum Feature {
 
 impl Feature {
     /// Every feature.
-    pub const ALL: [Feature; 8] = [
+    pub const ALL: [Feature; 9] = [
         Feature::ProbeInstances,
         Feature::ProbeBuild,
         Feature::Read,
         Feature::SetProperties,
         Feature::ScriptReadback,
         Feature::RunTests,
+        Feature::AssetImport,
         Feature::Capture,
         Feature::InspectRig,
     ];
@@ -117,6 +121,7 @@ impl Feature {
                 StudioTool::ExecuteLuau,
                 StudioTool::StartStopPlay,
             ],
+            Feature::AssetImport => &[StudioTool::ListRobloxStudios, StudioTool::ExecuteLuau],
             Feature::Capture => &[
                 StudioTool::ListRobloxStudios,
                 StudioTool::GetStudioState,
@@ -136,6 +141,7 @@ impl Feature {
             Feature::SetProperties => "studio.set_properties",
             Feature::ScriptReadback => "sync/script_readback",
             Feature::RunTests => "studio.run_tests",
+            Feature::AssetImport => "asset.import",
             Feature::Capture => "studio.capture",
             Feature::InspectRig => "rig.inspect",
         }
@@ -398,6 +404,7 @@ mod tests {
                 Feature::ProbeBuild,
                 Feature::SetProperties,
                 Feature::RunTests,
+                Feature::AssetImport,
                 Feature::Capture,
                 Feature::InspectRig
             ]

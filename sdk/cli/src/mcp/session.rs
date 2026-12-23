@@ -297,7 +297,7 @@ impl Daemon {
     ) -> Result<RawResult, FrontDoorError> {
         let changing = descriptor.side_effects != SideEffects::ReadOnly && !invocation.dry_run;
         if changing && self.connect().await?.welcome().access == AccessLevel::ReadWrite {
-            return self.change(invocation, descriptor).await;
+            return self.change(invocation, descriptor, waiter).await;
         }
         // A read, a dry run, or a change in a read_only session (which the daemon refuses
         // before running anything): none can have applied, so one more send is safe.
@@ -350,6 +350,7 @@ impl Daemon {
         &mut self,
         invocation: &Invocation,
         descriptor: &OperationDescriptor,
+        waiter: Option<&Waiter>,
     ) -> Result<RawResult, FrontDoorError> {
         let mut invocation = invocation.clone();
         if invocation.idempotency_key.is_none() {
@@ -362,9 +363,21 @@ impl Daemon {
         let mut resend_until: Option<Instant> = None;
         let mut reconnects = 0;
         loop {
+            // Whether the daemon ran it isn't known, and asking again could start it.
+            if resend_until.is_some() && waiter.is_some_and(Waiter::is_cancelled) {
+                let why = "it was cancelled, and the connection broke before the answer came";
+                return Err(self.unknown(&invocation, why, None));
+            }
             let client = self.connect().await?;
             let request = invocation.to_request(client);
-            let err = match client.call_raw_within(&request, wait).await {
+            let answer = match waiter.filter(|_| descriptor.tool.is_some()) {
+                Some(waiter) => {
+                    let tell = |progress| waiter.tell(progress);
+                    call_tool(client, &request, descriptor, waiter.cancelled(), tell).await
+                }
+                None => client.call_raw_within(&request, wait).await,
+            };
+            let err = match answer {
                 Ok(raw) if resend_until.is_some() && still_running(&raw) => {
                     // The first send is still running in the same daemon: ask again shortly,
                     // with the same key, until it answers or the time is up.
@@ -503,6 +516,7 @@ impl Daemon {
         let read = match readback::settling_read(operation, &invocation.input) {
             Some(("studio.read", _)) => "scene_read (studio.read)",
             Some(("studio.probe", _)) => "scene_read (studio.probe: each Studio's mode)",
+            Some(("asset.check", _)) => "tools (asset.check, with the same input)",
             Some(_) => "project's sync.check",
             None => "a read",
         };

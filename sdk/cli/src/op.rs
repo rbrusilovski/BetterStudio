@@ -22,7 +22,7 @@ use betterstudio_sdk::client::{Client, ClientError, ControlClient, RawResult};
 use betterstudio_sdk::frontdoor::studio::{self, Filled};
 use betterstudio_sdk::frontdoor::{
     FrontDoorError, Invocation, exit, open_control, open_session, project_folder, read_timeout,
-    running, summarize, summarize_for,
+    readback, running, summarize, summarize_for,
 };
 use serde_json::{Value, json};
 
@@ -367,7 +367,7 @@ pub async fn run(out: Output, args: RunArgs) -> u8 {
     }
 }
 
-/// `betterstudio tool run <name>`: `op run` in a read-only session, for a tool.
+/// `betterstudio tool run <name>`: `op run`, for a tool.
 pub async fn run_tool(out: Output, args: ToolRunArgs) -> u8 {
     let args = RunArgs {
         name: args.name,
@@ -376,7 +376,7 @@ pub async fn run_tool(out: Output, args: ToolRunArgs) -> u8 {
         dry_run: args.dry_run,
         expected_revision: None,
         idempotency_key: None,
-        write: false,
+        write: args.write,
         project: args.project,
     };
     match run_inner(out, args, true).await {
@@ -446,7 +446,7 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
     // Wait as long as the daemon may take: the operation's deadline plus 10 s (rule 18).
     let answer = match &descriptor {
         Some(tool) if tool.tool.is_some() => {
-            run_until_ctrl_c(out, &mut client, &request, tool).await?
+            run_until_ctrl_c(out, &mut client, &request, tool, changing).await?
         }
         _ => {
             let wait = read_timeout(descriptor.as_ref());
@@ -458,9 +458,10 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
     })?;
     let hint = matches!(filled, Filled::FromChoice(_))
         && raw.result.errors.first().is_some_and(studio::is_gone);
-    // A tool never needs --write, whichever command runs it, and `tool run` has none.
-    let is_tool = descriptor.as_ref().is_some_and(|d| d.tool.is_some());
-    let hint_write = !only_tools && !is_tool;
+    // Of the tools, only one that changes something needs --write, whichever command runs it.
+    let hint_write = descriptor
+        .as_ref()
+        .map_or(!only_tools, |d| d.tool.is_none() || changes_something(d));
     print_result(
         out,
         &raw,
@@ -479,6 +480,7 @@ async fn run_until_ctrl_c(
     client: &mut Client,
     request: &Request,
     tool: &OperationDescriptor,
+    changing: bool,
 ) -> Result<Result<RawResult, ClientError>, FrontDoorError> {
     async fn ctrl_c() {
         if tokio::signal::ctrl_c().await.is_err() {
@@ -500,15 +502,29 @@ async fn run_until_ctrl_c(
     tokio::select! {
         biased;
         answer = running::call_tool(client, request, tool, cancel, tell) => Ok(answer),
-        () = again => Err(FrontDoorError {
-            code: ErrorCode::NotConnected,
-            message: format!(
+        () = again => {
+            let mut message = format!(
                 "left before the daemon said how {name} ended; leaving cancels it, if it was still \
                  running"
-            ),
-            exit: exit::DAEMON_UNREACHABLE,
-            details: None,
-        }),
+            );
+            if changing {
+                message.push_str(&format!(
+                    ", but {}. Before trying it again, {}.",
+                    readback::what_may_be(name),
+                    readback::unknown_outcome_hint(name, &request.input)
+                ));
+            }
+            Err(FrontDoorError {
+                code: ErrorCode::NotConnected,
+                message,
+                exit: if changing {
+                    exit::NEEDS_READBACK
+                } else {
+                    exit::DAEMON_UNREACHABLE
+                },
+                details: None,
+            })
+        }
     }
 }
 

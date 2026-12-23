@@ -480,6 +480,21 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
         assert_eq!(got["output"]["outcome"], "not_run", "{got}");
         assert_eq!(env.fake.count("play started"), 2, "a dry run plays nothing");
 
+        // asset.import and asset.check (roadmap 2E): what is answered without Studio.
+        let fixture = "/../../fixtures/glb/nested_parents.glb";
+        let fixture = env!("CARGO_MANIFEST_DIR").to_string() + fixture;
+        std::fs::copy(fixture, folder.join("prop.glb")).unwrap();
+        let mut import = Case::new("asset.import", json!({ "file": "prop.glb" }));
+        import.dry_run = true;
+        let got = sides.compare(&import, true, "dry run", c).await;
+        assert_eq!(got["output"]["result"], "planned", "{got}");
+        import.input = json!({ "file": "gone.glb" });
+        let got = sides.compare(&import, true, "no such file", c).await;
+        assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
+        let check = Case::new("asset.check", json!({ "file": "gone.glb" }));
+        let got = sides.compare(&check, false, "no such file", c).await;
+        assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
+
         // describe_operation against `op describe --json` and `op run daemon.operations`.
         let listing = env.cli(&["op", "run", "daemon.operations", "--json"]);
         assert_eq!(listing.code, 0, "{listing:?}");

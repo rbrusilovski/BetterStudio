@@ -15,6 +15,8 @@ betterstudio-adapter-studio = { path = "../adapters/studio" }
 # `knowledge.lookup` reads this computer's snapshot with it. The daemon never calls the part that
 # downloads one (decision 0006 rule 8).
 betterstudio-knowledge = { path = "../knowledge" }
+# Reads the .glb files of asset.import and asset.check.
+betterstudio-model-file = { path = "../toolkit/model-file" }
 betterstudio-protocol = { path = "../sdk/protocol" }
 # Runs the programs tools need, under their limits.
 betterstudio-toolkit = { path = "../toolkit" }
@@ -58,6 +60,8 @@ betterstudio-sdk = { path = "../sdk" }
 # Test-only: holds the evidence store's write lock from another connection, to check what the
 # dispatcher does with a busy store (decision 0012 rule 7). The same pinned crate the store uses.
 rusqlite.workspace = true
+# Runs the import templates against the adapter's `mock_studio.luau`.
+mlua.workspace = true
 tempfile.workspace = true
 
 # Test-only, built only with the test-support feature: the fake Studio MCP server, built from the

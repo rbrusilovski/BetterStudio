@@ -79,6 +79,9 @@
 //!   `place=<name>` (the open file's name, instead of the recorded copy's), `marker=<text>` (what
 //!   `Workspace.BetterStudioFixture` holds), `cloud` (the place is stored on Roblox) and
 //!   `playtest=<what>`, `start_ms=<n>` and `stop_ms=<n>` (see "Playtests" below).
+//!   For roadmap 2E, `relay=<port>` sends every import template to the stand-in for Studio itself
+//!   that the test runs on that port (`mock_studio.rs`), which really runs it, and logs `luau
+//!   import`. That side also says whether the answer is given, never comes, or the fake exits.
 //! - `--log <file>`: appends one line per received request (`initialize`, `tools/list`,
 //!   `tools/call <tool>`, and `luau set_properties` for the write template), plus `started` and
 //!   `pid <n>` when the process starts, so tests can count them across restarts and check that
@@ -290,6 +293,17 @@ fn main() {
     if fake.scenario == "ignore_stdin_close" {
         std::thread::sleep(std::time::Duration::from_secs(60));
     }
+}
+
+/// Has `mock_studio.rs` run `code`, and gives what it says to do.
+fn relay(port: u16, studio_id: &str, code: &str) -> Value {
+    let mut there = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the test's Studio");
+    let mut asked = json!({ "studio_id": studio_id, "code": code }).to_string();
+    asked.push('\n');
+    there.write_all(asked.as_bytes()).unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(there).read_line(&mut line).unwrap();
+    serde_json::from_str(&line).expect("the test's Studio answers")
 }
 
 /// What the fake handles, one at a time, in the order it comes.
@@ -1054,6 +1068,23 @@ impl Fake {
                 }
                 _ => {}
             }
+        }
+        if let Some(port) = self.options.relay
+            && tool == "execute_luau"
+            && let Some(code) = args["code"].as_str()
+            && code.starts_with("-- betterstudio:import_")
+        {
+            self.log("luau import");
+            let answer = relay(port, args["studio_id"].as_str().unwrap_or(""), code);
+            match answer["then"].as_str() {
+                Some("answer") => {
+                    let is_error = answer["is_error"] == true;
+                    self.text_result(id, is_error, answer["text"].as_str().unwrap());
+                }
+                Some("silence") => {}
+                _ => return false,
+            }
+            return true;
         }
         let is_tests = tool == "execute_luau"
             && args["code"]
@@ -1843,6 +1874,8 @@ impl Fake {
 /// header).
 #[derive(Default)]
 struct Options {
+    /// `relay=<port>`: where the import templates are really run (`mock_studio.rs`).
+    relay: Option<u16>,
     delay: Option<std::time::Duration>,
     never: bool,
     studio_edits: Vec<String>,
@@ -2034,6 +2067,8 @@ impl Options {
                 options.place = Some(name.to_string());
             } else if let Some(text) = part.strip_prefix("marker=") {
                 options.marker = Some(text.to_string());
+            } else if let Some(port) = part.strip_prefix("relay=") {
+                options.relay = Some(port.parse().expect("relay=<port>"));
             } else if part == "cloud" {
                 options.cloud = true;
             } else if let Some(ms) = part.strip_prefix("start_ms=") {
