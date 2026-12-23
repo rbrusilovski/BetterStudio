@@ -107,4 +107,4 @@ The draft PR is opened early, after worker-1.2a's review (see [`../boss/BOSS.md`
 
 **Status:** [x]
 
-**Notes:** Rik accepted 0006 on 2026-12-14. Rik merged [PR #13](https://github.com/rbrusilovski/BetterStudio/pull/13) on 2026-12-14 (f0281a1). No handoff note to Tay is recorded, so that line stays open.
+**Notes:** Rik accepted 0006 on 2026-12-14. Rik merged [PR #13](https://github.com/rbrusilovski/BetterStudio/pull/13) on 2026-12-14 (f0281a1). Neither a handoff note to Tay nor a final check of the status board's evidence is recorded, so those lines stay open.

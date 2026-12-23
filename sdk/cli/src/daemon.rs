@@ -169,7 +169,8 @@ where
             .unwrap_or(Err(ClientError::Timeout));
         match answer {
             Ok(value) => {
-                // Another daemon may have answered while ours found the address held and exited.
+                // Another daemon may have answered while ours found the address held and exited. If
+                // ours hasn't exited yet, it still counts as the one that answered.
                 let ours = retry_at.is_none() && matches!(child.try_wait(), Ok(None));
                 return Ok((value, ours.then(|| child.id())));
             }
@@ -182,7 +183,8 @@ where
                 return Err(Failure::Front(start_failed(
                     &format!(
                         "another daemon holds the address, but didn't answer or stop within {} \
-                         seconds (its own last lines are further up in {LOG_FILE})",
+                         seconds (if betterstudio started it, its own last lines are further up in \
+                         {LOG_FILE})",
                         HELD_TIMEOUT.as_secs()
                     ),
                     &log,

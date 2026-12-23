@@ -54,7 +54,7 @@
 
 **Status:** [x]
 
-**Notes:** PR 18 was marked ready on 2026-12-20. Every check passed at the merged head 5c60f68.
+**Notes:** PR 18 was marked ready on 2026-12-20. Every check passed at the merged head 5c60f68. Neither a PASS for checklist item 12 nor the sheet update is recorded here, so those lines stay open.
 
 ---
 
