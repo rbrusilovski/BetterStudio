@@ -1,7 +1,10 @@
-//! Images: found, recognised and measured, but not decoded.
+//! Images: found, recognised and measured. Their pixels are decoded only when asked for
+//! ([`Image::pixels`]).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::io::Cursor;
 use std::sync::Arc;
 
 use crate::MAX_IMAGE_SIDE;
@@ -89,6 +92,37 @@ pub(crate) fn read_all(
     Ok((images, places))
 }
 
+impl Image {
+    /// Its pixels, row by row from the top left: red, green, blue and alpha, one byte each, as the
+    /// file has them (sRGB for a color map). `Err` says why it can't be decoded.
+    ///
+    /// The size was checked when the file was read, and a picture that claims another one here is
+    /// refused before any room is made for it. What a PNG holds beside its picture, such as a color
+    /// profile, isn't unpacked: a small file could make it as large as it likes.
+    pub fn pixels(&self) -> Result<Vec<u8>, String> {
+        let format = match self.format {
+            ImageFormat::Png => image::ImageFormat::Png,
+            ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+        };
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(self.width);
+        limits.max_image_height = Some(self.height);
+        // Enough for the largest picture Studio takes in the widest format, and to spare.
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        let data = match self.format {
+            ImageFormat::Png => Cow::Owned(only_the_picture(&self.data)),
+            ImageFormat::Jpeg => Cow::Borrowed(&self.data[..]),
+        };
+        let mut reader = image::ImageReader::with_format(Cursor::new(&data[..]), format);
+        reader.limits(limits);
+        let picture = reader.decode().map_err(|err| err.to_string())?.into_rgba8();
+        if picture.dimensions() != (self.width, self.height) {
+            return Err("its size isn't the one its header gives".into());
+        }
+        Ok(picture.into_raw())
+    }
+}
+
 fn recognise(bytes: &[u8]) -> Option<Picture> {
     let (format, (width, height)) = png(bytes)
         .map(|size| (ImageFormat::Png, size))
@@ -128,6 +162,25 @@ fn png(bytes: &[u8]) -> Option<(u32, u32)> {
         }
         rest = &rest[end + 4..];
     }
+}
+
+/// A PNG with only the chunks its pixels are made from: the critical ones, which PNG marks with a
+/// capital first letter, and `tRNS`. From the first one that isn't whole, the rest is kept as it is.
+fn only_the_picture(bytes: &[u8]) -> Vec<u8> {
+    let (start, mut rest) = bytes.split_at(bytes.len().min(8));
+    let mut kept = start.to_vec();
+    while let Some(length) = rest.first_chunk::<4>() {
+        let whole = usize::try_from(u32::from_be_bytes(*length))
+            .ok()
+            .and_then(|length| rest.split_at_checked(length.checked_add(12)?));
+        let Some((chunk, after)) = whole else { break };
+        if chunk[4].is_ascii_uppercase() || &chunk[4..8] == b"tRNS" {
+            kept.extend(chunk);
+        }
+        rest = after;
+    }
+    kept.extend(rest);
+    kept
 }
 
 /// The checksum PNG uses.
@@ -190,5 +243,38 @@ fn jpeg(bytes: &[u8]) -> Option<(u32, u32)> {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let length = (body.len() as u32).to_be_bytes();
+        let checked = [kind, body].concat();
+        [&length[..], &checked, &crc32(&checked).to_be_bytes()].concat()
+    }
+
+    /// A color profile of a few hundred bytes can unpack to hundreds of megabytes.
+    #[test]
+    fn a_png_is_decoded_without_what_isnt_its_picture() {
+        let start = b"\x89PNG\r\n\x1a\n".to_vec();
+        let with = |kinds: &[&[u8; 4]]| {
+            let chunks = kinds.iter().map(|kind| chunk(kind, b"body"));
+            [start.clone(), chunks.flatten().collect()].concat()
+        };
+        let all = with(&[
+            b"IHDR", b"iCCP", b"PLTE", b"tRNS", b"zTXt", b"IDAT", b"iTXt", b"IDAT", b"IEND",
+        ]);
+        let picture = with(&[b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IDAT", b"IEND"]);
+        assert_eq!(only_the_picture(&all), picture);
+        assert_eq!(only_the_picture(&picture), picture);
+        // One that isn't whole is left to the decoder to refuse.
+        for end in 0..all.len() {
+            assert!(only_the_picture(&all[..end]).len() <= end);
+        }
+        let cut = [&picture[..], b"\xff\xff\xff\xffIDAT"].concat();
+        assert_eq!(only_the_picture(&cut), cut);
     }
 }

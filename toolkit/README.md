@@ -22,9 +22,15 @@ betterstudio tool describe <name>
 betterstudio tool run <name> --input '{...}' --json
 ```
 
-Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. The text of `tools` has only the first sentence of each tool's `description`, and says once for all of them what they change, take and need: **make that first sentence say what the tool is for.** It also says that none costs money, so change that (`sdk/cli/src/mcp/tools.rs`) with the first tool that does. Both ways ask the same daemon and get the same answer.
+Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. The text of `tools` has only the first sentence of each tool's `description`, and says once for all of them what they change, take and need: **make that first sentence say what the tool is for.** It also says that none costs money, so change that (`sdk/cli/src/mcp/tools.rs`) with the first tool that does. Both ways ask the same daemon and get the same answer. A tool that changes something needs `--write`, and over MCP it is in the family for what it changes, such as `scene_change`, so that `tools` stays read-only.
 
 ## The tools
+
+### `asset.import` and `asset.check`
+
+`asset.import` builds a `.glb` file from the project as a new model in the open test place, in Studio only, and reads it back ([decision 0018](../docs/decisions/0018-local-model-build.md)). It uploads nothing. Studio keeps the names, places and sizes when the place is saved, but not the meshes and pictures. It needs `--write`.
+
+`asset.check` reads that model again and compares it with the file. It changes nothing.
 
 ### `studio.capture`
 
@@ -100,7 +106,7 @@ It is in the operation's descriptor (`sdk/schemas/operation-descriptor.schema.js
 |---|---|
 | `name`, `version` | The version goes up whenever the same input could give another answer: a changed input or output, but also a changed measurement or a fixed mistake. Skills name the version they were made for |
 | `input_schema`, `output_schema` | What it takes and returns |
-| `side_effects`, `required_access` | `read_only` for every tool so far |
+| `side_effects`, `required_access` | `read_only` and `read_only` access, or `changes_project` and `read_write` for one that changes something (`asset.import`) |
 | `tool.needs` | What has to be there, such as `studio`: a name and what it is for |
 | `tool.changes` | What a run can leave behind: a name and what it means. Every tool has `saved_answers` |
 | `tool.limits` | `time_seconds`, `file_bytes` (the largest file it reads, if it reads any), `answer_bytes` |
@@ -124,9 +130,9 @@ A program can tell without reading a message. The answer has one of two shapes, 
 | Refused: it can't be done as asked, or not here or now | `failed` or none | `invalid_request`, `path_outside_project`, `permission_denied`, `approval_required`, `capability_unavailable`, `unknown_operation`, `unsupported_version` | 2, 5 or 7 |
 | Not known: the answer never came, for example because the daemon died | `failed` or none | anything else, such as `not_connected`, or `internal` without a status | 3, or another |
 
-A run whose ending isn't known was **not** refused: it may have been under way. A tool changes nothing in the project or the place, so it can be run again. A code this table doesn't name belongs in that last row, never with the refusals. A refusal, in either shape, comes back the same until something is corrected or changes. MCP itself answers a call that names no such tool or leaves out `operation` with a protocol error, which is a refusal too.
+A run whose ending isn't known was **not** refused: it may have been under way. A read-only tool can simply be run again. After one that changes something, such as `asset.import`, first read what is really there, with `asset.check`. A code this table doesn't name belongs in that last row, never with the refusals. A refusal, in either shape, comes back the same until something is corrected or changes. MCP itself answers a call that names no such tool or leaves out `operation` with a protocol error, which is a refusal too.
 
-A refusal of one input field names it in the message and in `details.field`. Other refusals have no `details.field`: a program that isn't installed (`program_missing`), or eight tools already running (`too_many_runs`, with `retriable: true`).
+A refusal of one input field names it in the message and in `details.field`. Other refusals have no `details.field`: a program that isn't installed (`program_missing`), or eight tools already running (`too_many_runs`, with `retriable: true`). A tool that waits for its turn in a Studio counts as one of the eight, so eight waiting imports hold up every other tool until one ends or is cancelled.
 
 A result with `cancelled` says `envelope_version` 2, and every other one 1 ([decision 0017](../docs/decisions/0017-cancelling-a-tool.md)).
 
@@ -139,6 +145,8 @@ A result with `cancelled` says `envelope_version` 2, and every other one 1 ([dec
 | Daemon channel | `{"type": "cancel"}` (`sdk/schemas/channel-cancel.schema.json`) on the request's connection | None: the caller knows how long it has waited |
 
 A client that goes away cancels its run too, and `daemon stop` cancels every run. One agent's cancel never touches another's run. A cancel that comes when the tool has just finished changes nothing: the result says `succeeded`.
+
+`asset.import` can be cancelled until it starts to send the call that adds its model, and `cancelled` means that nothing was added. After that it goes on to its end, at most 125 s after it started, and the result says what is in the place, or that nobody can tell (`unknown`). `daemon stop` then gives it 10 s; after that its client gets no result ([decision 0017](../docs/decisions/0017-cancelling-a-tool.md) rules 4, 6 and 7; the amendment that says so still waits for Rik to confirm it). An MCP client that cancelled hears nothing, so run `asset.check` before importing again.
 
 Only tools can be cancelled. Any other operation runs to its end, because it may be changing something. One that waits behind a cancelled tool still runs if its client can be answered. If the client's whole connection has closed, it is dropped without running, so a change that waited is not made. When an MCP client closes stdin, the server still does the calls that get their turn within about 5 s. While a tool runs, at most 1,000 more requests or 16 MiB may wait on its connection. A client that sends more has its tools cancelled and its connection closed. Progress says how long the run has taken and how long it may, not how much is done.
 
@@ -155,6 +163,8 @@ The limit is on the result, as `--json` prints it. An MCP result carries it twic
 
 1. In `core/src/tools/`, write a type that implements `Tool`: `info` (the table above), `run`, and `files` and `check` if it needs them. `test_tool.rs` there is a small example.
 2. Add it with `registry.add_tool(...)` in `registry()` in `core/src/daemon.rs`. Both front doors list it by themselves.
+
+That is for a tool that only reads. One that changes something is a `Handler` whose descriptor carries `ToolInfo::facts()`, so that it settles its own lost answers and decides until when it can be cancelled. It takes one of the eight runs itself (`Registry::runs`), and calls `ctx.sends_change()` right before it sends its change. Until then a run that is late after a cancel or its time limit is answered for, and `sends_change` then fails, so that the change is never sent. From then on its own answer is waited for. See `core/src/ops/asset.rs`.
 
 The rest is done for it: the input is checked against the schema the tool publishes, at every depth; the files `files` names are checked (inside the project after links are followed, in scope, not too big); its time is limited; at most eight tools run at once; and a big answer is saved. A tool that describes itself wrongly (a name that isn't snake_case or is given twice, an input type that would let an unknown field pass or that contains itself) stops the daemon from starting, so any test finds it.
 

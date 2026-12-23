@@ -603,6 +603,8 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
         assert_eq!(
             names,
             [
+                "asset.check",
+                "asset.import",
                 "daemon.operations",
                 "daemon.shutdown",
                 "daemon.status",
@@ -637,10 +639,10 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
                 descriptor.name
             );
         }
-        // Each schema is the registry's own for that operation, unchanged (0006 rule 9). Tools are
-        // added by the daemon; what they say is checked where they are tested.
+        // Each schema is the registry's own for that operation, unchanged (0006 rule 9). What the
+        // daemon adds is checked where it is tested.
         let (tools, builtin): (Vec<_>, Vec<_>) =
-            list.operations.into_iter().partition(|d| d.tool.is_some());
+            (list.operations.into_iter()).partition(|d| added.contains(&d.name.as_str()));
         assert_eq!(builtin, expected);
         let tools: Vec<&str> = tools.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(tools, added);

@@ -22,7 +22,7 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 | `knowledge status`, `knowledge leaks` | read-only: this computer's copy of the accepted Roblox docs, and whether text from it got into a repository ([`knowledge/`](../../knowledge/README.md)) | never |
 | `daemon status` | read-only | never |
 | `op list`, `op describe <name>` | read-only | never |
-| `tool list`, `tool describe <name>`, `tool run <name>` | read-only: the same as `op`, for tools only (every tool is read-only so far) | never |
+| `tool list`, `tool describe <name>`, `tool run <name>` | the same as `op`, for tools only; `tool run` changes something only with `--write` (`asset.import`) | never |
 | `skills check <folder>` | read-only | never |
 | `op run <name>` | read-only; changing with `--write` (a `daemon.*` operation only if read-only: stop the daemon with `daemon stop`) | never |
 | `connect` | changing: may write `.betterstudio/` (only with `--init` or a yes) | if none is running |
@@ -68,10 +68,10 @@ Its tools, built from `daemon.operations` when the session opens:
 | `project` | `daemon.status`, `project.info`, `sync.status`, `sync.check`, `sync.read_script` | read-only |
 | `evidence` | `evidence.list`, `evidence.inspect` ([decision 0012](../../docs/decisions/0012-evidence-store.md) rule 14) | read-only |
 | `scene_read` | `studio.probe`, `studio.read` | read-only |
-| `scene_change` | `studio.set_properties` | not read-only, destructive, not idempotent |
+| `scene_change` | `studio.set_properties`, `asset.import`: builds a model file as a new local model in a test place ([decision 0018](../../docs/decisions/0018-local-model-build.md)) | not read-only, destructive, not idempotent |
 | `script_change` | `sync.write_script`: writes a script file in the project, then waits for the person's sync tool to carry it into Studio ([decision 0009](../../docs/decisions/0009-script-sync.md) rule 14) | not read-only, destructive, not idempotent |
 | `test_run` | `studio.run_tests`: runs a fixture copy's own unit tests in a playtest and stops it ([decision 0013](../../docs/decisions/0013-second-agent-client.md) rules 2–6) | not read-only, not destructive, not idempotent |
-| `tools` | every tool ([`toolkit/README.md`](../../toolkit/README.md)), with what it needs, what it can leave behind and its limits | read-only |
+| `tools` | every read-only tool ([`toolkit/README.md`](../../toolkit/README.md)), with what it needs, what it can leave behind and its limits | read-only |
 | `describe_operation` | any of the above: its full descriptor and schemas | read-only |
 
 Every tool is closed-world (`openWorldHint: false`). A family tool takes `{ "operation", "input", "expected_revision"?, "dry_run"?, "idempotency_key"? }`, but `test_run` (decision 0013 rule 5) and `tools` neither a revision nor a key; its description lists, per operation, the description, side effects, duration, access needed, whether Studio must be open and the cost, all from the operation's descriptor. `tools` has one line for each tool instead, the first sentence of its description, and says the rest once for all of them ([decision 0019](../../docs/decisions/0019-skill-package-and-lock.md) rule 11). A `studio_id` an operation requires, and `sync.check`'s, `sync.read_script`'s and `sync.write_script`'s optional one, is filled from `.betterstudio/studio.json` as the CLI fills it. The result's `structuredContent` is the same envelope `op run --json` prints, its text the CLI's summary, and `isError` is true exactly when the status is `failed`. An operation a family doesn't hold is a protocol error naming the ones it does.

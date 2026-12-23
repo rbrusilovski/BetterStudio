@@ -149,7 +149,13 @@ fn tools_are_listed_and_described_on_both_sides() {
     let list = list.json();
     let tools = list["operations"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|tool| &tool["name"]).collect();
-    let tools_only = ["rig.inspect", "studio.capture", "test.tool"];
+    let tools_only = [
+        "asset.check",
+        "asset.import",
+        "rig.inspect",
+        "studio.capture",
+        "test.tool",
+    ];
     assert_eq!(names, tools_only, "only the tools");
     assert!(env.cli(&["tool", "list"]).stdout.contains("test.tool v7"));
 
@@ -560,6 +566,51 @@ fn the_shipped_tools_are_on_both_sides() {
     });
 }
 
+/// `asset.import` changes the place, so `tool run` runs it only with `--write`, and an MCP client
+/// finds it among the changes, not among the tools that only read.
+#[test]
+fn a_tool_that_changes_something_needs_write_access() {
+    let env = Env::new();
+    let project = project(AccessLevel::ReadWrite);
+    let _daemon = Foreground::start(&env);
+    let folder = project.path().to_str().unwrap();
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/glb/nested_parents.glb"
+    );
+    std::fs::copy(fixture, project.path().join("prop.glb")).unwrap();
+    let input = json!({ "studio_id": "s", "file": "prop.glb" });
+    let typed = input.to_string();
+    let import = |more: &[&str]| {
+        let args = [
+            "tool",
+            "run",
+            "asset.import",
+            "--project",
+            folder,
+            "--dry-run",
+        ];
+        env.cli(&[&args[..], &["--input", &typed], more].concat())
+    };
+    let refused = import(&[]);
+    assert_eq!(refused.code, 5, "{refused:?}");
+    assert!(refused.stdout.contains("pass --write"), "{refused:?}");
+    let planned = import(&["--write"]);
+    assert_eq!(planned.code, 0, "{planned:?}");
+    assert!(planned.stdout.contains("planned"), "{planned:?}");
+    let unknown = env.cli(&["tool", "run", "mesh.none", "--project", folder]);
+    assert_eq!(unknown.code, 2, "{unknown:?}");
+
+    runtime().block_on(async {
+        let call = json!({ "operation": "asset.import", "input": input, "dry_run": true });
+        let mcp = env.mcp(project.path(), &[]).await;
+        let planned = structured(&mcp.call("scene_change", call.clone()).await);
+        assert_eq!(planned["output"]["result"], "planned", "{planned}");
+        assert!(mcp.try_call("tools", call).await.is_err());
+        mcp.close().await;
+    });
+}
+
 /// The daemon's death is the one ending it can't clean up after itself.
 #[test]
 fn a_killed_daemon_leaves_no_program_running() {
@@ -854,4 +905,63 @@ fn a_tool_that_waits_for_its_turn_says_so() {
     let start = "test.tool is still running after 5 s (it may take up to 60 s)";
     assert_eq!(said, format!("{start}, {seconds} s after it was asked for"));
     assert_eq!(mcp.next()["id"], 2);
+}
+
+/// `asset.import` is among the changes, and is a tool all the same: it can be cancelled from both
+/// front doors, and an MCP client that asks hears that it still runs (decision 0017).
+#[test]
+fn an_import_is_cancelled_from_both_front_doors() {
+    // Nothing gets past the list of open Studios.
+    let env = Env::with_scenario("normal,slow_reply_ms=20000");
+    let project = project(AccessLevel::ReadWrite);
+    let _daemon = Foreground::start(&env);
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/glb/nested_parents.glb"
+    );
+    std::fs::copy(fixture, project.path().join("prop.glb")).unwrap();
+    let input = json!({ "studio_id": "s", "file": "prop.glb" });
+
+    let mut mcp = RawMcp::start(&env, project.path());
+    let call = json!({
+        "name": "scene_change",
+        "arguments": { "operation": "asset.import", "input": input },
+        "_meta": { "progressToken": "p-3" },
+    });
+    mcp.request(1, "tools/call", call);
+    let said = mcp.next()["params"]["message"].to_string();
+    assert!(said.contains("asset.import is still running"), "{said}");
+    let cancelled = Instant::now();
+    mcp.notify("notifications/cancelled", json!({ "requestId": 1 }));
+    let info = json!({ "name": "project", "arguments": { "operation": "project.info" } });
+    mcp.request(2, "tools/call", info);
+    assert_eq!(mcp.next()["id"], 2, "the first gets no answer");
+    assert!(cancelled.elapsed() < GONE_WITHIN, "{cancelled:?}");
+
+    #[cfg(unix)]
+    {
+        let folder = project.path().to_str().unwrap();
+        let typed = input.to_string();
+        let args = ["tool", "run", "asset.import", "--write", "--json"];
+        let more = ["--project", folder, "--input", &typed];
+        let mut going = env.start(&[&args[..], &more].concat());
+        assert_eq!(env.wait_sessions(2), 2);
+        std::thread::sleep(Duration::from_millis(500));
+        going.ctrl_c();
+        let run = going.end();
+        assert_eq!(run.code, 1, "{run:?}");
+        assert_eq!(ending(&run.json()), "cancelled", "{run:?}");
+
+        // Leaving without the answer is no answer: it may have been added.
+        let mut going = env.start(&[&args[..], &more].concat());
+        assert_eq!(env.wait_sessions(2), 2);
+        std::thread::sleep(Duration::from_millis(500));
+        going.ctrl_c();
+        going.ctrl_c();
+        let run = going.end();
+        if ending(&run.json()) != "cancelled" {
+            assert_eq!(run.code, 4, "{run:?}");
+            assert!(run.stdout.contains("asset.check"), "{run:?}");
+        }
+    }
 }
