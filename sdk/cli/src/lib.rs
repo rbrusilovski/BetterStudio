@@ -35,6 +35,10 @@ use crate::output::Output;
 
 /// Parses the command line, runs the command and returns its exit code (decision 0008 rule 6).
 pub fn main() -> ExitCode {
+    // The daemon starts its own program again to read files with.
+    if let Some(code) = betterstudio_core::tools::read_if_asked() {
+        return code;
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(err) => return usage_error(&err),

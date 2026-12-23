@@ -176,16 +176,21 @@ pub struct Script {
     folder: TempDir,
 }
 
-/// Prepares to run `script`, which reads what it is asked from `request.json` beside it
-/// ([`Script::ask`]) and writes `result.json` there.
-pub fn script(script: &str) -> io::Result<Script> {
+/// A new folder that nobody else may read, for copies of a person's files. It goes when it is dropped.
+/// On Windows and macOS its place, the person's own temporary folder, sees to it that it is private.
+/// On Linux that folder is everyone's.
+pub fn private_folder() -> io::Result<TempDir> {
     let mut folder = tempfile::Builder::new();
     folder.prefix("betterstudio-");
-    // Nobody else may read the copies in it. On Windows and macOS its place, the person's own
-    // temporary folder, sees to that. On Linux that folder is everyone's.
     #[cfg(unix)]
     folder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
-    let folder = folder.tempdir()?;
+    folder.tempdir()
+}
+
+/// Prepares to run `script`, which reads what it is asked from `request.json` beside it
+/// ([`Script::ask`]) and writes `result.json` there ([`result`]).
+pub fn script(script: &str) -> io::Result<Script> {
+    let folder = private_folder()?;
     fs::write(folder.path().join("script.py"), script)?;
     fs::create_dir(folder.path().join("temp"))?;
     Ok(Script { folder })
@@ -222,16 +227,24 @@ impl Script {
         }
         command
     }
+}
 
-    /// What the script found, once it has run. An error if there is none, it is over `most` bytes
-    /// ([`io::ErrorKind::FileTooLarge`]), or it isn't JSON.
-    pub fn result<T: serde::de::DeserializeOwned>(&self, most: u64) -> io::Result<T> {
-        let file = self.folder.path().join("result.json");
-        if fs::metadata(&file)?.len() > most {
-            return Err(io::ErrorKind::FileTooLarge.into());
-        }
-        Ok(serde_json::from_slice(&fs::read(file)?)?)
+/// What the script that ran in `folder` found. An error if there is nothing, it is over `most` bytes
+/// ([`io::ErrorKind::FileTooLarge`]), or it isn't JSON.
+pub fn result<T: serde::de::DeserializeOwned>(folder: &Path, most: u64) -> io::Result<T> {
+    read_json(&folder.join("result.json"), most)
+}
+
+/// The names of all objects in the scene the script was asked about, if it came that far.
+pub fn names(folder: &Path, most: u64) -> io::Result<Vec<String>> {
+    read_json(&folder.join("names.json"), most)
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(file: &Path, most: u64) -> io::Result<T> {
+    if fs::metadata(file)?.len() > most {
+        return Err(io::ErrorKind::FileTooLarge.into());
     }
+    Ok(serde_json::from_slice(&fs::read(file)?)?)
 }
 
 #[cfg(test)]
@@ -320,11 +333,10 @@ mod tests {
         assert!(at("--factory-startup").is_some() && at("--background").is_some());
         assert!(!args.iter().any(|arg| arg.ends_with(".blend")), "{args:?}");
 
-        assert!(script.result::<Value>(100).is_err(), "nothing yet");
-        let result = folder.join("result.json");
-        fs::write(&result, "[1]").unwrap();
-        assert_eq!(script.result::<Value>(3).unwrap(), json!([1]));
-        let too_big = script.result::<Value>(2).unwrap_err();
+        assert!(result::<Value>(&folder, 100).is_err(), "nothing yet");
+        fs::write(folder.join("result.json"), "[1]").unwrap();
+        assert_eq!(result::<Value>(&folder, 3).unwrap(), json!([1]));
+        let too_big = result::<Value>(&folder, 2).unwrap_err();
         assert_eq!(too_big.kind(), io::ErrorKind::FileTooLarge);
         drop(script);
         assert!(!folder.exists());

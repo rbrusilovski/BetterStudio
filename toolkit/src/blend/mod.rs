@@ -17,6 +17,7 @@
 mod clean;
 mod dna;
 mod facts;
+mod formula;
 #[cfg(feature = "test-support")]
 pub mod made;
 mod mesh;
@@ -62,8 +63,6 @@ pub enum BlendError {
     Damaged(&'static str),
     /// It is too large once it is unpacked.
     TooLarge,
-    /// The caller's clock said to stop.
-    TimeIsUp,
     /// It, or the copy, couldn't be read or written.
     Io(io::Error),
 }
@@ -75,7 +74,6 @@ impl fmt::Display for BlendError {
             Self::Newer(version) => write!(f, "it was saved by Blender {version}"),
             Self::Unsupported(what) | Self::Damaged(what) => write!(f, "{what}"),
             Self::TooLarge => write!(f, "it is too large once it is unpacked"),
-            Self::TimeIsUp => write!(f, "time is up"),
             Self::Io(err) => write!(f, "{err}"),
         }
     }
@@ -89,14 +87,10 @@ impl From<io::Error> for BlendError {
 
 type Result<T> = std::result::Result<T, BlendError>;
 
-/// Says whether there is time left. It is asked often.
-pub type Clock<'a> = &'a dyn Fn() -> bool;
-
 /// A `.blend` file, checked as far as its blocks and its description of itself.
-pub struct Blend<'c> {
+pub struct Blend {
     /// The unpacked file.
     plain: File,
-    clock: Clock<'c>,
     /// The bytes before the first block.
     header: Vec<u8>,
     /// Which of the two layouts of a block's header it has.
@@ -137,10 +131,10 @@ struct Item {
     library: Option<usize>,
 }
 
-impl<'c> Blend<'c> {
+impl Blend {
     /// Reads the file at `path`, and unpacks it into the new file `plain` if it is compressed.
     /// `newest` is the version of the Blender that is to open the copy.
-    pub fn open(path: &Path, plain: &Path, newest: (u32, u32), clock: Clock<'c>) -> Result<Self> {
+    pub fn open(path: &Path, plain: &Path, newest: (u32, u32)) -> Result<Self> {
         let mut file = BufReader::new(File::open(path)?);
         let start = file.fill_buf()?;
         let zstd = start.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]);
@@ -148,20 +142,20 @@ impl<'c> Blend<'c> {
         let plain = if zstd || gzip {
             let mut into = File::create_new(plain)?;
             if zstd {
-                unpack_zstd(&mut file, &mut into, clock)?;
+                unpack_zstd(&mut file, &mut into)?;
             } else {
                 let mut unpacked = flate2::bufread::MultiGzDecoder::new(file);
-                unpack(&mut unpacked, &mut into, 0, clock)?;
+                unpack(&mut unpacked, &mut into, 0)?;
             }
             drop(into);
             File::open(plain)?
         } else {
             file.into_inner()
         };
-        Self::read(plain, newest, clock)
+        Self::read(plain, newest)
     }
 
-    fn read(plain: File, newest: (u32, u32), clock: Clock<'c>) -> Result<Self> {
+    fn read(plain: File, newest: (u32, u32)) -> Result<Self> {
         let total = plain.metadata()?.len();
         if total > MOST_BYTES {
             return Err(BlendError::TooLarge);
@@ -173,7 +167,7 @@ impl<'c> Blend<'c> {
         let (length, wide, saved_by) = read_header(&start, newest)?;
         let header = start[..length].to_vec();
         reader.seek(SeekFrom::Start(length as u64))?;
-        let blocks = read_blocks(&mut reader, length as u64, total, wide, clock)?;
+        let blocks = read_blocks(&mut reader, length as u64, total, wide)?;
         drop(reader);
 
         let mut descriptions = blocks.iter().filter(|block| block.code == *b"DNA1");
@@ -183,7 +177,6 @@ impl<'c> Blend<'c> {
         let dna = Dna::read(&load(&plain, described)?)?;
         let mut blend = Self {
             plain,
-            clock,
             header,
             wide,
             saved_by,
@@ -201,7 +194,6 @@ impl<'c> Blend<'c> {
         let mut by_address = HashMap::new();
         let mut libraries = Vec::new();
         for (n, block) in self.blocks.iter().enumerate() {
-            self.check_time()?;
             if block.code == *b"DATA" {
                 if let Some(item) = items.last_mut()
                     && item.end == n
@@ -264,21 +256,25 @@ impl<'c> Blend<'c> {
         Ok(())
     }
 
-    fn check_time(&self) -> Result<()> {
-        if (self.clock)() {
-            Ok(())
-        } else {
-            Err(BlendError::TimeIsUp)
-        }
-    }
-
     fn load(&self, block: usize) -> Result<Vec<u8>> {
         self.load_of(&self.blocks[block])
     }
 
     fn load_of(&self, block: &Block) -> Result<Vec<u8>> {
-        self.check_time()?;
         load(&self.plain, block)
+    }
+
+    /// Reads only the first struct in a block, which can hold many or be far longer.
+    fn load_one(&self, block: usize) -> Result<Vec<u8>> {
+        let block = &self.blocks[block];
+        let size = self.dna.structs.get(block.structure).map_or(0, |s| s.size);
+        load(
+            &self.plain,
+            &Block {
+                bytes: block.bytes.min(size as u64),
+                ..*block
+            },
+        )
     }
 
     /// Looks at the first struct in a block.
@@ -325,7 +321,7 @@ impl<'c> Blend<'c> {
             if self.blocks[at].structure != structure {
                 return Err(clean::TWO_KINDS);
             }
-            let bytes = self.load(at)?;
+            let bytes = self.load_one(at)?;
             next = self.view(&self.blocks[at], &bytes)?.pointer("next");
             found.push((at, bytes));
         }
@@ -393,7 +389,6 @@ impl<'c> Blend<'c> {
         from.seek(SeekFrom::Start(offset))?;
         let mut left = bytes;
         while left > 0 {
-            self.check_time()?;
             let part = left.min(8 * 1024 * 1024);
             if io::copy(&mut from.take(part), into)? != part {
                 return Err(BlendError::Damaged("it is cut short"));
@@ -435,7 +430,7 @@ impl<'c> Blend<'c> {
     }
 }
 
-impl fmt::Debug for Blend<'_> {
+impl fmt::Debug for Blend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Blend")
             .field("blocks", &self.blocks.len())
@@ -532,15 +527,11 @@ fn read_blocks(
     start: u64,
     total: u64,
     wide: bool,
-    clock: Clock<'_>,
 ) -> Result<Vec<Block>> {
     let cut_short = || BlendError::Damaged("it is cut short");
     let mut at = start;
     let mut blocks = Vec::new();
     loop {
-        if blocks.len() % 1024 == 0 && !clock() {
-            return Err(BlendError::TimeIsUp);
-        }
         let mut header = [0; 32];
         let header = &mut header[..if wide { 32 } else { 24 }];
         if total - at < header.len() as u64 {
@@ -593,13 +584,10 @@ fn load(mut plain: &File, block: &Block) -> Result<Vec<u8>> {
 }
 
 /// Copies what `from` unpacks to. `already` bytes were written before.
-fn unpack(from: &mut impl Read, into: &mut File, already: u64, clock: Clock<'_>) -> Result<u64> {
+fn unpack(from: &mut impl Read, into: &mut File, already: u64) -> Result<u64> {
     let mut buffer = vec![0; 256 * 1024];
     let mut written = already;
     loop {
-        if !clock() {
-            return Err(BlendError::TimeIsUp);
-        }
         let read = match from.read(&mut buffer) {
             Ok(0) => return Ok(written),
             Ok(read) => read,
@@ -613,7 +601,7 @@ fn unpack(from: &mut impl Read, into: &mut File, already: u64, clock: Clock<'_>)
     }
 }
 
-fn unpack_zstd(from: &mut BufReader<File>, into: &mut File, clock: Clock<'_>) -> Result<()> {
+fn unpack_zstd(from: &mut BufReader<File>, into: &mut File) -> Result<()> {
     use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
     use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 
@@ -623,7 +611,7 @@ fn unpack_zstd(from: &mut BufReader<File>, into: &mut File, clock: Clock<'_>) ->
     while !from.fill_buf()?.is_empty() {
         let skip = match StreamingDecoder::new_with_decoder(&mut *from, &mut decoder) {
             Ok(mut frame) => {
-                written = unpack(&mut frame, into, written, clock)?;
+                written = unpack(&mut frame, into, written)?;
                 continue;
             }
             Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {

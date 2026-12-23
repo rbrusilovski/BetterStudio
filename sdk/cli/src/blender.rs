@@ -70,6 +70,7 @@ fn ask_version(program: &str) -> Result<Version, FrontDoorError> {
     let limits = Limits {
         ends: Instant::now() + VERSION_WAIT,
         stdout_bytes: 1024 * 1024,
+        memory_bytes: Some(betterstudio_core::tools::PROGRAM_MEMORY),
     };
     let ran = process::run(version(program.as_ref()), limits)
         .map_err(|err| FrontDoorError::invalid(format!("it couldn't be started: {err}")))?;

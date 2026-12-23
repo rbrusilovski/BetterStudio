@@ -1,9 +1,10 @@
 //! Hands a `.blend` file, and those it links to, to Blender as clean copies in a private folder
-//! ([`betterstudio_toolkit::blend`] says why). Every path in a file is checked here before anything
-//! looks at where it leads.
+//! ([`betterstudio_toolkit::blend`] says why). This is the [reader](super::reader)'s side. Every path
+//! in a file is checked by the daemon before anything looks at where it leads.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use betterstudio_protocol::text::one_line;
@@ -12,40 +13,80 @@ use betterstudio_toolkit::blend::{
     Blend, BlendError, Facts, ImageFacts, ItemRef, MaterialFacts, NEWEST_KNOWN, ObjectFacts, Part,
     Side, TreeFacts,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::blender::Found;
-use super::reuse::{self, Seen, Source};
-use super::{ToolRun, failure};
+use super::failure;
+use super::reader::no_private_copy;
 
 /// The most libraries one file may bring with it.
 const MOST_LIBRARIES: usize = 1000;
-/// The most bytes all the copies together may take on the disk.
-const MOST_COPIED: u64 = 4 * 1024 * 1024 * 1024;
+/// The most bytes all the copies together may take on the disk: those the daemon makes, and those
+/// that are made here.
+pub(super) const MOST_COPIED: u64 = 4 * 1024 * 1024 * 1024;
 
 /// What something in one of the files is known by: the number of the copy it is in, and its name.
 /// What was packed into a file thing by thing counts as a copy of its own.
 pub(super) type Key = (usize, Vec<u8>);
 
+/// What is to be handed over.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Hand {
+    /// The files the daemon looked at. The first is the one that was asked about.
+    pub given: Vec<Given>,
+    /// The folder for the clean copies.
+    pub into: PathBuf,
+    /// The Blender that is to open them: its major and minor version, and its whole name.
+    pub blender: (u32, u32),
+    pub blender_name: String,
+}
+
+/// A file the daemon looked at.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Given {
+    /// Where it is, whole.
+    pub path: String,
+    /// Whether it is there. Then a copy is in the reader's folder, named after its place in the list.
+    pub is_there: bool,
+}
+
+/// The name of the copy of a [`Given`] file.
+pub(super) fn given_name(at: usize) -> String {
+    format!("{at}.given")
+}
+
+/// A file that has to be looked at first.
+#[derive(Debug, Serialize, Deserialize)]
+pub(super) struct Wanted {
+    pub path: String,
+    /// Its path as the file that links to it has it.
+    pub filepath: String,
+}
+
 /// The files that were handed over. The first is the one that was asked about.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Handed {
     pub files: Vec<HandedFile>,
+    /// Why objects may be somewhere else in Blender than in its copy, for those that may.
+    doubts: Vec<(Key, String)>,
     /// Where each thing is: in which file, and at which place in its [`Facts`].
+    #[serde(skip)]
     objects: HashMap<Key, (usize, usize)>,
+    #[serde(skip)]
     materials: HashMap<Key, (usize, usize)>,
+    #[serde(skip)]
     groups: HashMap<Key, (usize, usize)>,
+    #[serde(skip)]
     images: HashMap<Key, (usize, usize)>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(super) struct HandedFile {
     /// Where it is, whole.
     path: String,
     /// Its path as the file that links to it has it. Empty for the first.
     pub filepath: String,
-    /// What was read there.
-    seen: Seen,
+    is_there: bool,
     /// Nothing looked for it: all that is used of it is in the file that links to it.
     pub is_inside: bool,
     facts: Facts,
@@ -60,52 +101,47 @@ enum Who<'a> {
 }
 
 impl Handed {
-    /// Makes the copies in `folder`, named after their numbers. `path` is the whole path of the file
-    /// that was asked about, as [`ProjectRoots::spelled`] gives it, and was checked.
-    ///
-    /// [`ProjectRoots::spelled`]: crate::paths::ProjectRoots::spelled
+    /// Makes the copies, named after their numbers. `folder` is the reader's own. If the daemon has to
+    /// look at more files first, gives those, and the copies are of no use yet.
     pub(super) fn over(
-        run: &ToolRun<'_>,
         folder: &Path,
-        path: &str,
-        blender: &Found,
-    ) -> Result<Self, OperationError> {
+        hand: &Hand,
+    ) -> Result<Result<Self, Vec<Wanted>>, OperationError> {
         let mut handed = Self::default();
-        let mut source = folder.join("0.source");
-        let seen = reuse::copy(run, Path::new(path), &source)?;
-        if !matches!(seen, Seen::File { .. }) {
-            return Err(changed("the file"));
-        }
+        let Some(asked) = hand.given.first() else {
+            return Err(no_private_copy("it was given no file"));
+        };
+        let given: HashMap<&str, usize> = (hand.given.iter().enumerate())
+            .map(|(at, given)| (&*given.path, at))
+            .collect();
+        let mut wanted: Vec<Wanted> = Vec::new();
+        let mut asked_for = HashSet::new();
+        // Which number a library that isn't packed has, by where it is.
+        let mut known: HashMap<String, usize> = HashMap::from([(asked.path.clone(), 0)]);
         handed
             .files
-            .push(HandedFile::new(path.into(), String::new(), seen));
+            .push(HandedFile::new(asked.path.clone(), String::new(), true));
         // The files still to be read, with where their bytes are.
-        let mut left = vec![0];
+        let mut left = vec![(0, folder.join(given_name(0)))];
         let mut copied = 0;
-        while let Some(n) = left.pop() {
-            if n > 0 {
-                source = folder.join(format!("{n}.source"));
-            }
+        while let Some((n, source)) = left.pop() {
             let who = match n {
                 0 => Who::Asked,
                 _ => Who::Linked(&handed.files[n].filepath),
             };
-            let refuse = |err| who.error(run, err, blender);
-            let plain = folder.join(format!("{n}.plain"));
-            let (major, minor, _) = blender.version.number;
-            let clock = || run.check_time().is_ok();
-            let blend = Blend::open(&source, &plain, (major, minor), &clock).map_err(&refuse)?;
-            let facts = blend.facts().map_err(&refuse)?;
+            let refuse = |err| who.error(err, &hand.blender_name);
+            let plain = folder.join("plain");
+            fresh(&plain)?;
+            let blend = Blend::open(&source, &plain, hand.blender).map_err(&refuse)?;
             let from = PathBuf::from(&handed.files[n].path);
             let from = from.parent().unwrap_or(Path::new(""));
             let mut numbers = Vec::new();
             let mut new = Vec::new();
             for library in blend.libraries().map_err(&refuse)? {
                 let at = absolute(&library.filepath, from);
-                let known = |file: &HandedFile| !file.is_inside && file.path == at;
-                let known = handed.files.iter().chain(&new).position(known);
-                if let Some(known) = known.filter(|_| !library.is_inside) {
-                    numbers.push(known);
+                let is_inside = library.is_inside || library.is_packed();
+                if let Some(known) = known.get(&at).filter(|_| !is_inside) {
+                    numbers.push(*known);
                     continue;
                 }
                 let number = handed.files.len() + new.len();
@@ -115,42 +151,74 @@ impl Handed {
                     )));
                 }
                 let filepath = library.filepath.replace('\\', "/");
-                let into = folder.join(format!("{number}.source"));
-                let seen = if library.is_inside {
-                    Seen::Missing
-                } else if library.is_packed() {
+                let mut file = HandedFile::new(at, filepath, false);
+                file.is_inside = is_inside;
+                if library.is_packed() && !library.is_inside {
+                    let into = folder.join(format!("{number}.packed"));
+                    fresh(&into)?;
                     blend.unpack_library(&library, &into).map_err(&refuse)?;
-                    left.push(number);
-                    Seen::Missing
-                } else {
-                    let seen = look_at_library(run, &at, &filepath, &into)?;
-                    if matches!(seen, Seen::File { .. }) {
-                        left.push(number);
+                    copied += size(&into);
+                    left.push((number, into));
+                } else if !is_inside {
+                    known.insert(file.path.clone(), number);
+                    match given.get(&*file.path) {
+                        Some(&at) => {
+                            file.is_there = hand.given[at].is_there;
+                            if file.is_there {
+                                left.push((number, folder.join(given_name(at))));
+                            }
+                        }
+                        None if asked_for.insert(file.path.clone()) => wanted.push(Wanted {
+                            path: file.path.clone(),
+                            filepath: file.filepath.clone(),
+                        }),
+                        None => {}
                     }
-                    seen
-                };
-                let mut file = HandedFile::new(at, filepath, seen);
-                file.is_inside = library.is_inside || library.is_packed();
+                }
                 new.push(file);
                 numbers.push(number);
             }
-            let copies: Vec<String> = numbers.iter().map(|n| copy_path(folder, *n)).collect();
-            blend
-                .write_clean(Path::new(&copy_path(folder, n)), &copies)
-                .map_err(&refuse)?;
-            copied += fs::metadata(copy_path(folder, n)).map_or(0, |copy| copy.len());
+            let mut facts = Facts::default();
+            // Without all files there are more to come, and these numbers may not stay.
+            if wanted.is_empty() {
+                let copies: Vec<String> =
+                    numbers.iter().map(|n| copy_path(&hand.into, *n)).collect();
+                let copy = PathBuf::from(copy_path(&hand.into, n));
+                fresh(&copy)?;
+                // This looks at what is kept more closely, so a file made to do harm ends here.
+                blend.write_clean(&copy, &copies).map_err(&refuse)?;
+                copied += size(&copy);
+                facts = blend.facts().map_err(&refuse)?;
+            }
             if copied > MOST_COPIED {
                 return Err(refuse(BlendError::TooLarge));
-            }
-            drop(blend);
-            // They can be large, and nothing needs them any more.
-            for done in [&source, &plain] {
-                let _ = fs::remove_file(done);
             }
             handed.files[n].facts = facts;
             handed.files[n].libraries = numbers;
             handed.files.append(&mut new);
         }
+        // It can be large, and nothing needs it any more.
+        fresh(&folder.join("plain"))?;
+        if !wanted.is_empty() {
+            return Ok(Err(wanted));
+        }
+        handed.doubts = handed.find_doubts();
+        for file in &mut handed.files {
+            (file.facts.doubts, file.facts.leans) = Default::default();
+        }
+        handed.find_all();
+        Ok(Ok(handed))
+    }
+
+    /// Keeps what is known of the files in the reader's folder, for a later one.
+    pub(super) fn keep(&self, folder: &Path) -> io::Result<()> {
+        let file = fs::File::create(folder.join(KEPT))?;
+        serde_json::to_writer(io::BufWriter::new(file), self)?;
+        Ok(())
+    }
+
+    pub(super) fn kept(folder: &Path) -> io::Result<Self> {
+        let mut handed: Self = serde_json::from_slice(&fs::read(folder.join(KEPT))?)?;
         handed.find_all();
         Ok(handed)
     }
@@ -183,6 +251,12 @@ impl Handed {
         &self.files[0].facts
     }
 
+    /// Why objects may be somewhere else in Blender than in its copy, for those that may.
+    pub(super) fn doubts(&self) -> HashMap<&Key, &str> {
+        let doubts = self.doubts.iter();
+        doubts.map(|(key, why)| (key, &**why)).collect()
+    }
+
     /// Whether any of the files carries scripts.
     pub(super) fn has_scripts(&self) -> bool {
         self.files.iter().any(|file| file.facts.has_scripts)
@@ -196,7 +270,7 @@ impl Handed {
 
     /// The files that aren't there, as the files that link to them have them.
     pub(super) fn missing(&self) -> impl Iterator<Item = &str> {
-        let missing = |file: &&HandedFile| file.seen == Seen::Missing && !file.is_inside;
+        let missing = |file: &&HandedFile| !file.is_there && !file.is_inside;
         self.files
             .iter()
             .filter(missing)
@@ -232,7 +306,8 @@ impl Handed {
     pub(super) fn used_by(&self, material: &Key) -> (Vec<(Key, &ImageFacts, &Path)>, bool) {
         let mut images = Vec::new();
         let mut is_procedural = false;
-        let mut seen: Vec<Key> = Vec::new();
+        let mut known: HashSet<Key> = HashSet::new();
+        let mut seen: HashSet<Key> = HashSet::new();
         let mut left: Vec<(usize, &TreeFacts)> = Vec::new();
         if let Some((file, at)) = self.materials.get(material) {
             left.push((*file, &self.files[*file].facts.materials[*at].tree));
@@ -242,10 +317,10 @@ impl Handed {
             let key = |item: &ItemRef| (self.files[file].number(file, item), item.name.clone());
             for image in &tree.images {
                 let key = key(image);
-                if images.iter().any(|(known, _, _)| *known == key) {
-                    continue;
-                }
-                if let Some((file, at)) = self.images.get(&key) {
+                if !known.contains(&key)
+                    && let Some((file, at)) = self.images.get(&key)
+                {
+                    known.insert(key.clone());
                     let from = Path::new(&self.files[*file].path).parent();
                     let found = &self.files[*file].facts.images[*at];
                     images.push((key, found, from.unwrap_or(Path::new(""))));
@@ -254,24 +329,28 @@ impl Handed {
             for group in &tree.groups {
                 let key = key(group);
                 if let Some((file, at)) = self.groups.get(&key)
-                    && !seen.contains(&key)
+                    && seen.insert(key.clone())
                 {
                     left.push((*file, &self.files[*file].facts.groups[*at].1));
-                    seen.push(key);
                 }
             }
         }
         (images, is_procedural)
     }
 
-    /// Why objects may be somewhere else in Blender than in its copy, for those that may.
-    pub(super) fn doubts(&self) -> HashMap<Key, String> {
+    fn find_doubts(&self) -> Vec<(Key, String)> {
         const GONE: &str = "it comes from a file that isn't there";
         type Node = (Side, Key);
         let node = |n: usize, part: &Part| -> Node {
             let file = self.files[n].number(n, &part.item);
             (part.side, (file, part.item.name.clone()))
         };
+        let objects: HashSet<Key> = (self.files.iter().enumerate())
+            .flat_map(|(n, file)| {
+                let objects = file.facts.objects.iter();
+                objects.map(move |object| (file.number(n, &object.item), object.item.name.clone()))
+            })
+            .collect();
         // Everything is gone through in the order of the files, so that the same file always gives
         // the same words. Each doubt comes with the name of what it began with.
         let mut why: HashMap<Node, (Key, &str)> = HashMap::new();
@@ -292,7 +371,7 @@ impl Handed {
             for lean in &file.facts.leans {
                 let on = node(n, &lean.on);
                 let is_object = matches!(lean.on.side, Side::Place | Side::Bones);
-                if is_object && !self.objects.contains_key(&on.1) {
+                if is_object && !objects.contains(&on.1) {
                     begin(on.clone(), GONE);
                 }
                 let what = (node(n, &lean.what), lean.why);
@@ -326,37 +405,14 @@ impl Handed {
         });
         words.collect()
     }
-
-    /// The files the answer comes from, after they were looked at once more: if one isn't what it was
-    /// when it was copied, there is no answer.
-    pub(super) fn sources(&self, run: &ToolRun<'_>) -> Result<Vec<Source>, OperationError> {
-        let mut sources = Vec::new();
-        for (n, file) in self.files.iter().enumerate() {
-            if file.is_inside {
-                continue;
-            }
-            if reuse::look(run, &file.path)? != file.seen {
-                return Err(changed(if n == 0 {
-                    "the file"
-                } else {
-                    "a file it links to"
-                }));
-            }
-            sources.push(Source {
-                path: file.path.clone(),
-                seen: file.seen.clone(),
-            });
-        }
-        Ok(sources)
-    }
 }
 
 impl HandedFile {
-    fn new(path: String, filepath: String, seen: Seen) -> Self {
+    fn new(path: String, filepath: String, is_there: bool) -> Self {
         Self {
             path,
             filepath,
-            seen,
+            is_there,
             is_inside: false,
             facts: Facts::default(),
             libraries: Vec::new(),
@@ -368,6 +424,23 @@ impl HandedFile {
         let library = item.library.and_then(|at| self.libraries.get(at));
         library.copied().unwrap_or(n)
     }
+}
+
+/// The file in the reader's folder that [`Handed::keep`] writes.
+const KEPT: &str = "known.json";
+
+/// Makes room for a new file: an earlier reader of the same run may have left one.
+fn fresh(path: &Path) -> Result<(), OperationError> {
+    match fs::remove_file(path) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(no_private_copy(&format!(
+            "an old private copy couldn't be removed: {err}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn size(path: &Path) -> u64 {
+    fs::metadata(path).map_or(0, |copy| copy.len())
 }
 
 fn copy_path(folder: &Path, number: usize) -> String {
@@ -396,47 +469,8 @@ pub(super) fn absolute(stored: &str, folder: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Copies a library into `into`, if it is a file that may be read.
-fn look_at_library(
-    run: &ToolRun<'_>,
-    path: &str,
-    filepath: &str,
-    into: &Path,
-) -> Result<Seen, OperationError> {
-    let refuse = |code, reason: &str, why: &str| {
-        Err(failure(
-            code,
-            format!("`file` links to {:?}, {why}", one_line(filepath)),
-            json!({ "field": "file", "reason": reason }),
-        ))
-    };
-    match reuse::look_and_copy(run, path, into)? {
-        Seen::Outside => refuse(
-            ErrorCode::PathOutsideProject,
-            "linked_file_outside",
-            "which is outside the project or this session's scope. It wasn't opened",
-        ),
-        Seen::TooBig => refuse(
-            ErrorCode::InvalidRequest,
-            "too_large",
-            "which is over the tool's file size limit",
-        ),
-        Seen::Unreadable => refuse(
-            ErrorCode::InvalidRequest,
-            "linked_file_unreadable",
-            "which is there but can't be read. Check who may read it",
-        ),
-        seen => Ok(seen),
-    }
-}
-
 impl Who<'_> {
-    fn error(&self, run: &ToolRun<'_>, err: BlendError, blender: &Found) -> OperationError {
-        // Its folder goes on what is wrong with the file, not on what is wrong here.
-        if let Err(late) = run.check_time() {
-            return late;
-        }
-        let version = &blender.version.name;
+    fn error(&self, err: BlendError, version: &str) -> OperationError {
         let (who, linked) = match self {
             Who::Asked => ("`file`".to_string(), false),
             Who::Linked(path) => (
@@ -483,7 +517,7 @@ impl Who<'_> {
                 "too_large",
                 format!("{who} is too large once it is unpacked, or the files it links to are"),
             ),
-            BlendError::TimeIsUp | BlendError::Io(_) => {
+            BlendError::Io(_) => {
                 return failure(
                     ErrorCode::Internal,
                     format!("a private copy of {who} couldn't be made: {err}"),
@@ -496,19 +530,5 @@ impl Who<'_> {
             details["linked_file"] = json!(one_line(path));
         }
         failure(code, words, details)
-    }
-}
-
-pub(super) fn changed(what: &str) -> OperationError {
-    OperationError {
-        retriable: true,
-        ..failure(
-            ErrorCode::Internal,
-            format!(
-                "{what} changed while it was read, so there is no answer for either version; run it \
-                 again"
-            ),
-            json!({ "reason": "file_changed" }),
-        )
     }
 }

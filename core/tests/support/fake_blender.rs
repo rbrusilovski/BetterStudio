@@ -3,13 +3,15 @@
 //!
 //! - `version`: what it says to `--version`.
 //! - `result.json`: what it finds, whatever it is asked.
+//! - `names.json`: if there, the names of all objects, which it gives besides.
 //! - `runs`: it adds a line here for each script it runs.
 //! - `edit`: if there, the path of a file it adds a byte to while it runs.
 //! - `wait_version`, `wait`: if there, it never ends by itself when it is asked its version, or when it
 //!   runs a script.
 //! - `crash`: if there, it breaks down instead of giving a result.
 //!
-//! It adds a line to `versions` each time it is asked its version. It leaves the `.blend` files it was given in `given/`, and what it was asked in `asked.json`.
+//! It adds a line to `versions` each time it is asked its version. It leaves the `.blend` files it was
+//! given in `given/`, and what it was asked in `asked.json`.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -67,4 +69,11 @@ fn main() {
     }
     let result = script.with_file_name("result.json");
     fs::copy(beside.join("result.json"), result).unwrap();
+    if beside.join("names.json").exists() {
+        fs::copy(
+            beside.join("names.json"),
+            script.with_file_name("names.json"),
+        )
+        .unwrap();
+    }
 }

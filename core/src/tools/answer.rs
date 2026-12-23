@@ -3,6 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use betterstudio_protocol::digest::sha256_hex;
 use betterstudio_protocol::{
@@ -54,8 +55,81 @@ pub struct SavedFile {
     pub sha256: String,
 }
 
-fn json_bytes<T: Serialize + ?Sized>(value: &T) -> u64 {
-    serde_json::to_vec(value).map_or(u64::MAX, |bytes| bytes.len() as u64)
+/// Counts what is written to it.
+#[derive(Default)]
+struct Count(u64);
+
+impl io::Write for Count {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len() as u64;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// How long `value` is as JSON.
+pub(super) fn json_bytes<T: Serialize + ?Sized>(value: &T) -> u64 {
+    let mut count = Count::default();
+    serde_json::to_writer(&mut count, value).map_or(u64::MAX, |()| count.0)
+}
+
+/// How long `value` is as JSON as it is saved.
+pub(super) fn saved_bytes<T: Serialize + ?Sized>(value: &T) -> u64 {
+    let mut count = Count::default();
+    serde_json::to_writer_pretty(&mut count, value).map_or(u64::MAX, |()| count.0 + 1)
+}
+
+/// JSON with each value on a line of its own, as `serde_json` indents it. It can do that only while it
+/// writes a value, and a tool may have its answer as text already.
+fn indented(json: &[u8]) -> Vec<u8> {
+    let mut found = Vec::with_capacity(json.len() * 2);
+    let mut depth = 0;
+    let mut in_text = false;
+    let mut bytes = json.iter().copied().peekable();
+    let new_line = |found: &mut Vec<u8>, depth: usize| {
+        found.push(b'\n');
+        found.resize(found.len() + 2 * depth, b' ');
+    };
+    while let Some(byte) = bytes.next() {
+        if in_text {
+            found.push(byte);
+            match byte {
+                b'\\' => found.extend(bytes.next()),
+                b'"' => in_text = false,
+                _ => {}
+            }
+            continue;
+        }
+        match byte {
+            b'[' | b'{' => {
+                found.push(byte);
+                depth += 1;
+                if !matches!(bytes.peek(), Some(b']' | b'}')) {
+                    new_line(&mut found, depth);
+                }
+            }
+            b']' | b'}' => {
+                depth -= 1;
+                if !matches!(found.last(), Some(b'[' | b'{')) {
+                    new_line(&mut found, depth);
+                }
+                found.push(byte);
+            }
+            b',' => {
+                found.push(byte);
+                new_line(&mut found, depth);
+            }
+            b':' => found.extend(b": "),
+            _ => {
+                in_text = byte == b'"';
+                found.push(byte);
+            }
+        }
+    }
+    found
 }
 
 /// `answer` as `tool`'s output, saved to a file if the result would be over
@@ -74,9 +148,14 @@ pub(super) fn give<T: Serialize>(
             reused: false,
         });
     }
-    // Indented, so that an agent can read part of it by lines.
-    let mut text = serde_json::to_vec_pretty(&answer)
+    // It is in memory more than once here, so only one big answer at a time is.
+    static BIG: Mutex<()> = Mutex::new(());
+    let _one = BIG.lock().unwrap_or_else(PoisonError::into_inner);
+    let text = serde_json::to_vec(&answer)
         .map_err(|err| cant_save(&format!("it couldn't be written as JSON: {err}")))?;
+    drop(answer);
+    // Indented, so that an agent can read part of it by lines.
+    let mut text = indented(&text);
     text.push(b'\n');
     Ok(ToolOutput {
         answer: None,
@@ -186,5 +265,31 @@ fn cut(text: &mut String) {
         let end = text.floor_char_boundary(CUT_BYTES);
         text.truncate(end);
         text.push_str("… (cut)");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_is_indented_as_serde_does() {
+        for value in [
+            json!({}),
+            json!([]),
+            json!("a, \"b\": [c]\\"),
+            json!({ "a": [], "b": {}, "c": [[], [1, 2.5e-7, null], { "d": "e:{\\\"" }], "f\\": true }),
+        ] {
+            let text = indented(&serde_json::to_vec(&value).unwrap());
+            let expected = serde_json::to_vec_pretty(&value).unwrap();
+            assert_eq!(
+                String::from_utf8(text).unwrap(),
+                String::from_utf8(expected).unwrap()
+            );
+            assert_eq!(
+                saved_bytes(&value),
+                serde_json::to_vec_pretty(&value).unwrap().len() as u64 + 1
+            );
+        }
     }
 }

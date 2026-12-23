@@ -327,6 +327,8 @@ impl ClaudeCode {
             ))),
             Ended::Stopped => Err(lost("Claude Code was stopped".to_owned())),
             Ended::TooMuchOutput => Err(lost("Claude Code wrote far too much".to_owned())),
+            // `limits` sets none.
+            Ended::TooMuchMemory(_) => Err(lost("Claude Code used too much memory".to_owned())),
             Ended::Lost => Err(lost("Claude Code's reply was lost".to_owned())),
         }
     }
@@ -336,6 +338,7 @@ fn limits(time: Duration) -> process::Limits {
     process::Limits {
         ends: Instant::now() + time,
         stdout_bytes: OUTPUT,
+        memory_bytes: None,
     }
 }
 

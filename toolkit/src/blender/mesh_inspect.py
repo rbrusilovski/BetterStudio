@@ -1,7 +1,7 @@
 """What mesh.inspect runs inside Blender: opens a clean copy of a .blend file and measures its meshes.
 
 Started by betterstudio_toolkit::blender, which writes this file into a private folder with
-request.json, and reads result.json from there. Nothing goes through stdout, where Blender writes too.
+request.json, and reads result.json and names.json from there. Nothing goes through stdout, where Blender writes too.
 
 - What it opens is never the file itself, but the copy betterstudio_toolkit::blend makes. That has no
   scripts, paths, simulations, modifiers or pictures. The files it links to are such copies too, beside it.
@@ -16,6 +16,7 @@ import os
 import bpy
 import numpy
 
+FOLDER = os.path.dirname(os.path.abspath(__file__))
 # How many faces or edges a fault names. It always gives their full number.
 MOST_NAMED = 10
 # How many corners are worked on at once, so a big mesh doesn't need its size in memory many times.
@@ -327,6 +328,8 @@ def describe(request):
     shown = {o for s in bpy.data.scenes for o in s.objects}
     left_out = sorted(o.name for o in bpy.data.objects if not o.library and o not in shown)
     objects = sorted(scene.objects, key=lambda o: (o.name, item(o)))
+    # For an answer that turns out too long: then the names are all there is.
+    write("names.json", [o.name for o in objects])
     place_every_object(scene)
     if request["objects"] is not None:
         names = {o.name for o in objects}
@@ -352,16 +355,19 @@ def describe(request):
     }
 
 
+def write(name, value):
+    with open(os.path.join(FOLDER, name), "w", encoding="utf-8") as file:
+        json.dump(value, file, allow_nan=False)
+
+
 def main():
-    folder = os.path.dirname(os.path.abspath(__file__))
-    with open(os.path.join(folder, "request.json"), encoding="utf-8") as file:
+    with open(os.path.join(FOLDER, "request.json"), encoding="utf-8") as file:
         request = json.load(file)
     try:
         answer = {"found": describe(request)}
     except Refused as refused:
         answer = refused.answer
-    with open(os.path.join(folder, "result.json"), "w", encoding="utf-8") as file:
-        json.dump(answer, file, allow_nan=False)
+    write("result.json", answer)
 
 
 main()

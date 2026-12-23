@@ -206,6 +206,7 @@ version = "0.0.0"
 dependencies = [
  "betterstudio-toolkit",
  "flate2",
+ "libc",
  "rustix",
  "ruzstd",
  "serde",

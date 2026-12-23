@@ -8,6 +8,8 @@
                   write. If the cache is marked as outdated, it deletes there too
   cloth.blend     a cloth simulation that keeps its cache on disk, beside the file
   places.blend    objects that are moved in every way there is. Where Blender has them is in places.json
+  formulas.blend  drivers with formulas of every kind. Which Blender works out by itself, and where they
+                  put their objects, is in formulas.json
   edit_mode.blend, object_mode.blend   one mesh, saved in Edit Mode and not
   odd.blend       faces and scales that only rounding could call faults, numbers that aren't any, and a script
   far_scene.blend opens with a scene that is in parts/scene.blend
@@ -23,6 +25,7 @@
 import json
 import math
 import os
+import random
 import shutil
 import sys
 
@@ -399,6 +402,57 @@ def places():
     save("places.blend")
 
 
+def formulas():
+    """Objects at 1, each with a driver. Whether Blender works its formula out by itself, and where that
+    puts the object, is in formulas.json."""
+    new_file()
+    save("formulas.blend")
+    scene = bpy.context.scene
+    known = """frame|2 * a_1 + .5|min(var, 3.) if a_1 >= 2 else -var|sin(frame)/1.5e3|clamp(var, 0, 1)|log(2, 3)
+|0 < var <= 3 != 4 == 5|not not var and 1 or 0|pi * True - False|len|sin|1 / 0|sqrt(-1)|log(0)|00|1.|.5|1.E3|" "|+-1
+|frame % 24|var ** 2|var // 2|len((1,2,3))*2|float(9007199254740993%10)|wig(frame)|other|010|1e|1_000|0x10|1j|[1][0]
+|max()|max(1,)|abs|abs 1|sin(1)|var(1)|1 if 2|1,2|(1|1)|1 if var else|True|None|self.location.x|bpy|noise.random()
+|lerp(1, 2, .5)|smoothstep(0, 1, var)|fmod(5, 3)|pow(2, 3)|round(2.5)|int(-1.5)|e|inf|var.real|var var|2var|2if var else 3
+|1if 1else 2|1and 2|not1|frame.x|1..real|é|var\t+\n1|\xa01|1#|#frame|#|1;|\\\n1""".replace("\n|", "|").split("|")
+    words = ("var a_1 len sin frame pi True False 0 1 2 3 .5 2. 1e1 01 ( ( ) ) , , + - * / < > <= >= == != "
+             "and or not if else min( max( abs( sin( log( clamp( pow( atan2( lerp( round( int( float( len( "
+             "% // ~ & | . [ ] = ! x 'a'").split()
+    pick = random.Random(1)
+    for _ in range(1000):
+        known.append(pick.choice(("", " ")).join(pick.choice(words) for _ in range(pick.randint(1, 7))))
+
+    def whole(depth):
+        """A formula that is right, but for what Blender doesn't take."""
+        some = [whole(depth - 1) if depth else pick.choice(("var", "a_1", "2", ".5", "frame", "pi")) for _ in "abc"]
+        return pick.choice((
+            "{0}", "{0} + {1}", "{0}*{1}", "{0} - {1}", "{0} / {1}", "-{0}", "({0})", "({0} + {1})", "{0} < {1}",
+            "{0} >= {1} != {2}", "{0} if {1} else {2}", "not {0}", "{0} and {1}", "{0} or {1}", "abs({0})", "min({0}, {1}, {2})",
+            "atan2({0},{1})", "clamp({0})", "clamp({0}, {1}, {2})", "round({0})", "{0} % {1}", "lerp({0}, {1}, {2})")).format(*some)
+
+    for _ in range(800):
+        known.append(whole(pick.randint(0, 2)))
+    found = {}
+    for n, formula in enumerate(known):
+        obj = bpy.data.objects.new(f"Object {n}", None)
+        obj.location.x = 1
+        scene.collection.objects.link(obj)
+        driver = obj.driver_add("location", 0).driver
+        for name in ("var", "a_1", "len", "sin"):
+            variable = driver.variables.new()
+            variable.name = name
+            variable.targets[0].id_type = "SCENE"
+            variable.targets[0].id, variable.targets[0].data_path = scene, "frame_current"
+        driver.expression = formula
+        found[obj.name] = {"formula": driver.expression, "simple": driver.is_simple_expression}
+    scene.frame_set(3)
+    for name, about in found.items():
+        x = bpy.data.objects[name].matrix_world.translation.x
+        about["x"] = x if math.isfinite(x) else None
+    with open(os.path.join(FOLDER, "formulas.json"), "w", encoding="utf-8") as file:
+        json.dump(found, file)
+    save("formulas.blend")
+
+
 def modes():
     new_file()
     obj = add("Square", SQUARE, [(0, 1, 2, 3)])
@@ -584,6 +638,16 @@ def follow(target, by):
         bent.head_tail, bent.use_bbone_shape = 0.5, True
         held = new("bone hold").constraints.new("ARMATURE").targets.new()
         held.target, held.subtarget = target, "Upper"
+        # Where the reach of both bones has started to fade, each by its own share.
+        near = new("bone envelopes")
+        near.location = target.location
+        near.location.x += 0.2
+        near.location.z += 0.9
+        near = near.constraints.new("ARMATURE")
+        near.use_bone_envelopes = True
+        for bone in ("Lower", "Upper"):
+            held = near.targets.new()
+            held.target, held.subtarget = target, bone
         drive("bone driver", "Upper")
     action = target.animation_data and target.animation_data.action
     if action:
@@ -675,6 +739,7 @@ scripts()
 fluid()
 cloth()
 places()
+formulas()
 modes()
 odd()
 hanging()

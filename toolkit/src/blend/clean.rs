@@ -11,7 +11,7 @@ use std::io::Write;
 
 use super::dna::{Dna, Kind, View, address, up_to_end};
 use super::paths::{Leads, leads};
-use super::{Blend, BlendError, Block, Item, Result};
+use super::{Blend, BlendError, Block, Item, Result, formula};
 
 /// How a field is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +36,7 @@ enum Keep {
     Text,
     /// A text in the struct itself: a name, never a path.
     Name,
-    /// The same for a formula, if it is only that.
+    /// The same for a driver's formula, if Blender works it out without Python.
     Formula,
     /// Any number, or several.
     Number,
@@ -255,7 +255,7 @@ const KEPT: &[(&str, Kept)] = &[
             ("extend", From(0, 1)),
             // That it is off, or that its values are whole or go in steps. One that doesn't lead to
             // a number that places something is off here.
-            ("flag", Flags(0b1_1100_0101_0000)),
+            ("flag", Flags(0b1_1000_0101_0000)),
         ],
     ),
     (
@@ -403,6 +403,11 @@ const KEPT: &[(&str, Kept)] = &[
             ("arm_mat", Number),
             ("arm_roll", Number),
             ("length", Number),
+            // How far round it something is moved by it, if a constraint goes by that.
+            ("dist", Number),
+            ("weight", Number),
+            ("rad_head", Number),
+            ("rad_tail", Number),
             ("flag", Number),
             ("inherit_scale_mode", From(0, 5)),
         ],
@@ -649,6 +654,7 @@ const EMPTY: i64 = 0;
 pub(super) const MESH: i64 = 1;
 pub(super) const ARMATURE: i64 = 25;
 
+const TWO_OWNERS: BlendError = BlendError::Damaged("one of its parts belongs to two things");
 pub(super) const TWO_KINDS: BlendError =
     BlendError::Damaged("one of its parts is used as two kinds of thing");
 
@@ -684,46 +690,14 @@ pub(super) fn curve_modifier(kind: i64) -> Option<&'static str> {
     found.map(|(_, name)| *name)
 }
 
-/// Whether a driver's expression is only arithmetic, which Blender works out without Python. Any
-/// other one is a script. It wouldn't run in any case, and here it isn't even handed on.
-pub(super) fn is_formula(expression: &[u8]) -> bool {
-    let is_name = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
-    let arithmetic = b" .,()+-*/%<>=!";
-    expression
-        .iter()
-        .all(|b| is_name(b) || arithmetic.contains(b))
-        && expression
-            .split(|b| !is_name(b))
-            .all(|name| !name.starts_with(b"__"))
-        && !expression.windows(2).any(|two| {
-            // A name's own parts, as in `bpy.data`. A number can have a point in it.
-            two[0] == b'.' && (two[1].is_ascii_alphabetic() || two[1] == b'_')
-        })
-}
-
-/// Blender's marks on an animation curve that is off (`FCURVE_MUTED` and `FCURVE_DISABLED`), and on a
-/// group of them that is (`AGRP_MUTED`).
+/// Blender's mark on an animation curve that is off (`FCURVE_MUTED`). Its mark on one that led nowhere
+/// (`FCURVE_DISABLED`) doesn't count: Blender takes it off when it opens a file, and tries again. Nor does
+/// one on a group of curves: Blender only goes by that when it mixes actions from NLA tracks.
 const OFF: i64 = 1 << 4;
-const DISABLED: i64 = 1 << 10;
-const GROUP_OFF: i64 = 1 << 4;
 
-/// Whether an animation curve is off by itself.
+/// Whether an animation curve is off.
 pub(super) fn is_off(curve: &View<'_>) -> bool {
-    curve.int("flag").unwrap_or(0) & (OFF | DISABLED) != 0
-}
-
-/// Whether an animation curve is off with its group.
-pub(super) fn is_group_off(
-    blend: &Blend<'_>,
-    mine: &HashMap<u64, usize>,
-    curve: &View<'_>,
-) -> Result<bool> {
-    let Some(&group) = mine.get(&curve.pointer("grp")) else {
-        return Ok(false);
-    };
-    let bytes = blend.load(group)?;
-    let group = blend.view(&blend.blocks[group], &bytes)?;
-    Ok(group.int("flag").unwrap_or(0) & GROUP_OFF != 0)
+    curve.int("flag").unwrap_or(0) & OFF != 0
 }
 
 /// Whether an element of a list is of a kind that is kept.
@@ -776,7 +750,7 @@ pub(super) enum Want {
     Pointers(Option<usize>, u64),
 }
 
-pub(super) fn write(blend: &Blend<'_>, into: &mut impl Write, libraries: &[String]) -> Result<()> {
+pub(super) fn write(blend: &Blend, into: &mut impl Write, libraries: &[String]) -> Result<()> {
     let rules = Rules::of(&blend.dna);
     into.write_all(&blend.header)?;
     for block in blend.blocks.iter().filter(|b| b.code == *b"GLOB") {
@@ -844,7 +818,7 @@ pub(super) fn write(blend: &Blend<'_>, into: &mut impl Write, libraries: &[Strin
     Ok(())
 }
 
-fn put(blend: &Blend<'_>, into: &mut impl Write, block: &Block, bytes: &[u8]) -> Result<()> {
+fn put(blend: &Blend, into: &mut impl Write, block: &Block, bytes: &[u8]) -> Result<()> {
     blend.write_block(into, block, bytes.len() as u64, block.count)?;
     into.write_all(bytes)?;
     Ok(())
@@ -879,8 +853,8 @@ fn set_library(dna: &Dna, block: &Block, bytes: &mut [u8], path: &str) -> Result
 }
 
 /// The copy of one data-block, with what belongs to it.
-pub(super) struct Copy<'b, 'c> {
-    pub blend: &'b Blend<'c>,
+pub(super) struct Copy<'b> {
+    pub blend: &'b Blend,
     rules: &'b Rules,
     /// Its blocks, by address.
     pub mine: HashMap<u64, usize>,
@@ -899,8 +873,8 @@ pub(super) struct Copy<'b, 'c> {
     curve_sets: i64,
 }
 
-impl<'b, 'c> Copy<'b, 'c> {
-    fn of(blend: &'b Blend<'c>, rules: &'b Rules, item: Option<&Item>) -> Result<Self> {
+impl<'b> Copy<'b> {
+    fn of(blend: &'b Blend, rules: &'b Rules, item: Option<&Item>) -> Result<Self> {
         Ok(Self {
             blend,
             rules,
@@ -1100,6 +1074,7 @@ impl<'b, 'c> Copy<'b, 'c> {
             None => self.left.push_back(at),
             // Meshes may share an array of numbers. Nothing else belongs to two.
             Some(Want::Numbers(_)) if matches!(want, Want::Numbers(_)) => {}
+            Some(before) if before == want => return Err(TWO_OWNERS),
             Some(_) => return Err(TWO_KINDS),
         }
         Ok(true)
@@ -1184,13 +1159,13 @@ impl<'b, 'c> Copy<'b, 'c> {
         self.check(structure, bytes)?;
         // Its field has no rule, so it is taken out below.
         let data = dna.view(structure, bytes).map_or(0, |v| v.pointer("data"));
+        let variables = dna.view(structure, bytes);
+        let variables = variables.map_or(0, |v| v.first("variables"));
         let is_item = depth == 0 && dna.is_item(structure);
         let stays_on = match dna.view(structure, bytes) {
             Some(curve) if this.name == "FCurve" => {
                 let path = blend.path(&self.mine, &curve)?;
-                matches!(leads(&path), Leads::ToPlace(_))
-                    && !is_off(&curve)
-                    && !is_group_off(blend, &self.mine, &curve)?
+                matches!(leads(&path), Leads::ToPlace(_)) && !is_off(&curve)
             }
             _ => true,
         };
@@ -1255,7 +1230,8 @@ impl<'b, 'c> Copy<'b, 'c> {
                     if std::str::from_utf8(text).is_err() {
                         return Err(NOT_TEXT);
                     }
-                    *keep == Name || is_formula(text)
+                    *keep == Name
+                        || formula::is_simple(text, &blend.variables(&self.mine, variables)?)
                 }
                 (Kind::Number(_) | Kind::Struct(_), None) => false,
                 (Kind::Number(_), Some(Number)) if !field.is_text() => true,

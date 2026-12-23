@@ -4,12 +4,15 @@
 
 use std::collections::{HashMap, HashSet};
 
+use serde::{Deserialize, Serialize};
+
 use super::dna::{View, up_to_end};
 use super::paths::{self, Leads};
-use super::{Blend, BlendError, Item, Result, clean};
+use super::{Blend, BlendError, Item, Result, clean, formula};
 
-/// What is in a file besides what its clean copy holds.
-#[derive(Debug, Clone, Default)]
+/// What is in a file besides what its clean copy holds. As JSON it is without the doubts and what
+/// leans on what, which are for whoever reads the file.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Facts {
     /// The version of the Blender that saved it.
     pub saved_by: (u32, u32),
@@ -26,7 +29,9 @@ pub struct Facts {
     pub groups: Vec<(ItemRef, TreeFacts)>,
     pub images: Vec<ImageFacts>,
     /// What may be another way in Blender than in the copy, and why. What only leans on it isn't here.
+    #[serde(skip)]
     pub doubts: Vec<(Part, &'static str)>,
+    #[serde(skip)]
     pub leans: Vec<Lean>,
 }
 
@@ -65,6 +70,8 @@ pub enum Side {
     Moves,
     /// How it moves an object's bones.
     MovesBones,
+    /// How it changes an armature.
+    ChangesArmature,
 }
 
 /// That a doubt about `on` is one about `what`.
@@ -77,7 +84,7 @@ pub struct Lean {
 }
 
 /// Something in a file, or in a library of it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ItemRef {
     /// Which of [`Blend::libraries`] it comes from. `None` is the file itself.
     pub library: Option<usize>,
@@ -85,7 +92,7 @@ pub struct ItemRef {
     pub name: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ObjectFacts {
     pub item: ItemRef,
     /// Blender's numbers for its type and for those of its modifiers.
@@ -97,7 +104,7 @@ pub struct ObjectFacts {
 }
 
 /// A material's own nodes.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MaterialFacts {
     pub item: ItemRef,
     /// The type of each node, such as `ShaderNodeBsdfPrincipled`, not those in groups.
@@ -111,7 +118,7 @@ pub struct MaterialFacts {
 }
 
 /// What the nodes in one tree use.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TreeFacts {
     pub images: Vec<ItemRef>,
     pub groups: Vec<ItemRef>,
@@ -119,7 +126,7 @@ pub struct TreeFacts {
     pub is_procedural: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImageFacts {
     pub item: ItemRef,
     /// Its path as the file has it.
@@ -151,7 +158,7 @@ const ON_BONE: i64 = 7;
 
 type Belongings = HashMap<u64, usize>;
 
-impl Blend<'_> {
+impl Blend {
     /// What is in the file besides what its clean copy holds.
     pub fn facts(&self) -> Result<Facts> {
         let mut facts = Facts {
@@ -179,10 +186,16 @@ impl Blend<'_> {
             facts.active_scene = scene.filter(|scene| scene.code == *b"SC").map(refer);
         }
         let driver = self.dna.find("ChannelDriver");
-        for block in self.blocks.iter().filter(|b| Some(b.structure) == driver) {
-            let bytes = self.load_of(block)?;
-            let driver = self.view(block, &bytes)?;
-            facts.has_scripts |= is_script(&driver);
+        for item in &self.items {
+            let own = &self.blocks[item.block + 1..item.end];
+            if facts.has_scripts || !own.iter().any(|b| Some(b.structure) == driver) {
+                continue;
+            }
+            let mine = self.belongings(item)?;
+            for block in own.iter().filter(|b| Some(b.structure) == driver) {
+                let bytes = self.load_of(block)?;
+                facts.has_scripts |= self.is_script(&mine, &self.view(block, &bytes)?)?;
+            }
         }
         for item in self.items.iter().filter(|item| !item.linked) {
             match &item.code {
@@ -192,31 +205,31 @@ impl Blend<'_> {
                     facts.objects.push(object);
                 }
                 b"ME" => {
-                    let bytes = self.load(item.block)?;
+                    let bytes = self.load_one(item.block)?;
                     if self.view(&self.blocks[item.block], &bytes)?.pointer("key") != 0 {
                         facts.doubt(Side::MeshShape, refer(item), RESHAPED);
                     }
                 }
                 b"CU" => {
-                    let bytes = self.load(item.block)?;
+                    let bytes = self.load_one(item.block)?;
                     let curve = self.view(&self.blocks[item.block], &bytes)?;
                     let is_path = curve.int("flag").unwrap_or(0) & IS_PATH != 0;
                     if is_path || curve.pointer("adt") != 0 {
                         facts.doubt(Side::CurvePath, refer(item), CARRIED);
                     }
                 }
-                b"AR" => self.armature(item, refer(item), &mut facts)?,
+                b"AR" => self.armature(item, &refer, &mut facts)?,
                 b"AC" => self.action(item, &refer(item), &mut facts)?,
                 b"MA" => facts.materials.push(self.material(item, &refer)?),
                 b"IM" => facts.images.push(self.image(item, refer(item))?),
                 b"NT" => {
-                    let bytes = self.load(item.block)?;
+                    let bytes = self.load_one(item.block)?;
                     let tree = self.view(&self.blocks[item.block], &bytes)?;
                     let nodes = self.nodes(&self.belongings(item)?, tree, &refer)?;
                     facts.groups.push((refer(item), nodes.uses));
                 }
                 b"TX" => {
-                    let bytes = self.load(item.block)?;
+                    let bytes = self.load_one(item.block)?;
                     let text = self.view(&self.blocks[item.block], &bytes)?;
                     facts.has_scripts |= text.int("flags").unwrap_or(0) & RUNS_ON_OPENING != 0;
                 }
@@ -230,24 +243,30 @@ impl Blend<'_> {
         self.by_address.get(&address).map(|&at| &self.items[at])
     }
 
-    /// The structs in the list that starts at `first`, whichever type they are of. A list that isn't
-    /// whole is what is left of it.
-    fn all(&self, mine: &Belongings, first: u64) -> Result<Vec<(u64, usize, Vec<u8>)>> {
-        let mut found = Vec::new();
+    /// The structs in the list that starts at `first`, whichever type they are of, one at a time. A
+    /// list that isn't whole is what is left of it.
+    fn all<'a>(
+        &'a self,
+        mine: &'a Belongings,
+        first: u64,
+    ) -> impl Iterator<Item = Result<(u64, usize, Vec<u8>)>> + 'a {
         let mut seen = HashSet::new();
         let mut next = first;
-        while let Some(&at) = mine.get(&next) {
+        let mut read = move || -> Result<Option<(u64, usize, Vec<u8>)>> {
+            let Some(&at) = mine.get(&next) else {
+                return Ok(None);
+            };
             if !seen.insert(at) {
                 return Err(BlendError::Damaged("a list in it never ends"));
             }
-            let bytes = self.load(at)?;
+            let bytes = self.load_one(at)?;
             let address = next;
             let view = self.view(&self.blocks[at], &bytes)?;
             // Each kind of modifier has a struct of its own, which starts with what they share.
             next = view.inner("modifier").unwrap_or(view).pointer("next");
-            found.push((address, self.blocks[at].structure, bytes));
-        }
-        Ok(found)
+            Ok(Some((address, self.blocks[at].structure, bytes)))
+        };
+        std::iter::from_fn(move || read().transpose())
     }
 
     fn material(&self, item: &Item, refer: &dyn Fn(&Item) -> ItemRef) -> Result<MaterialFacts> {
@@ -259,7 +278,7 @@ impl Blend<'_> {
             metallic: None,
             roughness: None,
         };
-        let bytes = self.load(item.block)?;
+        let bytes = self.load_one(item.block)?;
         let material = self.view(&self.blocks[item.block], &bytes)?;
         // Since Blender 5 they are always on.
         if self.saved_by < (5, 0) && material.int("use_nodes") == Some(0) {
@@ -279,7 +298,7 @@ impl Blend<'_> {
         let Some(&at) = mine.get(&material.pointer("nodetree")) else {
             return Ok(found);
         };
-        let bytes = self.load(at)?;
+        let bytes = self.load_one(at)?;
         let tree = self.view(&self.blocks[at], &bytes)?;
         let nodes = self.nodes(&mine, tree, refer)?;
         found.nodes = nodes.types;
@@ -288,8 +307,9 @@ impl Blend<'_> {
         let Some(principled) = nodes.principled else {
             return Ok(found);
         };
-        let value = |name: &[u8], count: usize| -> Result<Option<Vec<f32>>> {
-            for (address, structure, bytes) in self.all(&mine, principled)? {
+        let value = |name: &[u8], kind: &str, count: usize| -> Result<Option<Vec<f32>>> {
+            for one in self.all(&mine, principled) {
+                let (address, structure, bytes) = one?;
                 let socket = self.see(structure, &bytes)?;
                 if socket.text("name") != name {
                     continue;
@@ -298,16 +318,20 @@ impl Blend<'_> {
                 let (Some(&at), false) = (value, nodes.linked.contains(&address)) else {
                     return Ok(None);
                 };
+                // Before 2.83 Blender didn't say which struct it is.
+                let block = &self.blocks[at];
+                let kind = self.dna.find(kind).filter(|_| block.structure == 0);
                 let bytes = self.load(at)?;
-                let value = self.view(&self.blocks[at], &bytes)?.floats("value");
+                let value = self.see(kind.unwrap_or(block.structure), &bytes)?;
+                let value = value.floats("value");
                 let is_whole = value.len() == count && value.iter().all(|n| n.is_finite());
                 return Ok(is_whole.then_some(value));
             }
             Ok(None)
         };
-        found.base_color = value(b"Base Color", 4)?;
-        found.metallic = value(b"Metallic", 1)?.map(|value| value[0]);
-        found.roughness = value(b"Roughness", 1)?.map(|value| value[0]);
+        found.base_color = value(b"Base Color", "bNodeSocketValueRGBA", 4)?;
+        found.metallic = value(b"Metallic", "bNodeSocketValueFloat", 1)?.map(|value| value[0]);
+        found.roughness = value(b"Roughness", "bNodeSocketValueFloat", 1)?.map(|value| value[0]);
         Ok(found)
     }
 
@@ -318,7 +342,8 @@ impl Blend<'_> {
         refer: &dyn Fn(&Item) -> ItemRef,
     ) -> Result<Nodes> {
         let mut nodes = Nodes::default();
-        for (_, structure, bytes) in self.all(mine, tree.first("nodes"))? {
+        for one in self.all(mine, tree.first("nodes")) {
+            let (_, structure, bytes) = one?;
             let node = self.see(structure, &bytes)?;
             let kind = String::from_utf8_lossy(node.text("idname")).into_owned();
             if let Some(used) = self.at(node.pointer("id")) {
@@ -336,7 +361,8 @@ impl Blend<'_> {
             }
             nodes.types.push(kind);
         }
-        for (_, structure, bytes) in self.all(mine, tree.first("links"))? {
+        for one in self.all(mine, tree.first("links")) {
+            let (_, structure, bytes) = one?;
             nodes
                 .linked
                 .insert(self.see(structure, &bytes)?.pointer("tosock"));
@@ -345,12 +371,13 @@ impl Blend<'_> {
     }
 
     fn image(&self, item: &Item, named: ItemRef) -> Result<ImageFacts> {
-        let bytes = self.load(item.block)?;
+        let bytes = self.load_one(item.block)?;
         let image = self.view(&self.blocks[item.block], &bytes)?;
         let source = image.int("source").unwrap_or(0);
         let tiles = if source == TILED {
             let mut numbers = Vec::new();
-            for (_, structure, bytes) in self.all(&self.belongings(item)?, image.first("tiles"))? {
+            for one in self.all(&self.belongings(item)?, image.first("tiles")) {
+                let (_, structure, bytes) = one?;
                 numbers.extend(self.see(structure, &bytes)?.int("tile_number"));
             }
             Some(numbers)
@@ -361,7 +388,8 @@ impl Blend<'_> {
         let is_apart = image.int("flag").unwrap_or(0) & HAS_VIEWS != 0
             && image.int("views_format") == Some(EACH_ITS_OWN);
         if is_apart {
-            for (_, structure, bytes) in self.all(&self.belongings(item)?, image.first("views"))? {
+            for one in self.all(&self.belongings(item)?, image.first("views")) {
+                let (_, structure, bytes) = one?;
                 let view = self.see(structure, &bytes)?;
                 views.push(String::from_utf8_lossy(view.text("filepath")).into_owned());
             }
@@ -384,11 +412,12 @@ impl Blend<'_> {
         refer: &dyn Fn(&Item) -> ItemRef,
         facts: &mut Facts,
     ) -> Result<ObjectFacts> {
-        let bytes = self.load(item.block)?;
+        let bytes = self.load_one(item.block)?;
         let object = self.view(&self.blocks[item.block], &bytes)?;
         let mine = self.belongings(item)?;
         let mut modifiers = Vec::new();
-        for (_, structure, bytes) in self.all(&mine, object.first("modifiers"))? {
+        for one in self.all(&mine, object.first("modifiers")) {
+            let (_, structure, bytes) = one?;
             let modifier = self.see(structure, &bytes)?;
             let modifier = modifier.inner("modifier").unwrap_or(modifier);
             modifiers.extend(modifier.int("type"));
@@ -412,16 +441,44 @@ impl Blend<'_> {
         })
     }
 
-    fn armature(&self, item: &Item, named: ItemRef, facts: &mut Facts) -> Result<()> {
-        let bytes = self.load(item.block)?;
+    fn armature(
+        &self,
+        item: &Item,
+        refer: &dyn Fn(&Item) -> ItemRef,
+        facts: &mut Facts,
+    ) -> Result<()> {
+        let named = refer(item);
+        let bytes = self.load_one(item.block)?;
         let armature = self.view(&self.blocks[item.block], &bytes)?;
-        if armature.pointer("adt") != 0 {
-            facts.doubt(Side::Armature, named.clone(), SET_BY_ANIMATION);
+        let mine = self.belongings(item)?;
+        if let Some(&at) = mine.get(&armature.pointer("adt")) {
+            let bytes = self.load_one(at)?;
+            let animation = self.view(&self.blocks[at], &bytes)?;
+            let mut changes = self.is_mixed(&mine, &animation)?;
+            for one in self.all(&mine, animation.first("drivers")) {
+                let (_, structure, bytes) = one?;
+                let curve = self.see(structure, &bytes)?;
+                let path = self.path(&mine, &curve)?;
+                changes |= !clean::is_off(&curve) && paths::changes_armature(&path);
+            }
+            if changes {
+                facts.doubt(Side::Armature, named.clone(), SET_BY_ANIMATION);
+            }
+            let action = self.at(animation.pointer("action"));
+            if let Some(action) = action.filter(|action| action.code == *b"AC") {
+                let part = |side, item| Part { side, item };
+                facts.leans.push(Lean {
+                    what: part(Side::Armature, named.clone()),
+                    on: part(Side::ChangesArmature, refer(action)),
+                    why: Some(SET_BY_ANIMATION),
+                });
+            }
         }
         let bone = self.dna.find("Bone");
-        for block in &self.blocks[item.block + 1..item.end] {
+        for at in item.block + 1..item.end {
+            let block = &self.blocks[at];
             if Some(block.structure) == bone {
-                let bytes = self.load_of(block)?;
+                let bytes = self.load_one(at)?;
                 if self.view(block, &bytes)?.int("segments").unwrap_or(1) > 1 {
                     facts.doubt(Side::ArmatureBend, named, BENDS);
                     break;
@@ -434,19 +491,26 @@ impl Blend<'_> {
     fn action(&self, item: &Item, named: &ItemRef, facts: &mut Facts) -> Result<()> {
         let mine = self.belongings(item)?;
         let curve = self.dna.find("FCurve");
-        for block in &self.blocks[item.block + 1..item.end] {
-            if Some(block.structure) != curve {
+        for at in item.block + 1..item.end {
+            if Some(self.blocks[at].structure) != curve {
                 continue;
             }
-            let bytes = self.load_of(block)?;
-            let curve = self.view(block, &bytes)?;
+            let bytes = self.load_one(at)?;
+            let curve = self.view(&self.blocks[at], &bytes)?;
+            if clean::is_off(&curve) {
+                continue;
+            }
+            let path = self.path(&mine, &curve)?;
+            if paths::changes_armature(&path) {
+                facts.doubt(Side::ChangesArmature, named.clone(), SET_BY_ANIMATION);
+            }
             if let Some((is_bone, why)) = self.curve(&mine, &curve)? {
-                let side = if is_bone {
+                let moves = if is_bone {
                     Side::MovesBones
                 } else {
                     Side::Moves
                 };
-                facts.doubt(side, named.clone(), why);
+                facts.doubt(moves, named.clone(), why);
             }
         }
         Ok(())
@@ -463,23 +527,31 @@ impl Blend<'_> {
             Leads::ToSetting(is_bone) => return Ok(Some((is_bone, SET_BY_ANIMATION))),
             Leads::ToPlace(is_bone) => is_bone,
         };
-        // It is off in the copy too. But a constraint that plays the action goes by it in Blender.
-        if clean::is_group_off(self, mine, curve)? {
-            return Ok(Some((is_bone, CURVES)));
+        let mut count = 0;
+        let mut is_changed = false;
+        let mut is_as_driven = false;
+        for one in self.all(mine, curve.first("modifiers")) {
+            let (_, structure, bytes) = one?;
+            let modifier = self.see(structure, &bytes)?;
+            is_changed |= clean::curve_modifier(modifier.int("type").unwrap_or(-1)).is_none();
+            count += 1;
+            is_as_driven = count == 1 && self.is_as_driven(mine, curve, &modifier)?;
         }
-        let modifiers = self.all(mine, curve.first("modifiers"))?;
-        if let [(_, structure, bytes)] = &modifiers[..]
-            && self.is_as_driven(mine, curve, &self.see(*structure, bytes)?)?
-        {
-            return Ok(None);
-        }
-        for (_, structure, bytes) in modifiers {
-            let kind = self.see(structure, &bytes)?.int("type").unwrap_or(-1);
-            if clean::curve_modifier(kind).is_none() {
-                return Ok(Some((is_bone, CURVES)));
+        Ok((is_changed && !is_as_driven).then_some((is_bone, CURVES)))
+    }
+
+    /// Whether something's animation is mixed from NLA tracks.
+    fn is_mixed(&self, mine: &Belongings, animation: &View<'_>) -> Result<bool> {
+        let marks = animation.int("flag").unwrap_or(0);
+        for one in self.all(mine, animation.first("nla_tracks")) {
+            let (_, structure, bytes) = one?;
+            // Actions that are only put aside are in muted ones.
+            let track = self.see(structure, &bytes)?.int("flag").unwrap_or(0);
+            if track & MUTED == 0 || track & SOLO != 0 || marks & (HAS_SOLO | IN_A_STRIP) != 0 {
+                return Ok(true);
             }
         }
-        Ok(None)
+        Ok(false)
     }
 
     /// Whether the change to a driver's curve is the one that older Blenders gave each new driver:
@@ -499,7 +571,7 @@ impl Blend<'_> {
         let Some(&at) = mine.get(&modifier.pointer("data")) else {
             return Ok(false);
         };
-        let bytes = self.load(at)?;
+        let bytes = self.load_one(at)?;
         let formula = self.view(&self.blocks[at], &bytes)?;
         let is_line = ["mode", "flag", "poly_order", "arraysize"].map(|name| formula.int(name))
             == [Some(0), Some(0), Some(1), Some(2)];
@@ -509,6 +581,23 @@ impl Blend<'_> {
         let numbers = self.load(numbers)?;
         let same = [0_f32.to_le_bytes(), 1_f32.to_le_bytes()].concat();
         Ok(is_line && numbers.starts_with(&same))
+    }
+
+    /// The names of a driver's variables, in the list that starts at `first`.
+    pub(super) fn variables(&self, mine: &Belongings, first: u64) -> Result<Vec<Vec<u8>>> {
+        let mut names = Vec::new();
+        for one in self.all(mine, first) {
+            let (_, structure, bytes) = one?;
+            names.push(self.see(structure, &bytes)?.text("name").to_vec());
+        }
+        Ok(names)
+    }
+
+    /// Whether a driver's value comes from Python. None of that is in the copy.
+    fn is_script(&self, mine: &Belongings, driver: &View<'_>) -> Result<bool> {
+        let formula = driver.text("expression");
+        Ok(driver.int("type") == Some(SCRIPTED)
+            && !formula::is_simple(formula, &self.variables(mine, driver.first("variables"))?))
     }
 
     /// The path from its owner that something has, without its end mark.
@@ -526,11 +615,6 @@ impl Blend<'_> {
             .view(structure, bytes)
             .ok_or(BlendError::Damaged("one of its parts is cut short"))
     }
-}
-
-/// Whether a driver's value comes from Python.
-fn is_script(driver: &View<'_>) -> bool {
-    driver.int("type") == Some(SCRIPTED) && !clean::is_formula(driver.text("expression"))
 }
 
 /// Blender's numbers for a driver's variables that read something by its path: from what they name,
@@ -582,7 +666,7 @@ impl Facts {
 
 /// Finds what decides an object's place.
 struct Place<'a> {
-    blend: &'a Blend<'a>,
+    blend: &'a Blend,
     mine: &'a Belongings,
     of: ItemRef,
     refer: &'a dyn Fn(&Item) -> ItemRef,
@@ -603,7 +687,7 @@ impl Place<'_> {
             Side::MeshShape => b"ME",
             Side::CurvePath => b"CU",
             Side::ArmatureBend | Side::Armature => b"AR",
-            Side::Moves | Side::MovesBones => b"AC",
+            Side::Moves | Side::MovesBones | Side::ChangesArmature => b"AC",
             _ => b"OB",
         };
         if on.code != *kind {
@@ -676,25 +760,26 @@ impl Place<'_> {
     fn moves(&mut self, object: &View<'_>) -> Result<()> {
         let blend = self.blend;
         if let Some(&at) = self.mine.get(&object.pointer("rigidbody_object")) {
-            let bytes = blend.load(at)?;
+            let bytes = blend.load_one(at)?;
             if blend.view(&blend.blocks[at], &bytes)?.int("type") == Some(0) {
                 self.doubt(Side::Place, "a physics simulation moves it");
             }
         }
         self.constraints(Side::Place, object.first("constraints"))?;
         if let Some(&at) = self.mine.get(&object.pointer("pose")) {
-            let bytes = blend.load(at)?;
+            let bytes = blend.load_one(at)?;
             let pose = blend.view(&blend.blocks[at], &bytes)?;
             if pose.int("iksolver").unwrap_or(0) != 0 {
                 self.doubt(Side::Bones, "its bones are placed by the iTaSC solver");
             }
-            for (_, structure, bytes) in blend.all(self.mine, pose.first("chanbase"))? {
+            for one in blend.all(self.mine, pose.first("chanbase")) {
+                let (_, structure, bytes) = one?;
                 let bone = blend.see(structure, &bytes)?;
                 self.constraints(Side::Bones, bone.first("constraints"))?;
             }
         }
         if let Some(&at) = self.mine.get(&object.pointer("adt")) {
-            let bytes = blend.load(at)?;
+            let bytes = blend.load_one(at)?;
             self.animation(&blend.view(&blend.blocks[at], &bytes)?)?;
         }
         Ok(())
@@ -702,27 +787,22 @@ impl Place<'_> {
 
     fn animation(&mut self, animation: &View<'_>) -> Result<()> {
         let blend = self.blend;
-        let marks = animation.int("flag").unwrap_or(0);
-        for (_, structure, bytes) in blend.all(self.mine, animation.first("nla_tracks"))? {
-            // Actions that are only put aside are in muted ones.
-            let track = blend.see(structure, &bytes)?.int("flag").unwrap_or(0);
-            if track & MUTED == 0 || track & SOLO != 0 || marks & (HAS_SOLO | IN_A_STRIP) != 0 {
-                for side in [Side::Place, Side::Bones] {
-                    self.doubt(side, "its animation is mixed from NLA tracks");
-                }
+        if blend.is_mixed(self.mine, animation)? {
+            for side in [Side::Place, Side::Bones] {
+                self.doubt(side, "its animation is mixed from NLA tracks");
             }
         }
         let action = animation.pointer("action");
         self.lean(Side::Place, Side::Moves, action, Some(CURVES));
         self.lean(Side::Bones, Side::MovesBones, action, Some(CURVES));
-        for (_, structure, bytes) in blend.all(self.mine, animation.first("drivers"))? {
+        for one in blend.all(self.mine, animation.first("drivers")) {
+            let (_, structure, bytes) = one?;
             let curve = blend.see(structure, &bytes)?;
             if let Some((is_bone, why)) = blend.curve(self.mine, &curve)? {
                 self.doubt(if is_bone { Side::Bones } else { Side::Place }, why);
             }
             if let Leads::ToPlace(is_bone) = paths::leads(&blend.path(self.mine, &curve)?)
                 && !clean::is_off(&curve)
-                && !clean::is_group_off(blend, self.mine, &curve)?
             {
                 self.driver(if is_bone { Side::Bones } else { Side::Place }, &curve)?;
             }
@@ -733,7 +813,8 @@ impl Place<'_> {
     /// What the constraints of the object or of one of its bones have to do with where that is.
     fn constraints(&mut self, what: Side, first: u64) -> Result<()> {
         let blend = self.blend;
-        for (_, structure, bytes) in blend.all(self.mine, first)? {
+        for one in blend.all(self.mine, first) {
+            let (_, structure, bytes) = one?;
             let constraint = blend.see(structure, &bytes)?;
             if clean::constraint(constraint.int("type").unwrap_or(-1)).is_none() {
                 self.doubt(
@@ -751,7 +832,7 @@ impl Place<'_> {
             let Some(&at) = self.mine.get(&constraint.pointer("data")) else {
                 continue;
             };
-            let bytes = blend.load(at)?;
+            let bytes = blend.load_one(at)?;
             let own = blend.view(&blend.blocks[at], &bytes)?;
             self.target(what, &own, ["tar", "subtarget"], along);
             self.target(what, &own, ["poletar", "polesubtarget"], along);
@@ -760,7 +841,8 @@ impl Place<'_> {
                 self.lean(what, side, action, Some(CURVES));
             }
             // An armature constraint takes them all, and follows them along their bend.
-            for (_, structure, bytes) in blend.all(self.mine, own.first("targets"))? {
+            for one in blend.all(self.mine, own.first("targets")) {
+                let (_, structure, bytes) = one?;
                 let target = blend.see(structure, &bytes)?;
                 self.target(what, &target, ["tar", "subtarget"], true);
             }
@@ -793,12 +875,13 @@ impl Place<'_> {
         let Some(&at) = self.mine.get(&curve.pointer("driver")) else {
             return Ok(());
         };
-        let bytes = blend.load(at)?;
+        let bytes = blend.load_one(at)?;
         let driver = blend.view(&blend.blocks[at], &bytes)?;
-        if is_script(&driver) {
+        if blend.is_script(self.mine, &driver)? {
             self.doubt(what, "a script moves it, which isn't run");
         }
-        for (_, structure, bytes) in blend.all(self.mine, driver.first("variables"))? {
+        for one in blend.all(self.mine, driver.first("variables")) {
+            let (_, structure, bytes) = one?;
             let variable = blend.see(structure, &bytes)?;
             let used = usize::try_from(variable.int("num_targets").unwrap_or(0)).unwrap_or(0);
             for target in variable.inners("targets").into_iter().take(used) {

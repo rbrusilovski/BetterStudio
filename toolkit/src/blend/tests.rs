@@ -11,10 +11,6 @@ use dna::Kind;
 
 const NEWEST: (u32, u32) = (5, 2);
 
-fn always() -> bool {
-    true
-}
-
 struct Folder(tempfile::TempDir);
 
 impl Folder {
@@ -27,10 +23,10 @@ impl Folder {
     }
 
     /// Reads a file with this in it.
-    fn open(&self, file: &[u8]) -> Result<Blend<'static>> {
+    fn open(&self, file: &[u8]) -> Result<Blend> {
         std::fs::write(self.path("file"), file).unwrap();
         let _ = std::fs::remove_file(self.path("plain"));
-        Blend::open(&self.path("file"), &self.path("plain"), NEWEST, &always)
+        Blend::open(&self.path("file"), &self.path("plain"), NEWEST)
     }
 
     /// The clean copy of a file with this in it.
@@ -75,7 +71,7 @@ type Texts = Vec<(String, u64, usize)>;
 type Pointers = Vec<(String, u64)>;
 
 /// Every text in a file, and every pointer.
-fn texts_and_pointers(blend: &Blend<'_>) -> (Texts, Pointers) {
+fn texts_and_pointers(blend: &Blend) -> (Texts, Pointers) {
     fn look(
         dna: &Dna,
         structure: usize,
@@ -355,7 +351,7 @@ fn only_what_measuring_needs_is_in_a_copy() {
     let folder = Folder::new();
     for mut file in fixtures() {
         let blend = folder.open(&file).unwrap();
-        let blocks = |blend: &Blend<'_>, of: &str| -> Vec<std::ops::Range<usize>> {
+        let blocks = |blend: &Blend, of: &str| -> Vec<std::ops::Range<usize>> {
             let of = blend.dna.find(of);
             let blocks = blend.blocks.iter().filter(|b| Some(b.structure) == of);
             let range = |b: &Block| b.offset as usize..(b.offset + b.bytes) as usize;
@@ -430,6 +426,7 @@ fn a_place_that_comes_from_what_isnt_kept_is_doubted() {
         let object = made.item("Object", "OBDriven");
         let (_, driver) = drive(&mut made, object, "a");
         let variable = made.part("DATA", "DriverVar", 1);
+        made.set(variable, "name", To::Text("a"));
         made.set(variable, "type", To::Number(kind));
         made.set(variable, "num_targets", To::Number(1));
         let path = made.bytes(&[path.as_bytes(), b"\0"].concat());
@@ -617,7 +614,11 @@ fn an_animation_that_isnt_kept_whole_is_doubted() {
         made.list(action, "groups", &[group]);
         made.set(curve, "grp", To::Part(group));
     };
-    assert_eq!(moved("location", &group_off), (both(), true));
+    // Blender goes by the group only when it mixes actions from NLA tracks, which is always doubted.
+    assert_eq!(moved("location", &group_off), (vec![], false));
+    // Blender takes this mark off when it opens the file.
+    let led_nowhere = |made: &mut Made, _, curve| made.set(curve, "flag", To::Number(1024));
+    assert_eq!(moved("location", &led_nowhere), (vec![], false));
 }
 
 /// Blenders before 5 gave each new driver such a formula.
@@ -693,31 +694,97 @@ fn bones_are_doubted_apart_from_their_rig() {
     assert_eq!(uncertain(&folder, &made), ["ByBone", "OnBone"]);
 }
 
+/// A constraint has more than one way to follow something.
 #[test]
-fn a_formula_is_told_apart_from_python() {
-    for formula in [
-        "",
-        "var",
-        "2 * a_1 + .5",
-        "min(a, 3.) if b >= 2 else -c",
-        "sin(frame)/1.5e3",
-    ] {
-        assert!(clean::is_formula(formula.as_bytes()), "{formula}");
+fn what_a_constraint_measures_from_is_followed() {
+    let folder = Folder::new();
+    for (kind, field) in [(9, "space_object"), (3, "poletar")] {
+        for formula in ["open(1)", "1"] {
+            let mut made = Made::new();
+            let moved = made.item("Object", "OBMoved");
+            drive(&mut made, moved, formula);
+            let still = made.item("Object", "OBStill");
+            let object = made.item("Object", "OBMeasured");
+            let constraint = made.part("DATA", "bConstraint", 1);
+            made.set(constraint, "type", To::Number(kind));
+            let own = if kind == 3 {
+                "bKinematicConstraint"
+            } else {
+                "bLocateLikeConstraint"
+            };
+            let own = made.part("DATA", own, 1);
+            made.set(own, "tar", To::Part(still));
+            made.set(constraint, "data", To::Part(own));
+            let holds_it = if kind == 3 { own } else { constraint };
+            made.set(holds_it, field, To::Part(moved));
+            made.list(object, "constraints", &[constraint]);
+            let expected: &[&str] = match formula {
+                "1" => &[],
+                _ => &["Measured", "Moved"],
+            };
+            assert_eq!(uncertain(&folder, &made), expected, "{field} {formula}");
+        }
     }
-    for script in [
-        "open('x', 'w')",
-        "bpy.data",
-        "a.b",
-        "__import__(a)",
-        "x[0]",
-        "(lambda: 1)()",
-        "a;b",
-        "f\"{a}\"",
-        "a:=1",
-        "1.__class__",
-        "é",
+}
+
+#[test]
+fn an_armatures_own_animation_is_doubted_if_it_moves_bones() {
+    let folder = Folder::new();
+    for (path, expected) in [
+        ("pose_position", true),
+        ("bones[\"Bone\"].inherit_scale", true),
+        ("show_names", false),
+        ("location", false),
     ] {
-        assert!(!clean::is_formula(script.as_bytes()), "{script}");
+        for driven in [false, true] {
+            let mut made = Made::new();
+            let (action, _) = action(&mut made, path);
+            let bones = made.item("bArmature", "ARBones");
+            if driven {
+                let (curve, _) = drive(&mut made, bones, "1");
+                let path = made.bytes(&[path.as_bytes(), b"\0"].concat());
+                made.set(curve, "rna_path", To::Part(path));
+            } else {
+                let data = made.part("DATA", "AnimData", 1);
+                made.set(data, "action", To::Part(action));
+                made.set(bones, "adt", To::Part(data));
+            }
+            let rig = made.item("Object", "OBRig");
+            made.set(rig, "type", To::Number(25));
+            made.set(rig, "data", To::Part(bones));
+            hang(&mut made, "OBOnRig", rig, 0);
+            hang(&mut made, "OBOnBone", rig, 7);
+            let found = uncertain(&folder, &made);
+            let names: &[&str] = if expected { &["OnBone"] } else { &[] };
+            assert_eq!(found, names, "{path} {driven}");
+        }
+    }
+}
+
+/// Blender gives any other to Python, even with scripts off.
+#[test]
+fn only_a_formula_blender_works_out_itself_is_in_a_copy() {
+    let folder = Folder::new();
+    for (formula, is_kept) in [
+        ("max(frame, 3)", true),
+        ("own * 2", true),
+        ("other * 2", false),
+        ("frame % 24", false),
+        ("own ** 2", false),
+        ("len((1,2,3))*2", false),
+        ("float(9007199254740993%10)", false),
+    ] {
+        let mut made = Made::new();
+        let object = made.item("Object", "OBDriven");
+        let (_, driver) = drive(&mut made, object, formula);
+        let variable = made.part("DATA", "DriverVar", 1);
+        made.set(variable, "name", To::Text("own"));
+        made.list(driver, "variables", &[variable]);
+        let clean = folder.clean(&made.file()).unwrap();
+        assert_eq!(contains(&clean, formula), is_kept, "{formula}");
+        assert_eq!(uncertain(&folder, &made).is_empty(), is_kept, "{formula}");
+        let facts = folder.open(&made.file()).unwrap().facts().unwrap();
+        assert_eq!(facts.has_scripts, !is_kept, "{formula}");
     }
 }
 
@@ -1190,6 +1257,33 @@ fn a_picture_in_two_files_says_which() {
     }
 }
 
+/// Blenders from before 2.83 didn't say which struct a value on a node is.
+#[test]
+fn an_older_materials_values_are_read() {
+    let mut made = Made::new();
+    let material = made.item("Material", "MAOld");
+    made.set(material, "use_nodes", To::Number(1));
+    let tree = made.part("DATA", "bNodeTree", 1);
+    made.set(material, "nodetree", To::Part(tree));
+    let node = made.part("DATA", "bNode", 1);
+    made.set(node, "idname", To::Text("ShaderNodeBsdfPrincipled"));
+    made.list(tree, "nodes", &[node]);
+    let color = [1f32, 0.5, 0.25, 1.0].map(f32::to_le_bytes).concat();
+    let half = [&[0; 4][..], &0.5f32.to_le_bytes(), &[0; 8]].concat();
+    let sockets = [("Base Color", color), ("Metallic", half)].map(|(name, value)| {
+        let socket = made.part("DATA", "bNodeSocket", 1);
+        made.set(socket, "name", To::Text(name));
+        let value = made.bytes(&value);
+        made.set(socket, "default_value", To::Part(value));
+        socket
+    });
+    made.list(node, "inputs", &sockets);
+    let facts = Folder::new().open(&made.file()).unwrap().facts().unwrap();
+    let material = &facts.materials[0];
+    assert_eq!(material.base_color, Some(vec![1.0, 0.5, 0.25, 1.0]));
+    assert_eq!((material.metallic, material.roughness), (Some(0.5), None));
+}
+
 #[test]
 fn what_a_material_uses_is_read_from_its_nodes() {
     let mut made = Made::new();
@@ -1205,13 +1299,4 @@ fn what_a_material_uses_is_read_from_its_nodes() {
     assert!(!material.tree.is_procedural);
     assert_eq!(facts.images[1].filepath, "//b.png");
     assert!(facts.images[1].has_file && !facts.images[1].is_packed);
-}
-
-#[test]
-fn reading_stops_when_time_is_up() {
-    let folder = Folder::new();
-    std::fs::write(folder.path("file"), Made::new().file()).unwrap();
-    let never = || false;
-    let found = Blend::open(&folder.path("file"), &folder.path("plain"), NEWEST, &never);
-    assert!(matches!(found.err(), Some(BlendError::TimeIsUp)));
 }

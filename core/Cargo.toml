@@ -19,7 +19,8 @@ betterstudio-toolkit = { path = "../toolkit" }
 betterstudio-verification = { path = "../verification" }
 schemars.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# `raw_value`: a tool's answer that is JSON already is given as it is.
+serde_json = { workspace = true, features = ["raw_value"] }
 # Names the field in which a tool's input doesn't fit.
 serde_path_to_error.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }

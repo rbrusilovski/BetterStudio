@@ -54,15 +54,15 @@ pub(super) struct Kept {
 
 const LENGTH: BlendError = BlendError::Damaged("a mesh in it is shorter than it says");
 
-struct Reader<'m, 'b, 'c> {
-    copy: &'m mut Copy<'b, 'c>,
+struct Reader<'m, 'b> {
+    copy: &'m mut Copy<'b>,
     /// How many there are, by domain.
     counts: [u64; 5],
     found: Vec<Holds>,
 }
 
 impl Kept {
-    pub(super) fn of(copy: &mut Copy<'_, '_>, block: &Block, bytes: &[u8]) -> Result<Self> {
+    pub(super) fn of(copy: &mut Copy<'_>, block: &Block, bytes: &[u8]) -> Result<Self> {
         let blend = copy.blend;
         let mesh = blend.view(block, bytes)?;
         let mut counts = [0; 5];
@@ -106,7 +106,7 @@ impl Kept {
     }
 
     /// Puts the parts back in the mesh, from which everything was taken out.
-    pub(super) fn put_in(&self, blend: &Blend<'_>, block: &Block, bytes: &mut [u8]) {
+    pub(super) fn put_in(&self, blend: &Blend, block: &Block, bytes: &mut [u8]) {
         let dna = &blend.dna;
         let set = |bytes: &mut [u8], outer: usize, inner: Option<usize>, field: &str, to: &[u8]| {
             let fields = &dna.structs[inner.unwrap_or(block.structure)].fields;
@@ -146,7 +146,7 @@ impl Kept {
     }
 }
 
-impl Reader<'_, '_, '_> {
+impl Reader<'_, '_> {
     /// Where each face's corners start: one more number than there are faces.
     fn offsets(&mut self, to: u64) -> Result<u64> {
         let faces = self.counts[FACE];

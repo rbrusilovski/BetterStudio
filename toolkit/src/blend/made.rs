@@ -37,7 +37,7 @@ bNodeTree: ID id, ListBase nodes, ListBase links
 bNode: bNode *next, bNode *prev, char idname[64], ID *id, ListBase inputs
 bNodeLink: bNodeLink *next, bNodeLink *prev, bNodeSocket *tosock
 bNodeSocket: bNodeSocket *next, bNodeSocket *prev, char name[64], void *default_value
-bNodeSocketValueFloat: float value
+bNodeSocketValueFloat: int subtype, float value, float min, float max
 bNodeSocketValueRGBA: float value[4]
 Image: ID id, char name[1024], int flag, short source, char views_format, PackedFile *packedfile, ListBase packedfiles, ListBase tiles, ListBase views
 ImageView: ImageView *next, ImageView *prev, char filepath[1024]
@@ -63,6 +63,7 @@ Curve: ID id, int flag
 bArmature: ID id, AnimData *adt, ListBase bonebase
 Bone: Bone *next, Bone *prev, Bone *parent, char name[64], ListBase childbase, short segments
 bLocateLikeConstraint: Object *tar, int flag, char subtarget[64]
+bKinematicConstraint: Object *tar, Object *poletar, char subtarget[64], char polesubtarget[64], int flag
 bArmatureConstraint: ListBase targets, int flag
 bConstraintTarget: bConstraintTarget *next, bConstraintTarget *prev, Object *tar, char subtarget[64]
 bTransformCacheConstraint: void *cache_file, char object_path[1024]
@@ -317,7 +318,7 @@ impl Made {
     pub fn picture_material(&mut self, name: &str, paths: &[&str]) -> u64 {
         let mut images = Vec::new();
         for path in paths {
-            let image = self.item("Image", &format!("IM{path}"));
+            let image = self.item("Image", &format!("IM{path:.200}"));
             self.set(image, "name", To::Text(path));
             self.set(image, "source", To::Number(1));
             images.push(image);
@@ -480,7 +481,7 @@ impl Made {
 /// for what Blender itself doesn't let a script set.
 pub fn change(path: &Path, of: &str, field: &str, number: i64) {
     let newest = (u32::MAX, 0);
-    let blend = Blend::open(path, Path::new(""), newest, &|| true).expect("a plain file");
+    let blend = Blend::open(path, Path::new(""), newest).expect("a plain file");
     let structure = blend.dna.find(of).expect("a known struct");
     let one = &blend.dna.structs[structure];
     let field = one.fields.iter().find(|one| one.name == field);

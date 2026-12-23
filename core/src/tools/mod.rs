@@ -29,6 +29,8 @@ mod blend_files;
 mod blender;
 mod input;
 pub mod mesh_inspect;
+pub mod mesh_report;
+mod reader;
 mod reuse;
 #[cfg(feature = "test-support")]
 pub mod test_tool;
@@ -48,7 +50,7 @@ use betterstudio_protocol::{
     DurationClass, ErrorCode, OperationError, OperationName, SideEffects, TOOL_ANSWER_BYTES,
     ToolFact, ToolFacts, ToolLimits, Warning,
 };
-use betterstudio_toolkit::process::{self, Ended, Limits, STOP_TIME};
+use betterstudio_toolkit::process::{self, Ended, Limits, Over, STOP_TIME};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -57,6 +59,7 @@ use serde_json::{Value, json};
 pub(crate) use answer::fit;
 pub use answer::{SavedFile, ToolOutput};
 pub(crate) use input::parse;
+pub use reader::read_if_asked;
 
 use crate::paths::ScopedPath;
 use crate::registry::{Context, Handler, OperationInfo, Outcome};
@@ -89,6 +92,10 @@ pub const SAVED_ANSWERS: &str = "saved_answers";
 
 /// The most a tool's program may write to stdout.
 const PROGRAM_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+
+/// The most memory a tool's program may use. All that run at once may use
+/// [half of the computer's](process::shared_bytes) together.
+pub const PROGRAM_MEMORY: u64 = 8 << 30;
 
 /// How many warnings one run may give, and how long each may be, so they never crowd out the
 /// answer.
@@ -252,13 +259,24 @@ impl ToolRun<'_> {
     ///
     /// A program that is missing is `capability_unavailable` (`program_missing`), one that runs out
     /// of time `timeout` (`time_limit`), one that a cancel stops `cancelled` (its reason), and one
-    /// that exits with a failure, says too much or whose result can't be read whole `internal`
-    /// (`program_failed`, `too_much_output`, `result_lost`); each name is the error's
-    /// `details.reason`.
+    /// that exits with a failure, says or uses too much or whose result can't be read whole
+    /// `internal` (`program_failed`, `too_much_output`, `too_much_memory`,
+    /// `tools_use_too_much_memory`, `result_lost`); each name is the error's `details.reason`.
     pub fn program(&self, command: Command) -> Result<ProgramOutput, OperationError> {
+        self.program_within(command, PROGRAM_MEMORY, PROGRAM_OUTPUT_BYTES)
+    }
+
+    /// As [`ToolRun::program`], with limits of its own on its memory and on what it writes to stdout.
+    fn program_within(
+        &self,
+        command: Command,
+        memory_bytes: u64,
+        stdout_bytes: usize,
+    ) -> Result<ProgramOutput, OperationError> {
         let limits = Limits {
             ends: self.ends,
-            stdout_bytes: PROGRAM_OUTPUT_BYTES,
+            stdout_bytes,
+            memory_bytes: Some(memory_bytes),
         };
         let name = self.info.name;
         let finished = process::run_until(command, limits, self.ctx.stop).map_err(|err| {
@@ -313,6 +331,25 @@ impl ToolRun<'_> {
                 "too_much_output",
                 "wrote far too much, so it was stopped".into(),
             )),
+            Ended::TooMuchMemory(Over::Own) => Err(broke(
+                "too_much_memory",
+                format!(
+                    "used more than {} GB of memory, so it was stopped",
+                    memory_bytes >> 30
+                ),
+            )),
+            Ended::TooMuchMemory(Over::Shared) => Err(OperationError {
+                retriable: true,
+                ..broke(
+                    "tools_use_too_much_memory",
+                    format!(
+                        "was stopped: the tools that run now used more than {} GB of memory together, \
+                         half of what this computer has, and it used the most. Try again when fewer \
+                         run",
+                        process::shared_bytes() >> 30
+                    ),
+                )
+            }),
             Ended::Lost => Err(OperationError {
                 retriable: true,
                 ..broke(
@@ -390,7 +427,8 @@ pub(crate) fn given_up(name: &OperationName, seconds: u32, cancel: Option<&str>)
         let mut err = cancelled(name.as_str(), why, false);
         err.message = format!(
             "{} was cancelled, but wasn't finished {STOP_SECONDS} s later, so its result was given \
-             up; its work may go on in the daemon for a while (a bug in the tool)",
+             up; its work may go on in the daemon for a while. A disk that doesn't answer can cause \
+             this, and so can a mistake in the tool",
             name.as_str()
         );
         return err;
@@ -399,7 +437,8 @@ pub(crate) fn given_up(name: &OperationName, seconds: u32, cancel: Option<&str>)
         ErrorCode::Timeout,
         format!(
             "{} wasn't finished {STOP_SECONDS} s after its {seconds} s limit, so its result was \
-             given up; its work may go on in the daemon for a while (a bug in the tool)",
+             given up; its work may go on in the daemon for a while. A disk that doesn't answer can cause \
+             this, and so can a mistake in the tool",
             name.as_str()
         ),
         json!({ "reason": "time_limit", "limit_seconds": seconds, "all_gone": false }),

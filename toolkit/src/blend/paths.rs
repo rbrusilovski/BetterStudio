@@ -206,6 +206,20 @@ pub(super) fn is_place(path: &[u8]) -> bool {
     rest.is_some_and(|rest| places.iter().any(|start| rest.starts_with(start)))
 }
 
+/// Whether a path from an armature leads to something that can change where its bones are, not to how
+/// it is shown.
+pub(super) fn changes_armature(path: &[u8]) -> bool {
+    const SHOWS: &[&[u8]] = &[b"hide", b"color", b"show_", b"select", b"[", b"collections"];
+    match path.strip_prefix(b"bones") {
+        Some(rest) => {
+            let rest = after_key(rest).unwrap_or_default();
+            let rest = rest.strip_prefix(b".").unwrap_or(rest);
+            !SHOWS.iter().any(|start| rest.starts_with(start))
+        }
+        None => path.starts_with(b"pose_position"),
+    }
+}
+
 /// Whether a path from a scene leads to its frame, the only thing in it that a copy has.
 pub(super) fn is_frame(path: &[u8]) -> bool {
     path.starts_with(b"frame_current") || path.starts_with(b"frame_float")
@@ -214,6 +228,28 @@ pub(super) fn is_frame(path: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_moves_bones_changes_an_armature() {
+        for path in [
+            "pose_position",
+            r#"bones["A"].inherit_scale"#,
+            "bones[0].bbone_x",
+            "bones[\"A",
+        ] {
+            assert!(changes_armature(path.as_bytes()), "{path}");
+        }
+        for path in [
+            "show_names",
+            "display_type",
+            r#"["bones"]"#,
+            r#"bones["A"].hide"#,
+            r#"bones["A"]["own"]"#,
+            r#"collections["A"].is_visible"#,
+        ] {
+            assert!(!changes_armature(path.as_bytes()), "{path}");
+        }
+    }
 
     #[test]
     fn a_path_leads_where_it_says() {

@@ -27,6 +27,11 @@ use serde_json::{Value, json};
 use support::{project_dir, project_dir_in};
 use tempfile::TempDir;
 
+/// The daemon's own program, which reads the files.
+fn reader() -> std::io::Result<PathBuf> {
+    Ok(env!("CARGO_BIN_EXE_betterstudio-daemon").into())
+}
+
 /// A project, and the tool on a computer whose person made a choice of Blender.
 struct World {
     project: TempDir,
@@ -51,7 +56,7 @@ impl World {
         let sessions = Arc::new(SessionTable::new());
         let session = open(&sessions, &project, vec![]);
         let mut registry = Registry::new();
-        registry.add_tool(MeshInspect::on(choice, installed));
+        registry.add_tool(MeshInspect::on(choice, installed, reader));
         let dispatcher = Dispatcher::new(registry, Arc::clone(&sessions), DEFAULT_IDEMPOTENCY_CAP);
         Self {
             project,
@@ -986,7 +991,7 @@ fn a_choice_that_is_inside_the_project_isnt_the_persons() {
     let choice = world.path("blender.json");
     write_choice(&choice, &fake.program()).unwrap();
     let mut registry = Registry::new();
-    registry.add_tool(MeshInspect::on(choice, Vec::new));
+    registry.add_tool(MeshInspect::on(choice, Vec::new, reader));
     let sessions = Arc::clone(&world.sessions);
     world.dispatcher = Dispatcher::new(registry, sessions, DEFAULT_IDEMPOTENCY_CAP);
     let (code, reason, message) = world.failed(json!({ "file": "a.blend" }));
@@ -1077,6 +1082,119 @@ fn a_run_can_be_cancelled_wherever_it_is() {
     assert_eq!(fake.runs(), runs);
     let (_, reason, _) = world.failed(input);
     assert_eq!(reason, "not_a_blend");
+}
+
+/// The program that reads for [`a_reader_that_goes_wrong_only_costs_its_own_run`].
+static READER: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Whatever a file does to the program that reads it, the run fails alone.
+#[test]
+fn a_reader_that_goes_wrong_only_costs_its_own_run() {
+    let fake = Fake::new();
+    let mut world = World::new(Some(&fake.program()));
+    world.write("a.blend", file_named("a"));
+    let choice = choice_file(world.home.path());
+    let mut registry = Registry::new();
+    registry.add_tool(MeshInspect::on(choice, Vec::new, || {
+        READER.lock().unwrap().clone().map_or_else(reader, Ok)
+    }));
+    let sessions = Arc::clone(&world.sessions);
+    world.dispatcher = Dispatcher::new(registry, sessions, DEFAULT_IDEMPOTENCY_CAP);
+    let input = json!({ "file": "a.blend" });
+
+    // One that never ends, while others get their answers.
+    let stuck = Fake::new();
+    stuck.set("wait", "");
+    *READER.lock().unwrap() = Some(stuck.program());
+    world.cancelled(&input, || {
+        if stuck.runs() == 0 {
+            return false;
+        }
+        *READER.lock().unwrap() = None;
+        !world.reused(&json!({ "file": "a.blend", "scene": "Scene" }))
+    });
+    assert_eq!(fake.runs(), 1, "the other run's");
+
+    // One that breaks down, and one that isn't there.
+    stuck.unset("wait");
+    for (program, expected) in [
+        (stuck.program(), "reader_failed"),
+        (stuck.0.path().join("gone"), "reader_not_started"),
+    ] {
+        *READER.lock().unwrap() = Some(program);
+        let (code, reason, message) = world.failed(input.clone());
+        assert_eq!((code, &*reason), (ErrorCode::Internal, expected));
+        assert!(
+            message.contains("own program that reads files"),
+            "{message}"
+        );
+    }
+    *READER.lock().unwrap() = None;
+    assert!(!world.reused(&input), "nothing was kept of the others");
+    assert!(world.reused(&input));
+}
+
+#[test]
+fn a_file_with_too_much_in_it_says_so() {
+    let fake = Fake::new();
+    let world = World::new(Some(&fake.program()));
+    let input = json!({ "file": "a.blend" });
+
+    // One object's material shows more pictures than anyone looks for.
+    let long = "a".repeat(950);
+    let names: Vec<String> = (0..9000).map(|n| format!("//{n}{long}.png")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    world.write("a.blend", file_with(&names, &[]));
+    fake.finds(json!({ "objects": [described(0, "Cube", &["Shown"])] }));
+    let (code, reason, _) = world.failed(input.clone());
+    let expected = (ErrorCode::InvalidRequest, "too_many_pictures");
+    assert_eq!((code, &*reason), expected);
+
+    // Every object has the same missing pictures, and an answer names them for each.
+    let pictures: Vec<String> = (0..200)
+        .map(|n| format!("//{n}{}.png", "a".repeat(200)))
+        .collect();
+    let pictures: Vec<&str> = pictures.iter().map(String::as_str).collect();
+    world.write("a.blend", file_with(&pictures, &[]));
+    let names: Vec<String> = (0..2000).map(|n| format!("Object {n}")).collect();
+    let objects = names.iter().map(|name| described(0, name, &["Shown"]));
+    fake.finds(json!({ "objects": objects.collect::<Vec<_>>() }));
+    fake.set("names.json", &json!(names).to_string());
+    let result = world.run(input);
+    assert_eq!(result.status, Status::Failed, "{result:?}");
+    let error = &result.errors[0];
+    assert_eq!(error.code, ErrorCode::InvalidRequest, "{error:?}");
+    let said =
+        "`objects` is left out, and an answer about all 2000 objects is over 64 MB: name some";
+    assert!(error.message.contains(said), "{}", error.message);
+    // Which ones there are is in a file.
+    let details = error.details.as_ref().unwrap();
+    let names = fs::read(world.path(details["names"]["path"].as_str().unwrap())).unwrap();
+    let names: Vec<String> = serde_json::from_slice(&names).unwrap();
+    assert_eq!((names.len(), &*names[1999]), (2000, "Object 1999"));
+}
+
+/// A project that was opened by way of a link isn't read when the link leads somewhere else.
+#[cfg(unix)]
+#[test]
+fn a_project_whose_link_leads_elsewhere_by_now_isnt_read() {
+    let fake = Fake::new();
+    let world = World::new(Some(&fake.program()));
+    world.write("a.blend", file_named("a"));
+    let other = project_dir(AccessLevel::ReadOnly);
+    fs::write(other.path().join("a.blend"), file_named("other")).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let link = elsewhere.path().join("project");
+    std::os::unix::fs::symlink(world.project.path(), &link).unwrap();
+    let session = open_at(&world.sessions, &link, vec![]);
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(other.path(), &link).unwrap();
+    let result = world.run_in(&session, json!({ "file": "a.blend" }));
+    assert_eq!(result.status, Status::Failed, "{result:?}");
+    let error = &result.errors[0];
+    let reason = &error.details.as_ref().unwrap()["reason"];
+    assert_eq!(reason, "project_moved", "{error:?}");
+    assert_eq!(fake.runs(), 0);
 }
 
 #[test]
@@ -1547,6 +1665,58 @@ const UNCERTAIN: [&str; 18] = [
     "Shaped by a picture VERTEX_3",
 ];
 
+/// Blender gives a formula that it can't work out by itself to Python, even with scripts off. None of
+/// those reaches it, and what they move is said to be uncertain.
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_only_formulas_that_blender_works_out_itself_reach_it() {
+    let world = real_world();
+    let (found, _) = world.answer(json!({ "file": "formulas.blend" }));
+    let truth = fs::read(world.path("formulas.json")).unwrap();
+    let truth: Value = serde_json::from_slice(&truth).unwrap();
+    let objects = found["objects"].as_array().unwrap();
+    assert_eq!(objects.len(), truth.as_object().unwrap().len());
+    let mut wrong = Vec::new();
+    let mut simple = 0;
+    for object in objects {
+        let expected = &truth[object["name"].as_str().unwrap()];
+        let is_certain = object["not_inspected"].is_null();
+        let mut about = Vec::new();
+        differences(
+            &expected["simple"],
+            &json!(is_certain),
+            "simple",
+            &mut about,
+        );
+        if is_certain {
+            simple += 1;
+            differences(
+                &expected["x"],
+                &object["matrix_world"][0][3],
+                "x",
+                &mut about,
+            );
+        }
+        if !about.is_empty() {
+            wrong.push(format!("{}: {about:?}", expected["formula"]));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(simple > 100 && simple < objects.len() - 100, "{simple}");
+}
+
+/// Blender marks a curve that has nothing to move, and forgets that when it opens the file again.
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_a_curve_that_blender_once_marked_still_moves_its_object() {
+    let world = real_world();
+    let places = |file: &str| world.answer(json!({ "file": file })).0["objects"].clone();
+    let before = places("negative.blend");
+    // `FCURVE_DISABLED`, beside `FCURVE_VISIBLE`.
+    change(&world.path("negative.blend"), "FCurve", "flag", 1024 | 1);
+    assert_eq!(places("negative.blend"), before);
+}
+
 /// What an object hangs on can be in the file, linked, or packed in it thing by thing.
 #[test]
 #[ignore = "needs a real Blender"]
@@ -1581,7 +1751,10 @@ fn real_what_hangs_on_something_is_where_blender_has_it_or_uncertain() {
             assert_eq!(about("Mesh"), [" group"]);
             assert_eq!(about("Lattice"), [" group", " point"]);
             assert_eq!(about("Rig"), Vec::<&str>::new());
-            assert_eq!(about("Bendy"), [" bone bend", " bone hold"]);
+            assert_eq!(
+                about("Bendy"),
+                [" bone bend", " bone envelopes", " bone hold"]
+            );
             assert_eq!(about("Animated"), Vec::<&str>::new());
             assert_eq!(about("Track off"), Vec::<&str>::new());
         } else {

@@ -12,16 +12,17 @@ use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterstudio_protocol::digest::sha256_hex_of;
 use betterstudio_protocol::{ErrorCode, OperationError};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::answer::json_bytes;
 use super::{ToolInfo, ToolRun, failure};
 
-/// The most answers kept, and the most bytes they may take as JSON. The oldest go first.
+/// The most answers kept, and the most bytes they may take: as JSON, with the paths they depend on. The oldest go first.
 const MOST_KEPT: usize = 64;
 const MOST_BYTES: usize = 64 * 1024 * 1024;
 
@@ -64,6 +65,8 @@ pub(super) fn look_and_copy(
 }
 
 fn look_into(run: &ToolRun<'_>, path: &str, into: Option<&Path>) -> Result<Seen, OperationError> {
+    // There can be very many to look at.
+    run.check_time()?;
     if path.contains(char::REPLACEMENT_CHARACTER) {
         // Its name isn't UTF-8, so this isn't quite where it is.
         return Ok(Seen::Unreadable);
@@ -172,7 +175,7 @@ pub(super) struct Kept<T>(Mutex<VecDeque<Entry<T>>>);
 #[derive(Debug)]
 struct Entry<T> {
     key: String,
-    sources: Vec<Source>,
+    sources: Arc<[Source]>,
     answer: T,
     bytes: usize,
 }
@@ -208,9 +211,9 @@ impl<T: Clone + Serialize> Kept<T> {
             let Some(entry) = entries.iter().find(|entry| entry.key == key) else {
                 return Ok(None);
             };
-            (entry.sources.clone(), entry.answer.clone())
+            (Arc::clone(&entry.sources), entry.answer.clone())
         };
-        for source in &sources {
+        for source in &*sources {
             if look(run, &source.path)? != source.seen {
                 return Ok(None);
             }
@@ -221,7 +224,11 @@ impl<T: Clone + Serialize> Kept<T> {
 
     /// Keeps `answer`, unless one of its files couldn't be read whole.
     pub(super) fn keep(&self, key: String, sources: Vec<Source>, answer: &T) {
-        let bytes = serde_json::to_vec(answer).map_or(usize::MAX, |json| json.len());
+        let paths = sources
+            .iter()
+            .map(|source| source.path.len() + size_of::<Source>());
+        let bytes = usize::try_from(json_bytes(answer)).unwrap_or(usize::MAX);
+        let bytes = bytes.saturating_add(paths.sum());
         if bytes > MOST_BYTES || !sources.iter().all(|source| source.seen.is_known()) {
             return;
         }
@@ -229,7 +236,7 @@ impl<T: Clone + Serialize> Kept<T> {
         entries.retain(|entry| entry.key != key);
         entries.push_back(Entry {
             key,
-            sources,
+            sources: sources.into(),
             answer: answer.clone(),
             bytes,
         });
