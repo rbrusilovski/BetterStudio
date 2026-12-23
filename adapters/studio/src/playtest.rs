@@ -226,7 +226,7 @@ impl StudioAdapter {
             held = self.connection().hold(studio_id, CALLS_END) => {
                 held.ok_or_else(|| errors::studio_busy(studio_id))?
             }
-            () = self.winding_down() => return Err(errors::tests_cut_short(studio_id)),
+            () = self.winding_down() => return Err(errors::tests_not_started(studio_id)),
         };
 
         // The checks, the start and the tests get the deadline less the time kept for stopping.
@@ -254,7 +254,7 @@ impl StudioAdapter {
     /// stopping.
     fn claim_playtest<'a>(&'a self, studio_id: &'a str) -> Result<Claim<'a>, OperationError> {
         if self.is_winding_down() {
-            return Err(errors::tests_cut_short(studio_id));
+            return Err(errors::tests_not_started(studio_id));
         }
         if !self.hold_playtest(studio_id) {
             return Err(errors::tests_running(studio_id));
@@ -312,7 +312,7 @@ impl StudioAdapter {
     ) -> impl Future<Output = Result<T, OperationError>> {
         let cut_short = async {
             self.winding_down().await;
-            Err(errors::tests_cut_short(studio_id))
+            Err(errors::tests_not_started(studio_id))
         };
         self.connection().unless(cut_short, checks)
     }
@@ -383,7 +383,7 @@ impl StudioAdapter {
     /// Starts the playtest, unless there is no time left for one or BetterStudio is stopping.
     async fn start_playtest(&self, held: &Held<'_>, studio_id: &str) -> Result<(), Cut> {
         if self.is_winding_down() {
-            return Err(Cut::NotStarted(errors::tests_cut_short(studio_id)));
+            return Err(Cut::NotStarted(errors::tests_not_started(studio_id)));
         }
         if deadline::time_left().is_some_and(|left| left < START_NEEDS) {
             let stage = Stage::Call(StudioTool::StartStopPlay);

@@ -47,6 +47,8 @@ pub(super) struct Hooks {
     last: Mutex<Option<CutReport>>,
     /// How much longer a server that is stopped runs before it is killed.
     linger: Mutex<Duration>,
+    /// Told when those servers are to go now.
+    go: watch::Sender<()>,
 }
 
 impl Default for Hooks {
@@ -56,6 +58,7 @@ impl Default for Hooks {
             cut: Mutex::new(None),
             last: Mutex::new(None),
             linger: Mutex::default(),
+            go: watch::Sender::new(()),
         }
     }
 }
@@ -91,8 +94,20 @@ impl Hooks {
         *self.linger.lock().unwrap_or_else(|e| e.into_inner()) = time;
     }
 
-    pub(super) fn lingers(&self) -> Duration {
-        *self.linger.lock().unwrap_or_else(|e| e.into_inner())
+    /// Done once a server that is stopped now has run for as much longer as it is to.
+    pub(super) fn lingers(&self) -> impl Future<Output = ()> + use<> {
+        let time = *self.linger.lock().unwrap_or_else(|e| e.into_inner());
+        let mut go = self.go.subscribe();
+        async move {
+            tokio::select! {
+                () = tokio::time::sleep(time) => {}
+                _ = go.changed() => {}
+            }
+        }
+    }
+
+    pub(super) fn go(&self) {
+        self.go.send_replace(());
     }
 
     pub(super) fn subscribe(&self) -> watch::Receiver<u64> {

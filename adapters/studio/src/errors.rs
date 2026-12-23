@@ -514,6 +514,14 @@ pub fn tests_cut_short(studio_id: &str) -> OperationError {
     )
 }
 
+/// [`tests_cut_short`] for a run that hadn't started a playtest yet: nothing has to be undone.
+pub fn tests_not_started(studio_id: &str) -> OperationError {
+    OperationError {
+        message: "The BetterStudio daemon is stopping, so it didn't start the tests.".into(),
+        ..tests_cut_short(studio_id)
+    }
+}
+
 /// `studio.run_tests` in a place that isn't a fixture copy: nothing was started (decision 0013
 /// rule 3).
 pub fn not_a_fixture(studio_id: &str) -> OperationError {

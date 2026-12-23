@@ -12,7 +12,9 @@ use betterstudio_adapter_studio::playtest::{
     CaseOutcome, PlaytestEnd, RunTestsRequest, TestsOutcome, TestsRun,
 };
 use betterstudio_adapter_studio::probe::{Readiness, UnavailableReason};
-use betterstudio_adapter_studio::test_support::{connection, cut_next_call, linger};
+use betterstudio_adapter_studio::test_support::{
+    connection, cut_next_call, linger, linger_no_more,
+};
 use betterstudio_adapter_studio::{ReadOutput, ReadRequest, StudioAdapter, StudioTool};
 use betterstudio_protocol::{ErrorCode, OperationError};
 use serde_json::{Value, json};
@@ -769,6 +771,7 @@ async fn a_run_cut_short_while_its_server_starts_ends_at_once() {
         };
         let ((err, ended), asked) = tokio::join!(cut, stop);
         assert_eq!(reason(&err), "daemon_stopping");
+        assert!(err.message.contains("didn't start the tests"), "{err:?}");
         let took = ended.saturating_duration_since(asked);
         assert!(took < Duration::from_secs(3), "{took:?}");
         a.shutdown().await;
@@ -854,23 +857,25 @@ async fn a_run_cut_short_by_a_stopping_daemon_still_stops_its_playtest() {
     log.assert_all_gone();
 }
 
-/// Runs the tests on a server that is lost as they start and goes `lingers` later. BetterStudio is
-/// asked to stop `then` after they started. Returns why the run failed, the servers its answer warns
-/// of, and those that any answer given meanwhile would have.
+/// Runs the tests on a server that is lost as they start and is slow to exit. BetterStudio is asked
+/// to stop meanwhile, and the server goes then if `goes`. Returns why the run failed, the servers its
+/// answer warns of, and those that any answer given meanwhile would have.
 async fn cut_short_as_its_server_goes(
     a: &StudioAdapter,
     log: &LogDir,
-    lingers: Duration,
-    then: Duration,
+    goes: bool,
 ) -> (OperationError, Vec<u32>, BTreeSet<u32>) {
     let stop = async {
         // The first call to `execute_luau` reads the place. The next one runs the tests.
         logged(log, "tools/call execute_luau", 1).await;
-        linger(connection(a), lingers);
+        linger(connection(a), Duration::from_secs(15));
         cut_next_call(a, StudioTool::ExecuteLuau, Duration::ZERO);
         logged(log, "luau run_tests", 1).await;
-        tokio::time::sleep(then).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
         a.wind_down_handle()();
+        if goes {
+            linger_no_more(connection(a));
+        }
     };
     let mut meanwhile = BTreeSet::new();
     let look = async {
@@ -887,6 +892,9 @@ async fn cut_short_as_its_server_goes(
         (err, a.servers_slow_to_exit())
     };
     let ((err, warned), ()) = tokio::join!(cut, stop);
+    linger_no_more(connection(a));
+    linger(connection(a), Duration::ZERO);
+    a.shutdown().await;
     (err, warned, meanwhile)
 }
 
@@ -896,33 +904,25 @@ async fn cut_short_as_its_server_goes(
 async fn a_run_cut_short_while_its_server_exits_warns_of_it() {
     let log = LogDir::new();
     let a = adapter_in_a_world("normal,slow_reply_ms=100", &log);
-    let (lingers, then) = (Duration::from_secs(15), Duration::from_millis(200));
-    let (err, warned, _) = cut_short_as_its_server_goes(&a, &log, lingers, then).await;
+    let (err, warned, _) = cut_short_as_its_server_goes(&a, &log, false).await;
     assert_eq!(reason(&err), "daemon_stopping");
     assert_eq!(warned, [log.pids()[0]]);
-    linger(connection(&a), Duration::ZERO);
-    a.shutdown().await;
 }
 
 #[tokio::test]
 async fn a_run_cut_short_warns_of_no_server_that_goes_at_once() {
-    // The server goes less than 0.1 s after the daemon is asked to stop. On a busy machine it can
-    // take longer now and then, or go before.
-    for _ in 0..5 {
+    // On a busy machine one can take over 0.1 s now and then.
+    for tries_left in (0..5).rev() {
         let log = LogDir::new();
-        // Studio's server counts the tests as started 50 ms after they were sent to it.
-        let a = adapter_in_a_world("normal,slow_reply_ms=50", &log);
-        let (lingers, then) = (Duration::from_millis(500), Duration::from_millis(400));
-        let (err, _, meanwhile) = cut_short_as_its_server_goes(&a, &log, lingers, then).await;
-        a.shutdown().await;
-        let details = err.details.as_ref();
-        let cut_short = details.is_some_and(|d| d["reason"] == "daemon_stopping");
+        let a = adapter_in_a_world("normal,slow_reply_ms=100", &log);
+        let (err, _, meanwhile) = cut_short_as_its_server_goes(&a, &log, true).await;
+        assert_eq!(reason(&err), "daemon_stopping");
         // By the run's own answer it has long gone, since the playtest is stopped first.
-        if cut_short && meanwhile.is_empty() {
+        if meanwhile.is_empty() {
             return;
         }
+        assert!(tries_left > 0, "it always warned");
     }
-    panic!("it always warned");
 }
 
 #[tokio::test]

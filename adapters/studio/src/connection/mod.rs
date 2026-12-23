@@ -913,7 +913,7 @@ impl Connection {
             }
             let exit = async {
                 #[cfg(feature = "test-support")]
-                tokio::time::sleep(lingers).await;
+                lingers.await;
                 let _ = child.start_kill();
                 drop(client);
                 child.wait().await
@@ -1052,6 +1052,12 @@ impl Connection {
     #[cfg(feature = "test-support")]
     pub(crate) fn linger(&self, time: Duration) {
         self.hooks.linger(time);
+    }
+
+    /// Test-only: ends the time that [`Self::linger`] gave the servers stopped so far.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn linger_no_more(&self) {
+        self.hooks.go();
     }
 
     /// Test-only: counts `pid` as a server that is slow to exit.
