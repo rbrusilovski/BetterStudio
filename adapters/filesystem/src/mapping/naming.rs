@@ -92,7 +92,7 @@ pub(crate) enum FileName {
     Script { name: String, kind: ScriptKind },
     /// An `init.*` script: its folder becomes this script.
     Init(ScriptKind),
-    /// A script 1.6 doesn't support (`.plugin.*`).
+    /// A script BetterStudio doesn't support (`.plugin.*`).
     UnsupportedScript,
     /// Not a script. `instance` is the name of the instance the tool makes from it, if any
     /// (Rojo turns models, text and JSON files into instances), for the duplicate-name check.
@@ -194,7 +194,7 @@ fn script(run_context: RunContext) -> ScriptKind {
     ScriptKind::new(ScriptClass::Script, Some(run_context))
 }
 
-/// Whether a file is a Rojo meta file (`*.meta.json`), which 1.6 doesn't apply.
+/// Whether a file is a Rojo meta file (`*.meta.json`), which BetterStudio doesn't apply.
 pub(crate) fn is_meta_file(file_name: &str) -> bool {
     file_name.ends_with(".meta.json") || file_name.ends_with(".meta.jsonc")
 }

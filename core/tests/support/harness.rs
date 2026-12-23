@@ -5,6 +5,7 @@
 //! `deadline.rs` (Phase 4.4) and given options for the 1.7 gate suite. Roadmap 1.8 added a person's
 //! edit to the fake's world file ([`Harness::edit_world`]), a daemon restart on the same project
 //! ([`Harness::stop`], [`Options::project`]) and the fixture's door script ([`Options::door`]).
+//! The helpers after [`Harness`] are the ones several test files use.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,7 +19,10 @@ use betterstudio_core::project::Project;
 use betterstudio_core::registry::Registry;
 use betterstudio_core::session::{ClientInfo, Session, SessionTable};
 use betterstudio_core::state::DaemonState;
-use betterstudio_protocol::{AccessLevel, OperationResult};
+use betterstudio_protocol::{
+    AccessLevel, EvidenceId, OperationResult, ResourceRef, Revision, Status,
+};
+use betterstudio_verification::{EvidenceStore, Stored};
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 
@@ -320,6 +324,61 @@ impl Harness {
         self.runtime.block_on(all_fakes_gone(&self.log));
         self.project
     }
+}
+
+/// A harness on the fake in `scenario` with a world file, and the timings the adapter's own 1.7
+/// recovery tests use.
+pub fn world(scenario: &str) -> Harness {
+    Harness::with(Options {
+        scenario,
+        world: true,
+        configure: |config| {
+            config.call_timeout = Duration::from_secs(5);
+            config.recovery_budget = Duration::from_secs(10);
+            config.second_readback_after = Duration::from_millis(100);
+            config.settle_after = Duration::from_millis(300);
+        },
+        ..Options::default()
+    })
+}
+
+/// A harness whose fake has the sync tool on for [`SCRIPT`], which holds the fixture's source.
+pub fn scripts(scenario: &str) -> Harness {
+    Harness::with(Options {
+        scenario,
+        sync: true,
+        ..Options::default()
+    })
+}
+
+/// A `studio.read` of `path`, which must succeed.
+pub fn read(h: &Harness, path: &str) -> OperationResult {
+    let (result, _) = h.run("studio.read", json!({ "studio_id": STUDIO, "path": path }));
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    result
+}
+
+/// The revision `read` returned.
+pub fn revision_of(read: &OperationResult) -> Revision {
+    Revision::parse(read.output.as_ref().unwrap()["revision"].as_str().unwrap()).unwrap()
+}
+
+/// The instance `read` names, as a resource.
+pub fn instance(read: &OperationResult) -> ResourceRef {
+    serde_json::from_value(read.output.as_ref().unwrap()["resource"].clone()).unwrap()
+}
+
+/// The project's evidence store.
+pub fn store(h: &Harness) -> EvidenceStore {
+    h.dispatcher.state().evidence(h.session.project().as_ref())
+}
+
+/// The saved evidence record with `id`.
+pub fn stored(h: &Harness, id: &EvidenceId) -> Stored {
+    store(h)
+        .get(id)
+        .unwrap()
+        .unwrap_or_else(|| panic!("no record {id}"))
 }
 
 fn open_session(sessions: &SessionTable, project: &Path) -> Arc<Session> {

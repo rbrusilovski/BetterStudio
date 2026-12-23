@@ -197,7 +197,7 @@ impl Builder {
                     self.warn(
                         WarningReason::Unsupported,
                         Some(&relative),
-                        "plugin scripts aren't supported in 1.6, so this file isn't mapped",
+                        "BetterStudio doesn't support plugin scripts yet, so this file isn't mapped",
                     );
                     self.add_file(relative, FileMapping::Unmapped(UnmappedReason::Unsupported));
                 }
@@ -206,13 +206,13 @@ impl Builder {
                         self.warn(
                             WarningReason::Ignored,
                             Some(&relative),
-                            "meta files aren't applied in 1.6; a meta file can set Disabled, which the integration check then reports",
+                            "BetterStudio doesn't apply meta files yet; a meta file can set Disabled, which the integration check then reports",
                         );
                     } else if name.ends_with(".project.json") || name.ends_with(".project.jsonc") {
                         self.warn(
                             WarningReason::Unsupported,
                             Some(&relative),
-                            "nested Rojo projects aren't supported in 1.6",
+                            "BetterStudio doesn't support nested Rojo projects yet",
                         );
                     }
                     if let Some(instance) = instance
@@ -258,7 +258,7 @@ impl Builder {
             self.warn(
                 WarningReason::Unsupported,
                 Some(&relative),
-                "a folder holding a Rojo project file is a nested project, which 1.6 doesn't support; its files aren't mapped",
+                "a folder holding a Rojo project file is a nested project, which BetterStudio doesn't support yet; its files aren't mapped",
             );
             inherited = Some(UnmappedReason::Unsupported);
         }

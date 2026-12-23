@@ -107,9 +107,9 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 6.3 | Live run on Windows | [x] | evidence/windows-2026-12-16/RESULTS.md; Tay, Windows 10 19045, Studio 0.750.0.7502041, at 1b3caf2: all steps PASS. That run predates LIVE.md step 8; its question was answered on 2026-12-20 (Revision log) |
 | 7.1 | Full local check and push | [x] | CHAIN-OK at ea4eb1a (Linux); pushed |
 | 7.2 | Open the PR | [x] | PR 15, title and base main; bot lists completes 1.4, 1.5; CI green at 3e83b02 (Windows, macOS, fixtures) |
-| 7.3 | Boss review and deep PR review (standard) | [~] | Checklist 12/12 PASS at 3e83b02; deep review (standard) requested |
+| 7.3 | Boss review and deep PR review (standard) | [x] | Checklist 12/12 PASS at 3e83b02. Deep review (standard) at ddffb8a: changes required. Re-review at 1635950: merge after small fixes, done at f6fc509 |
 | 7.4 | Update the progress sheet | [x] | Rows 1.4, 1.5: Agent committed (waiting for review), Owner Rik, PR 15, Dec 16, 2026; read back |
-| 7.5 | Hand off to Tay and close out | [ ] | |
+| 7.5 | Hand off to Tay and close out | [x] | 0008 accepted by Rik, 2026-12-16. Rik merged [PR #15](https://github.com/rbrusilovski/BetterStudio/pull/15) on 2026-12-16 (e55fe19) |
 
 ## Human checkpoints
 

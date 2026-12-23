@@ -57,8 +57,10 @@ pub fn note(text: &str) {
 }
 
 /// How long the first tool list waits for the daemon session (decision 0013 rule 10): longer than
-/// the 10 s a daemon gets to start, so its own reason gets through, and less than the 30 s that
-/// Claude Code and Codex wait, so they hear it before their own time runs out.
+/// the 10 s a new daemon gets to answer, so its own reason gets through, and less than the 30 s
+/// that Claude Code and Codex wait, so they hear it before their own time runs out. A start that
+/// waits for an old daemon to shut down, or for another starter, can take longer (decision 0008
+/// rule 7). It goes on in the background, and a client that asks again gets the tools.
 const LIST_WAIT: Duration = Duration::from_secs(12);
 
 /// How long stopping waits for a call or a daemon start that still runs, after the 5 s `rmcp` gives
@@ -218,8 +220,9 @@ impl Server {
             .unwrap_or_else(|_| {
                 Err(format!(
                     "the BetterStudio daemon hasn't answered after {} seconds, so its tools can't \
-                     be listed: run `betterstudio daemon start` in a terminal to see why, then \
-                     start this server again",
+                     be listed yet: an old daemon may still be shutting down, so ask for the tools \
+                     again in a moment. If that fails too, run `betterstudio daemon start` in a \
+                     terminal to see why, then start this server again",
                     LIST_WAIT.as_secs()
                 ))
             })

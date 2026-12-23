@@ -88,9 +88,9 @@ The boss updates this table and the matching phase in `stages/stage#.md` in the 
 | 4.1 | Live steps written (`core/LIVE.md` section) | [x] | 81f79c5; Studio-free part run on Linux against the fake, every exit code and shape as the table says |
 | 4.2 | Live run on macOS (Rik) | [x] | Rik, 2026-12-19 at 1c647f6: 12 of 12 PASS (`evidence/macos-2026-12-19/`); D1 BrickColor and D4 `revision_before` explained, LIVE.md updated (7b723b7) |
 | 5.1 | Full local check, sync with `main`, push | [x] | origin/main has nothing new since ea4cf0e; last full run 839 passed at 81f79c5, only Markdown changed since; CI at head |
-| 5.2 | PR ready for review | [ ] | |
-| 5.3 | PR review loop (review thread, standard mode) | [ ] | |
-| 5.4 | Merge on ✅, sheet, handoff | [ ] | |
+| 5.2 | PR ready for review | [x] | PR 18 marked ready, 2026-12-20; CI green at the merged head 5c60f68 |
+| 5.3 | PR review loop (review thread, standard mode) | [x] | a3b91fc: merge after small fixes; f6cc392: changes required; 5c60f68: ready to merge |
+| 5.4 | Merge on ✅, sheet, handoff | [x] | Rik merged [PR #18](https://github.com/rbrusilovski/BetterStudio/pull/18) on 2026-12-20 (39ddbd1) |
 
 ## Human checkpoints
 
@@ -143,3 +143,4 @@ Stated defaults, not yet settled by a person. Decision 0011 records each one, an
 | 2026-12-20 | The PR review runs in its own review thread (standard or quick, never deep); the boss doesn't review or defend, it applies the upheld fixes and pushes | Rik's correction: "i asked not to run the review at a deep level, just standard and quick, stick with your original workflow and make review its own thread" |
 | 2026-12-20 | Mac live runs ship as one Claude Code prompt (`live-runs/1.11-macos-live-run-prompt.md` in the project folder) | Rik: "from now on this is how you will ship me mac live runs" |
 | 2026-12-20 | Every review round, first and re-reviews, runs `deep-pr-review` in standard mode only; deep mode is never run | Rik's rule: "The first round of review should be standard thoroughness review NOT deep, do not run deep review under any circumstances." |
+| 2026-12-19 | `sha2` and the shared `digest::sha256_hex` live in `sdk/protocol`, not `adapters/studio`; 0005 rule 1 and 0011 rule 12 amended | Rik's decision card on the PR 18 re-review (Pacific day 2026-12-19) |

@@ -64,12 +64,12 @@ The draft PR is opened early, after worker-1.2a's review (see [`../boss/BOSS.md`
 
 **Completion criteria:**
 - [ ] 12/12 PASS
-- [ ] Report delivered to Rik
-- [ ] No open required fix; questions the report leaves for the author are listed for Rik
+- [x] Report delivered to Rik
+- [x] No open required fix; questions the report leaves for the author are listed for Rik
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Final review (standard) at e0d8387: ready to merge (`/mnt/project-files/pr-reviews/pr-review_BetterStudio_13_e0d8387.md`). The two earlier ones are c36d470 (changes required) and b07fe71 (merge after small fixes); their fixes are done. No 12/12 run of the boss's checklist is recorded here, so that line stays open.
 
 ---
 
@@ -103,8 +103,8 @@ The draft PR is opened early, after worker-1.2a's review (see [`../boss/BOSS.md`
 **Completion criteria:**
 - [ ] Note given to Rik
 - [ ] Status board final, every `[x]` with evidence
-- [ ] Decision 0006 accepted or rejected by a person (recorded here when it happens)
+- [x] Decision 0006 accepted or rejected by a person (recorded here when it happens)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:**
+**Notes:** Rik accepted 0006 on 2026-12-14. Rik merged [PR #13](https://github.com/rbrusilovski/BetterStudio/pull/13) on 2026-12-14 (f0281a1). Neither a handoff note to Tay nor a final check of the status board's evidence is recorded, so those lines stay open.

@@ -5,6 +5,7 @@
 - **Proposed by:** Tay's agent
 - **Roadmap IDs:** 1.8 (shapes 1.9, 2.8, 3.5, 4.1 to 4.5)
 - **Supersedes:** none. Amends [0003](0003-core-service-stack.md) rule 8, [0005](0005-operation-envelope.md) rules 3 and 4 (R7, and a new R13) and its list of what the schema files don't check, [0006](0006-core-daemon-and-channel.md) rule 6, [0007](0007-studio-adapter.md) rules 8 and 11, [0008](0008-cli-and-mcp-server.md) rules 3, 5, 13 and 14, [0009](0009-script-sync.md) rules 11 and 16 and three later lines, [0010](0010-conflict-and-reconnect.md) rules 3, 16, 17, 21 and 24 and one consequence, and [0011](0011-property-level-conflicts.md) rules 3 and 17. Each is written out under "Amendments to apply on acceptance". All of them took effect when Rik accepted this record on 2026-12-21, and each older record was updated in place the same day, with an "Amended" header line and each edited sentence marked, keeping the original text.
+- **Amended 2026-12-22 (approved by Rik):** an all-zero `uniqueId` is no longer what BetterStudio's own reads get during a playtest, because they name the `Edit` data model. The two edited cells in rule 11's table, and the note under it, are marked.
 
 ## Context
 
@@ -140,9 +141,11 @@ Tay answered five calls on 2026-12-18. They are marked *(Tay's call)*, and the a
     | Tested item | Check | Still the same | `stale` | `unconfirmed` |
     |---|---|---|---|---|
     | File | Hash it, inside the session's scope | Same revision | Differs: `changed_outside`. Missing: `gone` | `out_of_scope`, `file_unreadable` |
-    | Instance at `studio:<run>:<n>` | At most one `inspect_instance` | Its revision and values haven't moved | Moved: `changed_outside`. Missing: `gone` | `daemon_restarted`, `not_tracked`, `in_doubt`, `studio_unavailable` (also when Studio gives an all-zero `uniqueId`, as it does for the running game during a playtest) |
-    | Studio's copy of a script | Read its text, and its integration if that check passed before | Same text revision, and still integrated if it was | Text or integration differs: `changed_outside`. Missing, or not a script: `gone` | `studio_unavailable` (also when Studio gives an all-zero `uniqueId`, as it does for the running game during a playtest), `studio_ambiguous` (several instances at its path) |
+    | Instance at `studio:<run>:<n>` | At most one `inspect_instance` | Its revision and values haven't moved | Moved: `changed_outside`. Missing: `gone` | `daemon_restarted`, `not_tracked`, `in_doubt`, `studio_unavailable` (also when Studio gives an all-zero `uniqueId`: a safeguard, because reads name the `Edit` data model, see the note below) |
+    | Studio's copy of a script | Read its text, and its integration if that check passed before | Same text revision, and still integrated if it was | Text or integration differs: `changed_outside`. Missing, or not a script: `gone` | `studio_unavailable` (also when Studio gives an all-zero `uniqueId`: a safeguard, because reads name the `Edit` data model, see the note below), `studio_ambiguous` (several instances at its path) |
     | Anything saved without a revision | None | Never | Never | `no_revision` |
+
+    Studio gave an all-zero `uniqueId` for the running game during a playtest when a read named no data model. Every read now names `Edit`, the place itself (0007 rule 5), so this is a safeguard. *[Updated 2026-12-22, approved by Rik. The original text, in both `studio_unavailable` cells, was: "(also when Studio gives an all-zero `uniqueId`, as it does for the running game during a playtest)"]*
 
     Any stale item makes the record **`stale`**, and the mark is saved. Otherwise any unconfirmed item makes it **`unconfirmed`**: BetterStudio can't tell. Only when every item was read just now and is the same is it **`current`**. A record that names nothing it tested is `unconfirmed` too, never `current`: its reason is `nothing_tested`, with no `resource`. The store already refuses to read one (rule 8), so this is a second check. An ID the store doesn't hold is `invalid_request`, `details.reason` `unknown_evidence`.
 

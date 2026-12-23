@@ -62,12 +62,12 @@ The draft PR is opened early, after worker-1.4a's review (see [`../boss/BOSS.md`
 
 **Completion criteria:**
 - [x] Checklist 12/12 PASS
-- [ ] Deep review report saved; every required fix done or answered with Rik's call
+- [x] Deep review report saved; every required fix done or answered with Rik's call
 - [ ] A fix that touches auto-start, the MCP server's stdio handling or `connect`'s writes gets the affected live step re-run by the person
 
-**Status:** [~]
+**Status:** [x]
 
-**Notes:** Boss checklist at 3e83b02, all PASS: 1 branch (claude/project-thread-8yobo0, nothing on main); 2 one purpose (plus 1.3's test-only Windows fixes and record, by Rik's ask); 3 mechanical commits 293a02d, f98604b, 21e5003, c27acc7, 8ed46aa, 3c279a6 hold no logic; 4 evidence re-run and CI logs read; 5 spec fit spot-checked (one JSON value, --write, doctor starts nothing, connect writes only .betterstudio/); 6 0008 proposed, Rik's 4 calls recorded, 0007 untouched; 7 new crates only clap tree + pastey (rmcp server); 8 gen-schemas 13 up to date, preserve_order tests pass; 9 no secrets, home paths or Studio ids in changed files or evidence; 10 no TCP listener, no unsafe in sdk/cli, no new #[ignore]; 11 every stage criterion ticked from evidence; 12 PR title, completes 1.4, 1.5, sections, bot comment, CI green. Deep review (standard) at ddffb8a: changes required (/mnt/project-files/pr-reviews/pr-review_BetterStudio_15_ddffb8a.md). Fix 1 worker-1.4b 575e14a; fixes 4-7 worker-1.5 d1b78fc, a47076b, c8508bc; fix 2 worker-1.4a 1ae2746; fix 3 PR body by the boss; C19 Rik's call exit 4, worker-1.4b 9d66161; C12 unproven until Tay runs LIVE.md step 8 (Rik's call). Boss re-ran fmt, clippy, workspace tests, preserve_order tests and gen-schemas (13 up to date): all PASS. Re-review at 1635950: merge after small fixes (pr-review_BetterStudio_15_1635950.md). Both should-fix items done by the boss (a doc comment and regenerated schemas, too small for a worker restart; and the PR body's evidence). Boss re-run at the new head: workspace 508 passed, 0 failed, 11 ignored; preserve_order 48; gen-schemas 13 up to date; fmt and clippy PASS. Still required before merge: 0008 accepted by Rik or Tay.
+**Notes:** Boss checklist at 3e83b02, all PASS: 1 branch (claude/project-thread-8yobo0, nothing on main); 2 one purpose (plus 1.3's test-only Windows fixes and record, by Rik's ask); 3 mechanical commits 293a02d, f98604b, 21e5003, c27acc7, 8ed46aa, 3c279a6 hold no logic; 4 evidence re-run and CI logs read; 5 spec fit spot-checked (one JSON value, --write, doctor starts nothing, connect writes only .betterstudio/); 6 0008 proposed, Rik's 4 calls recorded, 0007 untouched; 7 new crates only clap tree + pastey (rmcp server); 8 gen-schemas 13 up to date, preserve_order tests pass; 9 no secrets, home paths or Studio ids in changed files or evidence; 10 no TCP listener, no unsafe in sdk/cli, no new #[ignore]; 11 every stage criterion ticked from evidence; 12 PR title, completes 1.4, 1.5, sections, bot comment, CI green. Deep review (standard) at ddffb8a: changes required (/mnt/project-files/pr-reviews/pr-review_BetterStudio_15_ddffb8a.md). Fix 1 worker-1.4b 575e14a; fixes 4-7 worker-1.5 d1b78fc, a47076b, c8508bc; fix 2 worker-1.4a 1ae2746; fix 3 PR body by the boss; C19 Rik's call exit 4, worker-1.4b 9d66161; C12 unproven until Tay runs LIVE.md step 8 (Rik's call). Boss re-ran fmt, clippy, workspace tests, preserve_order tests and gen-schemas (13 up to date): all PASS. Re-review at 1635950: merge after small fixes (pr-review_BetterStudio_15_1635950.md). Both should-fix items done by the boss (a doc comment and regenerated schemas, too small for a worker restart; and the PR body's evidence). Boss re-run at the new head: workspace 508 passed, 0 failed, 11 ignored; preserve_order 48; gen-schemas 13 up to date; fmt and clippy PASS. Still required before merge: 0008 accepted by Rik or Tay. Done at f6fc509. Rik accepted 0008 on 2026-12-16, before the merge. No re-run of the live steps after the review fixes is recorded, so that line stays open.
 
 ---
 
@@ -102,10 +102,10 @@ The draft PR is opened early, after worker-1.4a's review (see [`../boss/BOSS.md`
 - *Pass signal:* 0008's status changed by a person, and the PR merged by Rik or Tay. The boss never merges.
 
 **Completion criteria:**
-- [ ] Handoff note posted
-- [ ] Status board final
+- [x] Handoff note posted
+- [x] Status board final
 - [x] 0008's status set by a person, not the boss (Rik accepted it 2026-12-16; the boss wrote the line at his request)
 
-**Status:** [ ]
+**Status:** [x]
 
-**Notes:** Rik accepted 0008 on 2026-12-16 and asked to keep Tay's Windows check of an `mcp`-started daemon (LIVE.md step 8) marked unproven. Answered 2026-12-20 by Tay's 1.9 runs: the daemon outlives a headless Claude Code on Windows (PLAN.md, Revision log). Handoff note is the PR description's Handoff section. Waiting on Tay's review and merge.
+**Notes:** Rik accepted 0008 on 2026-12-16 and asked to keep Tay's Windows check of an `mcp`-started daemon (LIVE.md step 8) marked unproven. Answered 2026-12-20 by Tay's 1.9 runs: the daemon outlives a headless Claude Code on Windows (PLAN.md, Revision log). Handoff note is the PR description's Handoff section. Rik merged [PR #15](https://github.com/rbrusilovski/BetterStudio/pull/15) on 2026-12-16 (e55fe19).

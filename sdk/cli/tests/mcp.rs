@@ -354,7 +354,7 @@ fn mcp_session_is_named_for_the_agent_client() {
 
 /// Decision 0013 rule 10: a client hears from the server at once, even when the daemon doesn't
 /// answer, and then gets BetterStudio's own words instead of its own timeout. Here another starter
-/// holds the start lock, so the wait for it would take 15 s.
+/// holds the start lock, so the wait for it would take 45 s.
 #[test]
 fn mcp_session_answers_initialize_at_once_when_the_daemon_doesnt() {
     let env = Env::new();
@@ -369,12 +369,13 @@ fn mcp_session_answers_initialize_at_once_when_the_daemon_doesnt() {
         assert!(mcp.server_info().instructions.is_some());
         let started = Instant::now();
         let err = mcp.try_tools().await.expect_err("no daemon, no tools");
-        // Longer than the 10 s a daemon gets to start, shorter than the 30 s clients wait.
+        // Longer than the 10 s a new daemon gets to answer, shorter than the 30 s clients wait.
         let waited = started.elapsed();
         assert!(waited > Duration::from_millis(10_500), "after {waited:?}");
         assert!(waited < Duration::from_secs(18), "after {waited:?}");
         let message = err.to_string();
         assert!(message.contains("hasn't answered after 12"), "{message}");
+        assert!(message.contains("may still be shutting down"), "{message}");
         assert!(message.contains("betterstudio daemon start"), "{message}");
         // Once the daemon can start, the same server works.
         drop(lock);
@@ -462,7 +463,7 @@ fn stops_within(messages: &[Value], time: Duration) {
 }
 
 /// Holds the lock of a daemon start, as another program starting the daemon does, so a server that
-/// needs the daemon waits (15 s at most) for as long as the returned file is open.
+/// needs the daemon waits (45 s at most) for as long as the returned file is open.
 fn hold_start_lock(env: &Env) -> std::fs::File {
     std::fs::create_dir_all(env.log_folder()).unwrap();
     #[cfg(unix)]

@@ -49,7 +49,6 @@ version = "0.0.0"
 dependencies = [
  "betterstudio-adapter-filesystem",
  "betterstudio-protocol",
- "schemars",
  "serde",
  "serde_json",
  "tempfile",
