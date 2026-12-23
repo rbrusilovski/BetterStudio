@@ -6,9 +6,11 @@
 use std::collections::BTreeMap;
 
 use betterstudio_knowledge::leaks::Index;
+use betterstudio_knowledge::lookup::{MOST_TOKENS, Query, Reader, Status};
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::sources::Sources;
 use betterstudio_knowledge::store::{DATABASE, EngineData, Snapshot};
+use betterstudio_skill_package::tokens;
 use rusqlite::{Connection, OpenFlags};
 
 fn snapshot() -> (Place, Snapshot, Connection) {
@@ -61,6 +63,37 @@ fn only_accepted_files_at_the_pinned_commits_each_with_a_credit() {
     }
     println!("records: {counts:?}");
     assert_eq!(counts.len(), pinned.repositories.len());
+}
+
+/// Checks 5, 6 and 12: every name there is can be asked for, is found first and fits. The snapshot
+/// is the one lookups trust.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn every_real_name_can_be_looked_up() {
+    let place = Place::of_this_user().unwrap();
+    let reference = Reader::default().open(&place).unwrap();
+    assert!(reference.is_up_to_date(), "fetch it again first");
+    let every = reference.every_name();
+    let mut longest = 0;
+    for (ask, id) in &every {
+        let query = Query {
+            names: vec![ask.clone()],
+            ..Query::default()
+        };
+        let lookup = reference.look_up(&query).unwrap();
+        let answer = &lookup.answers[0];
+        assert_eq!(answer.status, Status::Found, "{id}");
+        assert_eq!(&answer.matches[0].name, ask, "{id}");
+        assert!(answer.close_names.is_empty(), "{id}");
+        assert!(!lookup.sources.is_empty(), "{id} has no source");
+        let text = serde_json::to_string_pretty(&lookup).unwrap();
+        longest = longest.max(tokens::count(&text));
+    }
+    println!(
+        "{} names, all found; the longest answer is {longest} tokens",
+        every.len()
+    );
+    assert!(every.len() > 10_000 && longest <= MOST_TOKENS);
 }
 
 /// Check 3, on real text: a sentence of each kind is found, and the finding doesn't show it.

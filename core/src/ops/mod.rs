@@ -3,9 +3,10 @@
 //! (decision 0007 rule 12, decision 0013 rule 2), 1.4's `daemon.operations` and `sync.status` and
 //! 1.6's `sync.check` and `sync.write_script` in [`sync`] (decision 0008 rule 11, decision 0009
 //! rule 11), and 1.8's `evidence.list` and `evidence.inspect` in [`evidence`] (decision 0012 rules
-//! 10 and 11).
+//! 10 and 11). 2D's `knowledge.lookup` is in [`knowledge`].
 
 pub mod evidence;
+pub mod knowledge;
 pub mod studio;
 pub mod sync;
 
@@ -30,6 +31,7 @@ pub(crate) fn register(registry: &mut Registry) {
     studio::register(registry);
     sync::register(registry);
     evidence::register(registry);
+    knowledge::register(registry);
 }
 
 /// The input of an operation that takes none: `{}`, refusing any field.
@@ -269,12 +271,13 @@ mod tests {
     use super::*;
 
     /// Every built-in operation, as `daemon.operations` must list them.
-    const BUILTIN: [&str; 14] = [
+    const BUILTIN: [&str; 15] = [
         "daemon.operations",
         "daemon.shutdown",
         "daemon.status",
         "evidence.inspect",
         "evidence.list",
+        "knowledge.lookup",
         "project.info",
         "studio.probe",
         "studio.read",

@@ -277,13 +277,17 @@ fn cc_by(row: &str, covers: &'static str, record: &Record) -> Credit {
         row: row.into(),
         covers,
         license: "CC BY 4.0",
-        line: format!(
-            "Based on \"{}\" ({}) by Roblox Corporation, CC BY 4.0 \
-             (https://creativecommons.org/licenses/by/4.0/). Changed by BetterStudio. Not \
-             endorsed by Roblox.",
-            record.title, record.link
-        ),
+        line: based_on(&record.title, &record.link),
     }
+}
+
+/// Credit A's line.
+pub(crate) fn based_on(title: &str, link: &str) -> String {
+    format!(
+        "Based on \"{title}\" ({link}) by Roblox Corporation, CC BY 4.0 \
+         (https://creativecommons.org/licenses/by/4.0/). Changed by BetterStudio. Not endorsed by \
+         Roblox."
+    )
 }
 
 fn code(repo: &Repository, path: &str, text: String, roblox_docs: &KnownLines) -> Record {

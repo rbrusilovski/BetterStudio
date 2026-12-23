@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, ErrorKind, Result};
 use crate::import::Record;
+use crate::sources::Sources;
 
 /// The snapshot's format, in the manifest and the database.
 pub const FORMAT: u32 = 1;
@@ -26,6 +27,14 @@ pub const MANIFEST: &str = "manifest.json";
 /// Which way of turning sources into rows built a snapshot. Raise it with every change that gives
 /// other rows for the same commits, so that `status` can say to fetch again. A test notices.
 pub const REVISION: u32 = 1;
+
+/// The content ids of what the pinned commits give with this [`REVISION`]: whole, and without row
+/// 3b. A snapshot that says it is from those commits and has another one isn't what it says. A test
+/// on the real snapshot (`tests/real_snapshot.rs`) fails until the one it has is right.
+pub const EXPECTED: [&str; 2] = [
+    "3bc8a0e8d64f6bf4ab70826c43fa6c7c04a3f33658083934d955fab0c78fde33",
+    "b4c51894c08be18424d4bad04cef038502ae85f69fdb08c12082bd8a4943b1c7",
+];
 
 const SCHEMA: &str = include_str!("schema.sql");
 
@@ -79,6 +88,40 @@ pub struct Manifest {
     pub database_sha256: String,
     /// The notices' SHA-256.
     pub notices_sha256: String,
+}
+
+/// How a snapshot compares with what a fetch would make now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// The same.
+    Expected,
+    /// From other commits than this build pins, or turned into rows in another way.
+    OutOfDate,
+    /// It says it is from the pinned commits, but they give something else.
+    Wrong,
+}
+
+impl Manifest {
+    /// Whether a snapshot is what a fetch would make now: from the commits this build pins, and
+    /// turned into rows the same way.
+    pub fn is_up_to_date(&self) -> bool {
+        let pinned = Sources::pinned().repositories;
+        self.revision == REVISION
+            && pinned.len() == self.sources.len()
+            && pinned
+                .iter()
+                .zip(&self.sources)
+                .all(|(pin, source)| pin.name == source.repository && pin.commit == source.commit)
+    }
+
+    /// The same, and whether its content is right too.
+    pub fn standing(&self) -> Standing {
+        match (self.is_up_to_date(), &self.content_id) {
+            (false, _) => Standing::OutOfDate,
+            (true, id) if EXPECTED.contains(&id.as_str()) => Standing::Expected,
+            (true, _) => Standing::Wrong,
+        }
+    }
 }
 
 /// What a new snapshot is made of.
@@ -149,7 +192,7 @@ pub struct Snapshot {
 /// How to repair any problem with a snapshot.
 pub(crate) const FETCH_AGAIN: &str = "Run `betterstudio knowledge fetch` in a terminal";
 
-fn damaged(what: impl std::fmt::Display) -> Error {
+pub(crate) fn damaged(what: impl std::fmt::Display) -> Error {
     Error::new(
         ErrorKind::Damaged,
         format!("this computer's knowledge snapshot is damaged ({what}). {FETCH_AGAIN}"),
@@ -157,7 +200,7 @@ fn damaged(what: impl std::fmt::Display) -> Error {
 }
 
 /// A database problem while reading a snapshot. SQLite's text can name a table, never a source.
-fn unreadable(err: rusqlite::Error) -> Error {
+pub(crate) fn unreadable(err: rusqlite::Error) -> Error {
     damaged(err)
 }
 

@@ -9,10 +9,14 @@ publish.workspace = true
 [dependencies]
 # SHA-256, and times as BetterStudio writes them.
 betterstudio-protocol = { path = "../sdk/protocol" }
+# How many tokens an answer costs, counted as skills count theirs (decision 0019 rule 8).
+betterstudio-skill-package = { path = "../toolkit/skill-package" }
 # Reads the gzip around GitHub's source archives. Pure Rust (miniz_oxide). MIT OR Apache-2.0.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # The snapshot is one SQLite file (spec §16): the same pinned crate the evidence store uses.
 rusqlite.workspace = true
+# The schemas of `lookup`'s input and answer, which the core's registry generates.
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # Reads the tar inside. Only read entry by entry into memory: nothing is ever unpacked to disk.

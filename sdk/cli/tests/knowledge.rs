@@ -92,6 +92,9 @@ fn status_shows_the_sources_and_then_what_is_missing() {
     let (exit, status) = setup.json(&["status"]);
     assert_eq!(exit, 0, "{status}");
     let snapshot = &status["snapshot"];
+    // Made-up files under the pinned commits' names aren't what those commits give.
+    let notes = status["notes"].to_string();
+    assert!(notes.contains("nothing can be looked up in it"), "{notes}");
     assert_eq!(snapshot["studio_build"], "0.1.2.3");
     assert_eq!(snapshot["sources"][0]["repository"], "Roblox/creator-docs");
     assert_eq!(
@@ -123,7 +126,7 @@ fn status_shows_the_sources_and_then_what_is_missing() {
 #[test]
 fn without_a_snapshot_every_command_says_how_to_get_one() {
     let setup = Setup::new();
-    for args in [&["status"][..], &["leaks"]] {
+    for args in [&["status"][..], &["leaks"], &["lookup", "Widget"]] {
         let output = setup.command(args).output().unwrap();
         assert_eq!(code(&output), 1, "never a clean result");
         let said = String::from_utf8(output.stderr).unwrap();
@@ -135,6 +138,54 @@ fn without_a_snapshot_every_command_says_how_to_get_one() {
         .output()
         .unwrap();
     assert_eq!(code(&output), 2, "a relative folder is a wrong request");
+}
+
+/// The same lookup as the daemon's (`equivalence.rs`), here as a person sees it: no daemon, no
+/// project.
+#[test]
+fn lookup_shows_a_person_everything_with_its_source() {
+    let setup = Setup::new();
+    World::new().fetch(&setup.place()).unwrap();
+    let run = |args: &[&str]| {
+        let mut all = vec!["lookup"];
+        all.extend(args);
+        let output = setup.command(&all).output().unwrap();
+        let text = String::from_utf8([&output.stdout[..], &output.stderr].concat()).unwrap();
+        (code(&output), text)
+    };
+    let (exit, text) = run(&[
+        "Widget:Assemble",
+        "Widget.Blueprint",
+        "Widget.Glossy",
+        "Widgit",
+    ]);
+    assert_eq!(exit, 0, "{text}");
+    for said in [
+        "Widget:Assemble(spindle: Spindle, turns: int = 12): AssemblyResult",
+        "Security: read None, write WorkshopSecurity",
+        "Capabilities: ForemanOnly",
+        "Not stated in the reference: capabilities, thread_safety",
+        "Deprecated.",
+        "Roblox says of turns: How often to turn it.",
+        "Elsewhere: Enum.Finish.Glossy (enum_item)",
+        "Spelled alike, but not what you asked for: Widget (class)",
+        "not in Roblox's reference for this build (Studio 0.1.2.3)",
+        "Source: classes/Widget.yaml\n  https://github.com/Example/docs/blob/",
+        "Not endorsed by Roblox",
+        "Snapshot: Studio 0.1.2.3",
+        "Warning: This snapshot is out of date",
+    ] {
+        assert!(text.contains(said), "{said:?} isn't in:\n{text}");
+    }
+    let (exit, text) = run(&["Widget", "--read", "members", "--from", "4"]);
+    assert!(exit == 0 && text.contains("method: Assemble"), "{text}");
+    assert!(!text.contains("Polish"), "{text}");
+    for wrong in [&[][..], &["Widget", "--from", "4"], &["Widget"; 21]] {
+        assert_eq!(run(wrong).0, 2, "{wrong:?}");
+    }
+    // Nothing a name holds reaches the terminal as it is.
+    let (_, text) = run(&["Wid\u{1b}[2Jget"]);
+    assert!(!text.contains('\u{1b}'), "{text:?}");
 }
 
 /// Check 3: a copy planted where it could get out is caught, and the answer doesn't repeat it.

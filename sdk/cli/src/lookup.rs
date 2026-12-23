@@ -1,0 +1,194 @@
+//! `betterstudio knowledge lookup` (roadmap 2D): exact Roblox API names, from this computer's
+//! snapshot. It gives the same answer as the daemon's `knowledge.lookup`, from the same code, but
+//! needs no daemon and no project.
+//!
+//! Roblox's own sentences are shown after `Roblox says:`, with every control and invisible
+//! character as `\u{…}`, so none can pass for BetterStudio's words or redraw the terminal.
+
+use std::fmt::Write as _;
+
+use betterstudio_knowledge::lookup::{Answer, Lookup, Match, Query, Reader, Refused, Security};
+use betterstudio_knowledge::place::Place;
+use betterstudio_protocol::ids::escape_invisible;
+use betterstudio_sdk::frontdoor::{FrontDoorError, exit};
+
+use crate::args::LookupArgs;
+use crate::knowledge::front;
+use crate::output::Output;
+
+/// `knowledge lookup`. Exits 0 whenever the reference could be read, also for a name that isn't
+/// in it.
+pub fn run(out: Output, args: LookupArgs) -> u8 {
+    let query = Query {
+        names: args.names,
+        read: args.read.map(Into::into),
+        from: args.from,
+    };
+    let refused = |refused| match refused {
+        Refused::Query(message) => FrontDoorError::invalid(message),
+        Refused::Snapshot(err) => front(&err),
+    };
+    let done = Place::of_this_user()
+        .map_err(Refused::Snapshot)
+        .and_then(|place| Reader::default().look_up(&place, &query));
+    match done.map_err(refused) {
+        Ok(lookup) if out.json => out.json(&lookup),
+        Ok(lookup) => out.human(&text(&lookup)),
+        Err(err) => return out.fail(&err),
+    }
+    exit::SUCCESS
+}
+
+/// `text`, each line safe to print and moved to the right.
+fn lines(text: &str, by: usize) -> String {
+    let safe = text.lines().map(escape_invisible);
+    safe.collect::<Vec<_>>()
+        .join(&format!("\n{}", " ".repeat(by)))
+}
+
+fn text(lookup: &Lookup) -> String {
+    let mut text = String::new();
+    for answer in &lookup.answers {
+        show(&mut text, answer);
+        text.push('\n');
+    }
+    if let Some(left_out) = &lookup.left_out {
+        let _ = writeln!(text, "{left_out}\n");
+    }
+    for source in &lookup.sources {
+        let _ = writeln!(text, "Source: {}\n  {}", source.file, source.link);
+        for credit in &source.credits {
+            let _ = writeln!(text, "  {}", escape_invisible(credit));
+        }
+    }
+    let used = &lookup.snapshot;
+    let _ = write!(
+        text,
+        "Snapshot: Studio {}, from {}, content id {}",
+        used.studio_build, used.commit_date, used.content_id
+    );
+    if let Some(warning) = &used.warning {
+        let _ = write!(text, "\nWarning: {warning}");
+    }
+    if !used.missing.is_empty() {
+        let _ = write!(
+            text,
+            "\nEngine data was removed from it. Missing: {}.",
+            used.missing.join("; ")
+        );
+    }
+    text
+}
+
+fn show(text: &mut String, answer: &Answer) {
+    let _ = writeln!(text, "{}: {}", answer.asked, answer.says);
+    for found in &answer.matches {
+        show_match(text, found);
+    }
+    for (what, list) in [
+        ("On classes below it", &answer.on_subclasses),
+        ("Elsewhere", &answer.elsewhere),
+        (
+            "Spelled alike, but not what you asked for",
+            &answer.close_names,
+        ),
+    ] {
+        if !list.is_empty() {
+            let _ = writeln!(text, "  {what}: {}", list.join(", "));
+        }
+    }
+    for more in &answer.more {
+        let read = serde_json::to_value(more.read).unwrap_or_default();
+        let _ = writeln!(
+            text,
+            "  There is more: --read {} --from {} (of {})",
+            read.as_str().unwrap_or_default(),
+            more.from,
+            more.of
+        );
+    }
+}
+
+fn show_match(text: &mut String, found: &Match) {
+    let mut line = |label: &str, value: &str| {
+        let _ = writeln!(text, "    {label}{}", lines(value, 6));
+    };
+    line("", &format!("{} ({})", found.name, found.kind));
+    if let Some(signature) = &found.signature {
+        line("  ", signature);
+    }
+    if let Some(class) = &found.inherited_by {
+        line("Inherited by: ", class);
+    }
+    match &found.security {
+        Some(Security::Both(level)) => line("Security: ", level),
+        Some(Security::Split(split)) => line(
+            "Security: ",
+            &format!("read {}, write {}", split.read, split.write),
+        ),
+        None => {}
+    }
+    if let Some(needed) = &found.capabilities {
+        line("Capabilities: ", &needed.join(", "));
+    }
+    if let Some(safety) = &found.thread_safety {
+        line("Thread safety: ", safety);
+    }
+    if !found.not_given.is_empty() {
+        line("Not stated in the reference: ", &found.not_given.join(", "));
+    }
+    if let Some(deprecated) = &found.deprecated {
+        let label = match deprecated.tagged {
+            Some(true) => "Deprecated",
+            Some(false) => "Not tagged deprecated, but there is a message",
+            None => "There is a deprecation message",
+        };
+        match &deprecated.roblox_says {
+            Some(says) => line(&format!("{label}. Roblox says: "), says),
+            None => line(label, "."),
+        }
+    }
+    if found.type_is_deprecated {
+        line(
+            "",
+            "The type it is on is deprecated, or has a message about that.",
+        );
+    }
+    for (label, list) in [
+        ("Tags: ", &found.tags),
+        ("Hides: ", &found.hides),
+        ("Inherits: ", found.inherits.as_ref().unwrap_or(&Vec::new())),
+    ] {
+        if !list.is_empty() {
+            line(label, &list.join(", "));
+        }
+    }
+    for (name, value) in &found.other {
+        line(&format!("{}: ", escape_invisible(name)), &value.to_string());
+    }
+    let says = [&found.roblox_says.summary, &found.roblox_says.text];
+    for says in says.into_iter().flatten() {
+        line("Roblox says: ", says);
+    }
+    for parameter in &found.parameters {
+        if let Some(says) = &parameter.roblox_says {
+            let name = parameter.name.as_deref().unwrap_or("a parameter");
+            line(
+                &format!("Roblox says of {}: ", escape_invisible(name)),
+                says,
+            );
+        }
+    }
+    for returned in &found.returns {
+        if let Some(says) = &returned.roblox_says {
+            line("Roblox says of what it returns: ", says);
+        }
+    }
+    for members in &found.members {
+        let kind = members.kind.replace('_', " ");
+        line(&format!("{kind}: "), &members.names.join(", "));
+    }
+    if !found.children.is_empty() {
+        line("Classes that inherit from it: ", &found.children.join(", "));
+    }
+}

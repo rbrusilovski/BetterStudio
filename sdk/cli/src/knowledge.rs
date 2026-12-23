@@ -13,7 +13,7 @@ use betterstudio_knowledge::fetch::{self, Removed};
 use betterstudio_knowledge::leaks::{Contents, Index};
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::sources::Sources;
-use betterstudio_knowledge::store::{MISSING_WITHOUT_ENGINE_DATA, Manifest, REVISION};
+use betterstudio_knowledge::store::{MISSING_WITHOUT_ENGINE_DATA, Manifest, Standing};
 use betterstudio_protocol::ErrorCode;
 use betterstudio_sdk::frontdoor::reports::{
     KnowledgeCommand, KnowledgeLeak, KnowledgeLeaksReport, KnowledgeReport, KnowledgeSnapshot,
@@ -25,7 +25,7 @@ use crate::args::{FetchArgs, LeaksArgs};
 use crate::output::Output;
 
 /// A knowledge problem as this CLI reports it.
-fn front(err: &Error) -> FrontDoorError {
+pub(crate) fn front(err: &Error) -> FrontDoorError {
     let message = err.message.clone();
     match err.kind {
         ErrorKind::Place => FrontDoorError::invalid(message),
@@ -60,12 +60,18 @@ pub fn status(out: Output) -> u8 {
         let snapshot = place.open_checked()?;
         let mut notes = vec!["Checked: nothing in it is damaged.".to_string()];
         let manifest = snapshot.manifest().clone();
-        if !up_to_date(&manifest) {
-            notes.push(
+        match manifest.standing() {
+            Standing::Expected => {}
+            Standing::OutOfDate => notes.push(
                 "It is out of date: this BetterStudio pins other commits or reads them in another \
                  way. Run `betterstudio knowledge fetch` in a terminal."
                     .into(),
-            );
+            ),
+            Standing::Wrong => notes.push(
+                "It isn't what its commits give, so nothing can be looked up in it. Run \
+                 `betterstudio knowledge fetch` in a terminal."
+                    .into(),
+            ),
         }
         if !manifest.engine_data {
             notes.extend(added_by_a_person(&place)?);
@@ -91,18 +97,6 @@ fn added_by_a_person(place: &Place) -> betterstudio_knowledge::error::Result<Opt
     ];
     lines.extend(files.iter().map(|file| format!("  {}", file.display())));
     Ok(Some(lines.join("\n")))
-}
-
-/// Whether a snapshot is what a fetch would make now: from the commits this build pins, and
-/// turned into rows the same way.
-fn up_to_date(manifest: &Manifest) -> bool {
-    let pinned = Sources::pinned().repositories;
-    manifest.revision == REVISION
-        && pinned.len() == manifest.sources.len()
-        && pinned
-            .iter()
-            .zip(&manifest.sources)
-            .all(|(pin, source)| pin.name == source.repository && pin.commit == source.commit)
 }
 
 /// `knowledge fetch`.
@@ -269,7 +263,7 @@ fn look_for_leaks(args: &LeaksArgs) -> Result<KnowledgeLeaksReport, FrontDoorErr
             looked_through: 0,
             not_looked_inside: Vec::new(),
             engine_data_compared: index.knows_engine_data(),
-            up_to_date: up_to_date(snapshot.manifest()),
+            up_to_date: snapshot.manifest().is_up_to_date(),
         },
         index,
     };

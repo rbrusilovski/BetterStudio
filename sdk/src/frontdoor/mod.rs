@@ -348,7 +348,7 @@ pub fn read_timeout(descriptor: Option<&OperationDescriptor>) -> std::time::Dura
 /// any operation whose name falls in no family. `sync.write_script` is `script_change` (decision
 /// 0009 rule 14); any other changing `sync.*` operation stays out until a decision names its
 /// family. `studio.run_tests` is `test_run` (decision 0013 rule 6): in `scene_change` it would be
-/// called destructive, which it isn't. A tool is in `tools`, whatever its name; none changes
+/// called destructive, which it isn't. `knowledge.*` that only reads is `knowledge`. A tool is in `tools`, whatever its name; none changes
 /// anything yet, and one that does stays out until a family that says so is added.
 pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     let name = descriptor.name.as_str();
@@ -366,6 +366,9 @@ pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     }
     if name.starts_with("evidence.") {
         return (descriptor.side_effects == SideEffects::ReadOnly).then_some("evidence");
+    }
+    if name.starts_with("knowledge.") {
+        return (descriptor.side_effects == SideEffects::ReadOnly).then_some("knowledge");
     }
     if name.starts_with("project.") || name.starts_with("sync.") || name == "daemon.status" {
         return (descriptor.side_effects == SideEffects::ReadOnly).then_some("project");
@@ -496,6 +499,8 @@ mod tests {
             ("sync.write_script", ChangesProject, Some("script_change")),
             ("sync.delete_script", ChangesProject, None),
             ("evidence.list", ReadOnly, Some("evidence")),
+            ("knowledge.lookup", ReadOnly, Some("knowledge")),
+            ("knowledge.fetch", ChangesDaemon, None),
             ("evidence.inspect", ReadOnly, Some("evidence")),
             ("evidence.prune", ChangesProject, None),
             ("studio.probe", ReadOnly, Some("scene_read")),

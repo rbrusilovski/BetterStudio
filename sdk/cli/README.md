@@ -20,6 +20,7 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 | `sync status` | read-only | never |
 | `evidence list`, `evidence inspect --id ID` | read-only | never |
 | `knowledge status`, `knowledge leaks` | read-only: this computer's copy of the accepted Roblox docs, and whether text from it got into a repository ([`knowledge/`](../../knowledge/README.md)) | never |
+| `knowledge lookup <name>...` | read-only: exact Roblox API names in that copy, the same answer as `knowledge.lookup`; needs no daemon and no project | never |
 | `daemon status` | read-only | never |
 | `op list`, `op describe <name>` | read-only | never |
 | `tool list`, `tool describe <name>`, `tool run <name>` | read-only: the same as `op`, for tools only (every tool is read-only so far) | never |
@@ -31,7 +32,7 @@ Install it with `cargo install --path sdk/cli --locked` from the repo root (see 
 | `knowledge fetch`, `knowledge remove-engine-data` | changing: only the knowledge snapshot, outside every project; `fetch` uses the internet | never |
 | `mcp` | changing: its client may change Studio (unless `--read-only`) | if none is running |
 
-Every command takes `--json` and then prints exactly one JSON value on stdout: the daemon's result envelope for `op run`, `sync status` and `evidence`, otherwise an object whose schema is in [`sdk/schemas/`](../schemas/).
+Every command takes `--json` and then prints exactly one JSON value on stdout: the daemon's result envelope for `op run`, `sync status` and `evidence`, for `knowledge lookup` that operation's output (`op describe knowledge.lookup` has the schema), otherwise an object whose schema is in [`sdk/schemas/`](../schemas/).
 
 ## Exit codes
 
@@ -71,10 +72,11 @@ Its tools, built from `daemon.operations` when the session opens:
 | `scene_change` | `studio.set_properties` | not read-only, destructive, not idempotent |
 | `script_change` | `sync.write_script`: writes a script file in the project, then waits for the person's sync tool to carry it into Studio ([decision 0009](../../docs/decisions/0009-script-sync.md) rule 14) | not read-only, destructive, not idempotent |
 | `test_run` | `studio.run_tests`: runs a fixture copy's own unit tests in a playtest and stops it ([decision 0013](../../docs/decisions/0013-second-agent-client.md) rules 2–6) | not read-only, not destructive, not idempotent |
+| `knowledge` | `knowledge.lookup`: exact Roblox API names in this computer's copy of the reference ([`knowledge/`](../../knowledge/README.md)) | read-only |
 | `tools` | every tool ([`toolkit/README.md`](../../toolkit/README.md)), with what it needs, what it can leave behind and its limits; not listed while the daemon has no tool | read-only |
 | `describe_operation` | any of the above: its full descriptor and schemas | read-only |
 
-Every tool is closed-world (`openWorldHint: false`). A family tool takes `{ "operation", "input", "expected_revision"?, "dry_run"?, "idempotency_key"? }`, but `test_run` (decision 0013 rule 5) and `tools` neither a revision nor a key; its description lists, per operation, the description, side effects, duration, access needed, whether Studio must be open and the cost, all from the operation's descriptor. A `studio_id` an operation requires, and `sync.check`'s, `sync.read_script`'s and `sync.write_script`'s optional one, is filled from `.betterstudio/studio.json` as the CLI fills it. The result's `structuredContent` is the same envelope `op run --json` prints, its text the CLI's summary, and `isError` is true exactly when the status is `failed`. An operation a family doesn't hold is a protocol error naming the ones it does.
+Every tool is closed-world (`openWorldHint: false`). A family tool takes `{ "operation", "input", "expected_revision"?, "dry_run"?, "idempotency_key"? }`, but `test_run` (decision 0013 rule 5), `knowledge` and `tools` neither a revision nor a key; its description lists, per operation, the description, side effects, duration, access needed, whether Studio must be open and the cost, all from the operation's descriptor. A `studio_id` an operation requires, and `sync.check`'s, `sync.read_script`'s and `sync.write_script`'s optional one, is filled from `.betterstudio/studio.json` as the CLI fills it. The result's `structuredContent` is the same envelope `op run --json` prints, its text the CLI's summary, and `isError` is true exactly when the status is `failed`. An operation a family doesn't hold is a protocol error naming the ones it does.
 
 An auto-started daemon logs to `daemon.log` beside its socket (macOS, Linux) or in `%LOCALAPPDATA%\BetterStudio\` (Windows); stop it with `betterstudio daemon stop`.
 
