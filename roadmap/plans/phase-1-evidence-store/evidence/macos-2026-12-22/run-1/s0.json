@@ -1,0 +1,111 @@
+{
+  "envelope_version": 1,
+  "operation": {
+    "name": "studio.probe",
+    "version": 1
+  },
+  "status": "succeeded",
+  "dry_run": false,
+  "acknowledgement": "none",
+  "changes": [],
+  "output": {
+    "contract": {
+      "value": {
+        "disabled": [],
+        "tools": [
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "list_roblox_studios"
+          },
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "get_studio_state"
+          },
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "search_game_tree"
+          },
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "inspect_instance"
+          },
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "execute_luau"
+          },
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "script_read"
+          },
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "start_stop_play"
+          },
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "get_console_output"
+          },
+          {
+            "description_changed": false,
+            "status": "matches",
+            "tool": "screen_capture"
+          }
+        ]
+      }
+    },
+    "instances": {
+      "value": [
+        {
+          "mode": "Edit",
+          "name": "fixture-run-a.rbxlx",
+          "state": "ready",
+          "studio_id": "<studio-id>"
+        }
+      ]
+    },
+    "operations": [
+      {
+        "operation": "studio.probe",
+        "status": "ready"
+      },
+      {
+        "operation": "studio.read",
+        "status": "ready"
+      },
+      {
+        "operation": "studio.set_properties",
+        "status": "ready"
+      },
+      {
+        "operation": "studio.run_tests",
+        "status": "ready"
+      }
+    ],
+    "server": {
+      "value": {
+        "name": "RobloxStudio",
+        "version": "1.0.0"
+      }
+    },
+    "studio": {
+      "value": {
+        "build": "0.751.0.7511598",
+        "fixture_version": "fixture-place/1",
+        "is_edit": true,
+        "place_name": "fixture-run-a.rbxlx",
+        "studio_id": "<studio-id>"
+      }
+    }
+  },
+  "warnings": [],
+  "evidence_ids": [],
+  "errors": []
+}

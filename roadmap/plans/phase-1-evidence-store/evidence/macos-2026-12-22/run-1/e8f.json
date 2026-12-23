@@ -1,0 +1,141 @@
+{
+  "envelope_version": 1,
+  "operation": {
+    "name": "evidence.list",
+    "version": 1
+  },
+  "status": "succeeded",
+  "dry_run": false,
+  "acknowledgement": "none",
+  "changes": [],
+  "output": {
+    "entries": [
+      {
+        "record": {
+          "change": {
+            "evidence_ids": [
+              "ev-75bb75a338ed4789b5c38bb4d45c7a85"
+            ],
+            "kind": "modified",
+            "resource": {
+              "id": "scripts/ServerScriptService/FixtureDoorLogic.luau",
+              "kind": "file"
+            },
+            "state": "unknown"
+          },
+          "checks": [
+            {
+              "name": "readback",
+              "note": "no outcome was saved for this change, started 2026-12-22T07:01:39.587Z: the daemon stopped, or couldn't save it",
+              "result": "inconclusive"
+            }
+          ],
+          "environment": {
+            "betterstudio_version": "0.0.0",
+            "daemon_run": "2aaee07e46c04da29b9715a962dcbc1e",
+            "os": "macos"
+          },
+          "format_version": 1,
+          "id": "ev-75bb75a338ed4789b5c38bb4d45c7a85",
+          "kind": "readback",
+          "operation": {
+            "name": "sync.write_script",
+            "version": 2
+          },
+          "recorded_at": "2026-12-22T07:01:44.680Z",
+          "result": "inconclusive",
+          "tested": [
+            {
+              "path": "scripts/ServerScriptService/FixtureDoorLogic.luau",
+              "resource": {
+                "id": "scripts/ServerScriptService/FixtureDoorLogic.luau",
+                "kind": "file"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "record": {
+          "change": {
+            "evidence_ids": [
+              "ev-e6dca8cf12434c259c296547afff5296"
+            ],
+            "kind": "modified",
+            "resource": {
+              "id": "scripts/ServerScriptService/FixtureDoorLogic.luau",
+              "kind": "file"
+            },
+            "state": "integrated"
+          },
+          "checks": [
+            {
+              "expected": {
+                "revision": "file:sha256:51cfebd5b322fd5a219bd6f417864608140ca3a34b0ee864e59d1ed1b67c30d5"
+              },
+              "measured": {
+                "revision": "studio:sha256:8ab2b6f32c229549ef1648a2a4017f3942b3df1931fb1280ccc98907708a6132"
+              },
+              "name": "studio_text",
+              "note": "Studio's copy matches the file",
+              "result": "pass"
+            },
+            {
+              "expected": {
+                "class": "ModuleScript"
+              },
+              "name": "integration",
+              "note": "integrated",
+              "result": "pass"
+            }
+          ],
+          "environment": {
+            "betterstudio_version": "0.0.0",
+            "daemon_run": "7a1301e52cfc4047a0bd4debf48bf7ac",
+            "os": "macos"
+          },
+          "format_version": 1,
+          "id": "ev-e6dca8cf12434c259c296547afff5296",
+          "kind": "readback",
+          "operation": {
+            "name": "sync.write_script",
+            "version": 2
+          },
+          "recorded_at": "2026-12-22T06:39:49.253Z",
+          "result": "pass",
+          "tested": [
+            {
+              "path": "scripts/ServerScriptService/FixtureDoorLogic.luau",
+              "resource": {
+                "id": "scripts/ServerScriptService/FixtureDoorLogic.luau",
+                "kind": "file"
+              },
+              "revision": "file:sha256:51cfebd5b322fd5a219bd6f417864608140ca3a34b0ee864e59d1ed1b67c30d5"
+            },
+            {
+              "path": "ServerScriptService.FixtureDoorLogic",
+              "resource": {
+                "id": "<studio-id>:path=ServerScriptService.FixtureDoorLogic",
+                "kind": "studio_instance"
+              },
+              "revision": "studio:sha256:8ab2b6f32c229549ef1648a2a4017f3942b3df1931fb1280ccc98907708a6132",
+              "studio_id": "<studio-id>"
+            }
+          ]
+        },
+        "stale": {
+          "at": "2026-12-22T07:01:44.680Z",
+          "operation": {
+            "name": "sync.write_script",
+            "version": 2
+          },
+          "reason": "may_have_changed"
+        }
+      }
+    ],
+    "total": 2
+  },
+  "warnings": [],
+  "evidence_ids": [],
+  "errors": []
+}
