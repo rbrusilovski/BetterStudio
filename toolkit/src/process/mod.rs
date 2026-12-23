@@ -122,7 +122,8 @@ pub fn run_until(command: Command, limits: Limits, stop: &Stop) -> io::Result<Fi
 }
 
 /// As [`run_until`], and `watch` gets what the program writes to stdout as it comes, in pieces of
-/// any size, so it can ask for the stop when it sees something.
+/// any size, so it can ask for the stop when it sees something. It must be quick and not panic: the
+/// output is lost if it does, or if it is still busy a moment after the program has ended.
 pub fn run_watched(
     mut command: Command,
     limits: Limits,

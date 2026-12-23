@@ -47,6 +47,8 @@ pub struct Trial {
     cost_usd: f64,
     unknown_costs: usize,
     unknown_usd: f64,
+    /// Whether a call cost more than it should be able to.
+    overspent: bool,
 }
 
 /// Has each answer marked once, one after the other, until the money runs out.
@@ -91,6 +93,7 @@ pub fn try_out(
         let name = format!("{} answer {}", question.id, i + 1);
         let mark = match judged {
             Ok(Judged::ByProgram(mark) | Judged::ByMarker(mark)) => mark,
+            Ok(Judged::NoMoney) if passed.is_some() => break,
             Ok(Judged::NoMoney) => {
                 trial
                     .lines
@@ -114,14 +117,15 @@ pub fn try_out(
             }
         ));
     }
+    trial.overspent = passed.is_some();
     trial.lines.extend(passed);
     trial
 }
 
 impl Trial {
-    /// Whether every answer got the mark it should have.
+    /// Whether every answer got the mark it should have, and no call cost too much.
     pub fn all_as_they_should_be(&self) -> bool {
-        self.agreed == self.of
+        self.agreed == self.of && !self.overspent
     }
 
     /// The trial as text.

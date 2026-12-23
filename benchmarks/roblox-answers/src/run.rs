@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -35,7 +36,7 @@ use crate::source::Pages;
 /// Failed calls after which a command stops, so a lost sign-in doesn't run through every question.
 const TOO_MANY_FAILURES: usize = 10;
 
-/// The same for failures whose cost isn't known, because each counts as the most it can cost.
+/// The same for calls whose cost isn't known, because each counts as the most it can cost.
 const TOO_MANY_UNKNOWN: usize = 3;
 
 /// Where a person writes how many calls that cost too much they have looked into.
@@ -383,8 +384,11 @@ struct Shared {
     /// Questions that are done.
     done: usize,
     failures: usize,
-    /// Those whose cost isn't known.
+    /// Calls of this command whose cost isn't known.
     unknown: usize,
+    /// Whether the last call to end had a known cost. Until then only one call runs at a time, so
+    /// if none ever has, many jobs don't use up the limit together.
+    known: bool,
     failure: Option<String>,
     /// Set when a call cost more than was set aside for it.
     overspent: Option<String>,
@@ -571,6 +575,7 @@ impl RunFolder {
                 done: items.iter().filter(|i| is_done(&results, i)).count(),
                 failures: 0,
                 unknown: 0,
+                known: false,
                 overspent: None,
                 failure: None,
                 out_of_money: None,
@@ -611,10 +616,14 @@ impl RunFolder {
         });
 
         let shared = shared.state.into_inner().unwrap_or_else(|e| e.into_inner());
-        if let Some(broken) = shared.broken.or(shared.overspent) {
+        if let Some(broken) = shared.why_broken() {
             return Err(broken);
         }
         let results = self.results()?;
+        if let Some(passed) = shared.overspent {
+            let closed = self.check_overspent(&results).err().unwrap_or_default();
+            return Err(format!("{passed}. {closed}"));
+        }
         Ok(Progress {
             done: items.iter().filter(|i| is_done(&results, i)).count(),
             wanted: items.len(),
@@ -627,19 +636,27 @@ impl RunFolder {
     /// looked into every such call.
     fn check_overspent(&self, results: &Results) -> Result<(), String> {
         let n = results.overspent;
-        let checked = std::fs::read_to_string(self.path.join(CHECKED)).unwrap_or_default();
-        if n == 0
-            || checked
-                .trim()
-                .parse()
-                .is_ok_and(|checked: usize| checked >= n)
-        {
+        if n == 0 {
             return Ok(());
+        }
+        let mut wrong = "";
+        if let Ok(mut bytes) = std::fs::read(self.path.join(CHECKED)) {
+            // Some Windows programs save text with a mark in front, or two bytes for each letter.
+            bytes.retain(|b| !matches!(b, 0 | 0xef | 0xbb | 0xbf | 0xff | 0xfe));
+            let number = String::from_utf8_lossy(&bytes).trim().parse();
+            if number == Ok(n) {
+                return Ok(());
+            }
+            wrong = if number.is_ok() {
+                ". The number there now is another one"
+            } else {
+                ". What is there now isn't a number"
+            };
         }
         Err(format!(
             "{n} calls in this run cost more than they should be able to, so the money limit can't \
              be held and nothing more is asked. Once a person knows why, and it can't happen again, \
-             they can write {n} in {CHECKED} in the run folder to go on"
+             they can write {n} in {CHECKED} in the run folder to go on{wrong}"
         ))
     }
 
@@ -711,10 +728,12 @@ impl RunFolder {
         let started = {
             let mut now = shared.lock();
             loop {
-                if now.must_stop() {
+                // Once one call has no money, a cheaper one that waited doesn't start either.
+                if now.must_stop() || now.out_of_money.is_some() {
                     return Ok(None);
                 }
-                if now.purse.take(most_usd) {
+                let my_turn = now.known || !now.purse.may_grow();
+                if my_turn && now.purse.take(most_usd) {
                     break;
                 }
                 if !now.purse.may_grow() {
@@ -736,8 +755,7 @@ impl RunFolder {
             }
             line
         };
-        let result = model.call(settings, request, lookup);
-        let (cost_usd, lookups, outcome) = match result {
+        let call = || match model.call(settings, request, lookup) {
             Ok(Reply {
                 value,
                 cost_usd,
@@ -745,6 +763,10 @@ impl RunFolder {
             }) => (cost_usd, lookups, read(&value)),
             Err(Failed { message, cost_usd }) => (cost_usd, 0, Outcome::Failed(message)),
         };
+        // A crash here must not leave the other calls waiting for this one's money.
+        let crashed = |_| (None, 0, Outcome::Failed("this program crashed".to_owned()));
+        let (cost_usd, lookups, outcome) =
+            catch_unwind(AssertUnwindSafe(call)).unwrap_or_else(crashed);
         {
             let mut now = shared.lock();
             let within = now.purse.settle(most_usd, cost_usd);
@@ -752,8 +774,11 @@ impl RunFolder {
             if let Err(passed) = within {
                 now.overspent.get_or_insert(passed);
             }
-            if cost_usd.is_none() && matches!(outcome, Outcome::Failed(_)) {
+            now.known = cost_usd.is_some();
+            if cost_usd.is_none() {
                 now.unknown += 1;
+                let id = &item.question.id;
+                now.failure = Some(format!("{id}: Claude Code didn't say all that it cost"));
             }
             shared.settled.notify_all();
         }
@@ -777,6 +802,19 @@ impl Shared {
             || self.overspent.is_some()
             || self.failures >= TOO_MANY_FAILURES
             || self.unknown >= TOO_MANY_UNKNOWN
+    }
+
+    /// Why the log can't be written, if it can't. Without its line there, the folder can't know that
+    /// a call cost too much, so this says that too.
+    fn why_broken(&self) -> Option<String> {
+        let broken = self.broken.as_ref()?;
+        Some(match &self.overspent {
+            Some(passed) => format!(
+                "{broken}. Also, {passed}. That may not be in the log, so don't use this run \
+                 folder again"
+            ),
+            None => broken.clone(),
+        })
     }
 
     /// Adds a line to the log. After a line that couldn't be written, nothing more is: the next one
@@ -911,6 +949,7 @@ mod tests {
             done: 0,
             failures: 0,
             unknown: 0,
+            known: false,
             failure: None,
             overspent: None,
             out_of_money: None,
@@ -918,6 +957,10 @@ mod tests {
         };
         shared.save(&item, None, None, 0, Outcome::Started(1.0));
         assert!(shared.must_stop());
+        assert!(!shared.why_broken().unwrap().contains("Also"));
+        shared.overspent = Some("a call cost $9.00".to_owned());
+        let why = shared.why_broken().unwrap();
+        assert!(why.contains("a call cost $9.00") && why.contains("don't use this run folder"));
         shared.log = OpenOptions::new().append(true).open(&path).unwrap();
         shared.save(&item, None, None, 0, Outcome::Started(1.0));
         assert_eq!(std::fs::read(&path).unwrap(), b"");

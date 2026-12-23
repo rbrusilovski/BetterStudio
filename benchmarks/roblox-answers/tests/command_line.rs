@@ -138,7 +138,8 @@ fn stopping_a_command_doesnt_hide_what_it_spent() {
     let ask = ["ask", &set, "--out", &out, "--max-usd", "18"];
     let log = Path::new(&out).join("log.jsonl");
     let started = || std::fs::read_to_string(&log).map_or(0, |text| text.lines().count());
-    for wanted in [4, 6] {
+    // Each time it is stopped during its first call.
+    for wanted in 1..=6 {
         let mut asking = place
             .command(&ask)
             .stdout(std::process::Stdio::null())
@@ -210,6 +211,7 @@ fn a_call_that_cost_more_than_it_can_stops_the_command() {
         tried.contains("a call cost $4.00, more than") && tried.contains("Cost: $4.00\n"),
         "{tried}"
     );
+    assert!(!tried.contains("stopped at the money limit"), "{tried}");
 }
 
 /// Claude Code would ask for another reply after one that broke off, and not count all of the first.

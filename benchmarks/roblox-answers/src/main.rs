@@ -239,7 +239,7 @@ fn begin(folder: &mut RunFolder, lookup: bool) -> Result<(), String> {
 fn tell(what: &str, progress: &Progress) -> ExitCode {
     println!("{} of {} {what} are there.", progress.done, progress.wanted);
     if let Some(failure) = &progress.failure {
-        println!("Some calls failed. The last one was {failure}");
+        println!("Some calls failed, or their cost isn't known. The last one was {failure}");
     }
     if let Some(short) = progress.out_of_money {
         println!(
@@ -247,7 +247,7 @@ fn tell(what: &str, progress: &Progress) -> ExitCode {
             short.counted_usd, short.next_usd
         );
         // Rounded up to a whole cent, so that it is enough.
-        let needed = ((short.counted_usd + short.next_usd) * 100.0).ceil() / 100.0;
+        let needed = ((short.counted_usd + short.next_usd) * 100.0 + 1e-6).ceil() / 100.0;
         if needed <= MOST_USD {
             println!("That call needs a --max-usd of at least {needed:.2}.");
         } else {
@@ -261,7 +261,7 @@ fn tell(what: &str, progress: &Progress) -> ExitCode {
     }
     if progress.failure.is_some() && progress.out_of_money.is_none() {
         println!(
-            "Find out why first: a failed call can count as the most it can cost. Then run the same \
+            "Find out why first: such a call can count as the most it can cost. Then run the same \
              command again to go on."
         );
     } else if progress.out_of_money.is_none() {

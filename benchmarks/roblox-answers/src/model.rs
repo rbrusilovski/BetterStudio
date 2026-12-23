@@ -400,30 +400,43 @@ impl Replies {
     }
 }
 
-/// Whether Claude Code's cost holds all that was spent.
-fn counts_everything(result: &Value, events: &[Value]) -> bool {
+/// What the call cost, when Claude Code's count is sure to hold all of it.
+///
+/// Any sign that it may not makes the cost unknown, and then the call counts as the most it can
+/// cost: a reply that broke off, an error, or no cost after a reply. Two errors are Claude Code's
+/// own way to stop, and keep their count.
+fn cost(events: &[Value]) -> Option<f64> {
+    let results = || events.iter().filter(|e| e["type"] == "result");
+    let result = results().next_back()?;
     let mut replies = Replies::default();
     events.iter().for_each(|e| replies.see(e));
     if replies.broken || replies.open {
-        return false;
+        return None;
     }
-    if replies.waiting {
-        // The first request was turned away, or never sent. After a reply, a failure can make
-        // Claude Code report less than it counted before.
+    // Each result counts from the call's start, and a last one can wrongly say 0.
+    let cost = results()
+        .filter_map(|r| r["total_cost_usd"].as_f64())
+        .filter(|cost| cost.is_finite() && *cost >= 0.0)
+        .reduce(f64::max)?;
+    let failed = result["is_error"] != false || result["terminal_reason"] == "api_error";
+    if replies.whole == 0 {
+        // The first request was turned away, or never sent.
         let refused = result["api_error_status"].is_number()
             || events.iter().any(|e| {
                 let code = e["api_error_params"]["connection_code"].as_str();
                 e["api_error"] == "no_credential"
                     || matches!(code, Some("ECONNREFUSED" | "ENOTFOUND"))
             });
-        return refused && replies.whole == 0;
+        return (failed && refused).then_some(cost);
     }
-    let known = [
-        "success",
-        "error_max_budget_usd",
-        "error_max_structured_output_retries",
-    ];
-    replies.whole > 0 && known.iter().any(|k| result["subtype"] == *k)
+    let ended_well = match result["subtype"].as_str() {
+        Some("success") => !failed,
+        Some("error_max_budget_usd" | "error_max_structured_output_retries") => {
+            result["terminal_reason"] != "api_error"
+        }
+        _ => false,
+    };
+    (ended_well && !replies.waiting && cost > 0.0).then_some(cost)
 }
 
 /// Reads `--output-format stream-json`, and refuses a reply that another model gave, that had
@@ -438,10 +451,7 @@ pub fn read_stream(
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect();
     let result = events.iter().rfind(|e| e["type"] == "result");
-    let cost_usd = result
-        .filter(|r| counts_everything(r, &events))
-        .and_then(|r| r["total_cost_usd"].as_f64())
-        .filter(|cost| cost.is_finite() && *cost >= 0.0);
+    let cost_usd = cost(&events);
     let failed = |message: String| Failed { message, cost_usd };
 
     let start = events

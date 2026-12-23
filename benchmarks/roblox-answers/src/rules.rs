@@ -455,18 +455,32 @@ fn links(text: &str) -> Vec<Link<'_>> {
 /// Whether what comes after `before` is in quotes, a Luau long string, backticks or a code block.
 fn in_code(before: &str) -> bool {
     let line = before.rsplit('\n').next().unwrap_or_default();
+    // Code in backticks can go over a line. Three of them are a block, which is looked at below.
+    let ticks: usize = before
+        .rsplit("\n\n")
+        .next()
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.replace("```", "").matches('`').count())
+        .sum();
+    // A code block can be in a list or a quote.
     let fences = |fence: &str| {
         before
             .lines()
-            .filter(|l| l.trim_start().starts_with(fence))
+            .filter(|l| {
+                l.trim_start_matches(|c: char| " \t>-*+.".contains(c) || c.is_ascii_digit())
+                    .starts_with(fence)
+            })
             .count()
     };
-    before.ends_with(['"', '\'', '`'])
-        || before.ends_with("[[")
-        || before.ends_with("=[")
+    let bracket = before.trim_end();
+    before.ends_with('\'')
+        || line.matches('"').count() % 2 == 1
+        || bracket.ends_with("[[")
+        || bracket.ends_with("=[")
         || line.starts_with("    ")
         || line.starts_with('\t')
-        || line.matches('`').count() % 2 == 1
+        || ticks % 2 == 1
         || fences("```") % 2 == 1
         || fences("~~~") % 2 == 1
 }

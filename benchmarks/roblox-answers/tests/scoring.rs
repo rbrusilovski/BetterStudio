@@ -596,6 +596,11 @@ fn covering_traces_leaves_the_answer_alone() {
         "Run:\n~~~\nopen https://create.roblox.com/docs/studio/mcp\n~~~",
         "Run:\n\n    open https://create.roblox.com/docs/studio/mcp",
         "Run `open https://create.roblox.com/docs/studio/mcp` first.",
+        "Run `open\nhttps://create.roblox.com/docs/studio/mcp` first.",
+        "- Run:\n\n  - ```\n    open https://create.roblox.com/docs/studio/mcp\n    ```",
+        "> ```\n> open https://create.roblox.com/docs/studio/mcp\n> ```",
+        "Use [[ https://create.roblox.com/docs/studio/mcp ]].",
+        r#"Set it to "see https://create.roblox.com/docs/studio/mcp"."#,
         "One line.\n\n- Two (lines).  Three\u{a0}\u{1f600} https://",
     ] {
         assert_eq!(blind(&q, text, &["mcp__look__find".to_owned()]), text);
@@ -603,7 +608,8 @@ fn covering_traces_leaves_the_answer_alone() {
     // After code, and for one page linked twice, a link is covered as anywhere else.
     let link = "https://create.roblox.com/docs/studio/mcp";
     let name = "roblox/creator-docs:studio/mcp";
-    let text = |link: &str| format!("Run `a`.\n```\nb\n```\nSee {link}, and [this]({link}#part).");
+    let text =
+        |link: &str| format!("Run `a`.\n```\nb\n\nc\n```\nSee {link}, and [this]({link}#part).");
     assert_eq!(blind(&q, &text(link), &[]), text(name));
     // What the question is about stays, whatever it is.
     let about = question(
@@ -1489,6 +1495,36 @@ fn a_cost_counts_only_when_it_is_all_of_it() {
         assert_eq!(cost(&whole, json!({"subtype": kind})), known, "{kind}");
     }
 
+    // An error isn't believed, whatever it says it cost, and neither is a reply for nothing.
+    for (end, known) in [
+        (json!({"is_error": true}), None),
+        (json!({"is_error": null}), None),
+        (json!({"terminal_reason": "api_error"}), None),
+        (error.clone(), None),
+        (turned_away.clone(), None),
+        (json!({"total_cost_usd": 0}), None),
+        (
+            json!({"subtype": "error_max_budget_usd", "is_error": true}),
+            Some(0.5),
+        ),
+        (
+            json!({"subtype": "error_max_budget_usd", "is_error": true, "total_cost_usd": 0}),
+            None,
+        ),
+        (
+            json!({"subtype": "error_max_budget_usd", "terminal_reason": "api_error"}),
+            None,
+        ),
+    ] {
+        assert_eq!(cost(&whole, end.clone()), known, "{end}");
+    }
+    // A second result can say less than the first.
+    let first = json!({"type": "result", "subtype": "success", "is_error": false,
+        "total_cost_usd": 0.75});
+    let twice = [&whole[..], &[first]].concat();
+    assert_eq!(cost(&twice, fine.clone()), Some(0.75));
+    assert_eq!(cost(&twice, json!({"total_cost_usd": 0})), Some(0.75));
+
     // One broke off. The call went on and ended well, or it didn't.
     let cut = [asks(), begins.clone(), stops.clone()];
     let cut_by_service = [asks(), begins.clone(), no_reason, stops];
@@ -1516,6 +1552,123 @@ fn a_cost_counts_only_when_it_is_all_of_it() {
     assert_eq!(cost(&[], fine), None);
 }
 
+/// What Claude Code 2.1.357 itself wrote, asking a local stand-in for the API, cut to the fields that
+/// are read.
+#[test]
+fn recorded_calls_count_what_they_should() {
+    for (name, known) in [
+        ("whole-with-lookup", Some(0.012)),
+        ("whole-without-lookup", Some(0.006)),
+        ("past-the-limit", Some(0.006)),
+        ("wrong-format", Some(0.03)),
+        ("turned-away", Some(0.0)),
+        ("broken-text", None),
+        ("broken-lookup", None),
+        ("broken-by-service", None),
+        ("broken-and-over", None),
+    ] {
+        let file = format!("tests/recorded/{name}.jsonl");
+        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file));
+        let opus = Settings {
+            model: "claude-opus-5-6".to_owned(),
+            ..settings()
+        };
+        let cost = match read_stream(&text.unwrap(), &opus, None) {
+            Ok(reply) => reply.cost_usd,
+            Err(failed) => failed.cost_usd,
+        };
+        assert_eq!(cost, known, "{name}");
+    }
+}
+
+/// Calls whose cost isn't known stop the command after three, however many run at a time, and also
+/// when their answers can be used. The rest wait for a call whose cost is known.
+#[test]
+fn calls_of_unknown_cost_stop_the_command_after_three() {
+    /// Whether its answers can be used, or it crashes, and how many calls it had at once.
+    struct Unsure {
+        crashes: bool,
+        now: AtomicUsize,
+        most: AtomicUsize,
+    }
+    impl Model for Unsure {
+        fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+            5.0
+        }
+
+        fn call(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> Result<Reply, Failed> {
+            let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            self.now.fetch_sub(1, Ordering::SeqCst);
+            if self.crashes {
+                panic!("on purpose");
+            }
+            Ok(Reply {
+                value: json!({"status": "dont_know", "answer": "can't tell", "sources": []}),
+                cost_usd: None,
+                lookups: 0,
+            })
+        }
+    }
+    for crashes in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = full_folder(dir.path(), 1);
+        let unsure = Unsure {
+            crashes,
+            now: AtomicUsize::new(0),
+            most: AtomicUsize::new(0),
+        };
+        let limits = Limits {
+            jobs: 16,
+            max_usd: 100.0,
+        };
+        let stopped = folder.ask(&unsure, limits).unwrap();
+        assert!(stopped.failure.is_some());
+        assert_eq!(stopped.done, if crashes { 0 } else { 3 });
+        let results = folder.results().unwrap();
+        assert_eq!((results.unknown_costs, results.counted_usd()), (3, 15.0));
+        assert_eq!(unsure.most.load(Ordering::SeqCst), 1);
+    }
+}
+
+/// A marker that marks well but costs too much hasn't passed its trial.
+#[test]
+fn a_marker_trial_that_overspent_isnt_passed() {
+    struct Dear;
+    impl Model for Dear {
+        fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+            1.0
+        }
+
+        fn call(&self, _: &Settings, asked: &Request, _: Option<&Lookup>) -> Result<Reply, Failed> {
+            let asked: Value = serde_json::from_str(&asked.prompt).unwrap();
+            let marks = asked["claims"].as_array().unwrap().iter().map(|c| {
+                let says = !c["claim"].as_str().unwrap().starts_with("This can be used");
+                let quote = if says { &asked["answer"] } else { &json!("") };
+                json!({"claim": c["number"], "says": says, "quote": quote})
+            });
+            Ok(Reply {
+                value: json!({"marks": marks.collect::<Vec<_>>()}),
+                cost_usd: Some(3.0),
+                lookups: 0,
+            })
+        }
+    }
+    let set = CheckedSet::read(&practice("questions.json")).unwrap();
+    let mut marked_well = 0;
+    for one in marker::read_answers(&practice("known-answers.json"), &set).unwrap() {
+        let mut purse = Purse::new(9.0, 0.0).unwrap();
+        let trial = marker::try_out(&set, &[one], &settings(), &mut purse, &Dear);
+        let text = trial.text();
+        if text.contains("a call cost $3.00") && text.contains("1 of 1 as they should be") {
+            marked_well += 1;
+            assert!(!trial.all_as_they_should_be());
+        }
+    }
+    assert!(marked_well > 0);
+}
+
 /// Once a call cost more than was set aside for it, no later command spends anything.
 #[test]
 fn a_run_that_overspent_stays_closed_until_a_person_opens_it() {
@@ -1539,7 +1692,10 @@ fn a_run_that_overspent_stays_closed_until_a_person_opens_it() {
     let folder = full_folder(dir.path(), 1);
     let dear = Dear(AtomicUsize::new(0));
     let error = folder.ask(&dear, LIMITS).unwrap_err();
-    assert!(error.contains("a call cost $3.00, more than"), "{error}");
+    assert!(
+        error.contains("a call cost $3.00, more than") && error.contains("overspend-checked.txt"),
+        "{error}"
+    );
     let calls = dear.0.load(Ordering::Relaxed);
     // What the calls at the same time cost is saved too.
     let results = folder.results().unwrap();
@@ -1556,8 +1712,14 @@ fn a_run_that_overspent_stays_closed_until_a_person_opens_it() {
         }
     }
     assert!(good.asked.lock().unwrap().is_empty());
-    // A person looked into these, and into no later one.
-    std::fs::write(&checked, format!("{calls}\n")).unwrap();
+    // Only the number itself opens it.
+    std::fs::write(&checked, "99").unwrap();
+    let error = folder.ask(&good, LIMITS).unwrap_err();
+    assert!(error.contains("is another one"), "{error}");
+    // A person looked into these, and into no later one. PowerShell saves text like this.
+    let utf16 = format!("\u{feff}{calls}\r\n");
+    let utf16: Vec<u8> = utf16.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    std::fs::write(&checked, utf16).unwrap();
     folder.ask(&dear, Limits { jobs: 1, ..LIMITS }).unwrap_err();
     assert!(folder.ask(&good, LIMITS).is_err());
     std::fs::write(&checked, format!("{}\n", calls + 1)).unwrap();
