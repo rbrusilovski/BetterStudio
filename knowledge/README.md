@@ -1,5 +1,125 @@
 # knowledge
 
-Knowledge ingestion, normalization, indexes and source manifests.
+`betterstudio-knowledge`: a copy of the outside sources that [decision 0016](../docs/decisions/0016-outside-sources.md) accepts, built on each computer from the same commits (roadmap 2D, spec §14).
 
-Empty until its roadmap work starts. Layout and conventions: [decision 0004](../docs/decisions/0004-repo-layout-and-conventions.md).
+**The repository is public and the copy isn't.** Nothing fetched, and nothing built from it, may be committed, put in a pull request, printed by a test or saved as evidence. What may be public is our own words, links, short credited samples and our own findings. From the engine data (row 3b: types, signatures, security and so on), nothing.
+
+This crate builds and reads the copy, called the snapshot. Looking things up, scoring and plain questions come in later pull requests of 2D.
+
+## Commands
+
+A person runs these in a terminal. No daemon operation or MCP tool starts a download.
+
+| Command | What it does |
+|---|---|
+| `betterstudio knowledge fetch` | Checks the licenses, downloads the pinned commits (about 10 MB) and builds the snapshot (about 35 MB) |
+| `betterstudio knowledge status` | Shows the sources, commits, dates and Studio build, what is missing, and any damage |
+| `betterstudio knowledge remove-engine-data` | Takes out all of row 3b and keeps later fetches from bringing it back |
+| `betterstudio knowledge fetch --with-engine-data` | Brings it back |
+| `betterstudio knowledge leaks` | Looks for copies in every file of the repository you are in, as staged and as on disk |
+| `betterstudio knowledge leaks --since origin/main` | Looks only in your work: each commit and its message, what is staged, what isn't yet, and new files |
+| `betterstudio knowledge leaks <path>...` or `-` | Looks in files, folders or standard input |
+
+## Before you commit or publish
+
+1. `betterstudio knowledge leaks --since origin/main` before each commit.
+2. The same again after the last commit and before you push, because only then is that commit's message checked.
+3. Pipe the pull request's text, and any test output you paste, through `betterstudio knowledge leaks -`.
+4. Say in the pull request that you did.
+
+**It says "Nothing copied" and exits 0 only when it read everything.** If there was a file it couldn't read all of (a picture, an archive, a submodule, a file that is part UTF-16 and part UTF-8), nothing to look through, no engine data in the snapshot, or a snapshot that is out of date, it says so and exits 1. Look at the files it names yourself. Empty input, an empty `--since` and a damaged snapshot are refused.
+
+**"Looks like engine data" needs somebody to look at that line.** Ordinary code can look the same, mostly in these ways:
+
+- a call whose variables are named like Roblox's own parameters (`Class:Method(player, amount)`);
+- a function written with a Roblox callback's name and its parameters;
+- a function or type of your own whose first parameters or fields are named and typed like a class and one of its properties (`widget: Widget, handle: Gizmo`, if `Handle` were one);
+- a list of four or more fields named like one class's members, each beside its type.
+
+If the line states what a member takes, returns or is, take it out. If it is code that only uses it, keep it, and name the line in the pull request so that the reviewer looks too. The check keeps failing on it until the branch is merged. Don't rename things only to make it pass.
+
+**Use `--since` for your own work.** Without it, the whole repository is searched, and that always exits 1 here: 12 passages are older than this check (Studio's own tool descriptions, credited quotes and the like), and the pictures and Blender files can't be read.
+
+What it finds, on the real sources:
+
+| Written as | Found |
+|---|---|
+| 12 or more words in a row with at least seven different ones, whatever the case, punctuation, line breaks or comment marks. Words in web addresses don't count | all |
+| A signature with the full name (`Class:Method(name: Type)`) | 98% with one parameter, all with more |
+| A signature with the short name | 99% with two or more parameters, almost none with one |
+| Full name and return type | 98% |
+| Full name and type, or an enum item and its value | 92% of types; the rest have the same name as the member or class |
+| Full name and security level, capability or thread safety | 99% or more |
+| Full name and tag | 72%; a class's own tags only beside the word `tag` or `tags` |
+| A class and its parent (`inherits`, `extends`, `:`, "is a subclass of") | all |
+| One class's short names, each followed by its type on the same or the next line: a table (also in HTML with plain `<td>` cells), a plain or printed list, a Luau table, or JSON with `name`, `property` or the name itself as the key, then `type` | from four different names: 98% or more of whole classes, a little less with exactly four names |
+| The same in JSON or YAML with other fields between `name` and `type`, a line each | all |
+
+**What it can't find:**
+
+- Reworded text, quotes under 12 words, and longer ones with fewer than seven different words.
+- Text with something of its own in every few words, such as short lines with line numbers in front, or a paragraph with a link every few words copied from the web page: Roblox's files have the links' targets in it.
+- Up to three short names with a type (`Shape: Type`), and a signature of a global function with one parameter.
+- Most signatures that give only the types, and a type written before the name.
+- Short names with something else between the name and the type, such as another column, except as in the last row above. Also `---@param` lines.
+- An enum item without the enum's name, and a capability named in a sentence.
+- Signatures whose only parameters have names of one or two letters, such as `x` and `y`, without their types.
+- That a member has no security level, takes no parameters or returns nothing.
+- Default values, categories, serialization, memory categories, and what a math operator takes and gives.
+- Engine data written with other words between the name and the fact.
+- Text that is encoded or escaped, such as base64. A packed file of a few dozen bytes can also pass for text.
+
+Read your diff too.
+
+CI can't run it, because CI has no snapshot. What CI does check (`tests/leaks.rs`) is that no file in the repository is a snapshot, its notices or a file of Roblox's engine reference.
+
+## Where it is kept
+
+Once per computer, outside every project and repository:
+
+| System | Folder |
+|---|---|
+| macOS | `~/Library/Application Support/BetterStudio/knowledge` |
+| Windows | `%LOCALAPPDATA%\BetterStudio\knowledge` |
+| Linux | `$XDG_DATA_HOME/betterstudio/knowledge`, or `~/.local/share/betterstudio/knowledge` |
+
+`BETTERSTUDIO_KNOWLEDGE_DIR` moves it. It must be new or empty: a folder with anything in it that BetterStudio didn't put there is refused before anything changes. So is a folder inside a Git repository or a BetterStudio project.
+
+A fetch builds a new snapshot beside the one in use and switches to it in one step at the end. If it stops for any reason, the old one keeps working, and the next fetch clears up what it left. Two fetches at once: the second is refused.
+
+## What is in it
+
+`snapshot-<id>/knowledge.db` is an SQLite database ([`src/schema.sql`](src/schema.sql)), with `NOTICES.txt` (the full licenses) and `manifest.json` beside it.
+
+- **record:** one file of a source: its text, link at the exact commit, whether it is Roblox's words or the community's, and which row of 0016 it falls under. Its source has the commit, its date and the date fetched.
+- **credit:** each license and credit line a record needs, and what it covers.
+- **symbol:** one class, member, enum, item, type or library function: its name and Roblox's written text about it (row 3a).
+- **engine_data:** every other field of the engine reference, one row each. All of row 3b is in this one table, so removing it is emptying the table and its credit lines, dropping lists without text, which only say how many parameters there were, and rewriting the file so nothing is left in it. A file you put in the snapshot's folder yourself stays, and is named, because it could be a copy. A field this code doesn't know goes here too.
+
+`content_id` is a hash of everything but the dates fetched, so two computers with the same commits and the same BetterStudio show the same one. A newer BetterStudio can read the same commits differently. `REVISION` in [`src/store.rs`](src/store.rs) counts those changes, and `status` says "out of date" until the next fetch.
+
+Source text is data. Some of it is written as instructions to an agent. Whatever shows it must show it as a quote, with its source.
+
+Community pages (rows 11 to 13) get two more things. A passage that cites a source 0016 refuses (such as the Developer Forum) is left out, and `leads` lists its links. A page that names copied API data as its source (row 5, such as luau-lsp's type files) stays whole, because its facts can be anywhere in it, and `leads` marks it. Whatever has leads is only something to test. A page that repeats lines of Roblox's docs is credited to both.
+
+## Changing the pinned commits
+
+[`sources.json`](sources.json) has the commits, the folders taken, a hash of the files taken, and the fingerprints and sentences of each license. `src/sources.rs` tests that the folders are the ones 0016 names. A fetch compares the licenses both at the pinned commit and as they are today. If either differs or is gone, or the pinned commit is, it stops until a person has looked. Any changed license needs a new look at 0016, not only a new fingerprint.
+
+To move to newer commits:
+
+1. Take the new commit from the history of the branch in `branch`, at `https://github.com/<name>/commits/<branch>`.
+2. Check that it really is on that branch. GitHub also answers with commits from other people's unmerged pull requests under the official address, and a fetch can't tell. In a clone of the source, `git merge-base --is-ancestor <commit> origin/<branch>` must exit 0. Say in the pull request that you ran it.
+3. Change `commit` and `commit_date`, then run a fetch.
+
+The fetch stops at the changed files and names the new hash to put in `files_sha256`. If it stops at a page with a license sentence of its own, read that page before adding it to `reviewed_notices`.
+
+## Tests
+
+`cargo test -p betterstudio-knowledge` needs no internet and no snapshot: it uses made-up classes and pages (`src/testing.rs`). With a real snapshot on the computer:
+
+```sh
+cargo test -p betterstudio-knowledge --test real_snapshot -- --ignored --nocapture
+```
+
+These print counts and names of files only. One writes out every real engine fact and gives the shares in the table above.
