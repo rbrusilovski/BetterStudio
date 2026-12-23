@@ -19,6 +19,9 @@
 //! - Its answer never takes more than [`TOOL_ANSWER_BYTES`]. A bigger one is saved in the
 //!   project's `.betterstudio/answers/`.
 //!
+//! A tool that only reads files can also give an earlier answer again while nothing it came from has
+//! changed (`reuse.rs`), and one that needs Blender finds it with `blender.rs`.
+//!
 //! Every [`Tool`] is `read_only`: it changes nothing in the project or the place, so a read-only
 //! session can run it. An operation that changes something reports its changes as any other
 //! [`Handler`] does. `asset.import` (roadmap 2E) is one that is a tool too: it gives its own
@@ -26,7 +29,13 @@
 //! `Context::sends_change` right before it sends its change.
 
 mod answer;
+mod blend_files;
+pub(crate) mod blender;
 mod input;
+pub mod mesh_inspect;
+pub mod mesh_report;
+mod reader;
+mod reuse;
 pub mod rig_inspect;
 pub mod studio_capture;
 #[cfg(feature = "test-support")]
@@ -38,16 +47,15 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::fs;
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use betterstudio_protocol::text::one_line;
 use betterstudio_protocol::{
-    DurationClass, ErrorCode, OperationError, OperationName, SideEffects, TOOL_ANSWER_BYTES,
-    ToolFact, ToolFacts, ToolLimits, Warning,
+    DurationClass, ErrorCode, OperationError, OperationName, ProjectId, SideEffects,
+    TOOL_ANSWER_BYTES, ToolFact, ToolFacts, ToolLimits, Warning,
 };
-use betterstudio_toolkit::process::{self, Ended, Limits, STOP_TIME};
+use betterstudio_toolkit::process::{self, Ended, Limits, Over, STOP_TIME, Stop};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -56,6 +64,7 @@ use serde_json::{Value, json};
 pub use answer::{SavedFile, ToolOutput};
 pub(crate) use answer::{fit, fits, save};
 pub(crate) use input::parse;
+pub use reader::read_if_asked;
 
 use crate::paths::ScopedPath;
 use crate::registry::{Context, Handler, OperationInfo, Outcome};
@@ -79,6 +88,10 @@ pub const DAEMON_STOPPING: &str = "daemon_stopping";
 /// more is refused, not kept waiting.
 pub const MOST_RUNS: usize = 8;
 
+/// The most runs of one project that may go on after they were given up, before no more are started in
+/// it.
+const MOST_STUCK: usize = 4;
+
 /// The name, in [`ToolInfo::needs`], of an open Roblox Studio.
 pub const STUDIO: &str = "studio";
 
@@ -91,6 +104,10 @@ pub const SAVED_ANSWERS: &str = "saved_answers";
 
 /// The most a tool's program may write to stdout.
 const PROGRAM_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+
+/// The most memory a tool's program may use. All that run at once may use
+/// [half of the computer's](process::shared_bytes) together.
+pub const PROGRAM_MEMORY: u64 = 8 << 30;
 
 /// How many warnings one run may give, and how long each may be, so they never crowd out the
 /// answer.
@@ -197,6 +214,7 @@ pub struct ToolRun<'a> {
     ends: Instant,
     files: Vec<CheckedFile>,
     warnings: RefCell<Vec<Warning>>,
+    reused: Cell<bool>,
     /// Whether every program it ran so far was seen to be gone.
     all_gone: Cell<bool>,
 }
@@ -229,6 +247,11 @@ impl ToolRun<'_> {
         let mut warnings = self.warnings.borrow_mut();
         warnings.insert(0, warning(message));
         warnings.truncate(MOST_WARNINGS);
+    }
+
+    /// Says that the answer is an earlier run's ([`ToolOutput::reused`]).
+    fn is_reused(&self) {
+        self.reused.set(true);
     }
 
     /// Fails with `timeout` once the tool's time is up, and with `cancelled` once the run is
@@ -268,13 +291,24 @@ impl ToolRun<'_> {
     ///
     /// A program that is missing is `capability_unavailable` (`program_missing`), one that runs out
     /// of time `timeout` (`time_limit`), one that a cancel stops `cancelled` (its reason), and one
-    /// that exits with a failure, says too much or whose result can't be read whole `internal`
-    /// (`program_failed`, `too_much_output`, `result_lost`); each name is the error's
-    /// `details.reason`.
+    /// that exits with a failure, says or uses too much or whose result can't be read whole
+    /// `internal` (`program_failed`, `program_killed`, `too_much_output`, `too_much_memory`,
+    /// `tools_use_too_much_memory`, `result_lost`); each name is the error's `details.reason`.
     pub fn program(&self, command: Command) -> Result<ProgramOutput, OperationError> {
+        self.program_within(command, PROGRAM_MEMORY, PROGRAM_OUTPUT_BYTES)
+    }
+
+    /// As [`ToolRun::program`], with limits of its own on its memory and on what it writes to stdout.
+    fn program_within(
+        &self,
+        command: Command,
+        memory_bytes: u64,
+        stdout_bytes: usize,
+    ) -> Result<ProgramOutput, OperationError> {
         let limits = Limits {
             ends: self.ends,
-            stdout_bytes: PROGRAM_OUTPUT_BYTES,
+            stdout_bytes,
+            memory_bytes: Some(memory_bytes),
         };
         let name = self.info.name;
         let finished = process::run_until(command, limits, self.ctx.stop).map_err(|err| {
@@ -309,6 +343,12 @@ impl ToolRun<'_> {
                 stdout: finished.stdout,
                 stderr: finished.stderr,
             }),
+            Ended::Exited(status) if let Some(how) = ended_from_outside(status) => {
+                Err(OperationError {
+                    retriable: true,
+                    ..broke("program_killed", how.into())
+                })
+            }
             Ended::Exited(status) => {
                 // The end of its words goes in the message too: some agents see only that.
                 let words = one_line(stderr.trim());
@@ -329,6 +369,32 @@ impl ToolRun<'_> {
                 "too_much_output",
                 "wrote far too much, so it was stopped".into(),
             )),
+            Ended::TooMuchMemory(over)
+                if let Some((most, half)) =
+                    too_much_even_alone(over, memory_bytes, process::shared_bytes()) =>
+            {
+                let mut err = broke(
+                    "too_much_memory",
+                    format!(
+                        "used more than {:.1} GB of memory{half}, so it was stopped",
+                        most as f64 / f64::from(1 << 30)
+                    ),
+                );
+                err.details.as_mut().expect("it has some")["limit_bytes"] = json!(most);
+                Err(err)
+            }
+            Ended::TooMuchMemory(_) => Err(OperationError {
+                retriable: true,
+                ..broke(
+                    "tools_use_too_much_memory",
+                    format!(
+                        "was stopped: the tools that run now used more than {} GB of memory together, \
+                         half of what this computer has, and it used the most. Try again when fewer \
+                         run",
+                        process::shared_bytes() >> 30
+                    ),
+                )
+            }),
             Ended::Lost => Err(OperationError {
                 retriable: true,
                 ..broke(
@@ -337,6 +403,44 @@ impl ToolRun<'_> {
                 )
             }),
         }
+    }
+}
+
+/// What to say of a program that was ended from outside, if it was. BetterStudio's own kills don't end up
+/// as an exit, and a program that breaks down ends by other signals than these.
+fn ended_from_outside(status: std::process::ExitStatus) -> Option<&'static str> {
+    #[cfg(unix)]
+    {
+        const SIGHUP: i32 = 1;
+        const SIGINT: i32 = 2;
+        const SIGQUIT: i32 = 3;
+        const SIGKILL: i32 = 9;
+        const SIGTERM: i32 = 15;
+        match std::os::unix::process::ExitStatusExt::signal(&status)? {
+            SIGKILL => Some(
+                "was killed by something else on this computer, most likely because its memory ran \
+                 out. Close other programs, or try again later",
+            ),
+            SIGHUP | SIGINT | SIGQUIT | SIGTERM => Some(
+                "was stopped by something else on this computer, which says nothing against what it \
+                 was given. Try again",
+            ),
+            _ => None,
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = status;
+        None
+    }
+}
+
+/// The limit a program went over, with what to say of it, if it would be no better if it ran alone.
+fn too_much_even_alone(over: Over, own: u64, shared: u64) -> Option<(u64, &'static str)> {
+    match over {
+        Over::Own => Some((own, "")),
+        Over::Alone => Some((shared, ", half of what this computer has")),
+        Over::Shared => None,
     }
 }
 
@@ -355,6 +459,12 @@ fn last(text: &str, most: usize) -> String {
     let text = text.trim();
     let skip = text.chars().count().saturating_sub(most);
     text.chars().skip(skip).collect()
+}
+
+/// Whether this is the run's own end, at its limit or by a cancel, and so says nothing of what the
+/// tool was doing.
+fn ended_early(err: &OperationError) -> bool {
+    matches!(err.code, ErrorCode::Timeout | ErrorCode::Cancelled)
 }
 
 /// The error of a run whose own work reached the time limit.
@@ -414,7 +524,8 @@ pub(crate) fn given_up(name: &OperationName, seconds: u32, cancel: Option<&str>)
         let mut err = cancelled(name.as_str(), why, false);
         err.message = format!(
             "{} was cancelled, but wasn't finished {STOP_SECONDS} s later, so its result was given \
-             up; its work may go on in the daemon for a while (a bug in the tool)",
+             up; its work may go on in the daemon for a while. A disk that doesn't answer can cause \
+             this, and so can a mistake in the tool",
             name.as_str()
         );
         return err;
@@ -423,7 +534,8 @@ pub(crate) fn given_up(name: &OperationName, seconds: u32, cancel: Option<&str>)
         ErrorCode::Timeout,
         format!(
             "{} wasn't finished {STOP_SECONDS} s after its {seconds} s limit, so its result was \
-             given up; its work may go on in the daemon for a while (a bug in the tool)",
+             given up; its work may go on in the daemon for a while. A disk that doesn't answer can cause \
+             this, and so can a mistake in the tool",
             name.as_str()
         ),
         json!({ "reason": "time_limit", "limit_seconds": seconds, "all_gone": false }),
@@ -561,16 +673,69 @@ impl ChangeGate {
 
 /// The tool runs going on in the daemon.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Runs(Arc<AtomicUsize>);
+pub(crate) struct Runs(Arc<Mutex<Vec<Arc<Going>>>>);
+
+/// A run that goes on.
+#[derive(Debug)]
+struct Going {
+    project: ProjectId,
+    /// Its time limit.
+    ends: Instant,
+    stop: Stop,
+}
+
+impl Going {
+    /// Whether its result was given up: [`STOP_SECONDS`] after its time limit or after it was cancelled.
+    /// If it still goes on, it waits for a disk that doesn't answer, or for a change it sent to Studio
+    /// ([`ChangeGate`]), or the tool has a mistake.
+    fn is_given_up(&self, now: Instant) -> bool {
+        let asked = self.stop.asked_at();
+        let ended = asked.map_or(self.ends, |asked| asked.min(self.ends));
+        now >= ended + Duration::from_secs(STOP_SECONDS.into())
+    }
+}
 
 /// One of the [`MOST_RUNS`] places, given back when dropped.
-pub(crate) struct Place(Arc<AtomicUsize>);
+pub(crate) struct Place(Runs, Arc<Going>);
 
 impl Runs {
-    pub(crate) fn take(&self) -> Result<Place, OperationError> {
-        let place = Place(Arc::clone(&self.0));
-        if self.0.fetch_add(1, Ordering::SeqCst) < MOST_RUNS {
-            return Ok(place);
+    fn all(&self) -> MutexGuard<'_, Vec<Arc<Going>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Gives a place to a run in `project` that is to end at `ends`, or once `stop` asks. A run that was given up
+    /// has none any more: it only counts against its own project, so that a drive that hangs holds up no
+    /// other.
+    pub(crate) fn take(
+        &self,
+        project: &ProjectId,
+        ends: Instant,
+        stop: &Stop,
+    ) -> Result<Place, OperationError> {
+        let mut all = self.all();
+        let now = Instant::now();
+        let (going, stuck): (Vec<_>, Vec<_>) = all.iter().partition(|run| !run.is_given_up(now));
+        if stuck.iter().filter(|run| run.project == *project).count() >= MOST_STUCK {
+            return Err(OperationError {
+                retriable: true,
+                ..failure(
+                    ErrorCode::CapabilityUnavailable,
+                    format!(
+                        "{MOST_STUCK} earlier tool runs in this project never ended, so no more are \
+                         started in it until one does. The drive it is on may not answer"
+                    ),
+                    json!({ "reason": "runs_never_ended", "limit": MOST_STUCK }),
+                )
+            });
+        }
+        if going.len() < MOST_RUNS {
+            let going = Arc::new(Going {
+                project: project.clone(),
+                ends,
+                stop: stop.clone(),
+            });
+            all.push(Arc::clone(&going));
+            return Ok(Place(self.clone(), going));
         }
         Err(OperationError {
             retriable: true,
@@ -585,7 +750,7 @@ impl Runs {
 
 impl Drop for Place {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.all().retain(|run| !Arc::ptr_eq(run, &self.1));
     }
 }
 
@@ -713,6 +878,7 @@ impl<T: Tool> Handler for ToolHandler<T> {
             ends,
             files,
             warnings: RefCell::default(),
+            reused: Cell::default(),
             all_gone: Cell::new(true),
         };
         let mut outcome = Outcome::empty();
@@ -721,7 +887,8 @@ impl<T: Tool> Handler for ToolHandler<T> {
         } else {
             // It may have been cancelled while it waited for the connection's earlier requests.
             run.check_time()?;
-            let _place = self.runs.take()?;
+            let project_id = ctx.project_session()?.project_id();
+            let _place = self.runs.take(project_id, ends, ctx.stop)?;
             let answer = crate::deadline::within(ends, || self.tool.run(&run, input));
             if !run.all_gone.get() {
                 run.warn_first(
@@ -732,8 +899,9 @@ impl<T: Tool> Handler for ToolHandler<T> {
             match answer.and_then(|answer| run.in_time().map(|()| answer)) {
                 Ok(answer) => {
                     let warnings = run.warnings.borrow();
-                    outcome.output =
-                        Some(answer::give(project, self.info.name, answer, &warnings)?);
+                    let mut output = answer::give(project, self.info.name, answer, &warnings)?;
+                    output.reused = run.reused.get();
+                    outcome.output = Some(output);
                 }
                 Err(err) => outcome.errors.push(err),
             }

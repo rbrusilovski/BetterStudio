@@ -19,7 +19,7 @@ use std::time::Instant;
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
 
-use super::{GONE_WAIT, POLL};
+use super::{GONE_WAIT, POLL, system};
 
 /// Waits for the pipe to close, or for `$1` seconds, and then kills its own group. It ignores the
 /// polite signals, so a program that sends one to its group doesn't lose its guard.
@@ -47,6 +47,9 @@ kill -KILL 0";
 /// group at the limit, so this is only for when it can't.
 const GUARD_LATER: u64 = 2;
 
+/// How often a program's memory is looked at before that of what it started is again.
+const LOOKS_BETWEEN: u32 = 20;
+
 pub(super) struct Group {
     id: Pid,
     /// Taken when the group is ended.
@@ -54,6 +57,10 @@ pub(super) struct Group {
 }
 
 struct Running {
+    /// What the rest of the group used when it was last looked at, and how often the program was
+    /// looked at since.
+    others: u64,
+    looks: u32,
     /// Leads the group.
     guard: Child,
     second_guard: Child,
@@ -99,14 +106,20 @@ impl Group {
             }
         };
         match command.process_group(number.get()).spawn() {
-            Ok(child) => Ok(Self {
-                id,
-                running: Some(Running {
-                    guard,
-                    second_guard,
-                    child,
-                }),
-            }),
+            Ok(child) => {
+                #[cfg(target_os = "linux")]
+                system::choose_first(child.id());
+                Ok(Self {
+                    id,
+                    running: Some(Running {
+                        others: 0,
+                        looks: 0,
+                        guard,
+                        second_guard,
+                        child,
+                    }),
+                })
+            }
             Err(err) => {
                 stop(&mut second_guard);
                 let _ = kill_process_group(id, Signal::KILL);
@@ -119,6 +132,22 @@ impl Group {
     pub(super) fn child(&mut self) -> &mut Child {
         let running = self.running.as_mut();
         &mut running.expect("the group hasn't ended").child
+    }
+
+    /// How much memory the group uses, in bytes, as far as the system says. The program itself is
+    /// looked at each time, and what it started now and then, because finding that takes longer.
+    pub(super) fn memory(&mut self) -> u64 {
+        let Some(running) = &mut self.running else {
+            return 0;
+        };
+        let program = running.child.id().cast_signed();
+        if running.looks == 0 {
+            let all = system::running(self.id.as_raw_nonzero().get()).unwrap_or_default();
+            let others = all.into_iter().filter(|pid| *pid != program);
+            running.others = others.filter_map(system::used).sum();
+        }
+        running.looks = (running.looks + 1) % LOOKS_BETWEEN;
+        system::used(program).unwrap_or(0) + running.others
     }
 
     /// Kills everything in the group and waits until it is gone. `false` if that couldn't be
@@ -164,28 +193,10 @@ fn stop(guard: &mut Child) {
     let _ = guard.wait();
 }
 
-/// Whether nothing in the group runs any more. The dead nobody has waited for yet still belong to
-/// it: the guard always, and whatever a program left behind until the system gets to it, which in
-/// some containers is seconds later or never.
+/// Whether nothing in the group runs any more.
 #[cfg(target_os = "linux")]
 fn all_dead(group: Pid, _killed: Result<(), Errno>) -> bool {
-    let Ok(processes) = std::fs::read_dir("/proc") else {
-        return false;
-    };
-    let group = group.as_raw_nonzero().to_string();
-    !processes.flatten().any(|process| {
-        let is_process = process.file_name().as_encoded_bytes()[0].is_ascii_digit();
-        // "<pid> (<name>) <state> <parent> <group> …", where the name can hold anything.
-        let stat = is_process.then(|| std::fs::read(process.path().join("stat")));
-        let Some(Ok(stat)) = stat else { return false };
-        let stat = String::from_utf8_lossy(&stat);
-        let mut fields = stat.rsplit(')').next().unwrap_or_default().split(' ');
-        let state = fields.nth(1).unwrap_or_default();
-        let ours = fields.nth(1) == Some(&group);
-        // A program whose first thread is dead reads as dead while others still run.
-        let threads = fields.nth(14).and_then(|n| n.parse::<u32>().ok());
-        ours && !(matches!(state, "Z" | "X") && threads.unwrap_or(0) <= 1)
-    })
+    system::running(group.as_raw_nonzero().get()).is_some_and(|running| running.is_empty())
 }
 
 /// Whether nothing in the group runs any more: macOS answers "not permitted" when all that is left

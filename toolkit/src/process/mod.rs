@@ -1,8 +1,8 @@
 //! Running a program to its end or its time limit, and leaving nothing it started running.
 //!
 //! [`run`] puts the program in a group that holds everything it starts: a process group on macOS
-//! and Linux, a job object on Windows. When the program ends, runs out of time, says too much or is
-//! [stopped](Stop), the whole group is killed. Nothing is asked to stop politely first: a tool's
+//! and Linux, a job object on Windows. When the program ends, runs out of time, says too much, uses
+//! too much memory or is [stopped](Stop), the whole group is killed. Nothing is asked to stop politely first: a tool's
 //! program only reads, so it has nothing to finish, and one that ignores the request would only
 //! cost time.
 //!
@@ -21,6 +21,9 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use memory::Watched;
+
+mod memory;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -29,6 +32,18 @@ use unix::Group;
 mod windows;
 #[cfg(windows)]
 use windows::Group;
+
+/// What the system itself has to be asked for.
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
+#[cfg_attr(target_os = "macos", path = "macos.rs")]
+#[cfg(unix)]
+mod system;
+#[cfg(windows)]
+use windows as system;
+
+#[cfg(feature = "test-support")]
+pub use memory::share_only;
+pub use memory::{Over, shared_bytes};
 
 /// How long [`run`] may take past its time limit, at most: killing the group, seeing it gone and
 /// reading what the program had already said.
@@ -53,22 +68,31 @@ pub struct Limits {
     pub ends: Instant,
     /// The most it may write to stdout, in bytes. More stops it.
     pub stdout_bytes: usize,
+    /// The most memory it and what it starts may use, in bytes. With a limit it also counts for what
+    /// all programs with one may use [together](shared_bytes). More of either stops it. `None` isn't
+    /// looked at.
+    pub memory_bytes: Option<u64>,
 }
 
 /// Asks for a run to be stopped, from another thread. Its clones are one and the same, and the
 /// first reason given stays.
 #[derive(Debug, Clone, Default)]
-pub struct Stop(Arc<OnceLock<&'static str>>);
+pub struct Stop(Arc<OnceLock<(&'static str, Instant)>>);
 
 impl Stop {
     /// Asks for the stop, saying why: a snake_case word for programs.
     pub fn ask(&self, why: &'static str) {
-        let _ = self.0.set(why);
+        let _ = self.0.set((why, Instant::now()));
     }
 
     /// Why it was asked for, once it was.
     pub fn asked(&self) -> Option<&'static str> {
-        self.0.get().copied()
+        self.0.get().map(|(why, _)| *why)
+    }
+
+    /// When it was asked for, once it was.
+    pub fn asked_at(&self) -> Option<Instant> {
+        self.0.get().map(|(_, when)| *when)
     }
 }
 
@@ -83,6 +107,8 @@ pub enum Ended {
     Stopped,
     /// It wrote more to stdout than it may, so it was stopped.
     TooMuchOutput,
+    /// It used more memory than it may, so it was stopped.
+    TooMuchMemory(Over),
     /// It ran, but how it ended or all it wrote to stdout couldn't be learned, so there is no
     /// result to rely on. Something that isn't in its group holds its stdout open: a program that
     /// left the group or, rarely on macOS, one this process started elsewhere at the same instant.
@@ -135,7 +161,11 @@ pub fn run_watched(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
     let mut group = Group::start(command, limits.ends)?;
+    #[cfg(windows)]
+    let mut group = Group::start(command, limits.ends, limits.memory_bytes)?;
+    let watched = limits.memory_bytes.map(Watched::new);
     let stdout = group.child().stdout.take().expect("stdout is piped");
     let stderr = group.child().stderr.take().expect("stderr is piped");
     let (stdout, too_much) = read_up_to(stdout, limits.stdout_bytes, watch);
@@ -155,6 +185,12 @@ pub fn run_watched(
                 .filter(ExitStatus::success)
                 .map_or(Ended::TimedOut, Ended::Exited);
         }
+        // One that was refused more memory may have failed because of it.
+        if !status.is_some_and(|status| status.success())
+            && let Some(over) = watched.as_ref().and_then(|w| w.uses(group.memory()))
+        {
+            break Ended::TooMuchMemory(over);
+        }
         if let Some(status) = status {
             break Ended::Exited(status);
         }
@@ -164,6 +200,7 @@ pub fn run_watched(
         thread::sleep(POLL);
     };
     let all_gone = group.end();
+    drop(watched);
     // Everything that held the pipes is dead, so both readers are at their end. Waiting a limited
     // time keeps a program that left its group from holding this up.
     let said = Instant::now() + OUTPUT_WAIT;

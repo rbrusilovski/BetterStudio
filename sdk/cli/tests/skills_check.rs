@@ -58,6 +58,8 @@ fn a_tool_this_betterstudio_lacks_is_a_note() {
     let note =
         "Note: skill.toml, line 22, `tools[1].name`: isn't an operation this BetterStudio has";
     assert!(run.stdout.contains(note), "{}", run.stdout);
+    // `mesh.inspect`, which the daemon adds to its operations, is one it has.
+    assert!(!run.stdout.contains("tools[0]"), "{}", run.stdout);
     // Its parts are given by their place, not their names.
     let part = "`parts[1]`, line 38 (workflow): about 71 of 1500 tokens";
     assert!(run.stdout.contains(part), "{}", run.stdout);

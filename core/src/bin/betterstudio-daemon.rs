@@ -25,6 +25,9 @@ Exit codes: 0 stopped cleanly, 1 couldn't start (including an address held by an
 3 already running at this address.";
 
 fn main() -> ExitCode {
+    if let Some(code) = betterstudio_core::tools::read_if_asked() {
+        return code;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
         .iter()

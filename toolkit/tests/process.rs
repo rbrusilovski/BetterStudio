@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use betterstudio_toolkit::process::{
-    Ended, Finished, Limits, STOP_TIME, Stop, run, run_until, run_watched,
+    Ended, Finished, Limits, Over, STOP_TIME, Stop, run, run_until, run_watched,
 };
 
 fn stubborn(args: &[&str]) -> Command {
@@ -19,6 +19,7 @@ fn within(limit: Duration, args: &[&str]) -> Finished {
     let limits = Limits {
         ends: Instant::now() + limit,
         stdout_bytes: 100_000,
+        memory_bytes: None,
     };
     run(stubborn(args), limits).expect("the program starts")
 }
@@ -79,6 +80,7 @@ fn a_program_that_is_stopped_is_gone_with_the_second_one_it_started() {
             let limits = Limits {
                 ends: Instant::now() + LONG,
                 stdout_bytes: 100_000,
+                memory_bytes: None,
             };
             run_until(stubborn(&["hang", file.to_str().unwrap()]), limits, &stop).unwrap()
         });
@@ -106,6 +108,7 @@ fn a_program_can_be_stopped_by_what_it_writes() {
     let limits = || Limits {
         ends: Instant::now() + LONG,
         stdout_bytes: 1 << 30,
+        memory_bytes: None,
     };
     let stop = Stop::default();
     let seen = stop.clone();
@@ -177,6 +180,7 @@ fn a_program_that_isnt_there_is_an_error() {
     let limits = Limits {
         ends: Instant::now() + LONG,
         stdout_bytes: 1,
+        memory_bytes: None,
     };
     let err = run(Command::new("betterstudio-no-such-program"), limits).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
@@ -232,6 +236,7 @@ fn a_program_gets_no_secrets_and_no_folder_from_this_process() {
     let limits = Limits {
         ends: Instant::now() + LONG,
         stdout_bytes: 100_000,
+        memory_bytes: None,
     };
     let finished = run(command, limits).unwrap();
     let said = String::from_utf8(finished.stdout).unwrap();
@@ -258,4 +263,32 @@ fn a_big_program_is_gone_altogether() {
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "");
+}
+
+#[test]
+fn a_program_that_uses_too_much_memory_is_stopped() {
+    // By itself, and through one that it started.
+    for mode in ["eat", "eat-second"] {
+        let started = Instant::now();
+        let limits = Limits {
+            ends: started + LONG,
+            stdout_bytes: 1000,
+            memory_bytes: Some(200 << 20),
+        };
+        let finished = run(stubborn(&[mode]), limits).unwrap();
+        assert_eq!(finished.ended, Ended::TooMuchMemory(Over::Own), "{mode}");
+        assert!(finished.all_gone, "{mode}");
+        assert!(started.elapsed() < LONG / 2, "{mode}");
+    }
+}
+
+#[test]
+fn a_program_within_its_memory_isnt_stopped() {
+    let limits = Limits {
+        ends: Instant::now() + LONG,
+        stdout_bytes: 1000,
+        memory_bytes: Some(200 << 20),
+    };
+    let finished = run(stubborn(&["say", "5"]), limits).unwrap();
+    assert!(matches!(finished.ended, Ended::Exited(status) if status.success()));
 }

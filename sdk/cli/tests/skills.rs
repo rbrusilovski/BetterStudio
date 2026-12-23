@@ -87,8 +87,7 @@ fn a_skill_is_installed_listed_inspected_and_removed() {
         "| It calls itself: preview",
         "Says it needs: blender",
         "Conflicts with: other-fixture",
-        "Tools it may run: mesh.inspect (tested with version 1, 2; this skill can't run it \
-         here), studio.look (tested with version 1; this skill can't run it here, optional)",
+        "Tools it may run: mesh.inspect (tested with version 1, 2; version 1 here), studio.look (tested with version 1; this skill can't run it here, optional)",
         "Needs the skills: small-fixture (0.1.0 or later, earlier than 0.2.0, optional)",
         "| Source: ",
     ] {
@@ -157,7 +156,9 @@ fn only_a_person_at_a_terminal_installs_from_a_folder() {
         assert!(run.code != 0, "{run:?}");
     }
     assert!(!world.lock().exists());
-    assert!(!world.dir.path().join("home/.betterstudio").exists());
+    let ours = fs::read_dir(world.dir.path().join("home/.betterstudio")).unwrap();
+    let ours: Vec<_> = ours.map(|file| file.unwrap().file_name()).collect();
+    assert_eq!(ours, ["blender.json"], "nothing new");
     daemon.stop();
 }
 
@@ -279,7 +280,9 @@ fn a_person_sees_what_a_package_may_do_and_says_yes() {
 
     // Another computer, where the lock file names it already and something is wrong: the person
     // hears it before the yes, and isn't told afterwards that the skill can be used.
-    fs::remove_dir_all(world.dir.path().join("home/.betterstudio")).unwrap();
+    let home = world.dir.path().join("home");
+    fs::remove_dir_all(home.join(".betterstudio")).unwrap();
+    home_without_blender(&home);
     let text = fs::read_to_string(world.lock()).unwrap();
     let folder = world.stranger();
     let toml = fs::read_to_string(folder.join("skill.toml")).unwrap();

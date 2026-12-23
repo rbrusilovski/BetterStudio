@@ -593,7 +593,7 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
     let from_control = control.call(&request).await.unwrap();
 
     // What the daemon adds to the registry's own operations: a new tool goes in here.
-    let added = ["rig.inspect", "studio.capture"];
+    let added = ["mesh.inspect", "rig.inspect", "studio.capture"];
     let expected = Registry::builtin().list();
     for result in [&from_session, &from_control] {
         assert_eq!(result.status, Status::Succeeded, "{result:?}");
