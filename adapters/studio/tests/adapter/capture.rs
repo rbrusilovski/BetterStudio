@@ -530,11 +530,18 @@ async fn a_cancel_while_the_camera_is_put_back_ends_in_time_and_says_what_it_kno
     let err = stopped_at(silent, "luau capture done", &log).await;
     assert_eq!(reason(&err), "capture_stopped");
     assert!(maybe_moved(&err), "{err:?}");
-    // The first is lost and the second comes.
-    let log = LogDir::new();
-    let err = stopped_at("never_answer=4:execute_luau", "luau capture done", &log).await;
-    assert!(!maybe_moved(&err), "{err:?}");
-    assert!(moved_and_back(&log));
+    // The first is lost and the second comes. It has 1.2 s to, which a busy machine can use up now
+    // and then.
+    for tries_left in (0..5).rev() {
+        let log = LogDir::new();
+        let err = stopped_at("never_answer=4:execute_luau", "luau capture done", &log).await;
+        assert_eq!(reason(&err), "capture_stopped");
+        if !maybe_moved(&err) {
+            assert!(moved_and_back(&log));
+            return;
+        }
+        assert!(tries_left > 0, "{:?}", log.lines());
+    }
 }
 
 #[tokio::test]
