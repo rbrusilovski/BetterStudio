@@ -15,14 +15,14 @@ use std::io::Read;
 
 use betterstudio_protocol::channel::is_control_operation;
 use betterstudio_protocol::{
-    AccessLevel, ErrorCode, OperationDescriptor, OperationList, SideEffects, Status, ToolFact,
-    ToolLimits,
+    AccessLevel, ErrorCode, OperationDescriptor, OperationList, Request, SideEffects, Status,
+    ToolFact, ToolLimits,
 };
-use betterstudio_sdk::client::{Client, ControlClient, RawResult};
+use betterstudio_sdk::client::{Client, ClientError, ControlClient, RawResult};
 use betterstudio_sdk::frontdoor::studio::{self, Filled};
 use betterstudio_sdk::frontdoor::{
     FrontDoorError, Invocation, exit, open_control, open_session, project_folder, read_timeout,
-    summarize, summarize_for,
+    running, summarize, summarize_for,
 };
 use serde_json::{Value, json};
 
@@ -434,16 +434,63 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
     // the read that settles it (Rik's call, 2026-12-16; decision 0010 rule 20). The CLI never
     // sends it again. A read stays exit 3.
     // Wait as long as the daemon may take: the operation's deadline plus 10 s (rule 18).
-    let raw = client
-        .call_raw_within(&request, read_timeout(descriptor.as_ref()))
-        .await
-        .map_err(|err| {
-            FrontDoorError::after_sending(&err, &args.name, &invocation.input, changing)
-        })?;
+    let answer = match &descriptor {
+        Some(tool) if tool.tool.is_some() => {
+            run_until_ctrl_c(out, &mut client, &request, tool).await?
+        }
+        _ => {
+            let wait = read_timeout(descriptor.as_ref());
+            client.call_raw_within(&request, wait).await
+        }
+    };
+    let raw = answer.map_err(|err| {
+        FrontDoorError::after_sending(&err, &args.name, &invocation.input, changing)
+    })?;
     let hint = matches!(filled, Filled::FromChoice(_))
         && raw.result.errors.first().is_some_and(studio::is_gone);
     print_result(out, &raw, Some(granted), hint, descriptor.as_ref());
     Ok(exit::exit_code(&raw.result))
+}
+
+/// Runs a tool, saying on stderr every few seconds that it still runs. Ctrl-C cancels it, and its
+/// result then says how it ended (decision 0017); a second Ctrl-C leaves without that. If this
+/// program is ended in any other way, its connection closes, which cancels the tool too.
+async fn run_until_ctrl_c(
+    out: Output,
+    client: &mut Client,
+    request: &Request,
+    tool: &OperationDescriptor,
+) -> Result<Result<RawResult, ClientError>, FrontDoorError> {
+    async fn ctrl_c() {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+    let name = tool.name.as_str();
+    let cancel = async {
+        ctrl_c().await;
+        out.note(&format!(
+            "stopping {name}; press Ctrl-C again to leave without waiting"
+        ));
+    };
+    let again = async {
+        ctrl_c().await;
+        ctrl_c().await;
+    };
+    let tell = async |progress: running::Progress| out.note(&progress.to_string());
+    tokio::select! {
+        biased;
+        answer = running::call_tool(client, request, tool, cancel, tell) => Ok(answer),
+        () = again => Err(FrontDoorError {
+            code: ErrorCode::NotConnected,
+            message: format!(
+                "left before the daemon said how {name} ended; leaving cancels it, if it was still \
+                 running"
+            ),
+            exit: exit::DAEMON_UNREACHABLE,
+            details: None,
+        }),
+    }
 }
 
 /// A `daemon.*` operation over a control connection. Only a read-only one the daemon lists is

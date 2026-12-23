@@ -15,8 +15,10 @@ use crate::registry::Registry;
 pub const PROGRAM_VAR: &str = "BETTERSTUDIO_TEST_TOOL";
 /// The file in which the program writes its process ID and that of the second one it starts.
 pub const PIDS_VAR: &str = "BETTERSTUDIO_TEST_TOOL_PIDS";
-/// Its time limit.
+/// Its time limit, unless [`SECONDS_VAR`] gives another.
 pub const TIME_SECONDS: u32 = 3;
+/// Its time limit in seconds, for tests of runs that go on for longer.
+pub const SECONDS_VAR: &str = "BETTERSTUDIO_TEST_TOOL_SECONDS";
 /// Its file size limit.
 pub const FILE_BYTES: u64 = 1000;
 
@@ -25,12 +27,16 @@ pub fn add_if_asked(registry: &mut Registry) {
     if let Some(program) = std::env::var_os(PROGRAM_VAR) {
         registry.add_tool(TestTool {
             program: program.into(),
+            time_seconds: std::env::var(SECONDS_VAR).map_or(TIME_SECONDS, |seconds| {
+                seconds.parse().expect("a number of seconds")
+            }),
         });
     }
 }
 
 struct TestTool {
     program: std::path::PathBuf,
+    time_seconds: u32,
 }
 
 /// What the program should do.
@@ -88,7 +94,7 @@ impl Tool for TestTool {
             cost: "None.",
             needs: &[("stubborn_program", "The test's own program.")],
             changes: &[("test_pids", "The program writes its process IDs to a file.")],
-            time_seconds: TIME_SECONDS,
+            time_seconds: self.time_seconds,
             file_bytes: Some(FILE_BYTES),
         }
     }

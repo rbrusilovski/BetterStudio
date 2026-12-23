@@ -92,7 +92,8 @@ pub const FAMILIES: [(&str, &str); 7] = [
          run can leave behind is listed for each tool. status succeeded means it finished: the \
          result is in output.answer or, when that would be over 32 KB, in the file output.saved \
          names (its path is relative to the project folder). status failed says why in \
-         errors[0].code. timeout: it wasn't finished at its time limit. internal: the tool broke. \
+         errors[0].code. timeout: it wasn't finished at its time limit. cancelled: it was stopped \
+         before it finished. internal: the tool broke. \
          invalid_request, path_outside_project, permission_denied, approval_required, \
          capability_unavailable, unknown_operation, unsupported_version: refused, and \
          details.field, when there, names the input field to correct. Any other code, such as \

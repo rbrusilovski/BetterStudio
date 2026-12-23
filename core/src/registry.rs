@@ -10,6 +10,7 @@ use betterstudio_protocol::{
     OperationError, OperationName, OperationVersion, Request, Revision, SideEffects, ToolFacts,
     Warning,
 };
+use betterstudio_toolkit::process::Stop;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -162,6 +163,8 @@ pub struct Context<'a> {
     pub(crate) request: &'a Request,
     pub(crate) daemon: &'a DaemonState,
     pub(crate) registry: &'a Registry,
+    /// Whether to stop before it is done. Only tools look at it (decision 0017 rule 4).
+    pub(crate) stop: &'a Stop,
 }
 
 impl Context<'_> {

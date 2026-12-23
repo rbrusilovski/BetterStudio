@@ -9,17 +9,21 @@
 //! and answers [`Welcome`]; for a `control_hello` it opens a control connection (no project, no
 //! session, only `daemon.*` operations) and answers [`ControlWelcome`]; otherwise, or once the
 //! daemon is stopping, it answers `refused` and closes. Then each request line gets
-//! one result line, in order, one request at a time. A line that isn't a valid request gets an
+//! one result line, in order, one request at a time. While a tool runs, the connection is still
+//! read: a [`Cancel`](betterstudio_protocol::channel::Cancel), or the client going away, stops the
+//! tool (decision 0017). A line that isn't a valid request gets an
 //! `invalid_request` result and the connection stays open; a frame longer than the cap gets an
 //! `invalid_request` result naming `daemon.unreadable_request` and the connection closes. The
 //! session ends when the connection does.
 //!
 //! [`serve`] runs a bound [`Listener`] until the shutdown flag is set (`daemon.shutdown`, or the
-//! binary's Ctrl-C and SIGTERM handlers), then stops accepting, lets in-flight requests finish
-//! for up to [`ChannelOptions::drain_timeout`], ends every session and removes the socket file.
+//! binary's Ctrl-C and SIGTERM handlers), then stops accepting, cancels every tool's run, lets
+//! other in-flight requests finish for up to [`ChannelOptions::drain_timeout`], ends every session
+//! and removes the socket file.
 //!
 //! There is no TCP listener here (decision 0006 rule 2).
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use std::path::Path;
@@ -27,20 +31,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterstudio_protocol::channel::{
-    Address, AddressEnv, AddressOs, AddressUser, ClientName, ControlWelcome, FrameDecoder,
+    Address, AddressEnv, AddressOs, AddressUser, Cancel, ClientName, ControlWelcome, FrameDecoder,
     HelloError, HelloReply, MAX_FRAME_BYTES, Opening, PROTOCOL_VERSION, Refusal, Welcome,
     encode_frame, parse_opening, resolve_address,
 };
-use betterstudio_protocol::{ENVELOPE_VERSION, ErrorCode, OperationError};
+use betterstudio_protocol::{ENVELOPE_VERSION, ErrorCode, OperationError, OperationResult};
+use betterstudio_toolkit::process::Stop;
 use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
-use crate::dispatch::{self, Dispatcher};
+use crate::dispatch::{self, Dispatcher, ToolCall};
 use crate::project::Project;
 use crate::session::{ClientInfo, ControlConnection, Session, SessionTable, stopping_error};
 use crate::state::DAEMON_VERSION;
+use crate::tools::{CANCEL_REQUESTED, DAEMON_STOPPING, STOP_SECONDS};
 
 #[cfg(unix)]
 pub mod unix;
@@ -341,6 +347,117 @@ impl FrameReader {
     }
 }
 
+/// A request that waits for its turn.
+struct Waiting {
+    frame: Vec<u8>,
+    /// Asked to stop once a `cancel` came after it.
+    stop: Stop,
+}
+
+/// The requests of a connection, in the order they came, which can be read while one runs.
+struct Inbox {
+    reader: FrameReader,
+    waiting: VecDeque<Waiting>,
+    /// Why nothing more can be read, once that is so.
+    ended: Option<Result<(), ReadError>>,
+    /// The most bytes kept waiting. Beyond that nothing is read until a request is taken out, so a
+    /// client can't fill the daemon's memory; a cancel or a closed connection behind so much isn't
+    /// seen until then.
+    most: usize,
+}
+
+impl Inbox {
+    fn new(reader: FrameReader, most: usize) -> Self {
+        Self {
+            reader,
+            waiting: VecDeque::new(),
+            ended: None,
+            most,
+        }
+    }
+
+    /// The next request, or `None` at the end of the connection. Cancel-safe. A `cancel` that comes
+    /// now has nothing to cancel.
+    async fn next<S: AsyncRead + Unpin>(
+        &mut self,
+        stream: &mut S,
+    ) -> Result<Option<Waiting>, ReadError> {
+        loop {
+            if let Some(next) = self.waiting.pop_front() {
+                return Ok(Some(next));
+            }
+            if let Some(ended) = self.ended.take() {
+                return ended.map(|()| None);
+            }
+            self.read(stream, None).await;
+        }
+    }
+
+    /// Whether there may be more to read while a request runs.
+    fn open(&self) -> bool {
+        let kept: usize = self.waiting.iter().map(|next| next.frame.len()).sum();
+        self.ended.is_none() && kept <= self.most
+    }
+
+    /// Reads one frame while `running`, if any, runs, which it asks to stop if the frame is a
+    /// `cancel` or the client is gone. Cancel-safe.
+    async fn read<S: AsyncRead + Unpin>(&mut self, stream: &mut S, running: Option<&Stop>) {
+        match self.reader.next(stream).await {
+            Ok(Some(frame)) if Cancel::is(&frame) => {
+                let waiting = self.waiting.iter().map(|next| &next.stop);
+                for sent_before in running.into_iter().chain(waiting) {
+                    sent_before.ask(CANCEL_REQUESTED);
+                }
+            }
+            Ok(Some(frame)) => self.waiting.push_back(Waiting {
+                frame,
+                stop: Stop::default(),
+            }),
+            Ok(None) | Err(ReadError::Io) => self.ended = Some(Ok(())),
+            Err(ReadError::TooLong) => self.ended = Some(Err(ReadError::TooLong)),
+        }
+        self.stop_if_gone(running);
+    }
+
+    /// Nobody is left to hear how `running` ends.
+    fn stop_if_gone(&self, running: Option<&Stop>) {
+        if let (Some(running), Some(Ok(()))) = (running, &self.ended) {
+            running.ask(CANCEL_REQUESTED);
+        }
+    }
+}
+
+/// Runs a request that runs a tool, reading the connection meanwhile (decision 0017 rules 5 to 7).
+/// Its result comes at most [`STOP_SECONDS`] after it is asked to stop, and otherwise by its
+/// deadline: if the tool's own work goes on after that, it does so by itself, and its result is
+/// dropped.
+async fn run_tool<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    inbox: &mut Inbox,
+    daemon_stop: &mut watch::Receiver<bool>,
+    call: ToolCall,
+    stop: &Stop,
+    mut run: tokio::task::JoinHandle<OperationResult>,
+) -> Result<OperationResult, tokio::task::JoinError> {
+    let mut give_up = tokio::time::Instant::now() + call.deadline;
+    let mut asked = false;
+    inbox.stop_if_gone(Some(stop));
+    loop {
+        if !asked && stop.asked().is_some() {
+            asked = true;
+            let soon = Duration::from_secs(STOP_SECONDS.into());
+            give_up = give_up.min(tokio::time::Instant::now() + soon);
+        }
+        tokio::select! {
+            biased;
+            ran = &mut run => return ran,
+            () = tokio::time::sleep_until(give_up) => return Ok(call.given_up(stop)),
+            () = stopped(daemon_stop), if !asked => stop.ask(DAEMON_STOPPING),
+            () = inbox.read(stream, Some(stop)), if inbox.open() => {}
+        }
+    }
+}
+
 async fn write_frame<S: AsyncWrite + Unpin, T: Serialize>(stream: &mut S, value: &T) -> bool {
     let Ok(bytes) = encode_frame(value) else {
         return false;
@@ -464,6 +581,7 @@ async fn connection<S>(
         return;
     }
 
+    let mut inbox = Inbox::new(reader, options.max_frame_bytes);
     loop {
         // A request that was running when the daemon began to stop has had its answer; stop
         // before reading another.
@@ -475,7 +593,7 @@ async fn connection<S>(
         let next = tokio::select! {
             biased;
             _ = stopped(&mut stop) => None,
-            frame = reader.next(&mut stream) => Some(frame),
+            frame = inbox.next(&mut stream) => Some(frame),
         };
         let Some(next) = next else {
             drop(peer);
@@ -483,7 +601,7 @@ async fn connection<S>(
             return;
         };
         match next {
-            Ok(Some(frame)) => {
+            Ok(Some(Waiting { frame, stop: halt })) => {
                 #[cfg(feature = "test-support")]
                 let cut = test_cut::cut_for(&peer, &frame);
                 #[cfg(feature = "test-support")]
@@ -501,14 +619,15 @@ async fn connection<S>(
                     match &peer {
                         Peer::Session(guard) => {
                             let session = Arc::clone(&guard.session);
-                            let overdue = dispatcher.overdue(&frame);
+                            let tool = dispatcher.tool_run(&frame);
+                            let asked = halt.clone();
                             let run = tokio::task::spawn_blocking(move || {
-                                dispatcher.handle(&session, &frame)
+                                dispatcher.handle_until(&session, &frame, &asked)
                             });
-                            match overdue {
-                                // The run goes on by itself; its result is dropped.
-                                Some((after, answer)) => {
-                                    tokio::time::timeout(after, run).await.unwrap_or(Ok(answer))
+                            match tool {
+                                Some(call) => {
+                                    run_tool(&mut stream, &mut inbox, &mut stop, call, &halt, run)
+                                        .await
                                 }
                                 None => run.await,
                             }

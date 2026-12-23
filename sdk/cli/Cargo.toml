@@ -26,8 +26,9 @@ rmcp = { workspace = true, features = ["server", "transport-io"] }
 # The --json reports (decision 0008 rule 5).
 serde.workspace = true
 serde_json.workspace = true
-# The runtime the client side runs on; `daemon run` builds its own in betterstudio-core.
-tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+# The runtime the client side runs on; `daemon run` builds its own in betterstudio-core. `signal`:
+# Ctrl-C cancels a tool's run (decision 0017).
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time"] }
 # The MCP server's own idempotency keys, `mcp-` and a v4 UUID (decision 0010 rule 19). Already a
 # workspace dependency (core's session and project IDs); nothing new is downloaded.
 uuid.workspace = true

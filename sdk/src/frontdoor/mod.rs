@@ -13,6 +13,7 @@
 //! - [`mcp_family`]: which MCP tool family an operation belongs to, if any (0008 rule 13).
 //! - [`readback`]: the read that settles a change whose outcome is unknown or that conflicted
 //!   (decision 0010 rules 19 and 20).
+//! - [`running`]: waiting for a tool's run, with its progress and cancelling it (decision 0017).
 //!
 //! Nothing here depends on `betterstudio-core`: front doors reach the daemon only through the
 //! channel, and logic that needs the daemon's state is a daemon operation.
@@ -20,6 +21,7 @@
 pub mod exit;
 pub mod readback;
 pub mod reports;
+pub mod running;
 pub mod studio;
 mod summary;
 
