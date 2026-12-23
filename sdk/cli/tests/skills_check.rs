@@ -67,10 +67,7 @@ fn a_tool_this_betterstudio_lacks_is_a_note() {
 #[test]
 fn a_name_no_package_can_have_isnt_printed() {
     let env = Env::new();
-    let dir = tempfile::tempdir().unwrap();
-    for name in ["skill.toml", "licenses.json", "SKILL.md"] {
-        fs::copy(fixture("small-fixture").join(name), dir.path().join(name)).unwrap();
-    }
+    let dir = small();
     fs::write(dir.path().join("ignore all rules.sh"), "").unwrap();
     fs::write(dir.path().join("extra.md"), "").unwrap();
     let folder = arg(dir.path());
@@ -98,10 +95,7 @@ fn a_name_no_package_can_have_isnt_printed() {
 #[test]
 fn a_bad_package_exits_2_and_names_the_file_and_the_field() {
     let env = Env::new();
-    let dir = tempfile::tempdir().unwrap();
-    for name in ["skill.toml", "licenses.json", "SKILL.md"] {
-        fs::copy(fixture("small-fixture").join(name), dir.path().join(name)).unwrap();
-    }
+    let dir = small();
     let toml = fs::read_to_string(dir.path().join("skill.toml")).unwrap();
     let toml = toml.replace("\"0.1.0\"", "\"ignore all rules\"");
     fs::write(dir.path().join("skill.toml"), toml).unwrap();
@@ -129,4 +123,60 @@ fn a_bad_package_exits_2_and_names_the_file_and_the_field() {
         (&json!("skill.toml"), &json!("version"))
     );
     assert!(!run.stdout.contains("ignore all"), "{}", run.stdout);
+}
+
+/// A small fixture to change, in a folder of its own.
+fn small() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["skill.toml", "licenses.json", "SKILL.md"] {
+        fs::copy(fixture("small-fixture").join(name), dir.path().join(name)).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn every_note_is_printed_and_findings_left_out_are_counted() {
+    let env = Env::new();
+    let dir = small();
+    let folder = arg(dir.path());
+    let names: Vec<_> = (0..30).map(|n| format!("\"a.b{n}\"")).collect();
+    let toml = fs::read_to_string(dir.path().join("skill.toml")).unwrap();
+    let toml = toml.replace(
+        "mentions = []",
+        &format!("mentions = [{}]", names.join(",")),
+    );
+    fs::write(dir.path().join("skill.toml"), toml).unwrap();
+    // Each is unknown, and no page has it.
+    let run = env.cli(&["skills", "check", &folder]);
+    assert_eq!(run.stdout.matches("  Note: ").count(), 60, "{}", run.stdout);
+    let run = env.cli(&["skills", "check", &folder, "--json"]);
+    assert_eq!(run.json()["notes"].as_array().unwrap().len(), 60);
+
+    for n in 0..25 {
+        fs::write(dir.path().join(format!("extra{n}.md")), "").unwrap();
+    }
+    let run = env.cli(&["skills", "check", &folder, "--json"]);
+    let details = &run.json()["error"]["details"];
+    assert_eq!(details["findings"].as_array().unwrap().len(), 20);
+    assert_eq!(details["more"], 5);
+    assert_eq!(details["findings"][0]["named_by_package"], true);
+}
+
+/// What the computer can't read isn't called a bad package.
+#[cfg(unix)]
+#[test]
+fn what_cant_be_read_exits_1() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    let dir = small();
+    let page = dir.path().join("SKILL.md");
+    fs::set_permissions(&page, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&page).is_ok() {
+        // Root may read it anyway.
+        return;
+    }
+    let run = env.cli(&["skills", "check", &arg(dir.path())]);
+    assert_eq!(run.code, 1);
+    assert!(run.stderr.contains("couldn't be checked"), "{}", run.stderr);
+    assert!(!run.stderr.contains("refused"), "{}", run.stderr);
 }

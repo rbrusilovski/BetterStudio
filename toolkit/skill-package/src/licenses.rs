@@ -104,9 +104,6 @@ fn source(r: &Reader, table: &mut Table, f: &mut Findings) -> Option<Source> {
 }
 
 fn agree(r: &Reader, field: &str, source: &Source, m: &Manifest, f: &mut Findings) {
-    if !m.parts.iter().any(|part| part.sources.contains(&source.id)) {
-        r.refuse(&format!("{field}.id"), "is a source no part names", f);
-    }
     if let Some(notice) = &source.notice {
         let is_notice = |kind| kind == PartKind::Notice;
         if !(m.parts.iter()).any(|part| part.path == *notice && is_notice(part.kind)) {

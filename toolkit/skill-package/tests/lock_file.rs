@@ -53,6 +53,21 @@ fn no_skills_and_skills_out_of_order_are_fine() {
     assert_eq!(LockFile::parse(text.as_bytes()).unwrap().skills.len(), 2);
 }
 
+/// It says nothing wrong: a rollback would only change nothing.
+#[test]
+fn a_previous_that_is_the_current_one_is_accepted() {
+    let sha = |lock: &LockFile| {
+        let locked = &lock.skills[&SkillId::parse("full-fixture").unwrap()];
+        (locked.current.clone(), locked.previous.clone().unwrap())
+    };
+    let (current, previous) = sha(&LockFile::parse(good().as_bytes()).unwrap());
+    let same = good()
+        .replace(&previous.sha256, &current.sha256)
+        .replace("1.3.0", "1.4.0");
+    let (current, previous) = sha(&LockFile::parse(same.as_bytes()).unwrap());
+    assert_eq!(current, previous);
+}
+
 #[test]
 fn a_lock_file_may_have_a_megabyte() {
     let text = good();
@@ -161,6 +176,7 @@ fn every_wrong_value_has_its_line() {
         ("\"version\": \"1.3.0\",", "", 8),
         ("1.3.0", "1.4.0", 8),
         ("\"skills\"", "\"zqx\": 1,\n\"skills\"", 3),
+        ("\"1.3.0\"", "zqx", 9),
     ] {
         let shown = refuse(from, to);
         let place = format!("betterstudio.lock.json, line {line}, ");

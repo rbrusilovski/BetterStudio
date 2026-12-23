@@ -94,7 +94,7 @@ pub(crate) fn list(folder: &Path) -> Result<Vec<String>, Refused> {
             Ok(path) => path_problem(path),
             Err(_) => Some("its name isn't Unicode text"),
         };
-        let mut problem = match (kind, form) {
+        let problem = match (kind, form) {
             (Kind::Link, _) => "is a link, and a package may have none".to_owned(),
             (Kind::Other, _) => "isn't an ordinary file".to_owned(),
             (Kind::File, Some(problem)) => format!("can't be in a package: {problem}"),
@@ -103,23 +103,20 @@ pub(crate) fn list(folder: &Path) -> Result<Vec<String>, Refused> {
                 continue;
             }
         };
-        let mut finding = Finding {
-            file: None,
-            nth: None,
-            line: None,
-            field: None,
-            message: String::new(),
+        let finding = match (path, form) {
+            (Ok(path), None) => Finding {
+                message: problem,
+                ..Finding::file(&path)
+            },
+            (path, _) => Finding {
+                nth: Some(1 + nth),
+                message: match path {
+                    Ok(path) => format!("{problem} ({})", shape(&path)),
+                    Err(_) => problem,
+                },
+                ..Finding::default()
+            },
         };
-        match (path, form) {
-            (Ok(path), None) => finding.file = Some(path),
-            (path, _) => {
-                finding.nth = Some(1 + nth);
-                if let Ok(path) = path {
-                    problem.push_str(&format!(" ({})", shape(&path)));
-                }
-            }
-        }
-        finding.message = problem;
         found.add(finding);
     }
     found.done()?;
@@ -160,7 +157,10 @@ fn files_in(folder: &Path) -> Result<Vec<(Vec<u8>, Kind)>, Refused> {
     let mut folders = 0;
     let mut left = vec![(folder.to_owned(), Vec::new())];
     while let Some((folder, path)) = left.pop() {
-        let unreadable = |err: io::Error| Refused::unreadable(None, &err);
+        let unreadable = |err: io::Error| match &path[..] {
+            [] => Refused::unreadable(None, &err),
+            path => Refused::unreadable_folder(&shape(&String::from_utf8_lossy(path)), &err),
+        };
         for entry in fs::read_dir(&folder).map_err(unreadable)? {
             let entry = entry.map_err(unreadable)?;
             let kind = entry.file_type().map_err(unreadable)?;

@@ -214,6 +214,15 @@ fn a_part_over_its_token_limit_is_still_read() {
     assert_eq!(copy.check().unwrap_err().findings.len(), 2);
 }
 
+#[test]
+fn a_tag_may_have_40_characters() {
+    for (chars, fits) in [(40, true), (41, false)] {
+        let copy = Copy::new();
+        copy.edit("skill.toml", "test-only", &"a".repeat(chars));
+        assert_eq!(copy.read().is_ok(), fits, "{chars}");
+    }
+}
+
 /// None is left out, and the ones about tools come first.
 #[test]
 fn every_note_is_given() {

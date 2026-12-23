@@ -8,7 +8,7 @@ use crate::ENTRY_FILE;
 use crate::finding::{Finding, Findings, Refused};
 use crate::manifest::PartKind;
 use crate::package::Package;
-use crate::text::{line_at, lines_shown};
+use crate::text::{heading_lines, line_at};
 use crate::tokens;
 use crate::tree::Places;
 
@@ -54,8 +54,8 @@ impl Package {
     /// `operations` is every operation this BetterStudio has.
     ///
     /// Gives what is worth knowing but no reason to refuse, such as a tool this BetterStudio doesn't
-    /// have. All of them are given, however many there are. Don't refuse a version the lock file already names for any of this (the format page,
-    /// "Naming an operation").
+    /// have. All of them are given, however many there are. Don't refuse a version the lock file
+    /// already names for any of this (the format page, "Naming an operation").
     pub fn check(&self, operations: &[OperationDescriptor]) -> Result<Vec<Finding>, Refused> {
         let mut found = Findings::default();
         let mut notes = Vec::new();
@@ -105,12 +105,22 @@ impl Package {
 
     fn check_headings(&self, found: &mut Findings) {
         let page = self.text(ENTRY_FILE).unwrap_or_default();
+        let headings = heading_lines(page);
         let mut last = 0;
         for heading in HEADINGS {
             let is_it = |line: &str| line.strip_prefix("## ").map(str::trim) == Some(heading);
-            let hits = lines_shown(page).filter(|(_, line)| is_it(line));
-            let at: Vec<_> = hits.map(|(number, _)| number).collect();
+            let lines = (1..).zip(page.lines()).filter(|(_, line)| is_it(line));
+            let (at, hidden): (Vec<_>, Vec<_>) = lines
+                .map(|(number, _)| number)
+                .partition(|number| headings.contains(number));
             match at[..] {
+                [] if !hidden.is_empty() => {
+                    let message = format!(
+                        "has `## {heading}` only where it is no heading, as in a code block that \
+                         isn't closed or a comment"
+                    );
+                    found.line(ENTRY_FILE, hidden[0], message);
+                }
                 [] => found.file(ENTRY_FILE, format!("has no heading `## {heading}`")),
                 [line] if line < last => {
                     let order = HEADINGS.join(", ");

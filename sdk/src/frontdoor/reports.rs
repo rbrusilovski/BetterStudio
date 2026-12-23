@@ -34,8 +34,10 @@ pub struct ErrorBody {
     /// whose daemon restarted while it ran: `{"readback": <the read's result envelope, or its
     /// error>}` (decision 0010 rule 19). Never script text unless the read was
     /// `sync.read_script`. `skills check` puts what it found here: `{"reason", "findings": [{"file"?,
-    /// "nth"?, "line"?, "field"?, "message"}], "more"}`, where `reason` is `broken`,
-    /// `newer_format` or `unreadable`, and `nth` stands for a file whose name isn't repeated.
+    /// "named_by_package"?, "nth"?, "line"?, "field"?, "message"}], "more"}`, where `reason` is
+    /// `broken`, `newer_format` or `unreadable`. With `named_by_package`, `file` is a name that
+    /// whoever made the package chose, and no word of ours. `nth` stands for a file whose name isn't
+    /// repeated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<serde_json::Value>,
 }

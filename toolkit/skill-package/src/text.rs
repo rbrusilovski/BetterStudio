@@ -1,5 +1,9 @@
 //! Which characters a package may hold (the format page, "Characters").
 
+use std::collections::BTreeSet;
+
+use pulldown_cmark::{Event, Parser, Tag};
+
 use crate::finding::Findings;
 use crate::unicode::REFUSED;
 
@@ -50,52 +54,21 @@ pub(crate) fn check_laid_out(path: &str, text: &str, found: &mut Findings) {
     );
 }
 
-/// The lines of a Markdown page that a reader sees as its text, with their numbers from 1: none of a
-/// fenced code block or of a comment that starts a line. In those, `## Steps` is no heading.
-pub(crate) fn lines_shown(page: &str) -> impl Iterator<Item = (usize, &str)> {
-    enum In {
-        Text,
-        Code(char, usize),
-        Comment,
-    }
-    let mut now = In::Text;
-    page.lines().enumerate().filter_map(move |(at, line)| {
-        // Four spaces or more make it a line of something else.
-        let start = line.trim_start_matches(' ');
-        let start = if line.len() - start.len() < 4 {
-            start
-        } else {
-            ""
-        };
-        let mark = start.chars().next().unwrap_or(' ');
-        let marks = start.chars().take_while(|&c| c == mark).count();
-        match now {
-            In::Text => {
-                let after = &start[marks * mark.len_utf8()..];
-                if marks >= 3 && (mark == '~' || mark == '`' && !after.contains('`')) {
-                    now = In::Code(mark, marks);
-                } else if start.starts_with("<!--") {
-                    if !start.contains("-->") {
-                        now = In::Comment;
-                    }
-                } else {
-                    return Some((1 + at, line));
-                }
-            }
-            In::Code(opened, least) => {
-                let only_marks = start.trim_end().chars().all(|c| c == mark);
-                if mark == opened && marks >= least && only_marks {
-                    now = In::Text;
-                }
-            }
-            In::Comment => {
-                if line.contains("-->") {
-                    now = In::Text;
-                }
-            }
-        }
-        None
-    })
+/// The lines, from 1, that start with a heading in a Markdown page, as CommonMark has them. In a code
+/// block or a comment, `## Steps` is none.
+pub(crate) fn heading_lines(page: &str) -> BTreeSet<usize> {
+    let events = Parser::new(page).into_offset_iter();
+    let headings = events.filter(|(event, _)| matches!(event, Event::Start(Tag::Heading { .. })));
+    let starts: BTreeSet<_> = headings.map(|(_, at)| at.start).collect();
+    let mut start = 0;
+    let lines = page.split_inclusive('\n').map(|line| {
+        start += line.len();
+        start - line.len()
+    });
+    let lines = (1..).zip(lines);
+    lines
+        .filter_map(|(number, start)| starts.contains(&start).then_some(number))
+        .collect()
 }
 
 /// The line, from 1, that byte `at` of `text` is on.
@@ -109,33 +82,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn code_blocks_and_comments_arent_shown() {
-        let shown = |page| {
-            let lines: Vec<_> = lines_shown(page).map(|(at, _)| at).collect();
-            lines
-        };
-        for (page, lines) in [
-            ("a\nb", &[1, 2][..]),
-            ("a\n```\nx\n```\nb", &[1, 5]),
-            ("```lua\nx\n```\nb", &[4]),
-            ("~~~ a`b\n```\n~~~\nb", &[4]),
+    fn a_heading_is_one_outside_code_and_comments() {
+        // Each `## x` that is a heading, and each `## no` that only looks like one.
+        for page in [
+            "## x",
+            "a\n## x\nb\n\n## x",
+            "```\n## no\n```\n## x",
+            "~~~ a`b\n## no\n```\n## no\n~~~\n## x",
             // Closed only by as many marks of the same kind, with nothing after them.
-            ("````\n```\n~~~~\n```` x\n`````  \nb", &[6]),
-            ("  ```\nx\n   ```\nb", &[4]),
-            ("a\n    ```\nb", &[1, 2, 3]),
+            "````\n```\n~~~~\n```` x\n## no\n`````  \n## x",
+            "  ```\n## no\n   ```\n## x",
             // Never closed: the rest is code.
-            ("a\n```\nb\nc", &[1]),
+            "## x\n```\n## no\n\n## no",
             // Code within a line.
-            ("```x``` a\nb", &[1, 2]),
-            ("``\nb", &[1, 2]),
-            ("<!-- a\nb\nc --> d\ne", &[4]),
-            ("<!-- a -->\nb", &[2]),
-            ("a `<!--`\nb", &[1, 2]),
-            ("<!--\n```\n-->\nb", &[4]),
-            ("```\n<!--\n```\nb", &[4]),
-            ("", &[]),
+            "```x``` a\n## x",
+            "``\n## x",
+            "<!-- a\n## no\n\n## no\nc --> d\n## x",
+            "<!-- ## no -->\n## x",
+            "a `<!--`\n## x",
+            "<!--\n```\n-->\n## x",
+            "```\n<!--\n```\n## x",
+            // A block that starts on a list's line, or belongs to an entry some other way.
+            "1. ```sh\n   ls\n   ```\n\n## x",
+            "- ~~~\n  ls\n  ~~~\n## x",
+            "-\t```\n\tls\n\t```\n## x",
+            "1. a\n\n    ```\n    ls\n   ```\n\n## x",
+            "- a\n  - b\n\n    ```\n    ls\n    ```\n## x",
+            // Never closed, but the entry ends.
+            "- ```\n  ls\n\n## x",
+            "1. a\n   ```\n   ls\n## x",
+            "> ```\n> ls\n## x",
+            // After a list, an ordinary block is one again.
+            "- a\n\n```\n## no\n```\n## x",
+            "- a\n\nb\n  ```\n## no\n  ```\n## x",
         ] {
-            assert_eq!(shown(page), lines, "{page:?}");
+            let wanted = (1..).zip(page.lines()).filter(|(_, line)| *line == "## x");
+            let wanted: BTreeSet<_> = wanted.map(|(at, _)| at).collect();
+            assert_eq!(heading_lines(page), wanted, "{page:?}");
         }
     }
 

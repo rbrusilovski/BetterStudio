@@ -3,7 +3,7 @@
 
 use betterstudio_sdk::frontdoor::reports::{SkillCheckReport, SkillNote, SkillPartReport};
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit};
-use betterstudio_skill_package::{Finding, Package, Refused, tokens};
+use betterstudio_skill_package::{Finding, Package, Reason, Refused, tokens};
 
 use crate::args::SkillsCheckArgs;
 use crate::output::Output;
@@ -55,9 +55,13 @@ fn report(args: &SkillsCheckArgs) -> Result<SkillCheckReport, Refused> {
 
 fn error(refused: &Refused) -> FrontDoorError {
     let error = refused.to_operation_error();
+    let what = match refused.reason {
+        Reason::Unreadable => "the skill package couldn't be checked, so nothing is known about it",
+        Reason::Broken | Reason::NewerFormat => "the skill package was refused",
+    };
     FrontDoorError {
         code: error.code,
-        message: format!("the skill package was refused:\n{}", error.message),
+        message: format!("{what}:\n{}", error.message),
         exit: exit::exit_code_for_error(error.code),
         details: error.details,
     }
@@ -82,10 +86,10 @@ fn human(report: &SkillCheckReport) -> String {
     for note in &report.notes {
         let note = Finding {
             file: note.file.clone(),
-            nth: None,
             line: note.line,
             field: note.field.clone(),
             message: note.message.clone(),
+            ..Finding::default()
         };
         text.push_str(&format!("  Note: {note}\n"));
     }

@@ -24,6 +24,10 @@ rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled
 # Dev-dependency only: checks sdk/schemas/ with a general JSON Schema validator. Default features
 # off drops its HTTP and file resolvers, which these tests don't need.
 jsonschema = { version = "0.66", default-features = false }
+# Tells the headings of a skill's entry page from what only looks like one, in a code block or a
+# comment (decision 0019). Only `betterstudio-skill-package` uses it. Default features off leaves
+# out writing HTML and a command line. It brings unicase; both MIT, unicase also Apache-2.0.
+pulldown-cmark = { version = "0.13", default-features = false }
 # Unix only: kills a tool's whole process group without `unsafe` (the toolkit). Already in
 # Cargo.lock through tempfile. Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT.
 rustix = { version = "1", default-features = false, features = ["process", "std"] }

@@ -92,6 +92,8 @@ impl Package {
         found.done()?;
 
         let (sources, source_places) = licenses::read(&files[LICENSES_FILE], &manifest)?;
+        // Both ways in one go: a source spelled wrong in one file is missing in both, and only one of
+        // the two is the mistake.
         let mut found = Findings::default();
         for (at, part) in manifest.parts.iter().enumerate() {
             for (nth, id) in part.sources.iter().enumerate() {
@@ -99,6 +101,12 @@ impl Package {
                     let field = format!("parts[{at}].sources[{nth}]");
                     places.refuse(&field, "has no entry in `licenses.json`", &mut found);
                 }
+            }
+        }
+        for (at, source) in sources.iter().enumerate() {
+            if !(manifest.parts.iter()).any(|part| part.sources.contains(&source.id)) {
+                let field = format!("sources[{at}].id");
+                source_places.refuse(&field, "is a source no part names", &mut found);
             }
         }
         found.done()?;

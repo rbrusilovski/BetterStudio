@@ -180,31 +180,78 @@ fn files_a_package_cant_have() {
     );
 }
 
-/// The number is that of `find . ! -type d | LC_ALL=C sort`, as the format page says.
-#[cfg(target_os = "linux")]
+/// The command on the format page that starts so, for every number and not only `only`.
+fn page_command(start: &str, only: &str, every: &str) -> String {
+    let page = include_str!("../../../docs/survey/2B-skill-format/README.md");
+    let command = &page[page.find(start).unwrap()..];
+    let command = command.split("```").next().unwrap().replace("\n  ", "\n");
+    assert!(command.contains(only), "{command}");
+    command.replace(only, every)
+}
+
+/// What the page's command shows for each file that is refused by its number must be that file.
+fn numbers_fit(copy: &Copy, listed: std::process::Output, odd: usize) {
+    let shown = String::from_utf8_lossy(&listed.stdout).to_lowercase();
+    let given = shown.lines().zip(1..);
+    let given = given.filter(|(path, _)| path.contains(SECRET));
+    let given: Vec<_> = given.map(|(_, nth)| Some(nth)).collect();
+    let refused = copy.read().unwrap_err();
+    let numbers: Vec<_> = refused.findings.iter().map(|f| f.nth).collect();
+    let said = String::from_utf8_lossy(&listed.stderr);
+    assert_eq!(numbers, given, "{shown}{said}");
+    assert_eq!(numbers.len(), odd, "{shown}{said}");
+}
+
+#[cfg(unix)]
 #[test]
-fn a_files_number_is_the_one_a_sorted_list_gives() {
+fn the_pages_command_finds_a_file_by_its_number() {
     let copy = Copy::new();
     // `-` comes before `/` and a capital before both, so this isn't folder by folder.
-    for path in ["knowledge-a/Zqx.md", "knowledge/Zqx.md", "knowledge.b.md"] {
+    for path in [
+        "knowledge-a/Zqx.md",
+        "knowledge/Zqx.md",
+        "knowledge.b.md",
+        "a\nb\u{1b}[2m zqx.md",
+    ] {
         copy.write(path, "");
     }
     std::os::unix::fs::symlink(".", copy.path().join("knowledge/a zqx")).unwrap();
-    let sorted = std::process::Command::new("sh")
-        .args(["-c", "find . ! -type d | LC_ALL=C sort"])
+    let listed = std::process::Command::new("sh")
+        .args(["-c", &page_command("find . ! -type d", "$. == 3", "1")])
         .current_dir(copy.path())
         .output()
         .unwrap();
-    let sorted = String::from_utf8(sorted.stdout).unwrap();
-    let odd: Vec<_> = (1..)
-        .zip(sorted.lines())
-        .filter(|(_, path)| path.to_lowercase().contains(SECRET))
-        .map(|(nth, _)| Some(nth))
-        .collect();
-    let refused = copy.read().unwrap_err();
-    let given: Vec<_> = refused.findings.iter().map(|f| f.nth).collect();
-    assert_eq!(given, odd);
-    assert_eq!(given.len(), 3);
+    assert!(String::from_utf8_lossy(&listed.stdout).contains("a\\x0ab\\x1b[2m zqx.md"));
+    numbers_fit(&copy, listed, 4);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_pages_command_finds_a_file_by_its_number() {
+    let copy = Copy::new();
+    for path in [
+        "knowledge-a/Zqx.md",
+        "knowledge/Zqx.md",
+        "knowledge.b.md",
+        ".zqx/A b",
+    ] {
+        copy.write(path, "");
+    }
+    // A link to a folder is one thing in the package, whatever is behind it.
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(copy.path().join("a zqx"))
+        .arg(copy.path().join("knowledge-a"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let listed = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command"])
+        .arg(page_command("$paths = ", "$paths[3 - 1]", "$paths"))
+        .current_dir(copy.path())
+        .output()
+        .unwrap();
+    numbers_fit(&copy, listed, 4);
 }
 
 /// Names that Windows itself won't write.
@@ -307,7 +354,7 @@ fn links_and_things_that_arent_files() {
 fn what_the_computer_cant_read() {
     use std::os::unix::fs::PermissionsExt;
     let copy = Copy::new();
-    let folder = copy.path().join("zqx");
+    let folder = copy.path().join("knowledge/a zqx");
     fs::create_dir(&folder).unwrap();
     let allow = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
     allow(0);
@@ -321,7 +368,11 @@ fn what_the_computer_cant_read() {
     let refused = read.unwrap_err();
     assert_eq!(refused.reason, Reason::Unreadable);
     assert_eq!(refused.to_operation_error().code, ErrorCode::Internal);
-    assert!(!refused.to_string().contains(SECRET), "{refused}");
+    let shown = refused.to_string();
+    let says = "a folder in the package couldn't be read (the path has 15 characters, and number 12 \
+                is U+0020): ";
+    assert!(shown.starts_with(says), "{shown}");
+    assert!(!shown.contains(SECRET), "{shown}");
 }
 
 /// Every list may have 100 entries and no more, and is refused with the line it is on.
@@ -360,6 +411,31 @@ fn a_junction_is_a_link() {
     assert!(made.success());
     let refused = copy.read().unwrap_err().to_string();
     assert!(refused.starts_with("file number 6: is a link"), "{refused}");
+}
+
+/// Every name but the three the format sets is marked as the package's own, also one that is ours
+/// somewhere else.
+#[test]
+fn a_name_from_the_package_is_marked() {
+    for name in ["extra.md", "betterstudio.lock.json", "knowledge/skill.toml"] {
+        let copy = Copy::new();
+        copy.write(name, "");
+        let refused = copy.read().unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            format!("the package's file \"{name}\": isn't listed in `skill.toml`")
+        );
+        let details = refused.to_operation_error().details.unwrap();
+        assert_eq!(details["findings"][0]["named_by_package"], true);
+    }
+    let copy = Copy::new();
+    copy.write("SKILL.md", "\u{202e}")
+        .write("licenses.json", "\u{202e}");
+    let refused = copy.read().unwrap_err();
+    assert!(refused.findings.iter().all(|f| !f.named_by_package));
+    let shown = refused.to_string();
+    assert!(shown.starts_with("SKILL.md, line 1: "), "{shown}");
+    assert!(shown.contains("\nlicenses.json, line 1: "), "{shown}");
 }
 
 #[test]
@@ -739,6 +815,11 @@ fn a_newer_format_is_called_newer_whatever_else_there_is() {
         },
         &|c| {
             c.write("skill.toml", c.text("skill.toml").replace('\n', "\r\n"));
+        },
+        &|c| {
+            // Within the limit only once its lines end in a plain line feed.
+            let long = c.text("skill.toml") + &"\n".repeat(60_000);
+            c.write("skill.toml", long.replace('\n', "\r\n"));
         },
         &|c| {
             c.write("skill.toml", "format_version = 2");
@@ -1255,6 +1336,26 @@ fn two_faults_are_each_given_where_they_are() {
     assert_eq!(given(found), both);
 }
 
+/// A source spelled wrong in `skill.toml` is named there too, not only as one that nobody uses: the
+/// right entry could be deleted for that.
+#[test]
+fn a_source_spelled_wrong_is_given_in_both_files() {
+    let found = places(&|c| {
+        let toml = c.text("skill.toml");
+        c.write(
+            "skill.toml",
+            toml.replace("made-up-source\"", "made-up-zqx\""),
+        );
+    });
+    let fields: Vec<_> = found.iter().map(|(field, ..)| &field[..]).collect();
+    let wrong = [
+        "parts[1].sources[0]",
+        "parts[6].sources[0]",
+        "sources[0].id",
+    ];
+    assert_eq!(fields, wrong);
+}
+
 /// Every kind of finding about a field has the line the field is on.
 #[test]
 fn every_finding_about_a_field_has_its_line() {
@@ -1298,6 +1399,21 @@ fn every_finding_about_a_field_has_its_line() {
         "parts[6].path",
         69,
     );
+    line(
+        &|c| {
+            let toml = c.text("skill.toml");
+            let (from, to) = (toml.find("[[skills]]"), toml.find("[[parts]]"));
+            let toml = format!("{}{}", &toml[..from.unwrap()], &toml[to.unwrap()..]);
+            let skills = "skills = [\n{ id = \"zqx-b\",\n from = \"0.1.0\", below = \"0.2.0\",\n \
+                          optional = true },\n{\n\n id = \"zqx-c\" }]\nmentions =";
+            c.write("skill.toml", toml.replace("mentions =", skills));
+        },
+        "skills[1].from",
+        18,
+    );
+    // A fault in the writing itself.
+    toml("tags = [", "tags = [,", "", 9);
+    toml("\"small-fixture\"", "\"small-fixture", "", 27);
     // Found after the reading: a file that isn't there, a limit, and a tool.
     toml(
         "\"knowledge/facts.csv\"",
@@ -1328,6 +1444,8 @@ fn every_finding_about_a_field_has_its_line() {
         2,
     );
     json("{\n", "{\n\n\"zqx\": 1,\n", "", 3);
+    json("\"MIT\"", "MIT", "", 8);
+    json("\"license\"", "\"link\": \"zqx\", \"license\"", "", 8);
 }
 
 #[test]
@@ -1574,13 +1692,13 @@ fn an_entry_page_without_its_headings() {
             &page("## Steps", "```\n## Steps\n```"),
             "SKILL.md",
             "",
-            "no heading `## Steps`",
+            "only where it is no heading",
         ),
         (
             &page("## Steps", "<!--\n## Steps\n-->"),
             "SKILL.md",
             "",
-            "no heading `## Steps`",
+            "only where it is no heading",
         ),
         (
             &page("## Done when", "## Zqx"),
@@ -1633,6 +1751,24 @@ fn an_entry_page_without_its_headings() {
         lines("## Before you start", "## Steps\n## Before you start"),
         [Some(17)]
     );
+    // A code block may start on a list's line, and the headings after it still count.
+    for before in [
+        "1. ```sh\n   ls\n   ```\n",
+        "- ~~~\n  ls\n  ~~~\n",
+        "1. a\n\n    ```\n    ls\n   ```\n",
+        "- ```\n  ls\n",
+    ] {
+        let copy = Copy::new();
+        copy.edit("SKILL.md", "## Steps", &format!("{before}\n## Steps"));
+        assert_eq!(copy.check(), Ok(vec![]), "{before}");
+    }
+    // One that is only in a block says so, with its line.
+    let copy = Copy::new();
+    copy.edit("SKILL.md", "## Steps", "```\n## Steps");
+    let refused = copy.check().unwrap_err();
+    assert_eq!(refused.findings[0].line, Some(17));
+    let says = "has `## Steps` only where it is no heading";
+    assert!(refused.to_string().contains(says), "{refused}");
     // An example of a page inside the page counts for nothing.
     let copy = Copy::new();
     copy.edit(

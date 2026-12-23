@@ -11,6 +11,8 @@ publish.workspace = true
 betterstudio-protocol = { path = "../../sdk/protocol" }
 serde.workspace = true
 serde_json.workspace = true
+# The headings of an entry page.
+pulldown-cmark.workspace = true
 # `skill.toml`, with the line of each value.
 toml.workspace = true
 

@@ -7,16 +7,20 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::forms::path_problem;
-use crate::{ENTRY_FILE, LICENSES_FILE, LOCK_FILE, MANIFEST_FILE};
+use crate::{ENTRY_FILE, LICENSES_FILE, MANIFEST_FILE};
 
 /// One thing found in a package or a lock file. It never holds a value from the file (see the
 /// crate's documentation).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Finding {
     /// The file, from the package's folder. None when it is about the folder itself, or about a file
-    /// that [`Finding::nth`] gives. Unless the format sets the name, it is the package's own word.
+    /// that [`Finding::nth`] gives.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// Whether [`Finding::file`] is a name that whoever made the package chose, and not one that the
+    /// format sets. Such a name is no word of ours.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub named_by_package: bool,
     /// The place, from 1, of a file whose path doesn't have the form a package allows, among the
     /// folder's files in the order of their paths' bytes. Such a path is never repeated.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -31,13 +35,28 @@ pub struct Finding {
     pub message: String,
 }
 
+impl Finding {
+    /// About a file of a package, for its message to be filled in. The path is only given when it
+    /// has the form a package allows, which is too narrow for more than a few words. The rest of a
+    /// package's text is never repeated (see the crate's documentation).
+    pub(crate) fn file(path: &str) -> Self {
+        Self {
+            file: path_problem(path).is_none().then(|| path.to_owned()),
+            named_by_package: ![MANIFEST_FILE, LICENSES_FILE, ENTRY_FILE].contains(&path),
+            ..Self::default()
+        }
+    }
+}
+
 impl fmt::Display for Finding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut place = Vec::new();
-        place.extend(self.file.as_deref().map(|file| match file {
-            MANIFEST_FILE | LICENSES_FILE | ENTRY_FILE | LOCK_FILE => file.to_owned(),
-            // Marked as a name that whoever made the package chose, and not our words.
-            theirs => format!("the package's file \"{theirs}\""),
+        place.extend(self.file.as_ref().map(|file| {
+            if self.named_by_package {
+                format!("the package's file \"{file}\"")
+            } else {
+                file.clone()
+            }
         }));
         place.extend(self.nth.map(|nth| format!("file number {nth}")));
         place.extend(self.line.map(|line| format!("line {line}")));
@@ -84,22 +103,28 @@ impl Refused {
         }
     }
 
-    /// Without a file, it is about a folder.
+    /// Without a file, it is about the package's folder.
     pub(crate) fn unreadable(file: Option<&str>, err: &std::io::Error) -> Self {
-        let what = match file {
-            Some(_) => "",
-            None => "the package's folder, or one in it, ",
+        let mut finding = match file {
+            Some(path) => Finding::file(path),
+            None => Finding::default(),
         };
-        Self::one(
-            Reason::Unreadable,
-            Finding {
-                file: file.and_then(may_be_shown),
-                nth: None,
-                line: None,
-                field: None,
-                message: format!("{what}couldn't be read: {err}"),
-            },
-        )
+        let what = if file.is_some() {
+            ""
+        } else {
+            "the package's folder "
+        };
+        finding.message = format!("{what}couldn't be read: {err}");
+        Self::one(Reason::Unreadable, finding)
+    }
+
+    /// `shape` tells which folder without its name, which may be anything.
+    pub(crate) fn unreadable_folder(shape: &str, err: &std::io::Error) -> Self {
+        let finding = Finding {
+            message: format!("a folder in the package couldn't be read ({shape}): {err}"),
+            ..Finding::default()
+        };
+        Self::one(Reason::Unreadable, finding)
     }
 
     /// The same as an operation's error: `internal` when the computer couldn't read it, and
@@ -160,33 +185,25 @@ impl Findings {
     /// About a whole file.
     pub fn file(&mut self, path: &str, message: impl Into<String>) {
         self.add(Finding {
-            file: may_be_shown(path),
-            nth: None,
-            line: None,
-            field: None,
             message: message.into(),
+            ..Finding::file(path)
         });
     }
 
     /// About one line of a file.
     pub fn line(&mut self, path: &str, line: usize, message: impl Into<String>) {
         self.add(Finding {
-            file: may_be_shown(path),
-            nth: None,
             line: Some(line),
-            field: None,
             message: message.into(),
+            ..Finding::file(path)
         });
     }
 
     /// About the package's folder.
     pub fn folder(&mut self, message: impl Into<String>) {
         self.add(Finding {
-            file: None,
-            nth: None,
-            line: None,
-            field: None,
             message: message.into(),
+            ..Finding::default()
         });
     }
 
@@ -201,11 +218,4 @@ impl Findings {
             more: self.more,
         })
     }
-}
-
-/// A path that a message may give: only one of the form a package allows, which is too narrow for
-/// more than a few words. The rest of a package's text is never repeated (see the crate's
-/// documentation).
-fn may_be_shown(path: &str) -> Option<String> {
-    path_problem(path).is_none().then(|| path.to_owned())
 }

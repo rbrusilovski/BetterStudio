@@ -106,10 +106,9 @@ impl LockFile {
 fn whole(line: Option<usize>, message: String) -> Refused {
     let finding = Finding {
         file: Some(LOCK_FILE.into()),
-        nth: None,
         line,
-        field: None,
         message,
+        ..Finding::default()
     };
     Refused::one(Reason::Broken, finding)
 }

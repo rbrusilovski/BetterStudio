@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, Read};
+use std::panic::resume_unwind;
 
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use toml::Spanned;
@@ -17,6 +18,17 @@ use crate::text::{describe, is_refused};
 
 /// The most entries a list may have. It must never go down (see [`crate::MOST_FILES`]).
 const MOST_ENTRIES: usize = 100;
+
+/// How far lists and tables inside each other are looked into. The format goes four deep, as in
+/// `tools[0].versions[1]`. What is deeper is in a field the format doesn't know.
+const MOST_DEPTH: usize = 8;
+
+/// The stack for reading TOML. The TOML reader stops at 80 tables inside each other and at names of
+/// 80 parts, but both together make 6,400 levels. It goes down a level for each when it throws them
+/// away, which it also does by itself, for a field given twice or a fault further on. A thread's
+/// usual stack is as small as 1 MB, and running out ends the whole program. In a debug build the
+/// deepest file takes about 6 MB. Only what is used takes memory.
+const TOML_STACK: usize = 32 * 1024 * 1024;
 
 /// A value and the line it is on: that of its name in a table, and its own in a list.
 ///
@@ -47,13 +59,22 @@ pub(crate) struct Document {
 
 impl Document {
     pub fn from_toml(file: &'static str, text: &str) -> Result<Self, Refused> {
-        let lines = Lines::of(text);
-        let table = DeTable::parse(text).map_err(|err| {
-            // Its own words aren't repeated: they could quote the file.
-            let line = err.span().map(|span| lines.at(span.start));
-            broken(file, line, "isn't valid TOML, or gives a field twice")
-        })?;
-        let root = from_toml_table(table.get_ref(), &lines);
+        let read = || {
+            let lines = Lines::of(text);
+            match DeTable::parse(text) {
+                Ok(table) => Ok(from_toml_table(table.get_ref(), &lines, MOST_DEPTH)),
+                // Its own words aren't repeated: they could quote the file.
+                Err(err) => Err(err.span().map(|span| lines.at(span.start))),
+            }
+        };
+        let thread = std::thread::Builder::new().stack_size(TOML_STACK);
+        let root = std::thread::scope(|scope| {
+            let read = thread.spawn_scoped(scope, read)?;
+            Ok(read.join().unwrap_or_else(|panic| resume_unwind(panic)))
+        });
+        let root = root
+            .map_err(|err| Refused::unreadable(Some(file), &err))?
+            .map_err(|line| broken(file, line, "isn't valid TOML, or gives a field twice"))?;
         Ok(Self { file, root })
     }
 
@@ -110,10 +131,9 @@ impl Document {
 fn broken(file: &str, line: Option<usize>, message: &str) -> Refused {
     let finding = Finding {
         file: Some(file.into()),
-        nth: None,
         line,
-        field: None,
         message: message.into(),
+        ..Finding::default()
     };
     Refused::one(Reason::Broken, finding)
 }
@@ -133,20 +153,22 @@ impl Lines {
     }
 }
 
-fn from_toml_table(table: &DeTable<'_>, lines: &Lines) -> Value {
+fn from_toml_table(table: &DeTable<'_>, lines: &Lines, depth: usize) -> Value {
     let entry = |(key, value): (&Spanned<_>, &Spanned<_>)| {
         let key: &Spanned<DeString<'_>> = key;
         let node = Node {
             line: lines.at(key.span().start),
-            value: from_toml_value(value.get_ref(), lines),
+            value: from_toml_value(value.get_ref(), lines, depth - 1),
         };
         (key.get_ref().to_string(), node)
     };
     Value::Table(table.iter().map(entry).collect())
 }
 
-fn from_toml_value(value: &DeValue<'_>, lines: &Lines) -> Value {
+/// `depth` is how many more levels are looked into.
+fn from_toml_value(value: &DeValue<'_>, lines: &Lines, depth: usize) -> Value {
     match value {
+        DeValue::Array(_) | DeValue::Table(_) if depth == 0 => Value::Other,
         DeValue::String(value) => Value::Text(value.to_string()),
         DeValue::Integer(value) => {
             i64::from_str_radix(value.as_str(), value.radix()).map_or(Value::Other, Value::Whole)
@@ -155,11 +177,11 @@ fn from_toml_value(value: &DeValue<'_>, lines: &Lines) -> Value {
         DeValue::Array(values) => {
             let node = |value: &Spanned<DeValue<'_>>| Node {
                 line: lines.at(value.span().start),
-                value: from_toml_value(value.get_ref(), lines),
+                value: from_toml_value(value.get_ref(), lines, depth - 1),
             };
             Value::List(values.iter().map(node).collect())
         }
-        DeValue::Table(table) => from_toml_table(table, lines),
+        DeValue::Table(table) => from_toml_table(table, lines, depth),
         DeValue::Float(_) | DeValue::Datetime(_) => Value::Other,
     }
 }
@@ -306,10 +328,10 @@ impl Table {
         for (_, node) in self.entries {
             found.add(Finding {
                 file: Some(reader.0.borrow().file.into()),
-                nth: None,
                 line: Some(node.line),
                 field: (!self.field.is_empty()).then(|| self.field.clone()),
                 message: "has a field the format doesn't know".into(),
+                ..Finding::default()
             });
         }
     }
@@ -326,10 +348,10 @@ impl Places {
     pub fn finding(&self, field: &str, message: String) -> Finding {
         Finding {
             file: Some(self.file.into()),
-            nth: None,
             line: self.line(field),
             field: Some(field.into()),
             message,
+            ..Finding::default()
         }
     }
 
