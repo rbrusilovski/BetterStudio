@@ -296,14 +296,20 @@ const steps = {
     // The window's id can change some seconds after the close, so list again until an open works. Only a window with
     // nothing open can take it, so somebody's own place is never touched. A window that
     // is still loading one has no name yet either, but a different state.
+    // A window with the copy's name counts only after this step asked for it, so the one just closed never does.
+    let windows = [];
+    let asked = false;
     out.opened = await until(async () => {
-      const windows = await s.list();
-      if (windows.some((x) => x.name === `${copy}.rbxlx`)) return true;
+      windows = await s.list();
+      if (windows.some((x) => x.name === `${copy}.rbxlx`)) return asked;
       const start = windows.find((x) => x.name === null && x.state === "Place is not open");
-      return start !== undefined && /"opened":\s*true/.test((await s.tool("open_place", { studio_id: start.id, file_path: path })).text ?? "");
+      if (!start) return false;
+      asked = true;
+      return /"opened":\s*true/.test((await s.tool("open_place", { studio_id: start.id, file_path: path })).text ?? "");
     }, Boolean);
     if (!out.opened) {
-      wrong("reopen: the copy didn't open again. Open it by hand and look at Kept");
+      const states = windows.map((x) => (x.name === `${copy}.rbxlx` ? "the copy, still open" : x.name === null ? x.state : "another place"));
+      throw new Error(`the copy didn't open again. Studio's windows say: ${JSON.stringify(states)}. Open it by hand and look at Kept`);
     }
     await sleep(3000);
     await s.find();

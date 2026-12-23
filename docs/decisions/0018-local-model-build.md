@@ -24,11 +24,11 @@ It works on macOS ([evidence](../survey/2E-local-build/README.md)). **Windows is
 2. **That is the whole exception.** It covers only prepare calls of `asset.import`, from templates the adapter owns. Property writes, and the call that changes the place, still never wait.
 3. **The import holds its Studio's edit turn** from its first prepare call to its read back (0014 rule 4), and has a total time limit, which pull request 3 sets. If a prepare call fails, is cancelled or is lost, the add call isn't sent, so the place is unchanged. The next import clears what earlier ones left in memory, within the limits in rule 4.
 4. **The add call checks again** that the place is the same, the name is free, and the prepared model holds exactly the instances, sizes and contents that were prepared. Anything else stops it before a change. It then marks the run's key as added.
-   - **A lost answer** leaves the import `unknown` until a read finds that mark. No mark doesn't prove it didn't land: the call may still be on its way, or Studio may have restarted. The place itself is then read, and the add is never sent twice.
-   - **Clearing** only drops memory. It never destroys or changes a model that is in the place, and it leaves an import that is still `unknown` alone until its mark has been read.
+   - **A lost answer** leaves the import `unknown`, and the add is never sent twice. A read settles it as 0010 rule 10 does. The mark or the model means it landed. The run's memory still there without the mark means it didn't, but only 5 s after the cut-off and once the add's server has gone. If that memory is gone too, nothing can settle it, and it moves to the lost list (0010 rule 11).
+   - **Clearing** only drops memory. It never destroys or changes a model that is in the place, and it waits until an `unknown` import is settled or lost.
 5. **Meshes and color are held as DataModel content** (`CreateDataModelContentAsync`), color in `MeshPart.TextureContent`. Only that reaches a playtest. Normal, roughness and metalness maps need a `SurfaceAppearance`, which hides the color in a playtest. So a build either shows every map in Edit, or its color in a playtest. The answer says which, and color in a playtest is the default.
 6. **Read back what is there, not what was asked:**
-   - **Triangles:** the prepare call counts them from the content. The add call never counts. It checks that the part in the place holds that same content (`==`), which needs no wait and which a copy fails. A later count is a read: it may wait, and changes nothing.
+   - **Triangles:** the prepare call counts them from the content. The add call never counts. It checks that the part in the place holds that same content (`==`), which needs no wait. A later count is a read: it may wait, and changes nothing.
    - **Position:** compare using the mesh's own origin, because Studio doesn't recenter it.
    - **Collision:** check with rays, because `Box` can read back as `Hull`. One ray only shows that a part is solid. Telling the kinds apart takes one through a gap or past a slope.
    - **Empty parts:** report a part whose `MeshContent` is `None` as empty.
@@ -38,9 +38,9 @@ It works on macOS ([evidence](../survey/2E-local-build/README.md)). **Windows is
 ## What we didn't choose
 
 - **One call that waits first and adds last.** Simpler, but a build whose server dies still lands later, and another agent's open call shares its undo step.
-- **Taking the edit turn only for the add call.** Other agents would hardly wait. But 0014 rule 4 gives an import the turn, and what it checked first could change before the add. Worth another look if the waiting hurts.
-- **Only `Box` collision, which never waited here.** Roblox documents it as a call that can wait, and doorways and hollow props would be solid.
-- **Building inside each playtest.** Every map shows if the player's side builds, but the server doesn't see it, the place itself stays empty, and that side could hold only 8 meshes at once while building. Still possible for 3E if the maps matter.
+- **Taking the edit turn only for the add call.** Other agents would hardly wait. But 0014 rule 4 gives an import the turn, and what it checked first could change before the add.
+- **Only `Box` collision, which never waited here on live meshes.** Roblox documents it as a call that can wait, and doorways and hollow props would be solid.
+- **Building inside each playtest.** Every map shows if the player's side builds, but the server doesn't see it, the place itself stays empty, and that side could hold only 8 meshes at once while building.
 
 ## What it costs
 
@@ -48,7 +48,7 @@ It works on macOS ([evidence](../survey/2E-local-build/README.md)). **Windows is
 - Precise collision on the largest mesh took 14 s on a fast Mac. Two of those outlast the 20 s, and a slower PC may not finish one within a call's 30 s (0007 rule 3).
 - If an agent outside BetterStudio starts a call between the last prepare call and the add, and it is still open when the add runs, they share one undo step. One undo then takes both.
 - Prepared parts sit in Studio's memory, where another agent's own Luau could change them. The add call catches added, removed or swapped parts, and swapped meshes and colors. It doesn't catch a change to a property it doesn't compare, or to the memory it compares with.
-- After save and reopen the mesh and textures are gone, whichever way they are held. 3C has to refill them.
+- After save and reopen the mesh and textures are gone. 3C has to refill them.
 - Playtests in 3E and 3G can use local props for shape, collision and color. Props that need the other maps there have to be imported by hand or built inside the playtest.
 
 **Not tried:** Windows, many parts or large images in one import, clearing leftovers, two imports in a row, and the edit turn itself, which needs product code.

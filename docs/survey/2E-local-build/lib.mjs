@@ -1,5 +1,5 @@
 // Helpers for the 2E trial. Reuses the fixture checker's Studio client (run `npm ci` in fixtures/roblox/checker first).
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connect, call } from "../../../fixtures/roblox/checker/lib.mjs";
@@ -67,11 +67,16 @@ export class Studio {
     const v = r.value;
     if (r.error || v.place_id !== 0 || v.name !== `${this.copy}.rbxlx`) throw new Error(`not the fixture copy: ${JSON.stringify(r)}`);
   }
-  // Saves a picture of the viewport next to the results.
+  // Saves a picture of the viewport next to the results. The old one goes first, so it can't pass for a new one.
   async picture(folder, name, model, from, at) {
+    for (const type of ["png", "jpg"]) rmSync(join(HERE, folder, `${name}.${type}`), { force: true });
     const r = await this.tool("screen_capture", { studio_id: this.id, capture_id: name, datamodel_type: model, camera_position: from, look_at_position: at });
     const img = r.raw?.content?.find((c) => c.type === "image");
-    if (!img) return `no picture: ${r.text ?? r.error?.message}`;
+    if (!img) {
+      const error = `no picture ${name}: ${r.text ?? r.error?.message}`;
+      this.failures.push(error);
+      return error;
+    }
     const file = `${name}.${img.mimeType === "image/png" ? "png" : "jpg"}`;
     mkdirSync(join(HERE, folder), { recursive: true });
     writeFileSync(join(HERE, folder, file), Buffer.from(img.data, "base64"));

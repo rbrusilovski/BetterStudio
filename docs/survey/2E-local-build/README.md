@@ -57,8 +57,8 @@ Stopping the playtest leaves the Edit build intact.
 |---|---|
 | `CreateMeshPartAsync` with `Hull`, `Default` or `Precise` | always, 12 ms to 14 s |
 | `CreateDataModelContentAsync`, for a mesh or an image | always, 11 to 45 ms |
-| `CreateEditableMeshAsync`, to count triangles | always, about 17 ms |
-| `CreateMeshPartAsync` with `Box`, `CreateSurfaceAppearanceAsync` | never here, but Roblox documents both as calls that can |
+| `CreateEditableMeshAsync`, to count the triangles of DataModel content | always, about 17 ms (on a live mesh it didn't wait, 5 times of 5) |
+| `CreateMeshPartAsync` with `Box`, `CreateSurfaceAppearanceAsync` | never here, but Roblox documents both as calls that can. `Box` was timed only on live meshes |
 
 What the wait does to undo depends on when the place is changed ([waiting.json](results-macos/waiting.json), [by-hand.json](results-macos/by-hand.json)). Every build here holds its mesh and color as DataModel content, as 0018 chooses.
 
@@ -79,11 +79,11 @@ One case still shares a step with the second call: another agent's call that **s
 | Prepare call | stopped, place unchanged | ran on, **place unchanged**, the model waits in memory |
 | One-call build | stopped, place unchanged | ran on, and **the model was added later** |
 
-If the add's own answer is lost, the mark it leaves in memory says whether it ran.
+If the add's own answer is lost, the mark it leaves in memory shows that it ran. A missing mark proves nothing by itself (0018 rule 4).
 
 *This differs from Windows.* There, Luau whose client gave up [ran to its end](../../../roadmap/plans/phase-1-several-agents/evidence/windows-2026-12-20/calls-given-up-on.md), and 0014 rule 13 says so. On this Mac it stopped at its wait, a plain `task.wait` included. 0018 doesn't depend on either.
 
-**8. Can Studio hold 0.001 studs?** Yes, close enough to the origin. The worst position error was 0.00046 at 16,000 studs, 0.00098 at 20,000 and 0.00195 at 50,000. That is how finely the number type (float32) can count, so the limit is about 32,000 studs from the origin. Vertices come back exactly as sent, and normals within 0.0007 once they have been DataModel content. Sizes hold from 0.001 to 2,048 studs: thinner becomes 0.001, larger is refused. ([precision.json](results-macos/precision.json))
+**8. Can Studio hold 0.001 studs?** Yes, close enough to the origin. The worst position error was 0.00046 at 16,000 studs, 0.00098 at 20,000 and 0.00195 at 50,000. That is how finely the number type (float32) can count, so the limit is about 32,000 studs from the origin. Vertices come back exactly as sent, and the normals of the one cube tried came back within 0.0007 once they had been DataModel content (`content` in waiting.json). Sizes hold from 0.001 to 2,048 studs: thinner becomes 0.001, larger is refused. ([precision.json](results-macos/precision.json))
 
 ## Weak or untested
 
@@ -94,7 +94,7 @@ If the add's own answer is lost, the mark it leaves in memory says whether it ra
 
 ## Run it again
 
-With only one Studio open, at its start page and with its MCP server on, copy the fixture outside the repo as `fixture-run-<x>.rbxlx` and open the copy (see [the fixture's README](../../../fixtures/roblox/README.md)). The scripts run nothing in any other place, and `reopen` stops, before it closes anything, if `COPY_PATH` isn't the very file that is open.
+**Have only one Studio open.** With it at its start page and its MCP server on, copy the fixture outside the repo as `fixture-run-<x>.rbxlx` and open the copy (see [the fixture's README](../../../fixtures/roblox/README.md)). The scripts run nothing in any other place, and `reopen` stops, before it closes anything, if `COPY_PATH` isn't the very file that is open.
 
 **An exception to the fixture's rules:** `reopen` uses Studio MCP's `save_place`, because what a save keeps is one of the questions. It saves only an unpublished `fixture-run-*` copy, to its own local file. Decision 0018 rule 8 proposes this.
 
@@ -116,4 +116,6 @@ node docs\survey\2E-local-build\run.mjs results-windows fixture-run-2e by-hand
 
 The first run takes about four minutes on a fast Mac. `by-hand` prints what to press in Studio's Edit menu, four times, and takes about a minute more. Name steps (`build limits redo waiting playtest plates precision reopen by-hand`) to run only those.
 
-A run that prints `WITH PROBLEMS` exits with 1. It had a failed call, an edit that missed its moment, or a save, close, undo or redo that didn't happen. The message says which. Run that step again before believing its results. For the texture maps, look at the plate pictures yourself: judge them only if the diamond plate at the top shows its pattern. Absolute paths are blanked in the results, because they can hold a person's name.
+A run that prints `WITH PROBLEMS` exits with 1. It had a failed call, an edit that missed its moment, or a save, close, undo or redo that didn't happen. The message says which. Run that step again before believing its results. For the texture maps, look at the plate pictures yourself: judge them only if the diamond plate at the top shows its pattern. A picture that couldn't be taken counts as a problem, and the old one is deleted first.
+
+Absolute paths are blanked in the results, because they can hold a person's name. The terminal can still show them, so don't paste terminal text into the pull request.
