@@ -542,6 +542,9 @@ impl Registry {
 mod tests {
     use super::*;
     use crate::ops::evidence::{InspectInput, InspectOutput, ListInput, ListOutput};
+    use crate::ops::skills::{
+        SkillChangeOutput, SkillInput, SkillsInspectOutput, SkillsInstallInput, SkillsListOutput,
+    };
     use crate::ops::studio::ProbeInput;
     use crate::ops::sync::{
         ReadScriptInput, ReadScriptOutput, SyncCheckInput, SyncCheckOutput, SyncStatusInput,
@@ -574,6 +577,10 @@ mod tests {
                 ("evidence.inspect".to_string(), 1, SideEffects::ReadOnly),
                 ("evidence.list".to_string(), 1, SideEffects::ReadOnly),
                 ("project.info".to_string(), 1, SideEffects::ReadOnly),
+                ("skills.inspect".to_string(), 1, SideEffects::ReadOnly),
+                ("skills.install".to_string(), 1, SideEffects::ChangesProject),
+                ("skills.list".to_string(), 1, SideEffects::ReadOnly),
+                ("skills.remove".to_string(), 1, SideEffects::ChangesProject),
                 ("studio.probe".to_string(), 1, SideEffects::ReadOnly),
                 ("studio.read".to_string(), 2, SideEffects::ReadOnly),
                 (
@@ -621,6 +628,8 @@ mod tests {
                 "sync.check" | "sync.read_script" | "sync.write_script" => {
                     (DurationClass::Seconds, true)
                 }
+                // They write and sync files: an install up to 100.
+                "skills.install" | "skills.remove" => (DurationClass::Seconds, false),
                 _ => (DurationClass::Instant, false),
             };
             assert_eq!(descriptor.duration, duration, "{name}");
@@ -745,6 +754,26 @@ mod tests {
                 "project.info",
                 schemas::input_schema::<NoInput>(),
                 schemas::output_schema::<ProjectInfoOutput>(),
+            ),
+            (
+                "skills.inspect",
+                schemas::input_schema::<SkillInput>(),
+                schemas::output_schema::<SkillsInspectOutput>(),
+            ),
+            (
+                "skills.install",
+                schemas::input_schema::<SkillsInstallInput>(),
+                schemas::output_schema::<SkillChangeOutput>(),
+            ),
+            (
+                "skills.list",
+                schemas::input_schema::<NoInput>(),
+                schemas::output_schema::<SkillsListOutput>(),
+            ),
+            (
+                "skills.remove",
+                schemas::input_schema::<SkillInput>(),
+                schemas::output_schema::<SkillChangeOutput>(),
             ),
             (
                 "studio.probe",

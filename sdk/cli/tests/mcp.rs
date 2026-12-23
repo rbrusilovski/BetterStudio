@@ -1104,13 +1104,13 @@ fn mcp_tools_describe_operation_gives_the_same_schemas_as_daemon_operations() {
 
 #[test]
 fn mcp_tools_side_effects_of_each_exposed_operation_match_its_tool() {
-    // A read-only tool holds only read-only operations; scene_change, script_change and test_run
-    // only ones that need read_write.
+    // A read-only tool holds only read-only operations; scene_change, script_change, test_run
+    // and skills_change only ones that need read_write.
     let env = Env::new();
     let daemon = Foreground::start(&env);
     for d in operations(&env) {
         match mcp_family(&d) {
-            Some("scene_change" | "script_change" | "test_run") => {
+            Some("scene_change" | "script_change" | "test_run" | "skills_change") => {
                 assert_ne!(d.side_effects, SideEffects::ReadOnly)
             }
             Some(_) => assert_eq!(d.side_effects, SideEffects::ReadOnly, "{}", d.name.as_str()),

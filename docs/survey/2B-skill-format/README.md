@@ -99,7 +99,7 @@ The entry page has six headings, from spec §13.4: When to use, When not to use,
 
 ## Filled in with the code
 
-Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-package/README.md), pull request 2 of 2B. The page left these open, except two that change what was accepted. They are marked **for Rik to confirm**: naming files is an exception to rule 6 of 0019, and refusing hidden characters in comments is stricter than this page.
+Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-package/README.md), pull request 2 of 2B, and with pull request 3. The page left these open, except two that change what was accepted. They are marked **for Rik to confirm**: naming files is an exception to rule 6 of 0019, and refusing hidden characters in comments is stricter than this page.
 
 **What a message may say**
 
@@ -147,6 +147,25 @@ Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-packag
 - Skills out of alphabetical order are accepted, because a merge done by hand can leave them so. BetterStudio writes them in order.
 - It is at most 1 MB (1,048,576 bytes).
 - A `previous` with the current version and another checksum is refused, like any ID and version with two checksums. One that is the same as the current one is accepted: it only means a rollback changes nothing.
+
+**Installing** (pull request 3, with [`toolkit/skill-store`](../../../toolkit/skill-store/README.md)). Where this page was silent, the stricter reading was taken.
+
+- **An agent installs only what BetterStudio comes with.** `skills.install` takes an ID and maybe a version. Without one it picks the version in the lock file, or else the newest that isn't a `candidate`. A `candidate` has to be asked for by its version.
+- **Another version than the one in the lock file is an update,** so installing it is refused. Until pull request 4, that takes removing the skill and installing it again.
+- **A folder is installed only on the command line,** `skills install --folder`, with a terminal for input and output. There is no option that says yes, and an agent's `--json` is refused. A person who gives an agent a real terminal gives it this too.
+- **The yes is saved first,** then the copy, then the lock file. On a second computer the same command asks again, for the package the lock file names, and leaves the lock file as it is.
+- **"The same ID and version with another checksum is refused"** looks at the lock file, `previous` included. It isn't remembered once the skill is removed.
+- **An installed skill that can't be read on this computer** might conflict with a new one, so nothing new is installed until it can be read. In use it only gives a note on the other skills. It can still be removed.
+- **A need or tool that is missing on this computer doesn't stop installing,** because the lock file is for the whole team. It is said, and stops the skill here, or if it is optional, is said each time. A missing skill, a version outside `from` and `below`, a conflict and a circle do stop installing. A circle through an optional skill counts, also one that only appears once a skill it needs is installed.
+- **The need `studio`** means that Studio is installed on this computer, not that it is open. A need this BetterStudio doesn't know counts as missing.
+- **Which version of a tool runs:** the newest one the skill was tested with. If none is here, the newest later one whose author says it still fits (rule 3). What the skill declares is compared with that version's needs and changes again at each use.
+- **The 4,000** for skills that need each other counts all their entry pages, the largest single workflow and 250 around each page. The project's notes (pull request 4) must be added there.
+- **A changed copy is never repaired silently.** Installing it again puts the good files back and keeps the changed ones beside them. If the copy's list was changed to match, the skill still stops. The file is then only named if BetterStudio comes with the package.
+- **A copy that is gone** is put back at the next use if BetterStudio comes with that version. Otherwise a person has to install it from its folder again.
+- **A skill another one requires** can't be removed. One another does without can, and that is said.
+- **Two changes at once** wait for each other for 10 s at most (`timeout`). If something else changed the lock file, nothing is done and `retriable` is true. In the instant between the last look and the replacing, another program's change can still be lost: no system offers a safer way that all three share. If the lock file isn't what was written right after, the change is `unknown` and says how to look.
+- **`skills.install` and `skills.remove` take no `expected_revision`,** and refuse one.
+- **`approved-skills.json`** has its own `format_version`, 1, and at most 1 MB. If it is broken or newer, it is left alone, and only the skills from folders stop.
 
 **`skills check <folder>`** exits 0 for a good package and 2 for a refused one, one with a newer format included. It exits 1 when the computer couldn't read a file or folder, which says nothing about the package. It needs no daemon and no project, and with `--json` prints [`skill-check-report`](../../../sdk/schemas/skill-check-report.schema.json) or the usual error with the findings in `details`.
 

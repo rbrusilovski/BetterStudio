@@ -1,0 +1,45 @@
+# toolkit/skill-store
+
+A project's skills: installs and removes them, says how each one is, and hands one out for use (roadmap 2B). The format is [decision 0019](../../docs/decisions/0019-skill-package-and-lock.md) and its [format page](../../docs/survey/2B-skill-format/README.md); reading packages is [`skill-package`](../skill-package/README.md).
+
+| For | Call | What you can rely on |
+|---|---|---|
+| Every skill of the project | `Store::look` | Its state, why it can't be used, what it does without. Changes nothing |
+| A skill to use | `Store::open` | The bytes that were just checked, of the skill and of every skill it requires, or a refusal. It is the only way to a skill's text |
+| Installing one that comes with BetterStudio | `Store::install` | Safe to give an agent: it takes an ID, never a folder |
+| Installing one from a folder | `Store::install_approved` | **Only after a person saw what the package may do and said yes.** Never call it from an operation or an MCP tool |
+| Removing one | `Store::remove` | Refused while another skill requires it |
+
+## Where things are
+
+| Path | What |
+|---|---|
+| `betterstudio.lock.json` | In the project, for Git: each skill's exact version and checksum |
+| `.betterstudio/skills/<id>/<checksum>/` | In the project, not in Git: the copy. Beside it `<checksum>.sha256`, the list that names a changed file |
+| `~/.betterstudio/approved-skills.json` | What a person approved on this computer, by checksum |
+
+## What makes a copy trusted
+
+All three, each time it is read: the lock file names its checksum, its files give that checksum, and either this BetterStudio carries that same package or a person approved it here. Where the lock file says a skill came from is never a reason. Until then nothing the package says leaves this crate, only its ID, version and checksum, and the paths of changed files.
+
+**A copy that changed is never repaired silently.** The skill stops and names the files. Installing it again puts the good files back and keeps the changed ones in `.betterstudio/skills/<id>/changed-<uuid>/`. If someone changes a copy and its list so that they agree, the skill still stops. The message can then name the file only if BetterStudio carries the package.
+
+## Stopping halfway
+
+Copies are written first, under names nothing reads, and the lock file is replaced last, in one step. `tests/stops.rs` stops an install and a removal at every step, by killing it and by a full disk: the project then has either the old skills or the new ones, never something between, and the next try works.
+
+- Two changes to one project wait for each other, at most 10 s.
+- If something else, such as Git, changes the lock file during a change, nothing is done and the message says to try again. It is looked at one last time just before it is replaced. A change in the instant between is lost, because no system replaces a file only if it is still the same one.
+- What a stopped change leaves has a name that starts with `.new-`. It is never read, and the next change removes it. Changed copies put aside and the copies of removed skills stay: nothing removes them yet.
+
+## Adding a skill to BetterStudio
+
+`RELEASED` in `src/shelf.rs` lists every released version, each with its files. It is empty until 2C. Never change or take away a released version: projects that use it would lose it.
+
+## Adding a need
+
+A tool's need that `needs()` in `core/src/ops/skills.rs` doesn't know counts as missing, so every skill with it would stop. A test there finds that. Give the need a check that starts no program, because every look at a project's skills makes it.
+
+## Tests
+
+`cargo test -p betterstudio-skill-store --locked`. The feature `test-support` is for tests only: it lets a test stop a change at a step and name a folder of packages that count as released.

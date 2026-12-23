@@ -263,7 +263,8 @@ fn agent_loop_the_tool_list_fits_codex() {
         .filter(|tool| codex_asks_first(tool.annotations.as_ref().unwrap()))
         .map(|tool| tool.name.as_ref())
         .collect();
-    // What docs/setup.md tells people to allow for an unattended fixture run.
-    assert_eq!(asks, BTreeSet::from(["scene_change", "script_change"]));
+    // What docs/setup.md says Codex asks about.
+    let changing = ["scene_change", "script_change", "skills_change"];
+    assert_eq!(asks, BTreeSet::from(changing));
     daemon.stop();
 }
