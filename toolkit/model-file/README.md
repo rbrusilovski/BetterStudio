@@ -19,4 +19,4 @@ cargo run -p betterstudio-model-file --example read-model -- fixtures/glb/awkwar
 
 It can only list what is in the file. Blender's exporter drops some things itself, such as procedural textures and images it couldn't find, before the file exists.
 
-Images are recognised and measured, and damage to the file around the picture is noticed, but the pixels aren't decoded. A picture that reads here can still fail to decode. The limits come from Roblox's documentation for `EditableMesh`, `EditableImage`, `BasePart.Size` and `Instance.Name`, read on 2026-12-23.
+Images are recognised and measured, and damage to the file around the picture is noticed, but the pixels aren't decoded until `Image::pixels` is asked for them, so a picture that reads here can still fail then. The limits come from Roblox's documentation for `EditableMesh`, `EditableImage`, `BasePart.Size` and `Instance.Name`, read on 2026-12-23.

@@ -150,7 +150,7 @@ pub enum Alpha {
 }
 
 /// An image, still in its own file format. Its header and structure were checked, its pixels not,
-/// so a picture that reads here can still fail to decode.
+/// so a picture that reads here can still fail to decode ([`Image::pixels`]).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Image {
     /// Its number in the file, which is what [`LeftOut::index`] gives.

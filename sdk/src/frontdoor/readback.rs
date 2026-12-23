@@ -32,13 +32,17 @@ pub fn what_may_be(operation: &str) -> &'static str {
 /// (with the same `studio_id`, if any) for `sync.write_script`. After a cut-off `studio.run_tests`
 /// what matters is whether a playtest is still going, so it is `studio.probe` of the same
 /// `studio_id`, which lists that Studio's `mode` (decision 0013); named, it waits for Studio to
-/// attach to a daemon that has just started. `None` for any other operation, or a write without a
-/// `path`.
+/// attach to a daemon that has just started. After `asset.import` it is `asset.check` with the same
+/// input, which also settles it (decision 0018 rule 4). `None` for any other operation, or a write
+/// without a `path`.
 pub fn settling_read(operation: &str, input: &Value) -> Option<(&'static str, Value)> {
     let studio_id = input.get("studio_id").and_then(Value::as_str);
     if is_test_run(operation) {
         let probe = studio_id.map_or_else(|| json!({}), |id| json!({ "studio_id": id }));
         return Some(("studio.probe", probe));
+    }
+    if operation == "asset.import" {
+        return Some(("asset.check", input.clone()));
     }
     let path = input.get("path")?.as_str()?;
     match operation {
@@ -76,7 +80,8 @@ pub fn op_run_command(operation: &str, input: &Value) -> String {
 /// What the CLI's exit 4 says to run (decision 0010 rule 20): `studio.read` of the instance's
 /// `studio_id` and `path` for `studio.set_properties`, `sync.check` of the file (`{"paths":
 /// [...]}`; the CLI fills the remembered Studio) for `sync.write_script`, `studio.probe` of the
-/// Studio for `studio.run_tests` (decision 0013), and "read the resource back" for any other.
+/// Studio for `studio.run_tests` (decision 0013), `asset.check` with the same input for
+/// `asset.import`, and "read the resource back" for any other.
 pub fn unknown_outcome_hint(operation: &str, input: &Value) -> String {
     match settling_read(operation, input) {
         Some(("studio.read", mut read)) => {
@@ -90,6 +95,7 @@ pub fn unknown_outcome_hint(operation: &str, input: &Value) -> String {
              in Studio",
             op_run_command("studio.probe", &probe)
         ),
+        Some(("asset.check", check)) => format!("run `{}`", op_run_command("asset.check", &check)),
         Some((read, mut check)) => {
             if let Value::Object(fields) = &mut check {
                 fields.remove("studio_id");
@@ -215,6 +221,17 @@ mod tests {
         assert!(lines[0].starts_with("conflict (values_changed): to see what is there now, run `betterstudio op run studio.read"));
         assert_eq!(lines[1], "  Transparency: baseline 0, live 0.75, sent 0.3");
         assert_eq!(lines[2], "  Anchored: baseline true");
+    }
+
+    #[test]
+    fn a_broken_import_is_settled_by_a_check_of_the_same_input() {
+        let input = json!({ "studio_id": "s", "file": "props/crate.glb", "name": "Crate" });
+        let read = settling_read("asset.import", &input);
+        assert_eq!(read, Some(("asset.check", input.clone())));
+        assert_eq!(
+            unknown_outcome_hint("asset.import", &input),
+            format!("run `betterstudio op run asset.check --input '{input}'`")
+        );
     }
 
     #[test]

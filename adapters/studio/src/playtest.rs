@@ -292,7 +292,7 @@ impl StudioAdapter {
         let studio_id = request.studio_id.as_str();
         check_text("studio_id", studio_id, 256)?;
         self.unless_winding_down(studio_id, async {
-            self.check_tools().await?;
+            self.check_tools(Feature::RunTests).await?;
             let studio = self.listed(studio_id).await?;
             let known = studio.answers && studio.state == InstanceState::Ready;
             if known && !studio.has_fixture_copy_open() {
@@ -325,7 +325,7 @@ impl StudioAdapter {
         held: &Held<'_>,
         studio_id: &str,
     ) -> Result<StudioDetails, OperationError> {
-        self.check_tools().await?;
+        self.check_tools(Feature::RunTests).await?;
         self.check_listed(studio_id).await?;
         let read = self.details_as(Some(held), studio_id).await;
         let place = match (read.value, read.error) {
@@ -338,11 +338,11 @@ impl StudioAdapter {
     }
 
     /// Refuses unless the tools are as built against (0007 rule 5).
-    async fn check_tools(&self) -> Result<(), OperationError> {
+    pub(crate) async fn check_tools(&self, feature: Feature) -> Result<(), OperationError> {
         let contract = self.connection().contract().await;
         let contract = contract.map_err(|e| errors::from_call_error(&e))?;
-        if !contract.allows(Feature::RunTests) {
-            return Err(errors::feature_off(Feature::RunTests, &contract));
+        if !contract.allows(feature) {
+            return Err(errors::feature_off(feature, &contract));
         }
         Ok(())
     }

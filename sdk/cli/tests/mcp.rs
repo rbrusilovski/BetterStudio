@@ -783,8 +783,8 @@ fn mcp_tools_lists_exactly_the_eight_tools_with_honest_hints() {
                 let (_, facts) = description.split_once("For all of them:\n").unwrap();
                 let said: Vec<_> = facts.lines().map(|line| said_of(line, &listed)).collect();
                 assert_eq!(said, facts_of(&family), "{description}");
-                // The stage asks that these two say so themselves.
-                for name in ["rig.inspect", "studio.capture"] {
+                // The stage asks that the last two say so themselves.
+                for name in ["asset.check", "rig.inspect", "studio.capture"] {
                     let undo = ("undo_waypoints".to_string(), name.to_string());
                     assert!(
                         said.iter().any(|(_, facts)| facts.contains(&undo)),

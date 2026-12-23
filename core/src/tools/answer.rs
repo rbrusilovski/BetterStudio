@@ -54,6 +54,12 @@ fn json_bytes<T: Serialize + ?Sized>(value: &T) -> u64 {
     serde_json::to_vec(value).map_or(u64::MAX, |bytes| bytes.len() as u64)
 }
 
+/// Whether a result with this answer and these warnings stays within [`TOOL_ANSWER_BYTES`].
+pub(crate) fn fits<T: Serialize>(answer: &T, warnings: &[Warning]) -> bool {
+    let size = json_bytes(answer).saturating_add(json_bytes(warnings) + ENVELOPE_ROOM);
+    size <= TOOL_ANSWER_BYTES
+}
+
 /// `answer` as `tool`'s output, saved to a file if the result would be over
 /// [`TOOL_ANSWER_BYTES`] with it.
 pub(super) fn give<T: Serialize>(
@@ -62,8 +68,7 @@ pub(super) fn give<T: Serialize>(
     answer: T,
     warnings: &[Warning],
 ) -> Result<ToolOutput<T>, OperationError> {
-    let size = json_bytes(&answer).saturating_add(json_bytes(warnings) + ENVELOPE_ROOM);
-    if size <= TOOL_ANSWER_BYTES {
+    if fits(&answer, warnings) {
         return Ok(ToolOutput {
             answer: Some(answer),
             saved: None,
@@ -81,7 +86,7 @@ pub(super) fn give<T: Serialize>(
 
 /// Saves `bytes` in the project's answers folder. The name comes from the tool and the bytes, so
 /// the same answer is saved once.
-pub(super) fn save(
+pub(crate) fn save(
     project: &Project,
     tool: &str,
     extension: &str,

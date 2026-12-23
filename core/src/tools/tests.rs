@@ -251,8 +251,10 @@ fn a_tool_says_what_it_needs_changes_and_may_use() {
     assert!(output["answer"].is_object() && output["saved"].is_object());
     // An operation that isn't a tool says nothing new.
     for d in Registry::builtin().list() {
-        assert!(d.tool.is_none(), "{}", d.name);
-        assert!(serde_json::to_value(&d).unwrap().get("tool").is_none());
+        let is_tool = d.name.as_str().starts_with("asset.");
+        assert_eq!(d.tool.is_some(), is_tool, "{}", d.name);
+        let listed = serde_json::to_value(&d).unwrap();
+        assert_eq!(listed.get("tool").is_some(), is_tool);
     }
 }
 

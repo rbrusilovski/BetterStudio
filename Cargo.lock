@@ -79,8 +79,10 @@ version = "0.0.0"
 dependencies = [
  "base64",
  "betterstudio-adapter-studio",
+ "betterstudio-model-file",
  "betterstudio-protocol",
  "betterstudio-toolkit",
+ "image",
  "mlua",
  "rmcp",
  "schemars",
@@ -118,10 +120,12 @@ dependencies = [
  "betterstudio-adapter-filesystem",
  "betterstudio-adapter-studio",
  "betterstudio-core",
+ "betterstudio-model-file",
  "betterstudio-protocol",
  "betterstudio-sdk",
  "betterstudio-toolkit",
  "betterstudio-verification",
+ "mlua",
  "rusqlite",
  "schemars",
  "serde",
@@ -154,6 +158,7 @@ name = "betterstudio-model-file"
 version = "0.0.0"
 dependencies = [
  "betterstudio-protocol",
+ "image",
  "serde",
  "serde_json",
  "tempfile",
