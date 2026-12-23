@@ -688,6 +688,25 @@ fn an_answer_says_what_it_leaves_out() {
     assert!(why("Child").contains("\"Falling\""), "{}", why("Child"));
 }
 
+/// What is kept in a clean copy is a list, and a later Blender may place objects by something new.
+#[test]
+fn a_file_from_a_blender_that_isnt_known_yet_gives_a_warning() {
+    let fake = Fake::new();
+    fake.set("version", "Blender 9.1.0\n\tbuild hash: aaaa\n");
+    let world = World::new(Some(&fake.program()));
+    let mut made = Made::new();
+    for (header, warnings) in [("BLENDER17-01v0503", 0), ("BLENDER17-01v0900", 1)] {
+        made.header = header.into();
+        world.write("a.blend", made.file());
+        let result = world.run(json!({ "file": "a.blend" }));
+        assert_eq!(result.status, Status::Succeeded, "{result:?}");
+        assert_eq!(result.warnings.len(), warnings, "{:?}", result.warnings);
+    }
+    let result = world.run(json!({ "file": "a.blend" }));
+    let warned = &result.warnings[0].message;
+    assert!(warned.contains("saved by Blender 9.0"), "{warned}");
+}
+
 #[test]
 fn only_the_persons_blender_runs() {
     // None at all: it says what is missing and what to do.

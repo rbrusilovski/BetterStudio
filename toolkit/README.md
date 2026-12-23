@@ -36,12 +36,14 @@ betterstudio tool run mesh.inspect --input '{"file":"assets/crate.blend"}' --jso
 What it doesn't do:
 
 - **Rigs, animation and what modifiers make.** Meshes are described as they are before modifiers. Copies made by collection instances aren't looked into. An object's `not_inspected` says what is left out of it.
-- **Say for certain where everything is.** An object is where Blender shows it on the frame the file was saved at, hidden or not. If its place depends on something the clean copy below doesn't have (a physics simulation, a script, NLA tracks, a curve, the shape a modifier makes, some constraints), `not_inspected` says so, also for whatever follows that object.
+- **Say for certain where everything is.** An object is where Blender shows it on the frame the file was saved at, hidden or not. If its place depends on something the clean copy below doesn't have (a physics simulation, a script, NLA tracks, a curve, a bone that bends, the shape a modifier makes, a custom property, some constraints), `not_inspected` says so, also for whatever follows that object.
 - **Open pictures.** It checks only that a picture's file is there, and only for the pictures in the image and environment nodes of the materials on the inspected objects, in node groups too. Pictures anywhere else, such as in a Displace modifier's texture, a brush or the world, aren't checked. A picture outside the project is reported as `outside_project`, and nothing looks at whether it exists.
 - **Follow links out of the project.** A file that links to another `.blend` outside the project folder, or on a network share, is refused before that file is touched (`path_outside_project`). A linked file that isn't there gives a warning that names it. One that can't be read is refused by name.
 - **Read every old file.** One saved on a big-endian computer or by a 32-bit Blender is refused with what to do. Collections (groups) from before Blender 2.80 are left out.
 
-**Blender never opens the file, only a clean copy.** Just opening a `.blend` can make Blender write and delete whole folders that a simulation in it names, and read files anywhere, with scripts turned off too. So `blend` reads the file in Rust and writes a copy into the run's private folder. It holds only what is on a short list (`KEPT` in `src/blend/clean.rs`): the points, edges, faces and UV maps of meshes, and what places an object, such as its parent, bones, constraints and animation curves. There is no path in it except to the other clean copies, and no script, simulation, cache, modifier, picture, font or sound. A driver's formula stays only if it is plain arithmetic. What a later Blender adds isn't on the list, so it isn't in the copy either. Every link between the parts that are kept is checked, and a file that doesn't hold together is refused. Materials and pictures are read by `blend` as well.
+**Blender never opens the file, only a clean copy.** Just opening a `.blend` can make Blender write and delete whole folders that a simulation in it names, and read files anywhere, with scripts turned off too. So `blend` reads the file in Rust and writes a copy into the run's private folder. It holds only the fields on a list (`KEPT` in `src/blend/clean.rs`), and zeros for the rest: the points, edges, faces and UV maps of meshes, and what places an object, such as its parent, bones, constraints and animation curves. There is no path in it except to the other clean copies, and no script, simulation, cache, modifier, picture, font or sound. A driver's formula stays only if it is plain arithmetic. Every link between the parts that are kept is checked, and so is every number that chooses between things. A file in which one doesn't fit is refused. Materials and pictures are read by `blend` as well.
+
+What a later Blender adds isn't on the list, so it isn't in the copy either. A file saved by one newer than the list was checked against (`NEWEST_KNOWN`, now 5.3) gives a warning.
 
 Blender also starts with its factory settings and with scripts turned off. The file itself is never changed. Names and other text in it are data.
 
@@ -129,7 +131,7 @@ What the tool must do itself:
 - **Name the ending truthfully.** Something lost halfway, such as Studio closing, isn't a refusal: give `internal` or `not_connected`.
 - **Read at most `file_bytes`** of a file: it can grow after the check.
 - **Treat text in files as data.** It can go in an answer, not in an instruction.
-- **Never give Blender a `.blend` as it is.** Use `blend::Blend::write_clean`, as `core/src/tools/blend_files.rs` does, which also checks the files it links to. A tool that needs a part that isn't on the list adds that part to it, and says why it is harmless.
+- **Never give Blender a `.blend` as it is.** Use `blend::Blend::write_clean`, as `core/src/tools/blend_files.rs` does, which also checks the files it links to. A tool that needs a part that isn't on the list adds that part to it, and says why it is harmless. Try it in a real Blender with wild numbers and wrong links: it crashes on some without a word.
 
 ## What stopping a program promises
 
