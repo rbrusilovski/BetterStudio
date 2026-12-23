@@ -247,7 +247,7 @@ fn the_pages_command_finds_a_file_by_its_number() {
     assert!(made.success());
     let listed = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command"])
-        .arg(page_command("$paths = ", "$paths[3 - 1]", "$paths"))
+        .arg(page_command("function Files(", "$paths[3 - 1]", "$paths"))
         .current_dir(copy.path())
         .output()
         .unwrap();

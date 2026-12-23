@@ -114,7 +114,8 @@ Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-packag
   And in PowerShell on Windows:
 
   ```powershell
-  $paths = [string[]](Get-ChildItem -Recurse -Force -Name | Where-Object { $it = Get-Item -LiteralPath $_ -Force; !$it.PSIsContainer -or $it.LinkType } | ForEach-Object { $_.Replace('\', '/') })
+  function Files($in) { Get-ChildItem -LiteralPath ".\$in" -Force | ForEach-Object { if ($_.PSIsContainer -and !$_.LinkType) { Files "$in$($_.Name)/" } else { "$in$($_.Name)" } } }
+  $paths = [string[]](Files '')
   [Array]::Sort($paths, [StringComparer]::Ordinal)
   $paths[3 - 1]
   ```
