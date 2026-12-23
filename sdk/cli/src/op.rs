@@ -1,5 +1,6 @@
 //! `betterstudio op list|describe|run` (decision 0008 rules 3–5): every registered operation,
-//! reachable from the CLI, read-only unless `--write`.
+//! reachable from the CLI, read-only unless `--write`. `betterstudio tool list|describe|run` (spec
+//! §13.3) are the same three for the operations that are tools, and never change anything.
 //!
 //! `daemon.*` operations need no project: they go over a control connection, which may run only
 //! `daemon.*` operations (decision 0006 rules 4 and 8). A control connection may always send
@@ -14,17 +15,18 @@ use std::io::Read;
 
 use betterstudio_protocol::channel::is_control_operation;
 use betterstudio_protocol::{
-    AccessLevel, ErrorCode, OperationDescriptor, OperationList, SideEffects, Status,
+    AccessLevel, ErrorCode, OperationDescriptor, OperationList, SideEffects, Status, ToolFact,
+    ToolLimits,
 };
 use betterstudio_sdk::client::{Client, ControlClient, RawResult};
 use betterstudio_sdk::frontdoor::studio::{self, Filled};
 use betterstudio_sdk::frontdoor::{
     FrontDoorError, Invocation, exit, open_control, open_session, project_folder, read_timeout,
-    summarize,
+    summarize, summarize_for,
 };
 use serde_json::{Value, json};
 
-use crate::args::{DescribeArgs, RunArgs};
+use crate::args::{DescribeArgs, RunArgs, ToolRunArgs};
 use crate::daemon::address;
 use crate::output::{Output, client_name};
 
@@ -142,8 +144,68 @@ pub async fn list(out: Output) -> u8 {
     exit::SUCCESS
 }
 
+/// `betterstudio tool list`: with `--json`, the daemon's operation list with only the tools in it.
+pub async fn list_tools(out: Output) -> u8 {
+    let list = match control().await {
+        Ok(mut control) => list_operations(&mut control).await,
+        Err(err) => Err(err),
+    };
+    let mut list = match list {
+        Ok(list) => list,
+        Err(err) => return out.fail(&err),
+    };
+    list.operations.retain(|d| d.tool.is_some());
+    if out.json {
+        out.json(&list);
+        return exit::SUCCESS;
+    }
+    if list.operations.is_empty() {
+        out.human("The daemon has no tools.");
+        return exit::SUCCESS;
+    }
+    let mut text = String::new();
+    for d in &list.operations {
+        let needs = d.tool.as_ref().map(|t| names(&t.needs)).unwrap_or_default();
+        text.push_str(&format!(
+            "  {} v{}  [needs: {needs}]  {}\n",
+            d.name.as_str(),
+            d.version.get(),
+            d.description
+        ));
+    }
+    text.push_str("\nRun `betterstudio tool describe <name>` for one tool's limits and schemas.");
+    out.human(&text);
+    exit::SUCCESS
+}
+
+/// The names of what a tool needs or changes, or `nothing`.
+fn names(facts: &[ToolFact]) -> String {
+    if facts.is_empty() {
+        return "nothing".into();
+    }
+    let names: Vec<&str> = facts.iter().map(|fact| fact.name.as_str()).collect();
+    names.join(", ")
+}
+
+/// The refusal of a `tool` command for an operation that isn't one.
+fn not_a_tool(name: &str) -> FrontDoorError {
+    FrontDoorError::invalid(format!(
+        "{name} is an operation but not a tool: use `betterstudio op` for it, or see `betterstudio \
+         tool list`"
+    ))
+}
+
 /// `betterstudio op describe <name>`.
 pub async fn describe(out: Output, args: DescribeArgs) -> u8 {
+    describe_one(out, args, false).await
+}
+
+/// `betterstudio tool describe <name>`.
+pub async fn describe_tool(out: Output, args: DescribeArgs) -> u8 {
+    describe_one(out, args, true).await
+}
+
+async fn describe_one(out: Output, args: DescribeArgs, only_tools: bool) -> u8 {
     let list = match control().await {
         Ok(mut control) => list_operations(&mut control).await,
         Err(err) => Err(err),
@@ -152,11 +214,16 @@ pub async fn describe(out: Output, args: DescribeArgs) -> u8 {
         Ok(list) => list,
         Err(err) => return out.fail(&err),
     };
+    let (kind, command) = if only_tools {
+        ("tool", "tool")
+    } else {
+        ("operation", "op")
+    };
     let Some(descriptor) = find(&list, &args.name, args.version) else {
         let err = FrontDoorError {
             code: ErrorCode::UnknownOperation,
             message: format!(
-                "the daemon offers no operation {}{}; run `betterstudio op list`",
+                "the daemon offers no {kind} {}{}; run `betterstudio {command} list`",
                 args.name,
                 args.version
                     .map(|v| format!(" version {v}"))
@@ -167,6 +234,9 @@ pub async fn describe(out: Output, args: DescribeArgs) -> u8 {
         };
         return out.fail(&err);
     };
+    if only_tools && descriptor.tool.is_none() {
+        return out.fail(&not_a_tool(&args.name));
+    }
     if out.json {
         out.json(descriptor);
         return exit::SUCCESS;
@@ -181,7 +251,7 @@ pub fn describe_text(d: &OperationDescriptor) -> String {
     let pretty = |v: &Value| serde_json::to_string_pretty(v).unwrap_or_default();
     format!(
         "{} v{}\n{}\n\nside effects: {}{}\naccess needed: {}\nneeds a person's approval: {}\n\
-         duration: {}{}\ncost: {}\nneeds Studio open: {}\n\ninput schema:\n{}\n\noutput schema:\n{}",
+         duration: {}{}\ncost: {}\nneeds Studio open: {}\n{}\ninput schema:\n{}\n\noutput schema:\n{}",
         d.name.as_str(),
         d.version.get(),
         d.description,
@@ -203,8 +273,39 @@ pub fn describe_text(d: &OperationDescriptor) -> String {
         deadline_text(d),
         d.cost,
         if d.needs_editor { "yes" } else { "no" },
+        tool_text(d),
         pretty(&d.input_schema),
         pretty(&d.output_schema),
+    )
+}
+
+/// What a tool adds to [`describe_text`]: what it needs and can leave behind, and its limits.
+/// Empty for any other operation.
+pub fn tool_text(d: &OperationDescriptor) -> String {
+    let Some(tool) = &d.tool else {
+        return String::new();
+    };
+    let each = |facts: &[ToolFact]| {
+        if facts.is_empty() {
+            return " nothing".to_string();
+        }
+        let lines = facts.iter();
+        let lines = lines.map(|fact| format!("\n    {}: {}", fact.name, fact.description));
+        lines.collect::<String>()
+    };
+    let ToolLimits {
+        time_seconds,
+        file_bytes,
+        answer_bytes,
+    } = tool.limits;
+    let files = file_bytes
+        .map(|bytes| format!("; files up to {bytes} bytes"))
+        .unwrap_or_default();
+    format!(
+        "  needs:{}\n  can leave behind:{}\n  limits: works for at most {time_seconds} s{files}; \
+         answers up to {answer_bytes} bytes, bigger ones are saved to a file\n",
+        each(&tool.needs),
+        each(&tool.changes),
     )
 }
 
@@ -246,13 +347,31 @@ fn read_input(given: Option<&str>) -> Result<Value, FrontDoorError> {
 
 /// `betterstudio op run <name>`.
 pub async fn run(out: Output, args: RunArgs) -> u8 {
-    match run_inner(out, args).await {
+    match run_inner(out, args, false).await {
         Ok(code) => code,
         Err(err) => out.fail(&err),
     }
 }
 
-async fn run_inner(out: Output, args: RunArgs) -> Result<u8, FrontDoorError> {
+/// `betterstudio tool run <name>`: `op run` in a read-only session, for a tool.
+pub async fn run_tool(out: Output, args: ToolRunArgs) -> u8 {
+    let args = RunArgs {
+        name: args.name,
+        version: args.version,
+        input: args.input,
+        dry_run: args.dry_run,
+        expected_revision: None,
+        idempotency_key: None,
+        write: false,
+        project: args.project,
+    };
+    match run_inner(out, args, true).await {
+        Ok(code) => code,
+        Err(err) => out.fail(&err),
+    }
+}
+
+async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, FrontDoorError> {
     let input = read_input(args.input.as_deref())?;
     // Without --version, the newest version the daemon lists (decision 0010 rule 8, Rik's call
     // 2026-12-17), as `op describe` does; 1 only until the list says otherwise.
@@ -261,7 +380,7 @@ async fn run_inner(out: Output, args: RunArgs) -> Result<u8, FrontDoorError> {
         .with_idempotency_key(args.idempotency_key.as_deref())?;
     invocation.dry_run = args.dry_run;
 
-    if is_control_operation(&args.name) {
+    if !only_tools && is_control_operation(&args.name) {
         return run_daemon_operation(out, &mut invocation, args.version).await;
     }
 
@@ -281,6 +400,9 @@ async fn run_inner(out: Output, args: RunArgs) -> Result<u8, FrontDoorError> {
     let list = list_in_session(&mut client).await?;
     let descriptor = find(&list, &args.name, args.version).cloned();
     if let Some(d) = &descriptor {
+        if only_tools && d.tool.is_none() {
+            return Err(not_a_tool(&args.name));
+        }
         invocation.version = d.version;
     }
     // Only a listed operation that isn't read_only, in a session that may change things, can
@@ -316,7 +438,7 @@ async fn run_inner(out: Output, args: RunArgs) -> Result<u8, FrontDoorError> {
         })?;
     let hint = matches!(filled, Filled::FromChoice(_))
         && raw.result.errors.first().is_some_and(studio::is_gone);
-    print_result(out, &raw, Some(granted), hint);
+    print_result(out, &raw, Some(granted), hint, descriptor.as_ref());
     Ok(exit::exit_code(&raw.result))
 }
 
@@ -362,13 +484,19 @@ async fn run_daemon_operation(
         .call_raw_within(&request, read_timeout(found))
         .await
         .map_err(|err| FrontDoorError::client(&err))?;
-    print_result(out, &raw, None, false);
+    print_result(out, &raw, None, false, found);
     Ok(exit::exit_code(&raw.result))
 }
 
 /// Prints a result: with `--json`, the envelope exactly as the daemon sent it; otherwise the
 /// session's access and the summary.
-fn print_result(out: Output, raw: &RawResult, granted: Option<AccessLevel>, choose_again: bool) {
+fn print_result(
+    out: Output,
+    raw: &RawResult,
+    granted: Option<AccessLevel>,
+    choose_again: bool,
+    descriptor: Option<&OperationDescriptor>,
+) {
     if choose_again {
         out.note(studio::CHOOSE_AGAIN);
     }
@@ -383,6 +511,6 @@ fn print_result(out: Output, raw: &RawResult, granted: Option<AccessLevel>, choo
             AccessLevel::ReadWrite => "session: read_write\n",
         });
     }
-    text.push_str(&summarize(&raw.result));
+    text.push_str(&summarize_for(&raw.result, descriptor));
     out.human(&text);
 }

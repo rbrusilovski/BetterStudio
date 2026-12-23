@@ -61,3 +61,12 @@ required-features = ["test-support"]
 test = false
 bench = false
 doc = false
+
+# Test-only, as the fake above: the toolkit's stubborn program, for a real daemon's `test.tool`.
+[[bin]]
+name = "betterstudio-cli-stubborn"
+path = "../../toolkit/tests/support/stubborn.rs"
+required-features = ["test-support"]
+test = false
+bench = false
+doc = false

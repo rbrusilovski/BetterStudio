@@ -51,6 +51,17 @@
       "description": "What running it can change.",
       "$ref": "#/$defs/SideEffects"
     },
+    "tool": {
+      "description": "Given exactly when the operation is a tool: one that `betterstudio tool` and the MCP\nserver's `tools` run.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolFacts"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "version": {
       "description": "The version of its input and output.",
       "$ref": "#/$defs/OperationVersion"
@@ -147,6 +158,84 @@
           "type": "string",
           "const": "irreversible"
         }
+      ]
+    },
+    "ToolFact": {
+      "description": "One thing a tool needs or changes.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "description": "What it means for this tool, for people.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its name in snake_case, for programs to compare. New names can be added, so a reader must\ntreat one it doesn't know as something it can't provide or allow.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ]
+    },
+    "ToolFacts": {
+      "description": "What a tool says about itself beyond what every operation says (spec §13.3, §19): enough to\ndecide, before running it, whether it can run here and whether it may.",
+      "type": "object",
+      "properties": {
+        "changes": {
+          "description": "What a run can leave behind besides its answer, such as `saved_answers`. Whatever isn't\nlisted here stays as it was.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolFact"
+          }
+        },
+        "limits": {
+          "description": "How far a run may go.",
+          "$ref": "#/$defs/ToolLimits"
+        },
+        "needs": {
+          "description": "What has to be there for it to run, such as `studio`. Empty when it needs nothing beyond\nBetterStudio.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolFact"
+          }
+        }
+      },
+      "required": [
+        "needs",
+        "changes",
+        "limits"
+      ]
+    },
+    "ToolLimits": {
+      "description": "How far a tool's run may go.",
+      "type": "object",
+      "properties": {
+        "answer_bytes": {
+          "description": "The largest result envelope it gives, in bytes of JSON. A bigger answer is saved to a file\nin the project instead.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "file_bytes": {
+          "description": "The largest file it reads, in bytes. Left out when it reads none.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "time_seconds": {
+          "description": "The longest a run may work, in seconds. Whatever it started is then stopped and gone\nwithin 5 seconds.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "time_seconds",
+        "answer_bytes"
       ]
     }
   }

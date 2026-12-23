@@ -305,10 +305,11 @@ fn check_file(
         .expect("a tool that reads files gives file_bytes");
     let scoped = ctx.resolve_path(path).map_err(|mut err| {
         err.message = format!("`{field}`: {}", err.message);
-        if let Some(Value::Object(details)) = &mut err.details {
-            details.insert("field".into(), json!(field));
-        } else {
-            err.details = Some(json!({ "field": field }));
+        let details = err.details.get_or_insert_with(|| json!({}));
+        details["field"] = json!(field);
+        // The session's scope is the one thing that refuses a path without a reason of its own.
+        if err.code == ErrorCode::PermissionDenied && details.get("reason").is_none() {
+            details["reason"] = json!("outside_scope");
         }
         err
     })?;

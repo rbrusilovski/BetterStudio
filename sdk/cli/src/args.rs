@@ -40,6 +40,9 @@ Read-only commands (they change nothing and never start the daemon):
   op list                List every operation the daemon offers
   op describe <name>     Show one operation and its input and output schemas
   op run <name>          Run an operation in a read-only session
+  tool list              List the tools: operations that inspect meshes, rigs and scenes
+  tool describe <name>   Show one tool: what it takes, returns, needs, changes and its limits
+  tool run <name>        Run a tool; a very big answer is saved in .betterstudio/answers/
 
 Commands that change something:
   connect                Set up a game folder (only with --init or your yes), start the
@@ -96,6 +99,9 @@ pub enum Command {
     /// Operations the daemon offers.
     #[command(subcommand)]
     Op(OpCommand),
+    /// Tools: operations that do production work, such as inspecting a mesh.
+    #[command(subcommand)]
+    Tool(ToolCommand),
     /// [changes something] Serve BetterStudio's operations to an MCP client over stdin and
     /// stdout, for the client to start as a child process. Starts the daemon if needed and holds
     /// one session, read-write unless --read-only, so its client can change Studio. --json does
@@ -326,6 +332,40 @@ pub struct RunArgs {
     /// it, nothing can change.
     #[arg(long)]
     pub write: bool,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+}
+
+/// `tool` subcommands (spec §13.3).
+#[derive(Debug, Subcommand)]
+pub enum ToolCommand {
+    /// [read-only] List every tool the daemon offers.
+    List,
+    /// [read-only] Show one tool: what it does, its version, what it needs and can leave behind,
+    /// its time and size limits, and its input and output schemas.
+    Describe(DescribeArgs),
+    /// [read-only] Run one tool, in a read-only session. It ends by its time limit, and leaves no
+    /// program running. An answer over 32 KB is saved in the project's .betterstudio/answers/, and
+    /// the result says where.
+    Run(ToolRunArgs),
+}
+
+/// `tool run`'s arguments.
+#[derive(Debug, Args)]
+pub struct ToolRunArgs {
+    /// The tool's name, such as mesh.inspect.
+    pub name: String,
+    /// Which version (default: the newest the daemon offers).
+    #[arg(long, value_name = "N")]
+    pub version: Option<u32>,
+    /// The input: a JSON object, `@file` to read one from a file, or `@-` for stdin
+    /// (default: {}). A studio_id left out is filled from .betterstudio/studio.json when the tool
+    /// requires one.
+    #[arg(long, value_name = "JSON|@FILE")]
+    pub input: Option<String>,
+    /// Only check the input and its files, and run nothing.
+    #[arg(long)]
+    pub dry_run: bool,
     #[command(flatten)]
     pub project: ProjectArgs,
 }
