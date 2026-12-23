@@ -13,10 +13,12 @@ zune-jpeg.workspace = true
 # Unpack `.blend` files.
 flate2.workspace = true
 ruzstd.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 # The private folder each Blender run gets, which goes when the run ends.
 tempfile.workspace = true
+# What an inspected rig is read from and described as (`rig`).
+schemars.workspace = true
+serde.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # Signals to a whole process group, without `unsafe`.

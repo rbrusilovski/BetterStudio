@@ -219,6 +219,7 @@ dependencies = [
  "libc",
  "rustix",
  "ruzstd",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",

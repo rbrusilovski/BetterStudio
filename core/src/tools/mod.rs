@@ -32,6 +32,7 @@ pub mod mesh_inspect;
 pub mod mesh_report;
 mod reader;
 mod reuse;
+pub mod rig_inspect;
 pub mod studio_capture;
 #[cfg(feature = "test-support")]
 pub mod test_tool;
@@ -89,6 +90,9 @@ const MOST_STUCK: usize = 4;
 
 /// The name, in [`ToolInfo::needs`], of an open Roblox Studio.
 pub const STUDIO: &str = "studio";
+
+/// The longest a `studio_id` may be, in bytes. Studio's are 36.
+const STUDIO_ID_BYTES: usize = 256;
 
 /// The name, in [`ToolFacts::changes`], of the answers saved because they are too big. Every tool
 /// has it.
@@ -494,6 +498,16 @@ pub struct ProgramOutput {
 /// the sentence, such as "must be 1 to 10".
 pub fn bad_value(field: &str, problem: &str) -> OperationError {
     refuse_field(field, "bad_value", &format!(" {problem}"))
+}
+
+/// Refuses a text no Studio can be asked with: empty, longer than `most` bytes, or with control
+/// characters.
+fn check_text(field: &str, text: &str, most: usize) -> Result<(), OperationError> {
+    if text.is_empty() || text.len() > most || text.chars().any(char::is_control) {
+        let problem = format!("must be 1 to {most} bytes with no control characters");
+        return Err(bad_value(field, &problem));
+    }
+    Ok(())
 }
 
 fn refuse_field(field: &str, reason: &str, problem: &str) -> OperationError {

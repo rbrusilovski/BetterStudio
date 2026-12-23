@@ -11,10 +11,7 @@ use betterstudio_toolkit::picture::{self, Unusable};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::{STUDIO, SavedFile, Tool, ToolInfo, ToolRun, bad_value};
-
-/// The longest a `studio_id` may be, in bytes. Studio's are 36.
-const STUDIO_ID_BYTES: usize = 256;
+use super::{STUDIO, STUDIO_ID_BYTES, SavedFile, Tool, ToolInfo, ToolRun, bad_value, check_text};
 
 /// How much the picture's shape may differ from the 3D view's before the answer says so.
 const SAME_SHAPE: f64 = 0.05;
@@ -113,12 +110,7 @@ impl Tool for StudioCapture {
     }
 
     fn check(&self, input: &CaptureRequest) -> Result<(), OperationError> {
-        let id = &input.studio_id;
-        if id.is_empty() || id.len() > STUDIO_ID_BYTES || id.chars().any(char::is_control) {
-            let problem =
-                format!("must be 1 to {STUDIO_ID_BYTES} bytes with no control characters");
-            return Err(bad_value("studio_id", &problem));
-        }
+        check_text("studio_id", &input.studio_id, STUDIO_ID_BYTES)?;
         match input.camera.as_ref().and_then(|camera| camera.problem()) {
             Some((field, problem)) => Err(bad_value(field, &problem)),
             None => Ok(()),

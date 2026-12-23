@@ -213,6 +213,14 @@ impl Harness {
             ));
     }
 
+    /// Has every server that the adapter stops from now on run for `time` more, as one that is slow
+    /// to exit does (`test_support::linger`).
+    pub fn linger(&self, time: Duration) {
+        use betterstudio_adapter_studio::test_support::{connection, linger};
+        let adapter = self.dispatcher.state().studio().adapter();
+        linger(connection(adapter), time);
+    }
+
     /// A person's edit in Studio, made in the fake's world file (needs `world`): stops the
     /// running fake first ([`Harness::kill_server`]), so it can't save over the edit, then applies
     /// `edit` to the file's `world`, each path's list of `{class, unique_id, properties}`. The

@@ -582,6 +582,55 @@ pub fn with_camera_maybe_moved(mut error: OperationError) -> OperationError {
     error
 }
 
+/// Nothing is at the path a tool was given (`rig.inspect`).
+pub fn no_instance(studio_id: &str, path: &str) -> OperationError {
+    error(
+        ErrorCode::InvalidRequest,
+        "`path` names nothing in the open place. A path starts with a service, such as Workspace, and spells every name as Studio shows it.",
+        json!({ "field": "path", "reason": "not_found", "studio_id": studio_id, "path": path }),
+        false,
+    )
+}
+
+/// `rig.inspect` of something that holds more than it reads.
+pub fn rig_too_large(studio_id: &str, path: &str, instances: usize, most: usize) -> OperationError {
+    error(
+        ErrorCode::InvalidRequest,
+        format!(
+            "`path` names something that holds {instances} instances, and rig.inspect reads at most {most}. Name the rig itself."
+        ),
+        json!({
+            "field": "path",
+            "reason": "too_large",
+            "studio_id": studio_id,
+            "path": path,
+            "instances": instances,
+            "limit_instances": most,
+        }),
+        false,
+    )
+}
+
+/// `rig.inspect` of something whose list or answer would take too much.
+pub fn rig_too_long(studio_id: &str, path: &str) -> OperationError {
+    error(
+        ErrorCode::InvalidRequest,
+        "The answer would be too long: what `path` names is nested very deep, has very long names, or has thousands of welds that work against its joints. Name a smaller part of it.",
+        json!({ "field": "path", "reason": "too_long", "studio_id": studio_id, "path": path }),
+        false,
+    )
+}
+
+/// The inspection was asked to stop. Its caller knows why, and says that instead.
+pub fn inspect_stopped(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::Cancelled,
+        "The inspection was stopped before it had an answer.",
+        json!({ "reason": "inspect_stopped", "studio_id": studio_id }),
+        false,
+    )
+}
+
 /// A feature the contract check turned off (0007 rule 5).
 pub fn feature_off(feature: Feature, report: &ContractReport) -> OperationError {
     let tools: Vec<Value> = report

@@ -1,0 +1,27 @@
+{
+  "fixture": "test-rigs/1",
+  "about": "The folder the rigs are in: not a rig, but it holds them.",
+  "path": "Workspace.BetterStudioTestRigs",
+  "is_rig": false,
+  "reason": "holds_rigs",
+  "holds": [
+    "Läufer One",
+    "クレーン v1.2",
+    "Broken.missing_part",
+    "Broken.joined_to_itself",
+    "Broken.part_outside",
+    "Broken.disabled",
+    "Broken.duplicate_joint",
+    "Broken.two_parents",
+    "Broken.loop",
+    "Broken.welded_together",
+    "Broken.both_anchored",
+    "Broken.same_name",
+    "Broken.not_connected",
+    "Broken.bone_misplaced",
+    "Broken.wrong_parts",
+    "Broken.root_has_parent",
+    "Broken.missing_joint",
+    "Broken.wrong_rig_type"
+  ]
+}
