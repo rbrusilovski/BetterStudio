@@ -136,7 +136,8 @@ fn landed(result: &OperationResult) -> Revision {
 
 /// [`landed`], but the edit's evidence may not have been saved, which leaves it `synced`: on a slow
 /// disk a use of `evidence.db` can wait over 2 s for its turn, and the change still stands
-/// (decision 0012 rules 7 and 8). For the storm, which is about lost and overwritten edits.
+/// (decision 0012 rules 7 and 8). For tests that aren't about evidence and that check in Studio that
+/// every edit landed.
 fn landed_maybe_unsaved(result: &OperationResult) -> Revision {
     if warned(result, "The evidence for this change couldn't be saved").is_empty() {
         return landed(result);
@@ -331,7 +332,9 @@ fn reads_dont_wait_for_an_edit() {
 }
 
 /// Rule 4: first come, first served. Four edits arrive while the first runs, to properties of
-/// their own, so all land; the revisions they leave are in the order they came.
+/// their own, so all land; the revisions they leave are in the order they came. Five edits queue for
+/// the evidence store, so on a slow disk one may not be saved in time; Studio is read at the end to
+/// show that each landed all the same.
 #[test]
 fn edits_run_in_the_order_they_came() {
     let h = first_edit_held();
@@ -355,10 +358,22 @@ fn edits_run_in_the_order_they_came() {
         logged(&h, TEMPLATE, 1);
         h.log.cue();
         let results = edits.into_iter().map(|e| e.join().unwrap());
-        results.map(|r| number(&json!(landed(&r)))).collect()
+        results
+            .map(|r| number(&json!(landed_maybe_unsaved(&r))))
+            .collect()
     });
     assert!(numbers.is_sorted(), "{numbers:?}");
     one_at_a_time(&h, 5);
+    let now = &agents[0].read_output()["properties"];
+    for (property, value) in [
+        ("Transparency", json!(0.5)),
+        ("Reflectance", json!(0.5)),
+        ("Size", json!("4.0, 1.0, 2.0")),
+        ("MaterialVariant", json!("Rust")),
+        ("Color", json!("0.0, 0.0, 1.0")),
+    ] {
+        assert_eq!(now[property], value, "{property}");
+    }
     h.finish();
 }
 

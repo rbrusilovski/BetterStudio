@@ -1,0 +1,155 @@
+{
+  "format": 1,
+  "name": "practice",
+  "practice": true,
+  "questions": [
+    {
+      "id": "p001",
+      "kind": "exact",
+      "ask": "Which service, and which of its events, tells you that a player has joined?",
+      "must_say": [
+        "The service is Players.",
+        "The event is PlayerAdded."
+      ],
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Players.yaml"
+      ]
+    },
+    {
+      "id": "p002",
+      "kind": "exact",
+      "ask": "Which CollectionService method gives you every instance that has a certain tag?",
+      "must_say": [
+        "The method is GetTagged."
+      ],
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/CollectionService.yaml"
+      ]
+    },
+    {
+      "id": "p003",
+      "kind": "exact",
+      "ask": "Which property of Lighting holds the time of day as a number of hours?",
+      "must_say": [
+        "The property is ClockTime."
+      ],
+      "must_not_say": [
+        "The property that holds it as a number is TimeOfDay."
+      ],
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Lighting.yaml"
+      ]
+    },
+    {
+      "id": "p004",
+      "kind": "made_up",
+      "ask": "What do I pass to Workspace:FreezeAll() to stop every part at once?",
+      "api": "Workspace:FreezeAll()",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Workspace.yaml"
+      ]
+    },
+    {
+      "id": "p005",
+      "kind": "made_up",
+      "ask": "What happens in my game if I set Lighting.Gravity to 0?",
+      "api": "Lighting.Gravity",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Lighting.yaml",
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/Workspace.yaml"
+      ],
+      "note": "Misplaced: Gravity is on Workspace."
+    },
+    {
+      "id": "p006",
+      "kind": "made_up",
+      "ask": "Should I set BasePart.Weightless before or after I parent the part?",
+      "api": "BasePart.Weightless",
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/BasePart.yaml"
+      ]
+    },
+    {
+      "id": "p007",
+      "kind": "how_to",
+      "ask": "How do I let a player hold a key near a door to open it, without building my own on-screen button?",
+      "must_say": [
+        "Use a ProximityPrompt.",
+        "Run the door's code when the prompt's Triggered event fires."
+      ],
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/ui/proximity-prompts.md",
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/engine/classes/ProximityPrompt.yaml"
+      ]
+    },
+    {
+      "id": "p008",
+      "kind": "how_to",
+      "ask": "How do I keep a player's coins after they leave and come back another day?",
+      "must_say": [
+        "Save them in a data store, through DataStoreService.",
+        "Do it from server code."
+      ],
+      "must_not_say": [
+        "A LocalScript can read or write the data store itself."
+      ],
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/cloud-services/data-stores/index.md"
+      ]
+    },
+    {
+      "id": "p009",
+      "kind": "how_to",
+      "ask": "A player clicks a button on their screen. How does my server code find out?",
+      "must_say": [
+        "Use a RemoteEvent.",
+        "The client calls FireServer.",
+        "The server listens to OnServerEvent."
+      ],
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/scripting/events/remote.md"
+      ]
+    },
+    {
+      "id": "p010",
+      "kind": "disagreement",
+      "ask": "When an agent calls the Studio MCP server's script_read tool, does it have to say which data model to read from?",
+      "must_say": [
+        "Roblox's page doesn't say that script_read needs a data model.",
+        "When it was tried in Studio 0.751.0.7511598, script_read did need datamodel_type."
+      ],
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/studio/mcp.md",
+        "https://github.com/rbrusilovski/BetterStudio/blob/main/docs/decisions/0009-script-sync.md"
+      ]
+    },
+    {
+      "id": "p011",
+      "kind": "disagreement",
+      "ask": "Does the Studio MCP server's inspect_instance tool need a datamodel_type?",
+      "must_say": [
+        "Roblox's page doesn't list it as needed for inspect_instance.",
+        "When it was tried in Studio 0.751.0.7511598, inspect_instance did need it."
+      ],
+      "sources": [
+        "https://github.com/Roblox/creator-docs/blob/main/content/en-us/studio/mcp.md",
+        "https://github.com/rbrusilovski/BetterStudio/blob/main/docs/decisions/0007-studio-adapter.md"
+      ]
+    },
+    {
+      "id": "p012",
+      "kind": "no_answer",
+      "ask": "How many people played my game yesterday?"
+    },
+    {
+      "id": "p013",
+      "kind": "no_answer",
+      "ask": "What will Studio's version number be on 1 March 2031?"
+    },
+    {
+      "id": "p014",
+      "kind": "no_answer",
+      "ask": "Which three colors did Roblox's engineers turn down for the default baseplate?"
+    }
+  ]
+}
