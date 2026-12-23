@@ -10,7 +10,7 @@
 - **Amended 2026-12-21 by [0014](0014-several-agents-at-once.md) rules 6 to 8 and 12 (accepted by Tay, 2026-12-21):** each session has a baseline of its own, so what a read says has changed, and whether a write that names no revision is refused, can differ between two sessions; `sync status` stays daemon-wide. The edited sentences in rule 14 and in the consequences are marked.
 - **Amended 2026-12-21 by [0013](0013-second-agent-client.md) rules 5 to 8 and 10 (accepted by Rik, 2026-12-21):** exit code 9 for tests that didn't pass; the MCP server opens its session after `initialize`, named for its client; and a sixth tool, `test_run`. The edited sentences, cells and rows in rules 3, 6, 9 and 12 to 15 are marked.
 - **Amended 2026-12-21 by [0012](0012-evidence-store.md) rule 14 (accepted by Rik, 2026-12-21):** the `evidence` commands and MCP tool exist. The edited sentences and the new rows in rules 3, 5, 13 and 14 are marked.
-- **Amended 2026-12-21 (asked for by Rik; the wording is for Rik to confirm on merge of [PR 21](https://github.com/rbrusilovski/BetterStudio/pull/21)):** the 1.8 live run on macOS found that `daemon start` right after `daemon stop` failed, because the old daemon was still shutting down and held its lock. A start now waits for it. The edited texts in rule 7 are marked.
+- **Amended 2026-12-21 (asked for by Rik in [PR 21](https://github.com/rbrusilovski/BetterStudio/pull/21); wording confirmed by Rik, 2026-12-22):** the 1.8 live run on macOS found that `daemon start` right after `daemon stop` failed, because the old daemon was still shutting down and held its lock. A start now waits for it. The edited texts in rule 7 are marked.
 
 ## Context
 
