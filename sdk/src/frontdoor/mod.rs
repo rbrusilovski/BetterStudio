@@ -33,7 +33,7 @@ use betterstudio_protocol::{
 use serde_json::Value;
 
 use crate::client::{Client, ClientError, ControlClient};
-pub use summary::summarize;
+pub use summary::{summarize, summarize_for};
 
 /// Why a front door couldn't do what it was asked, before or around talking to the daemon. It
 /// carries the 0005 code its JSON error shows and the exit code it ends with (decision 0008
@@ -346,11 +346,15 @@ pub fn read_timeout(descriptor: Option<&OperationDescriptor>) -> std::time::Dura
 /// any operation whose name falls in no family. `sync.write_script` is `script_change` (decision
 /// 0009 rule 14); any other changing `sync.*` operation stays out until a decision names its
 /// family. `studio.run_tests` is `test_run` (decision 0013 rule 6): in `scene_change` it would be
-/// called destructive, which it isn't.
+/// called destructive, which it isn't. A tool is in `tools`, whatever its name; none changes
+/// anything yet, and one that does stays out until a family that says so is added.
 pub fn mcp_family(descriptor: &OperationDescriptor) -> Option<&'static str> {
     let name = descriptor.name.as_str();
     if descriptor.side_effects.needs_approval() {
         return None;
+    }
+    if descriptor.tool.is_some() {
+        return (descriptor.side_effects == SideEffects::ReadOnly).then_some("tools");
     }
     if name == "daemon.operations" {
         return Some("describe_operation");
@@ -475,6 +479,7 @@ mod tests {
             deadline_seconds: None,
             input_schema: json!({}),
             output_schema: json!({}),
+            tool: None,
         }
     }
 
@@ -507,6 +512,25 @@ mod tests {
         ];
         for (name, effects, family) in cases {
             assert_eq!(mcp_family(&descriptor(name, effects)), family, "{name}");
+        }
+        // A tool's name doesn't matter: `studio.capture` isn't in scene_read.
+        for (name, effects, family) in [
+            ("mesh.inspect", ReadOnly, Some("tools")),
+            ("studio.capture", ReadOnly, Some("tools")),
+            ("studio.import", ChangesProject, None),
+            ("mesh.upload", External, None),
+        ] {
+            let mut tool = descriptor(name, effects);
+            tool.tool = Some(betterstudio_protocol::ToolFacts {
+                needs: vec![],
+                changes: vec![],
+                limits: betterstudio_protocol::ToolLimits {
+                    time_seconds: 1,
+                    file_bytes: None,
+                    answer_bytes: 1,
+                },
+            });
+            assert_eq!(mcp_family(&tool), family, "{name}");
         }
     }
 }

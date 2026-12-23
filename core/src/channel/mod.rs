@@ -501,8 +501,17 @@ async fn connection<S>(
                     match &peer {
                         Peer::Session(guard) => {
                             let session = Arc::clone(&guard.session);
-                            tokio::task::spawn_blocking(move || dispatcher.handle(&session, &frame))
-                                .await
+                            let overdue = dispatcher.overdue(&frame);
+                            let run = tokio::task::spawn_blocking(move || {
+                                dispatcher.handle(&session, &frame)
+                            });
+                            match overdue {
+                                // The run goes on by itself; its result is dropped.
+                                Some((after, answer)) => {
+                                    tokio::time::timeout(after, run).await.unwrap_or(Ok(answer))
+                                }
+                                None => run.await,
+                            }
                         }
                         Peer::Control(control) => {
                             let control = Arc::clone(control);

@@ -4,13 +4,28 @@
 use std::fmt::Write;
 
 use betterstudio_protocol::text::one_line;
-use betterstudio_protocol::{EvidenceId, OperationResult, Status};
+use betterstudio_protocol::{EvidenceId, OperationDescriptor, OperationResult, Status};
 use serde_json::Value;
 
 /// A few lines saying how `result` ended: the operation and status, revisions, each change with
 /// its evidence IDs, the output as indented JSON, warnings and errors. It says only what the
 /// result says, so it never calls anything synced or verified that the result doesn't (spec §23).
 pub fn summarize(result: &OperationResult) -> String {
+    write_summary(result, false)
+}
+
+/// [`summarize`], for the operation `descriptor` describes. Indenting can make a long list several
+/// times longer, so a tool's output is on one line when the text would otherwise be over the tool's
+/// size limit.
+pub fn summarize_for(result: &OperationResult, descriptor: Option<&OperationDescriptor>) -> String {
+    let text = summarize(result);
+    match descriptor.and_then(|d| d.tool.as_ref()) {
+        Some(tool) if text.len() as u64 > tool.limits.answer_bytes => write_summary(result, true),
+        _ => text,
+    }
+}
+
+fn write_summary(result: &OperationResult, compact: bool) -> String {
     let mut text = String::new();
     let status = name_of(&result.status);
     let _ = write!(
@@ -53,7 +68,11 @@ pub fn summarize(result: &OperationResult) -> String {
         let _ = writeln!(text, "evidence: {}", ids(others));
     }
     if let Some(output) = &result.output {
-        let pretty = serde_json::to_string_pretty(output).unwrap_or_else(|_| output.to_string());
+        let pretty = if compact {
+            output.to_string()
+        } else {
+            serde_json::to_string_pretty(output).unwrap_or_else(|_| output.to_string())
+        };
         text.push_str("output:\n");
         for line in pretty.lines() {
             let _ = writeln!(text, "  {line}");

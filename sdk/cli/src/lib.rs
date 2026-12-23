@@ -24,7 +24,9 @@ use betterstudio_sdk::frontdoor::{FrontDoorError, exit};
 use clap::Parser;
 use clap::error::ErrorKind;
 
-use crate::args::{Cli, Command, DaemonCommand, EvidenceCommand, OpCommand, SyncCommand};
+use crate::args::{
+    Cli, Command, DaemonCommand, EvidenceCommand, OpCommand, SyncCommand, ToolCommand,
+};
 use crate::output::Output;
 
 /// Parses the command line, runs the command and returns its exit code (decision 0008 rule 6).
@@ -70,6 +72,9 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Op(OpCommand::List) => op::list(out).await,
         Command::Op(OpCommand::Describe(args)) => op::describe(out, args).await,
         Command::Op(OpCommand::Run(args)) => op::run(out, args).await,
+        Command::Tool(ToolCommand::List) => op::list_tools(out).await,
+        Command::Tool(ToolCommand::Describe(args)) => op::describe_tool(out, args).await,
+        Command::Tool(ToolCommand::Run(args)) => op::run_tool(out, args).await,
         Command::Mcp(_) => unreachable!("handled before the runtime starts"),
     }
 }

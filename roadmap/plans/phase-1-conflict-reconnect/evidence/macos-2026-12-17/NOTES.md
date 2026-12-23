@@ -39,7 +39,13 @@ The Studio-free check was not run (NOT RUN).
 
 ## Step 6 setup differences
 
-- Claude Code ran headless: `claude -p` with `--continue` for each later prompt, `--output-format stream-json`, and `--allowedTools mcp__betterstudio`. BetterStudio tool calls were pre-approved rather than approved one by one. `/mcp` wasn't used; the init event listed `betterstudio` as `connected` with tools `describe_operation`, `project`, `scene_change`, `scene_read`, `script_change`. The full transcripts are in `bs-live-conflict-rojo/step6/*.jsonl`. Later scrubbed (2026-12-23): account, session, request and message ids and thinking signatures are placeholders, and the lists of unrelated connectors, plugins, skills and commands were removed.
+- Claude Code ran headless: `claude -p` with `--continue` for each later prompt, `--output-format stream-json`, and `--allowedTools mcp__betterstudio`. BetterStudio tool calls were pre-approved rather than approved one by one. `/mcp` wasn't used; the init event listed `betterstudio` as `connected` with tools `describe_operation`, `project`, `scene_change`, `scene_read`, `script_change`. The transcripts are in `bs-live-conflict-rojo/step6/*.jsonl`.
+
+  Scrubbed on 2026-12-23, after the run, so the transcripts are no longer complete:
+  - **Replaced with placeholders:** session, request and message ids (numbered, so the same id is always the same placeholder), thinking signatures, and the ids in the scratchpad and socket paths.
+  - **Removed, marked `<removed>`:** the lists of plugins, skills, agents and commands, the startup hook's text, plan usage and limits, and the login expiry time. The account ids were in the plugin list.
+  - **Shortened with no marker:** in each `init` event, `tools` went from 259 entries to 85 and `mcp_servers` from 43 to 2. Only Claude Code's own tools, `betterstudio` and `Roblox_Studio` are left.
+  - **Still original:** `uuid`, `hook_id` and `toolu_` ids, and every prompt, tool call, result and time.
 - The server was registered with the branch binary's full path, not `betterstudio` on `PATH`.
 - The Rojo file ends with extra lines from these extra checks: `-- timing check`, `-- kill check`, `-- once only (kill)`, one each. See `FixtureDoorLogic.final.luau`.
 
