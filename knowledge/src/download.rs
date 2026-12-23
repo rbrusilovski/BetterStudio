@@ -12,7 +12,8 @@ const MAX_DOWNLOAD: u64 = 256 * 1024 * 1024;
 
 /// Gets one address into a file. Tests use a made-up one.
 pub trait Download {
-    /// Writes what `url` answers to `to`.
+    /// Writes what `url` answers to `to`. [`ErrorKind::Missing`] when it answers that there is
+    /// nothing there, [`ErrorKind::Download`] when it can't be reached or fails otherwise.
     fn get(&self, url: &str, to: &Path) -> Result<()>;
 }
 
@@ -54,6 +55,7 @@ impl Download for Curl {
             .args(["--proto", "=https", "--retry", "2"])
             .args(["--connect-timeout", "30", "--max-time", "600"])
             .args(["--max-filesize", &MAX_DOWNLOAD.to_string()])
+            .args(["--write-out", "%{http_code}"])
             .arg("--output")
             .arg(to)
             .arg("--url")
@@ -62,6 +64,13 @@ impl Download for Curl {
             .output()
             .map_err(|err| failed(&format!("curl didn't start ({err})")))?;
         if !output.status.success() {
+            // Not found, gone, or taken down for legal reasons.
+            if [&b"404"[..], b"410", b"451"].contains(&output.stdout.trim_ascii()) {
+                return Err(Error::new(
+                    ErrorKind::Missing,
+                    format!("there is nothing at {url} any more"),
+                ));
+            }
             let said = String::from_utf8_lossy(&output.stderr);
             let last = said.trim().lines().last().unwrap_or("curl gave no reason");
             return Err(failed(last));

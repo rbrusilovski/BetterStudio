@@ -251,7 +251,7 @@ pub enum KnowledgeCommand {
     Status,
     /// [read-only] Look for text copied from the snapshot, which must never reach the public
     /// repository (decision 0016). Exits 1 when it finds any, naming the place but never showing
-    /// the text.
+    /// the text, and when there was something it couldn't check.
     Leaks(LeaksArgs),
     /// [changes something] Download the sources decision 0016 accepts, at the commits in
     /// knowledge/sources.json, and build this computer's snapshot from them. It uses the
@@ -281,7 +281,7 @@ pub struct LeaksArgs {
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
     /// Look only through what was added since this commit, such as origin/main: each commit's
-    /// message and added lines, uncommitted changes and new files.
+    /// message and added lines, what is staged, what isn't yet, and new files.
     #[arg(long, value_name = "COMMIT", conflicts_with = "paths")]
     pub since: Option<String>,
 }

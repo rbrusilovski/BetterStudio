@@ -4,6 +4,10 @@
 //! `current.json` names the snapshot in use. A new one is built in a folder of its own and only
 //! then named there, in one step. Whatever isn't named there is left over and is deleted by the
 //! next fetch.
+//!
+//! The folder can be set by hand, so it may hold other things. [`OURS`] marks one BetterStudio
+//! made. Any other folder with something in it is refused before anything in it changes, and only
+//! files a snapshot is made of are ever deleted.
 
 use std::fs::{self, File, TryLockError};
 use std::io;
@@ -14,15 +18,29 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::{Error, ErrorKind, Result};
-use crate::store::{FETCH_AGAIN, Snapshot};
+use crate::store::{DATABASE, FETCH_AGAIN, MANIFEST, NOTICES, Snapshot};
 
 /// Overrides the folder. It must be an absolute path.
 pub const FOLDER_ENV: &str = "BETTERSTUDIO_KNOWLEDGE_DIR";
 
+/// Written first in a new or empty folder. Without it, a folder isn't BetterStudio's to change.
+const OURS: &str = "BetterStudio knowledge.txt";
+const OURS_TEXT: &str = "BetterStudio keeps its copy of outside sources in this folder, and deletes \
+     old copies from it.\nDon't keep anything else here, and never commit or share what is in \
+     it.\n";
+const IGNORE: &str = ".gitignore";
+/// What a snapshot's folder is called, before its id.
+const SNAPSHOT: &str = "snapshot-";
+/// The file a fetch downloads to, in the folder it builds in.
+pub(crate) const DOWNLOAD: &str = "download";
 const CURRENT: &str = "current.json";
 const LOCK: &str = "fetch.lock";
 /// Present while row 3b must stay out, so that a later fetch doesn't bring it back.
 const NO_ENGINE_DATA: &str = "no-engine-data";
+/// Everything that can be in a snapshot's folder.
+const SNAPSHOT_FILES: [&str; 5] = [DATABASE, NOTICES, MANIFEST, CURRENT, DOWNLOAD];
+/// What macOS and Windows put in a folder by themselves.
+const CLUTTER: [&str; 3] = [".DS_Store", "desktop.ini", "Thumbs.db"];
 
 /// `current.json`.
 #[derive(Serialize, Deserialize)]
@@ -114,6 +132,19 @@ impl Place {
     /// Opens the snapshot in use. A fetch that replaces it at this very moment only means looking
     /// again.
     pub fn open(&self) -> Result<Snapshot> {
+        self.look(Snapshot::open)
+    }
+
+    /// Opens the snapshot in use and checks that nothing in it is damaged.
+    pub fn open_checked(&self) -> Result<Snapshot> {
+        self.look(|folder| {
+            let snapshot = Snapshot::open(folder)?;
+            snapshot.verify()?;
+            Ok(snapshot)
+        })
+    }
+
+    fn look(&self, open: impl Fn(&Path) -> Result<Snapshot>) -> Result<Snapshot> {
         let mut last = None;
         for _ in 0..5 {
             let Some(id) = self.current()? else {
@@ -122,13 +153,46 @@ impl Place {
                     format!("this computer has no knowledge snapshot yet. {FETCH_AGAIN}"),
                 ));
             };
-            match Snapshot::open(&self.root.join(id.to_string())) {
+            match open(&self.snapshot(id)) {
                 Ok(snapshot) => return Ok(snapshot),
                 Err(err) if self.current()? == Some(id) => return Err(err),
                 Err(err) => last = Some(err),
             }
         }
         Err(last.expect("the loop ran"))
+    }
+
+    fn snapshot(&self, id: Uuid) -> PathBuf {
+        self.root.join(format!("{SNAPSHOT}{id}"))
+    }
+
+    /// Refuses a folder that holds anything BetterStudio didn't put there.
+    fn check_ours(&self) -> Result<()> {
+        let entries = match fs::read_dir(&self.root) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            entries => entries.and_then(Iterator::collect::<io::Result<Vec<_>>>),
+        }
+        .map_err(|err| Error::io("look in the knowledge folder", &err))?;
+        let ours = entries.iter().any(|entry| entry.file_name() == OURS);
+        let other = entries.iter().find(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let known = [OURS, IGNORE, LOCK, CURRENT, NO_ENGINE_DATA].contains(&&*name)
+                || snapshot_id(&name).is_some();
+            !CLUTTER.contains(&&*name) && !(ours && known)
+        });
+        let Some(other) = other else {
+            return Ok(());
+        };
+        Err(Error::new(
+            ErrorKind::Place,
+            format!(
+                "{} holds something BetterStudio didn't put there ({}), so nothing in it was \
+                 changed. Set {FOLDER_ENV} to a new or empty folder",
+                self.root.display(),
+                other.file_name().display()
+            ),
+        ))
     }
 
     fn current(&self) -> Result<Option<Uuid>> {
@@ -153,14 +217,16 @@ impl Place {
     /// Takes the one turn to change the folder, making it first if needed. Held until dropped,
     /// also by a crash.
     pub fn change(&self) -> Result<Change<'_>> {
+        self.check_ours()?;
         let failed = |err: io::Error| Error::io("make the knowledge folder", &err);
         let mut make = fs::DirBuilder::new();
         make.recursive(true);
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
         make.create(&self.root).map_err(failed)?;
+        fs::write(self.root.join(OURS), OURS_TEXT).map_err(failed)?;
         // If a repository is ever made around this folder, Git still leaves it alone.
-        fs::write(self.root.join(".gitignore"), "*\n").map_err(failed)?;
+        fs::write(self.root.join(IGNORE), "*\n").map_err(failed)?;
         let lock = File::options()
             .create(true)
             .truncate(false)
@@ -213,7 +279,7 @@ impl Building {
 
 impl Drop for Building {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.folder);
+        let _ = delete_snapshot(&self.folder);
     }
 }
 
@@ -221,7 +287,7 @@ impl Change<'_> {
     /// A new, empty folder to build a snapshot in.
     pub fn build(&self) -> Result<Building> {
         let id = Uuid::new_v4();
-        let folder = self.place.root.join(id.to_string());
+        let folder = self.place.snapshot(id);
         fs::create_dir(&folder).map_err(|err| Error::io("make a folder to build in", &err))?;
         Ok(Building { id, folder })
     }
@@ -282,16 +348,29 @@ impl Change<'_> {
         };
         let mut all_gone = true;
         for entry in entries.flatten() {
-            let id = entry
-                .file_name()
-                .to_str()
-                .and_then(|n| n.parse::<Uuid>().ok());
+            let id = snapshot_id(&entry.file_name().to_string_lossy());
             if id.is_some() && id != current {
-                all_gone &= fs::remove_dir_all(entry.path()).is_ok();
+                all_gone &= delete_snapshot(&entry.path()).is_ok();
             }
         }
         all_gone
     }
+}
+
+/// The id in a snapshot folder's name.
+fn snapshot_id(name: &str) -> Option<Uuid> {
+    name.strip_prefix(SNAPSHOT)?.parse().ok()
+}
+
+/// Deletes a snapshot's own files and then its folder, which stays if anything else is in it.
+fn delete_snapshot(folder: &Path) -> io::Result<()> {
+    for name in SNAPSHOT_FILES {
+        match fs::remove_file(folder.join(name)) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
+    }
+    fs::remove_dir(folder)
 }
 
 /// Renames over a file. On Windows a reader can hold the old one for a moment.

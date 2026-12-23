@@ -394,6 +394,11 @@ const REFUSED: [&str; 6] = [
     "luau-lang/rfcs",
 ];
 
+/// How a page names the API data of row 5 as its source. What it took from there can be anywhere in
+/// it, so the whole page is marked and nothing is left out. A page that only recommends the
+/// `luau-lsp` program names none of these.
+const REFUSED_DATA: [&str; 4] = ["globaltypes", "luau-lsp.pages.dev", "rbx-dom", "rbx_dom"];
+
 fn cites_refused(text: &str) -> bool {
     let text = text.to_lowercase();
     REFUSED.iter().any(|name| text.contains(name))
@@ -401,28 +406,34 @@ fn cites_refused(text: &str) -> bool {
 
 /// The refused sources a page names: their links, or the name where there is no link.
 fn refused_sources(text: &str) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for line in text.lines().filter(|line| cites_refused(line)) {
-        let links: Vec<&str> = line
-            .split(|c: char| c.is_whitespace() || "()[]<>\"'`,;".contains(c))
-            .filter(|word| word.starts_with("https://") && cites_refused(word))
-            .collect();
-        let names: Vec<&str> = if links.is_empty() {
-            let lower = line.to_lowercase();
-            REFUSED
-                .into_iter()
-                .filter(|name| lower.contains(name))
-                .collect()
-        } else {
-            links
-        };
-        for name in names {
-            if !found.iter().any(|known| known == name) {
-                found.push(name.to_string());
+    let names = || REFUSED.into_iter().chain(REFUSED_DATA);
+    let mut links: Vec<String> = Vec::new();
+    let mut only_named: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let lower = line.to_lowercase();
+        if !names().any(|name| lower.contains(name)) {
+            continue;
+        }
+        let before = links.len();
+        let words = line.split(|c: char| c.is_whitespace() || "()[]<>\"'`,;".contains(c));
+        for word in words.filter(|word| word.starts_with("https://")) {
+            let lower = word.to_lowercase();
+            if names().any(|name| lower.contains(name)) {
+                links.push(word.to_string());
             }
         }
+        if links.len() == before {
+            only_named.extend(names().filter(|name| lower.contains(name)));
+        }
     }
-    found
+    // A name says nothing more once there is a link with it.
+    only_named.retain(|name| !links.iter().any(|link| link.to_lowercase().contains(name)));
+    let mut seen = HashSet::new();
+    links
+        .into_iter()
+        .chain(only_named.into_iter().map(String::from))
+        .filter(|source| seen.insert(source.clone()))
+        .collect()
 }
 
 /// The page without the passages that cite a refused source, and how many there were. A passage

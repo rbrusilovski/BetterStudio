@@ -22,7 +22,7 @@ impl Setup {
 
     fn with_snapshot() -> Self {
         let setup = Self::new();
-        World::new().fetch(&setup.place()).unwrap();
+        World::as_pinned().fetch(&setup.place()).unwrap();
         setup
     }
 
@@ -86,7 +86,7 @@ fn status_shows_the_sources_and_then_what_is_missing() {
     assert_eq!(exit, 0, "{status}");
     let snapshot = &status["snapshot"];
     assert_eq!(snapshot["studio_build"], "0.1.2.3");
-    assert_eq!(snapshot["sources"][0]["commit"], "1".repeat(40));
+    assert_eq!(snapshot["sources"][0]["repository"], "Roblox/creator-docs");
     assert_eq!(
         (&snapshot["engine_data"], &snapshot["missing"]),
         (&true.into(), &Value::Array(vec![]))
@@ -185,7 +185,7 @@ fn planted_copies_are_caught_in_git_and_in_text() {
         [
             ("'s message".to_string(), 3, false),
             (", clean.md".into(), 3, false),
-            ("not committed, staged.rs".into(), 1, false),
+            ("staged, staged.rs".into(), 1, false),
             ("new.rs".into(), 2, true),
         ]
     );
@@ -230,6 +230,22 @@ fn a_pull_requests_text_and_a_folder_can_be_checked() {
     let (exit, found) = setup.json(&["leaks", evidence.to_str().unwrap()]);
     assert_eq!(exit, 1);
     assert_eq!(found["not_looked_inside"].as_array().unwrap().len(), 1);
+    std::fs::remove_file(evidence.join("deep/log.txt")).unwrap();
+    std::fs::write(evidence.join("clean.txt"), "All good.\n").unwrap();
+    let output = setup
+        .command(&["leaks", evidence.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let said = String::from_utf8(output.stdout.clone()).unwrap();
+    assert_eq!(
+        code(&output),
+        1,
+        "a file nobody looked at isn't clean: {said}"
+    );
+    assert!(
+        said.contains("shot.png") && !said.contains("Nothing copied"),
+        "{said}"
+    );
     assert!(Path::new(found["leaks"][0]["place"].as_str().unwrap()).ends_with("deep/log.txt"));
 }
 
@@ -250,4 +266,215 @@ fn a_fetch_that_cannot_download_leaves_the_snapshot() {
     let said = String::from_utf8(output.stderr).unwrap();
     assert!(said.contains("Check the internet connection"), "{said}");
     assert_eq!(setup.json(&["status"]).1["snapshot"], before);
+}
+
+/// What `leaks --since start` finds: each place without its commit's id, and what it couldn't read.
+fn since(setup: &Setup) -> (Vec<String>, Vec<String>) {
+    let (exit, found) = setup.json(&["leaks", "--since", "start"]);
+    let short = |place: &Value| {
+        let place = place.as_str().unwrap();
+        place
+            .strip_prefix("commit ")
+            .map_or(place, |rest| &rest[12..])
+            .to_string()
+    };
+    let leaks = found["leaks"].as_array().unwrap();
+    let skipped = found["not_looked_inside"].as_array().unwrap();
+    assert_eq!(exit == 0, leaks.is_empty() && skipped.is_empty(), "{found}");
+    (
+        leaks.iter().map(|leak| short(&leak["place"])).collect(),
+        skipped.iter().map(short).collect(),
+    )
+}
+
+fn started() -> Setup {
+    let setup = Setup::with_snapshot();
+    setup.git(&["init", "-q"]);
+    setup.write("clean.md", "Our own words.\n");
+    setup.git(&["add", "."]);
+    setup.git(&["commit", "-qm", "Start"]);
+    setup.git(&["tag", "start"]);
+    setup
+}
+
+#[test]
+fn a_packed_file_hides_only_itself() {
+    let setup = started();
+    for (name, start) in [
+        ("a.pdf", "%PDF-1.7"),
+        ("b.zip", "PK\u{3}\u{4}"),
+        ("c.rbxl", "<roblox!"),
+    ] {
+        setup.write(name, &format!("{start}\nx\n"));
+    }
+    setup.write("y.md", &format!("{COPIED}\n"));
+    setup.write("z.md", &format!("One.\n{COPIED}\n"));
+    let both = |label: &str| vec![format!("{label}y.md"), format!("{label}z.md")];
+    let packed = |label: &str| {
+        ["a.pdf", "b.zip", "c.rbxl"]
+            .map(|n| format!("{label}{n}"))
+            .to_vec()
+    };
+    assert_eq!(since(&setup), (both(""), packed("")), "untracked");
+    setup.git(&["add", "."]);
+    assert_eq!(since(&setup), (both("staged, "), packed("staged, ")));
+    setup.git(&["commit", "-qm", "Add"]);
+    assert_eq!(since(&setup), (both(", "), packed(", ")), "committed");
+}
+
+#[test]
+fn what_is_staged_is_searched_whatever_the_disk_says() {
+    let setup = started();
+    setup.write("clean.md", &format!("Our own words.\n{COPIED}\n"));
+    setup.git(&["add", "."]);
+    setup.write("clean.md", "Our own words.\n");
+    assert_eq!(since(&setup).0, ["staged, clean.md"]);
+    assert_eq!(setup.json(&["leaks"]).1["leaks"][0]["place"], "clean.md");
+    // The other way round: fixed in Git, but not on the disk.
+    setup.git(&["add", "."]);
+    setup.write("clean.md", &format!("Our own words.\n{COPIED}\n"));
+    assert_eq!(since(&setup).0, ["not staged, clean.md"]);
+    assert_eq!(
+        setup.json(&["leaks"]).1["leaks"][0]["place"],
+        "not staged, clean.md"
+    );
+}
+
+#[test]
+fn a_copy_put_together_over_two_commits_is_found() {
+    let setup = started();
+    let (first, second) = COPIED.split_at(COPIED.find("which").unwrap());
+    setup.write("clean.md", &format!("{first}\n"));
+    setup.git(&["commit", "-qam", "Half"]);
+    assert_eq!(since(&setup).0.len(), 0);
+    setup.write("clean.md", &format!("{first}\n{second}\n"));
+    setup.git(&["commit", "-qam", "The other half"]);
+    assert_eq!(since(&setup).0, [", clean.md"]);
+}
+
+#[test]
+fn utf_16_is_read() {
+    let setup = started();
+    let utf16 = |text: &str| {
+        text.encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<u8>>()
+    };
+    let marked = [&[0xff, 0xfe][..], &utf16(&format!("One.\r\n{COPIED}\r\n"))].concat();
+    std::fs::write(setup.repo().join("output.txt"), marked).unwrap();
+    std::fs::write(setup.repo().join("plain.txt"), utf16(COPIED)).unwrap();
+    let big: Vec<u8> = COPIED.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    std::fs::write(setup.repo().join("swapped.txt"), big).unwrap();
+    std::fs::write(
+        setup.repo().join("fine.txt"),
+        utf16("Our own words, saved by an old tool."),
+    )
+    .unwrap();
+    setup.git(&["add", "."]);
+    let found = [
+        "staged, output.txt",
+        "staged, plain.txt",
+        "staged, swapped.txt",
+    ];
+    let found = found.map(String::from).to_vec();
+    assert_eq!(since(&setup), (found, vec![]));
+}
+
+#[test]
+fn a_persons_git_settings_hide_nothing() {
+    let setup = started();
+    for (setting, value) in [
+        ("diff.relative", "true"),
+        ("diff.noprefix", "true"),
+        ("diff.external", "true"),
+        ("diff.context", "9"),
+        ("diff.renames", "copies"),
+        ("core.quotePath", "true"),
+        ("color.ui", "always"),
+    ] {
+        setup.git(&["config", setting, value]);
+    }
+    std::fs::create_dir(setup.repo().join("inside")).unwrap();
+    setup.write("odd \u{e9} name.md", &format!("{COPIED}\n"));
+    setup.git(&["add", "."]);
+    let from_inside = |setup: &Setup| {
+        let mut command = setup.command(&["leaks", "--since", "start", "--json"]);
+        let output = command
+            .current_dir(setup.repo().join("inside"))
+            .output()
+            .unwrap();
+        let found: Value = serde_json::from_slice(&output.stdout).unwrap();
+        found["leaks"].as_array().unwrap().len()
+    };
+    assert_eq!(from_inside(&setup), 1);
+    setup.git(&["commit", "-qm", "Add"]);
+    assert_eq!(from_inside(&setup), 1);
+}
+
+#[test]
+fn a_merge_that_adds_a_copy_is_found_and_what_it_brings_in_is_not_ours() {
+    let setup = started();
+    setup.git(&["checkout", "-qb", "main-moved"]);
+    setup.write("theirs.md", &format!("{COPIED}\n"));
+    setup.write("clean.md", "Their words.\n");
+    setup.git(&["add", "."]);
+    setup.git(&["commit", "-qm", "Theirs"]);
+    setup.git(&["checkout", "-qb", "ours", "start"]);
+    setup.write("clean.md", "Our other words.\n");
+    setup.git(&["commit", "-qam", "Ours"]);
+    let merge = [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "merge",
+        "-q",
+        "main-moved",
+    ];
+    let merged = Command::new("git")
+        .args(merge)
+        .current_dir(setup.repo())
+        .output()
+        .unwrap();
+    assert!(!merged.status.success(), "it conflicts");
+    setup.write("clean.md", &format!("Settled.\n{COPIED}\n"));
+    setup.git(&["add", "."]);
+    setup.git(&["commit", "-qm", "Merge"]);
+    setup.git(&["tag", "-f", "start", "main-moved"]);
+    assert_eq!(since(&setup).0, [", clean.md"]);
+}
+
+/// "Nothing copied" is only ever said from a whole, undamaged snapshot of the pinned commits.
+#[test]
+fn a_snapshot_that_cannot_tell_never_gives_a_clean_answer() {
+    let setup = started();
+    assert_eq!(setup.json(&["leaks"]).0, 0);
+    let says = |setup: &Setup, words: &str| {
+        let output = setup.command(&["leaks"]).output().unwrap();
+        let said = format!("{output:?}");
+        assert_eq!(code(&output), 1, "{said}");
+        assert!(
+            said.contains(words) && !said.contains("Nothing copied"),
+            "{said}"
+        );
+    };
+    // Without engine data.
+    setup.json(&["remove-engine-data"]);
+    says(&setup, "no engine data");
+    // From other commits.
+    World::new().fetch(&setup.place()).unwrap();
+    says(&setup, "isn't from the commits");
+    // Damaged: a changed word in the database.
+    let setup = started();
+    let folder = std::fs::read_dir(setup.dir.path().join("knowledge")).unwrap();
+    let mut folder = folder.map(|entry| entry.unwrap().path());
+    let database = folder
+        .find(|path| path.is_dir())
+        .unwrap()
+        .join("knowledge.db");
+    let mut bytes = std::fs::read(&database).unwrap();
+    let at = bytes.windows(7).position(|w| w == b"nobody ").unwrap();
+    bytes[at] = b'N';
+    std::fs::write(&database, bytes).unwrap();
+    says(&setup, "damaged");
 }

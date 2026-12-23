@@ -297,16 +297,19 @@ pub struct KnowledgeLeak {
 /// What `betterstudio knowledge leaks --json` prints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KnowledgeLeaksReport {
-    /// Whether nothing was found.
+    /// Whether nothing was found and nothing was missed: every file could be read, and the
+    /// snapshot is from the pinned commits and has its engine data.
     pub clean: bool,
     /// What was found.
     pub leaks: Vec<KnowledgeLeak>,
     /// How many files, commit messages and inputs were looked through.
     pub looked_through: usize,
-    /// Files it can't look inside, such as pictures and archives.
+    /// What it couldn't read, such as pictures, archives and submodules. A person has to look.
     pub not_looked_inside: Vec<String>,
     /// Whether engine data was compared too. Not when it was removed from the snapshot.
     pub engine_data_compared: bool,
+    /// Whether the snapshot is from the commits this BetterStudio pins.
+    pub pinned_commits: bool,
 }
 
 /// One part of `studio.probe`'s output: its value, or why it is missing.

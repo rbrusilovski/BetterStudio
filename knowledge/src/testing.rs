@@ -45,7 +45,7 @@ properties:
       The plan.
     type: PlanString
     tags:
-      - Hidden
+      - Shy
     deprecation_message: ''
     security:
       read: None
@@ -64,7 +64,28 @@ properties:
       read: None
       write: None
     capabilities: []
+  - name: Widget.Name
+    summary: ''
+    description: ''
+    type: Label
+    tags: []
+    deprecation_message: ''
 methods:
+  - name: Widget:Polish
+    summary: ''
+    description: ''
+    parameters:
+      - name: cloth
+        type: Cloth
+        default:
+        summary: ''
+    returns:
+      - type: Shine
+        summary: ''
+    tags: []
+    deprecation_message: ''
+    security: None
+    thread_safety: ReadSafe
   - name: Widget:Assemble
     summary: |
       Puts the widget together.
@@ -166,6 +187,8 @@ pub struct World {
     files: BTreeMap<(String, String), String>,
     /// What each address answers. Change one to change what is on the made-up internet.
     pub answers: BTreeMap<String, Vec<u8>>,
+    /// Whether nothing can be reached.
+    pub offline: bool,
     /// Every address asked for.
     pub asked: Mutex<Vec<String>>,
 }
@@ -202,6 +225,7 @@ impl World {
             sources: Sources::parse(&sources).expect("the made-up sources are valid"),
             files: BTreeMap::new(),
             answers: BTreeMap::new(),
+            offline: false,
             asked: Mutex::new(Vec::new()),
         };
         let engine = "content/en-us/reference/engine";
@@ -225,6 +249,34 @@ impl World {
         );
         world.put("docs", &format!("{engine}/classes/Widget.yaml"), WIDGET);
         world.put("docs", &format!("{engine}/enums/Finish.yaml"), FINISH);
+        world.publish();
+        world
+    }
+
+    /// The same made-up files under the names and commits this build pins, for what must know
+    /// whether a snapshot is from those.
+    pub fn as_pinned() -> Self {
+        let mut world = Self::new();
+        let license = world.sources.repositories[0].licenses[0].clone();
+        world.sources = Sources::pinned();
+        let made_up = std::mem::take(&mut world.files);
+        for repo in &mut world.sources.repositories {
+            repo.licenses = vec![license.clone()];
+            repo.sentences.clear();
+            let files_of = match repo.id.as_str() {
+                "creator-docs" => "docs",
+                "roblox-brain" => "skills",
+                _ => "",
+            };
+            let license = ("LICENSE", LICENSE_A);
+            let made_up = made_up.iter().filter(|((id, _), _)| id == files_of);
+            let made_up = made_up.map(|((_, path), text)| (path.as_str(), text.as_str()));
+            for (path, text) in made_up.chain([license]) {
+                world
+                    .files
+                    .insert((repo.id.clone(), path.into()), text.into());
+            }
+        }
         world.publish();
         world
     }
@@ -276,10 +328,13 @@ impl World {
 impl Download for World {
     fn get(&self, url: &str, to: &Path) -> Result<()> {
         self.asked.lock().unwrap().push(url.into());
+        if self.offline {
+            return Err(Error::new(ErrorKind::Download, "the internet is off"));
+        }
         let answer = self
             .answers
             .get(url)
-            .ok_or_else(|| Error::new(ErrorKind::Download, format!("nothing at {url}")))?;
+            .ok_or_else(|| Error::new(ErrorKind::Missing, format!("nothing at {url}")))?;
         fs::write(to, answer).map_err(|err| Error::io("save a download", &err))
     }
 }
@@ -300,7 +355,13 @@ pub fn tar_with(entries: &[(&str, EntryType, &str)]) -> Vec<u8> {
     let mut tar = tar::Builder::new(Vec::new());
     for (name, kind, text) in entries {
         let mut header = tar::Header::new_ustar();
-        header.as_mut_bytes()[..name.len()].copy_from_slice(name.as_bytes());
+        // A name too long for its field has its first folder in another.
+        let (folder, rest) = match name.split_once('/') {
+            Some(parts) if name.len() > 100 => parts,
+            _ => ("", *name),
+        };
+        header.as_mut_bytes()[..rest.len()].copy_from_slice(rest.as_bytes());
+        header.as_mut_bytes()[345..345 + folder.len()].copy_from_slice(folder.as_bytes());
         header.set_entry_type(*kind);
         header.set_mode(0o644);
         header.set_size(text.len() as u64);

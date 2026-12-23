@@ -11,7 +11,7 @@ use crate::archive::{self, Files};
 use crate::download::Download;
 use crate::error::{Error, ErrorKind, Result};
 use crate::import::{KnownLines, import};
-use crate::place::Place;
+use crate::place::{DOWNLOAD, Place};
 use crate::sources::{Repository, SourceKind, Sources, files_digest};
 use crate::store::{self, Content, Manifest, SnapshotSource};
 use crate::terms::{check_notices, check_terms};
@@ -41,7 +41,7 @@ pub fn fetch(
 ) -> Result<Fetched> {
     let change = place.change()?;
     let building = change.build()?;
-    let archive = building.folder().join("download");
+    let archive = building.folder().join(DOWNLOAD);
 
     progress("checking that every license is still the one decision 0016 accepted");
     for repo in &sources.repositories {
@@ -57,7 +57,12 @@ pub fn fetch(
     let mut roblox_docs = KnownLines::default();
     for repo in &sources.repositories {
         progress(&format!("fetching {} at {}", repo.name, &repo.commit[..12]));
-        download.get(&repo.archive_url(), &archive)?;
+        download
+            .get(&repo.archive_url(), &archive)
+            .map_err(|err| match err.kind {
+                ErrorKind::Missing => gone(repo, &format!("the pinned commit {}", repo.commit)),
+                _ => err,
+            })?;
         let fetched_at = rfc3339(SystemTime::now());
         let (terms, files) = read_archive(repo, &archive)?;
         remove(&archive)?;
@@ -119,12 +124,29 @@ pub fn fetch(
 fn check_todays_terms(repo: &Repository, download: &dyn Download, to: &Path) -> Result<()> {
     let mut files = Files::new();
     for path in repo.terms_files() {
-        download.get(&repo.current_url(path), to)?;
+        download
+            .get(&repo.current_url(path), to)
+            .map_err(|err| match err.kind {
+                ErrorKind::Missing => gone(repo, &format!("{path} (or the whole repository)")),
+                _ => err,
+            })?;
         let bytes = fs::read(to).map_err(|err| Error::io("read a license", &err))?;
         remove(to)?;
         files.insert(path.into(), bytes);
     }
     check_terms(repo, &files, "as it is today")
+}
+
+/// Something decision 0016 rests on isn't on GitHub any more.
+fn gone(repo: &Repository, what: &str) -> Error {
+    Error::new(
+        ErrorKind::TermsChanged,
+        format!(
+            "stopped: {what} is gone from {}. Decision 0016 rests on it, so ask Rik or Tay before \
+             fetching again. Nothing was changed on this computer",
+            repo.name
+        ),
+    )
 }
 
 /// The license files, and the files decision 0016 accepts.
@@ -195,8 +217,8 @@ pub fn remove_engine_data(place: &Place) -> Result<Removed> {
     let still_there = || {
         Err(Error::new(
             ErrorKind::Busy,
-            "the snapshot in use has no engine data now, but an old copy is still open in another \
-             program and couldn't be deleted. Close it and run this command again",
+            "the snapshot in use has no engine data now, but an old copy couldn't be deleted, \
+             probably because another program has it open. Close it and run this command again",
         ))
     };
     let snapshot = match place.open() {

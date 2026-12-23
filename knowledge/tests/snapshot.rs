@@ -2,7 +2,7 @@
 //! checks 1, 2 and 4, and what must be handled around them).
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use betterstudio_knowledge::error::ErrorKind;
@@ -225,7 +225,7 @@ fn a_fetch_that_must_stop_changes_nothing() {
     let (_dir, place) = place();
     let good = World::new().fetch(&place).unwrap().manifest;
     type Break = fn(&mut World);
-    let cases: [(&str, ErrorKind, &str, Break); 11] = [
+    let cases: [(&str, ErrorKind, &str, Break); 12] = [
         (
             "the license changed today",
             ErrorKind::TermsChanged,
@@ -259,8 +259,8 @@ fn a_fetch_that_must_stop_changes_nothing() {
         ),
         (
             "the license is gone",
-            ErrorKind::Download,
-            "nothing at",
+            ErrorKind::TermsChanged,
+            "ask Rik or Tay",
             |w| {
                 let url = w.sources.repositories[0].current_url("LICENSE");
                 w.answers.remove(&url);
@@ -299,10 +299,19 @@ fn a_fetch_that_must_stop_changes_nothing() {
             },
         ),
         (
+            "the pinned commit is gone",
+            ErrorKind::TermsChanged,
+            "the pinned commit 1111",
+            |w| {
+                let url = w.sources.repositories[0].archive_url();
+                w.answers.remove(&url);
+            },
+        ),
+        (
             "the internet is off",
             ErrorKind::Download,
-            "nothing at",
-            |w| w.answers.clear(),
+            "internet",
+            |w| w.offline = true,
         ),
         (
             "a reference file in a new shape",
@@ -365,15 +374,91 @@ fn what_a_cut_off_fetch_left_is_never_used_and_goes_at_the_next_one() {
     let world = World::new();
     world.fetch(&place).unwrap();
     // As a fetch killed halfway leaves it: a folder nothing names, with half a download.
-    let left = place.root().join("00000000-0000-4000-8000-000000000001");
+    let left = place
+        .root()
+        .join("snapshot-00000000-0000-4000-8000-000000000001");
     fs::create_dir(&left).unwrap();
     fs::write(left.join("download"), "half").unwrap();
-    // Something that isn't ours stays.
-    let other = place.root().join("my notes");
-    fs::create_dir(&other).unwrap();
-    place.open().unwrap().verify().unwrap();
+    // A file in there that isn't ours stays, whatever it is called.
+    let theirs = place
+        .root()
+        .join("snapshot-00000000-0000-4000-8000-000000000002");
+    fs::create_dir(&theirs).unwrap();
+    fs::write(theirs.join("my notes.txt"), "mine").unwrap();
+    // macOS adds this when somebody opens the folder.
+    fs::write(place.root().join(".DS_Store"), "x").unwrap();
+    place.open_checked().unwrap();
     world.fetch(&place).unwrap();
-    assert!(!left.exists() && other.exists());
+    assert!(!left.exists() && theirs.join("my notes.txt").exists());
+}
+
+/// Every file under a folder, with its text.
+fn everything_in(folder: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(everything_in(&path));
+            found.push((path, String::new()));
+        } else {
+            let text = fs::read_to_string(&path).unwrap();
+            found.push((path, text));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_folder_with_someone_elses_things_is_refused_untouched() {
+    type Fill = fn(&Path);
+    let cases: [(&str, Fill); 5] = [
+        ("folders named by an id", |dir| {
+            let project = dir.join("00000000-0000-4000-8000-000000000001");
+            fs::create_dir(&project).unwrap();
+            fs::write(project.join("work.txt"), "mine").unwrap();
+        }),
+        ("a .gitignore", |dir| {
+            fs::write(dir.join(".gitignore"), "*.log\n").unwrap()
+        }),
+        ("a current.json", |dir| {
+            fs::write(dir.join("current.json"), "{}").unwrap()
+        }),
+        ("folders named like ours", |dir| {
+            let folder = dir.join("snapshot-00000000-0000-4000-8000-000000000001");
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("manifest.json"), "mine").unwrap();
+        }),
+        ("a file", |dir| {
+            fs::write(dir.join("notes.txt"), "mine").unwrap()
+        }),
+    ];
+    for (what, fill) in cases {
+        let (_dir, place) = place();
+        fs::create_dir(place.root()).unwrap();
+        fill(place.root());
+        let before = everything_in(place.root());
+        let world = World::new();
+        for err in [
+            world.fetch(&place).unwrap_err(),
+            remove_engine_data(&place).unwrap_err(),
+            allow_engine_data(&place).unwrap_err(),
+        ] {
+            assert_eq!(err.kind, ErrorKind::Place, "{what}: {err}");
+        }
+        assert!(world.asked.lock().unwrap().is_empty(), "{what}");
+        assert_eq!(everything_in(place.root()), before, "{what}");
+    }
+    // Something added to our own folder later is refused too, and an empty folder is fine.
+    let (_dir, place) = place();
+    fs::create_dir(place.root()).unwrap();
+    World::new().fetch(&place).unwrap();
+    fs::write(place.root().join("notes.txt"), "mine").unwrap();
+    assert_eq!(
+        World::new().fetch(&place).unwrap_err().kind,
+        ErrorKind::Place
+    );
+    place.open_checked().unwrap();
 }
 
 #[test]
@@ -402,7 +487,7 @@ fn lookups_keep_working_while_snapshots_are_replaced() {
                 scope.spawn(|| {
                     let mut read = 0;
                     while !done.load(Ordering::Relaxed) || read == 0 {
-                        let snapshot = place.open().unwrap();
+                        let snapshot = place.open_checked().unwrap();
                         assert!(snapshot.record(PAGE_ID).unwrap().is_some());
                         read += 1;
                     }
@@ -419,6 +504,13 @@ fn lookups_keep_working_while_snapshots_are_replaced() {
     });
 }
 
+fn change(folder: &Path, from: &str, to: &str) {
+    let path = folder.join("manifest.json");
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.contains(from));
+    fs::write(path, text.replacen(from, to, 1)).unwrap();
+}
+
 #[test]
 fn no_snapshot_and_a_damaged_one_say_what_to_do() {
     let (_dir, place) = place();
@@ -428,7 +520,7 @@ fn no_snapshot_and_a_damaged_one_say_what_to_do() {
 
     let world = World::new();
     type Damage = fn(&Place, PathBuf);
-    let cases: [(&str, Damage); 7] = [
+    let cases: [(&str, Damage); 10] = [
         ("a changed byte", |_, folder| {
             let path = folder.join(DATABASE);
             let mut bytes = fs::read(&path).unwrap();
@@ -446,6 +538,15 @@ fn no_snapshot_and_a_damaged_one_say_what_to_do() {
         }),
         ("no manifest", |_, folder| {
             fs::remove_file(folder.join("manifest.json")).unwrap()
+        }),
+        ("another Studio build", |_, folder| {
+            change(&folder, "0.1.2.3", "0.1.2.4")
+        }),
+        ("another commit", |_, folder| {
+            change(&folder, "1111", "1112")
+        }),
+        ("engine data denied", |_, folder| {
+            change(&folder, "\"engine_data\":true", "\"engine_data\":false");
         }),
         ("another format", |_, folder| {
             fs::write(folder.join("manifest.json"), r#"{"format": 99}"#).unwrap();
@@ -542,6 +643,56 @@ fn removing_engine_data_leaves_everything_else_and_lasts() {
         world.fetch(&place).unwrap().manifest.content_id,
         before.content_id
     );
+}
+
+#[test]
+fn without_engine_data_no_list_tells_how_many_there_were() {
+    let (_dir, place) = place();
+    let mut world = World::new();
+    let widget = "content/en-us/reference/engine/classes/Widget.yaml";
+    // One method's parameters and returned value have no text about them.
+    let text = betterstudio_knowledge::testing::WIDGET
+        .replace("        summary: |\n          The spindle to turn.\n", "")
+        .replace("        summary: |\n          How often to turn it.\n", "")
+        .replace("        summary: |\n          How it went.\n", "");
+    world.put("docs", widget, &text);
+    world.publish();
+    world.fetch(&place).unwrap();
+    let lists = |place: &Place| {
+        let db = folders(place)[0].join(DATABASE);
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+        let db = rusqlite::Connection::open_with_flags(db, flags).unwrap();
+        db.query_row(
+            "SELECT parameter_text || return_text FROM symbol WHERE name = 'Widget:Assemble'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(lists(&place), "[null,null][null]");
+    remove_engine_data(&place).unwrap();
+    assert_eq!(lists(&place), "[][]");
+    place.open_checked().unwrap();
+    let removed = place.open().unwrap().manifest().content_id.clone();
+    assert_eq!(world.fetch(&place).unwrap().manifest.content_id, removed);
+}
+
+#[test]
+fn a_page_that_took_its_facts_from_refused_api_data_is_marked_but_whole() {
+    let (_dir, place) = place();
+    let mut world = World::new();
+    let data = "https://luau-lsp.pages.dev/type-definitions/globalTypes.d.luau";
+    let took = format!("# Gone\n\nSources: the docs and `{data}`.\n\n- Widget.Hum is gone.\n");
+    let tool = "# Tools\n\nRun `luau-lsp analyze` before you commit.\n";
+    world.put("skills", "skills/gone/SKILL.md", &took);
+    world.put("skills", "skills/tools/SKILL.md", tool);
+    world.publish();
+    world.fetch(&place).unwrap();
+    let snapshot = place.open().unwrap();
+    let record = |id: &str| snapshot.record(id).unwrap().unwrap();
+    let gone = record("skills:skills/gone/SKILL.md");
+    assert_eq!((gone.leads, gone.text), (vec![data.to_string()], took));
+    assert_eq!(record("skills:skills/tools/SKILL.md").leads, [""; 0]);
 }
 
 #[test]

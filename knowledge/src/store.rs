@@ -162,7 +162,7 @@ fn unwritable(err: rusqlite::Error) -> Error {
     )
 }
 
-fn json(value: &impl Serialize) -> String {
+fn json(value: &(impl Serialize + ?Sized)) -> String {
     serde_json::to_string(value).expect("plain text values always serialize")
 }
 
@@ -172,6 +172,16 @@ pub fn write(folder: &Path, content: Content<'_>) -> Result<Manifest> {
     let mut db = Connection::open(&path).map_err(unwritable)?;
     fill(&mut db, &content).map_err(unwritable)?;
     finish(db, folder, content)
+}
+
+/// The list to store. Without any text in it, a list only says how many parameters or returned
+/// values there are, which is row 3b.
+fn written(list: &[Option<String>], engine_data: bool) -> &[Option<String>] {
+    if engine_data || list.iter().any(Option::is_some) {
+        list
+    } else {
+        &[]
+    }
 }
 
 fn fill(db: &mut Connection, content: &Content<'_>) -> rusqlite::Result<()> {
@@ -235,8 +245,8 @@ fn fill(db: &mut Connection, content: &Content<'_>) -> rusqlite::Result<()> {
                     s.summary,
                     s.description,
                     s.deprecation_message,
-                    json(&s.parameter_text),
-                    json(&s.return_text)
+                    json(written(&s.parameter_text, content.engine_data)),
+                    json(written(&s.return_text, content.engine_data))
                 ])?;
                 if content.engine_data {
                     for (field, value) in &s.engine_data {
@@ -392,7 +402,45 @@ impl Snapshot {
                 return Err(damaged(format!("{name} isn't as it was saved")));
             }
         }
+        if !self.manifest_agrees().map_err(unreadable)? {
+            return Err(damaged(format!("{MANIFEST} isn't as it was saved")));
+        }
         Ok(())
+    }
+
+    /// Whether the manifest says what the database does, in everything both hold.
+    fn manifest_agrees(&self) -> rusqlite::Result<bool> {
+        let (db, manifest) = (&self.db, &self.manifest);
+        let mut read = db.prepare(
+            "SELECT id, repository, commit_id, commit_date,
+             (SELECT count(*) FROM record WHERE source = source.id) FROM source ORDER BY id",
+        )?;
+        let sources = read
+            .query_map([], |row| {
+                let records: i64 = row.get(4)?;
+                Ok((
+                    [row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?],
+                    u64::try_from(records).unwrap_or(0),
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<([String; 4], u64)>>>()?;
+        let mut listed: Vec<([String; 4], u64)> = manifest
+            .sources
+            .iter()
+            .cloned()
+            .map(|s| ([s.id, s.repository, s.commit, s.commit_date], s.records))
+            .collect();
+        listed.sort();
+        let studio_build: String = db.query_row(
+            "SELECT value FROM info WHERE key = 'studio_build'",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(sources == listed
+            && studio_build == manifest.studio_build
+            && count(db, "symbol", &[])? == manifest.symbols
+            && (count(db, "engine_data", &[])? > 0) == manifest.engine_data
+            && content_id(db)? == manifest.content_id)
     }
 
     /// One record with everything an answer must show, or nothing when there is no such id.
@@ -506,7 +554,17 @@ impl Snapshot {
                     [],
                 )?;
             }
-            db.execute_batch("DETACH old")
+            // As `written` does for a new snapshot.
+            for column in ["parameter_text", "return_text"] {
+                db.execute(
+                    &format!(
+                        "UPDATE main.symbol SET {column} = '[]' WHERE NOT EXISTS
+                         (SELECT 1 FROM json_each({column}) WHERE type <> 'null')"
+                    ),
+                    [],
+                )?;
+            }
+            db.execute_batch("DETACH old; VACUUM")
         };
         copy(&db).map_err(unwritable)?;
         let notices = fs::read_to_string(self.folder.join(NOTICES))

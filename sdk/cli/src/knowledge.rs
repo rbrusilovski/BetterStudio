@@ -3,14 +3,14 @@
 //! BetterStudio's operations can start a download.
 
 use std::collections::HashSet;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use betterstudio_knowledge::download::Curl;
 use betterstudio_knowledge::error::{Error, ErrorKind};
 use betterstudio_knowledge::fetch::{self, Removed};
-use betterstudio_knowledge::leaks::Index;
+use betterstudio_knowledge::leaks::{Contents, Index};
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::sources::Sources;
 use betterstudio_knowledge::store::{MISSING_WITHOUT_ENGINE_DATA, Manifest};
@@ -40,6 +40,7 @@ fn front(err: &Error) -> FrontDoorError {
         | ErrorKind::Damaged
         | ErrorKind::Busy
         | ErrorKind::Download
+        | ErrorKind::Missing
         | ErrorKind::Unreadable
         | ErrorKind::Io => FrontDoorError::local(message),
     }
@@ -56,8 +57,7 @@ fn finish<T>(out: Output, done: Result<T, FrontDoorError>, show: impl FnOnce(T) 
 pub fn status(out: Output) -> u8 {
     let look = || {
         let place = Place::of_this_user()?;
-        let snapshot = place.open()?;
-        snapshot.verify()?;
+        let snapshot = place.open_checked()?;
         let mut notes = vec!["Checked: nothing in it is damaged.".to_string()];
         let manifest = snapshot.manifest().clone();
         if !same_commits(&manifest) {
@@ -235,58 +235,24 @@ pub fn leaks(out: Output, args: &LeaksArgs) -> u8 {
 
 fn look_for_leaks(args: &LeaksArgs) -> Result<KnowledgeLeaksReport, FrontDoorError> {
     let snapshot = Place::of_this_user()
-        .and_then(|place| place.open())
+        .and_then(|place| place.open_checked())
         .map_err(|err| front(&err))?;
     let index = Index::new(&snapshot).map_err(|err| front(&err))?;
-    let mut report = KnowledgeLeaksReport {
-        clean: true,
-        leaks: Vec::new(),
-        looked_through: 0,
-        not_looked_inside: Vec::new(),
-        engine_data_compared: index.knows_engine_data(),
-    };
-    let mut look = |text: Text| {
-        if is_packed(&text.bytes) {
-            report.not_looked_inside.push(text.place);
-            return;
-        }
-        report.looked_through += text.files();
-        for finding in index.scan(&String::from_utf8_lossy(&text.bytes)) {
-            // In a patch, a line's own file and number are more use than its place in the patch.
-            let (place, line) = text.place_of(finding.line);
-            let (_, last_line) = text.place_of(finding.last_line);
-            report.leaks.push(KnowledgeLeak {
-                place,
-                line,
-                last_line: last_line.max(line),
-                matches: finding.matches,
-                engine_data: finding.engine_data,
-            });
-        }
+    let mut search = Search {
+        report: KnowledgeLeaksReport {
+            clean: false,
+            leaks: Vec::new(),
+            looked_through: 0,
+            not_looked_inside: Vec::new(),
+            engine_data_compared: index.knows_engine_data(),
+            pinned_commits: same_commits(snapshot.manifest()),
+        },
+        index,
     };
     if let Some(since) = &args.since {
-        let commits = git(&["rev-list", "--end-of-options", &format!("{since}..HEAD")])?;
-        for commit in commits.lines() {
-            let message = git(&["show", "--no-patch", "--format=%B", commit])?;
-            let short = &commit[..commit.len().min(12)];
-            look(Text::file(
-                format!("commit {short}'s message"),
-                message.into(),
-            ));
-            // For a merge, only what the merge itself changed.
-            let show = ["show", "--format=", "--remerge-diff"];
-            let patch = git(&[&show[..], &PATCH[..], &[commit]].concat())?;
-            look(Text::patch(&format!("commit {short}, "), &patch));
-        }
-        let patch = git(&[&["diff"], &PATCH[..], &["HEAD"]].concat())?;
-        look(Text::patch("not committed, ", &patch));
-        for (name, path) in repository_files(&["--others"])? {
-            look(Text::file(name, read(&path)?));
-        }
+        search.since(&Repository::here()?, since)?;
     } else if args.paths.is_empty() {
-        for (name, path) in repository_files(&["--cached", "--others"])? {
-            look(Text::file(name, read(&path)?));
-        }
+        search.repository(&Repository::here()?)?;
     }
     for path in &args.paths {
         if path.as_os_str() == "-" {
@@ -294,91 +260,315 @@ fn look_for_leaks(args: &LeaksArgs) -> Result<KnowledgeLeaksReport, FrontDoorErr
             std::io::stdin()
                 .read_to_end(&mut bytes)
                 .map_err(|err| FrontDoorError::local(format!("couldn't read the input: {err}")))?;
-            look(Text::file("standard input".into(), bytes));
-            continue;
-        }
-        for file in files_in(path)? {
-            look(Text::file(file.display().to_string(), read(&file)?));
+            search.look("standard input", Some(&bytes), None);
+        } else {
+            search.path(path)?;
         }
     }
-    report.clean = report.leaks.is_empty();
+    let mut report = search.report;
+    report.clean = report.leaks.is_empty()
+        && report.not_looked_inside.is_empty()
+        && report.engine_data_compared
+        && report.pinned_commits;
     Ok(report)
 }
 
-/// How `git show` and `git diff` are asked for a patch: added lines only, whatever a person's own
-/// Git settings say, and text inside files Git takes for binary too.
-const PATCH: [&str; 6] = [
-    "--unified=0",
-    "--no-color",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--no-renames",
-    "--text",
-];
+/// The lines a change adds to a file, from 1.
+type Added = HashSet<usize>;
 
-/// Something to look through, and where each of its lines is from.
-struct Text {
-    place: String,
-    bytes: Vec<u8>,
-    /// For a patch: each line's file and number.
-    lines: Vec<(String, usize)>,
-    is_patch: bool,
+/// A search for copies. Whatever it can't read goes into the report, never past it.
+struct Search {
+    index: Index,
+    report: KnowledgeLeaksReport,
 }
 
-impl Text {
-    fn file(place: String, bytes: Vec<u8>) -> Self {
-        Self {
-            place,
-            bytes,
-            lines: Vec::new(),
-            is_patch: false,
+impl Search {
+    /// Looks through one file or message. No `bytes` means it couldn't be read as a file, such as
+    /// a submodule. With `added`, only copies that at least one of those lines is part of count:
+    /// the rest was there before.
+    fn look(&mut self, place: &str, bytes: Option<&[u8]>, added: Option<&Added>) {
+        let Some(bytes) = bytes else {
+            self.report.not_looked_inside.push(place.into());
+            return;
+        };
+        let (text, added, readable) = match Contents::of(bytes) {
+            Contents::Text(text) => (text, added, true),
+            // Git counts these files' lines another way, so all of it counts as added.
+            Contents::Utf16(text) => (text, None, true),
+            Contents::Unreadable(text) => (text, None, false),
+        };
+        if readable {
+            self.report.looked_through += 1;
+        } else {
+            self.report.not_looked_inside.push(place.into());
         }
-    }
-
-    /// The lines a patch adds. The ones it takes away were there before.
-    fn patch(whose: &str, patch: &str) -> Self {
-        let mut text = String::new();
-        let mut lines = Vec::new();
-        let mut file = String::new();
-        let (mut number, mut left) = (0, 0_usize);
-        for line in patch.split('\n') {
-            if left > 0 && line.starts_with('+') {
-                text.push_str(&line[1..]);
-                text.push('\n');
-                lines.push((format!("{whose}{file}"), number));
-                number += 1;
-                left -= 1;
-            } else if left == 0
-                && let Some(name) = line.strip_prefix("+++ ")
-            {
-                file = name.strip_prefix("b/").unwrap_or(name).to_string();
-            } else if let Some((start, count)) = hunk(line) {
-                (number, left) = (start, count);
+        for finding in self.index.scan(&text) {
+            let mut lines = finding.line..=finding.last_line;
+            if added.is_none_or(|added| lines.any(|line| added.contains(&line))) {
+                self.report.leaks.push(KnowledgeLeak {
+                    place: place.into(),
+                    line: finding.line,
+                    last_line: finding.last_line,
+                    matches: finding.matches,
+                    engine_data: finding.engine_data,
+                });
             }
         }
-        Self {
-            place: format!("{whose}the whole patch"),
-            bytes: text.into_bytes(),
-            lines,
-            is_patch: true,
-        }
     }
 
-    /// How many files it holds: a patch can hold any number, or none.
-    fn files(&self) -> usize {
-        if self.is_patch {
-            let files: HashSet<&str> = self.lines.iter().map(|(file, _)| &**file).collect();
-            files.len()
+    /// Everything that is in the repository now or would be with the next commit: each file as
+    /// Git has it staged, the ones that differ on disk, and the ones Git doesn't track yet.
+    fn repository(&mut self, repo: &Repository) -> Result<(), FrontDoorError> {
+        for (name, bytes) in repo.staged_files()? {
+            self.look(&name, bytes.as_deref(), None);
+        }
+        for name in repo.names(&["diff"], &["--diff-filter=d"])? {
+            let bytes = repo.on_disk(&name)?;
+            self.look(&format!("not staged, {name}"), bytes.as_deref(), None);
+        }
+        self.untracked(repo)
+    }
+
+    /// Only what was added since a commit: by each commit after it, whether a later one took it
+    /// back or not, by what is staged, and by what isn't yet.
+    fn since(&mut self, repo: &Repository, since: &str) -> Result<(), FrontDoorError> {
+        let commits = repo.text(&["rev-list", "--end-of-options", &format!("{since}..HEAD")])?;
+        for commit in commits.lines() {
+            let short = &commit[..commit.len().min(12)];
+            let message = repo.git(&[
+                "show",
+                "--no-patch",
+                "--encoding=UTF-8",
+                "--format=%B",
+                commit,
+            ])?;
+            self.look(&format!("commit {short}'s message"), Some(&message), None);
+            // For a merge, only what the merge itself changed.
+            let show = ["show", "--format=", "--remerge-diff", commit];
+            for name in repo.names(&show, &["--diff-filter=d"])? {
+                let bytes = repo.blob(&format!("{commit}:{name}"));
+                let added = repo.added(&show, &name)?;
+                let place = format!("commit {short}, {name}");
+                self.look(&place, bytes.as_deref(), Some(&added));
+            }
+        }
+        let staged = ["diff", "--cached", "HEAD"];
+        for name in repo.names(&staged, &["--diff-filter=d"])? {
+            let bytes = repo.blob(&format!(":{name}"));
+            let added = repo.added(&staged, &name)?;
+            self.look(&format!("staged, {name}"), bytes.as_deref(), Some(&added));
+        }
+        for name in repo.names(&["diff"], &["--diff-filter=d"])? {
+            let bytes = repo.on_disk(&name)?;
+            let added = repo.added(&["diff", "HEAD"], &name)?;
+            let place = format!("not staged, {name}");
+            self.look(&place, bytes.as_deref(), Some(&added));
+        }
+        self.untracked(repo)
+    }
+
+    fn untracked(&mut self, repo: &Repository) -> Result<(), FrontDoorError> {
+        for name in repo.names(&["ls-files", "--others", "--exclude-standard"], &[])? {
+            let bytes = repo.on_disk(&name)?;
+            self.look(&name, bytes.as_deref(), None);
+        }
+        Ok(())
+    }
+
+    /// A file, or every file under a folder. Links inside a folder aren't followed.
+    fn path(&mut self, path: &Path) -> Result<(), FrontDoorError> {
+        let failed = |err: std::io::Error| {
+            FrontDoorError::invalid(format!("couldn't look in {}: {err}", path.display()))
+        };
+        if !std::fs::metadata(path).map_err(failed)?.is_dir() {
+            let bytes = read(path)?;
+            self.look(&path.display().to_string(), Some(&bytes), None);
+            return Ok(());
+        }
+        let mut found = Vec::new();
+        let mut folders = vec![path.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).map_err(failed)? {
+                let entry = entry.map_err(failed)?;
+                let kind = entry.file_type().map_err(failed)?;
+                if kind.is_dir() {
+                    folders.push(entry.path());
+                } else {
+                    found.push((entry.path(), kind.is_file()));
+                }
+            }
+        }
+        found.sort();
+        for (path, is_file) in found {
+            let bytes = if is_file { Some(read(&path)?) } else { None };
+            self.look(&path.display().to_string(), bytes.as_deref(), None);
+        }
+        Ok(())
+    }
+}
+
+/// A file's name and what Git holds for it, if it is a file.
+type Named = (String, Option<Vec<u8>>);
+
+/// The Git repository this runs in. A person's own Git settings must not change what is found.
+struct Repository {
+    top: PathBuf,
+}
+
+impl Repository {
+    fn here() -> Result<Self, FrontDoorError> {
+        let here = Self { top: ".".into() };
+        let top = here.text(&["rev-parse", "--show-toplevel"])?;
+        Ok(Self {
+            top: top.trim_end_matches(['\n', '\r']).into(),
+        })
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(&self.top).arg("--literal-pathspecs");
+        for setting in [
+            "diff.relative=false",
+            "diff.interHunkContext=0",
+            "log.showSignature=false",
+        ] {
+            command.args(["-c", setting]);
+        }
+        command.args(args);
+        command
+    }
+
+    fn git(&self, args: &[&str]) -> Result<Vec<u8>, FrontDoorError> {
+        let output = self
+            .command(args)
+            .output()
+            .map_err(|err| FrontDoorError::local(format!("couldn't run git: {err}")))?;
+        if output.status.success() {
+            return Ok(output.stdout);
+        }
+        let said = String::from_utf8_lossy(&output.stderr);
+        Err(FrontDoorError::invalid(format!(
+            "git couldn't answer: {}",
+            said.trim().lines().next().unwrap_or("no reason given")
+        )))
+    }
+
+    fn text(&self, args: &[&str]) -> Result<String, FrontDoorError> {
+        Ok(String::from_utf8_lossy(&self.git(args)?).into_owned())
+    }
+
+    /// The files a command lists, each once.
+    fn names(&self, command: &[&str], more: &[&str]) -> Result<Vec<String>, FrontDoorError> {
+        let how: &[&str] = if command[0] == "ls-files" {
+            &["-z"]
         } else {
-            1
-        }
+            &["-z", "--name-only", "--no-renames"]
+        };
+        let list = self.text(&[command, how, more].concat())?;
+        let mut seen = HashSet::new();
+        Ok(list
+            .split('\0')
+            .map(|name| name.trim_start_matches('\n'))
+            .filter(|name| !name.is_empty() && seen.insert(name.to_string()))
+            .map(String::from)
+            .collect())
     }
 
-    fn place_of(&self, line: usize) -> (String, usize) {
-        self.lines
-            .get(line.saturating_sub(1))
-            .cloned()
-            .unwrap_or_else(|| (self.place.clone(), line))
+    /// The lines a change adds to one file.
+    fn added(&self, change: &[&str], name: &str) -> Result<Added, FrontDoorError> {
+        let how = [
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--text",
+            "--",
+            name,
+        ];
+        let patch = self.text(&[change, &how].concat())?;
+        // A line of the file itself starts with a plus or a minus sign.
+        Ok(patch
+            .split('\n')
+            .filter_map(hunk)
+            .flat_map(|(start, count)| start..start + count)
+            .collect())
+    }
+
+    /// A file as Git holds it, or nothing for what isn't a file, such as a submodule.
+    fn blob(&self, name: &str) -> Option<Vec<u8>> {
+        self.git(&["cat-file", "blob", name]).ok()
+    }
+
+    /// Every file as it is staged, which without changes is as it was last committed.
+    fn staged_files(&self) -> Result<Vec<Named>, FrontDoorError> {
+        let list = self.text(&["ls-files", "--stage", "-z"])?;
+        let entries: Vec<(&str, &str)> = list
+            .split('\0')
+            .filter_map(|entry| {
+                let (about, name) = entry.split_once('\t')?;
+                Some((about.split(' ').nth(1)?, name))
+            })
+            .collect();
+        let failed =
+            |err: std::io::Error| FrontDoorError::local(format!("couldn't run git: {err}"));
+        // One program for all of them: starting one for each takes minutes on Windows.
+        let mut child = self
+            .command(&["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(failed)?;
+        let mut ask = child.stdin.take().expect("stdin is piped");
+        let ids: String = entries.iter().map(|(id, _)| format!("{id}\n")).collect();
+        let asking = std::thread::spawn(move || ask.write_all(ids.as_bytes()));
+        let mut answers = BufReader::new(child.stdout.take().expect("stdout is piped"));
+        let mut files = Vec::new();
+        for (_, name) in entries {
+            // `<id> blob <size>`, the file and a line break; or `<id> missing`, as for a submodule.
+            let mut about = String::new();
+            answers.read_line(&mut about).map_err(failed)?;
+            let size = match about.split_whitespace().collect::<Vec<_>>()[..] {
+                [_, _, size] => size.parse::<usize>().ok(),
+                [_, "missing"] => None,
+                _ => return Err(FrontDoorError::local("git's answer can't be read")),
+            };
+            let bytes = match size {
+                Some(size) => {
+                    let mut bytes = vec![0; size + 1];
+                    answers.read_exact(&mut bytes).map_err(failed)?;
+                    bytes.pop();
+                    Some(bytes)
+                }
+                None => None,
+            };
+            // A submodule's commit can be in this repository too.
+            files.push((name.to_string(), bytes.filter(|_| about.contains(" blob "))));
+        }
+        asking
+            .join()
+            .expect("writing doesn't panic")
+            .map_err(failed)?;
+        child.wait().map_err(failed)?;
+        Ok(files)
+    }
+
+    /// What Git would take from the disk: a file's bytes, or where a link points. Nothing for
+    /// what isn't either, such as another repository's folder.
+    fn on_disk(&self, name: &str) -> Result<Option<Vec<u8>>, FrontDoorError> {
+        let path = self.top.join(name);
+        let Ok(about) = path.symlink_metadata() else {
+            return Ok(None);
+        };
+        if about.is_symlink() {
+            let to = std::fs::read_link(&path).ok();
+            return Ok(to.map(|to| to.to_string_lossy().into_owned().into_bytes()));
+        }
+        if about.is_file() {
+            read(&path).map(Some)
+        } else {
+            Ok(None)
+        }
     }
 }
 
@@ -395,77 +585,6 @@ fn hunk(line: &str) -> Option<(usize, usize)> {
 fn read(path: &Path) -> Result<Vec<u8>, FrontDoorError> {
     std::fs::read(path)
         .map_err(|err| FrontDoorError::local(format!("couldn't read {}: {err}", path.display())))
-}
-
-/// The files of the repository this runs in that `git ls-files` lists with `which`, leaving out
-/// ignored ones: each one's name and path.
-fn repository_files(which: &[&str]) -> Result<Vec<(String, PathBuf)>, FrontDoorError> {
-    let top = git(&["rev-parse", "--show-toplevel"])?;
-    let top = top.trim_end_matches(['\n', '\r']);
-    let list = git(&[&["-C", top, "ls-files", "-z", "--exclude-standard"], which].concat())?;
-    Ok(list
-        .split('\0')
-        .filter(|name| !name.is_empty())
-        .map(|name| (name.to_string(), Path::new(top).join(name)))
-        // A tracked file that was deleted, a link or a submodule has no text of its own.
-        .filter(|(_, path)| path.symlink_metadata().is_ok_and(|meta| meta.is_file()))
-        .collect())
-}
-
-/// Whether a file is a picture or packed in a way that hides its words.
-fn is_packed(bytes: &[u8]) -> bool {
-    const STARTS: [&[u8]; 9] = [
-        b"\x1f\x8b",         // gzip
-        b"PK\x03\x04",       // zip, docx, xlsx
-        b"\x28\xb5\x2f\xfd", // zstd, Blender files
-        b"\x89PNG",          // png
-        b"\xff\xd8\xff",     // jpeg
-        b"RIFF",             // webp, wav
-        b"%PDF",             // pdf
-        b"<roblox!",         // rbxl and rbxm
-        b"BZh",              // bzip2
-    ];
-    STARTS.iter().any(|start| bytes.starts_with(start))
-}
-
-fn git(args: &[&str]) -> Result<String, FrontDoorError> {
-    let output = Command::new("git")
-        .args(args)
-        .output()
-        .map_err(|err| FrontDoorError::local(format!("couldn't run git: {err}")))?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
-    }
-    let said = String::from_utf8_lossy(&output.stderr);
-    Err(FrontDoorError::invalid(format!(
-        "git couldn't answer: {}",
-        said.trim().lines().next().unwrap_or("no reason given")
-    )))
-}
-
-/// A file, or every file under a folder. Links inside a folder aren't followed.
-fn files_in(path: &Path) -> Result<Vec<PathBuf>, FrontDoorError> {
-    let failed = |err: std::io::Error| {
-        FrontDoorError::invalid(format!("couldn't look in {}: {err}", path.display()))
-    };
-    if !std::fs::metadata(path).map_err(failed)?.is_dir() {
-        return Ok(vec![path.into()]);
-    }
-    let mut files = Vec::new();
-    let mut folders = vec![path.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(&folder).map_err(failed)? {
-            let entry = entry.map_err(failed)?;
-            let kind = entry.file_type().map_err(failed)?;
-            if kind.is_dir() {
-                folders.push(entry.path());
-            } else if kind.is_file() {
-                files.push(entry.path());
-            }
-        }
-    }
-    files.sort();
-    Ok(files)
 }
 
 fn leaks_text(report: &KnowledgeLeaksReport) -> String {
@@ -489,27 +608,41 @@ fn leaks_text(report: &KnowledgeLeaksReport) -> String {
             )
         })
         .collect();
-    lines.push(if report.clean {
+    let looked = format!("{} files and messages", report.looked_through);
+    lines.push(if !report.leaks.is_empty() {
         format!(
-            "Nothing copied. Looked through {} files and messages.",
-            report.looked_through
-        )
-    } else {
-        format!(
-            "{} possible copies in {} files and messages. Take them out, or rewrite them in your own words, \
+            "{} possible copies in {looked}. Take them out, or rewrite them in your own words, \
              before you commit or publish.",
-            report.leaks.len(),
-            report.looked_through
+            report.leaks.len()
         )
+    } else if !report.clean {
+        format!("Found nothing in {looked}, but that isn't everything:")
+    } else if report.looked_through == 0 {
+        "There was nothing to look through.".into()
+    } else {
+        format!("Nothing copied. Looked through {looked}.")
     });
     if !report.not_looked_inside.is_empty() {
         lines.push(format!(
-            "{} files are pictures or packed, and weren't looked inside.",
+            "{} can't be read by this check, such as pictures and archives. Look at them yourself:",
             report.not_looked_inside.len()
         ));
+        let names = report.not_looked_inside.iter();
+        lines.extend(names.map(|name| format!("  {name}")));
     }
     if !report.engine_data_compared {
-        lines.push("Engine data wasn't compared: this snapshot has none.".into());
+        lines.push(
+            "This snapshot has no engine data, so none could be recognised. `betterstudio \
+             knowledge fetch --with-engine-data` brings it back."
+                .into(),
+        );
+    }
+    if !report.pinned_commits {
+        lines.push(
+            "The snapshot isn't from the commits this BetterStudio pins. Run `betterstudio \
+             knowledge fetch` in a terminal and check again."
+                .into(),
+        );
     }
     lines.join("\n")
 }

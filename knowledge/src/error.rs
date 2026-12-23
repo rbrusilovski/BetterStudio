@@ -16,6 +16,9 @@ pub enum ErrorKind {
     TermsChanged,
     /// The download failed, or isn't the pinned content.
     Download,
+    /// The server answered that there is nothing at that address. A fetch turns this into
+    /// [`ErrorKind::TermsChanged`], because every address it asks for did exist.
+    Missing,
     /// A fetched file isn't in the form the importer knows.
     Unreadable,
     /// The snapshot folder is somewhere it must not be.

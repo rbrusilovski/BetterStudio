@@ -5,7 +5,7 @@
   "type": "object",
   "properties": {
     "clean": {
-      "description": "Whether nothing was found.",
+      "description": "Whether nothing was found and nothing was missed: every file could be read, and the\nsnapshot is from the pinned commits and has its engine data.",
       "type": "boolean"
     },
     "engine_data_compared": {
@@ -26,11 +26,15 @@
       "minimum": 0
     },
     "not_looked_inside": {
-      "description": "Files it can't look inside, such as pictures and archives.",
+      "description": "What it couldn't read, such as pictures, archives and submodules. A person has to look.",
       "type": "array",
       "items": {
         "type": "string"
       }
+    },
+    "pinned_commits": {
+      "description": "Whether the snapshot is from the commits this BetterStudio pins.",
+      "type": "boolean"
     }
   },
   "required": [
@@ -38,7 +42,8 @@
     "leaks",
     "looked_through",
     "not_looked_inside",
-    "engine_data_compared"
+    "engine_data_compared",
+    "pinned_commits"
   ],
   "$defs": {
     "KnowledgeLeak": {

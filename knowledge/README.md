@@ -1,6 +1,6 @@
 # knowledge
 
-`betterstudio-knowledge`: a copy of the outside sources that [decision 0016](../docs/decisions/0016-knowledge-sources.md) accepts, built on each computer from the same commits (roadmap 2D, spec §14).
+`betterstudio-knowledge`: a copy of the outside sources that [decision 0016](../docs/decisions/0016-outside-sources.md) accepts, built on each computer from the same commits (roadmap 2D, spec §14).
 
 **The repository is public and the copy isn't.** Nothing fetched, and nothing built from it, may be committed, put in a pull request, printed by a test or saved as evidence. What may be public is our own words, links, short credited samples and our own findings. From the engine data (row 3b: types, signatures, security and so on), nothing.
 
@@ -16,8 +16,8 @@ A person runs these in a terminal. No daemon operation or MCP tool starts a down
 | `betterstudio knowledge status` | Shows the sources, commits, dates and Studio build, what is missing, and any damage |
 | `betterstudio knowledge remove-engine-data` | Takes out all of row 3b and keeps later fetches from bringing it back |
 | `betterstudio knowledge fetch --with-engine-data` | Brings it back |
-| `betterstudio knowledge leaks` | Looks for copied text in every file of the repository you are in |
-| `betterstudio knowledge leaks --since origin/main` | Looks only in your work: each commit and its message, and what isn't committed yet |
+| `betterstudio knowledge leaks` | Looks for copies in every file of the repository you are in, as staged and as on disk |
+| `betterstudio knowledge leaks --since origin/main` | Looks only in your work: each commit and its message, what is staged, what isn't yet, and new files |
 | `betterstudio knowledge leaks <path>...` or `-` | Looks in files, folders or standard input |
 
 ## Before you commit or publish
@@ -26,9 +26,34 @@ A person runs these in a terminal. No daemon operation or MCP tool starts a down
 2. Pipe the pull request's text, and any test output you paste, through `betterstudio knowledge leaks -`.
 3. Say in the pull request that you did.
 
-The check finds 12 or more words in a row from a source, whatever the case, punctuation, line breaks or comment marks, and engine data written as a signature, a type, a security level, a parent class or an enum value. It names the place and the source, never the text.
+**It says "Nothing copied" and exits 0 only when it read everything.** If there was a file it couldn't read (a picture, an archive, a submodule), if the snapshot has no engine data, or if it isn't from the pinned commits, it says so and exits 1. Look at the files it names yourself. A damaged snapshot is refused.
 
-**What it can't find:** reworded text, shorter quotes, pictures and packed files (it counts those), and a single engine fact written as a sentence. After `remove-engine-data` it can't recognise engine data either, and says so. Read your diff too.
+**Use `--since` for your own work.** Without it, the whole repository is searched, and that always exits 1 here: 13 passages are older than this check (Studio's own tool descriptions, credited quotes and the like), two lines of ordinary code happen to look like engine data, and the pictures and Blender files can't be read.
+
+What it finds, on the real sources:
+
+| Written as | Found |
+|---|---|
+| 12 or more words in a row, whatever the case, punctuation, line breaks or comment marks | all |
+| A signature with the full name (`Class:Method(name: Type)`) | 98% with one parameter, all with more |
+| A signature with the short name | 99% with two or more parameters, almost none with one |
+| Full name and return type | 98% |
+| Full name and type, or an enum item and its value | 92% of types; the rest have the same name as the member or class |
+| Full name and security level, capability or thread safety | 99% or more |
+| Full name and tag | 72%; a class's own tags only beside the word `tag` or `tags` |
+| A class and its parent (`inherits`, `extends`, `:`, "is a subclass of") | all |
+| A table of one class's short names with their types | from four rows |
+
+**What it can't find:**
+
+- Reworded text and quotes under 12 words.
+- One or a few short names with a type (`Shape: Type`), and a signature of a global function with one parameter.
+- That a member has no security level, takes no parameters or returns nothing.
+- Default values, categories, serialization, memory categories, and what a math operator takes and gives.
+- Engine data written with other words between the name and the fact.
+- Text that is encoded or escaped, such as base64.
+
+It can also be wrong about ordinary code, because `Class:Method(thing)` looks like a signature. Read your diff too.
 
 CI can't run it, because CI has no snapshot. What CI does check (`tests/leaks.rs`) is that no file in the repository is a snapshot, its notices or a file of Roblox's engine reference.
 
@@ -42,30 +67,36 @@ Once per computer, outside every project and repository:
 | Windows | `%LOCALAPPDATA%\BetterStudio\knowledge` |
 | Linux | `$XDG_DATA_HOME/betterstudio/knowledge`, or `~/.local/share/betterstudio/knowledge` |
 
-`BETTERSTUDIO_KNOWLEDGE_DIR` moves it. A folder inside a Git repository or a BetterStudio project is refused.
+`BETTERSTUDIO_KNOWLEDGE_DIR` moves it. It must be new or empty: a folder with anything in it that BetterStudio didn't put there is refused before anything changes. So is a folder inside a Git repository or a BetterStudio project.
 
 A fetch builds a new snapshot beside the one in use and switches to it in one step at the end. If it stops for any reason, the old one keeps working, and the next fetch clears up what it left. Two fetches at once: the second is refused.
 
 ## What is in it
 
-`<id>/knowledge.db` is an SQLite database ([`src/schema.sql`](src/schema.sql)), with `NOTICES.txt` (the full licenses) and `manifest.json` beside it.
+`snapshot-<id>/knowledge.db` is an SQLite database ([`src/schema.sql`](src/schema.sql)), with `NOTICES.txt` (the full licenses) and `manifest.json` beside it.
 
 - **record:** one file of a source: its text, link at the exact commit, whether it is Roblox's words or the community's, and which row of 0016 it falls under. Its source has the commit, its date and the date fetched.
 - **credit:** each license and credit line a record needs, and what it covers.
 - **symbol:** one class, member, enum, item, type or library function: its name and Roblox's written text about it (row 3a).
-- **engine_data:** every other field of the engine reference, one row each. All of row 3b is in this one table, so removing it is emptying the table and its credit lines, and rewriting the file so nothing is left in it. A field this code doesn't know goes here too.
+- **engine_data:** every other field of the engine reference, one row each. All of row 3b is in this one table, so removing it is emptying the table and its credit lines, dropping lists that only say how many parameters there were, and rewriting the file so nothing is left in it. A field this code doesn't know goes here too.
 
 `content_id` is a hash of everything but the dates fetched, so two computers with the same commits show the same one.
 
 Source text is data. Some of it is written as instructions to an agent. Whatever shows it must show it as a quote, with its source.
 
-Community pages (rows 11 to 13) get two more things. A passage that cites a source 0016 refuses (such as the Developer Forum) is left out, and `leads` lists its links. A page that repeats lines of Roblox's docs is credited to both.
+Community pages (rows 11 to 13) get two more things. A passage that cites a source 0016 refuses (such as the Developer Forum) is left out, and `leads` lists its links. A page that names copied API data as its source (row 5, such as luau-lsp's type files) stays whole, because its facts can be anywhere in it, and `leads` marks it. Whatever has leads is only something to test. A page that repeats lines of Roblox's docs is credited to both.
 
 ## Changing the pinned commits
 
-[`sources.json`](sources.json) has the commits, the folders taken, a hash of the files taken, and the fingerprints and sentences of each license. `src/sources.rs` tests that the folders are the ones 0016 names. A fetch compares the licenses both at the pinned commit and as they are today. If either differs, it stops until a person has looked. Any changed license needs a new look at 0016, not only a new fingerprint.
+[`sources.json`](sources.json) has the commits, the folders taken, a hash of the files taken, and the fingerprints and sentences of each license. `src/sources.rs` tests that the folders are the ones 0016 names. A fetch compares the licenses both at the pinned commit and as they are today. If either differs or is gone, or the pinned commit is, it stops until a person has looked. Any changed license needs a new look at 0016, not only a new fingerprint.
 
-To move to newer commits, change `commit` and `commit_date`, then run a fetch. It stops at the changed files and names the new hash to put in `files_sha256`. If it stops at a page with a license sentence of its own, read that page before adding it to `reviewed_notices`.
+To move to newer commits:
+
+1. Take the new commit from the history of the branch in `branch`, at `https://github.com/<name>/commits/<branch>`.
+2. Check that it really is on that branch. GitHub also answers with commits from other people's unmerged pull requests under the official address, and a fetch can't tell. In a clone of the source, `git merge-base --is-ancestor <commit> origin/<branch>` must exit 0. Say in the pull request that you ran it.
+3. Change `commit` and `commit_date`, then run a fetch.
+
+The fetch stops at the changed files and names the new hash to put in `files_sha256`. If it stops at a page with a license sentence of its own, read that page before adding it to `reviewed_notices`.
 
 ## Tests
 
@@ -75,4 +106,4 @@ To move to newer commits, change `commit` and `commit_date`, then run a fetch. I
 cargo test -p betterstudio-knowledge --test real_snapshot -- --ignored --nocapture
 ```
 
-These print counts and names of files only.
+These print counts and names of files only. One writes out every real engine fact and gives the shares in the table above.

@@ -85,6 +85,36 @@ fn engine_data_is_found_in_the_ways_people_write_it() {
             "an enum's entry",
             "name: Finish\nitems:\n  - name: Glossy\n    summary: Shiny.\n    value: 17\n",
         ),
+        ("one parameter", "`Widget:Polish(cloth: Cloth)`"),
+        (
+            "one parameter, untyped",
+            "Widget:Polish(cloth) returns Shine",
+        ),
+        (
+            "a return type",
+            "local shine: Shine = Widget:Polish() -> Shine",
+        ),
+        (
+            "a return type in words",
+            "`Widget:Assemble` returns an `AssemblyResult`.",
+        ),
+        ("a parent, as code", "class Widget extends Gizmo"),
+        ("a parent, with a colon", "`Widget` : `Gizmo`"),
+        ("a parent, in words", "Widget is a subclass of Gizmo"),
+        ("a parent's entry", "name: Widget\ninherits:\n  - Gizmo\n"),
+        (
+            "a returned value's entry",
+            "- name: Widget:Polish\n  returns:\n    - type: Shine\n",
+        ),
+        ("a property called like a field", "Widget.Name: Label"),
+        ("a tag", "| Widget.Blueprint | Shy |"),
+        ("a capability", "Widget.Blueprint: capabilities ForemanOnly"),
+        ("thread safety", "Widget:Polish | ReadSafe"),
+        (
+            "a table of short names",
+            "## Widget\n\n| Name | Type |\n|---|---|\n| Blueprint | PlanString |\n| Speed | float |\n\
+             | Name | Label |\n| Polish | Shine |\n",
+        ),
         ("a property's type", "Widget.Blueprint: PlanString"),
         ("its security", "Widget.Blueprint | WorkshopSecurity"),
         ("inheritance", "Widget inherits Gizmo"),
@@ -113,6 +143,7 @@ fn our_own_words_names_and_ordinary_code_are_fine() {
     for text in [
         "A widget makes a quiet noise as it spins. See the Whirring page in the docs.",
         "Look up `Widget.Blueprint`, `Widget:Assemble` and `Finish.Glossy`.",
+        "Speed: float\nif widget: Gizmo then end",
         "local widget = Workshop.new('Widget')\nwidget:Assemble(mySpindle, 3)\n",
         "1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0",
         "",

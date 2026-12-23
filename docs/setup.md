@@ -48,7 +48,7 @@ Then set up a game folder with `betterstudio connect` in it (it asks before writ
 betterstudio knowledge fetch
 ```
 
-This downloads the Roblox docs and other sources that [decision 0016](decisions/0016-knowledge-sources.md) accepts, at the commits this version pins, and builds this computer's copy of them (about 35 MB) outside every project. Run it once per computer, and again after an update that changes the commits (`betterstudio knowledge status` says so). It uses the `curl` that Windows and macOS come with. Never commit anything from it: see [`knowledge/README.md`](../knowledge/README.md).
+This downloads the Roblox docs and other sources that [decision 0016](decisions/0016-outside-sources.md) accepts, at the commits this version pins, and builds this computer's copy of them (about 35 MB) outside every project. Run it once per computer, and again after an update that changes the commits (`betterstudio knowledge status` says so). It uses the `curl` that Windows and macOS come with. Never commit anything from it: see [`knowledge/README.md`](../knowledge/README.md).
 
 ## Register the MCP server in Claude Code
 

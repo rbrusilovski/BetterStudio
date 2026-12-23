@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use betterstudio_knowledge::leaks::Index;
 use betterstudio_knowledge::place::Place;
 use betterstudio_knowledge::sources::Sources;
-use betterstudio_knowledge::store::{DATABASE, Snapshot};
+use betterstudio_knowledge::store::{DATABASE, EngineData, Snapshot};
 use rusqlite::{Connection, OpenFlags};
 
 fn snapshot() -> (Place, Snapshot, Connection) {
@@ -90,4 +90,128 @@ fn a_planted_real_sentence_is_found() {
     }
     println!("planted {looked} real sentences, all found");
     assert!(looked > 20);
+}
+
+/// Check 3, on every real engine fact, written the ways people write them. `knowledge/README.md`
+/// gives these shares.
+#[test]
+#[ignore = "needs the real knowledge snapshot"]
+fn engine_facts_are_found_as_often_as_the_readme_says() {
+    let (_place, snapshot, db) = snapshot();
+    let index = Index::new(&snapshot).unwrap();
+    // For each way of writing: how many there are, and how many were found.
+    let mut ways: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
+    let mut tables: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let ids = strings(&db, "SELECT id FROM symbol WHERE kind <> 'math_operation'");
+    let names = strings(
+        &db,
+        "SELECT name FROM symbol WHERE kind <> 'math_operation'",
+    );
+    for (id, name) in ids.iter().zip(&names) {
+        let Some(EngineData::Fields(fields)) = snapshot.engine_data(id).unwrap() else {
+            panic!("no engine data");
+        };
+        let mut write = |way, text: String| {
+            let found = index.scan(&text).iter().any(|f| f.engine_data);
+            let counts = ways.entry(way).or_default();
+            *counts = (counts.0 + 1, counts.1 + u32::from(found));
+        };
+        let member = name.rsplit(['.', ':']).next().unwrap();
+        let texts = |field: &str, part: &str| -> Vec<String> {
+            let list = fields.get(field).and_then(|v| v.as_array());
+            list.into_iter()
+                .flatten()
+                .map(|p| p.get(part).unwrap_or(p).as_str().unwrap_or_default().into())
+                .collect()
+        };
+        let kinds = texts("parameters", "type");
+        let both: Vec<String> = texts("parameters", "name")
+            .iter()
+            .zip(&kinds)
+            .map(|(name, kind)| format!("{name}: {kind}"))
+            .collect();
+        let both = both.join(", ");
+        match kinds.len() {
+            0 => {}
+            1 => write("full signature, one parameter", format!("`{name}({both})`")),
+            2 => write("full signature, two", format!("`{name}({both})`")),
+            _ => write("full signature, three or more", format!("`{name}({both})`")),
+        }
+        match kinds.len() {
+            0 => {}
+            1 => write(
+                "short signature, one parameter",
+                format!("`{member}({both})`"),
+            ),
+            _ => write(
+                "short signature, two or more",
+                format!("`{member}({both})`"),
+            ),
+        }
+        let returns = texts("returns", "type").join(", ");
+        if returns.contains(char::is_alphabetic) {
+            write("return type", format!("{name}() -> {returns}"));
+            write(
+                "return type in words",
+                format!("`{name}` returns a `{returns}`"),
+            );
+        }
+        if let Some(kind) = fields.get("type").and_then(|v| v.as_str()) {
+            write("full name and type", format!("{name}: {kind}"));
+            write("short name and type alone", format!("{member}: {kind}"));
+            let class = id.split('#').next().unwrap().to_string();
+            tables
+                .entry(class)
+                .or_default()
+                .push(format!("| {member} | {kind} |\n"));
+        }
+        if let Some(value) = fields.get("value").and_then(|v| v.as_str()) {
+            let class = id.split('#').next().unwrap();
+            let owner = class.rsplit('/').next().unwrap().trim_end_matches(".yaml");
+            write("enum value", format!("Enum.{owner}.{member} = {value}"));
+        }
+        for parent in texts("inherits", "") {
+            write("parent, extends", format!("class {name} extends {parent}"));
+            write("parent, colon", format!("{name} : {parent}"));
+        }
+        for tag in texts("tags", "") {
+            write("tag", format!("| {name} | {tag} |"));
+        }
+        for capability in texts("capabilities", "") {
+            write("capability", format!("{name} (capability: {capability})"));
+            write("capability, beside", format!("{name}: {capability}"));
+        }
+        if let Some(safety) = fields.get("thread_safety").and_then(|v| v.as_str()) {
+            write("thread safety", format!("{name} | {safety}"));
+        }
+        let security = fields.get("security");
+        let levels = [security, security.and_then(|s| s.get("read"))];
+        for level in levels.into_iter().flatten().filter_map(|l| l.as_str()) {
+            if level == "None" {
+                write("no security", format!("{name}: security None"));
+            } else {
+                write("security", format!("{name} ({level})"));
+            }
+        }
+    }
+    for rows in tables.values().filter(|rows| rows.len() >= 4) {
+        let found = !index.scan(&rows.concat()).is_empty();
+        let counts = ways
+            .entry("table of a class's types, four rows or more")
+            .or_default();
+        *counts = (counts.0 + 1, counts.1 + u32::from(found));
+    }
+    for (way, (all, found)) in &ways {
+        println!("{way}: {found} of {all}");
+        // The ways the README says are mostly missed.
+        let missed = [
+            "short signature, one parameter",
+            "short name and type alone",
+            "no security",
+            "tag",
+        ];
+        if !missed.contains(way) {
+            assert!(found * 100 >= all * 92, "{way}");
+        }
+    }
 }
