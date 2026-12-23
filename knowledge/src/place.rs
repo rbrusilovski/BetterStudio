@@ -144,7 +144,8 @@ impl Place {
         })
     }
 
-    fn look(&self, open: impl Fn(&Path) -> Result<Snapshot>) -> Result<Snapshot> {
+    /// Opens the snapshot in use with `open`, looking again if a fetch replaces it meanwhile.
+    pub(crate) fn look<T>(&self, mut open: impl FnMut(&Path) -> Result<T>) -> Result<T> {
         let mut last = None;
         for _ in 0..5 {
             let Some(id) = self.current()? else {
@@ -154,7 +155,7 @@ impl Place {
                 ));
             };
             match open(&self.snapshot(id)) {
-                Ok(snapshot) => return Ok(snapshot),
+                Ok(opened) => return Ok(opened),
                 Err(err) if self.current()? == Some(id) => return Err(err),
                 Err(err) => last = Some(err),
             }

@@ -621,6 +621,7 @@ mod tests {
                 ("daemon.status".to_string(), 1, SideEffects::ReadOnly),
                 ("evidence.inspect".to_string(), 1, SideEffects::ReadOnly),
                 ("evidence.list".to_string(), 1, SideEffects::ReadOnly),
+                ("knowledge.lookup".to_string(), 1, SideEffects::ReadOnly),
                 ("project.info".to_string(), 1, SideEffects::ReadOnly),
                 ("skills.inspect".to_string(), 1, SideEffects::ReadOnly),
                 ("skills.install".to_string(), 1, SideEffects::ChangesProject),
@@ -807,6 +808,11 @@ mod tests {
                 "evidence.list",
                 schemas::input_schema::<ListInput>(),
                 schemas::output_schema::<ListOutput>(),
+            ),
+            (
+                "knowledge.lookup",
+                schemas::input_schema::<betterstudio_knowledge::lookup::Query>(),
+                schemas::output_schema::<betterstudio_knowledge::lookup::Lookup>(),
             ),
             (
                 "project.info",

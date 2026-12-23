@@ -700,12 +700,13 @@ mod tests {
                             tool.name.as_str()
                         );
                     }
+                    // Not as long as a name may be, or `skill.toml` is over its 64 KB.
                     for nth in 0..100 - operations.iter().filter(in_tools).count() {
                         toml += &format!(
                             "[[tools]]\nname = \"{}.{}_{nth}\"\nversions = [1]\n\
                              optional = true\n",
-                            "y".repeat(50),
-                            "z".repeat(50)
+                            "y".repeat(20),
+                            "z".repeat(20)
                         );
                     }
                     toml + "[[skills]]" + rest
