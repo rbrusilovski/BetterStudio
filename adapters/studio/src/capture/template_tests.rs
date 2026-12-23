@@ -62,6 +62,11 @@ impl Studio {
         self.step("look", json!({ "token": token }))
     }
 
+    /// As a capture looks once it has moved the camera.
+    fn look_again(&self, token: &str) -> StepAnswer {
+        self.step("look", json!({ "token": token, "again": true }))
+    }
+
     /// Moves the camera, for a run that ends 60 s after the stand-in's start.
     fn aim(&self, token: &str, position: [f64; 3]) -> StepAnswer {
         let params = json!({
@@ -99,8 +104,9 @@ fn a_whole_capture_moves_the_camera_and_puts_it_back() {
     assert_eq!(look.earlier, None);
     assert_eq!(studio.aim("a", AWAY).refused, None);
     assert_eq!(studio.camera().0, AWAY);
-    let look = studio.look("a");
+    let look = studio.look_again("a");
     assert_eq!(look.camera.unwrap().at().position, AWAY);
+    studio.set("assert(camera.Focus.Position.Y == 5)");
     let done = studio.done("a");
     assert_eq!(
         done.camera.unwrap().at().position,
@@ -109,6 +115,7 @@ fn a_whole_capture_moves_the_camera_and_puts_it_back() {
     );
     assert_eq!(done.is_back, Some(true));
     assert!(studio.is_home());
+    studio.set("assert(camera.Focus.Position.Z == 38)");
     // Asked again, as after a lost answer, it changes nothing: the person may have moved it since.
     studio.set("camera.CFrame = CFrame.new(1, 2, 3)");
     assert_eq!(studio.done("a").is_back, Some(true));
@@ -182,6 +189,73 @@ fn a_studio_that_keeps_nothing_between_chunks_never_has_its_camera_moved() {
     assert_eq!(studio.done("b").is_back, Some(true));
 }
 
+/// It was there for `aim`, and then it is gone: whether the camera is back can't be known.
+#[test]
+fn a_studio_that_forgets_the_move_is_never_said_to_be_back() {
+    let forget = "_G.BetterStudioCapture1 = nil; shared.BetterStudioCapture1 = nil";
+    for looks_again in [false, true] {
+        let studio = Studio::new();
+        studio.look("a");
+        studio.aim("a", AWAY);
+        studio.set(forget);
+        if looks_again {
+            studio.look_again("a");
+        }
+        // Nor when it is asked again.
+        assert_eq!(studio.done("a").is_back, Some(false));
+        assert_eq!(studio.done("a").is_back, Some(false));
+        assert_eq!(studio.camera().0, AWAY);
+        // What is left in Studio of that run still puts it back.
+        studio.pass(61.0);
+        assert!(studio.is_home());
+    }
+}
+
+/// As if a playtest's own scripts could reach what is kept: none of their code runs in a step, and
+/// what they broke counts as gone.
+#[test]
+fn what_is_kept_is_checked_before_it_is_used() {
+    let trap = "local trap = function() error('this ran') end; \
+                local trapped = { __index = trap, __newindex = trap, __iter = trap, __len = trap }; \
+                local kept = _G.BetterStudioCapture1; ";
+    for broken in [
+        "setmetatable(kept, trapped)",
+        "setmetatable(kept.captures, trapped)",
+        "setmetatable(kept.moved, trapped)",
+        "setmetatable(kept.moved.was, trapped)",
+        "kept.moved.was = 1",
+        "kept.moved.was.cframe[3] = 'x'",
+        "kept.moved.camera = setmetatable({}, trapped)",
+        "kept.captures = nil",
+        "table.freeze(kept)",
+    ] {
+        let studio = Studio::new();
+        studio.look("a");
+        studio.aim("a", AWAY);
+        studio.set(&format!("{trap}{broken}"));
+        assert_eq!(studio.done("a").is_back, Some(false), "{broken}");
+        assert_eq!(studio.look("b").refused, None, "{broken}");
+        studio.pass(61.0);
+    }
+    // Nor does a trap on the shared tables themselves.
+    let studio = Studio::new();
+    studio.set(&format!("{trap}setmetatable(shared, trapped)"));
+    studio.look("a");
+    assert_eq!(studio.aim("a", AWAY).refused, None);
+    assert_eq!(studio.done("a").is_back, Some(true));
+}
+
+/// What an old daemon still had under way when this one started.
+#[test]
+fn another_captures_late_look_spoils_nothing() {
+    let studio = Studio::new();
+    studio.look("new");
+    studio.look("old");
+    assert_eq!(studio.aim("new", AWAY).refused, None);
+    assert_eq!(studio.done("new").is_back, Some(true));
+    assert!(studio.is_home());
+}
+
 #[test]
 fn a_playtests_camera_is_never_left_locked() {
     let nudge = "camera.CFrame = CFrame.new(1, 2, 3)";
@@ -195,10 +269,17 @@ fn a_playtests_camera_is_never_left_locked() {
         studio.set(nudge);
         match ends {
             "done" => assert_eq!(studio.done("a").is_back, Some(true)),
-            "next" => assert_eq!(studio.look("b").earlier, Some(Earlier::PutBack)),
+            "next" => assert_eq!(studio.look("b").earlier, Some(Earlier::LeftThere)),
             _ => studio.pass(61.0),
         }
         assert_eq!(studio.camera().1, "Custom", "{ends}");
+        // done knows whose move it undoes; the others leave the camera where it is.
+        let expected = if ends == "done" {
+            HOME
+        } else {
+            [1.0, 2.0, 3.0]
+        };
+        assert_eq!(studio.camera().0, expected, "{ends}");
     }
 }
 
@@ -210,6 +291,7 @@ fn a_person_who_moved_the_camera_since_keeps_it() {
     studio.set("camera.CFrame = CFrame.new(1, 2, 3)");
     studio.pass(61.0);
     assert_eq!(studio.camera(), ([1.0, 2.0, 3.0], "Fixed".into()));
+    assert_eq!(studio.look("next").earlier, Some(Earlier::LeftThere));
 }
 
 #[test]
@@ -223,7 +305,10 @@ fn a_camera_that_cant_be_moved_or_put_back_is_said() {
 
     studio.look("b");
     studio.aim("b", AWAY);
-    studio.set("studio.stuck = true");
+    // Without a word, or with an error.
+    studio.set("studio.deaf = true");
+    assert_eq!(studio.done("b").is_back, Some(false));
+    studio.set("studio.deaf = false; studio.stuck = true");
     assert_eq!(studio.done("b").is_back, Some(false));
     assert_eq!(studio.look("c").earlier, Some(Earlier::NotBack));
     assert_eq!(

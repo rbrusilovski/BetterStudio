@@ -59,24 +59,33 @@ for _, name in { "Fixed", "Custom", "Scriptable" } do
 	Enum.CameraType[name] = { Name = name }
 end
 
--- The camera refuses to move while `studio.stuck`.
+-- The camera refuses to move while `studio.stuck`, and says nothing of it while `studio.deaf`.
 local real = {
 	CFrame = CFrame.new(8, 12, 40),
 	Focus = CFrame.new(8, 12, 38),
 	CameraType = Enum.CameraType.Fixed,
 	FieldOfView = 70,
 	ViewportSize = { X = 1280, Y = 720 },
+	IsA = function(_, name)
+		return name == "Camera"
+	end,
 }
 camera = setmetatable({}, {
 	__index = real,
 	__newindex = function(_, key, value)
 		if studio.stuck then
 			error("the camera can't be moved")
+		elseif studio.deaf then
+			return
 		end
 		real[key] = value
 	end,
 })
 workspace = { CurrentCamera = camera }
+
+function typeof(value)
+	return if value == camera then "Instance" else type(value)
+end
 
 local clock = 1000
 local listeners = {}

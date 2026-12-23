@@ -496,6 +496,9 @@ pub fn no_view(studio_id: &str, reason: &str, frames: Option<f64>) -> OperationE
         "earlier_camera_not_back" => {
             "An earlier capture moved the camera, and it can't be put back now."
         }
+        "view_changed" => {
+            "Studio went into or out of a playtest just as the capture began, so no picture was taken. Try again."
+        }
         _ => {
             "The open place has no camera now, so there is nothing to take a picture of. Try again in a moment."
         }
@@ -547,8 +550,8 @@ pub fn capture_stopped(studio_id: &str) -> OperationError {
     )
 }
 
-/// `error`, met once the camera may have been moved or a picture had been asked for: the capture was under way, so it isn't a refusal
-/// (`toolkit/README.md`, "How a run ends").
+/// `error`, met once the camera may have been moved or a picture had been asked for: the capture was
+/// under way, so it isn't a refusal (`toolkit/README.md`, "How a run ends").
 pub fn capture_unsure(mut error: OperationError) -> OperationError {
     let refusal = matches!(
         error.code,
@@ -571,7 +574,9 @@ pub const CAMERA_MAYBE_MOVED: &str = "BetterStudio moved the camera in Studio an
 
 /// `error`, saying as well that the camera may not be back: `details.camera` `maybe_moved`.
 pub fn with_camera_maybe_moved(mut error: OperationError) -> OperationError {
-    error.message = format!("{} {CAMERA_MAYBE_MOVED}", error.message);
+    let ended = error.message.ends_with(['.', '!', '?']);
+    let stop = if ended { "" } else { "." };
+    error.message = format!("{}{stop} {CAMERA_MAYBE_MOVED}", error.message);
     let details = error.details.get_or_insert_with(|| json!({}));
     details["camera"] = json!("maybe_moved");
     error

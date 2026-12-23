@@ -99,6 +99,17 @@ impl Live {
     }
 }
 
+/// Whether two answers' cameras are the same, as closely as the tool itself tells.
+fn same(a: &Value, b: &Value) -> bool {
+    ["position", "direction"].iter().all(|field| {
+        let [a, b] = [a, b].map(|camera| camera[*field].as_array().unwrap());
+        let mut pairs = a.iter().zip(b);
+        a.len() == 3
+            && b.len() == 3
+            && pairs.all(|(a, b)| (a.as_f64().unwrap() - b.as_f64().unwrap()).abs() <= 0.001)
+    })
+}
+
 fn output(result: &OperationResult) -> &Value {
     assert_eq!(result.status, Status::Succeeded, "{result:?}");
     result.output.as_ref().unwrap()
@@ -119,7 +130,10 @@ async fn live_capture_after_a_kill() {
         live.kill(after).await;
         let (_, said) = live.capture(Some([0.0, 90.0, 1.0])).await;
         let (now, _) = live.capture(None).await;
-        assert_eq!(now, home, "the person's camera, killed after {after:?}");
+        assert!(
+            same(&now, &home),
+            "the person's camera, killed after {after:?}: {now}, not {home}"
+        );
         if said.contains("had left the camera moved") {
             eprintln!("\n[live] killed after {after:?}, with the camera moved: {said}");
             found = Some(after);
@@ -135,7 +149,7 @@ async fn live_capture_after_a_kill() {
         eprintln!("[live] waiting {LIMIT:?} for Studio to put the camera back by itself");
         tokio::time::sleep(LIMIT).await;
         let (now, said) = live.capture(None).await;
-        assert_eq!(now, home, "the person's camera");
+        assert!(same(&now, &home), "the person's camera: {now}, not {home}");
         assert!(
             !said.contains("This one put it back"),
             "Studio didn't put the camera back by itself: only the next capture did"

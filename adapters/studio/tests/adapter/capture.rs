@@ -269,6 +269,45 @@ async fn a_studio_that_keeps_nothing_never_has_its_camera_moved() {
     a.shutdown().await;
 }
 
+/// Studio forgets where the camera was once it is moved: BetterStudio never says that it is back.
+#[tokio::test]
+async fn a_studio_that_forgets_the_move_is_never_said_to_have_its_camera_back() {
+    let log = LogDir::new();
+    let err = fails("capture=forgets_the_move", &aside(), &log).await;
+    assert_eq!(
+        (err.code, reason(&err)),
+        (ErrorCode::Internal, "camera_not_back")
+    );
+    assert!(maybe_moved(&err) && !moved_and_back(&log));
+    for scenario in [
+        "capture=forgets_the_move,die_on=screen_capture",
+        // The second try's answer is no better informed than the first's.
+        "capture=forgets_the_move,never_answer=4:execute_luau",
+    ] {
+        let log = LogDir::new();
+        let a = StudioAdapter::new(world_config(scenario, &log, Duration::from_secs(5)));
+        let err = take(&a, &aside()).await.unwrap_err();
+        assert!(maybe_moved(&err), "{scenario}: {err:?}");
+        a.shutdown().await;
+    }
+    let log = LogDir::new();
+    let silent = "capture=forgets_the_move,never_answer=1:screen_capture";
+    let err = stopped_at(silent, "tools/call screen_capture", &log).await;
+    assert!(maybe_moved(&err), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_playtest_that_ends_before_the_first_look_is_a_refusal_that_says_so() {
+    for request in [here(), aside()] {
+        let log = LogDir::new();
+        let scenario = "playtest=already,capture=play_ends_early";
+        let err = fails(scenario, &request, &log).await;
+        assert_eq!(reason(&err), "view_changed", "{err:?}");
+        assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
+        assert!(err.retriable && !maybe_moved(&err));
+    }
+}
+
 /// Nothing that fails after the camera was moved, or a picture asked for, reads as a refusal: then
 /// something had happened, and trying again can help.
 #[tokio::test]

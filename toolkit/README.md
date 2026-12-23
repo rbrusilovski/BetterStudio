@@ -8,6 +8,7 @@ So far it holds:
 - `picture`, in the same crate: opens a PNG or JPEG all the way, refuses a damaged one, and tells one flat colour from a picture that shows something.
 - `rig`, in the same crate: says what a rig's joints connect and which faults it has, from a plain list of its parts.
 - [`model-file/`](model-file/README.md): reads a `.glb` model file into plain data, and lists what Studio can't take (roadmap 2E).
+- [`skill-package/`](skill-package/README.md): reads and checks skill packages and a project's lock file (roadmap 2B).
 
 Layout and conventions: [decision 0004](../docs/decisions/0004-repo-layout-and-conventions.md).
 
@@ -59,9 +60,9 @@ What it can't tell:
 - **What the picture shows.** Look at it. It can be of something BetterStudio doesn't expect, and a view of only sky, or of one plain wall, counts as blank.
 - **Whether the picture is new,** other than by counting the frames Studio draws just before it.
 - **What a playtest's own scripts do** to the view between two looks at the camera.
-- **Some damage.** A JPEG with a part missing is refused, but not one whose colours are wrong.
+- **Some damage.** A JPEG with a part missing is refused, but not one whose colours are wrong. A progressive JPEG is always refused, since a missing part can't be seen in one; Studio's are of the ordinary kind.
 
-**The person's camera.** Studio itself keeps where it was until it is back. If BetterStudio is killed while it is moved, Studio puts it back by the end of the 60 s, or the next capture does, and says so in a warning.
+**The person's camera.** Studio itself keeps where it was until it is back. If BetterStudio is killed while it is moved, Studio puts it back by the end of the 60 s, or the next capture does. If the camera was moved again meanwhile, it is left where it is. A warning says which.
 
 **What it leaves.** Each capture adds two "Assistant" steps to that Studio's undo history, or four with a camera, and one more if an answer is lost. They change nothing in the place, but empty Studio's Redo. Nothing removes old pictures, and they show whatever the 3D view did, so look before you share one.
 
@@ -153,7 +154,7 @@ The limit is on the result, as `--json` prints it. An MCP result carries it twic
 ## Adding a tool
 
 1. In `core/src/tools/`, write a type that implements `Tool`: `info` (the table above), `run`, and `files` and `check` if it needs them. `test_tool.rs` there is a small example.
-2. Add it with `registry.add_tool(...)` in `core/src/daemon.rs`. Both front doors list it by themselves.
+2. Add it with `registry.add_tool(...)` in `registry()` in `core/src/daemon.rs`. Both front doors list it by themselves.
 
 The rest is done for it: the input is checked against the schema the tool publishes, at every depth; the files `files` names are checked (inside the project after links are followed, in scope, not too big); its time is limited; at most eight tools run at once; and a big answer is saved. A tool that describes itself wrongly (a name that isn't snake_case or is given twice, an input type that would let an unknown field pass or that contains itself) stops the daemon from starting, so any test finds it.
 
@@ -178,4 +179,4 @@ If the computer doesn't confirm within 4 s that all of it is gone, the result sa
 
 ## Tests
 
-`cargo test -p betterstudio-toolkit --locked` stops a program that ignores a polite stop and has started a second one (`tests/support/stubborn.rs`). `core/src/tools/tests.rs` covers the checks and saved answers, and `sdk/cli/tests/tools.rs` a tool from both front doors on a real daemon. `studio.capture` is tested against a stand-in for Studio, in `core/tests/studio_capture.rs` and `adapters/studio/tests/adapter/capture.rs`, and its Luau in the real Luau, in `adapters/studio/src/capture/template_tests.rs`. `rig.inspect` is tested on the [test rigs](../fixtures/rigs/README.md) in `src/rig/tests.rs`, and against the same stand-in in `core/tests/rig_inspect.rs` and `adapters/studio/tests/adapter/rig.rs`.
+`cargo test -p betterstudio-toolkit --locked` stops a program that ignores a polite stop and has started a second one (`tests/support/stubborn.rs`). `core/src/tools/tests.rs` covers the checks and saved answers, and `sdk/cli/tests/tools.rs` a tool from both front doors on a real daemon. `studio.capture` is tested against a stand-in for Studio, in `core/tests/studio_capture.rs` and `adapters/studio/tests/adapter/capture.rs`, and its Luau in the real Luau, in `adapters/studio/src/capture/template_tests.rs`. The tests of that Luau build it, so on Linux `cargo test --workspace` needs a C++ compiler (`g++` or `clang++`); on Windows and macOS the tools in [`docs/setup.md`](../docs/setup.md) include one. Building and installing BetterStudio doesn't need it. `rig.inspect` is tested on the [test rigs](../fixtures/rigs/README.md) in `src/rig/tests.rs`, and against the same stand-in in `core/tests/rig_inspect.rs` and `adapters/studio/tests/adapter/rig.rs`.
