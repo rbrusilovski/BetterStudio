@@ -476,6 +476,86 @@ fn edit(text: &str) -> String {
     format!("-- changed by sync.write_script\n{text}")
 }
 
+/// A write of `path` to a daemon in `scenario` that is asked to stop once `so`: the answer, which
+/// comes although the daemon is stopping, and the project.
+async fn stopped_while_writing(
+    scenario: &str,
+    path: &str,
+    so: impl Fn(&FakeLog, &Fixture) -> bool,
+) -> (OperationResult, Fixture) {
+    let address = TestAddress::new();
+    let log = FakeLog::new();
+    let fx = script_sync_fixture(true);
+    let mut daemon = daemon(&address, scenario, &log, &fx).await;
+    let mut c = client(&address, &fx, AccessLevel::ReadWrite).await;
+    let text = String::from_utf8(fx.read(path)).unwrap();
+    let before = betterstudio_adapter_filesystem::file_revision(text.as_bytes());
+    let input = json!({
+        "studio_id": STUDIO, "path": path, "content": edit(&text), "wait_seconds": 30
+    });
+    let asked = async {
+        let deadline = Instant::now() + TIMEOUT;
+        while !so(&log, &fx) {
+            assert!(Instant::now() < deadline, "{scenario}: {:#?}", log.lines());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        stop(&address, &mut daemon, &log).await;
+    };
+    let write = write(&mut c, input, Some(before.as_str()), false, None);
+    let (result, ()) = tokio::join!(write, asked);
+    let stderr = daemon.stderr();
+    assert!(!stderr.contains("requests still running"), "{stderr}");
+    let error = &result.errors[0];
+    assert_eq!(error.code, ErrorCode::CapabilityUnavailable, "{result:#?}");
+    let details = error.details.as_ref().unwrap();
+    assert_eq!(details["reason"], "daemon_stopping", "{result:#?}");
+    assert!(error.retriable, "{result:#?}");
+    (result, fx)
+}
+
+/// A daemon asked to stop before Studio's copy could be checked writes nothing: a person may have
+/// edited the script there. A Studio that can't be reached otherwise doesn't stop a write (0009
+/// rule 9).
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_a_stopping_daemon_never_writes_unchecked() {
+    for (scenario, line) in [
+        ("slow_start_ms=60000", "initialize"),
+        (
+            "normal,never_answer=1:script_read",
+            "tools/call script_read",
+        ),
+    ] {
+        let started = |log: &FakeLog, _: &Fixture| log.count(line) > 0;
+        let (result, fx) = stopped_while_writing(scenario, LOGIC, started).await;
+        assert_eq!(result.status, Status::Failed, "{result:#?}");
+        assert_eq!(result.changes[0].state, ChangeState::Planned);
+        assert_eq!(fx.read(LOGIC), LOGIC_SOURCE.as_bytes(), "{scenario}");
+    }
+}
+
+/// A daemon asked to stop after the write, while Studio doesn't have the text yet or doesn't
+/// answer, says that the file is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_a_stopping_daemon_says_the_file_is_written() {
+    for (scenario, path) in [
+        ("normal", EXTRA),
+        ("normal,never_answer=2:script_read", LOGIC),
+    ] {
+        let waiting = |log: &FakeLog, fx: &Fixture| {
+            fx.read(path).starts_with(b"-- changed")
+                && (path == EXTRA || log.count("tools/call script_read") == 2)
+        };
+        let (result, fx) = stopped_while_writing(scenario, path, waiting).await;
+        assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+        assert_eq!(result.changes[0].state, ChangeState::Written);
+        let output = result.output.as_ref().unwrap();
+        assert_eq!(output["reason"], "not_synced_yet", "{output:#}");
+        assert_eq!(result.acknowledgement, Acknowledgement::Destination);
+        assert_eq!(result.warnings.len(), 0, "{result:#?}");
+        assert!(fx.read(path).starts_with(b"-- changed"), "{scenario}");
+    }
+}
+
 /// The revision `sync.check` reports for `path`.
 async fn current(client: &mut Client, path: &str) -> String {
     let (_, output) = check(client, json!({ "studio_id": STUDIO, "paths": [path] })).await;

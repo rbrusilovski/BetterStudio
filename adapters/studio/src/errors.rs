@@ -522,6 +522,16 @@ pub fn tests_not_started(studio_id: &str) -> OperationError {
     }
 }
 
+/// The daemon is stopping, so a read of Studio that hadn't been answered was ended.
+pub fn read_cut_short(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "The BetterStudio daemon is stopping, and Studio hadn't answered yet, so it wasn't read.",
+        json!({ "reason": "daemon_stopping", "studio_id": studio_id }),
+        true,
+    )
+}
+
 /// `studio.run_tests` in a place that isn't a fixture copy: nothing was started (decision 0013
 /// rule 3).
 pub fn not_a_fixture(studio_id: &str) -> OperationError {

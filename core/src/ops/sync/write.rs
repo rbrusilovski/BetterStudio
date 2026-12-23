@@ -369,6 +369,23 @@ impl SyncWriteScript {
             return Ok(outcome);
         }
 
+        // A stopping daemon can't look at Studio again, so a write it couldn't check there isn't
+        // made: it could undo a person's edit, and nobody might be left to hear of it. One that was
+        // checked finishes (decision 0014 rule 9).
+        let stopping = || ctx.daemon().shutdown().is_requested();
+        if input.studio_id.is_some() && !studio_checked && stopping() {
+            return Ok(report.studio_unread(OperationError {
+                code: ErrorCode::CapabilityUnavailable,
+                message: "the daemon is stopping and couldn't check Studio's copy of the script, \
+                          so nothing was written; start the daemon again, check the file \
+                          (sync.check), then send it again"
+                    .to_string(),
+                resource: Some(resource.clone()),
+                details: Some(json!({ "reason": "daemon_stopping" })),
+                retriable: true,
+            }));
+        }
+
         // Step 5: the write, still in the file's turn.
         let after = match prepared.commit(roots, &input.content) {
             Err(err) => return Ok(refusal.refused(kind, &err)),
@@ -498,11 +515,26 @@ impl SyncWriteScript {
                 // and the wait goes on (decision 0010 rule 15). A Studio reply, such as its
                 // `studio_id` answering "not connected" (the place closed), ends it.
                 Readback::Failed(err) if errors::connection_broke(&err) => {}
+                Readback::Failed(_) if stopping() => {}
                 Readback::Failed(err) => break Waited::Unreadable(err),
             }
-            if started >= deadline {
+            let stopping = stopping();
+            if stopping || started >= deadline {
                 if let Some(err) = replaced_since(roots, &report, &after) {
                     break Waited::Replaced(err, text_when_replaced(reached, true));
+                }
+                if stopping {
+                    let error = OperationError {
+                        code: ErrorCode::CapabilityUnavailable,
+                        message: "the file is written, but the daemon is stopping, so it no \
+                                  longer waits for Studio to get it; start the daemon again, \
+                                  then run sync.check"
+                            .to_string(),
+                        resource: Some(resource.clone()),
+                        details: Some(json!({ "reason": "daemon_stopping" })),
+                        retriable: true,
+                    };
+                    break Waited::Stopped(error, reached);
                 }
                 let timeout = OperationError {
                     code: ErrorCode::Timeout,
@@ -525,6 +557,7 @@ impl SyncWriteScript {
 
         // The evidence of a wait that didn't end with Studio's copy matching.
         let unmatched = waited_check(&stop, &after, seen.as_ref(), wait);
+        let stopped = matches!(stop, Waited::Stopped(..));
         let mut outcome = match stop {
             Waited::Synced(source) => {
                 memory.clear_write(project_id, &path, &after);
@@ -568,8 +601,9 @@ impl SyncWriteScript {
             Waited::Differs(err)
             | Waited::TimedOut(err)
             | Waited::Unreachable(err)
+            | Waited::Stopped(err, _)
             | Waited::Unreadable(err) => {
-                let reason = if err.code == ErrorCode::Timeout {
+                let reason = if stopped || err.code == ErrorCode::Timeout {
                     "not_synced_yet".to_string()
                 } else {
                     code_name(err.code)
@@ -610,6 +644,9 @@ enum Waited {
     /// The time ran out and no read of Studio got an answer: every one ended with its
     /// connection broken. The operation's error is the same as [`Waited::TimedOut`]'s.
     Unreachable(OperationError),
+    /// The daemon was asked to stop before Studio had the new text, with whether any read of Studio
+    /// got an answer.
+    Stopped(OperationError, bool),
     /// Studio couldn't be read.
     Unreadable(OperationError),
 }
@@ -859,6 +896,12 @@ fn waited_check(
             &format!(
                 "Studio couldn't be read: every read in {wait} s ended with its connection broken"
             ),
+        ),
+        Waited::Stopped(_, reached) => text_check(
+            text_when_replaced(*reached, true),
+            file,
+            seen,
+            "the daemon was stopping, so BetterStudio no longer waited for Studio to get this text",
         ),
         Waited::Unreadable(err) => text_check(
             EvidenceResult::Blocked,
