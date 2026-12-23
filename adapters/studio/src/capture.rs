@@ -329,6 +329,18 @@ impl StudioAdapter {
         request: &CaptureRequest,
         stopped: &impl Fn() -> bool,
     ) -> Result<Captured, OperationError> {
+        let taken = Box::pin(self.capture_or_stop(request, stopped)).await;
+        if stopped() {
+            self.connection().see_off_dropped().await;
+        }
+        taken
+    }
+
+    async fn capture_or_stop(
+        &self,
+        request: &CaptureRequest,
+        stopped: &impl Fn() -> bool,
+    ) -> Result<Captured, OperationError> {
         let studio_id = request.studio_id.as_str();
         let ends = deadline::phase_end().map(|end| end.checked_sub(PUT_BACK).unwrap_or(end));
         let mode = in_phase(ends, or_stopped(stopped, studio_id, self.mode(studio_id))).await?;

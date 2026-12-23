@@ -944,9 +944,25 @@ impl Connection {
             left.saturating_sub(self.config.min_call_time)
                 .clamp(EXIT_MOMENT, most)
         });
-        // Also if whoever waits is dropped meanwhile, as a cancelled capture is.
-        let _slow = SlowUnlessGone(process);
-        process.ends_within(wait).await;
+        if !process.ends_within(wait).await {
+            process.is_slow_to_exit();
+        }
+    }
+
+    /// Sees off every server that nobody needs any longer, for a moment at most. For an operation
+    /// that dropped a call halfway, as a cancelled capture does, and with it whatever that call was
+    /// waiting for: its answer still says which servers may be running, and only those.
+    pub(crate) async fn see_off_dropped(&self) {
+        let until = Instant::now() + EXIT_MOMENT;
+        let endings = self.shared.given_up().endings.clone();
+        for process in endings {
+            if process.calls.borrow().waiting == 0 {
+                let left = until.saturating_duration_since(Instant::now());
+                if !process.ends_within(left).await {
+                    process.is_slow_to_exit();
+                }
+            }
+        }
     }
 
     /// Ends a server that didn't finish starting, and sees it off.
@@ -1277,15 +1293,6 @@ impl Connection {
     }
 }
 
-/// Notes, when dropped, that a server is slow to exit, unless it has gone.
-struct SlowUnlessGone<'a>(&'a Process);
-
-impl Drop for SlowUnlessGone<'_> {
-    fn drop(&mut self) {
-        self.0.is_slow_to_exit();
-    }
-}
-
 /// A server that is starting. If whoever starts it is dropped meanwhile, as a cancelled capture is,
 /// it is ended like any other, so that it isn't lost sight of.
 struct Starting<'a> {
@@ -1307,7 +1314,6 @@ impl Drop for Starting<'_> {
         {
             let process = Arc::new(Process::new(&self.connection.shared, child.id()));
             self.connection.end(child, None, &process, true);
-            process.is_slow_to_exit();
         }
     }
 }

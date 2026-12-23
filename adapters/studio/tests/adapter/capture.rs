@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::capture::{CameraView, CaptureRequest, Captured, Mode};
 use betterstudio_adapter_studio::connection::deadline;
-use betterstudio_adapter_studio::test_support::{connection, linger};
-use betterstudio_adapter_studio::{ReadRequest, StudioAdapter};
+use betterstudio_adapter_studio::test_support::{call, connection, cut_next_call, linger};
+use betterstudio_adapter_studio::{ReadRequest, StudioAdapter, StudioTool};
 use betterstudio_protocol::{ErrorCode, OperationError};
 
 use crate::support::{LogDir, STUDIO, adapter, adapter_with_timeout, fixtures, world_config};
@@ -593,6 +593,9 @@ async fn a_server_slow_to_exit_doesnt_keep_the_camera_from_going_back_in_time() 
     let log = LogDir::new();
     let scenario = "never_answer=1:screen_capture";
     let a = StudioAdapter::new(world_config(scenario, &log, Duration::from_secs(60)));
+    // Its start isn't part of the capture's time. The next server may take almost 3 s to start: each
+    // of the capture's two tries to put the camera back has 4 s, and keeps 1 s for its calls.
+    connection(&a).server_info().await.unwrap();
     linger(connection(&a), Duration::from_secs(15));
     let ends = Instant::now() + Duration::from_secs(11);
     let taken = deadline::within(ends, take(&a, &aside())).await;
@@ -633,4 +636,81 @@ async fn a_server_that_starts_for_a_cancelled_capture_isnt_lost_sight_of() {
             assert!(!log.runs(pid));
         }
     }
+}
+
+#[tokio::test]
+async fn a_cancelled_capture_warns_of_no_server_that_goes_at_once() {
+    // The server that was starting for it takes 20 ms to go: the capture waits that long, and then
+    // there is nothing to warn of. On a busy machine that can take longer now and then.
+    for tries_left in (0..5).rev() {
+        let log = LogDir::new();
+        let a = adapter_with_timeout("slow_start_ms=60000", &log, Duration::from_secs(60));
+        linger(connection(&a), Duration::from_millis(20));
+        let started = || log.count("initialize") == 1;
+        a.capture(&here(), &started).await.unwrap_err();
+        if a.servers_slow_to_exit().is_empty() {
+            assert!(!log.runs(log.pids()[0]), "nothing said that it still runs");
+            return;
+        }
+        assert!(tries_left > 0, "it always warned");
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_capture_warns_of_the_server_it_was_the_last_to_use() {
+    // Another agent's call gave the server up, and it stayed only for the capture. Cancelling the
+    // capture lets it go, but it is slow to exit.
+    let log = LogDir::new();
+    let scenario = "never_answer=1:list_roblox_studios,never_answer=1:execute_luau";
+    let a = adapter_with_timeout(scenario, &log, Duration::from_secs(60));
+    let c = connection(&a);
+    c.server_info().await.unwrap();
+    linger(c, Duration::from_secs(4));
+    let given_up = AtomicBool::new(false);
+    let other = async {
+        let ends = Instant::now() + Duration::from_secs(3);
+        let list = call(c, StudioTool::ListRobloxStudios, serde_json::Map::new());
+        deadline::within(ends, list).await.unwrap_err();
+        assert_eq!(log.count("tools/call execute_luau"), 1, "both use it");
+        assert!(a.servers_slow_to_exit().is_empty(), "the capture uses it");
+        given_up.store(true, Ordering::Relaxed);
+    };
+    let captured = async {
+        while log.count("tools/call list_roblox_studios") == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let stopped = || given_up.load(Ordering::Relaxed);
+        let err = a.capture(&here(), &stopped).await.unwrap_err();
+        assert_eq!(reason(&err), "capture_stopped");
+        assert_eq!(a.servers_slow_to_exit(), [log.pids()[0]]);
+    };
+    tokio::join!(other, captured);
+    none_slow_to_exit(&a).await;
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn a_capture_cancelled_while_its_server_exits_warns_of_it() {
+    // Its first call loses the server, and it waits for the exit when it is cancelled.
+    let log = LogDir::new();
+    let a = adapter_with_timeout("normal", &log, Duration::from_secs(60));
+    connection(&a).server_info().await.unwrap();
+    linger(connection(&a), Duration::from_secs(4));
+    cut_next_call(&a, StudioTool::ListRobloxStudios, Duration::ZERO);
+    let asked = std::cell::Cell::new(None);
+    let stopped = || {
+        if asked.get().is_none() && log.count("tools/call list_roblox_studios") == 1 {
+            asked.set(Some(Instant::now()));
+        }
+        asked
+            .get()
+            .is_some_and(|at: Instant| at.elapsed() > Duration::from_millis(300))
+    };
+    let err = a.capture(&here(), &stopped).await.unwrap_err();
+    assert_eq!(reason(&err), "capture_stopped");
+    assert_eq!(a.servers_slow_to_exit(), [log.pids()[0]]);
+    none_slow_to_exit(&a).await;
+    a.shutdown().await;
+    log.assert_all_gone();
 }
