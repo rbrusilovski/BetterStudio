@@ -3,10 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use betterstudio_roblox_answers::model::{ClaudeCode, Lookup, Settings};
+use betterstudio_roblox_answers::model::{ClaudeCode, Lookup, Request, Settings};
 use betterstudio_roblox_answers::run::{Limits, Progress, Purse, RunFolder};
 use betterstudio_roblox_answers::set::{CheckedSet, Kind};
-use betterstudio_roblox_answers::{marker, score};
+use betterstudio_roblox_answers::{marker, model, score};
 use clap::{Args, Parser, Subcommand};
 
 /// Score answers to Roblox questions, with and without BetterStudio's lookup.
@@ -115,12 +115,12 @@ impl ModelArgs {
 }
 
 impl CallArgs {
-    /// Claude Code, once it is known to be on a plan.
+    /// Claude Code, once it is known to be on a plan and to hold the money limit.
     fn model(&self) -> Result<ClaudeCode, String> {
         let model = ClaudeCode {
             program: self.claude.clone(),
         };
-        model.check_plan()?;
+        model.check()?;
         Ok(model)
     }
 
@@ -177,14 +177,9 @@ fn run(command: Command) -> Result<ExitCode, String> {
                     Lookup::new(config, lookup_tool)
                 })
                 .transpose()?;
-            let folder = RunFolder::start(
-                &out,
-                &set,
-                pages.as_deref(),
-                settings.settings(),
-                runs,
-                lookup,
-            )?;
+            let settings = settings.settings();
+            known_price(&settings)?;
+            let folder = RunFolder::start(&out, &set, pages.as_deref(), settings, runs, lookup)?;
             let model = calls.model()?;
             Ok(tell("answers", &folder.ask(&model, calls.limits())?))
         }
@@ -219,20 +214,29 @@ fn run(command: Command) -> Result<ExitCode, String> {
     }
 }
 
+/// Refuses a model whose calls could cost any amount, before a folder is made for it.
+fn known_price(settings: &Settings) -> Result<(), String> {
+    model::most_usd(&settings.model, &Request::default(), true).map(|_| ())
+}
+
 fn tell(what: &str, progress: &Progress) -> ExitCode {
     println!("{} of {} {what} are there.", progress.done, progress.wanted);
     if let Some(failure) = &progress.failure {
         println!("Some calls failed. The last one was {failure}");
     }
-    if progress.out_of_money {
-        println!("Stopped at the money limit. To go on, run it again with a higher --max-usd.");
+    if let Some(short) = progress.out_of_money {
+        println!(
+            "Stopped at the money limit: ${:.2} is counted, and the next call can cost up to ${:.2}. \
+             That call needs a --max-usd of at least their sum.",
+            short.counted_usd, short.next_usd
+        );
     }
     if progress.done == progress.wanted {
         return ExitCode::SUCCESS;
     }
-    if progress.failure.is_some() && !progress.out_of_money {
+    if progress.failure.is_some() && progress.out_of_money.is_none() {
         println!("Run the same command again to go on.");
-    } else if !progress.out_of_money {
+    } else if progress.out_of_money.is_none() {
         println!("The rest have no answer to mark yet: run `ask` again first.");
     }
     ExitCode::FAILURE
@@ -247,8 +251,9 @@ fn try_marker(
 ) -> Result<ExitCode, String> {
     let set = CheckedSet::read(set)?;
     let known = marker::read_answers(answers, &set)?;
+    known_price(settings)?;
     let mut purse = Purse::new(max_usd, 0.0)?;
-    model.check_plan()?;
+    model.check()?;
     println!("This can cost up to ${max_usd:.2}. If you stop it, count all of that as spent.");
     let trial = marker::try_out(&set, &known, settings, &mut purse, model);
     print!("{}", trial.text());

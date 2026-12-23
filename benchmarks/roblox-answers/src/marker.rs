@@ -46,6 +46,7 @@ pub struct Trial {
     of: usize,
     cost_usd: f64,
     unknown_costs: usize,
+    unknown_usd: f64,
 }
 
 /// Has each answer marked once, one after the other, until the money runs out.
@@ -60,12 +61,15 @@ pub fn try_out(
         of: known.len(),
         ..Trial::default()
     };
+    // Set once a call cost more than it can.
+    let mut passed = None;
     for (i, one) in known.iter().enumerate() {
         let Some(question) = set.set.questions.iter().find(|q| q.id == one.question) else {
             continue;
         };
         let judged = judge(question, &one.answer, &[], |request, read| {
-            if !purse.take() {
+            let most_usd = model.most_usd(settings, request, None);
+            if passed.is_some() || !purse.take(most_usd) {
                 return Ok(None);
             }
             let result = model.call(settings, request, None);
@@ -73,9 +77,12 @@ pub fn try_out(
                 Ok(reply) => reply.cost_usd,
                 Err(failed) => failed.cost_usd,
             };
-            purse.settle(cost);
+            passed = purse.settle(most_usd, cost).err();
             trial.cost_usd += cost.unwrap_or(0.0);
-            trial.unknown_costs += usize::from(cost.is_none());
+            if cost.is_none() {
+                trial.unknown_costs += 1;
+                trial.unknown_usd += most_usd;
+            }
             match result {
                 Ok(reply) => Ok(Some(read(&reply.value))),
                 Err(failed) => Err(failed.message),
@@ -107,6 +114,7 @@ pub fn try_out(
             }
         ));
     }
+    trial.lines.extend(passed);
     trial
 }
 
@@ -120,7 +128,10 @@ impl Trial {
     pub fn text(&self) -> String {
         let unknown = match self.unknown_costs {
             0 => String::new(),
-            n => format!(", and {n} calls whose cost isn't known"),
+            n => format!(
+                ", and {n} calls whose cost isn't known (count them as ${:.2})",
+                self.unknown_usd
+            ),
         };
         format!(
             "{}\n{} of {} as they should be. Cost: ${:.2}{unknown}\n",

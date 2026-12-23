@@ -1,6 +1,6 @@
 //! A stand-in for the `claude` program, for tests of the command line. It gets no variables from
 //! the test, as the real one doesn't, so it reads how to behave from `mode.txt` beside itself, and
-//! writes the names of the variables it was given to `env.txt` there.
+//! writes the variables it was given to `env.txt` there.
 
 use std::path::PathBuf;
 
@@ -10,8 +10,13 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let beside: PathBuf = std::env::current_exe().unwrap().parent().unwrap().into();
     let mode = std::fs::read_to_string(beside.join("mode.txt")).unwrap_or_default();
-    let names: Vec<_> = std::env::vars().map(|(name, _)| name).collect();
-    std::fs::write(beside.join("env.txt"), names.join("\n")).unwrap();
+    if args == ["--version"] {
+        let version = if mode == "old" { "2.1.99" } else { "2.1.357" };
+        println!("{version} (Claude Code)");
+        return;
+    }
+    let given: Vec<_> = std::env::vars().map(|(k, v)| format!("{k}={v}")).collect();
+    std::fs::write(beside.join("env.txt"), given.join("\n")).unwrap();
 
     if args[..2] == ["auth", "status"] {
         let mut status =
@@ -74,7 +79,7 @@ fn main() {
         println!(
             "{}",
             json!({"type": "result", "subtype": "success", "is_error": false,
-            "total_cost_usd": 0.01, "structured_output": reply})
+            "total_cost_usd": if mode == "costly" { 2.5 } else { 0.01 }, "structured_output": reply})
         );
     }
 }

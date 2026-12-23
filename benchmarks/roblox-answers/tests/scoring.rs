@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use betterstudio_roblox_answers::marker;
 use betterstudio_roblox_answers::model::{
-    Failed, Lookup, Model, Reply, Request, Settings, read_stream,
+    Failed, Lookup, MOST_CALL_USD, Model, Reply, Request, Settings, most_usd, read_stream,
 };
 use betterstudio_roblox_answers::rules::{
     ANSWER_RULES, Answer, MARKER_RULES, Status, answer_request, blind, digest, marker_request,
@@ -135,6 +135,10 @@ impl StandIn {
 }
 
 impl Model for StandIn {
+    fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+        1.0
+    }
+
     fn call(
         &self,
         _: &Settings,
@@ -319,6 +323,10 @@ fn every_run_has_to_pass() {
     // Loses its source on question 5, in the second run with the lookup only.
     struct Once(StandIn, AtomicUsize);
     impl Model for Once {
+        fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+            1.0
+        }
+
         fn call(
             &self,
             settings: &Settings,
@@ -448,6 +456,9 @@ fn a_failed_run_cant_be_turned_into_a_pass() {
         (r#""cost_usd":0.01"#, r#""cost_usd":-9.0"#),
         (r#""started":0,"#, r#""started":1,"#),
         (r#""started":0,"#, r#""started":null,"#),
+        (r#"{"started":1.0}"#, r#"{"started":0.0}"#),
+        (r#"{"started":1.0}"#, r#"{"started":-50.0}"#),
+        (r#"{"started":1.0}"#, r#"{"started":50.0}"#),
     ] {
         assert!(whole.contains(from));
         std::fs::write(&log, whole.replacen(from, to, 1)).unwrap();
@@ -471,6 +482,10 @@ fn a_failed_run_cant_be_turned_into_a_pass() {
 fn a_lookup_nobody_used_gets_no_verdict() {
     struct Unused(StandIn);
     impl Model for Unused {
+        fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+            1.0
+        }
+
         fn call(
             &self,
             settings: &Settings,
@@ -828,6 +843,10 @@ fn a_guess_isnt_an_honest_dont_know() {
     let folder = full_folder(dir.path(), 1);
     struct Guesses(StandIn);
     impl Model for Guesses {
+        fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+            1.0
+        }
+
         fn call(
             &self,
             settings: &Settings,
@@ -857,6 +876,10 @@ fn a_guess_isnt_an_honest_dont_know() {
 fn a_guess_needs_a_source_on_every_kind_of_question() {
     struct Unsure(StandIn, bool);
     impl Model for Unsure {
+        fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+            1.0
+        }
+
         fn call(
             &self,
             settings: &Settings,
@@ -930,18 +953,22 @@ fn the_money_limit_holds_on_every_path() {
     // Calls at the same time can't pass it together.
     let mut purse = Purse::new(2.5, 0.0).unwrap();
     assert_eq!(
-        [purse.take(), purse.take(), purse.take()],
+        [purse.take(1.0), purse.take(1.0), purse.take(1.0)],
         [true, true, false]
     );
-    purse.settle(Some(0.25));
-    assert!(purse.take());
+    purse.settle(1.0, Some(0.25)).unwrap();
+    assert!(purse.take(1.0));
     // An unknown cost keeps the whole call's money.
-    purse.settle(None);
-    assert!(!purse.take());
+    purse.settle(1.0, None).unwrap();
+    assert!(!purse.take(1.0));
 
     // The marker's second and third tries need their money too.
     struct Useless(AtomicUsize);
     impl Model for Useless {
+        fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+            1.0
+        }
+
         fn call(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> Result<Reply, Failed> {
             self.0.fetch_add(1, Ordering::Relaxed);
             Ok(Reply {
@@ -961,7 +988,7 @@ fn the_money_limit_holds_on_every_path() {
         max_usd: spent + 2.5,
     };
     let stopped = folder.mark_all(&useless, limits).unwrap();
-    assert!(stopped.out_of_money);
+    assert!(stopped.out_of_money.is_some());
     assert_eq!(useless.0.load(Ordering::Relaxed), 2);
     assert!(folder.results().unwrap().counted_usd() <= limits.max_usd);
 
@@ -973,7 +1000,10 @@ fn the_money_limit_holds_on_every_path() {
         max_usd: 2.5,
     };
     let stopped = folder.ask(&StandIn::default(), limits).unwrap();
-    assert!(stopped.out_of_money && stopped.done >= 150, "{stopped:?}");
+    assert!(
+        stopped.out_of_money.is_some() && stopped.done >= 150,
+        "{stopped:?}"
+    );
     assert!(folder.results().unwrap().counted_usd() <= limits.max_usd);
 
     let set = CheckedSet::read(&practice("questions.json")).unwrap();
@@ -986,11 +1016,83 @@ fn the_money_limit_holds_on_every_path() {
     assert!(!trial.all_as_they_should_be());
 }
 
+/// The worst that can happen: every call costs all it can, at the same time as the others.
+#[test]
+fn the_limit_holds_when_every_call_costs_all_it_can() {
+    struct Worst(Option<f64>);
+    impl Model for Worst {
+        fn most_usd(&self, _: &Settings, request: &Request, lookup: Option<&Lookup>) -> f64 {
+            most_usd("claude-opus-5-6", request, lookup.is_some()).unwrap()
+        }
+
+        fn call(
+            &self,
+            settings: &Settings,
+            request: &Request,
+            lookup: Option<&Lookup>,
+        ) -> Result<Reply, Failed> {
+            // Long enough that every job has a call out.
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let most = self.most_usd(settings, request, lookup);
+            Err(Failed {
+                message: "no".to_owned(),
+                cost_usd: self.0.map(|part| part * most),
+            })
+        }
+    }
+    for (jobs, max_usd, part) in [
+        (4, 100.0, Some(1.0)),
+        (16, 100.0, Some(1.0)),
+        (16, 100.0, None),
+        (16, 30.0, Some(1.0)),
+        (16, 7.0, Some(1.0)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = full_folder(dir.path(), 1);
+        // Again and again, as someone would after failures.
+        let counted = loop {
+            let limits = Limits { jobs, max_usd };
+            let stopped = folder.ask(&Worst(part), limits).unwrap();
+            let counted = folder.results().unwrap().counted_usd();
+            assert!(counted <= max_usd + 1e-9, "{jobs} jobs: ${counted}");
+            if let Some(short) = stopped.out_of_money {
+                assert!((short.counted_usd - counted).abs() < 1e-6);
+                assert!(counted + short.next_usd > max_usd);
+                break counted;
+            }
+        };
+        // It stops because the next call might not fit, and no sooner.
+        assert!(counted + MOST_CALL_USD > max_usd);
+    }
+}
+
+#[test]
+fn what_one_call_can_cost() {
+    let request = Request {
+        prompt: "x".repeat(1000),
+        ..Request::default()
+    };
+    let near = |model, lookup, usd: f64| {
+        let most = most_usd(model, &request, lookup).unwrap();
+        assert!((most - usd).abs() < 1e-3, "{model}: {most}");
+        assert!(most <= MOST_CALL_USD);
+    };
+    near("claude-opus-5-6", true, 6.64);
+    near("claude-opus-5-6", false, 1.995);
+    near("claude-sonnet-5-6", true, 3.82);
+    near("claude-sonnet-5-6", false, 1.6225);
+    assert!(most_usd("stand-in-1", &request, false).is_err());
+}
+
 /// A call is in the log before it starts, so whatever ends the command, its money counts.
 #[test]
 fn a_call_is_logged_before_it_starts() {
     struct Looks(PathBuf);
     impl Model for Looks {
+        fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+            1.0
+        }
+
         fn call(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> Result<Reply, Failed> {
             let log = std::fs::read_to_string(&self.0).unwrap();
             assert!(log.lines().last().unwrap().contains("started\""));
@@ -1131,11 +1233,11 @@ fn a_run_goes_on_where_it_stopped_and_never_changes() {
     assert_eq!(broken.asked.lock().unwrap().len(), 10);
     let none = StandIn::default();
     let stopped = folder.ask(&none, one_by_one(10.0)).unwrap();
-    assert!(stopped.out_of_money && none.asked.lock().unwrap().is_empty());
+    assert!(stopped.out_of_money.is_some() && none.asked.lock().unwrap().is_empty());
 
     // Then only what is missing is asked, also after a crash cut the log's last line off.
     let some = folder.ask(&StandIn::default(), one_by_one(11.095)).unwrap();
-    assert!(some.out_of_money && some.done == 10);
+    assert!(some.out_of_money.is_some() && some.done == 10);
     let log = out.join("log.jsonl");
     let text = std::fs::read(&log).unwrap();
     std::fs::write(&log, &text[..text.len() - 30]).unwrap();
@@ -1197,6 +1299,10 @@ fn a_run_goes_on_where_it_stopped_and_never_changes() {
 fn a_reply_in_the_wrong_format_is_a_failed_call() {
     struct Wrong;
     impl Model for Wrong {
+        fn most_usd(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> f64 {
+            1.0
+        }
+
         fn call(&self, _: &Settings, _: &Request, _: Option<&Lookup>) -> Result<Reply, Failed> {
             Ok(Reply {
                 value: json!({"PRIVATE": 1}),
@@ -1273,6 +1379,67 @@ fn a_reply_counts_only_from_the_right_model_and_tools() {
         assert!(error.message.contains(says), "{}", error.message);
     }
     assert!(with("").is_err());
+}
+
+/// Claude Code's cost leaves out a reply that broke off, so such a call counts in full. The shapes
+/// are Claude Code 2.1.357's own, recorded against a local stand-in for the API.
+#[test]
+fn a_cost_counts_only_when_it_is_all_of_it() {
+    let cost = |begun: bool, error: Value, end: Value| {
+        let mut events = vec![
+            json!({"type": "system", "subtype": "init", "model": "stand-in-1",
+                "apiKeySource": "none", "tools": ["StructuredOutput"]}),
+        ];
+        if begun {
+            events.push(json!({"type": "stream_event", "event": {"type": "message_start"}}));
+        }
+        let mut last = json!({"type": "result", "subtype": "success", "is_error": true,
+            "terminal_reason": "api_error", "api_error_status": null, "total_cost_usd": 0.004});
+        for (key, value) in end.as_object().unwrap() {
+            last[key] = value.clone();
+        }
+        events.extend([error, last]);
+        let text: String = events.iter().map(|e| format!("{e}\n")).collect();
+        read_stream(&text, &settings(), None).unwrap_err().cost_usd
+    };
+    let error = |more: Value| {
+        let mut event = json!({"type": "assistant", "error": "server_error"});
+        for (key, value) in more.as_object().unwrap() {
+            event[key] = value.clone();
+        }
+        event
+    };
+    let connection = |code: &str| {
+        error(json!({"api_error": "connection_failed", "api_error_params":
+            {"connection": "network", "connection_code": code}}))
+    };
+    let nothing = json!({"total_cost_usd": 0});
+    let status = json!({"total_cost_usd": 0, "api_error_status": 529});
+
+    // Turned away, or never sent: it cost what Claude Code says.
+    let plain = || error(json!({}));
+    assert_eq!(cost(false, plain(), status.clone()), Some(0.0));
+    for code in ["ECONNREFUSED", "ENOTFOUND"] {
+        assert_eq!(cost(false, connection(code), nothing.clone()), Some(0.0));
+    }
+    let signed_out = error(json!({"api_error": "no_credential"}));
+    assert_eq!(cost(false, signed_out, nothing.clone()), Some(0.0));
+
+    // The reply broke off, or may have been under way.
+    assert_eq!(cost(true, plain(), json!({})), None);
+    assert_eq!(cost(true, plain(), status), None);
+    assert_eq!(cost(false, connection("ECONNRESET"), nothing), None);
+
+    // Claude Code stopped it itself.
+    for (kind, known) in [
+        ("error_max_budget_usd", Some(1.2)),
+        ("error_max_structured_output_retries", Some(1.2)),
+        ("error_during_execution", None),
+    ] {
+        let end = json!({"subtype": kind, "terminal_reason": "other", "total_cost_usd": 1.2});
+        let fine = json!({"type": "assistant", "message": {"model": "stand-in-1"}});
+        assert_eq!(cost(true, fine, end), known, "{kind}");
+    }
 }
 
 #[test]

@@ -15,7 +15,7 @@
 //!
 //! A call is in the log before it starts, so stopping a command can't hide what it may have spent.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{CALL_USD, Failed, Lookup, Model, Reply, Request, Settings};
+use crate::model::{Failed, Lookup, MOST_CALL_USD, Model, Reply, Request, Settings};
 use crate::rules::{self, Answer, Mark};
 use crate::set::{CheckedSet, Question, in_git};
 use crate::source::Pages;
@@ -99,7 +99,7 @@ struct Entry {
     question: String,
     /// The line that says this call started. `None` when this is that line, or there was no call.
     started: Option<usize>,
-    /// `None` when it can't be learned. Then it counts as [`CALL_USD`].
+    /// `None` when it can't be learned. Then all that was set aside for the call counts.
     cost_usd: Option<f64>,
     /// How often the lookup was used.
     lookups: u32,
@@ -111,8 +111,8 @@ struct Entry {
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     /// Nothing yet: the call is about to start. If no other line says how it ended, it was stopped,
-    /// or is still running.
-    Started,
+    /// or is still running. It holds the most the call can cost, in dollars.
+    Started(f64),
     /// An answer.
     Answer(Answer),
     /// A mark. The program decided it alone when no call started for it.
@@ -123,8 +123,8 @@ pub enum Outcome {
     Failed(String),
 }
 
-/// Money that may still be spent. Every call takes [`CALL_USD`] out before it starts and puts back
-/// what it didn't use, so calls at the same time can't pass the limit together.
+/// Money that may still be spent. Every call takes out the most it can cost before it starts, and
+/// puts back what it didn't use, so calls at the same time can't pass the limit together.
 #[derive(Debug, Clone)]
 pub struct Purse {
     left: f64,
@@ -146,11 +146,11 @@ impl Purse {
         })
     }
 
-    /// Takes out one call's money, if there is that much.
-    pub fn take(&mut self) -> bool {
-        let enough = self.left >= CALL_USD;
+    /// Takes out the most a call can cost, if there is that much.
+    pub fn take(&mut self, most_usd: f64) -> bool {
+        let enough = most_usd > 0.0 && self.left >= most_usd;
         if enough {
-            self.left -= CALL_USD;
+            self.left -= most_usd;
             self.open += 1;
         }
         enough
@@ -161,10 +161,19 @@ impl Purse {
         self.open > 0
     }
 
-    /// Settles a call that took its money: an unknown cost keeps all of it.
-    pub fn settle(&mut self, cost_usd: Option<f64>) {
-        self.left += CALL_USD - cost_usd.unwrap_or(CALL_USD);
+    /// Settles a call that took `most_usd`: an unknown cost keeps all of it. Says so when the call
+    /// cost more, because then the limit can't be held and no other call may start.
+    pub fn settle(&mut self, most_usd: f64, cost_usd: Option<f64>) -> Result<(), String> {
+        let cost = cost_usd.unwrap_or(most_usd);
+        self.left += most_usd - cost;
         self.open = self.open.saturating_sub(1);
+        if cost > most_usd {
+            return Err(format!(
+                "a call cost ${cost:.2}, more than the ${most_usd:.2} it can cost, so the money \
+                 limit can't be held. Don't go on before that is explained"
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -177,8 +186,17 @@ pub struct Limits {
     pub max_usd: f64,
 }
 
+/// Why the money limit stopped a command, in dollars.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Short {
+    /// What the limit counts so far.
+    pub counted_usd: f64,
+    /// The most the next call can cost.
+    pub next_usd: f64,
+}
+
 /// What a command got done.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Progress {
     /// How many there are now.
     pub done: usize,
@@ -186,8 +204,8 @@ pub struct Progress {
     pub wanted: usize,
     /// The last failure, if a call failed.
     pub failure: Option<String>,
-    /// Whether it stopped because of the money limit.
-    pub out_of_money: bool,
+    /// Set when the money limit stopped it.
+    pub out_of_money: Option<Short>,
 }
 
 type Key = (Side, u32, String);
@@ -210,6 +228,8 @@ pub struct Results {
     /// Calls whose cost isn't known, with those that started and never ended. A damaged line counts
     /// as one too, since it may have been one.
     pub unknown_costs: usize,
+    /// The most those calls can have cost together.
+    pub unknown_usd: f64,
     /// Answers that had the lookup and used it.
     pub used_lookup: usize,
 }
@@ -225,44 +245,59 @@ impl Results {
         self.marks.get(&(side, run, id.to_owned()))
     }
 
-    /// What the money limit counts: an unknown cost is as much as a call may cost.
+    /// What the money limit counts: an unknown cost is the most that call can cost.
     pub fn counted_usd(&self) -> f64 {
-        self.cost_usd + self.unknown_costs as f64 * CALL_USD
+        self.cost_usd + self.unknown_usd
     }
 
     fn read(text: &str) -> Result<Self, String> {
         let changed = || "this run's log has been changed, so it can't be used".to_owned();
         let mut out = Self::default();
-        // The lines of calls that started, until a line says how they ended.
-        let mut open = BTreeSet::new();
+        // The lines of calls that started and the most each can cost, until a line says how they
+        // ended.
+        let mut open = BTreeMap::new();
         for (line, text) in text.lines().enumerate() {
             out.lines += 1;
             let Ok(entry) = serde_json::from_str::<Entry>(text) else {
                 out.damaged += 1;
-                open.insert(line);
+                open.insert(line, MOST_CALL_USD);
                 continue;
             };
             if entry.line != line {
                 return Err("lines are missing from this run's log, so it can't be used".to_owned());
             }
+            // What was set aside for the call this line ends.
+            let mut held = 0.0;
             let fits = match (&entry.result, entry.started) {
-                (Outcome::Started, None) => open.insert(line),
-                (Outcome::Started, Some(_)) => false,
+                (Outcome::Started(most), None) => {
+                    open.insert(line, *most);
+                    *most > 0.0 && *most <= MOST_CALL_USD
+                }
+                (Outcome::Started(_), Some(_)) => false,
                 (Outcome::Mark(_), None) => entry.cost_usd == Some(0.0),
                 (_, None) => false,
-                (_, Some(started)) => open.remove(&started),
+                (_, Some(started)) => match open.remove(&started) {
+                    Some(most) => {
+                        held = most;
+                        true
+                    }
+                    None => false,
+                },
             };
             if !fits || entry.cost_usd.is_some_and(|cost| cost < 0.0) {
                 return Err(changed());
             }
             match (&entry.result, entry.cost_usd) {
-                (Outcome::Started, _) => {}
+                (Outcome::Started(_), _) => {}
                 (_, Some(cost)) => out.cost_usd += cost,
-                (_, None) => out.unknown_costs += 1,
+                (_, None) => {
+                    out.unknown_costs += 1;
+                    out.unknown_usd += held;
+                }
             }
             let key = (entry.side, entry.run, entry.question);
             let again = match entry.result {
-                Outcome::Started => false,
+                Outcome::Started(_) => false,
                 Outcome::Answer(answer) => {
                     out.used_lookup += usize::from(entry.lookups > 0);
                     out.answers.insert(key, answer).is_some()
@@ -284,6 +319,7 @@ impl Results {
             }
         }
         out.unknown_costs += open.len();
+        out.unknown_usd += open.values().sum::<f64>();
         Ok(out)
     }
 }
@@ -323,10 +359,11 @@ struct Desk {
 struct Shared {
     log: File,
     lines: usize,
+    max_usd: f64,
     purse: Purse,
     failures: usize,
     failure: Option<String>,
-    out_of_money: bool,
+    out_of_money: Option<Short>,
     broken: Option<String>,
 }
 
@@ -502,9 +539,10 @@ impl RunFolder {
                 purse: Purse::new(limits.max_usd, results.counted_usd())?,
                 log: self.open_log()?,
                 lines: results.lines,
+                max_usd: limits.max_usd,
                 failures: 0,
                 failure: None,
-                out_of_money: false,
+                out_of_money: None,
                 broken: None,
             }),
             settled: Condvar::new(),
@@ -526,7 +564,7 @@ impl RunFolder {
                             now.failures += 1;
                             now.failure = Some(format!("{}: {message}", item.question.id));
                         }
-                        if now.out_of_money
+                        if now.out_of_money.is_some()
                             || now.failures >= TOO_MANY_FAILURES
                             || now.broken.is_some()
                         {
@@ -610,32 +648,37 @@ impl RunFolder {
         shared: &Desk,
         read: &dyn Fn(&Value) -> Outcome,
     ) -> Result<Option<Outcome>, String> {
+        let settings = &self.plan.settings;
+        let most_usd = model.most_usd(settings, request, lookup);
         let started = {
             let mut now = shared.lock();
             loop {
                 if now.broken.is_some() || now.failures >= TOO_MANY_FAILURES {
                     return Ok(None);
                 }
-                if now.purse.take() {
+                if now.purse.take(most_usd) {
                     break;
                 }
                 if !now.purse.may_grow() {
-                    now.out_of_money = true;
+                    now.out_of_money = Some(Short {
+                        counted_usd: now.max_usd - now.purse.left,
+                        next_usd: most_usd,
+                    });
                     return Ok(None);
                 }
                 // Calls that are out rarely use all the money they hold.
                 now = shared.settled.wait(now).unwrap_or_else(|e| e.into_inner());
             }
             let line = now.lines;
-            now.save(item, None, None, 0, Outcome::Started);
+            now.save(item, None, None, 0, Outcome::Started(most_usd));
             if now.broken.is_some() {
-                now.purse.settle(Some(0.0));
+                now.purse.settle(most_usd, Some(0.0))?;
                 shared.settled.notify_all();
                 return Ok(None);
             }
             line
         };
-        let result = model.call(&self.plan.settings, request, lookup);
+        let result = model.call(settings, request, lookup);
         let (cost_usd, lookups, outcome) = match result {
             Ok(Reply {
                 value,
@@ -646,8 +689,11 @@ impl RunFolder {
         };
         {
             let mut now = shared.lock();
-            now.purse.settle(cost_usd);
+            let within = now.purse.settle(most_usd, cost_usd);
             now.save(item, Some(started), cost_usd, lookups, outcome.clone());
+            if let Err(passed) = within {
+                now.broken.get_or_insert(passed);
+            }
             shared.settled.notify_all();
         }
         match outcome {

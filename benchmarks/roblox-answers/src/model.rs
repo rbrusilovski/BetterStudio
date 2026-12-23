@@ -13,15 +13,89 @@ use serde_json::Value;
 /// How long one call may take.
 const LIMIT: Duration = Duration::from_secs(600);
 
-/// The most one call may cost, in dollars. Claude Code is told to stop there, and a call whose cost
-/// can't be learned counts as this much.
-pub const CALL_USD: f64 = 1.0;
+/// What Claude Code is told to stop a call at, in dollars. It looks only after each reply of the
+/// model, so a call can cost this and one more reply. [`most_usd`] is what it can't pass.
+const STOP_USD: f64 = 1.0;
+
+/// The most tokens the model may write in one reply, thinking included.
+const REPLY_TOKENS: u32 = 32_000;
+
+/// The most tokens the model can read for one reply: its whole context.
+const CONTEXT_TOKENS: f64 = 1_000_000.0;
+
+/// Far more than Claude Code and the API add to a call without the lookup: a whole first request was
+/// about 2,400 bytes when measured. Text never has more tokens than bytes.
+const ADDED_TOKENS: f64 = 20_000.0;
+
+/// What a model costs, in dollars for each token.
+struct Price {
+    model: &'static str,
+    /// Reading it for the first time and keeping it for five minutes, which costs more than only
+    /// reading it.
+    read: f64,
+    write: f64,
+}
+
+/// List prices, 2026-12. Without its price, what a call can cost can't be known.
+const PRICES: [Price; 2] = [
+    Price {
+        model: "claude-opus-5-6",
+        read: 5.0e-6,
+        write: 20.0e-6,
+    },
+    Price {
+        model: "claude-sonnet-5-6",
+        read: 2.5e-6,
+        write: 10.0e-6,
+    },
+];
+
+/// The most any call can cost: with the lookup, on the dearest model.
+pub const MOST_CALL_USD: f64 =
+    STOP_USD + CONTEXT_TOKENS * PRICES[0].read + REPLY_TOKENS as f64 * PRICES[0].write;
+
+/// The most one call can cost, in dollars.
+///
+/// Claude Code stops once a call has cost [`STOP_USD`], so before its last reply it cost less. That
+/// reply can write [`REPLY_TOKENS`]. With the lookup it can read a full context, because nothing
+/// else limits what a lookup returns. Without it, there is only the request, what Claude Code adds,
+/// and what the model wrote before, which cost less than [`STOP_USD`].
+pub fn most_usd(model: &str, request: &Request, lookup: bool) -> Result<f64, String> {
+    let price = PRICES.iter().find(|p| p.model == model).ok_or_else(|| {
+        let known: Vec<_> = PRICES.iter().map(|p| p.model).collect();
+        format!(
+            "what a call to {model} can cost isn't known, so the money limit can't be held; use {}",
+            known.join(" or ")
+        )
+    })?;
+    let asked = request.rules.len() + request.prompt.len() + request.schema.to_string().len();
+    let read = if lookup {
+        CONTEXT_TOKENS
+    } else {
+        (ADDED_TOKENS + asked as f64 + STOP_USD / price.write).min(CONTEXT_TOKENS)
+    };
+    Ok(STOP_USD + read * price.read + f64::from(REPLY_TOKENS) * price.write)
+}
+
+/// The first Claude Code whose behavior [`most_usd`] was tested with.
+const OLDEST: [u32; 3] = [2, 1, 357];
+
+/// What keeps a call within [`most_usd`]: short replies, no second try or other model that Claude
+/// Code's own count could miss, and no dearer, longer cache.
+const HOLDS: [(&str, &str); 6] = [
+    ("CLAUDE_CODE_MAX_RETRIES", "0"),
+    ("CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK", "1"),
+    ("CLAUDE_CODE_NO_MODEL_FALLBACK", "1"),
+    ("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK", "1"),
+    ("DISABLE_COMPACT", "1"),
+    ("FORCE_PROMPT_CACHING_5M", "1"),
+];
 
 /// More output than this isn't an answer.
 const OUTPUT: usize = 32 * 1024 * 1024;
 
 /// What to ask. Which side it is for is not in here.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Request {
     /// The system prompt.
     pub rules: &'static str,
@@ -109,6 +183,10 @@ pub struct Failed {
 
 /// Something that answers requests.
 pub trait Model: Sync {
+    /// The most this call can cost, in dollars. It is set aside before the call starts, and counts
+    /// in full when what the call really cost can't be learned.
+    fn most_usd(&self, settings: &Settings, request: &Request, lookup: Option<&Lookup>) -> f64;
+
     /// Makes one call, with nothing remembered from any other.
     fn call(
         &self,
@@ -129,6 +207,11 @@ pub struct ClaudeCode {
 }
 
 impl Model for ClaudeCode {
+    /// More than any limit for a model without a known price, so it is never called.
+    fn most_usd(&self, settings: &Settings, request: &Request, lookup: Option<&Lookup>) -> f64 {
+        most_usd(&settings.model, request, lookup.is_some()).unwrap_or(f64::INFINITY)
+    }
+
     fn call(
         &self,
         settings: &Settings,
@@ -141,13 +224,26 @@ impl Model for ClaudeCode {
 }
 
 impl ClaudeCode {
-    /// Refuses unless Claude Code is signed in to a Claude plan. Asks no model.
-    pub fn check_plan(&self) -> Result<(), String> {
-        let mut command = Command::new(self.program()?);
-        command.args(["auth", "status", "--json"]);
-        let ended = process::run(command, limits(Duration::from_secs(60)))
-            .map_err(|e| format!("can't start {}: {e}", self.program.display()))?;
-        let status: Value = serde_json::from_slice(&ended.stdout)
+    /// Refuses unless Claude Code is new enough to hold the money limit, and signed in to a Claude
+    /// plan. Asks no model.
+    pub fn check(&self) -> Result<(), String> {
+        let version = self.tell(&["--version"])?;
+        let version = String::from_utf8_lossy(&version);
+        let numbers: Vec<u32> = version
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .split('.')
+            .map_while(|n| n.parse().ok())
+            .collect();
+        if numbers.len() != 3 || numbers[..] < OLDEST[..] {
+            let [a, b, c] = OLDEST;
+            return Err(format!(
+                "this needs Claude Code {a}.{b}.{c} or newer to hold the money limit. Update it with \
+                 `claude update`"
+            ));
+        }
+        let status: Value = serde_json::from_slice(&self.tell(&["auth", "status", "--json"])?)
             .map_err(|_| "`claude auth status` gave no answer; is Claude Code up to date?")?;
         if status["loggedIn"] == true
             && status["authMethod"] == "claude.ai"
@@ -161,6 +257,14 @@ impl ClaudeCode {
              paid from the plan. Sign in with `claude auth login`",
             status["authMethod"], status["apiProvider"]
         ))
+    }
+
+    fn tell(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        let mut command = Command::new(self.program()?);
+        command.args(args);
+        process::run(command, limits(Duration::from_secs(60)))
+            .map(|ended| ended.stdout)
+            .map_err(|e| format!("can't start {}: {e}", self.program.display()))
     }
 
     /// Calls start in another folder, so a path to the program must not depend on this one.
@@ -187,9 +291,13 @@ impl ClaudeCode {
         std::fs::create_dir(&empty).map_err(no_folder)?;
         let mut command = Command::new(self.program().map_err(unasked)?);
         command
+            .envs(HOLDS)
+            .env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", REPLY_TOKENS.to_string())
             .args(["-p", "--output-format", "stream-json", "--verbose"])
+            // Shows whether a reply had begun when a call failed.
+            .arg("--include-partial-messages")
             .args(["--model", &settings.model, "--effort", &settings.effort])
-            .args(["--max-budget-usd", &CALL_USD.to_string()])
+            .args(["--max-budget-usd", &STOP_USD.to_string()])
             .args(["--system-prompt", request.rules])
             .args(["--json-schema", &request.schema.to_string()])
             .args(["--tools", "", "--permission-mode", "dontAsk"])
@@ -230,6 +338,28 @@ fn limits(time: Duration) -> process::Limits {
     }
 }
 
+/// Whether Claude Code's cost holds all that was spent. When a reply breaks off, it leaves out some
+/// or all of that reply.
+fn counts_everything(result: &Value, events: &[Value]) -> bool {
+    if result["terminal_reason"] != "api_error" {
+        return match result["subtype"].as_str() {
+            Some("success") => result["is_error"] == false,
+            Some("error_max_budget_usd" | "error_max_structured_output_retries") => true,
+            _ => false,
+        };
+    }
+    let begun = events
+        .iter()
+        .any(|e| e["type"] == "stream_event" && e["event"]["type"] == "message_start");
+    // Turned away, or never sent.
+    let refused = result["api_error_status"].is_number()
+        || events.iter().any(|e| {
+            let code = e["api_error_params"]["connection_code"].as_str();
+            e["api_error"] == "no_credential" || matches!(code, Some("ECONNREFUSED" | "ENOTFOUND"))
+        });
+    refused && !begun
+}
+
 /// Reads `--output-format stream-json`, and refuses a reply that another model gave, that had
 /// other tools at hand, or that was meant to have the lookup and didn't.
 pub fn read_stream(
@@ -243,6 +373,7 @@ pub fn read_stream(
         .collect();
     let result = events.iter().rfind(|e| e["type"] == "result");
     let cost_usd = result
+        .filter(|r| counts_everything(r, &events))
         .and_then(|r| r["total_cost_usd"].as_f64())
         .filter(|cost| cost.is_finite() && *cost >= 0.0);
     let failed = |message: String| Failed { message, cost_usd };

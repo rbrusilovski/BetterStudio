@@ -91,10 +91,19 @@ fn a_practice_run_from_start_to_end() {
     // No variable that could change who pays, or how hard the model thinks, got through.
     let given = std::fs::read_to_string(place.path("env.txt")).unwrap();
     assert!(given.contains("PATH"));
-    assert!(
-        !given.contains("ANTHROPIC") && !given.contains("CLAUDE"),
-        "{given}"
-    );
+    assert!(!given.contains("ANTHROPIC") && !given.contains("EFFORT"));
+    // What keeps one call within what is set aside for it did.
+    for held in [
+        "CLAUDE_CODE_MAX_OUTPUT_TOKENS=32000",
+        "CLAUDE_CODE_MAX_RETRIES=0",
+        "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK=1",
+        "CLAUDE_CODE_NO_MODEL_FALLBACK=1",
+        "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1",
+        "DISABLE_COMPACT=1",
+        "FORCE_PROMPT_CACHING_5M=1",
+    ] {
+        assert!(given.lines().any(|l| l == held), "{held}");
+    }
 }
 
 #[test]
@@ -126,7 +135,7 @@ fn anything_but_a_plan_is_refused_before_any_call() {
 fn stopping_a_command_doesnt_hide_what_it_spent() {
     let place = Place::new("slow");
     let (set, out) = (practice("questions.json"), place.path("run"));
-    let ask = ["ask", &set, "--out", &out, "--max-usd", "6"];
+    let ask = ["ask", &set, "--out", &out, "--max-usd", "13"];
     let log = Path::new(&out).join("log.jsonl");
     let started = || std::fs::read_to_string(&log).map_or(0, |text| text.lines().count());
     for wanted in [4, 6] {
@@ -157,7 +166,7 @@ fn stopping_a_command_doesnt_hide_what_it_spent() {
 fn a_call_that_ends_early_counts_its_whole_limit() {
     let place = Place::new("no end");
     let (set, out) = (practice("questions.json"), place.path("run"));
-    let asked = place.run(&["ask", &set, "--out", &out, "--max-usd", "3"]);
+    let asked = place.run(&["ask", &set, "--out", &out, "--max-usd", "7"]);
     assert!(!asked.status.success());
     assert!(
         text(&asked).contains("Stopped at the money limit"),
@@ -175,7 +184,7 @@ fn a_call_that_ends_early_counts_its_whole_limit() {
 fn the_marker_trial_shows_its_cost_and_disagreements() {
     let place = Place::new("");
     let (set, known) = (practice("questions.json"), practice("known-answers.json"));
-    let tried = place.run(&["try-marker", &set, &known, "--max-usd", "2"]);
+    let tried = place.run(&["try-marker", &set, &known, "--max-usd", "3"]);
     // The stand-in marker says yes to nearly everything, so it can't be right about all of them.
     assert!(!tried.status.success());
     let tried = text(&tried);
@@ -183,6 +192,46 @@ fn the_marker_trial_shows_its_cost_and_disagreements() {
         tried.contains("NOT AS IT SHOULD BE") && tried.contains("Cost: $0.20"),
         "{tried}"
     );
+}
+
+/// Whatever the cap on one call rests on, a call that passes it ends everything.
+#[test]
+fn a_call_that_cost_more_than_it_can_stops_the_command() {
+    let place = Place::new("costly");
+    let (set, out) = (practice("questions.json"), place.path("run"));
+    let ask = ["ask", &set, "--out", &out, "--max-usd", "50", "--jobs", "1"];
+    let asked = text(&place.run(&ask));
+    assert!(asked.contains("a call cost $2.50, more than"), "{asked}");
+    let report = text(&place.run(&["report", &out]));
+    assert!(report.contains("Cost: $2.50\n"), "{report}");
+    let known = practice("known-answers.json");
+    let tried = text(&place.run(&["try-marker", &set, &known, "--max-usd", "50"]));
+    assert!(
+        tried.contains("a call cost $2.50, more than") && tried.contains("Cost: $2.50\n"),
+        "{tried}"
+    );
+}
+
+/// Without a price, or with a Claude Code that wasn't tested, what a call can cost isn't known.
+#[test]
+fn a_call_that_cant_be_capped_is_refused() {
+    let (set, known) = (practice("questions.json"), practice("known-answers.json"));
+    let place = Place::new("old");
+    let out = place.path("run");
+    let ask = ["ask", &set, "--out", &out, "--max-usd", "50"];
+    let refused = text(&place.run(&ask));
+    assert!(refused.contains("needs Claude Code 2.1.357"), "{refused}");
+    let place = Place::new("");
+    let out = place.path("run");
+    for args in [
+        &["ask", &set, "--out", &out][..],
+        &["try-marker", &set, &known],
+    ] {
+        let more = ["--max-usd", "50", "--model", "claude-other-1"];
+        let refused = text(&place.run(&[args, &more].concat()));
+        assert!(refused.contains("can cost isn't known"), "{refused}");
+    }
+    assert!(!Path::new(&out).exists());
 }
 
 #[test]

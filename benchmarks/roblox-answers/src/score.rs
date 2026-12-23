@@ -4,7 +4,6 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use crate::model::CALL_USD;
 use crate::rules::{Answer, Mark, Status};
 use crate::run::{Results, RunFolder, Side};
 use crate::set::{CheckedSet, Kind};
@@ -141,6 +140,8 @@ pub struct Report {
     pub cost_usd: f64,
     /// Calls whose cost isn't known, with those that were stopped halfway.
     pub unknown_costs: usize,
+    /// The most those can have cost together. The money limit counts this.
+    pub unknown_usd: f64,
     /// The pass mark's answer.
     pub verdict: Verdict,
 }
@@ -287,6 +288,7 @@ pub fn report(folder: &RunFolder) -> Result<Report, String> {
         damaged_lines: results.damaged,
         cost_usd: results.cost_usd,
         unknown_costs: results.unknown_costs,
+        unknown_usd: results.unknown_usd,
     })
 }
 
@@ -367,8 +369,8 @@ impl Report {
         if self.unknown_costs > 0 {
             write!(
                 out,
-                ", and {} calls whose cost isn't known (the limit counts each as ${CALL_USD:.2})",
-                self.unknown_costs
+                ", and {} calls whose cost isn't known (the limit counts them as ${:.2})",
+                self.unknown_costs, self.unknown_usd
             )?;
         }
         writeln!(out)?;
