@@ -7,8 +7,11 @@
 //! can change that one.
 //!
 //! **A `.blend` file can carry Python, and none of it runs.** [`script`] starts Blender with a file's
-//! scripts off, and the scripts here open files with them off as well. Blender doesn't get the file
-//! on its command line, so nothing of it is read before the script does so.
+//! scripts off, and the scripts here open files with them off as well.
+//!
+//! **Opening a `.blend` file does more than that**: Blender follows its paths, and deletes and writes
+//! where its simulations say. So Blender never gets the file, only the clean copy that
+//! [`crate::blend`] makes of it.
 
 use std::fs;
 use std::io;
@@ -166,24 +169,34 @@ pub fn parse_version(said: &[u8]) -> Option<Version> {
     Some(Version { number, name })
 }
 
-/// One run of a script in Blender: a private folder that holds the script, what it is asked and
-/// what it found. The folder goes when this is dropped, with anything Blender left in it.
+/// One run of a script in Blender: a private folder that holds the script, what it is asked, the
+/// files it is to read and what it found. The folder goes when this is dropped, with anything Blender left in it.
 #[derive(Debug)]
 pub struct Script {
     folder: TempDir,
 }
 
-/// Prepares to run `script`, which reads `request` from `request.json` beside it and writes
-/// `result.json` there.
-pub fn script(script: &str, request: &Value) -> io::Result<Script> {
+/// Prepares to run `script`, which reads what it is asked from `request.json` beside it
+/// ([`Script::ask`]) and writes `result.json` there.
+pub fn script(script: &str) -> io::Result<Script> {
     let folder = tempfile::Builder::new().prefix("betterstudio-").tempdir()?;
     fs::write(folder.path().join("script.py"), script)?;
-    fs::write(folder.path().join("request.json"), request.to_string())?;
     fs::create_dir(folder.path().join("temp"))?;
     Ok(Script { folder })
 }
 
 impl Script {
+    /// The private folder, for what the script is to read. Never a `.blend` file as it is: only the
+    /// clean copy [`crate::blend`] makes of it.
+    pub fn folder(&self) -> &Path {
+        self.folder.path()
+    }
+
+    /// Says what the script is asked.
+    pub fn ask(&self, request: &Value) -> io::Result<()> {
+        fs::write(self.folder.path().join("request.json"), request.to_string())
+    }
+
     /// The command that runs it in `program`: with no window, no network, none of the person's own
     /// settings or add-ons, and no script that a `.blend` file carries. A script that fails gives
     /// exit code 1.
@@ -282,8 +295,9 @@ mod tests {
 
     #[test]
     fn a_script_runs_with_a_files_scripts_off_and_leaves_nothing() {
-        let script = script("pass", &json!({ "file": "é \"x\".blend" })).unwrap();
-        let folder = script.folder.path().to_path_buf();
+        let script = script("pass").unwrap();
+        script.ask(&json!({ "file": "é \"x\".blend" })).unwrap();
+        let folder = script.folder().to_path_buf();
         let command = script.command(Path::new("/b/blender"));
         let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
         let at = |arg: &str| args.iter().position(|a| *a == arg);

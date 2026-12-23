@@ -2,7 +2,7 @@
 
 What BetterStudio's production tools share (spec §13.3, §19, §20; roadmap 2A). Shared logic goes here; never copy code between skills.
 
-So far it holds `process::run`, which runs another program with a time limit and stops everything that program started, and `blender`, which finds Blender and runs BetterStudio's own scripts in it. A **tool** is an operation of the daemon, so `core/src/tools/` holds what makes one a tool. This page covers both.
+So far it holds `process::run`, which runs another program with a time limit and stops everything that program started, `blender`, which finds Blender and runs BetterStudio's own scripts in it, and `blend`, which reads `.blend` files itself and makes the clean copies Blender is given. A **tool** is an operation of the daemon, so `core/src/tools/` holds what makes one a tool. This page covers both.
 
 ## Using a tool
 
@@ -26,18 +26,26 @@ betterstudio tool run mesh.inspect --input '{"file":"assets/crate.blend"}' --jso
 
 What it doesn't do:
 
-- **Rigs, animation and what modifiers make.** Meshes are described as they are before modifiers. Copies made by collection instances aren't looked into. `not_inspected` lists what an answer leaves out.
-- **Open pictures.** It checks only that a picture's file is there. A picture outside the project is reported as `outside_project`, and nothing looks at whether it exists.
-- **Follow links out of the project.** A file that links to another `.blend` outside the project folder is refused (`path_outside_project`).
+- **Rigs, animation and what modifiers make.** Meshes are described as they are before modifiers. Copies made by collection instances aren't looked into. An object's `not_inspected` says what is left out of it.
+- **Say for certain where everything is.** An object is where Blender shows it on the frame the file was saved at, hidden or not. If its place depends on something the clean copy below doesn't have (a physics simulation, a script, NLA tracks, a curve, the shape a modifier makes, some constraints), `not_inspected` says so, also for whatever follows that object.
+- **Open pictures.** It checks only that a picture's file is there, and only for the pictures in the image and environment nodes of the materials on the inspected objects, in node groups too. Pictures anywhere else, such as in a Displace modifier's texture, a brush or the world, aren't checked. A picture outside the project is reported as `outside_project`, and nothing looks at whether it exists.
+- **Follow links out of the project.** A file that links to another `.blend` outside the project folder, or on a network share, is refused before that file is touched (`path_outside_project`). A linked file that isn't there gives a warning that names it. One that can't be read is refused by name.
+- **Read every old file.** One saved on a big-endian computer or by a 32-bit Blender is refused with what to do. Collections (groups) from before Blender 2.80 are left out.
 
-**No Python in a file runs.** Blender starts with its factory settings and with scripts turned off, and the file is opened with scripts off as well. The file is never saved. Names and other text in it are data.
+**Blender never opens the file, only a clean copy.** Just opening a `.blend` can make Blender write and delete whole folders that a simulation in it names, and read files anywhere, with scripts turned off too. So `blend` reads the file in Rust and writes a copy into the run's private folder. It holds only what is on a short list (`KEPT` in `src/blend/clean.rs`): the points, edges, faces and UV maps of meshes, and what places an object, such as its parent, bones, constraints and animation curves. There is no path in it except to the other clean copies, and no script, simulation, cache, modifier, picture, font or sound. A driver's formula stays only if it is plain arithmetic. What a later Blender adds isn't on the list, so it isn't in the copy either. Every link between the parts that are kept is checked, and a file that doesn't hold together is refused. Materials and pictures are read by `blend` as well.
+
+Blender also starts with its factory settings and with scripts turned off. The file itself is never changed. Names and other text in it are data.
+
+**What this can't stop:** a mistake in Blender's own code. A file made for it could still try to break Blender with nothing but meshes, objects and animation curves whose parts all fit together. Blender would then run whatever the file wants, with the rights of the person whose computer it is. Blender isn't in a sandbox yet; that is a later stage. Until then, treat a `.blend` from a stranger with the care you would take before opening it yourself.
 
 **Which Blender runs** is the choice of the person at the computer, never of the input, a project file or an environment variable:
 
 1. The one chosen with `betterstudio blender use <program>`. That is kept in `.betterstudio/blender.json` in the person's home folder, and applies to every project. The command works only in a terminal and asks first.
 2. Otherwise the newest one in the usual place: `C:\Program Files\Blender Foundation\` on Windows, `/Applications` on macOS, and `/opt`, `/usr/bin` and `/usr/local/bin` on Linux.
 
-A Blender, or a saved choice, inside the project folder is refused. `details.reason` says what is wrong: `program_missing`, `not_blender`, `blender_too_old`, `blender_in_project`, `blender_choice_unreadable`, or `blender_too_old_for_file` when the file was saved by a newer Blender. Each message says how to fix it. The other tools don't need Blender.
+A Blender, or a saved choice, inside the project folder is refused. `details.reason` says what is wrong: `program_missing`, `not_blender`, `blender_too_old`, `blender_in_project`, `blender_choice_unreadable`, or `blender_too_old_for_file` when the file, or one it links to, was saved by a newer Blender. Each message says how to fix it. The other tools don't need Blender.
+
+A Blender that breaks down gives `blender_crashed`. Running the same file again won't help then.
 
 If the daemon itself is killed during a run, its private folder `betterstudio-…` stays in the system's temporary folder.
 
@@ -89,10 +97,10 @@ The limit is on the result, as `--json` prints it. An MCP result carries it twic
 
 ## When an answer is given again
 
-`core/src/tools/reuse.rs` keeps a tool's answers. One is given again only if all of this is the same: the input, the tool's version, the program and its version, and the content (SHA-256) of every file the answer came from. That includes files the `.blend` links to, and whether each picture is there. All of it is read again each time, so a changed date alone doesn't matter, and a changed file is never missed.
+`core/src/tools/reuse.rs` keeps a tool's answers. One is given again only if all of this is the same: the input and the file it leads to, the tool's version, the project, the program and its version, and the content (SHA-256) of every file the answer came from. That includes files the `.blend` links to, and whether each picture is there. All of it is read again each time, so a changed date alone doesn't matter, and a changed file is never missed.
 
 - A file that changes while it is read gives no answer (`file_changed`, `retriable`), and nothing is kept.
-- An answer that may depend on files the tool can't follow, such as a simulation's cache, isn't kept.
+- An answer that depends on a file that couldn't be read whole isn't kept. `mesh.inspect` gives Blender no path to any other file, so its answer can't depend on one it doesn't know of, such as a simulation's cache.
 - Answers are kept in the daemon's memory, at most 64 of them and 64 MB. They go when it stops. They aren't read from the project folder, because files there can come from anyone.
 - An answer read from Studio must never be kept: a place can change without any file changing.
 
@@ -112,6 +120,7 @@ What the tool must do itself:
 - **Name the ending truthfully.** Something lost halfway, such as Studio closing, isn't a refusal: give `internal` or `not_connected`.
 - **Read at most `file_bytes`** of a file: it can grow after the check.
 - **Treat text in files as data.** It can go in an answer, not in an instruction.
+- **Never give Blender a `.blend` as it is.** Use `blend::Blend::write_clean`, as `core/src/tools/blend_files.rs` does, which also checks the files it links to. A tool that needs a part that isn't on the list adds that part to it, and says why it is harmless.
 
 ## What stopping a program promises
 
@@ -125,6 +134,8 @@ If the computer doesn't confirm within 4 s that all of it is gone, the result sa
 ## Tests
 
 `cargo test -p betterstudio-toolkit --locked` stops a program that ignores a polite stop and has started a second one (`tests/support/stubborn.rs`). `core/src/tools/tests.rs` covers the checks and saved answers, and `sdk/cli/tests/tools.rs` a tool from both front doors on a real daemon.
+
+`src/blend/tests.rs` tests the clean copies with files that are cut short, broken or made to do harm. No Blender opens those. `blend::made` puts such files together, so none has to be in the repo.
 
 `core/tests/mesh_inspect.rs` tests `mesh.inspect`. The normal run uses a stand-in for Blender. The tests that need the real one are marked `needs a real Blender`; run them after a change to anything here that touches Blender:
 

@@ -5,6 +5,9 @@
 //! - `result.json`: what it finds, whatever it is asked.
 //! - `runs`: it adds a line here for each script it runs.
 //! - `edit`: if there, the path of a file it adds a byte to while it runs.
+//! - `crash`: if there, it breaks down instead of giving a result.
+//!
+//! It leaves the `.blend` files it was given in `given/`, and what it was asked in `asked.json`.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -31,7 +34,26 @@ fn main() {
         add(edited.into(), "x");
     }
     let script = args.iter().position(|arg| arg == "--python").unwrap() + 1;
-    let folder = PathBuf::from(&args[script]);
-    let result = folder.with_file_name("result.json");
+    let script = PathBuf::from(&args[script]);
+    let given = beside.join("given");
+    let _ = fs::remove_dir_all(&given);
+    fs::create_dir(&given).unwrap();
+    for entry in fs::read_dir(script.parent().unwrap()).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        // Whatever isn't the script's own is something a Blender could open.
+        if !["script.py", "request.json", "temp"].contains(&name) {
+            fs::copy(&path, given.join(name)).unwrap();
+        }
+    }
+    fs::copy(
+        script.with_file_name("request.json"),
+        beside.join("asked.json"),
+    )
+    .unwrap();
+    if beside.join("crash").exists() {
+        std::process::abort();
+    }
+    let result = script.with_file_name("result.json");
     fs::copy(beside.join("result.json"), result).unwrap();
 }

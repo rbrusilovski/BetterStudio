@@ -237,7 +237,12 @@ impl Drop for Daemon {
 
 /// A project folder with a project file.
 pub fn project_dir(max_access: AccessLevel) -> TempDir {
-    let dir = tempfile::tempdir().unwrap();
+    project_dir_in(&std::env::temp_dir(), max_access)
+}
+
+/// The same, in a folder of the caller's choice.
+pub fn project_dir_in(folder: &Path, max_access: AccessLevel) -> TempDir {
+    let dir = tempfile::tempdir_in(folder).unwrap();
     let options = InitOptions {
         roots: Vec::new(),
         max_access,

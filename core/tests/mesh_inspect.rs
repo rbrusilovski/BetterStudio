@@ -4,10 +4,12 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use betterstudio_core::dispatch::{DEFAULT_IDEMPOTENCY_CAP, Dispatcher};
 use betterstudio_core::project::Project;
@@ -18,9 +20,10 @@ use betterstudio_protocol::digest::sha256_hex;
 use betterstudio_protocol::{
     AccessLevel, ErrorCode, OperationResult, ResourceId, ResourceKind, ResourceRef, Status,
 };
+use betterstudio_toolkit::blend::made::{Made, To, change};
 use betterstudio_toolkit::blender::{choice_file, installed, read_choice, write_choice};
 use serde_json::{Value, json};
-use support::project_dir;
+use support::{project_dir, project_dir_in};
 use tempfile::TempDir;
 
 /// A project, and the tool on a computer whose person made a choice of Blender.
@@ -35,22 +38,17 @@ struct World {
 
 impl World {
     fn new(program: Option<&Path>) -> Self {
-        Self::with(program, Vec::new, vec![])
+        Self::with(program, Vec::new, project_dir(AccessLevel::ReadOnly))
     }
 
-    fn with(
-        program: Option<&Path>,
-        installed: fn() -> Vec<PathBuf>,
-        scope: Vec<ResourceRef>,
-    ) -> Self {
-        let project = project_dir(AccessLevel::ReadOnly);
+    fn with(program: Option<&Path>, installed: fn() -> Vec<PathBuf>, project: TempDir) -> Self {
         let home = tempfile::tempdir().unwrap();
         let choice = choice_file(home.path());
         if let Some(program) = program {
             write_choice(&choice, program).unwrap();
         }
         let sessions = Arc::new(SessionTable::new());
-        let session = open(&sessions, &project, scope);
+        let session = open(&sessions, &project, vec![]);
         let mut registry = Registry::new();
         registry.add_tool(MeshInspect::on(choice, installed));
         let dispatcher = Dispatcher::new(registry, Arc::clone(&sessions), DEFAULT_IDEMPOTENCY_CAP);
@@ -147,8 +145,11 @@ impl Fake {
     fn new() -> Self {
         // On the same disk as the program, so that a link will do: a copy just written can't always
         // be started while other tests start programs.
-        let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-        let fake = Self(folder);
+        Self::within(Path::new(env!("CARGO_TARGET_TMPDIR")))
+    }
+
+    fn within(folder: &Path) -> Self {
+        let fake = Self(tempfile::tempdir_in(folder).unwrap());
         fs::hard_link(
             env!("CARGO_BIN_EXE_betterstudio-core-fake-blender"),
             fake.program(),
@@ -172,14 +173,18 @@ impl Fake {
         fs::write(self.0.path().join(name), text).unwrap();
     }
 
+    fn unset(&self, name: &str) {
+        fs::remove_file(self.0.path().join(name)).unwrap();
+    }
+
     /// It finds an empty scene, except for `more`.
     fn finds(&self, more: Value) {
         let mut scene = json!({
-            "scene": "Scene",
+            "scene": "Scene", "other_scenes": [], "in_no_scene": [],
             "units": { "system": "METRIC", "scale_length": 1.0, "length_unit": "METERS" },
-            "objects": [], "materials": [], "images": [], "libraries": [],
-            "reads_other_files": false,
-            "warnings": ["A warning."],
+            "objects": [],
+            "object_types": { "0": "EMPTY", "1": "MESH", "2": "CURVE" },
+            "modifier_types": { "5": "MIRROR" },
         });
         for (key, value) in more.as_object().unwrap() {
             scene[key] = value.clone();
@@ -195,54 +200,101 @@ impl Fake {
         let runs = fs::read_to_string(self.0.path().join("runs")).unwrap();
         runs.lines().count()
     }
+
+    /// The files the last run was given, by name.
+    fn given(&self) -> BTreeMap<String, Vec<u8>> {
+        let files = fs::read_dir(self.0.path().join("given")).unwrap();
+        let read = |entry: std::io::Result<fs::DirEntry>| {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            (name, fs::read(path).unwrap())
+        };
+        files.map(read).collect()
+    }
 }
 
-fn image(path: &Path) -> Value {
-    let path = path.to_str().unwrap();
-    json!({ "name": "i", "filepath": "//i.png", "packed": false, "has_file": true, "paths": [path] })
+fn hex(name: &str) -> String {
+    name.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What the script says of a one-face mesh in copy number `copy`, with these materials of that copy.
+fn described(copy: usize, name: &str, materials: &[&str]) -> Value {
+    let slots: Vec<Value> = materials.iter().map(|m| json!([copy, hex(m)])).collect();
+    json!({
+        "item": [copy, hex(name)],
+        "type": "EMPTY",
+        "transform": {
+            "parent": null, "location": [0.0, 0.0, 0.0], "rotation_euler_deg": [0.0, 0.0, 0.0],
+            "rotation_mode": "XYZ", "scale": [1.0, 1.0, 1.0],
+            "matrix_parent_inverse": null, "matrix_world": null,
+        },
+        "mesh": {
+            "facts": {
+                "mesh": name, "bounds_local": null, "bounds_world": null, "vertices": 3, "faces": 1,
+                "triangles": 1, "mirrored": false, "uv_layers": [],
+            },
+            "slots": slots,
+            "faces_of_slots": vec![1; materials.len()],
+        },
+        "faults": [], "not_inspected": null,
+    })
+}
+
+/// A file with an object "Cube" whose material shows these pictures, and that links to these files.
+fn file_with(pictures: &[&str], libraries: &[&str]) -> Vec<u8> {
+    let mut made = Made::new();
+    made.picture_material("Shown", pictures);
+    let cube = made.item("Object", "OBCube");
+    made.set(cube, "type", To::Number(1));
+    for library in libraries {
+        made.library(library);
+        made.linked("OBPart");
+    }
+    made.file()
+}
+
+/// A file with nothing in it but its name.
+fn file_named(name: &str) -> Vec<u8> {
+    let mut made = Made::new();
+    made.item("Object", &format!("OB{name}"));
+    made.file()
 }
 
 #[test]
 fn an_answer_is_given_again_only_while_everything_is_the_same() {
     let fake = Fake::new();
     let world = World::new(Some(&fake.program()));
-    world.write("a é.blend", "one");
+    let one = file_with(&["//i.png", "//gone.png"], &["//library.blend"]);
+    // Something nobody is told about, as long as what was there.
+    let two = [&one[..], b"."].concat();
+    let one = [&one[..], b" "].concat();
+    world.write("a é.blend", &one);
     world.write("i.png", "picture");
-    let library = world.path("library.blend");
-    fs::write(&library, "library").unwrap();
-    let finds = |library_holds: Option<&str>| {
-        fake.finds(json!({
-            "images": [image(&world.path("i.png")), image(&world.path("gone.png"))],
-            "libraries": [{
-                "filepath": "//library.blend",
-                "path": library.to_str().unwrap(),
-                "sha256": library_holds.map(|text| sha256_hex(text.as_bytes())),
-            }],
-        }));
-    };
-    finds(Some("library"));
+    world.write("library.blend", file_named("one"));
+    fake.finds(json!({ "objects": [described(0, "Cube", &["Shown"])] }));
     let input = json!({ "file": "a é.blend" });
 
     let (first, reused) = world.answer(input.clone());
     assert!(!reused);
     assert_eq!(first["file"]["path"], "a é.blend");
-    assert_eq!(first["file"]["sha256"], sha256_hex(b"one"));
-    assert_eq!(first["images"][0]["status"], "found");
-    assert_eq!(first["images"][1]["status"], "missing");
+    assert_eq!(first["file"]["sha256"], sha256_hex(&one));
+    assert_eq!(first["images"][0]["name"], "//gone.png");
+    assert_eq!(first["images"][0]["status"], "missing");
+    assert_eq!(first["images"][1]["status"], "found");
+    assert_eq!(first["libraries"], json!(["//library.blend"]));
     let again = world.run(input.clone());
     assert_eq!(again.output.as_ref().unwrap()["reused"], true);
     assert_eq!(again.output.unwrap()["answer"], first);
-    assert_eq!(again.warnings[0].message, "A warning.");
     assert_eq!(fake.runs(), 1);
 
     // Written again with the same in it: a new time alone changes nothing.
-    world.write("a é.blend", "one");
+    world.write("a é.blend", &one);
     assert!(world.reused(&input));
     assert_eq!(fake.runs(), 1);
 
     let changes: [(&str, &dyn Fn()); 8] = [
         ("the file, to the same size", &|| {
-            world.write("a é.blend", "two");
+            world.write("a é.blend", &two);
         }),
         ("a picture", &|| world.write("i.png", "Picture")),
         ("a picture that is gone", &|| {
@@ -252,12 +304,10 @@ fn an_answer_is_given_again_only_while_everything_is_the_same() {
             world.write("gone.png", "found");
         }),
         ("a linked file", &|| {
-            fs::write(&library, "LIBRARY").unwrap();
-            finds(Some("LIBRARY"));
+            world.write("library.blend", file_named("two"));
         }),
         ("a linked file that is gone", &|| {
-            fs::remove_file(&library).unwrap();
-            finds(None);
+            fs::remove_file(world.path("library.blend")).unwrap();
         }),
         ("Blender's version", &|| {
             fake.set("version", "Blender 5.2.6 LTS\n\tbuild hash: aaaa\n");
@@ -273,6 +323,10 @@ fn an_answer_is_given_again_only_while_everything_is_the_same() {
         assert!(world.reused(&input), "{what} changed, and then nothing");
         assert_eq!(fake.runs(), n + 2, "{what}");
     }
+    // A warning comes again with the answer.
+    let again = world.run(input.clone());
+    let warning = &again.warnings[0].message;
+    assert!(warning.contains("\"//library.blend\""), "{warning}");
 
     // Every option.
     for (n, more) in [
@@ -298,39 +352,139 @@ fn an_answer_is_given_again_only_while_everything_is_the_same() {
     assert_eq!(other.runs(), 1);
 }
 
+/// The name an agent gives can stay the same and lead to another file.
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_to_another_file_gets_a_new_answer() {
+    let fake = Fake::new();
+    let world = World::new(Some(&fake.program()));
+    fs::create_dir_all(world.path("v1")).unwrap();
+    fs::create_dir_all(world.path("v2")).unwrap();
+    world.write("v1/a.blend", file_named("one"));
+    world.write("v2/a.blend", file_named("two"));
+    let point = |link: &str, to: &str| {
+        let _ = fs::remove_file(world.path(link));
+        std::os::unix::fs::symlink(to, world.path(link)).unwrap();
+    };
+    for (link, file, targets) in [
+        (
+            "current.blend",
+            "current.blend",
+            ["v1/a.blend", "v2/a.blend"],
+        ),
+        ("current", "current/a.blend", ["v1", "v2"]),
+    ] {
+        for (target, name) in targets.into_iter().zip(["one", "two"]) {
+            point(link, target);
+            let input = json!({ "file": file });
+            let (answer, reused) = world.answer(input.clone());
+            assert!(!reused, "{link} now leads to {target}");
+            assert_eq!(answer["file"]["sha256"], sha256_hex(&file_named(name)));
+            assert!(world.reused(&input));
+        }
+    }
+    // The link gives way to a file.
+    fs::remove_file(world.path("current.blend")).unwrap();
+    world.write("current.blend", file_named("six"));
+    assert!(!world.reused(&json!({ "file": "current.blend" })));
+}
+
+#[test]
+fn an_answer_from_a_file_that_cant_be_read_isnt_kept() {
+    let fake = Fake::new();
+    let world = World::new(Some(&fake.program()));
+    let mut made = Made::new();
+    made.picture_material("Shown", &["//i.png"]);
+    let image = made.item("Image", "IMOdd");
+    // Not UTF-8, so nobody can say which file it is.
+    made.set(image, "name", To::Bytes(b"//\xff.png"));
+    made.set(image, "source", To::Number(1));
+    let odd = made.item("Material", "MAOdd");
+    let tree = made.part("DATA", "bNodeTree", 1);
+    made.set(odd, "nodetree", To::Part(tree));
+    let node = made.part("DATA", "bNode", 1);
+    made.set(node, "idname", To::Text("ShaderNodeTexImage"));
+    made.set(node, "id", To::Part(image));
+    made.list(tree, "nodes", &[node]);
+    world.write("a.blend", made.file());
+    fake.finds(json!({ "objects": [described(0, "Cube", &["Odd"])] }));
+    let input = json!({ "file": "a.blend" });
+    let (answer, _) = world.answer(input.clone());
+    assert_eq!(answer["images"][0]["status"], "not_checked");
+    assert!(!world.reused(&input));
+    assert_eq!(fake.runs(), 2);
+}
+
 #[test]
 fn a_file_that_changes_while_it_is_read_gives_no_answer() {
     let fake = Fake::new();
     let world = World::new(Some(&fake.program()));
     let library = world.path("library.blend");
-    fs::write(&library, "library").unwrap();
-    world.write("a.blend", "one");
-    fake.finds(json!({ "libraries": [{
-        "filepath": "//library.blend",
-        "path": library.to_str().unwrap(),
-        "sha256": sha256_hex(b"library"),
-    }]}));
+    world.write("library.blend", file_named("one"));
+    let file = file_with(&[], &["//library.blend"]);
+    world.write("a.blend", &file);
     let input = json!({ "file": "a.blend" });
-    for file in [&world.path("a.blend"), &library] {
-        fake.set("edit", file.to_str().unwrap());
+    for (n, edited) in [&world.path("a.blend"), &library].into_iter().enumerate() {
+        fake.set("edit", edited.to_str().unwrap());
         let (code, reason, message) = world.failed(input.clone());
         assert_eq!(
             (code, reason.as_str()),
             (ErrorCode::Internal, "file_changed")
         );
         assert!(message.contains("changed while"), "{message}");
-        fs::remove_file(fake.0.path().join("edit")).unwrap();
-        fs::write(&library, "library").unwrap();
+        fake.unset("edit");
+        world.write("library.blend", file_named("one"));
+        world.write("a.blend", [&file[..], &vec![b' '; n]].concat());
         assert!(!world.reused(&input), "nothing was kept");
         assert!(world.reused(&input));
-        world.write("a.blend", "three");
+        world.write("a.blend", &[&file[..], b"another"].concat());
     }
+}
 
-    // An answer that may depend on a file nobody tracks isn't kept.
-    fake.finds(json!({ "reads_other_files": true }));
-    world.write("a.blend", "four");
-    assert!(!world.reused(&input));
-    assert!(!world.reused(&input));
+/// Whatever is in a file, Blender only ever gets a copy without it (`betterstudio_toolkit::blend`
+/// has the tests of what is in one).
+#[test]
+fn blender_is_given_clean_copies_and_nothing_else() {
+    let fake = Fake::new();
+    let world = World::new(Some(&fake.program()));
+    let harmful = |links_to: &str| {
+        let mut made = Made::new();
+        let fluid = made.item("Object", "OBFluid");
+        let modifier = made.part("DATA", "FluidModifierData", 1);
+        let domain = made.part("DATA", "FluidDomainSettings", 1);
+        made.set(domain, "cache_directory", To::Text("/PLANTED/fluid"));
+        made.set(modifier, "domain", To::Part(domain));
+        made.list(fluid, "modifiers", &[modifier]);
+        made.picture_material("Shown", &["//PLANTED.png"]);
+        let text = made.item("Text", "TXPLANTED.py");
+        made.set(text, "flags", To::Number(16));
+        if !links_to.is_empty() {
+            made.library(links_to);
+            made.linked("OBFluid");
+        }
+        made.file()
+    };
+    fs::create_dir(world.path("PLANTED")).unwrap();
+    world.write("a.blend", harmful("//PLANTED/one.blend"));
+    // From its own folder, and back to the first.
+    world.write("PLANTED/one.blend", harmful("//PLANTED/../two.blend"));
+    world.write("PLANTED/two.blend", harmful("//../a.blend"));
+    let result = world.run(json!({ "file": "a.blend" }));
+    assert_eq!(result.status, Status::Succeeded, "{result:?}");
+    assert!(result.warnings[0].message.contains("not run"), "{result:?}");
+    let given = fake.given();
+    let names: Vec<&str> = given.keys().map(String::as_str).collect();
+    assert_eq!(names, ["0.blend", "1.blend", "2.blend"]);
+    for (name, bytes) in &given {
+        let planted = bytes.windows(7).any(|part| part == b"PLANTED");
+        assert!(!planted, "{name}");
+    }
+    let asked = fs::read(fake.0.path().join("asked.json")).unwrap();
+    let asked: Value = serde_json::from_slice(&asked).unwrap();
+    let asked = asked["file"].as_str().unwrap();
+    assert!(asked.ends_with("0.blend"), "{asked}");
+    let project = world.project.path().file_name().unwrap();
+    assert!(!asked.contains(project.to_str().unwrap()), "{asked}");
 }
 
 #[test]
@@ -338,36 +492,52 @@ fn nothing_outside_the_project_or_the_scope_is_looked_at() {
     let fake = Fake::new();
     let outside = tempfile::tempdir().unwrap();
     let secret = outside.path().join("secret.blend");
-    fs::write(&secret, "secret").unwrap();
+    fs::write(&secret, file_named("secret")).unwrap();
+    let secret = secret.to_str().unwrap();
+    let none = outside.path().join("none.png");
     let world = World::new(Some(&fake.program()));
-    world.write("a.blend", "one");
     let input = json!({ "file": "a.blend" });
 
-    fake.finds(json!({ "images": [image(&secret), image(&outside.path().join("none.png"))] }));
+    let pictures = [secret, none.to_str().unwrap(), "//../beside.png"];
+    world.write("a.blend", file_with(&pictures, &[]));
+    fake.finds(json!({ "objects": [described(0, "Cube", &["Shown"])] }));
     let (answer, _) = world.answer(input.clone());
+    assert_eq!(answer["images"].as_array().unwrap().len(), 3);
     for image in answer["images"].as_array().unwrap() {
         assert_eq!(image["status"], "outside_project", "there or not");
     }
     assert_eq!(answer["faults"], json!([]));
 
-    let library = |path: &Path| {
-        fake.finds(json!({ "libraries": [{
-            "filepath": "//linked.blend",
-            "path": path.to_str().unwrap(),
-            "sha256": sha256_hex(b"secret"),
-        }]}));
-    };
-    library(&secret);
-    world.write("a.blend", "two");
-    let (code, reason, message) = world.failed(input.clone());
-    assert_eq!(code, ErrorCode::PathOutsideProject);
-    assert_eq!(reason, "linked_file_outside");
-    assert!(message.contains("//linked.blend"), "{message}");
+    // A linked file is refused before anything opens it: no Blender starts, and one that can be
+    // read for ever doesn't hold it up.
+    let runs = fake.runs();
+    let mut libraries = vec![secret, "//../beside.blend"];
+    if cfg!(windows) {
+        libraries.extend([
+            r"\\localhost\none\a.blend",
+            r"\\?\UNC\localhost\none\a.blend",
+        ]);
+    } else {
+        libraries.push("/dev/zero");
+    }
+    for library in libraries {
+        for file in ["a.blend", "between.blend"] {
+            world.write(file, file_with(&[], &[library]));
+            if file == "between.blend" {
+                world.write("a.blend", file_with(&[], &["//between.blend"]));
+            }
+            let (code, reason, message) = world.failed(input.clone());
+            assert_eq!(code, ErrorCode::PathOutsideProject, "{message}");
+            assert_eq!(reason, "linked_file_outside");
+            assert!(message.contains("wasn't opened"), "{message}");
+        }
+    }
+    assert_eq!(fake.runs(), runs);
 
     // A session that may see less gets no answer made for one that may see more.
-    let inside = world.path("inside.blend");
-    fs::write(&inside, "secret").unwrap();
-    library(&inside);
+    world.write("inside.blend", file_named("inside"));
+    world.write("a.blend", file_with(&[], &["//inside.blend"]));
+    fake.finds(json!({}));
     assert!(!world.reused(&input));
     assert!(world.reused(&input));
     let scope = vec![ResourceRef {
@@ -380,10 +550,149 @@ fn nothing_outside_the_project_or_the_scope_is_looked_at() {
 }
 
 #[test]
+fn a_bad_linked_file_is_named_with_the_real_reason() {
+    let fake = Fake::new();
+    let world = World::new(Some(&fake.program()));
+    world.write("a.blend", file_with(&[], &["//parts/library.blend"]));
+    fs::create_dir(world.path("parts")).unwrap();
+    let good = file_named("one");
+    let mut newer = Made::new();
+    newer.header = b"BLENDER17-01v0701".to_vec();
+    let mut old = Made::new();
+    old.header = b"BLENDER-V249".to_vec();
+    let invalid = ErrorCode::InvalidRequest;
+    let cases = [
+        (
+            "Git LFS",
+            b"version https://git-lfs.github.com/spec/v1\noid sha256:0\n".to_vec(),
+            invalid,
+            "not_a_blend",
+            "Git LFS",
+        ),
+        (
+            "cut short",
+            good[..good.len() / 2].to_vec(),
+            invalid,
+            "cant_open",
+            "damaged",
+        ),
+        (
+            "newer",
+            newer.file(),
+            ErrorCode::CapabilityUnavailable,
+            "blender_too_old_for_file",
+            "Nothing is wrong with the file",
+        ),
+        ("old", old.file(), invalid, "unsupported_file", "big-endian"),
+    ];
+    for (what, bytes, code, reason, words) in cases {
+        world.write("parts/library.blend", bytes);
+        let failed = world.failed(json!({ "file": "a.blend" }));
+        assert_eq!((failed.0, failed.1.as_str()), (code, reason), "{what}");
+        assert!(
+            failed.2.contains("\"//parts/library.blend\""),
+            "{}",
+            failed.2
+        );
+        assert!(failed.2.contains(words), "{}", failed.2);
+        let folder = world.project.path().file_name().unwrap().to_str().unwrap();
+        assert!(!failed.2.contains(folder), "a whole path: {}", failed.2);
+        assert!(!failed.2.contains("run it again"), "{}", failed.2);
+    }
+    // One whose name isn't UTF-8 can't be found, which isn't the same as not being there.
+    let mut made = Made::new();
+    let library = made.library("//x");
+    made.set(library, "name", To::Bytes(b"//\xff.blend"));
+    world.write("a.blend", made.file());
+    let (_, reason, message) = world.failed(json!({ "file": "a.blend" }));
+    assert_eq!(reason, "linked_file_unreadable", "{message}");
+    assert_eq!(fake.runs(), 0);
+}
+
+#[test]
+fn an_answer_says_what_it_leaves_out() {
+    let fake = Fake::new();
+    let world = World::new(Some(&fake.program()));
+    let mut made = Made::new();
+    let cube = made.item("Object", "OBCube");
+    made.set(cube, "type", To::Number(1));
+    let modifiers = [5, 99].map(|kind| {
+        let modifier = made.part("DATA", "ModifierData", 1);
+        made.set(modifier, "type", To::Number(kind));
+        modifier
+    });
+    // Those of a file go after the object they belong to.
+    made.list(cube, "modifiers", &modifiers);
+    let changed = made.item("Object", "OBChanged");
+    made.set(changed, "id.override_library", To::Part(cube));
+    let falling = made.item("Object", "OBFalling");
+    let body = made.part("DATA", "RigidBodyOb", 1);
+    made.set(falling, "rigidbody_object", To::Part(body));
+    let child = made.item("Object", "OBChild");
+    made.set(child, "parent", To::Part(falling));
+    let curve = made.item("Object", "OBCurve");
+    made.set(curve, "type", To::Number(2));
+    made.library("//collection.blend");
+    made.linked("GRTrees");
+    made.library("//cube.blend");
+    made.linked("OBCube");
+    world.write("a.blend", made.file());
+    world.write("cube.blend", file_named("Cube"));
+
+    let mut other = described(2, "Cube", &[]);
+    other["faults"] = json!([{ "kind": "missing_uvs" }]);
+    let mut first = described(0, "Cube", &[]);
+    first["faults"] = json!([{ "kind": "missing_uvs" }]);
+    let plain = |name| {
+        let mut object = described(0, name, &[]);
+        object["mesh"] = json!(null);
+        object
+    };
+    fake.finds(json!({
+        "other_scenes": ["Second"],
+        "in_no_scene": ["Left over"],
+        "objects": [plain("Changed"), plain("Child"), first, other, plain("Curve"), plain("Falling")],
+    }));
+    let input = json!({ "file": "a.blend" });
+    let result = world.run(input.clone());
+    let warned: Vec<&str> = result.warnings.iter().map(|w| w.message.as_str()).collect();
+    for said in [
+        "\"//collection.blend\", which isn't there",
+        "other scenes, which weren't inspected: \"Second\"",
+        "in no scene, which weren't inspected: \"Left over\"",
+        "1 object(s) are changed copies of linked ones",
+        "2 object(s) couldn't be inspected fully",
+    ] {
+        let found = warned.iter().filter(|warning| warning.contains(said));
+        assert_eq!(found.count(), 1, "{said}: {warned:#?}");
+    }
+    let (answer, _) = world.answer(input);
+    // Which of the two cubes.
+    assert_eq!(
+        answer["faults"],
+        json!([
+            { "object": "Cube", "kind": "missing_uvs" },
+            { "object": "Cube", "library": "//cube.blend", "kind": "missing_uvs" },
+        ])
+    );
+    let object = |name: &str| {
+        let objects = answer["objects"].as_array().unwrap();
+        objects.iter().find(|o| o["name"] == name).unwrap()
+    };
+    assert_eq!(object("Cube")["modifiers"], json!(["MIRROR", "UNKNOWN_99"]));
+    // Its data isn't in the copy, so Blender takes it for an empty one.
+    assert_eq!(object("Curve")["type"], "CURVE");
+    assert_eq!(object("Curve").get("not_inspected"), None);
+    let why = |name| object(name)["not_inspected"].as_str().unwrap();
+    assert!(why("Falling").contains("physics"), "{}", why("Falling"));
+    assert!(why("Child").contains("\"Falling\""), "{}", why("Child"));
+}
+
+#[test]
 fn only_the_persons_blender_runs() {
     // None at all: it says what is missing and what to do.
     let world = World::new(None);
-    world.write("a.blend", "one");
+    world.write("a.blend", file_named("one"));
     let input = json!({ "file": "a.blend" });
     let missing = |world: &World, expected: &str| {
         let (code, reason, message) = world.failed(input.clone());
@@ -426,56 +735,134 @@ fn only_the_persons_blender_runs() {
     assert!(message.contains("blender"), "{message}");
 }
 
+/// The programs [`the_newest_installed_blender_outside_the_project_runs`] says are installed.
+static INSTALLED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+#[test]
+fn the_newest_installed_blender_outside_the_project_runs() {
+    // The project has to be on the same disk as the stand-in that is linked into it.
+    let project = project_dir_in(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        AccessLevel::ReadOnly,
+    );
+    let world = World::with(None, || INSTALLED.lock().unwrap().clone(), project);
+    world.write("a.blend", file_named("one"));
+    let input = json!({ "file": "a.blend" });
+    let (old, new, inside) = (Fake::new(), Fake::new(), Fake::within(world.project.path()));
+    new.set("version", "Blender 5.10.0\n\tbuild hash: aaaa\n");
+    inside.set("version", "Blender 6.1.0\n\tbuild hash: aaaa\n");
+    *INSTALLED.lock().unwrap() = vec![inside.program()];
+    assert_eq!(world.failed(input.clone()).1, "program_missing");
+    for order in [[&old, &new, &inside], [&inside, &new, &old]] {
+        *INSTALLED.lock().unwrap() = order.map(Fake::program).into();
+        let (answer, _) = world.answer(input.clone());
+        assert_eq!(answer["blender"], "5.10.0 (aaaa)");
+    }
+    assert_eq!([&old, &new, &inside].map(Fake::runs), [0, 1, 0]);
+}
+
+#[test]
+fn a_choice_that_is_inside_the_project_isnt_the_persons() {
+    let fake = Fake::new();
+    let mut world = World::new(None);
+    world.write("a.blend", file_named("one"));
+    let choice = world.path("blender.json");
+    write_choice(&choice, &fake.program()).unwrap();
+    let mut registry = Registry::new();
+    registry.add_tool(MeshInspect::on(choice, Vec::new));
+    let sessions = Arc::clone(&world.sessions);
+    world.dispatcher = Dispatcher::new(registry, sessions, DEFAULT_IDEMPOTENCY_CAP);
+    let (code, reason, message) = world.failed(json!({ "file": "a.blend" }));
+    assert_eq!(code, ErrorCode::CapabilityUnavailable);
+    assert_eq!(reason, "blender_in_project");
+    assert!(message.contains("choice"), "{message}");
+    assert_eq!(fake.runs(), 0);
+}
+
 #[test]
 fn what_blender_cant_do_is_told_apart_from_a_bad_file() {
     let fake = Fake::new();
     let world = World::new(Some(&fake.program()));
-    world.write("a.blend", "one");
-    let path = fs::canonicalize(world.path("a.blend")).unwrap();
-    let path = betterstudio_core::paths::display_path(&path);
+    world.write("a.blend", file_with(&[], &["//b.blend"]));
+    world.write("b.blend", file_named("b"));
     let input = json!({ "file": "a.blend" });
     let cases = [
         (
-            json!({ "reason": "newer_file", "version": "7.1" }),
-            ErrorCode::CapabilityUnavailable,
-            "blender_too_old_for_file",
-            "Nothing is wrong with the file",
-        ),
-        (
-            json!({ "reason": "not_a_blend" }),
-            ErrorCode::InvalidRequest,
-            "not_a_blend",
-            "`file` isn't a .blend file",
-        ),
-        (
-            json!({ "reason": "cant_open", "said": format!("Failed to read '{path}':\nno DNA") }),
-            ErrorCode::InvalidRequest,
+            json!({ "reason": "cant_open", "said": "Failed to read:\nno DNA" }),
             "cant_open",
-            "Failed to read 'the file': no DNA",
+            "Failed to read: no DNA",
         ),
         (
             json!({ "reason": "no_such_object", "name": "Böx" }),
-            ErrorCode::InvalidRequest,
             "bad_value",
             "`objects` names \"Böx\"",
         ),
         (
             json!({ "reason": "no_such_scene" }),
-            ErrorCode::InvalidRequest,
             "bad_value",
             "`scene` names",
         ),
+        (
+            json!({ "reason": "linked_scene", "name": "Far", "copy": 1 }),
+            "bad_value",
+            "\"Far\", which is linked from \"//b.blend\": inspect that file",
+        ),
     ];
-    for (refusal, code, reason, words) in cases {
+    for (refusal, reason, words) in cases {
         fake.refuses(refusal);
         let failed = world.failed(input.clone());
-        assert_eq!((failed.0, failed.1.as_str()), (code, reason));
+        let expected = (ErrorCode::InvalidRequest, reason);
+        assert_eq!((failed.0, failed.1.as_str()), expected);
         assert!(failed.2.contains(words), "{}", failed.2);
     }
     // A script that ended without an answer isn't the file's fault.
     fake.set("result.json", "{");
-    let (code, reason, _) = world.failed(input);
+    let (code, reason, _) = world.failed(input.clone());
     assert_eq!((code, reason.as_str()), (ErrorCode::Internal, "no_result"));
+    // A Blender that broke down says so, and that trying again is no use.
+    fake.set("crash", "");
+    let (code, reason, message) = world.failed(input);
+    assert_eq!(
+        (code, reason.as_str()),
+        (ErrorCode::Internal, "blender_crashed")
+    );
+    assert!(message.contains("again won't help"), "{message}");
+}
+
+#[test]
+fn a_file_without_a_scene_of_its_own_gets_no_made_up_one() {
+    let fake = Fake::new();
+    let world = World::new(Some(&fake.program()));
+    let input = json!({ "file": "a.blend" });
+    // The one it opens with is in another file.
+    let mut made = Made::new();
+    made.library("//b.blend");
+    let far = made.linked("SCFar");
+    let global = made.global();
+    made.set(global, "curscene", To::Part(far));
+    world.write("a.blend", made.file());
+    world.write("b.blend", file_named("b"));
+    let (_, reason, message) = world.failed(input.clone());
+    assert_eq!(reason, "bad_value");
+    assert!(
+        message.contains("\"Far\", which is linked from \"//b.blend\""),
+        "{message}"
+    );
+    // Its own can still be asked for.
+    world.answer(json!({ "file": "a.blend", "scene": "Scene" }));
+    let runs = fake.runs();
+
+    // It has none, as files that hold only parts for others do.
+    let mut none = Made::without_scene();
+    none.item("Object", "OBPart");
+    world.write("a.blend", none.file());
+    let (code, reason, message) = world.failed(input);
+    assert_eq!(
+        (code, reason.as_str()),
+        (ErrorCode::InvalidRequest, "no_scene")
+    );
+    assert!(message.contains("no scene of its own"), "{message}");
+    assert_eq!(fake.runs(), runs);
 }
 
 // ---- with a real Blender
@@ -503,6 +890,27 @@ fn real_world() -> World {
         .unwrap();
     assert!(made.status.success(), "{made:?}");
     world
+}
+
+/// Every file and folder in a project, with when it was changed and what is in it. Not those of
+/// `.betterstudio/`.
+fn files(folder: &Path) -> BTreeMap<PathBuf, (SystemTime, String)> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let changed = fs::metadata(&path).unwrap().modified().unwrap();
+        let holds = if path.is_dir() {
+            if path.ends_with(".betterstudio") {
+                continue;
+            }
+            found.extend(files(&path));
+            String::new()
+        } else {
+            sha256_hex(&fs::read(&path).unwrap())
+        };
+        found.insert(path, (changed, holds));
+    }
+    found
 }
 
 fn fixtures() -> PathBuf {
@@ -669,21 +1077,7 @@ fn real_faults_are_named_and_no_others() {
 fn real_no_script_in_a_file_runs_and_nothing_is_changed() {
     let world = real_world();
     let ran = || fs::read_dir(world.path("ran")).unwrap().count();
-    let files = || {
-        let mut found = Vec::new();
-        for folder in ["", "parts", "ran"] {
-            for entry in fs::read_dir(world.path(folder)).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_file() {
-                    let changed = fs::metadata(&path).unwrap().modified().unwrap();
-                    found.push((path.clone(), changed, sha256_hex(&fs::read(&path).unwrap())));
-                }
-            }
-        }
-        found.sort();
-        found
-    };
-    let before = files();
+    let before = files(world.project.path());
     let result = world.run(json!({ "file": "scripts.blend" }));
     assert_eq!(result.status, Status::Succeeded, "{result:?}");
     assert_eq!(ran(), 0);
@@ -691,7 +1085,7 @@ fn real_no_script_in_a_file_runs_and_nothing_is_changed() {
     for file in ["faults.blend", "linked.blend"] {
         world.answer(json!({ "file": file }));
     }
-    assert_eq!(files(), before);
+    assert_eq!(files(world.project.path()), before);
 
     // The scripts do run in a Blender that allows them, so the test above means something.
     let status = Command::new(real_blender())
@@ -794,5 +1188,178 @@ fn real_bad_and_newer_files_are_told_apart() {
         );
         let folder = world.project.path().file_name().unwrap().to_str().unwrap();
         assert!(!failed.2.contains(folder), "a whole path: {}", failed.2);
+    }
+}
+
+/// Opening these files in Blender writes and deletes, which is why Blender only gets a copy.
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_no_simulation_in_a_file_writes_or_deletes() {
+    let world = real_world();
+    let cache = world.path("cache");
+    let _ = fs::remove_dir_all(&cache);
+    fs::copy(world.path("fluid.blend"), world.path("outdated.blend")).unwrap();
+    // `PTCACHE_OUTDATED`, beside the flag it has already.
+    change(&world.path("outdated.blend"), "PointCache", "flag", 64 | 2);
+    let inspect = |file: &str| {
+        let before = files(world.project.path());
+        world.answer(json!({ "file": file }));
+        // A call that is refused has opened the file too.
+        world.failed(json!({ "file": file, "objects": ["None"] }));
+        let after = files(world.project.path());
+        assert_eq!(after, before, "{file}");
+    };
+    inspect("fluid.blend");
+    inspect("cloth.blend");
+    let mine = [
+        "config",
+        "data",
+        "mesh",
+        "noise",
+        "particles",
+        "guiding",
+        "script",
+    ];
+    for folder in mine {
+        fs::create_dir_all(cache.join(folder)).unwrap();
+        fs::write(cache.join(folder).join("mine.txt"), "mine").unwrap();
+    }
+    inspect("fluid.blend");
+    inspect("outdated.blend");
+
+    // Blender does do it with the files themselves, so the test above means something.
+    let open = |file: &str| {
+        let opened = Command::new(real_blender())
+            .args(["--background", "--factory-startup", "--disable-autoexec"])
+            .arg(world.path(file))
+            .output()
+            .unwrap();
+        assert!(opened.status.success(), "{opened:?}");
+    };
+    open("outdated.blend");
+    let left = mine
+        .iter()
+        .filter(|name| cache.join(name).join("mine.txt").exists());
+    assert_eq!(left.count(), 0);
+    fs::remove_dir_all(&cache).unwrap();
+    open("fluid.blend");
+    assert!(cache.exists());
+}
+
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_everything_is_where_blender_has_it_or_said_to_be_uncertain() {
+    let world = real_world();
+    let input = json!({ "file": "places.blend" });
+    let (found, _) = world.answer(input.clone());
+    let places = fs::read(world.path("places.json")).unwrap();
+    let places: Value = serde_json::from_slice(&places).unwrap();
+    let objects = found["objects"].as_array().unwrap();
+    assert_eq!(objects.len(), places.as_object().unwrap().len());
+    let mut wrong = Vec::new();
+    let mut uncertain = Vec::new();
+    for object in objects {
+        let name = object["name"].as_str().unwrap();
+        if object["not_inspected"].is_string() {
+            uncertain.push(name);
+        } else {
+            differences(&places[name], &object["matrix_world"], name, &mut wrong);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(uncertain, UNCERTAIN);
+
+    // What was uncertain because of a picture can't turn into an old answer.
+    assert!(world.reused(&input));
+    world.write("height.png", "another");
+    assert_eq!(world.answer(input).0["objects"], found["objects"]);
+}
+
+/// The objects in `places.blend` whose place depends on what isn't in a clean copy.
+const UNCERTAIN: [&str; 18] = [
+    "Constraint CAMERA_SOLVER",
+    "Constraint CLAMP_TO",
+    "Constraint FOLLOW_PATH",
+    "Constraint FOLLOW_TRACK",
+    "Constraint GEOMETRY_ATTRIBUTE",
+    "Constraint OBJECT_SOLVER",
+    "Constraint SHRINKWRAP",
+    "Constraint SPLINE_IK",
+    "Constraint TRANSFORM_CACHE",
+    "Driven by a bone's property",
+    "Driven by a script",
+    "Driven by the frame rate",
+    "Follows a driven one",
+    "Generated curve",
+    "Mixed from tracks",
+    "On a bent bone",
+    "Shaped by a picture VERTEX",
+    "Shaped by a picture VERTEX_3",
+];
+
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_a_file_saved_in_edit_mode_is_described_the_same() {
+    let world = real_world();
+    let input = |file: &str| json!({ "file": file, "uv_coordinates": true });
+    let (mut edit, _) = world.answer(input("edit_mode.blend"));
+    let (object, _) = world.answer(input("object_mode.blend"));
+    let layer = &edit["objects"][0]["uv_layers"][0];
+    assert_eq!(layer["bounds"]["max"], json!([0.5, 0.25]));
+    assert_eq!(layer["uv"].as_array().unwrap().len(), 4);
+    edit["file"] = object["file"].clone();
+    assert_eq!(edit, object);
+}
+
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_what_only_looks_wrong_isnt_called_that() {
+    let world = real_world();
+    let warned = |file: &str| {
+        let result = world.run(json!({ "file": file }));
+        let warnings = result.warnings.iter();
+        warnings.filter(|w| w.message.contains("scripts")).count()
+    };
+    let (found, _) = world.answer(json!({ "file": "odd.blend" }));
+    // Nor is a text that only holds notes a script. This one has one that would run.
+    assert_eq!([warned("faults.blend"), warned("odd.blend")], [0, 1]);
+    assert_eq!(found["faults"], json!([]));
+    let objects = found["objects"].as_array().unwrap();
+    let mirrored = objects.iter().filter(|o| o["mirrored"] == json!(true));
+    assert_eq!(mirrored.count(), 0);
+    // One value isn't a number, and the others are still given.
+    let material = &found["materials"][0];
+    assert_eq!(material["roughness"], json!(null));
+    assert_eq!(material["metallic"], 0.25);
+}
+
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_what_is_in_other_files_or_no_scene_is_said() {
+    let world = real_world();
+    let (_, reason, message) = world.failed(json!({ "file": "far_scene.blend" }));
+    assert_eq!(reason, "bad_value", "{message}");
+    assert!(message.contains("//parts/scene.blend"), "{message}");
+    let far = json!({ "file": "far_scene.blend", "scene": "Far" });
+    assert_eq!(world.failed(far).2, message);
+    let own = world.answer(json!({ "file": "far_scene.blend", "scene": "Scene" }));
+    assert_eq!(own.0["objects"], json!([]));
+
+    let input = json!({ "file": "collection.blend" });
+    let (found, _) = world.answer(input.clone());
+    assert_eq!(found["objects"].as_array().unwrap().len(), 2);
+    let fault = json!([{ "kind": "missing_uvs", "object": "Tree" }]);
+    assert_eq!(found["faults"], fault, "its own, not the linked one");
+    fs::remove_file(world.path("parts/trees.blend")).unwrap();
+    let result = world.run(input);
+    let warned: Vec<&str> = result.warnings.iter().map(|w| w.message.as_str()).collect();
+    for said in [
+        "\"//parts/trees.blend\", which isn't there",
+        "\"Left over\"",
+    ] {
+        assert!(
+            warned.iter().any(|w| w.contains(said)),
+            "{said}: {warned:#?}"
+        );
     }
 }

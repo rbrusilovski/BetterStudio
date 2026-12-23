@@ -1,21 +1,23 @@
 //! `mesh.inspect`: what is in a `.blend` file, and what is wrong with its meshes (roadmap 2A, spec
 //! §19.1).
 //!
-//! Blender reads the file, with the script in `toolkit/src/blender/mesh_inspect.py`. Everything the
-//! answer says about files on disk is worked out here, where a path is checked before it is touched.
+//! Blender measures the meshes and works out where everything is, with the script in
+//! `toolkit/src/blender/mesh_inspect.py`, in a clean copy of the file ([`super::blend_files`]). The
+//! rest, such as materials and pictures, is read from the file itself, without Blender.
 
-use std::collections::BTreeMap;
-use std::fs;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use betterstudio_protocol::text::one_line;
 use betterstudio_protocol::{DurationClass, ErrorCode, OperationError};
+use betterstudio_toolkit::blend::{ImageFacts, MaterialFacts};
 use betterstudio_toolkit::blender::{self, MESH_INSPECT};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::answer::MOST_SAVED;
+use super::blend_files::{Handed, Key, absolute};
 use super::blender::{BLENDER, Blenders, Found};
 use super::reuse::{self, Kept, Seen, Source};
 use super::{Tool, ToolInfo, ToolRun, bad_value, failure};
@@ -103,8 +105,8 @@ pub struct InspectedFile {
 /// The unit of every length, and the axes.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Units {
-    /// How many metres one Blender unit is.
-    pub scale_length: f64,
+    /// How many metres one Blender unit is. Null if the file has no finite number there.
+    pub scale_length: Option<f64>,
     /// The scene's unit system: `METRIC`, `IMPERIAL` or `NONE`. It only changes how Blender shows
     /// lengths.
     pub system: String,
@@ -136,7 +138,7 @@ pub struct ObjectReport {
     not_inspected: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 struct Object {
     name: String,
     /// Blender's type, such as `MESH`, `EMPTY` or `ARMATURE`.
@@ -145,6 +147,13 @@ struct Object {
     /// The .blend file it is linked from, as stored in the file.
     #[serde(skip_serializing_if = "Option::is_none")]
     library: Option<String>,
+    #[serde(flatten)]
+    transform: Transform,
+}
+
+/// Where an object is.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+struct Transform {
     parent: Option<String>,
     /// Relative to its parent.
     location: Option<Vec<f64>>,
@@ -158,8 +167,20 @@ struct Object {
     matrix_world: Option<Vec<Vec<f64>>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 struct Mesh {
+    #[serde(flatten)]
+    facts: MeshFacts,
+    /// The material in each slot, or null for an empty one.
+    material_slots: Vec<Option<String>>,
+    /// How many faces use each material. Faces without one aren't counted.
+    faces_per_material: BTreeMap<String, u64>,
+    /// The types of its modifiers, such as `MIRROR`. They aren't applied in anything given here.
+    modifiers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+struct MeshFacts {
     /// The mesh's own name. Objects can share one.
     mesh: String,
     /// In the object's own axes. Null for a mesh with no vertices.
@@ -172,13 +193,7 @@ struct Mesh {
     triangles: u64,
     /// Whether it is mirrored in the scene, by its own negative scale or a parent's.
     mirrored: bool,
-    /// The material in each slot, or null for an empty one.
-    material_slots: Vec<Option<String>>,
-    /// How many faces use each material. Faces without one aren't counted.
-    faces_per_material: BTreeMap<String, u64>,
     uv_layers: Vec<UvLayer>,
-    /// The types of its modifiers, such as `MIRROR`. They aren't applied in anything given here.
-    modifiers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -191,9 +206,9 @@ struct UvLayer {
     uv: Option<Vec<Option<Vec<f64>>>>,
 }
 
-/// A material. A value is null when something is linked to it, or when the material has no Principled
-/// BSDF.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+/// A material. A value is null when something is linked to it, when it isn't a finite number, or when
+/// the material has no Principled BSDF.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct Material {
     name: String,
     /// The types of its nodes, sorted.
@@ -205,7 +220,6 @@ pub struct Material {
     metallic: Option<f64>,
     roughness: Option<f64>,
     /// The names of the images it uses, in node groups too.
-    #[serde(default)]
     images: Vec<String>,
 }
 
@@ -236,30 +250,40 @@ pub enum ImageStatus {
     NotChecked,
 }
 
-/// Something wrong with an object. A number in `faces` or `edges` is Blender's own index, from 0, and
-/// only the first 10 are given.
+/// Something wrong with an object.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct Fault {
+    /// The object's name.
+    object: String,
+    /// The .blend file the object is linked from, as stored in the file. One in the file itself can
+    /// have the same name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    library: Option<String>,
+    #[serde(flatten)]
+    what: Wrong,
+}
+
+/// What is wrong. A number in `faces` or `edges` is Blender's own index, from 0, and only the first
+/// 10 are given.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Fault {
+pub enum Wrong {
     /// Faces with no area.
     ZeroAreaFaces {
-        object: String,
         /// How many there are.
         count: u64,
         faces: Vec<u64>,
     },
     /// Edges that belong to more than two faces.
     EdgesWithManyFaces {
-        object: String,
         /// How many there are.
         count: u64,
         edges: Vec<CrowdedEdge>,
     },
     /// A mesh with faces but no UV map.
-    MissingUvs { object: String },
+    MissingUvs,
     /// A material of the object uses an image whose file isn't there.
     MissingImage {
-        object: String,
         material: String,
         image: String,
         /// As stored in the .blend file.
@@ -267,10 +291,7 @@ pub enum Fault {
     },
     /// The object has a negative scale, so it is mirrored. What it holds as a parent is mirrored too,
     /// but isn't listed: see `mirrored`.
-    NegativeScale {
-        object: String,
-        scale: Option<Vec<f64>>,
-    },
+    NegativeScale { scale: Option<Vec<f64>> },
 }
 
 /// An edge that belongs to more than two faces.
@@ -295,66 +316,64 @@ enum Said {
 struct Refused {
     reason: String,
     #[serde(default)]
-    version: String,
-    #[serde(default)]
     said: String,
     #[serde(default)]
     name: String,
+    /// The number of the copy it is about.
+    #[serde(default)]
+    copy: usize,
 }
 
 #[derive(Debug, Deserialize)]
 struct Scene {
     scene: String,
+    other_scenes: Vec<String>,
+    /// Objects of the file itself that no scene shows.
+    in_no_scene: Vec<String>,
     units: SceneUnits,
     objects: Vec<Described>,
-    materials: Vec<MaterialPlaces>,
-    images: Vec<ImageFile>,
-    libraries: Vec<Library>,
-    reads_other_files: bool,
-    warnings: Vec<String>,
+    /// Blender's names for the types, by the numbers files have for them.
+    object_types: HashMap<i64, String>,
+    modifier_types: HashMap<i64, String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct SceneUnits {
     system: String,
-    scale_length: f64,
+    scale_length: Option<f64>,
     length_unit: String,
 }
 
 #[derive(Debug, Deserialize)]
 struct Described {
-    object: Object,
-    mesh: Option<Mesh>,
-    faults: Vec<Fault>,
-    /// Indexes in [`Scene::materials`]. Names aren't enough: a linked one can have the same.
-    material_places: Vec<usize>,
+    item: Item,
+    #[serde(rename = "type")]
+    kind: String,
+    transform: Transform,
+    mesh: Option<DescribedMesh>,
+    faults: Vec<Wrong>,
     not_inspected: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct MaterialPlaces {
-    #[serde(flatten)]
-    material: Material,
-    /// Indexes in [`Scene::images`].
-    image_places: Vec<usize>,
+struct DescribedMesh {
+    facts: MeshFacts,
+    slots: Vec<Option<Item>>,
+    /// How many faces use the material in each slot.
+    faces_of_slots: Vec<u64>,
 }
 
+/// Which thing in which copy: its number, and the thing's name in hexadecimal, because a name can be
+/// any bytes.
 #[derive(Debug, Deserialize)]
-struct ImageFile {
-    name: String,
-    filepath: String,
-    packed: bool,
-    has_file: bool,
-    /// Where its files should be: several for one with tiles.
-    paths: Vec<String>,
-}
+struct Item(usize, String);
 
-#[derive(Debug, Deserialize)]
-struct Library {
-    filepath: String,
-    path: String,
-    /// Of what Blender read. `None` if the file wasn't there.
-    sha256: Option<String>,
+impl Item {
+    fn key(&self) -> Key {
+        let digits = self.1.as_bytes().as_chunks::<2>().0.iter();
+        let byte = |two: &[u8; 2]| u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok();
+        (self.0, digits.filter_map(byte).collect())
+    }
 }
 
 impl Tool for MeshInspect {
@@ -392,15 +411,18 @@ impl Tool for MeshInspect {
 
     fn run(&self, run: &ToolRun<'_>, input: MeshInput) -> Result<MeshReport, OperationError> {
         let blender = self.blenders.find(run)?;
-        let program = [display_path(&blender.program), blender.version.name.clone()];
-        let key = reuse::key(run, &input, &program.each_ref().map(String::as_str))?;
+        // The same input can lead to another file: through a link that was changed, for one.
+        let depends_on = [
+            display_path(run.files()[0].path.path()),
+            display_path(&blender.program),
+            blender.version.name.clone(),
+        ];
+        let key = reuse::key(run, &input, &depends_on.each_ref().map(String::as_str))?;
         let (report, warnings) = match self.kept.get(run, &key)? {
             Some(kept) => kept,
             None => {
                 let (kept, sources) = inspect(run, &input, &blender)?;
-                if let Some(sources) = sources {
-                    self.kept.keep(key, sources, &kept);
-                }
+                self.kept.keep(key, sources, &kept);
                 kept
             }
         };
@@ -411,45 +433,41 @@ impl Tool for MeshInspect {
     }
 }
 
-/// Inspects the file, and gives the answer with the files it came from, or without them if it may
-/// not be given again.
+/// Inspects the file, and gives the answer with the files it came from.
 fn inspect(
     run: &ToolRun<'_>,
     input: &MeshInput,
     blender: &Found,
-) -> Result<(Answer, Option<Vec<Source>>), OperationError> {
+) -> Result<(Answer, Vec<Source>), OperationError> {
     let file = &run.files()[0].path;
-    let path = display_path(file.path());
-    let before = Stamp::of(run, file.path())?;
-    let Seen::File { bytes, sha256 } = before.seen.clone() else {
-        return Err(changed("the file"));
+    let no_folder = |err| {
+        broke(
+            "no_private_copy",
+            &format!("its private folder couldn't be made: {err}"),
+        )
     };
-
+    let script = blender::script(MESH_INSPECT).map_err(no_folder)?;
+    let folder = script.folder();
+    let handed = Handed::over(run, folder, &display_path(file.path()), blender)?;
     let request = json!({
-        "file": path,
-        "scene": input.scene,
+        "file": Handed::copy(folder),
+        "scene": which_scene(input, &handed)?,
         "objects": input.objects,
         "uv_coordinates": input.uv_coordinates,
     });
-    let script = blender::script(MESH_INSPECT, &request).map_err(|err| {
-        broke(
-            "no_temporary_folder",
-            &format!("its private folder couldn't be made: {err}"),
-        )
-    })?;
+    script.ask(&request).map_err(no_folder)?;
     let ran = run.program(script.command(&blender.program));
     let said = script.result(MOST_SAVED as u64);
-    // Blender read the file somewhere between these two looks. If they don't show the same, what it
-    // read may be neither, whatever came of it.
-    if !matches!(&ran, Err(err) if err.code == ErrorCode::Timeout)
-        && Stamp::of(run, file.path())? != before
-    {
-        return Err(changed("the file"));
-    }
+    let ran = match ran {
+        Err(err) if err.code == ErrorCode::Timeout => return Err(err),
+        ran => ran.map_err(|err| crashed(err, blender)),
+    };
+    // What was copied has to be what is there still, or the answer is about something that is gone.
+    let mut sources = handed.sources(run)?;
     ran?;
     let scene = match said {
         Ok(Said::Found(scene)) => *scene,
-        Ok(Said::Refused(refused)) => return Err(refused.error(&path, blender)),
+        Ok(Said::Refused(refused)) => return Err(refused.error(folder, &handed, blender)),
         Err(err) if err.kind() == std::io::ErrorKind::FileTooLarge => {
             return Err(too_much(input));
         }
@@ -461,81 +479,70 @@ fn inspect(
         }
     };
 
-    let mut sources = vec![Source {
-        path,
-        seen: before.seen,
-    }];
-    for library in &scene.libraries {
-        sources.push(check_library(run, library)?);
-    }
-    let mut images = Vec::new();
-    for image in &scene.images {
-        let mut seen = Vec::new();
-        if !image.packed && image.has_file {
-            for path in &image.paths {
-                seen.push(look_once(run, path, &mut sources)?);
-            }
-        }
-        images.push(Image {
-            name: image.name.clone(),
-            filepath: image.filepath.clone(),
-            status: image.status(&seen),
-        });
-    }
-
-    let mut warnings = scene.warnings;
-    let partly = scene.objects.iter().filter(|o| o.not_inspected.is_some());
-    match partly.count() {
-        0 => {}
-        n => warnings.push(format!(
-            "{n} object(s) couldn't be inspected fully: `not_inspected` says why"
-        )),
-    }
-    let outside = images
-        .iter()
-        .filter(|image| image.status == ImageStatus::OutsideProject);
-    match outside.count() {
-        0 => {}
-        n => warnings.push(format!(
-            "{n} image(s) lead outside the project, so nobody looked whether they are there"
-        )),
-    }
-
+    let Seen::File { bytes, sha256 } = sources[0].seen.clone() else {
+        return Err(super::blend_files::changed("the file"));
+    };
+    let mut warnings = warnings(input, &handed, &scene);
+    let mut parts = Parts::default();
+    let doubts = handed.doubts();
     let mut faults = Vec::new();
     let mut objects = Vec::new();
-    for object in scene.objects {
-        faults.extend(object.faults);
-        for place in object.material_places {
-            let material = &scene.materials[place];
-            for image in material.image_places.iter().map(|&place| &images[place]) {
-                if image.status == ImageStatus::Missing {
-                    faults.push(Fault::MissingImage {
-                        object: object.object.name.clone(),
-                        material: material.material.name.clone(),
-                        image: image.name.clone(),
-                        filepath: image.filepath.clone(),
-                    });
-                }
-            }
+    for described in &scene.objects {
+        let key = described.item.key();
+        let name = text(&key.1);
+        let library = match key.0 {
+            0 => None,
+            copy => handed.files.get(copy).map(|file| file.filepath.clone()),
+        };
+        let facts = handed.object(&key);
+        let slots = described.mesh.iter().flat_map(|mesh| &mesh.slots).flatten();
+        let mut materials: Vec<Key> = slots.map(Item::key).collect();
+        materials.sort();
+        materials.dedup();
+        let mut wrong = described.faults.clone();
+        for material in materials {
+            wrong.extend(parts.add(run, &handed, material, &mut sources)?);
         }
+        faults.extend(wrong.into_iter().map(|what| Fault {
+            object: name.clone(),
+            library: library.clone(),
+            what,
+        }));
+        // Blender has no data for the objects whose data isn't in the copy, and calls them empty.
+        let kind = facts.and_then(|facts| scene.object_types.get(&facts.kind));
+        let mut not_inspected: Vec<String> = described.not_inspected.iter().cloned().collect();
+        if let Some(why) = doubts.get(&key) {
+            not_inspected.push(format!("Its place may be another one in Blender: {why}."));
+        }
+        let modifiers = facts.map_or(&[][..], |facts| &facts.modifiers);
+        let named = |kind: &i64| {
+            let known = scene.modifier_types.get(kind).cloned();
+            known.unwrap_or_else(|| format!("UNKNOWN_{kind}"))
+        };
         objects.push(ObjectReport {
-            object: object.object,
-            mesh: object.mesh,
-            not_inspected: object.not_inspected,
+            object: Object {
+                name,
+                kind: kind.unwrap_or(&described.kind).clone(),
+                library,
+                transform: described.transform.clone(),
+            },
+            mesh: described.mesh.as_ref().map(|mesh| Mesh {
+                facts: mesh.facts.clone(),
+                material_slots: mesh.names(),
+                faces_per_material: mesh.faces_per_material(),
+                modifiers: modifiers.iter().map(named).collect(),
+            }),
+            not_inspected: (!not_inspected.is_empty()).then(|| not_inspected.join(" ")),
         });
     }
-    let mut materials: Vec<Material> = scene
-        .materials
-        .into_iter()
-        .map(|mut found| {
-            let names = found.image_places.iter();
-            found.material.images = names.map(|&place| images[place].name.clone()).collect();
-            found.material.images.sort();
-            found.material
-        })
-        .collect();
+    let Parts {
+        mut materials,
+        mut images,
+        ..
+    } = parts;
     materials.sort_by(|a, b| a.name.cmp(&b.name));
     images.sort_by(|a, b| a.name.cmp(&b.name));
+    count(&mut warnings, &objects, &images);
     let report = MeshReport {
         file: InspectedFile {
             path: file.relative_string(),
@@ -555,17 +562,246 @@ fn inspect(
         objects,
         materials,
         images,
-        libraries: scene.libraries.into_iter().map(|l| l.filepath).collect(),
+        libraries: handed.libraries(),
     };
     // Indented, as it would be saved, which can be several times as long.
     let mut size = Size(0);
     if serde_json::to_writer_pretty(&mut size, &report).is_ok() && size.0 > MOST_SAVED {
         return Err(too_much(input));
     }
-    Ok((
-        (report, warnings),
-        (!scene.reads_other_files).then_some(sources),
-    ))
+    Ok(((report, warnings), sources))
+}
+
+/// The scene to inspect, or `None` for the first one, if the file doesn't say which it opens with.
+fn which_scene(input: &MeshInput, handed: &Handed) -> Result<Option<String>, OperationError> {
+    let facts = handed.facts();
+    if facts.scenes == 0 {
+        return Err(bad_file(
+            "no_scene",
+            "has no scene of its own, so nothing in it has a place. It is probably meant to be linked \
+             from another file: inspect that one",
+        ));
+    }
+    if input.scene.is_some() {
+        return Ok(input.scene.clone());
+    }
+    let Some(active) = &facts.active_scene else {
+        return Ok(None);
+    };
+    match handed.linked_from(0, active) {
+        Some(library) => Err(linked_scene(&text(&active.name), library)),
+        None => Ok(Some(text(&active.name))),
+    }
+}
+
+fn linked_scene(name: &str, library: &str) -> OperationError {
+    bad_value(
+        "scene",
+        &format!(
+            "can't be {:?}, which is linked from {:?}: inspect that file, or name a scene of this one",
+            short(name),
+            one_line(library),
+        ),
+    )
+}
+
+/// What the answer leaves out, and what may surprise its reader.
+fn warnings(input: &MeshInput, handed: &Handed, scene: &Scene) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let missing: Vec<&str> = handed.missing().collect();
+    // Each has a warning of its own, as far as there is room.
+    for library in missing.iter().take(8) {
+        warnings.push(format!(
+            "The file links to {:?}, which isn't there, so what comes from it is missing here",
+            short(library)
+        ));
+    }
+    if missing.len() > 8 {
+        warnings.push(format!(
+            "{} more linked files aren't there",
+            missing.len() - 8
+        ));
+    }
+    if handed.has_scripts() {
+        warnings.push(
+            "The file has scripts. They were not run, so anything a script places may be somewhere \
+             else here"
+                .into(),
+        );
+    }
+    if let Some((major, minor)) = handed.newer_than_known() {
+        warnings.push(format!(
+            "The file was saved by Blender {major}.{minor}, which is newer than this version of \
+             BetterStudio knows. If it has new ways to place an object, they are missed here"
+        ));
+    }
+    if !scene.other_scenes.is_empty() && input.scene.is_none() {
+        let names = list(&scene.other_scenes);
+        warnings.push(format!(
+            "The file has other scenes, which weren't inspected: {names}"
+        ));
+    }
+    if !scene.in_no_scene.is_empty() {
+        let names = list(&scene.in_no_scene);
+        warnings.push(format!(
+            "The file has objects that are in no scene, which weren't inspected: {names}"
+        ));
+    }
+    let keys = scene.objects.iter().map(|object| object.item.key());
+    let overrides = keys.filter(|key| handed.object(key).is_some_and(|facts| facts.is_override));
+    match overrides.count() {
+        0 => {}
+        n => warnings.push(format!(
+            "{n} object(s) are changed copies of linked ones (library overrides). They are described \
+             as this file last saved them, even if the linked file has changed since"
+        )),
+    }
+    warnings
+}
+
+/// Warns of what the objects and images themselves say, so that nobody has to look for it.
+fn count(warnings: &mut Vec<String>, objects: &[ObjectReport], images: &[Image]) {
+    let partly = objects.iter().filter(|o| o.not_inspected.is_some());
+    match partly.count() {
+        0 => {}
+        n => warnings.push(format!(
+            "{n} object(s) couldn't be inspected fully: `not_inspected` says why"
+        )),
+    }
+    let outside = images
+        .iter()
+        .filter(|image| image.status == ImageStatus::OutsideProject);
+    match outside.count() {
+        0 => {}
+        n => warnings.push(format!(
+            "{n} image(s) lead outside the project, so nobody looked whether they are there"
+        )),
+    }
+}
+
+/// The first few names, and how many more there are.
+fn list(names: &[String]) -> String {
+    let first: Vec<String> = names
+        .iter()
+        .take(5)
+        .map(|n| format!("{:?}", short(n)))
+        .collect();
+    let first = first.join(", ");
+    match names.len().saturating_sub(5) {
+        0 => first,
+        more => format!("{first} and {more} more"),
+    }
+}
+
+/// A name from a file, short enough for a message.
+fn short(name: &str) -> String {
+    one_line(name).chars().take(100).collect()
+}
+
+fn text(name: &[u8]) -> String {
+    String::from_utf8_lossy(name).into_owned()
+}
+
+/// The materials and images that the objects use, each once.
+#[derive(Default)]
+struct Parts {
+    materials: Vec<Material>,
+    images: Vec<Image>,
+    known_materials: HashMap<Key, Vec<Wrong>>,
+    known_images: HashMap<Key, usize>,
+}
+
+impl Parts {
+    /// Describes a material and its images, and gives those that are missing.
+    fn add(
+        &mut self,
+        run: &ToolRun<'_>,
+        handed: &Handed,
+        material: Key,
+        sources: &mut Vec<Source>,
+    ) -> Result<Vec<Wrong>, OperationError> {
+        if let Some(known) = self.known_materials.get(&material) {
+            return Ok(known.clone());
+        }
+        let Some(facts) = handed.material(&material) else {
+            return Ok(Vec::new());
+        };
+        let name = text(&material.1);
+        let (used, procedural) = handed.used_by(&material);
+        let mut missing = Vec::new();
+        let mut images = Vec::new();
+        for (key, image, folder) in used {
+            let at = match self.known_images.get(&key) {
+                Some(&at) => at,
+                None => {
+                    self.images.push(Image {
+                        name: text(&key.1),
+                        filepath: image.filepath.replace('\\', "/"),
+                        status: status(run, image, folder, sources)?,
+                    });
+                    self.known_images.insert(key, self.images.len() - 1);
+                    self.images.len() - 1
+                }
+            };
+            let image = &self.images[at];
+            if image.status == ImageStatus::Missing {
+                missing.push(Wrong::MissingImage {
+                    material: name.clone(),
+                    image: image.name.clone(),
+                    filepath: image.filepath.clone(),
+                });
+            }
+            images.push(image.name.clone());
+        }
+        images.sort();
+        self.materials
+            .push(Material::of(facts, name, images, procedural));
+        self.known_materials.insert(material, missing.clone());
+        Ok(missing)
+    }
+}
+
+impl Material {
+    fn of(facts: &MaterialFacts, name: String, images: Vec<String>, procedural: bool) -> Self {
+        Self {
+            name,
+            nodes: facts.nodes.clone(),
+            procedural,
+            base_color: facts
+                .base_color
+                .as_ref()
+                .map(|color| color.iter().copied().map(decimal).collect()),
+            metallic: facts.metallic.map(decimal),
+            roughness: facts.roughness.map(decimal),
+            images,
+        }
+    }
+}
+
+/// The shortest number that is the same 32-bit one, which is all Blender keeps.
+fn decimal(number: f32) -> f64 {
+    number.to_string().parse::<f64>().unwrap_or(0.0) + 0.0
+}
+
+impl DescribedMesh {
+    fn names(&self) -> Vec<Option<String>> {
+        let names = self.slots.iter().map(Option::as_ref);
+        names
+            .map(|slot| slot.map(|item| text(&item.key().1)))
+            .collect()
+    }
+
+    fn faces_per_material(&self) -> BTreeMap<String, u64> {
+        let mut found = BTreeMap::new();
+        for (name, faces) in self.names().into_iter().zip(&self.faces_of_slots) {
+            if let Some(name) = name
+                && *faces > 0
+            {
+                *found.entry(name).or_default() += faces;
+            }
+        }
+        found
+    }
 }
 
 /// Counts what is written to it.
@@ -593,135 +829,119 @@ fn too_much(input: &MeshInput) -> OperationError {
     bad_value(field, problem)
 }
 
-/// What a file was at one moment. The time catches one that was changed and changed back.
-#[derive(Debug, PartialEq, Eq)]
-struct Stamp {
-    seen: Seen,
-    modified: Option<std::time::SystemTime>,
+/// Where the picture of an image is. `folder` is that of the file the image is in.
+fn status(
+    run: &ToolRun<'_>,
+    image: &ImageFacts,
+    folder: &Path,
+    sources: &mut Vec<Source>,
+) -> Result<ImageStatus, OperationError> {
+    if image.is_packed {
+        return Ok(ImageStatus::Packed);
+    }
+    if !image.has_file {
+        return Ok(ImageStatus::Generated);
+    }
+    let mut seen = Vec::new();
+    for path in picture_paths(image) {
+        seen.push(look_once(run, absolute(&path, folder), sources)?);
+    }
+    let any = |wanted: fn(&Seen) -> bool| seen.iter().any(wanted);
+    Ok(if seen.is_empty() || any(|seen| *seen == Seen::Missing) {
+        ImageStatus::Missing
+    } else if any(|seen| *seen == Seen::Outside) {
+        ImageStatus::OutsideProject
+    } else if any(|seen| !matches!(seen, Seen::File { .. })) {
+        ImageStatus::NotChecked
+    } else {
+        ImageStatus::Found
+    })
 }
 
-impl Stamp {
-    fn of(run: &ToolRun<'_>, path: &Path) -> Result<Self, OperationError> {
-        Ok(Self {
-            modified: fs::metadata(path).and_then(|found| found.modified()).ok(),
-            seen: reuse::read(run, path)?,
-        })
+/// The files of an image: one, or one for each of its tiles.
+fn picture_paths(image: &ImageFacts) -> Vec<String> {
+    let path = &image.filepath;
+    match &image.tiles {
+        _ if path.is_empty() => Vec::new(),
+        None => vec![path.clone()],
+        Some(tiles) => tiles
+            .iter()
+            .map(|number| {
+                let from_first = number.saturating_sub(1001);
+                let (u, v) = (from_first.rem_euclid(10) + 1, from_first.div_euclid(10) + 1);
+                path.replace("<UDIM>", &number.to_string())
+                    .replace("<UVTILE>", &format!("u{u}_v{v}"))
+            })
+            .collect(),
     }
 }
 
 fn look_once(
     run: &ToolRun<'_>,
-    path: &str,
+    path: String,
     sources: &mut Vec<Source>,
 ) -> Result<Seen, OperationError> {
     if let Some(known) = sources.iter().find(|source| source.path == path) {
         return Ok(known.seen.clone());
     }
-    let seen = reuse::look(run, path)?;
+    let seen = reuse::look(run, &path)?;
     sources.push(Source {
-        path: path.to_string(),
+        path,
         seen: seen.clone(),
     });
     Ok(seen)
 }
 
-/// Blender follows a file's links by itself, so what they lead to is checked afterwards, and nothing
-/// from a file outside the project gets into an answer.
-fn check_library(run: &ToolRun<'_>, library: &Library) -> Result<Source, OperationError> {
-    let seen = reuse::look(run, &library.path)?;
-    let refuse = |code, reason: &str, why: &str| {
-        Err(failure(
-            code,
-            format!("`file` links to {:?}, {why}", one_line(&library.filepath)),
-            json!({ "field": "file", "reason": reason }),
-        ))
-    };
-    match &seen {
-        Seen::Outside => {
-            return refuse(
-                ErrorCode::PathOutsideProject,
-                "linked_file_outside",
-                "which is outside the project or this session's scope",
-            );
-        }
-        Seen::TooBig => {
-            return refuse(
-                ErrorCode::InvalidRequest,
-                "too_large",
-                "which is over the tool's file size limit",
-            );
-        }
-        Seen::File { sha256, .. } if Some(sha256) == library.sha256.as_ref() => {}
-        Seen::Missing if library.sha256.is_none() => {}
-        _ => return Err(changed("a file it links to")),
-    }
-    Ok(Source {
-        path: library.path.clone(),
-        seen,
-    })
-}
-
-impl ImageFile {
-    fn status(&self, seen: &[Seen]) -> ImageStatus {
-        let any = |wanted: fn(&Seen) -> bool| seen.iter().any(wanted);
-        if self.packed {
-            ImageStatus::Packed
-        } else if !self.has_file {
-            ImageStatus::Generated
-        } else if seen.is_empty() || any(|seen| *seen == Seen::Missing) {
-            ImageStatus::Missing
-        } else if any(|seen| *seen == Seen::Outside) {
-            ImageStatus::OutsideProject
-        } else if any(|seen| !matches!(seen, Seen::File { .. })) {
-            ImageStatus::NotChecked
-        } else {
-            ImageStatus::Found
-        }
-    }
-}
-
 impl Refused {
-    fn error(&self, path: &str, blender: &Found) -> OperationError {
+    fn error(&self, folder: &Path, handed: &Handed, blender: &Found) -> OperationError {
         let version = &blender.version.name;
         match self.reason.as_str() {
-            "not_a_blend" => bad_file("not_a_blend", "isn't a .blend file"),
-            "newer_file" => failure(
-                ErrorCode::CapabilityUnavailable,
-                format!(
-                    "`file` was saved by Blender {}, and the one here is {version}, which can't read \
-                     all of it. Nothing is wrong with the file. Ask the person to install Blender {} \
-                     or later",
-                    self.version, self.version
-                ),
-                json!({
-                    "reason": "blender_too_old_for_file",
-                    "saved_by": self.version,
-                    "blender": version,
-                }),
-            ),
             "cant_open" => {
-                // Blender quotes the whole path, which the agent didn't give.
-                let said = one_line(self.said.trim()).replace(path, "the file");
+                // Blender quotes the whole path of the copy, which means nothing to anyone.
+                let folder = folder.to_string_lossy();
+                let said = one_line(self.said.trim()).replace(&*folder, "its copy");
                 let said: String = said.chars().take(300).collect();
                 bad_file(
                     "cant_open",
-                    &format!(
-                        "can't be opened, so it is probably damaged. Blender {version} says: {said}"
-                    ),
+                    &format!("can't be opened. Blender {version} says: {said}"),
                 )
             }
-            "file_changed" => changed("a file it links to"),
             "no_such_scene" => bad_value("scene", "names a scene that isn't in the file"),
-            "no_such_object" => {
-                let name: String = one_line(&self.name).chars().take(100).collect();
-                bad_value(
-                    "objects",
-                    &format!("names {name:?}, which isn't in the scene"),
-                )
+            "linked_scene" => {
+                let library = handed
+                    .files
+                    .get(self.copy)
+                    .map_or("", |file| &file.filepath);
+                linked_scene(&self.name, library)
             }
+            "no_such_object" => bad_value(
+                "objects",
+                &format!("names {:?}, which isn't in the scene", short(&self.name)),
+            ),
             other => broke("no_result", &format!("the script said {other:?}")),
         }
     }
+}
+
+/// Tells a Blender that broke down from one whose script failed: that one gives exit code 1.
+fn crashed(err: OperationError, blender: &Found) -> OperationError {
+    let details = err.details.as_ref();
+    let failed = details.is_some_and(|details| details["reason"] == json!("program_failed"));
+    if !failed || details.is_some_and(|details| details["exit_code"] == json!(1)) {
+        return err;
+    }
+    let mut details = details.cloned().unwrap_or_default();
+    details["reason"] = json!("blender_crashed");
+    failure(
+        ErrorCode::Internal,
+        format!(
+            "Blender {} crashed while it read `file`. Running it again won't help. Something in the \
+             file is likely damaged, or this Blender has a mistake that the file sets off: ask the \
+             person to open it in Blender and save it again",
+            blender.version.name
+        ),
+        details,
+    )
 }
 
 fn bad_file(reason: &str, what: &str) -> OperationError {
@@ -738,17 +958,4 @@ fn broke(reason: &str, what: &str) -> OperationError {
         format!("mesh.inspect broke: {what}"),
         json!({ "reason": reason }),
     )
-}
-
-fn changed(what: &str) -> OperationError {
-    OperationError {
-        retriable: true,
-        ..failure(
-            ErrorCode::Internal,
-            format!(
-                "{what} changed while Blender read it, so there is no answer for either version; run it again"
-            ),
-            json!({ "reason": "file_changed" }),
-        )
-    }
 }

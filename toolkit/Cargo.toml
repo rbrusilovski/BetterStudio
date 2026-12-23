@@ -7,6 +7,9 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Unpack `.blend` files.
+flate2.workspace = true
+ruzstd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The private folder each Blender run gets, which goes when the run ends.
@@ -26,7 +29,8 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [features]
-# Test-only: builds the stubborn program below. Only this crate's dev-dependency turns it on.
+# Test-only: builds the stubborn program below, and `blend::made`, which puts `.blend` files together
+# by hand. Only this crate's dev-dependency and core's own test-only feature turn it on.
 test-support = []
 
 [dev-dependencies]

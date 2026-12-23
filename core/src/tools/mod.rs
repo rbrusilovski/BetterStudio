@@ -24,6 +24,7 @@
 //! first (roadmap 3B).
 
 mod answer;
+mod blend_files;
 mod blender;
 mod input;
 pub mod mesh_inspect;

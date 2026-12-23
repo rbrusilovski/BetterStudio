@@ -39,11 +39,12 @@ windows-sys = { workspace = true, features = [
 # Test-only (spec §24): builds the fake Studio MCP server below. The dev-dependency on this
 # crate turns it on for this crate's own tests, so `cargo build`, `cargo install` and every
 # shipped (release) build leave out the fake and both adapters' test hooks. The filesystem
-# adapter's write failpoints and the Studio adapter's `test_support` module are turned on here,
-# because this crate's tests use both, so `cargo test -p betterstudio-core` builds on its own.
+# adapter's write failpoints, the Studio adapter's `test_support` module and the toolkit's
+# `blend::made` are turned on here, because this crate's tests use them, so `cargo test -p betterstudio-core` builds on its own.
 test-support = [
     "betterstudio-adapter-filesystem/test-support",
     "betterstudio-adapter-studio/test-support",
+    "betterstudio-toolkit/test-support",
 ]
 
 [dev-dependencies]

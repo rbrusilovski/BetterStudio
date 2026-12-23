@@ -13,6 +13,8 @@ publish = false
 # `betterstudio-cli` uses it. Default features off drops colour and suggestions, and their
 # crates; `derive` builds the parser from types.
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# Unpacks the `.blend` files Blender 2 saved (the toolkit), in Rust alone. MIT OR Apache-2.0.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # The MCP SDK, pinned exactly (decision 0003 rule 3): an upgrade is its own PR that re-runs the
 # live Studio tests. The Studio adapter uses the client side (decision 0007).
 rmcp = { version = "=3.13.0", default-features = false }
@@ -27,6 +29,9 @@ jsonschema = { version = "0.66", default-features = false }
 # Unix only: kills a tool's whole process group without `unsafe` (the toolkit). Already in
 # Cargo.lock through tempfile. Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT.
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
+# Unpacks the `.blend` files Blender has saved since 3.0 (the toolkit), in Rust alone. Only reading.
+# MIT.
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
