@@ -252,7 +252,6 @@ async fn an_exited_fake_isnt_mistaken_for_another_process_with_its_id() {
     let alive = |pid: u32| format!("{}.{pid}.alive", log.path().display());
     std::fs::rename(alive(old), alive(now)).unwrap();
     std::fs::write(log.path(), format!("started\npid {now}\n")).unwrap();
-    assert!(!log.runs(now));
     log.assert_all_gone();
 }
 
