@@ -522,12 +522,15 @@ pub fn tests_not_started(studio_id: &str) -> OperationError {
     }
 }
 
+/// `details.reason` of what a stopping daemon ended.
+pub const DAEMON_STOPPING: &str = "daemon_stopping";
+
 /// The daemon is stopping, so a read of Studio that hadn't been answered was ended.
 pub fn read_cut_short(studio_id: &str) -> OperationError {
     error(
         ErrorCode::CapabilityUnavailable,
         "The BetterStudio daemon is stopping, and Studio hadn't answered yet, so it wasn't read.",
-        json!({ "reason": "daemon_stopping", "studio_id": studio_id }),
+        json!({ "reason": DAEMON_STOPPING, "studio_id": studio_id }),
         true,
     )
 }
