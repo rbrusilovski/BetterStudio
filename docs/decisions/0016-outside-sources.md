@@ -8,34 +8,36 @@
 
 ## Why
 
-Spec §16 wants licenses checked before import. We assume BetterStudio is public and may be sold. This isn't legal advice. Quotes, reasons and 2D's import rules are in [the evidence file](../survey/2C-source-terms.md).
+Spec §16 wants licenses checked before import. We assume BetterStudio is public and may be sold. This isn't legal advice. Quotes and 2D's import rules are in [the evidence file](../survey/2C-source-terms.md).
 
 ## Decision
 
 Rik or Tay can accept or refuse each row alone. Anything not listed is a no.
 
-| # | Source | Answer | What would make a no a yes |
+| # | Source | Answer | A no becomes a yes with |
 |---|---|---|---|
-| 1, 2 | Creator docs: 1, prose. 2, code samples | **Yes** to each, from GitHub only | |
-| 3a | Engine reference: class, member and enum names, and text | **Yes**, from GitHub only | |
-| 3b | Its other fields, such as parameter names, types and security | **No**, but see the exception | Roblox allowing redistribution |
-| 4 | Roblox's API list (`API-Dump.json`) | **No** | Roblox licensing it for reuse |
+| 1, 2 | Creator docs: 1, prose. 2, code samples | **Yes**, GitHub only | |
+| 3a | Engine reference: class, member and enum names, and text | **Yes**, GitHub only | |
+| 3b | Its other fields, such as parameter names, types and security | **No**, but see the exception | Roblox's permission |
+| 4 | Roblox's API list (`API-Dump.json`) | **No** | An open license |
 | 5 | Its copies (Roblox-Client-Tracker, rbx-dom's database, luau-lsp's types) | **No** | Same as 4 |
-| 6 | Release notes | **No** | Roblox adding them to its open repository |
-| 7 | Luau language docs | **Yes**, from GitHub only | |
-| 8 | Developer Forum posts | **No** | Permission from author and Roblox |
-| 9 | Studio's MCP server and Assistant text | **No** | An open license on that text |
+| 6 | Release notes | **No** | An open license |
+| 7 | Luau language docs | **Yes**, GitHub only | |
+| 8 | Developer Forum posts | **No** | Author's and Roblox's permission |
+| 9 | Studio's MCP server and Assistant text | **No** | An open license |
 | 10–13 | The four skill repositories below | **Yes** to each | |
 | 14 | Our findings in real Studio, in our own words | **Yes** | |
 
 Also no, until an open license names them: the docs websites (links are fine), `luau-lang/rfcs`, docs pages with their own license, images, other file types, and bulk class listings from Studio.
 
-**The exception for 3b.** Roblox's Terms ban using its content outside its services unless it "expressly authorized" that. For these fields, all we have is Roblox saying people may use the files "in your own projects". That may not be enough to pass them on or sell them, so the answer is no. This is the riskiest item here. We suggest asking Roblox first. If Rik or Tay accept the risk instead, we store and ship the fields with credit C.
+**The exception for 3b.** Roblox's Terms ban using its content outside its services unless it "expressly authorized" that. For these fields, all we have is Roblox saying people may use the files "in your own projects". That may not cover passing them on or selling them. We suggest asking Roblox first. If Rik or Tay accept the risk instead, we store and ship them with credit C.
+
+**Answers so far.** On 2026-12-23 Rik accepted 1, 2, 3a, 7 and 10 on this assumption: "Let's just assume that the open license wins over Roblox terms moving forward". Still open: 11 to 14, and 3b, which no license clearly covers.
 
 ### What each yes allows
 
 - **Store:** the text and code in the folders below, on our machines. Committing it here counts as shipping.
-- **Ship:** our own short summaries plus links, and short code samples, except from row 11. Row 14 comes from this repository and the evidence store, and ships whole with each finding's date, test and Studio build. It needs no credit.
+- **Ship:** our own short summaries plus links, and short code samples, except from row 11. Row 14 comes from this repository and the evidence store, and ships whole with each finding's date, test and Studio build, uncredited.
 
 | # | Repository and folder | Last change | Credit |
 |---|---|---|---|
@@ -55,12 +57,12 @@ Fetch `https://codeload.github.com/<repository>/tar.gz/refs/heads/main` (`master
 
 ## What 2D can answer with only the yeses
 
-How-to questions, what classes and members are called and do, Luau, and what we measured. Gaps:
+How-to questions, class and member names and purposes, Luau, and what we measured. Gaps:
 
 - **Without 3b, no exact signatures, security or inheritance.** With it, show `capabilities` beside security.
-- **Deprecation needs both the tag (3b) and the message (3a).** Either can be missing.
-- **Missing isn't proof of absence.** Say "not in Roblox's reference", never "doesn't exist".
+- **Deprecation needs the tag (3b) and the message (3a).** Either can be missing.
 - **One Studio build per snapshot.** No member dates or class property defaults.
+- **Missing isn't proof of absence.** Say "not in Roblox's reference", never "doesn't exist".
 
 ## What we didn't choose, and what it costs
 

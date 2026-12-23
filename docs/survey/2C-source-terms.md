@@ -117,6 +117,8 @@ This decides rows 1, 2 and 3a, and also 7 and 10, which are Roblox's too.
 
 A written line from Roblox, saying the repository's licenses apply whatever the Terms say, would settle all of this.
 
+**Rik's decision, 2026-12-23.** "Let's just assume that the open license wins over Roblox terms moving forward". He wrote it when accepting the written docs (1 and 3a). We read it as accepting rows 2, 7 and 10 too, because this is the only doubt on them. It is an assumption, not a finding: everything above still stands as the risk.
+
 ### The website
 
 [create.roblox.com/docs](https://create.roblox.com/docs), live: its footer has a Roblox copyright line and a link to the Terms above, and we found no open license there. Its `robots.txt` doesn't block the docs, and its [llms.txt](https://create.roblox.com/docs/llms.txt) guides AI agents. Neither says anything about storing or shipping.
