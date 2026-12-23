@@ -1637,6 +1637,11 @@ fn every_way_to_import_a_download_is_noticed() {
 #[test]
 fn nothing_a_lookup_uses_can_download() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    // Their exact names: Windows and macOS would also find `download.rs` for `ErrorKind::Download`.
+    let modules: Vec<_> = fs::read_dir(&src)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
     let mut seen = Vec::new();
     let mut next = vec!["error".to_string(), "lookup".into(), "place".into()];
     while let Some(module) = next.pop() {
@@ -1657,7 +1662,7 @@ fn nothing_a_lookup_uses_can_download() {
             let code = code.collect::<Vec<_>>().join("\n");
             let found = downloads(&code);
             assert!(found.is_none(), "{found:?} in {}", file.display());
-            let known = |word: &String| src.join(format!("{word}.rs")).is_file();
+            let known = |word: &String| modules.contains(&format!("{word}.rs"));
             next.extend(reached(&code).into_iter().filter(known));
         }
         seen.push(module);
