@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use betterstudio_protocol::{
     Acknowledgement, ChangeState, ConflictReport, ENVELOPE_VERSION, EnvelopeError, ErrorCode,
     IdempotencyKey, Operation, OperationError, OperationName, OperationResult, OperationVersion,
-    ProjectId, Request, RuleViolation, SideEffects, Status,
+    ProjectId, Request, RuleViolation, SideEffects, Status, Warning,
 };
 use betterstudio_toolkit::process::Stop;
 use serde_json::{Value, json};
@@ -141,7 +141,7 @@ impl Dispatcher {
         stop: &Stop,
         gate: &ChangeGate,
     ) -> OperationResult {
-        let result = finalize(self.run(Caller::Session(session), bytes, stop, gate));
+        let result = self.answer(Caller::Session(session), bytes, stop, gate);
         match self.registry.descriptor(&result.operation) {
             Some(descriptor) if descriptor.tool.is_some() => tools::fit(result),
             _ => result,
@@ -168,7 +168,34 @@ impl Dispatcher {
     /// key. Otherwise as [`Dispatcher::handle`].
     pub fn handle_control(&self, control: &ControlConnection, bytes: &[u8]) -> OperationResult {
         let (stop, gate) = (Stop::default(), ChangeGate::default());
-        finalize(self.run(Caller::Control(control), bytes, &stop, &gate))
+        self.answer(Caller::Control(control), bytes, &stop, &gate)
+    }
+
+    /// The final answer to one request. An operation doesn't wait past its deadline for a Studio
+    /// server that is to go, so every answer until that server has gone says that it may still be
+    /// running. That is about now, not about what the operation did, so it isn't kept with the
+    /// result for its idempotency key: a repeated request says what is true then.
+    fn answer(
+        &self,
+        caller: Caller<'_>,
+        bytes: &[u8],
+        stop: &Stop,
+        gate: &ChangeGate,
+    ) -> OperationResult {
+        self.with_slow_servers(self.run(caller, bytes, stop, gate))
+    }
+
+    /// The answer to a tool's run once nobody waits for its own any longer.
+    pub(crate) fn given_up(&self, call: ToolCall, stop: &Stop) -> OperationResult {
+        self.with_slow_servers(call.given_up(stop))
+    }
+
+    fn with_slow_servers(&self, mut result: OperationResult) -> OperationResult {
+        let slow = self.state.studio().adapter().servers_slow_to_exit();
+        result
+            .warnings
+            .extend(slow.into_iter().map(server_still_running));
+        finalize(result)
     }
 
     fn run(
@@ -394,12 +421,23 @@ pub(crate) struct ToolCall {
 
 impl ToolCall {
     /// The result to give once nobody waits for the tool's own any longer.
-    pub(crate) fn given_up(self, stop: &Stop) -> OperationResult {
+    fn given_up(self, stop: &Stop) -> OperationResult {
         let mut late = tools::given_up(&self.operation.name, self.limit_seconds, stop.asked());
         if self.changes {
             late.message += "; it had changed nothing yet, and won't";
         }
-        finalize(failure(self.operation, self.dry_run, late))
+        failure(self.operation, self.dry_run, late)
+    }
+}
+
+fn server_still_running(pid: u32) -> Warning {
+    Warning {
+        message: format!(
+            "BetterStudio no longer uses one of the Studio MCP servers it started (process {pid}), \
+             but that server hasn't exited yet, so it may still be running. A change that was cut \
+             off while using it may still reach Studio."
+        ),
+        resource: None,
     }
 }
 

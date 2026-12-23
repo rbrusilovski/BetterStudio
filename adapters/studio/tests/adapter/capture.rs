@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::capture::{CameraView, CaptureRequest, Captured, Mode};
 use betterstudio_adapter_studio::connection::deadline;
+use betterstudio_adapter_studio::test_support::{connection, linger};
 use betterstudio_adapter_studio::{ReadRequest, StudioAdapter};
 use betterstudio_protocol::{ErrorCode, OperationError};
 
@@ -575,4 +576,61 @@ async fn a_place_named_in_another_language_keeps_its_name() {
     };
     a.read(&read).await.unwrap();
     a.shutdown().await;
+}
+
+/// Waits until no server that `a` stopped runs any longer.
+async fn none_slow_to_exit(a: &StudioAdapter) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !a.servers_slow_to_exit().is_empty() {
+        assert!(Instant::now() < until, "it never went");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_server_slow_to_exit_doesnt_keep_the_camera_from_going_back_in_time() {
+    // The picture never comes, and the server it was asked of runs for longer than the capture has.
+    let log = LogDir::new();
+    let scenario = "never_answer=1:screen_capture";
+    let a = StudioAdapter::new(world_config(scenario, &log, Duration::from_secs(60)));
+    linger(connection(&a), Duration::from_secs(15));
+    let ends = Instant::now() + Duration::from_secs(11);
+    let taken = deadline::within(ends, take(&a, &aside())).await;
+    assert!(Instant::now() < ends);
+    let err = taken.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Timeout, "{err:?}");
+    assert!(!maybe_moved(&err), "{err:?}");
+    assert!(moved_and_back(&log), "{:?}", log.lines());
+    let first = log.pids()[0];
+    assert!(log.runs(first));
+    assert_eq!(a.servers_slow_to_exit(), [first]);
+    none_slow_to_exit(&a).await;
+    assert!(!log.runs(first));
+    a.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_server_that_starts_for_a_cancelled_capture_isnt_lost_sight_of() {
+    // Cancelling drops the start halfway. The server is ended all the same, and until it has gone it
+    // is known to run, also to a shutdown.
+    for shut_down in [false, true] {
+        let log = LogDir::new();
+        let a = adapter_with_timeout("slow_start_ms=60000", &log, Duration::from_secs(60));
+        linger(
+            connection(&a),
+            Duration::from_secs(if shut_down { 60 } else { 3 }),
+        );
+        let started = || log.count("initialize") == 1;
+        let err = a.capture(&here(), &started).await.unwrap_err();
+        assert_eq!(reason(&err), "capture_stopped");
+        let pid = log.pids()[0];
+        assert!(log.runs(pid));
+        assert_eq!(a.servers_slow_to_exit(), [pid]);
+        if shut_down {
+            assert_eq!(a.shutdown().await.left_running, [pid]);
+        } else {
+            none_slow_to_exit(&a).await;
+            assert!(!log.runs(pid));
+        }
+    }
 }

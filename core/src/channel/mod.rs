@@ -250,6 +250,12 @@ pub async fn serve(mut listener: Listener, dispatcher: Arc<Dispatcher>, options:
              Stop in Studio"
         );
     }
+    for pid in studio.left_running {
+        eprintln!(
+            "betterstudio-daemon: an earlier Studio MCP server (pid {pid}) may still be running; \
+             its exit couldn't be confirmed"
+        );
+    }
     if let Some(pid) = studio.pid {
         let how = if studio.killed { "killed" } else { "exited" };
         if studio.exited {
@@ -441,6 +447,7 @@ async fn run_tool<S: AsyncRead + Unpin>(
     stream: &mut S,
     inbox: &mut Inbox,
     daemon_stop: &mut watch::Receiver<bool>,
+    dispatcher: &Dispatcher,
     call: ToolCall,
     stop: &Stop,
     mut run: tokio::task::JoinHandle<OperationResult>,
@@ -460,7 +467,7 @@ async fn run_tool<S: AsyncRead + Unpin>(
             () = tokio::time::sleep_until(give_up), if may_give_up => {
                 may_give_up = call.gate.give_up();
                 if may_give_up {
-                    return Ok(call.given_up(stop));
+                    return Ok(dispatcher.given_up(call, stop));
                 }
             }
             () = stopped(daemon_stop), if !asked => stop.ask(DAEMON_STOPPING),
@@ -633,13 +640,22 @@ async fn connection<S>(
                             let tool = dispatcher.tool_run(&frame);
                             let asked = halt.clone();
                             let gate = tool.as_ref().map(|t| t.gate.clone()).unwrap_or_default();
+                            let runner = Arc::clone(&dispatcher);
                             let run = tokio::task::spawn_blocking(move || {
-                                dispatcher.handle_tool(&session, &frame, &asked, &gate)
+                                runner.handle_tool(&session, &frame, &asked, &gate)
                             });
                             match tool {
                                 Some(call) => {
-                                    run_tool(&mut stream, &mut inbox, &mut stop, call, &halt, run)
-                                        .await
+                                    run_tool(
+                                        &mut stream,
+                                        &mut inbox,
+                                        &mut stop,
+                                        &dispatcher,
+                                        call,
+                                        &halt,
+                                        run,
+                                    )
+                                    .await
                                 }
                                 None => run.await,
                             }
