@@ -131,7 +131,13 @@ fn refused(result: &OperationResult) -> (ErrorCode, String) {
     assert!(result.output.is_none());
     // Nothing in a refusal helps to import the file.
     let said = serde_json::to_string(result).unwrap();
-    for word in ["File menu", "Press Import", "Scale Unit", "/imports/"] {
+    for word in [
+        "File menu",
+        "Press Import",
+        "Scale Unit",
+        "/imports/",
+        r"\\imports\\",
+    ] {
         assert!(!said.contains(word), "{word}: {said}");
     }
     let error = &result.errors[0];

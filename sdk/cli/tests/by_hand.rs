@@ -8,7 +8,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use betterstudio_core::ops::by_hand::yes::{Import, Model, Spot, Yeses};
+use betterstudio_core::ops::by_hand::yes::{Model, Spot, Yeses};
 use betterstudio_core::project::Project;
 use serde_json::json;
 use support::*;
@@ -213,6 +213,7 @@ fn a_person_sees_what_is_uploaded_and_says_yes() {
     assert_eq!(mode.mode() & 0o777, 0o700);
 
     // Asked again for the same file, the person hears that it may be there already.
+    use betterstudio_core::ops::by_hand::yes::Import;
     let mut used = yes.clone();
     used.import = Some(Import {
         studio_id: "s".into(),
