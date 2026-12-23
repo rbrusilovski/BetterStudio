@@ -54,7 +54,7 @@ impl Tool for RigInspect {
                           still reads the place as it is edited, not the running game. It can't tell \
                           several machines grouped in one model, or fixed to something they share such \
                           as a map, from one rig, and may then call them badly joined or named: \
-                          `may_be_several` warns when there is a sign of that, and each machine's own \
+                          `may_be_several` warns when there is a sign of that, though its absence proves nothing, and each machine's own \
                           model is the one to inspect. It doesn't see a joint kept outside the \
                           inspected model, so what only that joint holds is called `not_connected` or \
                           `missing_joint`. It doesn't judge where joints sit, how a mesh is skinned, or \

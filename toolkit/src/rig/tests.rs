@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::*;
 use expected::{differences, expected, file};
 
+mod cases;
 mod expected;
 
 fn reading(name: &str) -> Rig {
@@ -864,16 +865,15 @@ fn a_joint_between_two_characters_is_no_rig_of_its_own() {
     }
     list.push(motor(roots[0], roots[1]));
     assert_eq!(names(&inside(list)), ["X", "Y"]);
-    // Nothing but such a joint.
+    // Nothing but such a joint: there is nothing smaller to inspect.
     let list = vec![
         json!({ "name": "All", "class": "Folder" }),
         part("A", false),
         part("B", false),
         motor(2, 3),
     ];
-    let inside = inside(list);
-    assert!(inside.rigs_inside.is_empty());
-    assert!(inside.message.contains("no model to inspect"));
+    let listing = Listing::new(serde_json::from_value(json!(list)).unwrap(), true, None);
+    assert!(listing.unwrap().describe().unwrap().is_rig);
 }
 
 #[test]
@@ -912,7 +912,7 @@ fn the_deepest_joints_in_a_folder_are_no_trouble() {
         ends.push(list.len());
     }
     while list.len() < 20_000 {
-        list.push(motor(ends[0], ends[1]));
+        list.push(within(motor(ends[0], ends[1]), 2));
     }
     let started = std::time::Instant::now();
     assert_eq!(inside(list).rigs_inside.len(), 1);
