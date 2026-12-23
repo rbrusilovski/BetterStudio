@@ -20,6 +20,7 @@ mod facts;
 #[cfg(feature = "test-support")]
 pub mod made;
 mod mesh;
+mod paths;
 #[cfg(test)]
 mod tests;
 
@@ -30,11 +31,16 @@ use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use dna::{Dna, View};
-pub use facts::{Facts, ImageFacts, ItemRef, MaterialFacts, ObjectFacts, TreeFacts};
+pub use facts::{
+    Facts, ImageFacts, ItemRef, Lean, MaterialFacts, ObjectFacts, Part, Side, TreeFacts,
+};
 
 /// The newest Blender whose files the list of what is kept was checked against. A later one may
 /// place objects by something that isn't on it.
 pub const NEWEST_KNOWN: (u32, u32) = (5, 3);
+
+/// The oldest Blender whose files are read.
+const OLDEST_READ: (u32, u32) = (2, 80);
 
 /// The most a file may hold once it is unpacked.
 const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -329,7 +335,16 @@ impl<'c> Blend<'c> {
     /// The libraries it links to, in the order [`ItemRef::library`] counts them.
     pub fn libraries(&self) -> Result<Vec<Library>> {
         let mut found = Vec::new();
-        for item in self.libraries_in_order() {
+        let used: HashSet<usize> = self
+            .items
+            .iter()
+            .filter(|item| item.linked)
+            .filter_map(|item| item.library)
+            .collect();
+        for (at, item) in self.items.iter().enumerate() {
+            if !item.is_library() {
+                continue;
+            }
             let bytes = self.load(item.block)?;
             let view = self.view(&self.blocks[item.block], &bytes)?;
             let packed = view.pointer("packedfile");
@@ -337,8 +352,8 @@ impl<'c> Blend<'c> {
             let inside = view.pointer("archive_parent_library") != 0;
             found.push(Library {
                 filepath: String::from_utf8_lossy(view.text("name")).into_owned(),
-                is_inside: inside,
-                packed: if packed == 0 || inside {
+                is_inside: inside || !used.contains(&at),
+                packed: if packed == 0 || inside || !used.contains(&at) {
                     None
                 } else {
                     Some(self.packed(item, packed)?)
@@ -346,10 +361,6 @@ impl<'c> Blend<'c> {
             });
         }
         Ok(found)
-    }
-
-    fn libraries_in_order(&self) -> impl Iterator<Item = &Item> {
-        self.items.iter().filter(|item| item.is_library())
     }
 
     /// Where the bytes of a packed file are.
@@ -443,7 +454,7 @@ impl Item {
 pub struct Library {
     /// Its path as the file has it. `//` is the folder of the file it is in.
     pub filepath: String,
-    /// What was linked from it is in this file, so it isn't read.
+    /// All that is used of it is in this file, so it isn't read.
     pub is_inside: bool,
     /// Where it is in this file, if it is packed: [`Blend::unpack_library`] takes it out.
     packed: Option<(u64, u64)>,
@@ -479,6 +490,13 @@ fn read_header(start: &[u8], newest: (u32, u32)) -> Result<(usize, bool, (u32, u
             let version = (digits(2, 3)?, digits(3, 5)?);
             if let Some(err) = newer(version) {
                 return Err(err);
+            }
+            // They keep a scene's objects, groups and materials in other ways.
+            if version < OLDEST_READ {
+                return Err(BlendError::Unsupported(
+                    "it was saved by a Blender from before 2.80, which kept objects and materials \
+                     in another way. Open it in a newer Blender and save it again",
+                ));
             }
             if *order == b'V' {
                 return Err(BlendError::Unsupported(

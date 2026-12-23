@@ -13,7 +13,7 @@ use super::Blend;
 const STRUCTS: &str = "
 raw_data:
 ListBase: void *first, void *last
-ID: void *next, void *prev, Library *lib, char name[258], short flag, IDProperty *properties, void *override_library
+ID: void *next, void *prev, Library *lib, char name[258], short flag, char deep_hash[16], IDProperty *properties, void *override_library
 IDProperty: IDProperty *next, IDProperty *prev, char name[64]
 Library: ID id, char name[1024], short flag, PackedFile *packedfile, Library *archive_parent_library
 PackedFile: int size, void *data
@@ -22,34 +22,45 @@ Scene: ID id, Collection *master_collection, char pic[1024], int cfra
 Collection: ID id, ID *owner_id, ListBase gobject, ListBase children, short flag
 CollectionObject: CollectionObject *next, CollectionObject *prev, Object *ob
 CollectionChild: CollectionChild *next, CollectionChild *prev, Collection *collection
-Object: ID id, AnimData *adt, short type, short partype, Object *parent, char parsubstr[64], void *data, Material **mat, char *matbits, int totcol, ListBase modifiers, ListBase constraints, RigidBodyOb *rigidbody_object, float loc[3], int mode
+Object: ID id, AnimData *adt, short type, short partype, Object *parent, char parsubstr[64], void *data, Material **mat, char *matbits, int totcol, ListBase modifiers, ListBase constraints, RigidBodyOb *rigidbody_object, bPose *pose, float loc[3], float dquat[4], int mode
 RigidBodyOb: short type, short shape
 ModifierData: ModifierData *next, ModifierData *prev, int type, char name[64]
+MirrorModifierData: ModifierData modifier, short flag
 FluidModifierData: ModifierData modifier, FluidDomainSettings *domain
 FluidDomainSettings: char cache_directory[1024], int flags
 Mesh: ID id, Material **mat, int totcol, int totvert, int totedge, int totpoly, int totloop, int totselect, int *poly_offset_indices, AttributeStorage attribute_storage
 AttributeStorage: Attribute *dna_attributes, int dna_attributes_num
 Attribute: char *name, short data_type, char domain, char storage_type, void *data
 AttributeArray: void *data, void *sharing_info, int64_t size, char is_single
-Material: ID id, bNodeTree *nodetree
+Material: ID id, bNodeTree *nodetree, char use_nodes, float r, float g, float b, float metallic, float roughness
 bNodeTree: ID id, ListBase nodes, ListBase links
 bNode: bNode *next, bNode *prev, char idname[64], ID *id, ListBase inputs
 bNodeLink: bNodeLink *next, bNodeLink *prev, bNodeSocket *tosock
 bNodeSocket: bNodeSocket *next, bNodeSocket *prev, char name[64], void *default_value
 bNodeSocketValueFloat: float value
-Image: ID id, char name[1024], short source, PackedFile *packedfile, ListBase packedfiles, ListBase tiles
+bNodeSocketValueRGBA: float value[4]
+Image: ID id, char name[1024], int flag, short source, char views_format, PackedFile *packedfile, ListBase packedfiles, ListBase tiles, ListBase views
+ImageView: ImageView *next, ImageView *prev, char filepath[1024]
 ImageTile: ImageTile *next, ImageTile *prev, int tile_number
 Text: ID id, int flags, char *name
-AnimData: bAction *action, ListBase drivers, ListBase nla_tracks
-bAction: ID id, ListBase curves
-FCurve: FCurve *next, FCurve *prev, ChannelDriver *driver, ListBase modifiers, BezTriple *bezt, int totvert, char *rna_path
+AnimData: bAction *action, ListBase drivers, ListBase nla_tracks, int flag
+NlaTrack: NlaTrack *next, NlaTrack *prev, int flag
+bAction: ID id, ListBase curves, ListBase groups
+bActionGroup: bActionGroup *next, bActionGroup *prev, int flag
+FCurve: FCurve *next, FCurve *prev, bActionGroup *grp, short flag, ChannelDriver *driver, ListBase modifiers, BezTriple *bezt, int totvert, char *rna_path
 BezTriple: float vec[9]
 FModifier: FModifier *next, FModifier *prev, FCurve *curve, void *data, char name[64], short type
+FMod_Cycles: short before_mode, short after_mode
+FMod_Generator: float *coefficients, int arraysize, int poly_order, int mode, int flag
 ChannelDriver: ListBase variables, char expression[256], int type
 DriverVar: DriverVar *next, DriverVar *prev, char name[64], DriverTarget targets[8], char num_targets, char type
 DriverTarget: ID *id, char *rna_path, char pchan_name[64]
 bConstraint: bConstraint *next, bConstraint *prev, void *data, short type, short flag, char tarspace, char name[64], Object *space_object, char space_subtarget[64]
-bArmature: ID id, ListBase bonebase
+bActionConstraint: Object *tar, bAction *act, char subtarget[64]
+bPose: ListBase chanbase, short flag, int iksolver
+bPoseChannel: bPoseChannel *next, bPoseChannel *prev, char name[64], ListBase constraints
+Curve: ID id, int flag
+bArmature: ID id, AnimData *adt, ListBase bonebase
 Bone: Bone *next, Bone *prev, Bone *parent, char name[64], ListBase childbase, short segments
 bLocateLikeConstraint: Object *tar, int flag, char subtarget[64]
 bArmatureConstraint: ListBase targets, int flag
@@ -260,6 +271,14 @@ impl Made {
         there[..bytes.len()].copy_from_slice(&bytes);
     }
 
+    /// Sets a field in the part of a type that was added last.
+    pub fn set_last(&mut self, of: &str, field: &str, to: To<'_>) {
+        let of = self.find(of);
+        let mut parts = self.parts.iter().rev();
+        let last = parts.find(|part| part.structure == of);
+        self.set(last.expect("one of them").address, field, to);
+    }
+
     /// Sets a field in every part of a type.
     pub fn set_all(&mut self, of: &str, field: &str, to: To<'_>) {
         let of = self.find(of);
@@ -303,12 +322,17 @@ impl Made {
             self.set(image, "source", To::Number(1));
             images.push(image);
         }
+        self.material_with(name, &images)
+    }
+
+    /// Adds a material that shows these pictures.
+    pub fn material_with(&mut self, name: &str, images: &[u64]) -> u64 {
         let material = self.item("Material", &format!("MA{name}"));
         let tree = self.part("DATA", "bNodeTree", 1);
         self.set(tree, "id.name", To::Text("NTShader Nodetree"));
         self.set(material, "nodetree", To::Part(tree));
         let mut nodes = Vec::new();
-        for image in images {
+        for &image in images {
             let node = self.part("DATA", "bNode", 1);
             self.set(node, "idname", To::Text("ShaderNodeTexImage"));
             self.set(node, "id", To::Part(image));

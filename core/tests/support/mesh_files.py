@@ -11,6 +11,12 @@
   edit_mode.blend, object_mode.blend   one mesh, saved in Edit Mode and not
   odd.blend       faces and scales that only rounding could call faults, numbers that aren't any, and a script
   far_scene.blend opens with a scene that is in parts/scene.blend
+  hanging.blend, hanging_linked.blend, hanging_packed.blend   things that move, bend or change, from the
+                  file itself, from parts/moving.blend, and packed from there one by one, with objects
+                  that follow each in every way there is. Where they are is in hanging….json
+  everyday.blend  a cube with several modifiers and Shade Auto Smooth, which Blender 5.2 packs from a
+                  file of its own, and pictures that are in several files
+  negative.blend  saved between two frames before the first
   collection.blend  shows a collection from parts/trees.blend, and has an object in no scene
 """
 
@@ -462,6 +468,205 @@ def collection():
     save("collection.blend")
 
 
+def curves_of(obj):
+    return obj.animation_data.action.layers[0].strips[0].channelbags[0].fcurves
+
+
+def play(obj, action):
+    obj.animation_data_create().action = action
+    obj.animation_data.action_slot = action.slots[0]
+
+
+def rig(name, segments=1):
+    data = bpy.data.armatures.new(name)
+    obj = bpy.data.objects.new(name, data)
+    bpy.context.scene.collection.objects.link(obj)
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.mode_set(mode="EDIT")
+    lower, upper = data.edit_bones.new("Lower"), data.edit_bones.new("Upper")
+    lower.head, lower.tail, upper.tail = (0, 0, 0), (0, 0, 2), (0, 1, 4)
+    upper.parent, upper.use_connect = lower, True
+    bpy.ops.object.mode_set(mode="OBJECT")
+    for bone in data.bones:
+        bone.bbone_segments = segments
+    obj.pose.bones["Lower"].rotation_mode = "XYZ"
+    obj.pose.bones["Lower"].rotation_euler = (0.3, 0.5, 0.2)
+    obj.pose.bones["Upper"].bbone_curveinx = 0.7
+    return obj
+
+
+def moving():
+    """The things that others hang on."""
+    def empty(name):
+        obj = bpy.data.objects.new(name, None)
+        bpy.context.scene.collection.objects.link(obj)
+        return obj
+
+    def of(name, data, location):
+        obj = bpy.data.objects.new(name, data)
+        obj.location = location
+        bpy.context.scene.collection.objects.link(obj)
+        return obj
+
+    mesh = add("Mesh", SQUARE, [(0, 1, 2, 3)])
+    mesh.location = (1, 2, 3)
+    mesh.vertex_groups.new(name="Upper").add([1, 2], 1, "REPLACE")
+    keyed = add("Keyed", SQUARE, [(0, 1, 2, 3)])
+    keyed.shape_key_add(name="Basis")
+    shape = keyed.shape_key_add(name="Moved")
+    shape.data[0].co, shape.value = (4, 4, 4), 1
+    add("Modified", SQUARE, [(0, 1, 2, 3)]).modifiers.new("Cast", "CAST").factor = 1
+    lattice = of("Lattice", bpy.data.lattices.new("Lattice"), (1, 2, 2))
+    lattice.vertex_groups.new(name="Upper").add([1, 2], 1, "REPLACE")
+    for name in ("Path", "Curve"):
+        curve = bpy.data.curves.new(name, "CURVE")
+        curve.dimensions, curve.use_path = "3D", name == "Path"
+        points = curve.splines.new("POLY").points
+        points.add(1)
+        points[0].co, points[1].co = (2, 0, 0, 1), (5, 3, 0, 1)
+        of(name, curve, (1, 0, 1))
+    bpy.ops.surface.primitive_nurbs_surface_sphere_add(location=(1, 1, 5))
+    bpy.context.object.name = "Surface"
+    rig("Rig").location = (2, 0, 0)
+    rig("Bendy", 6).location = (0, 2, 0)
+    deformed = add("Deformed", SQUARE, [(0, 1, 2, 3)])
+    deformed.parent, deformed.parent_type = bpy.data.objects["Rig"], "ARMATURE"
+    for bone in ("Lower", "Upper"):
+        deformed.vertex_groups.new(name=bone).add([0, 1, 2, 3], 0.5, "REPLACE")
+    for name in ("Animated", "Generated", "Group off", "Track", "Track off", "Track alone"):
+        obj = empty(name)
+        key(obj, "location", {1: (1, 0, 0), 20: (5, 4, 3)})
+        if name == "Generated":
+            for curve in curves_of(obj):
+                curve.modifiers.new("GENERATOR").coefficients = (1, 2)
+        elif name == "Group off":
+            obj.animation_data.action.layers[0].strips[0].channelbags[0].groups[0].mute = True
+        elif name.startswith("Track"):
+            action, slot = obj.animation_data.action, obj.animation_data.action_slot
+            obj.animation_data.action = None
+            track = obj.animation_data.nla_tracks.new()
+            track.strips.new("Strip", 1, action).action_slot = slot
+            track.mute, track.is_solo = name != "Track", name == "Track alone"
+        if name not in ("Animated", "Generated"):
+            obj.location = (7, 7, 7)
+
+
+def follow(target, by):
+    """Adds an object for each way to follow the target. `by` is an object that moves."""
+    def new(how):
+        return add(f"{target.name} {how}", SQUARE, [(0, 1, 2, 3)])
+
+    def constrain(how, kind, bone=""):
+        constraint = new(how).constraints.new(kind)
+        constraint.target, constraint.subtarget = target, bone
+        return constraint
+
+    def drive(how, bone=""):
+        driver = new(how).driver_add("location", 2).driver
+        variable = driver.variables.new()
+        variable.name, variable.type = "at", "TRANSFORMS"
+        variable.targets[0].id, variable.targets[0].bone_target = target, bone
+        driver.expression = "at + 1"
+
+    new("child").parent = target
+    constrain("copy", "COPY_TRANSFORMS")
+    drive("driver")
+    if target.type in ("MESH", "LATTICE", "CURVE", "SURFACE"):
+        child = new("point")
+        child.parent, child.parent_type, child.parent_vertices[0] = target, "VERTEX", 1
+    if target.name in ("Mesh", "Lattice"):
+        constrain("group", "COPY_LOCATION", "Upper")
+    if target.type == "ARMATURE":
+        child = new("bone")
+        child.parent, child.parent_type, child.parent_bone = target, "BONE", "Upper"
+        constrain("bone copy", "COPY_LOCATION", "Upper").head_tail = 0.5
+        bent = constrain("bone bend", "COPY_LOCATION", "Upper")
+        bent.head_tail, bent.use_bbone_shape = 0.5, True
+        held = new("bone hold").constraints.new("ARMATURE").targets.new()
+        held.target, held.subtarget = target, "Upper"
+        drive("bone driver", "Upper")
+    action = target.animation_data and target.animation_data.action
+    if action:
+        play(new("same action"), action)
+        constraint = new("played").constraints.new("ACTION")
+        constraint.target, constraint.action = by, action
+        constraint.action_slot = action.slots[0]
+        constraint.transform_channel, constraint.min, constraint.max = "LOCATION_X", -5, 5
+        constraint.frame_start, constraint.frame_end = 1, 20
+    reach = rig(f"{target.name} reach")
+    constraint = reach.pose.bones["Upper"].constraints.new("IK")
+    constraint.target, constraint.chain_count = target, 2
+    held = new("on reach")
+    held.parent, held.parent_type, held.parent_bone = reach, "BONE", "Upper"
+
+
+def hanging():
+    new_file()
+    moving()
+    library = "parts/moving.blend"
+    save(library)
+    for name in ("hanging", "hanging_linked", "hanging_packed"):
+        new_file()
+        scene = bpy.context.scene
+        save(name + ".blend")
+        by = bpy.data.objects.new("By", None)
+        by.location = (2, 2, 2)
+        scene.collection.objects.link(by)
+        if name == "hanging":
+            moving()
+            targets = [obj for obj in scene.objects if obj != by]
+        else:
+            path = os.path.join(FOLDER, "parts", "moving.blend")
+            how = {"link": True, "relative": True, "pack": name == "hanging_packed"}
+            with bpy.data.libraries.load(path, **how) as (there, here):
+                here.objects = there.objects
+            targets = list(here.objects)
+            for obj in targets:
+                scene.collection.objects.link(obj)
+        for target in targets:
+            follow(target, by)
+        scene.frame_set(13)
+        save(name + ".blend")
+        places = {o.name: [list(row) for row in o.matrix_world] for o in scene.objects}
+        with open(os.path.join(FOLDER, name + ".json"), "w", encoding="utf-8") as file:
+            json.dump(places, file)
+
+
+def everyday():
+    new_file()
+    save("everyday.blend")
+    cube = add("Cube", SQUARE, [(0, 1, 2, 3)])
+    cube.modifiers.new("Mirror", "MIRROR")
+    cube.modifiers.new("Subdivision", "SUBSURF")
+    bpy.context.view_layer.objects.active = cube
+    cube.select_set(True)
+    bpy.ops.object.shade_auto_smooth()
+    for name in ("two_L", "two_R", "row_0002"):
+        write_picture(os.path.join(FOLDER, name + ".png"))
+    material = picture_material("Pictures", os.path.join(FOLDER, "two_L.png"))
+    image = bpy.data.images["Pictures picture"]
+    bpy.context.scene.render.use_multiview = True
+    image.use_multiview, image.views_format = True, "INDIVIDUAL"
+    image.filepath = "//two.png"
+    image.reload()
+    assert image.size[0] == 4, "Blender finds both"
+    row = bpy.data.images.load(os.path.join(FOLDER, "row_0002.png"))
+    row.name, row.source, row.filepath = "Row", "SEQUENCE", "//row_0001.png"
+    material.node_tree.nodes.new("ShaderNodeTexImage").image = row
+    cube.data.materials.append(material)
+    save("everyday.blend")
+
+
+def negative():
+    new_file()
+    obj = add("Moved", SQUARE, [(0, 1, 2, 3)])
+    key(obj, "location", {-10: 0, 10: 20}, index=0)
+    for point in curves_of(obj)[0].keyframe_points:
+        point.interpolation = "LINEAR"
+    bpy.context.scene.frame_set(-2, subframe=0.5)
+    save("negative.blend")
+
+
 for folder in ("parts", "ran"):
     os.makedirs(os.path.join(FOLDER, folder), exist_ok=True)
 faults()
@@ -472,5 +677,8 @@ cloth()
 places()
 modes()
 odd()
+hanging()
+everyday()
+negative()
 far_scene()
 collection()

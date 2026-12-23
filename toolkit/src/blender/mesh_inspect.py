@@ -204,32 +204,14 @@ def describe_mesh(mesh, coordinates):
 
 # ---- the scene
 
-def curves_of(data):
-    """Every animation curve in the file, as far as it moves or hides something."""
-    for action in data.actions:
-        for layer in action.layers:
-            for strip in layer.strips:
-                for bag in strip.channelbags:
-                    yield from bag.fcurves
-    for obj in data.objects:
-        if obj.animation_data:
-            yield from obj.animation_data.drivers
-
-
 def place_every_object(scene):
     """Has Blender work out where every object is on the frame the file was saved at.
 
-    It leaves out the ones that are hidden. The copy has nothing hidden in it, and here, in memory only, no
-    animation hides anything either.
+    It leaves out the ones that are hidden, but nothing in the copy is, and no animation in it hides anything.
     """
-    for curve in curves_of(bpy.data):
-        if curve.data_path == "hide_viewport":
-            curve.mute = True
-    # Opening the file may have hidden some already.
-    for obj in bpy.data.objects:
-        if obj.hide_viewport:
-            obj.hide_viewport = False
-    scene.frame_set(scene.frame_current, subframe=scene.frame_subframe)
+    # A part of a frame can be stored as a negative number, which Blender doesn't take.
+    time = scene.frame_current + scene.frame_subframe
+    scene.frame_set(math.floor(time), subframe=time - math.floor(time))
 
 
 def side(matrix):
@@ -341,7 +323,9 @@ def describe(request):
     if scene is None:
         raise Refused("no_such_scene")
     bpy.context.window.scene = scene
-    left_out = sorted(o.name for o in bpy.data.objects if not o.library and not o.users_scene)
+    # Asking each object for its scenes would look through every object again.
+    shown = {o for s in bpy.data.scenes for o in s.objects}
+    left_out = sorted(o.name for o in bpy.data.objects if not o.library and o not in shown)
     objects = sorted(scene.objects, key=lambda o: (o.name, item(o)))
     place_every_object(scene)
     if request["objects"] is not None:
@@ -349,7 +333,8 @@ def describe(request):
         for name in request["objects"]:
             if name not in names:
                 raise Refused("no_such_object", name=name)
-        objects = [o for o in objects if o.name in request["objects"]]
+        wanted = set(request["objects"])
+        objects = [o for o in objects if o.name in wanted]
     meshes = {}
     units = scene.unit_settings
     return {

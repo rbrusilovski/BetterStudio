@@ -246,7 +246,8 @@ pub enum ImageStatus {
     Generated,
     /// Its path leads outside the project or the session's scope, so nobody looked.
     OutsideProject,
-    /// Its file is there but too big or not readable.
+    /// Its file is there but too big or not readable. Or it is one of a row of pictures, and the one
+    /// its path names isn't there, which Blender may never show.
     NotChecked,
 }
 
@@ -448,7 +449,8 @@ fn inspect(
     };
     let script = blender::script(MESH_INSPECT).map_err(no_folder)?;
     let folder = script.folder();
-    let handed = Handed::over(run, folder, &display_path(file.path()), blender)?;
+    let path = run.ctx().project_session()?.project().roots().spelled(file);
+    let handed = Handed::over(run, folder, &path, blender)?;
     let request = json!({
         "file": Handed::copy(folder),
         "scene": which_scene(input, &handed)?,
@@ -846,8 +848,24 @@ fn status(
     for path in picture_paths(image) {
         seen.push(look_once(run, absolute(&path, folder), sources)?);
     }
+    for path in &image.views {
+        // It is a whole path from when the picture was last loaded, which may have moved since.
+        let stored = path.replace('\\', "/");
+        let name = stored.rsplit('/').next().unwrap_or(&stored);
+        let beside = absolute(&image.filepath, folder);
+        let beside = Path::new(&beside).with_file_name(name);
+        let mut found = look_once(run, beside.to_string_lossy().into_owned(), sources)?;
+        if !matches!(found, Seen::File { .. }) {
+            found = look_once(run, absolute(path, folder), sources)?;
+        }
+        seen.push(found);
+    }
     let any = |wanted: fn(&Seen) -> bool| seen.iter().any(wanted);
-    Ok(if seen.is_empty() || any(|seen| *seen == Seen::Missing) {
+    let is_missing = seen.is_empty() || any(|seen| *seen == Seen::Missing);
+    Ok(if is_missing && image.is_sequence {
+        // Blender shows another one of the row, and which are there isn't looked at.
+        ImageStatus::NotChecked
+    } else if is_missing {
         ImageStatus::Missing
     } else if any(|seen| *seen == Seen::Outside) {
         ImageStatus::OutsideProject
@@ -862,7 +880,7 @@ fn status(
 fn picture_paths(image: &ImageFacts) -> Vec<String> {
     let path = &image.filepath;
     match &image.tiles {
-        _ if path.is_empty() => Vec::new(),
+        _ if path.is_empty() || !image.views.is_empty() => Vec::new(),
         None => vec![path.clone()],
         Some(tiles) => tiles
             .iter()

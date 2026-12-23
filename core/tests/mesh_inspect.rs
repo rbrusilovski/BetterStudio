@@ -155,11 +155,15 @@ impl World {
 }
 
 fn open(sessions: &SessionTable, project: &TempDir, scope: Vec<ResourceRef>) -> Arc<Session> {
+    open_at(sessions, project.path(), scope)
+}
+
+fn open_at(sessions: &SessionTable, project: &Path, scope: Vec<ResourceRef>) -> Arc<Session> {
     let client = ClientInfo {
         name: "test".into(),
         version: "1".into(),
     };
-    let project = Project::open(project.path()).unwrap();
+    let project = Project::open(project).unwrap();
     sessions
         .open(project.into(), AccessLevel::ReadOnly, scope, client)
         .unwrap()
@@ -425,6 +429,157 @@ fn a_link_that_leads_to_another_file_gets_a_new_answer() {
     assert!(!world.reused(&json!({ "file": "current.blend" })));
 }
 
+/// As on a mapped drive on Windows, whose files are at another path with their links resolved.
+#[cfg(unix)]
+#[test]
+fn a_project_opened_through_a_link_gets_answers() {
+    let fake = Fake::new();
+    let world = World::new(Some(&fake.program()));
+    world.write("a.blend", file_with(&["//i.png"], &["//library.blend"]));
+    world.write("i.png", "picture");
+    world.write("library.blend", file_named("one"));
+    fake.finds(json!({ "objects": [described(0, "Cube", &["Shown"])] }));
+    let elsewhere = tempfile::tempdir().unwrap();
+    let link = elsewhere.path().join("project");
+    std::os::unix::fs::symlink(world.project.path(), &link).unwrap();
+    let session = open_at(&world.sessions, &link, vec![]);
+    let result = world.run_in(&session, json!({ "file": "a.blend" }));
+    assert_eq!(result.status, Status::Succeeded, "{result:?}");
+    assert_eq!(result.warnings, [], "the library is found");
+    let answer = &result.output.unwrap()["answer"];
+    assert_eq!(answer["images"][0]["status"], "found");
+}
+
+#[test]
+fn a_picture_that_blender_finds_isnt_called_missing() {
+    let fake = Fake::new();
+    let world = World::new(Some(&fake.program()));
+    // Two views, each in a file of its own beside where the picture's path leads. Blender keeps the
+    // whole path from when it last found them.
+    let mut made = Made::new();
+    let mut images = Vec::new();
+    for (name, views) in [
+        ("whole", ["whole_L", "whole_R"]),
+        ("half", ["half_L", "half_R"]),
+        ("moved", ["moved_L", "moved_R"]),
+    ] {
+        let image = made.item("Image", &format!("IM{name}"));
+        made.set(image, "name", To::Text(&format!("//{name}.png")));
+        made.set(image, "source", To::Number(1));
+        made.set(image, "flag", To::Number(1 << 14));
+        let views = views.map(|view| {
+            let one = made.part("DATA", "ImageView", 1);
+            let path = match name {
+                "moved" => format!("C:\\old place\\{view}.png"),
+                _ => world.path(&format!("{view}.png")).to_str().unwrap().into(),
+            };
+            made.set(one, "filepath", To::Text(&path));
+            one
+        });
+        made.list(image, "views", &views);
+        images.push(image);
+    }
+    let row = made.item("Image", "IMrow");
+    made.set(row, "name", To::Text("//row_0001.png"));
+    made.set(row, "source", To::Number(2));
+    images.push(row);
+    made.material_with("Shown", &images);
+    let cube = made.item("Object", "OBCube");
+    made.set(cube, "type", To::Number(1));
+    world.write("a.blend", made.file());
+    for view in ["whole_L", "whole_R", "half_L", "moved_L", "moved_R"] {
+        world.write(&format!("{view}.png"), "picture");
+    }
+    fake.finds(json!({ "objects": [described(0, "Cube", &["Shown"])] }));
+    let input = json!({ "file": "a.blend" });
+    let statuses = || {
+        let (answer, _) = world.answer(input.clone());
+        let images = answer["images"].as_array().unwrap();
+        let status = |image: &Value| (image["name"].clone(), image["status"].clone());
+        let faults = answer["faults"].as_array().unwrap().len();
+        (images.iter().map(status).collect::<Vec<_>>(), faults)
+    };
+    let expected = |half: &str| {
+        [
+            ("half", half),
+            ("moved", "found"),
+            ("row", "not_checked"),
+            ("whole", "found"),
+        ]
+        .map(|(name, status)| (json!(name), json!(status)))
+        .to_vec()
+    };
+    assert_eq!(statuses(), (expected("missing"), 1));
+    // The answer goes by the files of both views.
+    world.write("half_R.png", "picture");
+    assert_eq!(statuses(), (expected("found"), 0));
+}
+
+/// What moves, carries or bends something can be in another file, and only that file says how.
+#[test]
+fn what_places_an_object_is_looked_at_across_files() {
+    let fake = Fake::new();
+    let world = World::new(Some(&fake.program()));
+    let mut made = Made::new();
+    let action = made.item("bAction", "ACMoves");
+    let curve = made.part("DATA", "FCurve", 1);
+    let path = made.bytes(b"location\0");
+    made.set(curve, "rna_path", To::Part(path));
+    let modifier = made.part("DATA", "FModifier", 1);
+    made.set(modifier, "type", To::Number(1));
+    made.list(curve, "modifiers", &[modifier]);
+    made.list(action, "curves", &[curve]);
+    let path = made.item("Curve", "CUPath");
+    made.set(path, "flag", To::Number(8));
+    let carries = made.item("Object", "OBCarries");
+    made.set(carries, "type", To::Number(2));
+    made.set(carries, "data", To::Part(path));
+    made.item("Object", "OBStill");
+    world.write("library.blend", made.file());
+
+    let mut made = Made::new();
+    made.library("//library.blend");
+    let [action, carries, still] =
+        ["ACMoves", "OBCarries", "OBStill"].map(|name| made.linked(name));
+    let moved = made.item("Object", "OBMoved");
+    let data = made.part("DATA", "AnimData", 1);
+    made.set(data, "action", To::Part(action));
+    made.set(moved, "adt", To::Part(data));
+    for (name, parent) in [
+        ("OBCarried", carries),
+        ("OBHeld", still),
+        ("OBOnMoved", moved),
+    ] {
+        let object = made.item("Object", name);
+        made.set(object, "parent", To::Part(parent));
+    }
+    world.write("a.blend", made.file());
+    let names = ["Carried", "Held", "Moved", "OnMoved"];
+    fake.finds(json!({ "objects": names.map(|name| described(0, name, &[])) }));
+    let doubted = || {
+        let (answer, _) = world.answer(json!({ "file": "a.blend" }));
+        let objects = answer["objects"].as_array().unwrap().iter();
+        objects
+            .map(|o| o["not_inspected"].clone())
+            .collect::<Vec<_>>()
+    };
+    let found = doubted();
+    for (n, said) in [
+        (0, "hangs on a curve"),
+        (2, "animation"),
+        (3, "follows \"Moved\""),
+    ] {
+        assert!(found[n].as_str().unwrap().contains(said), "{found:?}");
+    }
+    assert_eq!(
+        found[1],
+        json!(null),
+        "what it hangs on is where the copy has it"
+    );
+    fs::remove_file(world.path("library.blend")).unwrap();
+    assert!(doubted()[1].as_str().unwrap().contains("isn't there"));
+}
+
 #[test]
 fn an_answer_from_a_file_that_cant_be_read_isnt_kept() {
     let fake = Fake::new();
@@ -619,7 +774,13 @@ fn a_bad_linked_file_is_named_with_the_real_reason() {
             "blender_too_old_for_file",
             "Nothing is wrong with the file",
         ),
-        ("old", old.file(), invalid, "unsupported_file", "big-endian"),
+        (
+            "old",
+            old.file(),
+            invalid,
+            "unsupported_file",
+            "before 2.80",
+        ),
     ];
     for (what, bytes, code, reason, words) in cases {
         world.write("parts/library.blend", bytes);
@@ -639,6 +800,7 @@ fn a_bad_linked_file_is_named_with_the_real_reason() {
     let mut made = Made::new();
     let library = made.library("//x");
     made.set(library, "name", To::Bytes(b"//\xff.blend"));
+    made.linked("OBPart");
     world.write("a.blend", made.file());
     let (_, reason, message) = world.failed(json!({ "file": "a.blend" }));
     assert_eq!(reason, "linked_file_unreadable", "{message}");
@@ -1384,6 +1546,75 @@ const UNCERTAIN: [&str; 18] = [
     "Shaped by a picture VERTEX",
     "Shaped by a picture VERTEX_3",
 ];
+
+/// What an object hangs on can be in the file, linked, or packed in it thing by thing.
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_what_hangs_on_something_is_where_blender_has_it_or_uncertain() {
+    let world = real_world();
+    let mut first = Vec::new();
+    for file in ["hanging", "hanging_linked", "hanging_packed"] {
+        let (found, _) = world.answer(json!({ "file": format!("{file}.blend") }));
+        let places = fs::read(world.path(&format!("{file}.json"))).unwrap();
+        let places: Value = serde_json::from_slice(&places).unwrap();
+        let objects = found["objects"].as_array().unwrap();
+        assert_eq!(objects.len(), places.as_object().unwrap().len());
+        let mut wrong = Vec::new();
+        let mut uncertain = Vec::new();
+        for object in objects {
+            let name = object["name"].as_str().unwrap();
+            if object["not_inspected"].is_string() {
+                uncertain.push(name.to_string());
+            } else {
+                differences(&places[name], &object["matrix_world"], name, &mut wrong);
+            }
+        }
+        assert!(wrong.is_empty(), "{file}: {wrong:#?}");
+        uncertain.sort();
+        if first.is_empty() {
+            first = uncertain;
+            let about = |target: &str| -> Vec<&str> {
+                let names = first.iter().map(String::as_str);
+                names.filter_map(|name| name.strip_prefix(target)).collect()
+            };
+            // Only what is uncertain is said to be.
+            assert_eq!(about("Mesh"), [" group"]);
+            assert_eq!(about("Lattice"), [" group", " point"]);
+            assert_eq!(about("Rig"), Vec::<&str>::new());
+            assert_eq!(about("Bendy"), [" bone bend", " bone hold"]);
+            assert_eq!(about("Animated"), Vec::<&str>::new());
+            assert_eq!(about("Track off"), Vec::<&str>::new());
+        } else {
+            assert_eq!(uncertain, first, "{file}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_everyday_files_are_inspected_whole() {
+    let world = real_world();
+    let result = world.run(json!({ "file": "everyday.blend" }));
+    assert_eq!(result.status, Status::Succeeded, "{result:?}");
+    assert_eq!(result.warnings, []);
+    let answer = &result.output.unwrap()["answer"];
+    // The last is Shade Auto Smooth.
+    let modifiers = json!(["MIRROR", "SUBSURF", "NODES"]);
+    assert_eq!(answer["objects"][0]["modifiers"], modifiers);
+    assert_eq!(answer["faults"], json!([]));
+    let images = answer["images"].as_array().unwrap();
+    let status = |image: &Value| (image["name"].clone(), image["status"].clone());
+    let statuses: Vec<_> = images.iter().map(status).collect();
+    let expected = [("Pictures picture", "found"), ("Row", "not_checked")];
+    assert_eq!(
+        statuses,
+        expected.map(|(name, to)| (json!(name), json!(to)))
+    );
+
+    let (found, _) = world.answer(json!({ "file": "negative.blend" }));
+    let x = found["objects"][0]["matrix_world"][0][3].as_f64().unwrap();
+    assert!((x - 8.5).abs() < 1e-5, "{x}");
+}
 
 #[test]
 #[ignore = "needs a real Blender"]

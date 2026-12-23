@@ -179,7 +179,13 @@ pub struct Script {
 /// Prepares to run `script`, which reads what it is asked from `request.json` beside it
 /// ([`Script::ask`]) and writes `result.json` there.
 pub fn script(script: &str) -> io::Result<Script> {
-    let folder = tempfile::Builder::new().prefix("betterstudio-").tempdir()?;
+    let mut folder = tempfile::Builder::new();
+    folder.prefix("betterstudio-");
+    // Nobody else may read the copies in it. On Windows and macOS its place, the person's own
+    // temporary folder, sees to that. On Linux that folder is everyone's.
+    #[cfg(unix)]
+    folder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    let folder = folder.tempdir()?;
     fs::write(folder.path().join("script.py"), script)?;
     fs::create_dir(folder.path().join("temp"))?;
     Ok(Script { folder })
@@ -291,6 +297,15 @@ mod tests {
         fs::create_dir_all(program.parent().unwrap()).unwrap();
         fs::write(&program, "").unwrap();
         program
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_person_can_get_into_the_private_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let script = script("").unwrap();
+        let mode = fs::metadata(script.folder()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     #[test]

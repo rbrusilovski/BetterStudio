@@ -9,7 +9,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 
-use super::dna::{Dna, Kind, address, up_to_end};
+use super::dna::{Dna, Kind, View, address, up_to_end};
+use super::paths::{Leads, leads};
 use super::{Blend, BlendError, Block, Item, Result};
 
 /// How a field is kept.
@@ -71,7 +72,8 @@ const KEPT: &[(&str, Kept)] = &[
     ),
     (
         "ID",
-        // Its one flag says that it is stored inside another.
+        // Its one flag says that it is stored inside another. What is packed into the file gets two
+        // more fields ([`Copy::pack`]).
         &[("name", Name), ("lib", ToItem), ("flag", Flags(1 << 10))],
     ),
     ("Library", &[("archive_parent_library", ToItem)]),
@@ -251,7 +253,8 @@ const KEPT: &[(&str, Kept)] = &[
             ("rna_path", Text),
             ("array_index", Number),
             ("extend", From(0, 1)),
-            // That it is off, or that its values are whole or go in steps.
+            // That it is off, or that its values are whole or go in steps. One that doesn't lead to
+            // a number that places something is off here.
             ("flag", Flags(0b1_1100_0101_0000)),
         ],
     ),
@@ -698,6 +701,31 @@ pub(super) fn is_formula(expression: &[u8]) -> bool {
         })
 }
 
+/// Blender's marks on an animation curve that is off (`FCURVE_MUTED` and `FCURVE_DISABLED`), and on a
+/// group of them that is (`AGRP_MUTED`).
+const OFF: i64 = 1 << 4;
+const DISABLED: i64 = 1 << 10;
+const GROUP_OFF: i64 = 1 << 4;
+
+/// Whether an animation curve is off by itself.
+pub(super) fn is_off(curve: &View<'_>) -> bool {
+    curve.int("flag").unwrap_or(0) & (OFF | DISABLED) != 0
+}
+
+/// Whether an animation curve is off with its group.
+pub(super) fn is_group_off(
+    blend: &Blend<'_>,
+    mine: &HashMap<u64, usize>,
+    curve: &View<'_>,
+) -> Result<bool> {
+    let Some(&group) = mine.get(&curve.pointer("grp")) else {
+        return Ok(false);
+    };
+    let bytes = blend.load(group)?;
+    let group = blend.view(&blend.blocks[group], &bytes)?;
+    Ok(group.int("flag").unwrap_or(0) & GROUP_OFF != 0)
+}
+
 /// Whether an element of a list is of a kind that is kept.
 fn is_known(dna: &Dna, structure: usize, bytes: &[u8]) -> bool {
     let kind = dna.view(structure, bytes).and_then(|view| view.int("type"));
@@ -761,6 +789,7 @@ pub(super) fn write(blend: &Blend<'_>, into: &mut impl Write, libraries: &[Strin
         put(blend, into, block, &bytes)?;
     }
     let mut paths = libraries.iter();
+    let mut packed = HashSet::new();
     for item in &blend.items {
         if !is_kept(item.code) {
             continue;
@@ -770,10 +799,6 @@ pub(super) fn write(blend: &Blend<'_>, into: &mut impl Write, libraries: &[Strin
         let expected = expected.map(|(_, name)| if item.linked { "ID" } else { *name });
         let name = &blend.dna.structs[block.structure].name;
         if expected != Some(name.as_str()) {
-            // Before Blender 2.80, a collection was something else.
-            if name == "Group" {
-                continue;
-            }
             return Err(BlendError::Damaged("one of its parts has two kinds"));
         }
         if block.count != 1 {
@@ -790,6 +815,9 @@ pub(super) fn write(blend: &Blend<'_>, into: &mut impl Write, libraries: &[Strin
             None
         };
         copy.clean(block.structure, &mut bytes, 0)?;
+        if !item.linked {
+            copy.pack(item, block, &mut bytes, &mut packed)?;
+        }
         if let Some(mesh) = mesh {
             mesh.put_in(blend, block, &mut bytes);
         }
@@ -822,8 +850,8 @@ fn put(blend: &Blend<'_>, into: &mut impl Write, block: &Block, bytes: &[u8]) ->
     Ok(())
 }
 
-/// Sets a library's path. Of its flags only the first can stay, which says that what was linked from
-/// it is in this file.
+/// Sets a library's path, and the one of its flags that is needed: that what was linked from it is in
+/// this file.
 fn set_library(dna: &Dna, block: &Block, bytes: &mut [u8], path: &str) -> Result<()> {
     let structure = &dna.structs[block.structure];
     let is_inside = dna
@@ -837,9 +865,8 @@ fn set_library(dna: &Dna, block: &Block, bytes: &mut [u8], path: &str) -> Result
             there[..path.len()].copy_from_slice(path.as_bytes());
             has_path = true;
         } else if field.name == "flag" {
-            let kept = if is_inside { there[0] & 1 } else { 0 };
             there.fill(0);
-            there[0] = kept;
+            there[0] = u8::from(is_inside);
         }
     }
     if has_path {
@@ -963,11 +990,68 @@ impl<'b, 'c> Copy<'b, 'c> {
             }
         }
         for (at, structure) in self.near {
-            let found = self.found.get(&at);
-            if found.is_some_and(|want| !matches!(want, Want::Structs(of, _) if *of == structure)) {
-                return Err(TWO_KINDS);
+            match self.found.get(&at) {
+                Some(Want::Structs(of, _)) if *of == structure => {}
+                Some(_) => return Err(TWO_KINDS),
+                None => return Err(MISSING),
             }
         }
+        Ok(())
+    }
+
+    /// Since Blender 5.0, what is linked can be packed into the file, thing by thing. Such a thing is
+    /// marked, and Blender takes two of them for one if they have the same digest. So that it never
+    /// takes one kind of thing for another, the digest here starts with the kind.
+    fn pack(
+        &self,
+        item: &Item,
+        block: &Block,
+        bytes: &mut [u8],
+        packed: &mut HashSet<Vec<u8>>,
+    ) -> Result<()> {
+        let dna = &self.blend.dna;
+        let Some(library) = item.library.map(|at| &self.blend.items[at]) else {
+            return Ok(());
+        };
+        let library = self.blend.load(library.block)?;
+        let original = self.blend.load_of(block)?;
+        let structure = dna.find("Library").ok_or(TWO_KINDS)?;
+        let is_inside = dna
+            .view(structure, &library)
+            .is_some_and(|library| library.pointer("archive_parent_library") != 0);
+        // Its library is where only what isn't in the file is.
+        if !is_inside
+            || !item
+                .library
+                .is_some_and(|at| self.blend.items[at].is_library())
+        {
+            return Err(BlendError::Damaged("one of its parts is in two files"));
+        }
+        let id = dna.structs[block.structure].fields.first();
+        let id = id.filter(|field| field.of == "ID").ok_or(TWO_KINDS)?;
+        let Kind::Struct(id) = id.kind else {
+            return Err(TWO_KINDS);
+        };
+        let field = |name: &str| {
+            dna.structs[id]
+                .fields
+                .iter()
+                .find(|field| field.name == name)
+        };
+        let (Some(flag), Some(digest)) = (field("flag"), field("deep_hash")) else {
+            return Err(TWO_KINDS);
+        };
+        if flag.size != 2 || digest.size != 16 {
+            return Err(TWO_KINDS);
+        }
+        let digest = digest.offset..digest.offset + digest.size;
+        let mut own = original[digest.clone()].to_vec();
+        own[..2].copy_from_slice(&item.code);
+        if !packed.insert(own.clone()) {
+            return Err(BlendError::Damaged("one of its parts is there twice"));
+        }
+        bytes[digest].copy_from_slice(&own);
+        bytes[flag.offset + 1] |= 0x80;
         Ok(())
     }
 
@@ -1101,6 +1185,15 @@ impl<'b, 'c> Copy<'b, 'c> {
         // Its field has no rule, so it is taken out below.
         let data = dna.view(structure, bytes).map_or(0, |v| v.pointer("data"));
         let is_item = depth == 0 && dna.is_item(structure);
+        let stays_on = match dna.view(structure, bytes) {
+            Some(curve) if this.name == "FCurve" => {
+                let path = blend.path(&self.mine, &curve)?;
+                matches!(leads(&path), Leads::ToPlace(_))
+                    && !is_off(&curve)
+                    && !is_group_off(blend, &self.mine, &curve)?
+            }
+            _ => true,
+        };
         for (field, keep) in this.fields.iter().zip(&rules.0[structure]) {
             let range = field.offset..field.offset + field.size;
             let declared = || dna.find(&field.of).ok_or(TWO_KINDS);
@@ -1236,6 +1329,11 @@ impl<'b, 'c> Copy<'b, 'c> {
             if !stays {
                 bytes[range].fill(0);
             }
+        }
+        if this.name == "FCurve" && !stays_on {
+            let flag = this.fields.iter().find(|field| field.name == "flag");
+            let flag = flag.filter(|flag| flag.size >= 2).ok_or(TWO_KINDS)?;
+            bytes[flag.offset] |= OFF as u8;
         }
         self.follow_data(structure, bytes, data)
     }

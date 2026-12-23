@@ -2,15 +2,15 @@
 //! ([`betterstudio_toolkit::blend`] says why). Every path in a file is checked here before anything
 //! looks at where it leads.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use betterstudio_protocol::text::one_line;
 use betterstudio_protocol::{ErrorCode, OperationError};
 use betterstudio_toolkit::blend::{
-    Blend, BlendError, Facts, ImageFacts, ItemRef, MaterialFacts, NEWEST_KNOWN, ObjectFacts,
-    TreeFacts,
+    Blend, BlendError, Facts, ImageFacts, ItemRef, MaterialFacts, NEWEST_KNOWN, ObjectFacts, Part,
+    Side, TreeFacts,
 };
 use serde_json::json;
 
@@ -46,7 +46,7 @@ pub(super) struct HandedFile {
     pub filepath: String,
     /// What was read there.
     seen: Seen,
-    /// It isn't a file of its own: what was linked from it is in the file that links to it.
+    /// Nothing looked for it: all that is used of it is in the file that links to it.
     pub is_inside: bool,
     facts: Facts,
     /// The numbers of its libraries.
@@ -61,7 +61,9 @@ enum Who<'a> {
 
 impl Handed {
     /// Makes the copies in `folder`, named after their numbers. `path` is the whole path of the file
-    /// that was asked about, and was checked.
+    /// that was asked about, as [`ProjectRoots::spelled`] gives it, and was checked.
+    ///
+    /// [`ProjectRoots::spelled`]: crate::paths::ProjectRoots::spelled
     pub(super) fn over(
         run: &ToolRun<'_>,
         folder: &Path,
@@ -265,46 +267,64 @@ impl Handed {
     /// Why objects may be somewhere else in Blender than in its copy, for those that may.
     pub(super) fn doubts(&self) -> HashMap<Key, String> {
         const GONE: &str = "it comes from a file that isn't there";
-        let mut followed_by: HashMap<Key, Vec<Key>> = HashMap::new();
-        let mut doubts: HashMap<Key, String> = HashMap::new();
-        let mut left: Vec<(Key, String, &str)> = Vec::new();
-        for (key, (file, at)) in &self.objects {
-            let object = &self.files[*file].facts.objects[*at];
-            if let Some(why) = object.doubt {
-                doubts.insert(key.clone(), why.to_string());
-                left.push((
-                    key.clone(),
-                    String::from_utf8_lossy(&key.1).into_owned(),
-                    why,
-                ));
+        type Node = (Side, Key);
+        let node = |n: usize, part: &Part| -> Node {
+            let file = self.files[n].number(n, &part.item);
+            (part.side, (file, part.item.name.clone()))
+        };
+        // Everything is gone through in the order of the files, so that the same file always gives
+        // the same words. Each doubt comes with the name of what it began with.
+        let mut why: HashMap<Node, (Key, &str)> = HashMap::new();
+        let mut left = VecDeque::new();
+        let mut begin = |node: Node, reason| {
+            if !why.contains_key(&node) {
+                why.insert(node.clone(), (node.1.clone(), reason));
+                left.push_back(node);
             }
-            for item in &object.follows {
-                let on = (self.files[*file].number(*file, item), item.name.clone());
-                if !self.objects.contains_key(&on) && !followed_by.contains_key(&on) {
-                    left.push((
-                        on.clone(),
-                        String::from_utf8_lossy(&on.1).into_owned(),
-                        GONE,
-                    ));
-                }
-                followed_by.entry(on).or_default().push(key.clone());
+        };
+        for (n, file) in self.files.iter().enumerate() {
+            for (part, reason) in &file.facts.doubts {
+                begin(node(n, part), *reason);
             }
         }
-        // So that the same file always gives the same words.
-        left.sort_unstable_by(|a, b| b.cmp(a));
-        while let Some((on, first, why)) = left.pop() {
-            for key in followed_by.remove(&on).unwrap_or_default() {
-                if !doubts.contains_key(&key) {
-                    let first_name = one_line(&first);
-                    doubts.insert(
-                        key.clone(),
-                        format!("it follows {first_name:?}, and of that one: {why}"),
-                    );
-                    left.push((key, first.clone(), why));
+        let mut leaning: HashMap<Node, Vec<(Node, Option<&str>)>> = HashMap::new();
+        for (n, file) in self.files.iter().enumerate() {
+            for lean in &file.facts.leans {
+                let on = node(n, &lean.on);
+                let is_object = matches!(lean.on.side, Side::Place | Side::Bones);
+                if is_object && !self.objects.contains_key(&on.1) {
+                    begin(on.clone(), GONE);
+                }
+                let what = (node(n, &lean.what), lean.why);
+                leaning.entry(on).or_default().push(what);
+            }
+        }
+        while let Some(on) = left.pop_front() {
+            let (first, reason) = why[&on].clone();
+            for (node, own) in leaning.remove(&on).unwrap_or_default() {
+                if !why.contains_key(&node) {
+                    let found = match own {
+                        Some(own) => (node.1.clone(), own),
+                        None => (first.clone(), reason),
+                    };
+                    why.insert(node.clone(), found);
+                    left.push_back(node);
                 }
             }
         }
-        doubts
+        let places = why
+            .into_iter()
+            .filter(|((side, _), _)| *side == Side::Place);
+        let words = places.map(|((_, key), (first, reason))| {
+            let words = if first == key {
+                reason.to_string()
+            } else {
+                let first = one_line(&String::from_utf8_lossy(&first.1));
+                format!("it follows {first:?}, and of that one: {reason}")
+            };
+            (key, words)
+        });
+        words.collect()
     }
 
     /// The files the answer comes from, after they were looked at once more: if one isn't what it was

@@ -1,7 +1,7 @@
 //! Files made by hand ([`super::made`]) and the ones in `fixtures/blender`, whole, damaged and made
 //! to do harm. None is given to a Blender here.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -193,6 +193,31 @@ fn only_names_get_into_a_copy_and_every_pointer_leads_somewhere() {
     }
 }
 
+/// Why each object that might be somewhere else is, by its name. This is for one file: what puts
+/// several together is in `core`.
+fn doubted(facts: &Facts) -> BTreeMap<String, &'static str> {
+    let mut found = facts.doubts.clone();
+    let mut at = 0;
+    while let Some((on, why)) = found.get(at).cloned() {
+        for lean in facts.leans.iter().filter(|lean| lean.on == on) {
+            if !found.iter().any(|(part, _)| *part == lean.what) {
+                found.push((lean.what.clone(), lean.why.unwrap_or(why)));
+            }
+        }
+        at += 1;
+    }
+    let places = found.into_iter().filter(|(p, _)| p.side == Side::Place);
+    places
+        .map(|(part, why)| (String::from_utf8(part.item.name).unwrap(), why))
+        .collect()
+}
+
+/// The names of the objects in a file that might be somewhere else.
+fn uncertain(folder: &Folder, made: &Made) -> Vec<String> {
+    let facts = folder.open(&made.file()).unwrap().facts().unwrap();
+    doubted(&facts).into_keys().collect()
+}
+
 /// An object with everything on it that makes Blender read, write or delete.
 fn harmful() -> Made {
     let mut made = Made::new();
@@ -231,6 +256,14 @@ fn locate(made: &mut Made, object: u64, target: u64) -> u64 {
     made.set(constraint, "data", To::Part(locate));
     made.list(object, "constraints", &[constraint]);
     constraint
+}
+
+/// Adds an object that hangs on another, as the number says.
+fn hang(made: &mut Made, name: &str, on: u64, how: i64) -> u64 {
+    let object = made.item("Object", name);
+    made.set(object, "parent", To::Part(on));
+    made.set(object, "partype", To::Number(how));
+    object
 }
 
 /// Has a formula move the object. Gives the driver's curve and the driver.
@@ -276,13 +309,10 @@ fn nothing_that_does_harm_is_in_a_copy() {
     // It is said of each what that means for its place.
     let facts = folder.open(&file).unwrap().facts().unwrap();
     assert!(facts.has_scripts);
-    let doubt = |name: &[u8]| {
-        let found = facts.objects.iter().find(|object| object.item.name == name);
-        found.unwrap().doubt
-    };
-    assert_eq!(doubt(b"Fluid"), None, "a modifier doesn't move it");
-    assert!(doubt(b"Cached").unwrap().contains("isn't read"));
-    assert!(doubt(b"Driven").unwrap().contains("script"));
+    let doubted = doubted(&facts);
+    assert!(!doubted.contains_key("Fluid"), "a modifier doesn't move it");
+    assert!(doubted["Cached"].contains("isn't read"));
+    assert!(doubted["Driven"].contains("script"));
 }
 
 #[test]
@@ -301,11 +331,22 @@ fn what_only_places_an_object_stays() {
     assert!(pointers.contains(&("bLocateLikeConstraint.tar".into(), target)));
 
     let facts = copy.facts().unwrap();
-    assert!(facts.objects.iter().all(|object| object.doubt.is_none()));
-    let found = facts.objects.iter().find(|o| o.item.name == b"Follower");
-    let on = &found.unwrap().follows;
-    assert!(on.iter().any(|on| on.name == b"Target"), "{on:?}");
+    assert!(doubted(&facts).is_empty(), "{:?}", facts.doubts);
+    let mut leans = facts.leans.iter();
+    assert!(leans.any(|lean| lean.what.item.name == b"Follower" && lean.on.item.name == b"Target"));
     assert!(!facts.has_scripts);
+}
+
+#[test]
+fn a_turn_kept_beside_the_others_stays() {
+    let mut made = Made::new();
+    let object = made.item("Object", "OBTurned");
+    let turn = [0.5f32, -0.5, 0.25, 0.625];
+    made.set(object, "dquat", To::Decimals(&turn));
+    let folder = Folder::new();
+    let clean = folder.clean(&made.file()).unwrap();
+    let turn = turn.map(f32::to_le_bytes).concat();
+    assert!(clean.windows(16).any(|part| part == turn));
 }
 
 /// Blender looks some numbers up without a check, so what isn't needed doesn't get in.
@@ -395,9 +436,7 @@ fn a_place_that_comes_from_what_isnt_kept_is_doubted() {
         made.set(variable, "targets.id", To::Part(on));
         made.set(variable, "targets.rna_path", To::Part(path));
         made.list(driver, "variables", &[variable]);
-        let facts = folder.open(&made.file()).unwrap().facts().unwrap();
-        let driven = facts.objects.iter().find(|o| o.item.name == b"Driven");
-        driven.unwrap().doubt.is_some()
+        !uncertain(&folder, &made).is_empty()
     };
     for (kind, on, path) in [
         (PATH, Some("Object"), "location.x"),
@@ -443,18 +482,215 @@ fn a_place_that_comes_from_what_isnt_kept_is_doubted() {
         made.list(armature, "targets", &[target]);
         made.set(constraint, "data", To::Part(armature));
         made.list(object, "constraints", &[constraint]);
-        let facts = folder.open(&made.file()).unwrap().facts().unwrap();
-        let carried = facts.objects.iter().find(|o| o.item.name == b"Carried");
-        carried.unwrap().doubt.is_some()
+        !uncertain(&folder, &made).is_empty()
     };
-    assert_eq!(
-        [(1, 0), (1, 2048)].map(|(n, flag)| on_a_bone(n, flag)),
-        [false; 2]
-    );
-    assert_eq!(
-        [(4, 0), (1, 1024)].map(|(n, flag)| on_a_bone(n, flag)),
-        [true; 2]
-    );
+    // An armature constraint always follows the bend, whether it is marked to or not.
+    let found = [(1, 0), (1, 1024), (4, 0), (4, 1024)].map(|(n, flag)| on_a_bone(n, flag));
+    assert_eq!(found, [false, false, true, true]);
+}
+
+#[test]
+fn what_hangs_on_a_final_shape_is_doubted() {
+    let folder = Folder::new();
+    let on = |kind: i64, how: i64, change: &dyn Fn(&mut Made, u64)| {
+        let mut made = Made::new();
+        let data = match kind {
+            1 => made.triangle("Data"),
+            2 => made.item("Curve", "CUData"),
+            _ => 0,
+        };
+        let object = made.item("Object", "OBOn");
+        made.set(object, "type", To::Number(kind));
+        made.set(object, "data", To::Part(data));
+        change(&mut made, object);
+        hang(&mut made, "OBHeld", object, how);
+        uncertain(&folder, &made).contains(&"Held".to_string())
+    };
+    let [mesh, curve, surface, lattice]: [i64; 4] = [1, 2, 3, 22];
+    let [object, point, three_points] = [0, 5, 6];
+    let nothing = |_: &mut Made, _| {};
+    let modified = |made: &mut Made, object| {
+        let modifier = made.part("DATA", "MirrorModifierData", 1);
+        made.list(object, "modifiers", &[modifier]);
+    };
+    // Blender counts one that an armature or a lattice deforms as its parent as modified too.
+    let deformed = |made: &mut Made, object| {
+        let by = made.item("Object", "OBDeforms");
+        made.set(object, "parent", To::Part(by));
+        made.set(object, "partype", To::Number(4));
+    };
+    for how in [point, three_points] {
+        assert!(!on(mesh, how, &nothing));
+        assert!(on(mesh, how, &modified) && on(mesh, how, &deformed));
+        assert!(on(surface, how, &nothing) && on(lattice, how, &nothing));
+    }
+    assert!(!on(mesh, object, &modified) && !on(mesh, object, &deformed));
+    assert!(!on(surface, object, &nothing) && !on(lattice, object, &nothing));
+    // A path takes what hangs on it along.
+    let path = |made: &mut Made, object: u64| {
+        let curve = made.item("Curve", "CUPath");
+        made.set(curve, "flag", To::Number(8));
+        made.set(object, "data", To::Part(curve));
+    };
+    assert!(!on(curve, object, &nothing) && on(curve, object, &path));
+}
+
+#[test]
+fn what_a_group_of_points_places_is_doubted() {
+    let folder = Folder::new();
+    for (kind, group, expected) in [(1, "", false), (1, "Group", true), (22, "Group", true)] {
+        let mut made = Made::new();
+        let target = made.item("Object", "OBTarget");
+        made.set(target, "type", To::Number(kind));
+        let object = made.item("Object", "OBFollower");
+        locate(&mut made, object, target);
+        made.set_all("bLocateLikeConstraint", "subtarget", To::Text(group));
+        let found = uncertain(&folder, &made).contains(&"Follower".to_string());
+        assert_eq!(found, expected, "{kind} {group:?}");
+    }
+}
+
+/// Adds an action with one curve on this path, and gives the action and the curve.
+fn action(made: &mut Made, path: &str) -> (u64, u64) {
+    let action = made.item("bAction", "ACMoves");
+    let curve = made.part("DATA", "FCurve", 1);
+    let path = made.bytes(&[path.as_bytes(), b"\0"].concat());
+    made.set(curve, "rna_path", To::Part(path));
+    let key = made.part("DATA", "BezTriple", 1);
+    made.set(curve, "bezt", To::Part(key));
+    made.set(curve, "totvert", To::Number(1));
+    made.list(action, "curves", &[curve]);
+    (action, curve)
+}
+
+#[test]
+fn an_animation_that_isnt_kept_whole_is_doubted() {
+    let folder = Folder::new();
+    // By itself, and through a constraint that plays it.
+    let moved = |path: &str, change: &dyn Fn(&mut Made, u64, u64)| {
+        let mut made = Made::new();
+        let (action, curve) = action(&mut made, path);
+        change(&mut made, action, curve);
+        let object = made.item("Object", "OBMoved");
+        let data = made.part("DATA", "AnimData", 1);
+        made.set(data, "action", To::Part(action));
+        made.set(object, "adt", To::Part(data));
+        let object = made.item("Object", "OBPlays");
+        let constraint = made.part("DATA", "bConstraint", 1);
+        made.set(constraint, "type", To::Number(12));
+        let plays = made.part("DATA", "bActionConstraint", 1);
+        made.set(plays, "act", To::Part(action));
+        made.set(constraint, "data", To::Part(plays));
+        made.list(object, "constraints", &[constraint]);
+        let clean = folder.clean(&made.file()).unwrap();
+        let copy = folder.open(&clean).unwrap();
+        let flags = copy.dna.structs[copy.dna.find("FCurve").unwrap()]
+            .fields
+            .iter();
+        let flag = flags.into_iter().find(|f| f.name == "flag").unwrap().offset;
+        let mut curves = copy.blocks.iter();
+        let curve = curves.find(|b| Some(b.structure) == copy.dna.find("FCurve"));
+        let is_off = curve.is_some_and(|b| copy.load_of(b).unwrap()[flag] & 16 != 0);
+        (uncertain(&folder, &made), is_off)
+    };
+    let nothing = |_: &mut Made, _, _| {};
+    let both = || vec!["Moved".to_string(), "Plays".to_string()];
+    assert_eq!(moved("location", &nothing), (vec![], false));
+    let change = |of: &'static str, kind: i64| {
+        move |made: &mut Made, _, curve| {
+            let modifier = made.part("DATA", "FModifier", 1);
+            made.set(modifier, "type", To::Number(kind));
+            let data = made.part("DATA", of, 1);
+            made.set(modifier, "data", To::Part(data));
+            made.list(curve, "modifiers", &[modifier]);
+        }
+    };
+    assert_eq!(moved("location", &change("FMod_Generator", 1)).0, both());
+    // Of these there are only a few that the animation may set, so what sets one is off in the copy.
+    assert_eq!(moved("rotation_mode", &nothing), (both(), true));
+    assert_eq!(moved("color", &nothing), (vec![], true));
+    let off = |made: &mut Made, _, curve| made.set(curve, "flag", To::Number(16));
+    assert_eq!(moved("location", &off), (vec![], true));
+    let group_off = |made: &mut Made, action, curve| {
+        let group = made.part("DATA", "bActionGroup", 1);
+        made.set(group, "flag", To::Number(16));
+        made.list(action, "groups", &[group]);
+        made.set(curve, "grp", To::Part(group));
+    };
+    assert_eq!(moved("location", &group_off), (both(), true));
+}
+
+/// Blenders before 5 gave each new driver such a formula.
+#[test]
+fn a_formula_that_changes_nothing_isnt_doubted() {
+    let folder = Folder::new();
+    let with = |numbers: [f32; 2], flag: i64| {
+        let mut made = Made::new();
+        let object = made.item("Object", "OBDriven");
+        let (curve, _) = drive(&mut made, object, "2");
+        let modifier = made.part("DATA", "FModifier", 1);
+        made.set(modifier, "type", To::Number(1));
+        let formula = made.part("DATA", "FMod_Generator", 1);
+        let numbers = made.bytes(&numbers.map(f32::to_le_bytes).concat());
+        made.set(formula, "coefficients", To::Part(numbers));
+        made.set(formula, "arraysize", To::Number(2));
+        made.set(formula, "poly_order", To::Number(1));
+        made.set(formula, "flag", To::Number(flag));
+        made.set(modifier, "data", To::Part(formula));
+        made.list(curve, "modifiers", &[modifier]);
+        !uncertain(&folder, &made).is_empty()
+    };
+    assert!(!with([0.0, 1.0], 0));
+    assert!(with([0.5, 1.0], 0) && with([0.0, 2.0], 0) && with([0.0, 1.0], 1));
+}
+
+#[test]
+fn what_nla_tracks_move_is_doubted_unless_they_are_off() {
+    const MUTED: i64 = 4;
+    const SOLO: i64 = 8;
+    const HAS_SOLO: i64 = 1;
+    const IN_A_STRIP: i64 = 4;
+    let folder = Folder::new();
+    for (track, all, expected) in [
+        (0, 0, true),
+        (MUTED, 0, false),
+        (MUTED | SOLO, HAS_SOLO, true),
+        (MUTED, IN_A_STRIP, true),
+    ] {
+        let mut made = Made::new();
+        let object = made.item("Object", "OBMixed");
+        let data = made.part("DATA", "AnimData", 1);
+        made.set(data, "flag", To::Number(all));
+        let one = made.part("DATA", "NlaTrack", 1);
+        made.set(one, "flag", To::Number(track));
+        made.list(data, "nla_tracks", &[one]);
+        made.set(object, "adt", To::Part(data));
+        let found = !uncertain(&folder, &made).is_empty();
+        assert_eq!(found, expected, "{track} {all}");
+    }
+}
+
+/// A rig whose bones are uncertain says nothing of what only follows the rig itself.
+#[test]
+fn bones_are_doubted_apart_from_their_rig() {
+    let folder = Folder::new();
+    let mut made = Made::new();
+    let bones = made.item("bArmature", "ARBones");
+    let rig = made.item("Object", "OBRig");
+    made.set(rig, "type", To::Number(25));
+    made.set(rig, "data", To::Part(bones));
+    let pose = made.part("DATA", "bPose", 1);
+    made.set(pose, "iksolver", To::Number(1));
+    made.set(rig, "pose", To::Part(pose));
+    for (name, how) in [("OBOnRig", 0), ("OBDeformed", 4), ("OBOnBone", 7)] {
+        hang(&mut made, name, rig, how);
+    }
+    for (name, part) in [("OBByRig", ""), ("OBByBone", "Bone")] {
+        let object = made.item("Object", name);
+        locate(&mut made, object, rig);
+        made.set_last("bLocateLikeConstraint", "subtarget", To::Text(part));
+    }
+    assert_eq!(uncertain(&folder, &made), ["ByBone", "OnBone"]);
 }
 
 #[test]
@@ -510,7 +746,7 @@ fn a_file_whose_parts_dont_fit_is_refused() {
         let at = made.bytes(&bytes);
         made.set(mesh, "poly_offset_indices", To::Part(at));
     };
-    let cases: [(&str, Change<'_>); 23] = [
+    let cases: [(&str, Change<'_>); 25] = [
         (
             "a scene whose own collection is something else",
             &|made, _, _| {
@@ -537,6 +773,23 @@ fn a_file_whose_parts_dont_fit_is_refused() {
             made.list(upper, "childbase", &[lower]);
             made.set(lower, "parent", To::Part(upper));
             made.set(upper, "parent", To::Part(lower));
+        }),
+        ("a change to a curve that isn't kept", &|made, _, _| {
+            let object = made.item("Object", "OBDriven");
+            let (curve, _) = drive(made, object, "1");
+            let other = made.part("DATA", "FCurve", 1);
+            let modifier = made.part("DATA", "FModifier", 1);
+            made.set(modifier, "type", To::Number(4));
+            let cycles = made.part("DATA", "FMod_Cycles", 1);
+            made.set(modifier, "data", To::Part(cycles));
+            made.set(modifier, "curve", To::Part(other));
+            made.list(curve, "modifiers", &[modifier]);
+        }),
+        ("a bone in one that isn't its parent", &|made, _, _| {
+            let bones = made.item("bArmature", "ARBones");
+            let [upper, lower] = [1, 2].map(|_| made.part("DATA", "Bone", 1));
+            made.list(bones, "bonebase", &[upper]);
+            made.list(upper, "childbase", &[lower]);
         }),
         (
             "a way to hang on a parent that there isn't",
@@ -696,6 +949,9 @@ fn a_first_line_says_which_blender_can_read_it() {
         folder.open(&file).err()
     };
     assert!(with(b"BLENDER17-01v0502").is_none());
+    // It is read, although what comes after this line isn't as it was then.
+    let oldest = with(b"BLENDER-v280");
+    assert!(matches!(oldest, Some(BlendError::Damaged(_))), "{oldest:?}");
     for start in [
         &b"BLENDER17-01v0503"[..],
         b"BLENDER17-02v0600",
@@ -707,7 +963,11 @@ fn a_first_line_says_which_blender_can_read_it() {
         panic!("it is newer");
     };
     assert_eq!(version, "7.10");
-    for (start, advice) in [(b"BLENDER-V249", "big-endian"), (b"BLENDER_v249", "32-bit")] {
+    for (start, advice) in [
+        (b"BLENDER-V280", "big-endian"),
+        (b"BLENDER_v280", "32-bit"),
+        (b"BLENDER-v279", "before 2.80"),
+    ] {
         let found = with(start);
         let Some(BlendError::Unsupported(what)) = found else {
             panic!("{found:?}");
@@ -796,6 +1056,138 @@ fn libraries_are_named_and_only_the_given_paths_are_in_a_copy() {
         refusal(&folder, &made),
         Some(BlendError::Damaged(_))
     ));
+}
+
+/// Shade Auto Smooth packs what it needs from a file that ships with Blender this way, and so does
+/// the asset browser.
+#[test]
+fn what_is_packed_thing_by_thing_is_in_a_copy_as_such() {
+    let folder = Folder::new();
+    let digest = [7u8; 16];
+    // A mesh and the object that has it, of a library that is in the file, with the same digest.
+    let with = |parent: bool, change: &dyn Fn(&mut Made, u64)| {
+        let mut made = Made::new();
+        let library = made.library("/PLANTED/essentials.blend");
+        let inside = made.library("/PLANTED/essentials.blend");
+        if parent {
+            made.set(inside, "archive_parent_library", To::Part(library));
+            made.set(inside, "flag", To::Number(1));
+        }
+        let mesh = made.triangle("Packed");
+        let object = made.item("Object", "OBPacked");
+        made.set(object, "type", To::Number(1));
+        made.set(object, "data", To::Part(mesh));
+        for packed in [mesh, object] {
+            made.set(packed, "id.lib", To::Part(inside));
+            made.set(packed, "id.flag", To::Number(0x8000));
+            made.set(packed, "id.deep_hash", To::Bytes(&digest));
+        }
+        change(&mut made, inside);
+        made
+    };
+    let made = with(true, &|_, _| {});
+    let blend = folder.open(&made.file()).unwrap();
+    // Nothing of either is anywhere else, so neither file is looked for.
+    assert!(blend.libraries().unwrap().iter().all(|l| l.is_inside));
+    let object = &blend.facts().unwrap().objects[0].item;
+    assert_eq!(
+        (object.library, &object.name[..]),
+        (Some(1), &b"Packed"[..])
+    );
+
+    let clean = folder.clean(&made.file()).unwrap();
+    assert!(!contains(&clean, "PLANTED"));
+    let copy = folder.open(&clean).unwrap();
+    let mut digests = BTreeSet::new();
+    for item in copy.items.iter().filter(|item| !item.is_library()) {
+        let bytes = copy.load(item.block).unwrap();
+        let view = copy.view(&copy.blocks[item.block], &bytes).unwrap();
+        if item.library.is_some() {
+            assert_eq!(view.id().unwrap().int("flag"), Some(-0x8000));
+            digests.insert(view.id().unwrap().text("deep_hash").to_vec());
+        }
+    }
+    // Blender would take two with the same one for one thing.
+    let own = |code: &[u8; 2]| [&code[..], &digest[2..]].concat();
+    assert_eq!(digests, BTreeSet::from([own(b"ME"), own(b"OB")]));
+
+    let twice = with(true, &|made, inside| {
+        let other = made.item("Object", "OBOther");
+        made.set(other, "id.lib", To::Part(inside));
+        made.set(other, "id.deep_hash", To::Bytes(&digest));
+    });
+    for (what, made) in [("twice", twice), ("elsewhere", with(false, &|_, _| {}))] {
+        let found = refusal(&folder, &made);
+        assert!(
+            matches!(found, Some(BlendError::Damaged(_))),
+            "{what}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn all_modifiers_of_an_object_are_named_in_their_order() {
+    let mut made = Made::new();
+    let object = made.item("Object", "OBModified");
+    // Of one kind the struct is only what all have, and of the others it is inside theirs.
+    let modifiers = [
+        ("MirrorModifierData", "modifier.type", 5),
+        ("ModifierData", "type", 1),
+        ("FluidModifierData", "modifier.type", 57),
+    ]
+    .map(|(of, field, kind)| {
+        let one = made.part("DATA", of, 1);
+        made.set(one, field, To::Number(kind));
+        one
+    });
+    made.list(object, "modifiers", &modifiers);
+    let folder = Folder::new();
+    let facts = folder.open(&made.file()).unwrap().facts().unwrap();
+    assert_eq!(facts.objects[0].modifiers, [5, 1, 57]);
+}
+
+#[test]
+fn a_material_with_its_nodes_off_is_described_without_them() {
+    let folder = Folder::new();
+    for (header, use_nodes, nodes, color) in [
+        (b"BLENDER17-01v0405", 1, 1, None),
+        (b"BLENDER17-01v0405", 0, 0, Some(vec![0.0, 1.0, 0.0, 1.0])),
+        // Since Blender 5 they can't be off, whatever the file says.
+        (b"BLENDER17-01v0502", 0, 1, None),
+    ] {
+        let mut made = Made::new();
+        made.header = header.to_vec();
+        let material = made.picture_material("Shown", &["//a.png"]);
+        made.set(material, "use_nodes", To::Number(use_nodes));
+        made.set(material, "g", To::Decimals(&[1.0]));
+        made.set(material, "roughness", To::Decimals(&[f32::NAN]));
+        let facts = folder.open(&made.file()).unwrap().facts().unwrap();
+        let found = &facts.materials[0];
+        assert_eq!(found.nodes.len(), nodes);
+        assert_eq!(found.tree.images.len(), nodes);
+        assert_eq!((&found.base_color, found.roughness), (&color, None));
+    }
+}
+
+#[test]
+fn a_picture_in_two_files_says_which() {
+    let mut made = Made::new();
+    made.picture_material("Shown", &["//a.png"]);
+    made.set_all("Image", "flag", To::Number(1 << 14));
+    let folder = Folder::new();
+    for (format, expected) in [(0, &["//a_L.png", "//a_R.png"][..]), (1, &[])] {
+        let image = made.item("Image", "IMTwo");
+        made.set(image, "flag", To::Number(1 << 14));
+        made.set(image, "views_format", To::Number(format));
+        let views = ["//a_L.png", "//a_R.png"].map(|path| {
+            let view = made.part("DATA", "ImageView", 1);
+            made.set(view, "filepath", To::Text(path));
+            view
+        });
+        made.list(image, "views", &views);
+        let facts = folder.open(&made.file()).unwrap().facts().unwrap();
+        assert_eq!(facts.images.last().unwrap().views, expected);
+    }
 }
 
 #[test]

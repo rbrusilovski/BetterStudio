@@ -4,7 +4,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::dna::View;
+use super::dna::{View, up_to_end};
+use super::paths::{self, Leads};
 use super::{Blend, BlendError, Item, Result, clean};
 
 /// What is in a file besides what its clean copy holds.
@@ -24,6 +25,55 @@ pub struct Facts {
     /// The node groups that materials can use.
     pub groups: Vec<(ItemRef, TreeFacts)>,
     pub images: Vec<ImageFacts>,
+    /// What may be another way in Blender than in the copy, and why. What only leans on it isn't here.
+    pub doubts: Vec<(Part, &'static str)>,
+    pub leans: Vec<Lean>,
+}
+
+/// A side of something that can decide where an object is.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Part {
+    pub side: Side,
+    pub item: ItemRef,
+}
+
+/// The sides, each of one kind of thing. What decides is the first two of an object. The others are
+/// there because the thing can be in another file, where only that file says how it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Side {
+    /// Where an object is.
+    Place,
+    /// Where an object's bones are.
+    Bones,
+    /// An object's points, if it is of a kind that a constraint can follow by them.
+    Points,
+    /// An object's points, if they are elsewhere in the end than its mesh has them, or not kept.
+    Shape,
+    /// The same for a mesh that has other shapes.
+    MeshShape,
+    /// An object as a path that carries others along.
+    Path,
+    /// The same for a curve.
+    CurvePath,
+    /// An object's bones, if one can bend.
+    Bend,
+    /// The same for an armature.
+    ArmatureBend,
+    /// An armature's own settings.
+    Armature,
+    /// How an action moves an object.
+    Moves,
+    /// How it moves an object's bones.
+    MovesBones,
+}
+
+/// That a doubt about `on` is one about `what`.
+#[derive(Debug, Clone)]
+pub struct Lean {
+    pub what: Part,
+    pub on: Part,
+    /// Why, in its own words. `None` if it only follows it, and what is wrong with that is why.
+    pub why: Option<&'static str>,
 }
 
 /// Something in a file, or in a library of it.
@@ -44,10 +94,6 @@ pub struct ObjectFacts {
     /// Whether it was changed here after it was linked. The changes are in the copy; a later change
     /// to the library isn't.
     pub is_override: bool,
-    /// Why its place in the copy may not be its place in Blender.
-    pub doubt: Option<&'static str>,
-    /// The objects its place depends on. A doubt about one of them is one about it.
-    pub follows: Vec<ItemRef>,
 }
 
 /// A material's own nodes.
@@ -83,6 +129,10 @@ pub struct ImageFacts {
     pub has_file: bool,
     /// The numbers of its tiles, if it has any.
     pub tiles: Option<Vec<i64>>,
+    /// Whether the path is that of one picture in a row, of which any may be shown.
+    pub is_sequence: bool,
+    /// The files its views are in, if each has one of its own, as Blender found them last.
+    pub views: Vec<String>,
 }
 
 /// The nodes that show a picture, and the other one that isn't a pattern although it is called a
@@ -90,9 +140,14 @@ pub struct ImageFacts {
 const PICTURES: [&str; 2] = ["ShaderNodeTexImage", "ShaderNodeTexEnvironment"];
 const COORDINATES: &str = "ShaderNodeTexCoord";
 
+/// Blender's numbers for the kinds of object that matter here, besides those that are kept.
 const CURVE: i64 = 2;
-/// How an object can hang on another: `PARVERT1` and `PARVERT3`.
+const SURFACE: i64 = 3;
+const LATTICE: i64 = 22;
+/// How an object can hang on another: `PARSKEL`, `PARVERT1` and `PARVERT3`, and `PARBONE`.
+const BY_SHAPE: i64 = 4;
 const ON_POINTS: [i64; 2] = [5, 6];
+const ON_BONE: i64 = 7;
 
 type Belongings = HashMap<u64, usize>;
 
@@ -132,7 +187,26 @@ impl Blend<'_> {
         for item in self.items.iter().filter(|item| !item.linked) {
             match &item.code {
                 b"SC" => facts.scenes += usize::from(item.library.is_none()),
-                b"OB" => facts.objects.push(self.object(item, &refer)?),
+                b"OB" => {
+                    let object = self.object(item, &refer, &mut facts)?;
+                    facts.objects.push(object);
+                }
+                b"ME" => {
+                    let bytes = self.load(item.block)?;
+                    if self.view(&self.blocks[item.block], &bytes)?.pointer("key") != 0 {
+                        facts.doubt(Side::MeshShape, refer(item), RESHAPED);
+                    }
+                }
+                b"CU" => {
+                    let bytes = self.load(item.block)?;
+                    let curve = self.view(&self.blocks[item.block], &bytes)?;
+                    let is_path = curve.int("flag").unwrap_or(0) & IS_PATH != 0;
+                    if is_path || curve.pointer("adt") != 0 {
+                        facts.doubt(Side::CurvePath, refer(item), CARRIED);
+                    }
+                }
+                b"AR" => self.armature(item, refer(item), &mut facts)?,
+                b"AC" => self.action(item, &refer(item), &mut facts)?,
                 b"MA" => facts.materials.push(self.material(item, &refer)?),
                 b"IM" => facts.images.push(self.image(item, refer(item))?),
                 b"NT" => {
@@ -168,7 +242,9 @@ impl Blend<'_> {
             }
             let bytes = self.load(at)?;
             let address = next;
-            next = self.view(&self.blocks[at], &bytes)?.pointer("next");
+            let view = self.view(&self.blocks[at], &bytes)?;
+            // Each kind of modifier has a struct of its own, which starts with what they share.
+            next = view.inner("modifier").unwrap_or(view).pointer("next");
             found.push((address, self.blocks[at].structure, bytes));
         }
         Ok(found)
@@ -185,6 +261,19 @@ impl Blend<'_> {
         };
         let bytes = self.load(item.block)?;
         let material = self.view(&self.blocks[item.block], &bytes)?;
+        // Since Blender 5 they are always on.
+        if self.saved_by < (5, 0) && material.int("use_nodes") == Some(0) {
+            let one = |name| {
+                let number = material.floats(name).first().copied();
+                number.filter(|number| number.is_finite())
+            };
+            if let [Some(red), Some(green), Some(blue)] = ["r", "g", "b"].map(one) {
+                found.base_color = Some(vec![red, green, blue, 1.0]);
+            }
+            found.metallic = one("metallic");
+            found.roughness = one("roughness");
+            return Ok(found);
+        }
         let mine = self.belongings(item)?;
         // It is stored inside the material.
         let Some(&at) = mine.get(&material.pointer("nodetree")) else {
@@ -268,239 +357,168 @@ impl Blend<'_> {
         } else {
             None
         };
+        let mut views = Vec::new();
+        let is_apart = image.int("flag").unwrap_or(0) & HAS_VIEWS != 0
+            && image.int("views_format") == Some(EACH_ITS_OWN);
+        if is_apart {
+            for (_, structure, bytes) in self.all(&self.belongings(item)?, image.first("views"))? {
+                let view = self.see(structure, &bytes)?;
+                views.push(String::from_utf8_lossy(view.text("filepath")).into_owned());
+            }
+        }
+        views.retain(|path| !path.is_empty());
         Ok(ImageFacts {
             item: named,
             filepath: String::from_utf8_lossy(image.text("name")).into_owned(),
             is_packed: image.pointer("packedfile") != 0 || image.first("packedfiles") != 0,
             has_file: source != GENERATED && source != VIEWER,
             tiles,
+            is_sequence: source == SEQUENCE,
+            views,
         })
     }
 
-    fn object(&self, item: &Item, refer: &dyn Fn(&Item) -> ItemRef) -> Result<ObjectFacts> {
+    fn object(
+        &self,
+        item: &Item,
+        refer: &dyn Fn(&Item) -> ItemRef,
+        facts: &mut Facts,
+    ) -> Result<ObjectFacts> {
         let bytes = self.load(item.block)?;
         let object = self.view(&self.blocks[item.block], &bytes)?;
         let mine = self.belongings(item)?;
         let mut modifiers = Vec::new();
         for (_, structure, bytes) in self.all(&mine, object.first("modifiers"))? {
-            // Each kind has a struct of its own, which starts with what they share.
             let modifier = self.see(structure, &bytes)?;
             let modifier = modifier.inner("modifier").unwrap_or(modifier);
             modifiers.extend(modifier.int("type"));
         }
-        let mut place = Place::default();
-        self.parent(&object, &mut place)?;
-        self.moves(item, &mine, &mut place)?;
-        let mut follows: Vec<ItemRef> = Vec::new();
-        for address in &place.follows {
-            follows.extend(self.at(*address).filter(|on| on.code == *b"OB").map(refer));
-        }
+        let kind = object.int("type").unwrap_or(0);
+        let mut place = Place {
+            blend: self,
+            mine: &mine,
+            of: refer(item),
+            refer,
+            facts,
+        };
+        place.shape(&object, kind, modifiers.is_empty());
+        place.parent(&object);
+        place.moves(&object)?;
         Ok(ObjectFacts {
             item: refer(item),
-            kind: object.int("type").unwrap_or(0),
+            kind,
             modifiers,
             is_override: object.id()?.pointer("override_library") != 0,
-            doubt: place.doubt,
-            follows,
         })
     }
 
-    /// What an object's parent has to do with its place.
-    fn parent(&self, object: &View<'_>, place: &mut Place) -> Result<()> {
-        let address = object.pointer("parent");
-        let Some(parent) = self.at(address) else {
-            return Ok(());
-        };
-        place.follows.push(address);
-        let on_points = ON_POINTS.contains(&(object.int("partype").unwrap_or(0) & 0xf));
-        if parent.linked {
-            if on_points {
-                place.doubt("it hangs on a point of a linked object");
-            }
-            return Ok(());
+    fn armature(&self, item: &Item, named: ItemRef, facts: &mut Facts) -> Result<()> {
+        let bytes = self.load(item.block)?;
+        let armature = self.view(&self.blocks[item.block], &bytes)?;
+        if armature.pointer("adt") != 0 {
+            facts.doubt(Side::Armature, named.clone(), SET_BY_ANIMATION);
         }
-        let bytes = self.load(parent.block)?;
-        let parent = self.view(&self.blocks[parent.block], &bytes)?;
-        if parent.int("type") == Some(CURVE) {
-            place.doubt("it hangs on a curve, which can carry it along");
-        }
-        let changes_shape = parent.first("modifiers") != 0
-            || match self.at(parent.pointer("data")) {
-                Some(mesh) if !mesh.linked => {
-                    let bytes = self.load(mesh.block)?;
-                    self.view(&self.blocks[mesh.block], &bytes)?.pointer("key") != 0
-                }
-                _ => true,
-            };
-        if on_points && changes_shape {
-            place.doubt("it hangs on a point of an object whose shape is changed afterwards");
-        }
-        Ok(())
-    }
-
-    /// What else moves an object, by looking through everything that belongs to it.
-    fn moves(&self, item: &Item, mine: &Belongings, place: &mut Place) -> Result<()> {
-        for at in item.block + 1..item.end {
-            let block = &self.blocks[at];
-            let Some(structure) = self.dna.structs.get(block.structure) else {
-                continue;
-            };
-            let name = structure.name.as_str();
-            let is_constraint = name.starts_with('b') && name.ends_with("Constraint");
-            let looks = [
-                "AnimData",
-                "bPose",
-                "RigidBodyOb",
-                "FCurve",
-                "FModifier",
-                "bConstraintTarget",
-            ];
-            if !is_constraint && !looks.contains(&name) {
-                continue;
-            }
-            let bytes = self.load(at)?;
-            let view = self.view(block, &bytes)?;
-            let kind = view.int("type").unwrap_or(-1);
-            match name {
-                "RigidBodyOb" if kind == 0 => place.doubt("a physics simulation moves it"),
-                "bPose" if view.int("iksolver").unwrap_or(0) != 0 => {
-                    place.doubt("its bones are placed by the iTaSC solver");
-                }
-                "bConstraint" => {
-                    if clean::constraint(kind).is_none() {
-                        place.doubt("one of its constraints depends on something that isn't read");
-                    }
-                    if view.int("flag").unwrap_or(0) & ALONG_BEND != 0 {
-                        place.doubt(BENDS);
-                    }
-                    place.follows.push(view.pointer("space_object"));
-                }
-                "FModifier" if clean::curve_modifier(kind).is_none() => {
-                    place.doubt(CURVES);
-                }
-                "FCurve" => self.driver(mine, &view, place)?,
-                "AnimData" => {
-                    for (_, structure, bytes) in self.all(mine, view.first("nla_tracks"))? {
-                        // Actions that are only put aside are in muted ones.
-                        if self.see(structure, &bytes)?.int("flag").unwrap_or(0) & MUTED == 0 {
-                            place.doubt("its animation is mixed from NLA tracks");
-                        }
-                    }
-                    self.action(view.pointer("action"), place)?;
-                }
-                _ => {
-                    for field in ["tar", "poletar"] {
-                        let on = view.pointer(field);
-                        place.follows.push(on);
-                        if !view.text("subtarget").is_empty() && self.is_shape(on)? {
-                            place.doubt("one of its constraints follows some points of an object");
-                        }
-                    }
-                    if name == "bConstraintTarget" && self.bends(view.pointer("tar"))? {
-                        place.doubt(BENDS);
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn action(&self, address: u64, place: &mut Place) -> Result<()> {
-        let Some(action) = self.at(address).filter(|action| !action.linked) else {
-            return Ok(());
-        };
-        let modifier = self.dna.find("FModifier");
-        for block in &self.blocks[action.block + 1..action.end] {
-            if Some(block.structure) == modifier {
-                let bytes = self.load_of(block)?;
-                let kind = self.view(block, &bytes)?.int("type").unwrap_or(-1);
-                if clean::curve_modifier(kind).is_none() {
-                    place.doubt(CURVES);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Whether an object is of a kind that has points: anything but an armature or an empty one.
-    fn is_shape(&self, address: u64) -> Result<bool> {
-        let Some(object) = self.at(address) else {
-            return Ok(false);
-        };
-        if object.linked {
-            return Ok(false);
-        }
-        let bytes = self.load(object.block)?;
-        let kind = self.view(&self.blocks[object.block], &bytes)?.int("type");
-        Ok(kind != Some(clean::ARMATURE) && kind != Some(0))
-    }
-
-    /// Whether an object is an armature with a bone that can bend.
-    fn bends(&self, address: u64) -> Result<bool> {
-        let Some(object) = self.at(address).filter(|object| !object.linked) else {
-            return Ok(false);
-        };
-        let bytes = self.load(object.block)?;
-        let data = self
-            .view(&self.blocks[object.block], &bytes)?
-            .pointer("data");
-        let Some(data) = self.at(data).filter(|data| data.code == *b"AR") else {
-            return Ok(false);
-        };
         let bone = self.dna.find("Bone");
-        for block in &self.blocks[data.block + 1..data.end] {
+        for block in &self.blocks[item.block + 1..item.end] {
             if Some(block.structure) == bone {
                 let bytes = self.load_of(block)?;
                 if self.view(block, &bytes)?.int("segments").unwrap_or(1) > 1 {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
-    }
-
-    /// What a driver works its value out from.
-    fn driver(&self, mine: &Belongings, curve: &View<'_>, place: &mut Place) -> Result<()> {
-        let Some(&driver) = mine.get(&curve.pointer("driver")) else {
-            return Ok(());
-        };
-        let path = match mine.get(&curve.pointer("rna_path")) {
-            Some(&at) => self.load(at)?,
-            None => Vec::new(),
-        };
-        // These don't move an object.
-        let aside: [&[u8]; 5] = [b"modifiers[", b"hide_", b"[", b"color", b"material_slots["];
-        if aside.iter().any(|start| path.starts_with(start)) {
-            return Ok(());
-        }
-        let bytes = self.load(driver)?;
-        let driver = self.view(&self.blocks[driver], &bytes)?;
-        if is_script(&driver) {
-            place.doubt("a script moves it, which isn't run");
-        }
-        for (_, structure, bytes) in self.all(mine, driver.first("variables"))? {
-            let variable = self.see(structure, &bytes)?;
-            let used = usize::try_from(variable.int("num_targets").unwrap_or(0)).unwrap_or(0);
-            for target in variable.inners("targets").into_iter().take(used) {
-                let on = target.pointer("id");
-                place.follows.push(on);
-                let path = match mine.get(&target.pointer("rna_path")) {
-                    Some(&at) => self.load(at)?,
-                    None => Vec::new(),
-                };
-                let is_kept = match (variable.int("type"), self.at(on)) {
-                    (Some(FROM_CONTEXT), _) => is_frame(&path),
-                    (_, None) => on == 0,
-                    (Some(FROM_PATH), Some(on)) if on.code == *b"SC" => is_frame(&path),
-                    (Some(FROM_PATH), Some(on)) => on.code == *b"OB" && is_place(&path),
-                    (_, Some(on)) => on.code == *b"OB",
-                };
-                if !is_kept {
-                    place.doubt("a driver moves it by something that isn't read");
+                    facts.doubt(Side::ArmatureBend, named, BENDS);
+                    break;
                 }
             }
         }
         Ok(())
+    }
+
+    fn action(&self, item: &Item, named: &ItemRef, facts: &mut Facts) -> Result<()> {
+        let mine = self.belongings(item)?;
+        let curve = self.dna.find("FCurve");
+        for block in &self.blocks[item.block + 1..item.end] {
+            if Some(block.structure) != curve {
+                continue;
+            }
+            let bytes = self.load_of(block)?;
+            let curve = self.view(block, &bytes)?;
+            if let Some((is_bone, why)) = self.curve(&mine, &curve)? {
+                let side = if is_bone {
+                    Side::MovesBones
+                } else {
+                    Side::Moves
+                };
+                facts.doubt(side, named.clone(), why);
+            }
+        }
+        Ok(())
+    }
+
+    /// Why an animation curve does something else in the copy than in Blender, if it does, and
+    /// whether that is to bones.
+    fn curve(&self, mine: &Belongings, curve: &View<'_>) -> Result<Option<(bool, &'static str)>> {
+        if clean::is_off(curve) {
+            return Ok(None);
+        }
+        let is_bone = match paths::leads(&self.path(mine, curve)?) {
+            Leads::Elsewhere => return Ok(None),
+            Leads::ToSetting(is_bone) => return Ok(Some((is_bone, SET_BY_ANIMATION))),
+            Leads::ToPlace(is_bone) => is_bone,
+        };
+        // It is off in the copy too. But a constraint that plays the action goes by it in Blender.
+        if clean::is_group_off(self, mine, curve)? {
+            return Ok(Some((is_bone, CURVES)));
+        }
+        let modifiers = self.all(mine, curve.first("modifiers"))?;
+        if let [(_, structure, bytes)] = &modifiers[..]
+            && self.is_as_driven(mine, curve, &self.see(*structure, bytes)?)?
+        {
+            return Ok(None);
+        }
+        for (_, structure, bytes) in modifiers {
+            let kind = self.see(structure, &bytes)?.int("type").unwrap_or(-1);
+            if clean::curve_modifier(kind).is_none() {
+                return Ok(Some((is_bone, CURVES)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Whether the change to a driver's curve is the one that older Blenders gave each new driver:
+    /// a formula that gives back what the driver says.
+    fn is_as_driven(
+        &self,
+        mine: &Belongings,
+        curve: &View<'_>,
+        modifier: &View<'_>,
+    ) -> Result<bool> {
+        if curve.pointer("driver") == 0
+            || curve.int("totvert") != Some(0)
+            || modifier.int("type") != Some(GENERATOR)
+        {
+            return Ok(false);
+        }
+        let Some(&at) = mine.get(&modifier.pointer("data")) else {
+            return Ok(false);
+        };
+        let bytes = self.load(at)?;
+        let formula = self.view(&self.blocks[at], &bytes)?;
+        let is_line = ["mode", "flag", "poly_order", "arraysize"].map(|name| formula.int(name))
+            == [Some(0), Some(0), Some(1), Some(2)];
+        let Some(&numbers) = mine.get(&formula.pointer("coefficients")) else {
+            return Ok(false);
+        };
+        let numbers = self.load(numbers)?;
+        let same = [0_f32.to_le_bytes(), 1_f32.to_le_bytes()].concat();
+        Ok(is_line && numbers.starts_with(&same))
+    }
+
+    /// The path from its owner that something has, without its end mark.
+    pub(super) fn path(&self, mine: &Belongings, of: &View<'_>) -> Result<Vec<u8>> {
+        let Some(&at) = mine.get(&of.pointer("rna_path")) else {
+            return Ok(Vec::new());
+        };
+        let mut path = self.load(at)?;
+        path.truncate(up_to_end(&path).len());
+        Ok(path)
     }
 
     fn see<'a>(&'a self, structure: usize, bytes: &'a [u8]) -> Result<View<'a>> {
@@ -515,24 +533,6 @@ fn is_script(driver: &View<'_>) -> bool {
     driver.int("type") == Some(SCRIPTED) && !clean::is_formula(driver.text("expression"))
 }
 
-/// Whether a path from a scene leads to its frame, the only thing in it that a copy has.
-fn is_frame(path: &[u8]) -> bool {
-    path.starts_with(b"frame_current") || path.starts_with(b"frame_float")
-}
-
-/// Whether a path from an object leads to its place or to that of one of its bones.
-fn is_place(path: &[u8]) -> bool {
-    let path = match path.strip_prefix(b"pose.bones[") {
-        Some(rest) => {
-            let end = rest.windows(3).position(|three| three == b"\"].");
-            end.map_or(&[][..], |end| &rest[end + 3..])
-        }
-        None => path,
-    };
-    let places: [&[u8]; 5] = [b"location", b"rotation_", b"scale", b"delta_", b"matrix"];
-    places.iter().any(|start| path.starts_with(start))
-}
-
 /// Blender's numbers for a driver's variables that read something by its path: from what they name,
 /// or from the scene that is shown (`DVAR_TYPE_SINGLE_PROP` and `DVAR_TYPE_CONTEXT_PROP`).
 const FROM_PATH: i64 = 0;
@@ -541,30 +541,289 @@ const FROM_CONTEXT: i64 = 4;
 const ALONG_BEND: i64 = 1 << 10;
 /// Blender's number for a driver with an expression (`DRIVER_TYPE_PYTHON`).
 const SCRIPTED: i64 = 1;
+/// Blender's number for a change to a curve that is a formula (`FMODIFIER_TYPE_GENERATOR`).
+const GENERATOR: i64 = 1;
 /// Blender's mark on an NLA track that is switched off (`NLATRACK_MUTED`).
 const MUTED: i64 = 4;
 /// Blender's mark on a text that is to run when its file is opened (`TXT_ISSCRIPT`).
 const RUNS_ON_OPENING: i64 = 16;
 
+/// Blender's mark on an NLA track that plays alone (`NLATRACK_SOLO`), and those on an object's
+/// animation when one does, and while a strip is being changed (`ADT_NLA_SOLO_TRACK` and
+/// `ADT_NLA_EDIT_ON`).
+const SOLO: i64 = 8;
+const HAS_SOLO: i64 = 1;
+const IN_A_STRIP: i64 = 4;
+
 const BENDS: &str = "one of its constraints follows a bone that can bend";
 const CURVES: &str = "its animation is changed in a way that isn't read";
+const SET_BY_ANIMATION: &str = "its animation changes a setting that isn't read";
+const RESHAPED: &str = "it hangs on a point of an object whose final shape isn't read";
+const CARRIED: &str = "it hangs on a curve, which can carry it along";
+const ON_ITS_POINTS: &str = "one of its constraints follows some points of an object";
 
 /// Blender's numbers for where a picture comes from.
+const SEQUENCE: i64 = 2;
 const GENERATED: i64 = 4;
 const VIEWER: i64 = 5;
 const TILED: i64 = 6;
+/// Blender's mark on a picture with more than one view, such as one for each eye (`IMA_USE_VIEWS`),
+/// and its number for views that are each in a file of their own (`R_IMF_VIEWS_INDIVIDUAL`).
+const HAS_VIEWS: i64 = 1 << 14;
+const EACH_ITS_OWN: i64 = 0;
+/// Blender's mark on a curve that carries along what hangs on it (`CU_PATH`).
+const IS_PATH: i64 = 1 << 3;
 
-/// What decides an object's place.
-#[derive(Default)]
-struct Place {
-    doubt: Option<&'static str>,
-    follows: Vec<u64>,
+impl Facts {
+    fn doubt(&mut self, side: Side, item: ItemRef, why: &'static str) {
+        self.doubts.push((Part { side, item }, why));
+    }
 }
 
-impl Place {
-    /// The first one is enough.
-    fn doubt(&mut self, why: &'static str) {
-        self.doubt.get_or_insert(why);
+/// Finds what decides an object's place.
+struct Place<'a> {
+    blend: &'a Blend<'a>,
+    mine: &'a Belongings,
+    of: ItemRef,
+    refer: &'a dyn Fn(&Item) -> ItemRef,
+    facts: &'a mut Facts,
+}
+
+impl Place<'_> {
+    fn doubt(&mut self, side: Side, why: &'static str) {
+        self.facts.doubt(side, self.of.clone(), why);
+    }
+
+    /// Notes that one of its sides leans on that side of what is at the address.
+    fn lean(&mut self, what: Side, side: Side, on: u64, why: Option<&'static str>) {
+        let Some(on) = self.blend.at(on) else {
+            return;
+        };
+        let kind = match side {
+            Side::MeshShape => b"ME",
+            Side::CurvePath => b"CU",
+            Side::ArmatureBend | Side::Armature => b"AR",
+            Side::Moves | Side::MovesBones => b"AC",
+            _ => b"OB",
+        };
+        if on.code != *kind {
+            return;
+        }
+        let part = |side, item| Part { side, item };
+        self.facts.leans.push(Lean {
+            what: part(what, self.of.clone()),
+            on: part(side, (self.refer)(on)),
+            why,
+        });
+    }
+
+    /// What its points and its bones depend on.
+    fn shape(&mut self, object: &View<'_>, kind: i64, is_plain: bool) {
+        let data = object.pointer("data");
+        match kind {
+            clean::MESH => {
+                self.doubt(Side::Points, ON_ITS_POINTS);
+                let by_shape = object.int("partype").unwrap_or(0) & 0xf == BY_SHAPE;
+                if !is_plain || by_shape {
+                    self.doubt(Side::Shape, RESHAPED);
+                }
+                self.lean(Side::Shape, Side::MeshShape, data, Some(RESHAPED));
+            }
+            clean::ARMATURE => {
+                self.lean(Side::Bend, Side::ArmatureBend, data, Some(BENDS));
+                self.lean(Side::Bones, Side::Armature, data, Some(SET_BY_ANIMATION));
+                self.facts.leans.push(Lean {
+                    what: Part {
+                        side: Side::Bones,
+                        item: self.of.clone(),
+                    },
+                    on: Part {
+                        side: Side::Place,
+                        item: self.of.clone(),
+                    },
+                    why: None,
+                });
+            }
+            LATTICE => {
+                self.doubt(Side::Points, ON_ITS_POINTS);
+                self.doubt(Side::Shape, RESHAPED);
+            }
+            CURVE | SURFACE => {
+                self.doubt(Side::Shape, RESHAPED);
+                self.lean(Side::Path, Side::CurvePath, data, Some(CARRIED));
+            }
+            _ => {}
+        }
+    }
+
+    /// What its parent has to do with its place.
+    fn parent(&mut self, object: &View<'_>) {
+        let parent = object.pointer("parent");
+        let how = object.int("partype").unwrap_or(0) & 0xf;
+        self.lean(Side::Place, Side::Path, parent, Some(CARRIED));
+        if ON_POINTS.contains(&how) {
+            self.lean(Side::Place, Side::Shape, parent, Some(RESHAPED));
+        }
+        let on = if how == ON_BONE {
+            Side::Bones
+        } else {
+            Side::Place
+        };
+        self.lean(Side::Place, on, parent, None);
+    }
+
+    /// What else moves it.
+    fn moves(&mut self, object: &View<'_>) -> Result<()> {
+        let blend = self.blend;
+        if let Some(&at) = self.mine.get(&object.pointer("rigidbody_object")) {
+            let bytes = blend.load(at)?;
+            if blend.view(&blend.blocks[at], &bytes)?.int("type") == Some(0) {
+                self.doubt(Side::Place, "a physics simulation moves it");
+            }
+        }
+        self.constraints(Side::Place, object.first("constraints"))?;
+        if let Some(&at) = self.mine.get(&object.pointer("pose")) {
+            let bytes = blend.load(at)?;
+            let pose = blend.view(&blend.blocks[at], &bytes)?;
+            if pose.int("iksolver").unwrap_or(0) != 0 {
+                self.doubt(Side::Bones, "its bones are placed by the iTaSC solver");
+            }
+            for (_, structure, bytes) in blend.all(self.mine, pose.first("chanbase"))? {
+                let bone = blend.see(structure, &bytes)?;
+                self.constraints(Side::Bones, bone.first("constraints"))?;
+            }
+        }
+        if let Some(&at) = self.mine.get(&object.pointer("adt")) {
+            let bytes = blend.load(at)?;
+            self.animation(&blend.view(&blend.blocks[at], &bytes)?)?;
+        }
+        Ok(())
+    }
+
+    fn animation(&mut self, animation: &View<'_>) -> Result<()> {
+        let blend = self.blend;
+        let marks = animation.int("flag").unwrap_or(0);
+        for (_, structure, bytes) in blend.all(self.mine, animation.first("nla_tracks"))? {
+            // Actions that are only put aside are in muted ones.
+            let track = blend.see(structure, &bytes)?.int("flag").unwrap_or(0);
+            if track & MUTED == 0 || track & SOLO != 0 || marks & (HAS_SOLO | IN_A_STRIP) != 0 {
+                for side in [Side::Place, Side::Bones] {
+                    self.doubt(side, "its animation is mixed from NLA tracks");
+                }
+            }
+        }
+        let action = animation.pointer("action");
+        self.lean(Side::Place, Side::Moves, action, Some(CURVES));
+        self.lean(Side::Bones, Side::MovesBones, action, Some(CURVES));
+        for (_, structure, bytes) in blend.all(self.mine, animation.first("drivers"))? {
+            let curve = blend.see(structure, &bytes)?;
+            if let Some((is_bone, why)) = blend.curve(self.mine, &curve)? {
+                self.doubt(if is_bone { Side::Bones } else { Side::Place }, why);
+            }
+            if let Leads::ToPlace(is_bone) = paths::leads(&blend.path(self.mine, &curve)?)
+                && !clean::is_off(&curve)
+                && !clean::is_group_off(blend, self.mine, &curve)?
+            {
+                self.driver(if is_bone { Side::Bones } else { Side::Place }, &curve)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What the constraints of the object or of one of its bones have to do with where that is.
+    fn constraints(&mut self, what: Side, first: u64) -> Result<()> {
+        let blend = self.blend;
+        for (_, structure, bytes) in blend.all(self.mine, first)? {
+            let constraint = blend.see(structure, &bytes)?;
+            if clean::constraint(constraint.int("type").unwrap_or(-1)).is_none() {
+                self.doubt(
+                    what,
+                    "one of its constraints depends on something that isn't read",
+                );
+            }
+            let along = constraint.int("flag").unwrap_or(0) & ALONG_BEND != 0;
+            self.target(
+                what,
+                &constraint,
+                ["space_object", "space_subtarget"],
+                false,
+            );
+            let Some(&at) = self.mine.get(&constraint.pointer("data")) else {
+                continue;
+            };
+            let bytes = blend.load(at)?;
+            let own = blend.view(&blend.blocks[at], &bytes)?;
+            self.target(what, &own, ["tar", "subtarget"], along);
+            self.target(what, &own, ["poletar", "polesubtarget"], along);
+            let action = own.pointer("act");
+            for side in [Side::Moves, Side::MovesBones] {
+                self.lean(what, side, action, Some(CURVES));
+            }
+            // An armature constraint takes them all, and follows them along their bend.
+            for (_, structure, bytes) in blend.all(self.mine, own.first("targets"))? {
+                let target = blend.see(structure, &bytes)?;
+                self.target(what, &target, ["tar", "subtarget"], true);
+            }
+        }
+        Ok(())
+    }
+
+    fn target(&mut self, what: Side, view: &View<'_>, [on, part]: [&str; 2], along: bool) {
+        let on = view.pointer(on);
+        let is_whole = view.text(part).is_empty();
+        self.lean(
+            what,
+            if is_whole { Side::Place } else { Side::Bones },
+            on,
+            None,
+        );
+        if !is_whole {
+            // It names bones, or a group of points.
+            self.lean(what, Side::Place, on, None);
+            self.lean(what, Side::Points, on, Some(ON_ITS_POINTS));
+            if along {
+                self.lean(what, Side::Bend, on, Some(BENDS));
+            }
+        }
+    }
+
+    /// What a driver works its value out from.
+    fn driver(&mut self, what: Side, curve: &View<'_>) -> Result<()> {
+        let blend = self.blend;
+        let Some(&at) = self.mine.get(&curve.pointer("driver")) else {
+            return Ok(());
+        };
+        let bytes = blend.load(at)?;
+        let driver = blend.view(&blend.blocks[at], &bytes)?;
+        if is_script(&driver) {
+            self.doubt(what, "a script moves it, which isn't run");
+        }
+        for (_, structure, bytes) in blend.all(self.mine, driver.first("variables"))? {
+            let variable = blend.see(structure, &bytes)?;
+            let used = usize::try_from(variable.int("num_targets").unwrap_or(0)).unwrap_or(0);
+            for target in variable.inners("targets").into_iter().take(used) {
+                let on = target.pointer("id");
+                let path = blend.path(self.mine, &target)?;
+                let is_bone = !target.text("pchan_name").is_empty() || path.starts_with(b"pose");
+                self.lean(
+                    what,
+                    if is_bone { Side::Bones } else { Side::Place },
+                    on,
+                    None,
+                );
+                let is_kept = match (variable.int("type"), blend.at(on)) {
+                    (Some(FROM_CONTEXT), _) => paths::is_frame(&path),
+                    (_, None) => on == 0,
+                    (Some(FROM_PATH), Some(on)) if on.code == *b"SC" => paths::is_frame(&path),
+                    (Some(FROM_PATH), Some(on)) => on.code == *b"OB" && paths::is_place(&path),
+                    (_, Some(on)) => on.code == *b"OB",
+                };
+                if !is_kept {
+                    self.doubt(what, "a driver moves it by something that isn't read");
+                }
+            }
+        }
+        Ok(())
     }
 }
 
