@@ -34,13 +34,13 @@ BUILD, AUDIT, FINISH and PORT visibly differ, AUDIT cannot change the project, C
 
 **Done when:**
 
-- The four differ in how they plan, when they stop and what they count as proof.
+- Each does what spec §21 asks. The four differ in how they plan, when they stop and what they count as proof.
 - An audit can't change the project through BetterStudio, and any other change is noticed.
 - The developer's limits stay word for word, and guesses are listed as guesses.
 - Nothing counts as completed while a check has failed or is missing.
 - FINISH does the work instead of stopping at a report.
 
-**Limits:** A step that destroys something or reaches outside the project waits for a person.
+**Limits:** A step that destroys something or reaches outside the project waits for a person. After repeated failures it stops and says so.
 
 **Needs:** Phase 5. **Risky:** Yes. It decides what agents may do. **Only Rik or Tay:** Rik tries it with real directives.
 
@@ -54,8 +54,8 @@ BUILD, AUDIT, FINISH and PORT visibly differ, AUDIT cannot change the project, C
 
 - Edits made since the last agent are found, or listed as unknown, before anything changes.
 - A false claim in the handoff is caught.
-- Finished work isn't repeated.
-- A renamed or moved script is recognized, or reported as unsure.
+- Finished work isn't repeated, and the end result is what the directive asked for.
+- A renamed or moved script is recognized, or reported as unsure. A lookalike is never taken for it.
 
 **Needs:** 6A. **Risky:** Yes. Trusting a wrong summary loses work. **Only Rik or Tay:** Nothing extra.
 
@@ -70,7 +70,7 @@ BUILD, AUDIT, FINISH and PORT visibly differ, AUDIT cannot change the project, C
 - Nothing that is really in the project is missed. What can't be known without running it is marked uncertain.
 - It never runs or changes the project.
 - Every part gets an honest label, from direct to unsupported (spec §17).
-- The parts 6D needs can be converted, and what each conversion loses is stated.
+- The parts 6D needs convert correctly, and what each conversion loses is stated.
 
 **Needs:** Phase 5. **Risky:** No. **Only Rik or Tay:** Nothing extra.
 
@@ -82,15 +82,15 @@ BUILD, AUDIT, FINISH and PORT visibly differ, AUDIT cannot change the project, C
 
 **Done when:**
 
-- The core loop plays the same in both.
-- Both versions are tested the same way, and differ by no more than was agreed beforehand.
+- The core loop plays the same in both, tested the same way, within limits agreed beforehand.
+- A ledger covers every part of the game: how it moved, the proof, and what differs.
 - The server decides anything that matters to play.
 - It runs smoothly enough, by a target set beforehand.
 - It is compared with the same port done without BetterStudio.
 
-**Limits:** It is never called an exact copy.
+**Limits:** The source game runs isolated from the rest of the computer. The port is never called an exact copy.
 
-**Needs:** 6A, 6C. **Risky:** Yes. It is the hardest port so far. **Only Rik or Tay:** Approve the budget. Rik plays it, and accepts or rejects each difference.
+**Needs:** 6A, 6C. **Risky:** Yes. It is the hardest port so far. **Only Rik or Tay:** Rik approves the budget, running the source game, and each upload. Rik plays it, and accepts or rejects each difference.
 
 ### 6E The other seven workflows
 
@@ -100,7 +100,7 @@ BUILD, AUDIT, FINISH and PORT visibly differ, AUDIT cannot change the project, C
 
 **Done when:**
 
-- Each stops where spec §21 says it should.
+- Each does what spec §21 asks, and stops where it says.
 - VERIFY never quietly fixes what it finds.
 - REPAIR and EXPAND leave everything else working.
 - INTEGRATE stops at a conflict instead of choosing a side.
@@ -119,7 +119,7 @@ BUILD, AUDIT, FINISH and PORT visibly differ, AUDIT cannot change the project, C
 
 - It finds objects the 6C scan could only mark as uncertain.
 - The project can't reach the rest of the computer, or the network beyond what was allowed.
-- Anything it couldn't look inside is listed.
+- What it records matches what is really in the running game, and anything it couldn't look inside is listed.
 
 **Limits:** It never runs a project nobody has approved.
 
@@ -134,14 +134,14 @@ BUILD, AUDIT, FINISH and PORT visibly differ, AUDIT cannot change the project, C
 **Done when:**
 
 - The core loop plays the same in both.
-- Every part in scope is ported and tested, or listed as an accepted difference.
+- A ledger shows every part in scope as ported and tested, or as an accepted difference.
 - It runs smoothly enough, by a target set beforehand.
 - It is compared with the same port done without BetterStudio.
 - Port's Three.js half becomes stable if it also passes what 5E asks. If not, it stays a preview.
 
-**Limits:** The game's license must allow it.
+**Limits:** The game's license must allow it, and it runs isolated from the rest of the computer.
 
-**Needs:** 4E, 6D, 6F. **Risky:** Yes. It is large, and runs someone else's code. **Only Rik or Tay:** Rik picks the game, agrees the scope, approves the budget, and accepts or rejects each difference.
+**Needs:** 4E, 6D, 6F. **Risky:** Yes. It is large, and runs someone else's code. **Only Rik or Tay:** Rik picks the game, agrees the scope, approves the budget, running it, and each upload, and accepts or rejects each difference.
 
 ### 6G Point out visual differences
 

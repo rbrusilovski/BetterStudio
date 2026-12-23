@@ -35,9 +35,9 @@ Install a pinned skill, activate it, run one tool, catch a missing dependency an
 **Done when:**
 
 - Every run ends clearly: finished, refused, timed out or cancelled. Nothing is left running.
-- The command line and MCP give the same answer.
+- What each tool reports matches the real mesh, rig or scene. A blank picture never counts as a capture.
 - Bad input and files outside the project are refused, with the reason.
-- Nobody gets an old answer after something changed.
+- The command line and MCP give the same answer, never one from before something changed.
 - A missing Blender or Studio is reported, never hidden.
 
 **Needs:** Phase 1. **Risky:** No. **Only Rik or Tay:** Nothing extra.
@@ -52,9 +52,9 @@ Install a pinned skill, activate it, run one tool, catch a missing dependency an
 
 - Any agent finds the right skill from a plain request, and none when none fits.
 - It loads no more than spec §13.5 allows.
-- A changed, broken or incomplete skill is never used.
+- A changed, broken or incomplete skill is never used, and the agent is told what's wrong or missing.
 - An update or rollback never leaves a mix, or loses the project's own changes.
-- A skill can't do anything it didn't declare.
+- An active skill can run a 2A tool, and can't do anything it didn't declare.
 
 **Needs:** Phase 1, and 2A to finish. **Risky:** Yes. Every later skill relies on this format. **Only Rik or Tay:** Accept the package format.
 
@@ -102,7 +102,7 @@ Install a pinned skill, activate it, run one tool, catch a missing dependency an
 
 - What arrived is read back from Studio, not assumed from the file.
 - A cancelled, wrong or half-finished import is never reported as done.
-- Nothing uploads without Rik's yes, and Rik knows of any way an agent could fake it.
+- Nothing uploads without Rik's yes for that file, each time, and Rik knows of any way an agent could fake it.
 - A person who has to step in is told exactly what to do.
 
 **Needs:** Phase 1, and 2A to finish. **Risky:** Yes. Uploads can't be undone. **Only Rik or Tay:** Rik picks the route, early in Phase 2 because Phase 3 depends on it. If every route uploads, Rik decides whether test props may.

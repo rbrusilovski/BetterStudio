@@ -33,7 +33,7 @@ Blender prop → Roblox → one interaction → a real test → matched captures
 
 **Done when:**
 
-- What really changed is read back from Studio.
+- What is in Studio afterwards is what was asked for, read back from there.
 - If someone else changed the object first, nothing is overwritten and the conflict is shown.
 - A person can undo a change in Studio in one step.
 - A change that fails partway says what landed, and trying again never makes a second copy.
@@ -54,7 +54,7 @@ Blender prop → Roblox → one interaction → a real test → matched captures
 - Everything that couldn't be carried over is listed.
 - The Blender file is never changed.
 
-**Needs:** 2A, 2E. **Risky:** Yes. Everything after this trusts it. **Only Rik or Tay:** Do the import step. Rik judges how the materials look.
+**Needs:** 2A, 2E. **Risky:** Yes. Everything after this trusts it. **Only Rik or Tay:** Do the import step. Rik judges how the materials look, and approves each upload.
 
 ### 3C Re-import without losing work
 
@@ -65,12 +65,12 @@ Blender prop → Roblox → one interaction → a real test → matched captures
 **Done when:**
 
 - Placement, hand edits and scripts on an imported object survive a re-import.
-- Objects that didn't change in Blender aren't touched.
+- Objects changed in Blender match the new version, and no others are touched.
 - It still knows which object is which after the place is closed and reopened.
 - When it isn't sure of a match, it changes nothing and asks.
 - Stopping halfway and running again leaves no duplicates.
 
-**Needs:** 3A, 3B. **Risky:** Yes. A mistake overwrites someone's work. **Only Rik or Tay:** Nothing extra.
+**Needs:** 3A, 3B. **Risky:** Yes. A mistake overwrites someone's work. **Only Rik or Tay:** Do the import steps. Rik approves each upload.
 
 ### 3D Forge, the first real skill
 
@@ -81,13 +81,14 @@ Blender prop → Roblox → one interaction → a real test → matched captures
 **Done when:**
 
 - An agent starts it from a plain request.
+- The kit in Roblox has the right size, pivots and materials.
 - It catches the common faults in a model, such as missing textures and a wrong pivot.
 - It never simplifies a model without someone approving how it looks.
 - Every borrowed source is credited and allowed.
 
 **Limits:** Nothing copyleft or proprietary ships (decision 0002).
 
-**Needs:** 2B, 2D, 3B. **Risky:** No. **Only Rik or Tay:** Rik judges the kit.
+**Needs:** 2B, 2D, 3B. **Risky:** No. **Only Rik or Tay:** Rik judges the kit, and approves each upload.
 
 ### 3E The whole example, working
 
@@ -97,13 +98,13 @@ Blender prop → Roblox → one interaction → a real test → matched captures
 
 **Done when:**
 
-- The server decides the interaction, and refuses a bad request from a player.
+- The interaction does what the request asked. The server decides it, and refuses a bad request from a player.
 - A real test in Studio proves it, and that test fails when the interaction is broken.
 - Changing the Blender source and importing again keeps the placement, and the test still passes.
 - Matching pictures from Blender and Roblox show the same thing.
 - It works without anything from Phase 4.
 
-**Needs:** 2D, 3C, 3D. **Risky:** Yes. It is the first time every part works together. **Only Rik or Tay:** Do the import steps and try the interaction. Rik judges the pictures.
+**Needs:** 2D, 3C, 3D. **Risky:** Yes. It is the first time every part works together. **Only Rik or Tay:** Do the import steps and try the interaction. Rik judges the pictures, and approves each upload.
 
 ### 3G First comparison with plain Studio
 
@@ -114,13 +115,14 @@ Blender prop → Roblox → one interaction → a real test → matched captures
 **Done when:**
 
 - Both sides get the same model, task, starting point, permissions and budget.
+- The task includes making props, so it tests Forge too.
 - What counts as better is fixed before the first scored run.
 - Every run is reported, including the failed ones.
 - Someone else can work out the same result from the saved runs.
 
 **Limits:** It is done when the comparison is fair and finished, whoever wins. If BetterStudio loses, Rik decides what happens before Phase 4 starts.
 
-**Needs:** 3E. **Risky:** Yes. It costs money and tests the whole product idea. **Only Rik or Tay:** Approve the budget and the measure, and do the import steps.
+**Needs:** 3E. **Risky:** Yes. It costs money and tests the whole product idea. **Only Rik or Tay:** Do the import steps. Rik approves the budget, the measure and each upload.
 
 ### 3F A Blender panel
 

@@ -33,13 +33,13 @@ Deliberately broken fixtures are caught at the stated coverage, failed or missin
 
 **Done when:**
 
-- The test waits until the game is ready and plays as a person would.
-- A test that failed, was blocked or never ran can never show as a pass.
+- It waits until the game is ready and plays as a person would.
+- A working game passes and a broken one fails. If the answer wavers, the test is reported as unreliable.
+- A test that was blocked or never ran can never show as a pass.
 - Whatever happens, the playtest is stopped, or the next run refuses to start until it is.
-- A test that only passes sometimes is reported as unreliable.
 - Results are saved with what they covered, and survive a restart.
 
-**Limits:** Test places only, until that decision.
+**Limits:** Test places only, until that decision. It never touches live player data, purchases or publishing.
 
 **Needs:** Phase 3. **Risky:** Yes. A wrong pass misleads everything after it. **Only Rik or Tay:** Decide what may ever run in a real game.
 
@@ -52,6 +52,7 @@ Deliberately broken fixtures are caught at the stated coverage, failed or missin
 **Done when:**
 
 - The record says which version of the project, camera, time and mode the picture shows.
+- The record matches what was really in Studio, and the same camera gives the same view again.
 - Objects in view are given as likely, never as certain.
 - A blank or failed picture can't support a pass.
 - When something in the picture changes, the picture counts as out of date.
@@ -70,7 +71,7 @@ Deliberately broken fixtures are caught at the stated coverage, failed or missin
 - It catches at least 90% of planted faults of those kinds (spec §28).
 - Sound projects pass, and false alarms are counted.
 - A change to something a test covered makes its result out of date. A change to something else doesn't.
-- What it can't check is unconfirmed, never current.
+- A failed, missing or unchecked result never counts as proof.
 
 **Needs:** 4A, 4B. **Risky:** Yes. A false pass undermines every later claim. **Only Rik or Tay:** Nothing extra.
 
@@ -83,7 +84,7 @@ Deliberately broken fixtures are caught at the stated coverage, failed or missin
 **Done when:**
 
 - A supported way to run several players is proven first.
-- Players acting at the same moment end up seeing the same thing.
+- It confirms when players agree on what happened, and catches it when they don't.
 - Repeated or bad requests, and a player leaving partway, are handled.
 - The report says what network conditions were used.
 
@@ -99,7 +100,7 @@ Deliberately broken fixtures are caught at the stated coverage, failed or missin
 
 - The report names the machine and settings, and says it measured Studio, not a published game.
 - It shows how much repeated measurements vary.
-- A real slowdown stands out from that variation.
+- A slowdown added on purpose shows up clearly above that variation.
 - No number is guessed.
 
 **Needs:** 4A. **Risky:** Yes. No way of measuring has been tried yet. **Only Rik or Tay:** Decide what to do if it needs a BetterStudio plugin.
@@ -112,7 +113,7 @@ Deliberately broken fixtures are caught at the stated coverage, failed or missin
 
 **Done when:**
 
-- A test can read what the game chooses to report.
+- A test can read what the game chooses to report, and it matches what is really happening.
 - Nothing of it is left in the released game.
 - Games that don't use it are tested as before.
 

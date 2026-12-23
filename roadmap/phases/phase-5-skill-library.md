@@ -59,7 +59,7 @@ The six-skill core bundle is stable. Every later skill ships as a preview until 
 - Motion that had to be simplified is reported.
 - A rig we don't support is refused, never forced to fit.
 
-**Needs:** Phase 4. **Risky:** No. **Only Rik or Tay:** Rik judges how the skin bends.
+**Needs:** Phase 4. **Risky:** No. **Only Rik or Tay:** Rik judges how the skin bends, and approves each upload.
 
 ### 5C Motion, the animation skill
 
@@ -69,12 +69,12 @@ The six-skill core bundle is stable. Every later skill ships as a preview until 
 
 **Done when:**
 
-- It works on more than one kind of rig.
+- Walking, sprinting and the changes between them play correctly on more than one kind of rig.
 - It catches sliding feet, jumps in a loop and bad joints.
 - A person can watch the result at game speed.
 - Moving animation between rigs stays a preview until it is proven.
 
-**Needs:** 5B. **Risky:** Yes. Two of its tools have no ready starting point (survey 0.1). **Only Rik or Tay:** Rik judges the motion.
+**Needs:** 5B. **Risky:** Yes. Two of its tools have no ready starting point (survey 0.1). **Only Rik or Tay:** Rik judges the motion, and approves each upload.
 
 ### 5D Port, for Blender
 
@@ -85,13 +85,14 @@ The six-skill core bundle is stable. Every later skill ships as a preview until 
 **Done when:**
 
 - The report says what happened to every source item.
-- Known differences are listed, and a port with differences is never called exact.
+- What arrived matches the source, apart from the differences listed.
+- A port with differences is never called exact.
 - It uses Forge and the existing import, not its own copies.
 - It passes the Blender part of spec §14.26.
 
 **Limits:** Its Three.js half stays a preview until 6H.
 
-**Needs:** Phase 4. **Risky:** No. **Only Rik or Tay:** Do the import step. Rik judges how close it looks.
+**Needs:** Phase 4. **Risky:** No. **Only Rik or Tay:** Do the import step. Rik judges how close it looks, and approves each upload.
 
 ### 5M Test with Debug
 
@@ -120,8 +121,9 @@ The six-skill core bundle is stable. Every later skill ships as a preview until 
 - Each beats the same agent without it on work its builder never saw.
 - Each has done a real job on a copy of a real project.
 - Each says which Studio and Blender versions it was tested on.
+- Every skill that hasn't passed is shown as a preview.
 
-**Limits:** A skill that misses any of these stays a preview, and the stage stays open.
+**Limits:** If one of the six misses, the stage stays open. Every later skill must pass the same checks before it stops being a preview.
 
 **Needs:** 5A, 5C, 5D, 5M. **Risky:** Yes. Users will rely on the word. **Only Rik or Tay:** Pick the real project and approve the budget. Rik judges looks and feel.
 
@@ -137,9 +139,9 @@ The six-skill core bundle is stable. Every later skill ships as a preview until 
 - Together they can make a small landscape with a building, plants and a dressed character.
 - Tools they share exist once.
 
-**Limits:** Each skill gets its own stage prompt and pull request, and ships without waiting for the others.
+**Limits:** Each skill gets its own stage prompt and pull request, and ships without waiting for the others. It stays a preview until it passes what 5E asks.
 
-**Needs:** 5E. **Risky:** No. **Only Rik or Tay:** Rik judges the looks.
+**Needs:** 5E. **Risky:** No. **Only Rik or Tay:** Rik judges the looks, and approves each upload.
 
 ### 5G Gameplay and simulation skills
 
@@ -153,7 +155,7 @@ The six-skill core bundle is stable. Every later skill ships as a preview until 
 - Together they can make a small playable course.
 - Tools they share exist once.
 
-**Limits:** Each skill gets its own stage prompt and pull request, and ships without waiting for the others.
+**Limits:** Each skill gets its own stage prompt and pull request, and ships without waiting for the others. It stays a preview until it passes what 5E asks.
 
 **Needs:** 5E. Interaction and Vehicles also need 4D, and NPCs needs 4E. **Risky:** No. **Only Rik or Tay:** Rik judges how each one feels to play.
 
@@ -169,9 +171,9 @@ The six-skill core bundle is stable. Every later skill ships as a preview until 
 - Together they can make menus and a HUD that work on a computer and a phone.
 - Tools they share exist once.
 
-**Limits:** Each skill gets its own stage prompt and pull request, and ships without waiting for the others.
+**Limits:** Each skill gets its own stage prompt and pull request, and ships without waiting for the others. It stays a preview until it passes what 5E asks.
 
-**Needs:** 5E. **Risky:** No. **Only Rik or Tay:** Rik judges the look and sound. Try it on a real phone and controller.
+**Needs:** 5E. **Risky:** No. **Only Rik or Tay:** Rik judges the look and sound, and approves each upload. Try it on a real phone and controller.
 
 ### 5I Systems and production skills
 
@@ -182,11 +184,12 @@ The six-skill core bundle is stable. Every later skill ships as a preview until 
 **Done when:**
 
 - Each skill passes its checks in spec §14.18, §14.19 and §14.21 to §14.23.
+- What a player saves is what they get back.
 - Nobody gains or loses items through lag, repeated requests or leaving partway.
 - The server refuses every bad request.
 - Tools they share exist once.
 
-**Limits:** Each skill gets its own stage prompt and pull request, and ships without waiting for the others.
+**Limits:** Each skill gets its own stage prompt and pull request, and ships without waiting for the others. It stays a preview until it passes what 5E asks. No test touches live player data.
 
 **Needs:** 5E. Networking and Inventory also need 4D, and Streaming needs 4E. **Risky:** Yes. Mistakes lose player data. **Only Rik or Tay:** Nothing extra.
 
@@ -203,7 +206,7 @@ The six-skill core bundle is stable. Every later skill ships as a preview until 
 - Cancelled and missing purchases are handled.
 - What the player is told matches what they get.
 
-**Limits:** No test makes a real purchase.
+**Limits:** No test makes a real purchase. It stays a preview until it passes what 5E asks.
 
 **Needs:** 5E. **Risky:** Yes. It handles real money. **Only Rik or Tay:** Approve the plan before it starts, after reading Roblox's purchase rules.
 
@@ -216,10 +219,10 @@ The six-skill core bundle is stable. Every later skill ships as a preview until 
 **Done when:**
 
 - Each skill passes its checks in spec §14.20 or §14.30.
-- Optimization finds the real cause of a slowdown, and never trades away looks without saying so.
+- Optimization finds the real cause of a slowdown, makes it measurably faster, and never trades away looks without saying so.
 - Finish separates missing from untested, and fills the gaps instead of only reporting them.
 
-**Limits:** Each skill gets its own stage prompt and pull request, and ships without waiting for the others.
+**Limits:** Each skill gets its own stage prompt and pull request, and ships without waiting for the others. It stays a preview until it passes what 5E asks.
 
 **Needs:** 5E. Optimization also needs 4E. **Risky:** No. **Only Rik or Tay:** Rik judges whether anything looks worse.
 
@@ -233,6 +236,7 @@ The six-skill core bundle is stable. Every later skill ships as a preview until 
 
 - Before installing, a person sees who made it, what it can touch and what code it runs.
 - It can't do more than it declared, or override the project's rules.
+- Once approved, it works as its maker says.
 - It can be removed completely.
 
 **Limits:** Nothing installs without a person's yes.

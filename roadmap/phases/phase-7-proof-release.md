@@ -33,7 +33,7 @@ Fresh-machine install works, comparative runs are repeatable, and limitations, b
 
 **Done when:**
 
-- It works on Windows and macOS, and everything it ships works offline.
+- On Windows and macOS, a newcomer gets to an agent reading a real place. Everything it ships works offline.
 - It asks before changing any settings, and removing it puts them back.
 - An install or update that stops halfway leaves nothing broken, and an update can be undone.
 - A person can tell the installer really came from us.
@@ -57,7 +57,7 @@ Fresh-machine install works, comparative runs are repeatable, and limitations, b
 - Every result is reported, including failures and missed targets.
 - Opinions about looks are kept apart from measured results.
 
-**Needs:** Phase 6. **Risky:** Yes. It is the most expensive stage. **Only Rik or Tay:** Approve the budget and do the import steps. Rik judges the looks without knowing which is which.
+**Needs:** Phase 6. **Risky:** Yes. It is the most expensive stage. **Only Rik or Tay:** Do the import steps. Rik approves the budget, once timing is shown to repeat, and each upload, and judges the looks without knowing which is which.
 
 ### 7C It recovers when things go wrong
 
@@ -83,7 +83,7 @@ Fresh-machine install works, comparative runs are repeatable, and limitations, b
 **Done when:**
 
 - Every shipped file has a known origin and license.
-- The limits, the missed targets and every preview skill are listed.
+- The limits, the 7B results with any missed targets, and every preview skill are listed.
 - Every claim links to its proof.
 - A newcomer can follow the steps to go back to an earlier version.
 - Someone outside the project can open all of it.
@@ -100,7 +100,7 @@ Fresh-machine install works, comparative runs are repeatable, and limitations, b
 
 **Done when:**
 
-- The judges can't tell which side made what.
+- Each result shown is a real one from 7B, and the judges can't tell which side made what.
 - The question and the scoring are fixed beforehand.
 - All votes are reported.
 

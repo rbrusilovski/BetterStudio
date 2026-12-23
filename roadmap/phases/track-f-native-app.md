@@ -31,10 +31,10 @@ Nothing in phases 0–7 depends on this track. Work here starts only after the a
 **Done when:**
 
 - Plugins, themes and changing the program each have a yes, a no or an unclear.
-- Each answer has the exact terms, a link and a date.
+- Each answer quotes the exact terms, with a link and a date, so anyone can check it.
 - Unclear counts as no.
 
-**Limits:** Nothing else in this track starts before both accept it.
+**Limits:** Getting around sign-in, integrity checks or other protections is ruled out, whatever the terms say. Nothing else in this track starts before both accept it.
 
 **Needs:** Nothing. **Risky:** No, but a wrong reading could cost someone their Roblox account. **Only Rik or Tay:** Rik and Tay decide, and ask Roblox or a lawyer if it is unclear.
 
@@ -62,7 +62,7 @@ Nothing in phases 0–7 depends on this track. Work here starts only after the a
 
 **Done when:**
 
-- Studio's program files are unchanged.
+- The theme shows as designed, and Studio's program files are unchanged.
 - One step puts the normal look back.
 - Studio stays easy to read.
 
@@ -78,6 +78,7 @@ Nothing in phases 0–7 depends on this track. Work here starts only after the a
 
 **Done when:**
 
+- Studio still does everything it did before.
 - Studio's sign-in, integrity checks and other protections are untouched.
 - The original Studio can always be put back.
 - It follows the design bible.
