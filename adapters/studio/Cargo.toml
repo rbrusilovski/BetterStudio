@@ -33,6 +33,8 @@ test-support = []
 [dev-dependencies]
 # This crate itself, with its test-only feature on, for its own tests (see [features]).
 betterstudio-adapter-studio = { path = ".", features = ["test-support"] }
+# Makes pictures for the import's tests.
+image.workspace = true
 # Opens the live check's pictures as the tool does.
 betterstudio-toolkit = { path = "../../toolkit" }
 # Runs luau/capture.luau and the import templates in the real Luau, with stand-ins for Roblox

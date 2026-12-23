@@ -107,7 +107,7 @@ A program can tell without reading a message. The answer has one of two shapes, 
 
 A run whose ending isn't known was **not** refused: it may have been under way. A read-only tool can simply be run again. After one that changes something, such as `asset.import`, first read what is really there, with `asset.check`. A code this table doesn't name belongs in that last row, never with the refusals. A refusal, in either shape, comes back the same until something is corrected or changes. MCP itself answers a call that names no such tool or leaves out `operation` with a protocol error, which is a refusal too.
 
-A refusal of one input field names it in the message and in `details.field`. Other refusals have no `details.field`: a program that isn't installed (`program_missing`), or eight tools already running (`too_many_runs`, with `retriable: true`).
+A refusal of one input field names it in the message and in `details.field`. Other refusals have no `details.field`: a program that isn't installed (`program_missing`), or eight tools already running (`too_many_runs`, with `retriable: true`). A tool that waits for its turn in a Studio counts as one of the eight, so eight waiting imports hold up every other tool until one ends or is cancelled.
 
 A result with `cancelled` says `envelope_version` 2, and every other one 1 ([decision 0017](../docs/decisions/0017-cancelling-a-tool.md)).
 

@@ -249,6 +249,19 @@ local function set_parent(object, parent)
 	end
 	log(object, "parent", before)
 end
+-- Puts back what the changes of an undo step replaced.
+local function take_back(step)
+	Studio.undoing = true
+	for i = #step, 1, -1 do
+		local object, field, before = table.unpack(step[i], 1, 3)
+		if field == "parent" then
+			set_parent(object, before)
+		else
+			raw(object).props[field] = before
+		end
+	end
+	Studio.undoing = false
+end
 
 local PART = { "Part", "MeshPart" }
 local READ_ONLY = { MeshContent = true, CollisionFidelity = true, ClassName = true, ColorMapContent = true, NormalMapContent = true, RoughnessMapContent = true, MetalnessMapContent = true }
@@ -651,8 +664,12 @@ local services = {
 			Studio.own_recording = true
 			return "own"
 		end,
-		FinishRecording = function()
+		FinishRecording = function(_, _, ending)
 			Studio.own_recording = nil
+			if ending == env.Enum.FinishRecordingOperation.Cancel then
+				take_back(Studio.step)
+				table.clear(Studio.step)
+			end
 		end,
 	},
 	AssetService = AssetService,
@@ -710,17 +727,7 @@ setmetatable(env, {
 local person = setmetatable({}, { __index = env })
 person.Studio = Studio
 function person.undo()
-	local step = table.remove(Studio.undo) or error("nothing to undo")
-	Studio.undoing = true
-	for i = #step, 1, -1 do
-		local object, field, before = table.unpack(step[i], 1, 3)
-		if field == "parent" then
-			set_parent(object, before)
-		else
-			raw(object).props[field] = before
-		end
-	end
-	Studio.undoing = false
+	take_back(table.remove(Studio.undo) or error("nothing to undo"))
 end
 -- Saves the place, closes it and opens it again: only what a place file holds is left.
 function person.reopen()

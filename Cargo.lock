@@ -82,6 +82,7 @@ dependencies = [
  "betterstudio-model-file",
  "betterstudio-protocol",
  "betterstudio-toolkit",
+ "image",
  "mlua",
  "rmcp",
  "schemars",

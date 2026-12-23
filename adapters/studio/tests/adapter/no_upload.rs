@@ -263,6 +263,31 @@ fn parts() -> Vec<PathBuf> {
                 .is_some_and(|m| m.starts_with('/'))
         })
     };
+    // Cargo also builds a folder in that another package names and the list doesn't. The lock file
+    // has them all: a package from here has no source.
+    let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
+    let name = |text: &str| {
+        Some(
+            text.split("\nname = \"")
+                .nth(1)?
+                .split('"')
+                .next()?
+                .to_string(),
+        )
+    };
+    let built: BTreeSet<String> = lock
+        .split("[[package]]")
+        .filter(|package| !package.contains("\nsource = "))
+        .filter_map(name)
+        .collect();
+    let listed: BTreeSet<String> = (members.iter())
+        .map(|member| std::fs::read_to_string(root.join(member).join("Cargo.toml")).unwrap())
+        .map(|text| name(&text).expect("a package's name"))
+        .collect();
+    assert_eq!(
+        built, listed,
+        "a package that isn't in the root Cargo.toml's `members`: nothing here looks at it"
+    );
     let own = members.iter().filter(|member| !inside(member));
     own.map(|member| root.join(member)).collect()
 }

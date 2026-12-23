@@ -296,13 +296,14 @@ impl Context<'_> {
         // Nothing but a tool is ever stopped halfway (decision 0017 rule 4).
         let operation = &self.request.operation;
         let tool = (self.registry.descriptor(operation)).is_some_and(|d| d.tool.is_some());
+        let never = Stop::default();
         let turn = self
             .daemon
             .edit_turns()
             .take_unless(
                 studio_id.to_string(),
                 crate::deadline::turn_ends(),
-                self.stop,
+                if tool { self.stop } else { &never },
             )
             .map_err(|why| match why {
                 NoTurn::Cancelled | NoTurn::Closed if tool => {

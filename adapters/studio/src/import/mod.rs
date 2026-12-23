@@ -362,6 +362,8 @@ impl LocalBuild {
             "Keeping. Once the place is saved and reopened, its meshes and textures are gone: only empty parts with their names, places, sizes and collision are left.".into(),
             "Publishing, or using in another place: it is no Roblox asset. Such a prop has to be imported by hand.".into(),
             maps.into(),
+            // For nearly every material, so it is said once and not in `left_out`.
+            "Judging how metallic or rough it looks where the file only has numbers for that: they are never built, and the surface is smooth plastic. Only pictures of metalness and roughness can be, with show: all_maps.".into(),
             "A picture taken in the first seconds of a playtest: Studio draws textures late there.".into(),
         ]);
         Self {
@@ -747,7 +749,7 @@ impl StudioAdapter {
     }
 
     /// After an import that seems to have added nothing: looks what is in the place now. `true` if
-    /// it is this import's model, which was added then, whatever Studio said. Otherwise the outcome
+    /// this import's model was added after all, whatever Studio said. Otherwise the outcome
     /// says that nothing was added, and what has the name.
     async fn is_there_after_all(
         &self,
@@ -774,7 +776,8 @@ impl StudioAdapter {
             return false;
         }
         let (there, result, says) = match &seen {
-            Ok(page) if page.found > 0 => {
+            // It may be gone again, but the mark says that it was added.
+            Ok(page) if page.found > 0 || page.run == "added" => {
                 out.warnings.push(added_after_all(&error));
                 return true;
             }

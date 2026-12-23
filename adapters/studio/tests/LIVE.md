@@ -181,6 +181,8 @@ a second run of `live_import` on the same copy fails, because the first left a m
    Studio has with the files and with the numbers from Blender. It kills Studio's MCP server at
    different points of an import, cancels others halfway, checks that one undo takes a whole build away, and that an import
    during a playtest is refused. It leaves one model in Workspace, `BS import left`.
+   If it says that Studio couldn't make a part "at its size", keep the two sizes it gives. Nobody knows
+   yet whether Studio's size of a mesh counts a corner that only a triangle with no area uses.
 2. Look at `BS import left`, a crate with a label. Does it look right?
 3. Build one with the real program, which the script doesn't do: it calls the inside of BetterStudio
    directly, without the command line, the daemon and the edit turn. If `daemon stop` says that no

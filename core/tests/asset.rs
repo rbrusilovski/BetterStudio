@@ -18,7 +18,7 @@ use betterstudio_protocol::{
 use betterstudio_toolkit::process::Stop;
 use mock_studio::{MockStudio, Then};
 use serde_json::{Value, json};
-use support::harness::{Harness, Options, STUDIO, stored};
+use support::harness::{Harness, Options, ROUND_TRIP, STUDIO, stored};
 use support::{Daemon, FakeLog, TestAddress, connect, project_dir};
 
 struct Setup {
@@ -268,6 +268,43 @@ fn two_agents_at_once_take_turns() {
     let after: Vec<&str> = begins.map(|i| ran[i - 1].template.as_str()).collect();
     assert_eq!(after, ["import_read"; 3]);
     s.h.finish();
+}
+
+/// Decision 0017 rule 4: only a tool can be cancelled. An edit behind one on its connection waits on
+/// for its turn, whatever cancel came for the tool.
+#[test]
+fn a_cancel_never_ends_an_edit_that_waits_for_its_turn() {
+    let h = Harness::new("normal", &[]);
+    let input = json!({ "studio_id": STUDIO, "path": ROUND_TRIP });
+    assert_eq!(h.run("studio.read", input).0.status, Status::Succeeded);
+    let turns = h.dispatcher.state().edit_turns();
+    let held = turns.take(STUDIO.to_string(), None).unwrap();
+    let edit = json!({
+        "envelope_version": 1,
+        "operation": { "name": "studio.set_properties", "version": h.version("studio.set_properties") },
+        "project": h.session.project_id(),
+        "session": h.session.id(),
+        "input": { "studio_id": STUDIO, "path": ROUND_TRIP, "properties": { "Transparency": 0.5 } },
+    });
+    let stop = Stop::default();
+    let result = std::thread::scope(|scope| {
+        let run = scope.spawn(|| {
+            let edit = edit.to_string();
+            (h.dispatcher).handle_until(&h.session, edit.as_bytes(), &stop)
+        });
+        while turns.in_line(&STUDIO.to_string()) < 2 {
+            assert!(!run.is_finished(), "it ended before it could be cancelled");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        stop.ask("cancel_requested");
+        // A tool that waits looks every 50 ms whether it was cancelled.
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!run.is_finished(), "{:#?}", run.join().unwrap());
+        drop(held);
+        run.join().unwrap()
+    });
+    assert_eq!(result.status, Status::Succeeded, "{result:#?}");
+    h.finish();
 }
 
 #[test]

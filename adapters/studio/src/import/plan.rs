@@ -283,8 +283,8 @@ enum Use {
 #[derive(Clone)]
 struct Decoded {
     rgba: Rc<[u8]>,
-    /// Whether any of them isn't solid.
-    see_through: bool,
+    /// The alpha of the one that is the most see-through.
+    least_alpha: u8,
 }
 
 struct Planner<'a> {
@@ -376,7 +376,7 @@ impl Planner<'_> {
                     self.note("object", object.index, &object.name, &detail);
                     continue;
                 };
-                let part = self.part(shape, material, &pieces, pivot)?;
+                let part = self.part(mesh, shape, material, &pieces, pivot)?;
                 let shape = &self.shapes[shape];
                 thin |= shape.size.iter().any(|side| *side < MIN_PART_SIDE);
                 if let Some(side) = shape.size.iter().find(|side| **side > MAX_PART_SIDE) {
@@ -484,17 +484,34 @@ impl Planner<'_> {
 
     fn part(
         &mut self,
+        mesh: usize,
         shape: usize,
         material: Option<usize>,
         pieces: &[&Piece],
         pivot: Frame,
     ) -> Result<Part, OperationError> {
+        let mesh_name = &self.file.meshes[mesh].name;
         let has_uvs = pieces.iter().all(|piece| piece.uvs.is_some());
-        if pieces.iter().any(|piece| piece.colors.is_some())
-            && let Some(m) = material
+        if pieces.iter().any(|piece| piece.colors.is_some()) {
+            match material {
+                Some(m) => {
+                    let name = &self.file.materials[m].name;
+                    self.note("material", m, name, VERTEX_COLORS);
+                }
+                None => self.note("mesh", mesh, mesh_name, BARE_VERTEX_COLORS),
+            }
+        }
+        // The reader names a piece without a UV map. The others lose their pictures with it.
+        if let Some(m) = material
+            && !has_uvs
+            && pieces.iter().any(|piece| piece.uvs.is_some())
+            && has_image(&self.file.materials[m])
         {
-            let name = self.file.materials[m].name.clone();
-            self.note("material", m, &name, VERTEX_COLORS);
+            let detail = format!(
+                "the images of its material {:?} where it has a UV map too: they are one part with the rest of that material, which has none",
+                short_name(&self.file.materials[m].name)
+            );
+            self.note("mesh", mesh, mesh_name, &detail);
         }
         let look = match material {
             Some(m) => self.look(m, has_uvs)?,
@@ -534,7 +551,7 @@ impl Planner<'_> {
             maps.color = self.picture(Some(place), Use::Color(factor.map(f64::to_bits)))?;
             if maps.color.is_none() {
                 self.note("material", index, name, NO_COLOR_PICTURE);
-            } else if material.alpha != Alpha::Ignored && self.see_through(place) {
+            } else if self.see_through(place, material) {
                 self.note("material", index, name, PICTURE_ALPHA);
             }
         }
@@ -605,10 +622,19 @@ impl Planner<'_> {
         Ok(place_made)
     }
 
-    /// Whether a picture that was decoded has pixels that aren't solid.
-    fn see_through(&self, place: usize) -> bool {
+    /// Whether some of a picture that was decoded shows less on `material` than the rest of it.
+    fn see_through(&self, place: usize, material: &Material) -> bool {
         let known = self.decoded.get(&place_of(&self.file.images[place]));
-        known.is_some_and(|picture| picture.as_ref().is_some_and(|p| p.see_through))
+        let Some(Some(picture)) = known else {
+            return false;
+        };
+        let least = f64::from(picture.least_alpha) / 255.0;
+        match material.alpha {
+            Alpha::Ignored => false,
+            Alpha::Blended => picture.least_alpha < 255,
+            // With the material's own alpha under it, none of the surface shows, in Studio too.
+            Alpha::Cutoff(at) => material.color[3] >= at && least * material.color[3] < at,
+        }
     }
 
     fn pixels(&mut self, image: &Image) -> Result<Option<Decoded>, OperationError> {
@@ -622,7 +648,10 @@ impl Planner<'_> {
             None => {
                 (self.go_on)()?;
                 let pixels = image.pixels().ok().map(|rgba| Decoded {
-                    see_through: rgba.as_chunks::<4>().0.iter().any(|p| p[3] < 255),
+                    least_alpha: (rgba.as_chunks::<4>().0.iter())
+                        .map(|p| p[3])
+                        .min()
+                        .unwrap_or(255),
                     rgba: Rc::from(rgba),
                 });
                 self.decoded.insert(key, pixels.clone());
@@ -670,6 +699,13 @@ impl Planner<'_> {
     }
 }
 
+fn has_image(material: &Material) -> bool {
+    let images = (material.color_image)
+        .or(material.normal_image)
+        .or(material.metallic_roughness_image);
+    images.is_some()
+}
+
 /// Where an image's bytes are, for [`Planner::decoded`].
 fn place_of(image: &Image) -> (*const u8, usize) {
     (image.data.as_ptr(), image.data.len())
@@ -684,6 +720,7 @@ const NO_COLOR_PICTURE: &str =
 const PICTURE_ALPHA: &str = "the see-through parts of its color picture, which show as solid";
 const OTHER_MAPS: &str = "its normal, roughness or metalness pictures, because Studio hides the color in a playtest if they are there (show: all_maps builds those that fit in Studio)";
 const VERTEX_COLORS: &str = "the colors on its meshes' vertices";
+const BARE_VERTEX_COLORS: &str = "the colors on its vertices where it has no material";
 const PIXELATED: &str = "the hard pixel edges of its pictures, which Studio smooths";
 const BROKEN_PICTURE: &str = "its picture is damaged and can't be decoded";
 

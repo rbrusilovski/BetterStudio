@@ -310,6 +310,136 @@ async fn a_local_build_says_what_it_is() {
     assert!(out.report.summary.contains("isn't on Roblox"));
 }
 
+/// Nearly every material has these two numbers, so the answer says it once for all of them.
+#[tokio::test]
+async fn the_answer_says_that_metalness_and_roughness_numbers_arent_built() {
+    for show in [Show::Color, Show::AllMaps] {
+        let mut s = Setup::new("lopsided_axes");
+        s.options.show = show;
+        for material in &mut s.file.materials {
+            (material.metallic, material.roughness) = (1.0, 0.1);
+        }
+        let out = s.import("Bar").await;
+        assert_done(&out);
+        for report in [&out.report, &s.check("Bar").await] {
+            let not = &report.local_build.not_good_for;
+            let said = |n: &String| {
+                n.starts_with("Judging how metallic or rough") && n.contains("never built")
+            };
+            assert_eq!(not.iter().filter(|n| said(n)).count(), 1, "{not:#?}");
+        }
+    }
+}
+
+/// Studio's parts have one color, so colors on the vertices are lost, whatever the material.
+#[tokio::test]
+async fn colors_on_vertices_are_named_with_and_without_a_material() {
+    let red = |file: &mut ModelFile, mesh: usize, piece: usize| {
+        let piece = &mut file.meshes[mesh].pieces[piece];
+        piece.colors = Some(vec![[1.0, 0.0, 0.0, 1.0]; piece.positions.len()]);
+    };
+    // All of the mesh without a material, one part of it without one, and one with one.
+    for (fixture_name, bare) in [
+        ("nested_parents", true),
+        ("multi_material_prop", true),
+        ("multi_material_prop", false),
+    ] {
+        let mut s = Setup::new(fixture_name);
+        s.file.left_out.clear();
+        let mesh = (s.file.objects.iter()).find_map(|o| o.mesh).unwrap();
+        red(&mut s.file, mesh, 0);
+        let pieces = &mut s.file.meshes[mesh].pieces;
+        if bare {
+            pieces[0].material = None;
+        }
+        let material = pieces[0].material;
+        let out = s.import("Prop").await;
+        assert_done(&out);
+        let named = |i: &&LeftOutItem| i.detail.contains("vertices");
+        let items = &out.report.left_out.first;
+        let named: Vec<_> = items.iter().filter(named).collect();
+        let [item] = named[..] else {
+            panic!("once: {items:#?}")
+        };
+        let (kind, index) = match material {
+            Some(material) => ("material", material),
+            None => ("mesh", mesh),
+        };
+        assert_eq!((item.kind.as_str(), item.index), (kind, index), "{item:#?}");
+        assert!(!item.changed);
+        let summary = &out.report.summary;
+        assert!(!summary.contains("match it"), "{summary}");
+        assert!(summary.contains("It isn't the whole file"), "{summary}");
+    }
+}
+
+/// See-through parts of a picture are only lost where the material would show them.
+#[tokio::test]
+async fn see_through_parts_of_a_picture_are_named_only_if_they_show() {
+    use betterstudio_model_file::Alpha::{Blended, Cutoff, Ignored};
+    let picture = |alpha: u8| {
+        let mut pixels = image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 100, 50, 255]));
+        pixels.put_pixel(1, 2, image::Rgba([200, 100, 50, alpha]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        pixels.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        png.into_inner()
+    };
+    for (least, own, alpha, lost) in [
+        (128, 1.0, Ignored, false),
+        (128, 1.0, Blended, true),
+        (255, 1.0, Blended, false),
+        (128, 1.0, Cutoff(0.5), false),
+        (128, 1.0, Cutoff(0.6), true),
+        (128, 0.8, Cutoff(0.5), true),
+        // Nothing of the surface shows, in Studio too.
+        (128, 0.4, Cutoff(0.5), false),
+    ] {
+        let mut s = Setup::new("multi_material_prop");
+        let material = (s.file.materials.iter())
+            .position(|m| m.color_image.is_some())
+            .unwrap();
+        let image = s.file.materials[material].color_image.unwrap();
+        let image = &mut s.file.images[image];
+        image.data = picture(least).into();
+        (image.width, image.height) = (4, 4);
+        image.format = betterstudio_model_file::ImageFormat::Png;
+        s.file.materials[material].alpha = alpha;
+        s.file.materials[material].color[3] = own;
+        let out = s.import("Prop").await;
+        assert_done(&out);
+        let mut items = out.report.left_out.first.iter();
+        let named = items.any(|i| i.index == material && i.detail.contains("see-through"));
+        assert_eq!(named, lost, "{least} {own} {alpha:?}");
+    }
+}
+
+/// One material on two pieces, of which one has no UV map: they are one part, so both lose the
+/// pictures, and the answer says why.
+#[tokio::test]
+async fn a_piece_that_loses_its_pictures_to_another_is_named() {
+    let mut s = Setup::new("multi_material_prop");
+    s.file.left_out.clear();
+    let pictured = |m: Option<usize>| m.is_some_and(|m| s.file.materials[m].color_image.is_some());
+    let mesh = (s.file.meshes.iter())
+        .position(|mesh| mesh.pieces.iter().any(|p| pictured(p.material)))
+        .unwrap();
+    let pieces = &s.file.meshes[mesh].pieces;
+    let mut bare = (pieces.iter().find(|p| pictured(p.material)))
+        .unwrap()
+        .clone();
+    bare.uvs = None;
+    s.file.meshes[mesh].pieces.push(bare);
+    let out = s.import("Prop").await;
+    assert_done(&out);
+    let items = &out.report.left_out.first;
+    let named = items
+        .iter()
+        .filter(|i| i.detail.contains("has a UV map too"));
+    let named: Vec<_> = named.collect();
+    assert_eq!(named.len(), 1, "{items:#?}");
+    assert_eq!((named[0].kind.as_str(), named[0].index), ("mesh", mesh));
+}
+
 #[tokio::test]
 async fn a_reopened_model_is_reported_as_empty() {
     let s = Setup::new("multi_material_prop");
@@ -642,6 +772,38 @@ async fn an_added_model_that_was_undone_at_once_was_still_added() {
     let said = &out.errors[0].message;
     assert!(said.contains("removed or undone"), "{said}");
     assert_eq!(s.there("Prop"), 0);
+}
+
+/// The same when Studio said that it never got the add.
+#[tokio::test]
+async fn an_added_model_that_studio_denied_and_was_undone_was_still_added() {
+    let s = Setup::new("nested_parents");
+    s.studio.then("import_add", 1, Then::Gone);
+    s.studio.before("import_read", 1, "undo()");
+    let out = s.import("Prop").await;
+    assert_eq!(out.change, Some(ChangeState::Synced), "{out:#?}");
+    assert_eq!(out.report.result, ModelResult::NotThere);
+    let said = &out.errors[0].message;
+    assert!(said.contains("removed or undone"), "{said}");
+}
+
+/// The add said that it added nothing. When nobody can look at the place then, the import isn't to
+/// be sent again just like that, though the add's own error would allow it.
+#[tokio::test]
+async fn a_refused_add_that_nobody_can_check_isnt_to_be_sent_again() {
+    for reads in [Then::Answer, Then::Exit] {
+        let s = Setup::new("nested_parents");
+        let busy = "Studio.no_recording = true Studio.busy_recording = true";
+        s.studio.before("import_add", 1, busy);
+        (1..=20).for_each(|nth| s.studio.then("import_read", nth, reads));
+        let out = s.import("Prop").await;
+        assert_refused(
+            &out,
+            ErrorCode::CapabilityUnavailable,
+            "recording_unavailable",
+        );
+        assert_eq!(out.errors[0].retriable, reads == Then::Answer, "{out:#?}");
+    }
 }
 
 /// The model was added, so nothing may invite an agent to send it again.
@@ -1238,6 +1400,25 @@ async fn what_is_over_a_limit_is_said_as_it_was_built() {
         "é".repeat(100)
     ));
     assert!(there);
+
+    // A material's name, which its part has.
+    let mut s = Setup::new("multi_material_prop");
+    s.file.left_out.clear();
+    let mesh = (s.file.meshes.iter())
+        .position(|mesh| mesh.pieces.len() > 1)
+        .unwrap();
+    let material = s.file.meshes[mesh].pieces[0].material.unwrap();
+    s.file.materials[material].name = "m".repeat(101);
+    let out = s.import("Prop").await;
+    assert_done(&out);
+    let cut = |i: &&LeftOutItem| i.detail.contains("cut short");
+    let items = &out.report.left_out.first;
+    let cut: Vec<_> = items.iter().filter(cut).collect();
+    let [item] = cut[..] else {
+        panic!("once: {items:#?}")
+    };
+    let is = (item.kind.as_str(), item.index, item.changed);
+    assert_eq!(is, ("material", material, true));
 }
 
 /// A file can hold as much work as it likes, so its planning can be ended at every step, and the
