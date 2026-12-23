@@ -218,6 +218,8 @@ enum Earlier {
     PutBack,
     /// Studio had put it back when that run's time was up.
     ByItself,
+    /// It had been moved again since, so it stays where it is.
+    LeftThere,
     /// It can't be put back.
     NotBack,
 }
@@ -338,9 +340,9 @@ impl StudioAdapter {
         let shot = Box::pin(self.shoot(request, mode, &mut reached, stopped));
         let shot = in_phase(ends, shot).await;
         if !reached.moved && !reached.asked {
-            return Err(shot
-                .err()
-                .unwrap_or_else(|| errors::capture_stopped(studio_id)));
+            let error = shot.err();
+            let error = error.unwrap_or_else(|| errors::capture_stopped(studio_id));
+            return Err(self.why_not(studio_id, mode, error, stopped).await);
         }
 
         let token = reached.moved.then_some(reached.token.as_str());
@@ -379,6 +381,29 @@ impl StudioAdapter {
                 errors::with_camera_maybe_moved(error)
             }
         })
+    }
+
+    /// Why nothing was tried: `error`, unless a playtest began or ended just then, which explains it
+    /// better.
+    async fn why_not(
+        &self,
+        studio_id: &str,
+        mode: Mode,
+        error: OperationError,
+        stopped: &impl Fn() -> bool,
+    ) -> OperationError {
+        let about_the_camera = matches!(
+            reason_of(&error),
+            Some("camera_not_kept" | "earlier_camera_not_back")
+        );
+        let no_answer = matches!(error.code, ErrorCode::NotConnected | ErrorCode::Timeout);
+        if about_the_camera || no_answer || stopped() {
+            return error;
+        }
+        match or_stopped(stopped, studio_id, self.view_mode(studio_id)).await {
+            Ok(now) if now != mode => errors::no_view(studio_id, "view_changed", None),
+            _ => error,
+        }
     }
 
     /// Which mode the open place is in, or why no picture of it can be taken.
@@ -440,6 +465,7 @@ impl StudioAdapter {
         if let Some(view) = &request.camera {
             let aim = Box::pin(self.aim(studio_id, mode, view, reached));
             or_stopped(stopped, studio_id, aim).await?;
+            let look = json!({ "token": reached.token, "again": true });
             let again = self.seen(studio_id, mode, &look);
             seen = or_stopped(stopped, studio_id, again).await?;
         }
@@ -660,7 +686,12 @@ fn taken(
              since."
                 .to_string(),
         ),
-        _ => {}
+        Some(Earlier::LeftThere) => warnings.push(
+            "An earlier capture was cut off and had left the camera moved. It has been moved again \
+             since, so it was left where it is now."
+                .to_string(),
+        ),
+        Some(Earlier::NotBack) | None => {}
     }
     if !still {
         warnings.push(

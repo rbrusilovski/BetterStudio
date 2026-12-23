@@ -14,7 +14,8 @@ const MOST_SIDE: u32 = 16_384;
 /// The most pixels a picture may have: more than an 8K screen shows. With [`MOST_MEMORY`] it bounds
 /// what a small file that unpacks into a huge picture can cost.
 const MOST_PIXELS: u64 = 40_000_000;
-/// The most memory opening one may take: 4 bytes a pixel.
+/// The most memory one opened picture may take, at 4 bytes a pixel. Opening it can take a few times
+/// that for a while, which only the number of pixels bounds.
 const MOST_MEMORY: u64 = 4 * MOST_PIXELS;
 
 /// How far a pixel's red, green and blue may be from the picture's usual ones and still count as the
@@ -91,6 +92,9 @@ fn open_jpeg(bytes: &[u8]) -> Result<DynamicImage, String> {
     if !jpeg_ends(bytes) {
         return Err("is cut short".into());
     }
+    if is_progressive(bytes) {
+        return Err("is a progressive JPEG, in which a missing part can't be seen".into());
+    }
     let options = DecoderOptions::default()
         .set_strict_mode(true)
         .set_max_width(MOST_SIDE as usize)
@@ -111,6 +115,26 @@ fn open_jpeg(bytes: &[u8]) -> Result<DynamicImage, String> {
 fn jpeg_ends(bytes: &[u8]) -> bool {
     let tail = &bytes[bytes.len().saturating_sub(64)..];
     tail.windows(2).any(|two| two == [0xFF, 0xD9])
+}
+
+/// Whether a JPEG is built up in several passes. When one of those is missing the rest still opens, as
+/// a vaguer picture, also strictly.
+fn is_progressive(bytes: &[u8]) -> bool {
+    // The segments up to the frame header, each a marker and its length.
+    let mut rest = bytes.get(2..).unwrap_or_default();
+    while let [0xFF, marker, after @ ..] = rest {
+        match marker {
+            0xFF => rest = &rest[1..],
+            0xC2 | 0xC6 | 0xCA | 0xCE => return true,
+            0xC0 | 0xC1 | 0xDA => return false,
+            _ => {
+                let [high, low, ..] = after else { break };
+                let length = usize::from(u16::from_be_bytes([*high, *low]));
+                rest = after.get(length..).unwrap_or_default();
+            }
+        }
+    }
+    false
 }
 
 fn is_blank(picture: &DynamicImage) -> bool {
@@ -220,6 +244,18 @@ mod tests {
         for bytes in [&b""[..], b"hello", b"GIF89a\x01\x00\x01\x00"] {
             assert!(matches!(check(bytes), Err(Unusable::Unreadable(_))));
         }
+    }
+
+    #[test]
+    fn a_progressive_jpeg_is_refused() {
+        // Only the frame header's marker tells: nothing after it is read.
+        let mut bytes = made(200, 100, 20, ImageFormat::Jpeg);
+        let frame = bytes.windows(2).position(|two| two == [0xFF, 0xC0]);
+        bytes[frame.unwrap() + 1] = 0xC2;
+        let Err(Unusable::Unreadable(why)) = check(&bytes) else {
+            panic!("it was opened");
+        };
+        assert!(why.contains("progressive"), "{why}");
     }
 
     /// A small file can say it unpacks into gigabytes.

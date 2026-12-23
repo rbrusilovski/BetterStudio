@@ -28,6 +28,8 @@ struct Live {
     evidence: Evidence,
     folder: PathBuf,
     taken: usize,
+    /// The hands-on steps that were never seen.
+    missed: Vec<String>,
 }
 
 impl Live {
@@ -58,6 +60,7 @@ impl Live {
             evidence: Evidence::new(folder.clone(), test, ids),
             folder,
             taken: 0,
+            missed: Vec::new(),
         }
     }
 
@@ -118,13 +121,14 @@ impl Live {
     }
 
     /// Asks the person for something, and takes pictures until one ends as `wanted` says. Only that
-    /// one is saved, or else the last.
+    /// one is saved, or else the last. A step that isn't seen in time fails the test at its end, so
+    /// that the others still run.
     async fn until(
         &mut self,
         step: &str,
         ask: &str,
-        wanted: impl Fn(&Result<Captured, OperationError>) -> bool,
-    ) {
+        mut wanted: impl FnMut(&Result<Captured, OperationError>) -> bool,
+    ) -> bool {
         say(&format!("NEEDS YOU: {ask}"));
         let ends = Instant::now() + WAIT;
         let request = self.request(None);
@@ -134,8 +138,14 @@ impl Live {
             let seen = wanted(&taken);
             if seen || started > ends {
                 self.record(step, started, &taken);
-                assert!(seen, "{step}: not seen; the last one is in the evidence");
-                return say(&format!("{step}: seen"));
+                say(&format!(
+                    "{step}: {}",
+                    if seen { "seen" } else { "NOT SEEN" }
+                ));
+                if !seen {
+                    self.missed.push(step.to_string());
+                }
+                return seen;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
@@ -143,6 +153,8 @@ impl Live {
 
     async fn finish(mut self) {
         self.adapter.shutdown().await;
+        let missed = self.missed;
+        assert!(missed.is_empty(), "not seen, see the evidence: {missed:?}");
         self.evidence.done();
     }
 }
@@ -157,6 +169,15 @@ fn aside() -> CameraView {
 fn same(a: &CameraAt, b: &CameraAt) -> bool {
     let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.001);
     near(a.position, b.position) && near(a.direction, b.direction)
+}
+
+fn apart(a: &CameraAt, b: &CameraAt) -> f64 {
+    let squares = a
+        .position
+        .iter()
+        .zip(b.position)
+        .map(|(a, b)| (a - b).powi(2));
+    squares.sum::<f64>().sqrt()
 }
 
 /// Refused because Studio wasn't drawing its view.
@@ -224,7 +245,8 @@ async fn live_capture_in_edit() {
     live.finish().await;
 }
 
-/// Asks the person for one thing after another: a playtest, a minimised window, a script tab.
+/// Asks the person for one thing after another: a playtest, a minimised window, a script tab, a
+/// moving camera.
 #[tokio::test]
 #[ignore = "needs live Studio"]
 async fn live_capture_by_hand() {
@@ -232,40 +254,62 @@ async fn live_capture_by_hand() {
     let mode = |taken: &Result<Captured, OperationError>, wanted| {
         taken.as_ref().is_ok_and(|shot| shot.mode == wanted)
     };
-    live.until("play", "press Play, then don't touch it", |t| {
-        mode(t, Mode::Play)
-    })
-    .await;
-    let aimed = live.take("play-aside", Some(aside())).await;
-    let after = live.take("play-back", None).await;
+    let ask = "press Play, then don't touch it";
+    let playing = live.until("play", ask, |t| mode(t, Mode::Play)).await;
+    if playing {
+        in_play(&mut live).await;
+    }
     live.until("edit", "press Stop", |t| mode(t, Mode::Edit))
         .await;
     live.until("minimised", "minimise Studio's window", hidden)
         .await;
-    live.until("shown", "bring Studio's window back", |t| {
-        mode(t, Mode::Edit)
+    let ask = "bring Studio's window back, with the 3D view in front";
+    live.until("shown", ask, |t| mode(t, Mode::Edit)).await;
+    let ask = "open any script in the fixture, so its tab covers the 3D view";
+    live.until("script-tab", ask, hidden).await;
+    let ask = "go back to the 3D view's tab";
+    live.until("view-again", ask, |t| mode(t, Mode::Edit)).await;
+    let ask = "keep turning the camera until told to stop";
+    live.until("moving", ask, |t| {
+        t.as_ref().is_ok_and(|shot| shot.camera_after.is_some())
     })
     .await;
-    live.until(
-        "script-tab",
-        "open any script in the fixture, so its tab covers the 3D view",
-        hidden,
-    )
-    .await;
-    live.until("view-again", "go back to the 3D view's tab", |t| {
-        mode(t, Mode::Edit)
+    // The next test begins at once, and needs a camera that nobody moves.
+    let mut last: Option<CameraAt> = None;
+    let mut stood_still = 0;
+    let ask = "stop turning the camera, and leave Studio alone from now on";
+    live.until("still", ask, |taken| {
+        let now = taken.as_ref().ok().map(|shot| shot.camera.clone());
+        let stands = last.as_ref().zip(now.as_ref());
+        let stands = stands.is_some_and(|(last, now)| same(last, now));
+        stood_still = if stands { stood_still + 1 } else { 0 };
+        last = now;
+        stood_still >= 3
     })
     .await;
-    live.until(
-        "moving",
-        "keep turning the camera until told to stop",
-        |t| t.as_ref().is_ok_and(|shot| shot.camera_after.is_some()),
-    )
-    .await;
-    say("you can stop turning the camera");
-    aimed.expect("a picture from the camera asked for, in a playtest");
-    after.expect("a picture after it");
     live.finish().await;
+}
+
+/// In a playtest: the player's camera is back after a picture from another one, and follows the
+/// player again.
+async fn in_play(live: &mut Live) {
+    // The player has landed by then.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let before = live.take("play-here", None).await;
+    let aimed = live.take("play-aside", Some(aside())).await;
+    let after = live.take("play-back", None).await;
+    let (Ok(before), Ok(_), Ok(after)) = (before, aimed, after) else {
+        return live.missed.push("a picture in the playtest".into());
+    };
+    if apart(&before.camera, &after.camera) > 0.5 {
+        live.missed.push("the player's camera back".into());
+    }
+    let ask = "click in the 3D view and walk with W until told to stop";
+    live.until("play-walk", ask, |t| {
+        t.as_ref()
+            .is_ok_and(|shot| apart(&shot.camera, &after.camera) > 2.0)
+    })
+    .await;
 }
 
 /// The live check itself, against the fake: runs in CI.

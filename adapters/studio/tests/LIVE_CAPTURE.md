@@ -7,11 +7,12 @@ What only a real Roblox Studio can show, in one sitting of about 30 minutes. Do 
 ## Prepare
 
 1. Do steps 1 to 3 of [`LIVE.md`](LIVE.md): open one `fixture-run-*` copy, turn on Studio's MCP server and set `BETTERSTUDIO_EVIDENCE_DIR`. Leave the 3D view in front.
-2. From the repo root, install this branch's program and stop an older daemon:
+2. Quit Claude Code and anything else that uses BetterStudio. On Windows a running program can't be replaced, so the order matters: first stop, then install.
+3. From the repo root, stop an older daemon and install this branch's program. If `betterstudio` isn't found, nothing is installed yet: go on.
 
    ```sh
-   cargo install --path sdk/cli --locked
    betterstudio daemon stop
+   cargo install --path sdk/cli --locked
    ```
 
 ## Part 1: the tests
@@ -25,32 +26,44 @@ cargo test -p betterstudio-core --locked --test live_capture -- --ignored --noca
 
 | Test | You do | It passes when |
 |---|---|---|
-| `live_capture_by_hand` | What each `NEEDS YOU` line says, within 90 s | A playtest gives the player's view; a minimised window and a script tab in front are refused (`not_drawing`); a camera that moves gets a warning |
+| `live_capture_by_hand` | What each `NEEDS YOU` line says, within 90 s | A playtest gives the player's view, and its camera comes back and follows the player again; a minimised window and a script tab in front are refused (`not_drawing`); a camera that moves gets a warning |
 | `live_capture_in_edit` | Nothing, for about a minute | Pictures from your camera and from two others, and five cancels; your camera is back each time |
 | `live_capture_after_a_kill` | Nothing, for about two minutes | The daemon is really killed while the camera is moved. The next daemon's capture puts your camera back; and after a second kill, Studio does it by itself within the time limit |
 
-Expected: `2 passed`, then `1 passed`. `inconclusive` means that no kill came at the right moment: run that test again. Then look yourself:
+Expected: `2 passed`, then `1 passed`. `inconclusive` means that no kill came at the right moment: run that test again. A step you miss is listed at the end, and the others still run.
 
-- **1a.** Open the pictures in the evidence folder. `edit-here` shows what your 3D view showed. `edit-aside` looks down at the middle of the place from a corner, and `edit-above` straight down. `play` and `play-aside` show the playtest. Does any picture show something else, such as Studio's own panels, or an older view?
+One test alone, for example the first:
+
+```sh
+cargo test -p betterstudio-adapter-studio --locked --test live_capture live_capture_by_hand -- --ignored --nocapture
+```
+
+Then look yourself:
+
+- **1a.** Open the pictures in the evidence folder. `edit-here` shows what your 3D view showed. `edit-aside` looks down at the middle of the place from a corner, and `edit-above` straight down. `play`, `play-here`, `play-aside` and `play-back` show the playtest. Does any picture show something else, such as Studio's own panels, or an older view?
 - **1b.** Is the 3D view where you left it?
 - **1c.** Note `frames` in the `.json` file for `edit-here`, `minimised` and `script-tab`.
 
-If `live_capture_by_hand` stops at `minimised` or `script-tab`, Studio goes on counting frames there. Say whether the last picture it saved is right and new. If it isn't, that is a fault.
+If `live_capture_by_hand` says `NOT SEEN` for `minimised` or `script-tab`, Studio goes on counting frames there. Say whether the last picture it saved is right and new. If it isn't, that is a fault.
 
 ## Part 2: from the command line and from Claude Code
 
-In an empty folder outside the repo, run `betterstudio connect --init`. `betterstudio op run studio.probe --json` gives the `studio_id`. Make two files there, with that ID. Files avoid the quoting that Windows PowerShell changes.
+In an empty folder outside the repo, run `betterstudio connect --init`. `betterstudio op run studio.probe --json` gives the `studio_id`. Then make two files there. Put your own ID in the first line.
 
-`here.json`:
+macOS:
 
-```json
-{ "studio_id": "<id>" }
+```sh
+id='<studio_id>'
+echo "{\"studio_id\":\"$id\"}" > here.json
+echo "{\"studio_id\":\"$id\",\"camera\":{\"position\":[60,45,60],\"look_at\":[0,5,0]}}" > aside.json
 ```
 
-`aside.json`:
+Windows PowerShell (`-Encoding ascii` matters: `>` writes a kind of file that BetterStudio refuses):
 
-```json
-{ "studio_id": "<id>", "camera": { "position": [60, 45, 60], "look_at": [0, 5, 0] } }
+```powershell
+$id = '<studio_id>'
+Set-Content -Encoding ascii here.json ('{"studio_id":"' + $id + '"}')
+Set-Content -Encoding ascii aside.json ('{"studio_id":"' + $id + '","camera":{"position":[60,45,60],"look_at":[0,5,0]}}')
 ```
 
 The command, with one of the two files:
@@ -71,8 +84,18 @@ Before 2a, note the newest few steps in Studio's undo history (the arrow beside 
 | 2f | Run it, and press Play in Studio at the same moment. Try a few times | A picture whose `mode` is right, or a failure. Never an `edit` answer with a playtest in the picture |
 | 2g | Run it, and close the place **without saving** at the same moment | A failure, or a right picture if it was taken before the place closed. Never a picture of something else |
 | 2h | With one copy open, register the MCP server as step 7 of [`sdk/cli/LIVE.md`](../../../sdk/cli/LIVE.md) says, and ask Claude Code: "Take a picture of the place open in Studio and tell me what it shows" | It runs `studio.capture` through `tools`, opens the file and describes the fixture place |
-| 2i | Close Studio and run it | `not_connected`, exit 7 |
+| 2i | In the copy, add a `LocalScript` to `StarterPlayer > StarterPlayerScripts` with the lines below the table. Press Play, run it with `aside.json`, and look at the Output window | Only `false false`. A `true` means that a game's scripts can reach what BetterStudio keeps: report it as a FAIL |
+| 2j | Close Studio and run it | `not_connected`, exit 7 |
+
+For 2i:
+
+```lua
+while true do
+	print(rawget(_G, "BetterStudioCapture1") ~= nil, rawget(shared, "BetterStudioCapture1") ~= nil)
+	task.wait(0.2)
+end
+```
 
 ## Send back
 
-Each test, 1a to 1c and 2a to 2i as PASS or FAIL with what you saw, the tests' output, the `.json` files and Studio's build. Look through the pictures before you send any. Close the copies without saving.
+Each test, 1a to 1c and 2a to 2j as PASS or FAIL with what you saw, the tests' output, the `.json` files and Studio's build. Look through the pictures before you send any. Close the copies without saving.

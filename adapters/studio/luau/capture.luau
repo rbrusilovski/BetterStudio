@@ -8,7 +8,8 @@
 -- Where the person's camera was is kept here, in Studio, so that a camera BetterStudio moved goes
 -- back whatever becomes of BetterStudio: by done, else by itself when the run's time is up, else by
 -- the next capture. A capture is known by its token, and a closed one can't move the camera again,
--- however late its aim comes.
+-- however late its aim comes. What isn't kept any more is never guessed: done then says that the
+-- camera may not be back.
 local HttpService = game:GetService("HttpService")
 local RunService = game:GetService("RunService")
 local PARAMS = __BETTERSTUDIO_PARAMS__
@@ -26,12 +27,60 @@ if okVersion then
 	out.build = build
 end
 
+-- What is kept: `captures`, each token's state (`open`: it never moved the camera; `moved`; `closed`:
+-- the camera is as it was; `lost`: what it did isn't known), `moved`, the camera that is away now,
+-- and `cameHome`, what Studio did with it when a run's time was up.
+local KEY = "BetterStudioCapture1"
+
+local function isPlain(value)
+	return type(value) == "table" and getmetatable(value) == nil and not table.isfrozen(value)
+end
+
+local function areNumbers(value, count)
+	if not isPlain(value) or #value ~= count then
+		return false
+	end
+	for _, number in value do
+		if type(number) ~= "number" then
+			return false
+		end
+	end
+	return true
+end
+
+-- Whether `value` is what this template keeps. Should a playtest's own scripts share these tables,
+-- nothing of theirs is run here (hence no metatables), and what they broke counts as not kept.
+local function isSound(value)
+	if not isPlain(value) or not isPlain(value.captures) then
+		return false
+	end
+	local moved = value.moved
+	if moved == nil then
+		return true
+	end
+	return isPlain(moved)
+		and type(moved.token) == "string"
+		and typeof(moved.camera) == "Instance"
+		and moved.camera:IsA("Camera")
+		and areNumbers(moved.aimed, 12)
+		and isPlain(moved.was)
+		and areNumbers(moved.was.cframe, 12)
+		and areNumbers(moved.was.focus, 12)
+		and type(moved.was.camera_type) == "string"
+end
+
 -- Both are tried, since which of them the next chunk still sees is Studio's business. aim checks that
 -- one of them is there before it moves anything.
-local KEY = "BetterStudioCapture1"
-local kept = _G[KEY] or shared[KEY] or { closed = {} }
-_G[KEY] = kept
-shared[KEY] = kept
+local kept
+for _, place in { _G, shared } do
+	local found = rawget(place, KEY)
+	if kept == nil and isSound(found) then
+		kept = found
+	end
+end
+kept = kept or { captures = {} }
+rawset(_G, KEY, kept)
+rawset(shared, KEY, kept)
 
 local function stateOf(camera)
 	return {
@@ -49,13 +98,13 @@ local function isAt(camera, numbers)
 		and (camera.CFrame.LookVector - at.LookVector).Magnitude <= 0.001
 end
 
--- Closes the capture that moved the camera, and says whether the camera is as it was. Unless
--- `always`, one that something else has moved since stays where it is now: that is the person's or
+-- Closes the capture that moved the camera, and says what became of the camera: `put_back`,
+-- `left_there` or, if it can't be moved, `not_back`. Unless `always`, one that something else has moved since stays where it is now: that is the person's or
 -- the game's own doing. Either way the game's camera scripts get it back.
 local function putBack(moved, always)
 	local camera, was = moved.camera, moved.was
+	local toItsPlace = always or isAt(camera, moved.aimed)
 	local ok = pcall(function()
-		local toItsPlace = always or isAt(camera, moved.aimed)
 		if toItsPlace then
 			camera.CFrame = CFrame.new(table.unpack(was.cframe))
 			camera.Focus = CFrame.new(table.unpack(was.focus))
@@ -65,11 +114,12 @@ local function putBack(moved, always)
 		end
 		assert(not toItsPlace or isAt(camera, was.cframe))
 	end)
-	if ok then
-		kept.moved = nil
-		kept.closed[moved.token] = true
+	if not ok then
+		return "not_back"
 	end
-	return ok
+	kept.moved = nil
+	kept.captures[moved.token] = "closed"
+	return if toItsPlace then "put_back" else "left_there"
 end
 
 if params.step == "done" then
@@ -81,10 +131,11 @@ if params.step == "done" then
 	if params.token then
 		local moved = kept.moved
 		if moved and moved.token == params.token then
-			out.is_back = putBack(moved, true)
+			out.is_back = putBack(moved, true) == "put_back"
 		else
-			kept.closed[params.token] = true
-			out.is_back = true
+			local state = kept.captures[params.token]
+			out.is_back = state == "open" or state == "closed"
+			kept.captures[params.token] = if out.is_back then "closed" else "lost"
 		end
 	end
 	return HttpService:JSONEncode(out)
@@ -99,12 +150,17 @@ end
 if params.step == "look" then
 	if kept.moved and kept.moved.token ~= params.token then
 		-- An earlier capture was cut off and never put the camera back.
-		out.earlier = if putBack(kept.moved, false) then "put_back" else "not_back"
-	elseif kept.wentBack then
+		out.earlier = putBack(kept.moved, false)
+	elseif kept.cameHome == "put_back" then
 		out.earlier = "by_itself"
+	elseif kept.cameHome == "left_there" then
+		out.earlier = "left_there"
 	end
-	kept.wentBack = nil
-	kept.next = params.token
+	kept.cameHome = nil
+	-- Not when it looks again after aim: a capture that is forgotten by then has moved the camera.
+	if not params.again and kept.captures[params.token] == nil then
+		kept.captures[params.token] = "open"
+	end
 
 	local frames = 0
 	local counts, counting = pcall(function()
@@ -124,9 +180,10 @@ if params.step == "look" then
 	out.viewport = { camera.ViewportSize.X, camera.ViewportSize.Y }
 elseif params.step == "aim" then
 	local left = (params.ends_ms - DateTime.now().UnixTimestampMillis) / 1000
-	if kept.next ~= params.token then
+	local state = kept.captures[params.token]
+	if state == nil then
 		out.refused = "not_kept"
-	elseif kept.moved or kept.closed[params.token] or left <= 0 then
+	elseif kept.moved or state ~= "open" or left <= 0 then
 		out.refused = "too_late"
 	end
 	if out.refused then
@@ -144,6 +201,7 @@ elseif params.step == "aim" then
 		aimed = { goal:GetComponents() },
 	}
 	kept.moved = moved
+	kept.captures[params.token] = "moved"
 	local ok, why = pcall(function()
 		-- The camera's own scripts run during a playtest and would move it on, unless it is
 		-- Scriptable. In Edit, Studio moves it only when the person does.
@@ -164,10 +222,11 @@ elseif params.step == "aim" then
 	-- run would have ended.
 	local ends = os.clock() + math.min(left, 60)
 	task.spawn(function()
-		while kept.moved == moved do
+		while isSound(kept) and kept.moved == moved do
 			if os.clock() >= ends then
-				if putBack(moved, false) then
-					kept.wentBack = true
+				local became = putBack(moved, false)
+				if became ~= "not_back" then
+					kept.cameHome = became
 				end
 				return
 			end
