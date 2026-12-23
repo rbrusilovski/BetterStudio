@@ -1,7 +1,9 @@
-//! Images: found, recognised and measured, but not decoded.
+//! Images: found, recognised and measured. Their pixels are decoded only when asked for
+//! ([`Image::pixels`]).
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::io::Cursor;
 use std::sync::Arc;
 
 use crate::MAX_IMAGE_SIDE;
@@ -87,6 +89,32 @@ pub(crate) fn read_all(
         });
     }
     Ok((images, places))
+}
+
+impl Image {
+    /// Its pixels, row by row from the top left: red, green, blue and alpha, one byte each, as the
+    /// file has them (sRGB for a color map). `Err` says why it can't be decoded.
+    ///
+    /// The size was checked when the file was read, and a picture that claims another one here is
+    /// refused before any room is made for it.
+    pub fn pixels(&self) -> Result<Vec<u8>, String> {
+        let format = match self.format {
+            ImageFormat::Png => image::ImageFormat::Png,
+            ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+        };
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(self.width);
+        limits.max_image_height = Some(self.height);
+        // Enough for the largest picture Studio takes in the widest format, and to spare.
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        let mut reader = image::ImageReader::with_format(Cursor::new(&self.data[..]), format);
+        reader.limits(limits);
+        let picture = reader.decode().map_err(|err| err.to_string())?.into_rgba8();
+        if picture.dimensions() != (self.width, self.height) {
+            return Err("its size isn't the one its header gives".into());
+        }
+        Ok(picture.into_raw())
+    }
 }
 
 fn recognise(bytes: &[u8]) -> Option<Picture> {

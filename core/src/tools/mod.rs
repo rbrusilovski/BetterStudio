@@ -16,9 +16,10 @@
 //! - Its answer never takes more than [`TOOL_ANSWER_BYTES`]. A bigger one is saved in the
 //!   project's `.betterstudio/answers/`.
 //!
-//! Every tool is `read_only` for now: it changes nothing in the project or the place, so a
-//! read-only session can run it. One that changes something needs a way to report its changes
-//! first (roadmap 3B).
+//! Every [`Tool`] is `read_only`: it changes nothing in the project or the place, so a read-only
+//! session can run it. An operation that changes something reports its changes as any other
+//! [`Handler`] does. `asset.import` (roadmap 2E) is one that is a tool too: it gives its own
+//! [`ToolFacts`], made with [`ToolInfo::facts`].
 
 mod answer;
 mod input;
@@ -46,8 +47,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-pub(crate) use answer::fit;
 pub use answer::{SavedFile, ToolOutput};
+pub(crate) use answer::{fit, fits, save};
 pub(crate) use input::parse;
 
 use crate::paths::ScopedPath;
@@ -105,6 +106,27 @@ pub struct ToolInfo {
     pub time_seconds: u32,
     /// The largest file it reads, if it reads any.
     pub file_bytes: Option<u64>,
+}
+
+impl ToolInfo {
+    /// What the descriptor says of it beyond an ordinary operation's.
+    pub(crate) fn facts(&self) -> ToolFacts {
+        let mut changes = facts(self.changes);
+        changes.extend(facts(&[(
+            SAVED_ANSWERS,
+            "An answer over the size limit is saved as a file in the project's \
+             .betterstudio/answers/.",
+        )]));
+        ToolFacts {
+            needs: facts(self.needs),
+            changes,
+            limits: ToolLimits {
+                time_seconds: self.time_seconds,
+                file_bytes: self.file_bytes,
+                answer_bytes: TOOL_ANSWER_BYTES,
+            },
+        }
+    }
 }
 
 /// One tool. See the [module's documentation](self) for what it gets for free.
@@ -349,7 +371,7 @@ pub fn bad_value(field: &str, problem: &str) -> OperationError {
     refuse_field(field, "bad_value", &format!(" {problem}"))
 }
 
-fn refuse_field(field: &str, reason: &str, problem: &str) -> OperationError {
+pub(crate) fn refuse_field(field: &str, reason: &str, problem: &str) -> OperationError {
     failure(
         ErrorCode::InvalidRequest,
         format!("`{field}`{problem}"),
@@ -368,7 +390,7 @@ fn failure(code: ErrorCode, message: String, details: Value) -> OperationError {
 }
 
 /// Checks a file a tool was given: inside the project, in scope, there, a file, and not too big.
-fn check_file(
+pub(crate) fn check_file(
     ctx: &Context<'_>,
     info: &ToolInfo,
     field: &str,
@@ -542,21 +564,7 @@ impl<T: Tool> Handler for ToolHandler<T> {
     }
 
     fn tool(&self) -> Option<ToolFacts> {
-        let mut changes = facts(self.info.changes);
-        changes.extend(facts(&[(
-            SAVED_ANSWERS,
-            "An answer over the size limit is saved as a file in the project's \
-             .betterstudio/answers/.",
-        )]));
-        Some(ToolFacts {
-            needs: facts(self.info.needs),
-            changes,
-            limits: ToolLimits {
-                time_seconds: self.info.time_seconds,
-                file_bytes: self.info.file_bytes,
-                answer_bytes: TOOL_ANSWER_BYTES,
-            },
-        })
+        Some(self.info.facts())
     }
 
     fn run(

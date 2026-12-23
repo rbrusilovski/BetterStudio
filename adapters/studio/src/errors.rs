@@ -391,6 +391,94 @@ pub fn studio_busy(studio_id: &str) -> OperationError {
     )
 }
 
+/// A model file that Studio can't take as it is. Nothing is shrunk, split or simplified to fit.
+pub fn model_wont_fit(why: String) -> OperationError {
+    error(
+        ErrorCode::InvalidRequest,
+        format!("{why} Nothing was changed in Studio."),
+        json!({ "reason": "wont_fit" }),
+        false,
+    )
+}
+
+/// Why an import can't go on, before anything changed in the place: what an import template
+/// refused, or what the list of open Studios shows. `detail` is Studio's own text.
+pub fn import_refused(
+    studio_id: &str,
+    name: &str,
+    reason: &str,
+    detail: Option<&str>,
+) -> OperationError {
+    let shown = format!("{name:?}");
+    let (code, message, retriable) = match reason {
+        "not_a_fixture" => (
+            ErrorCode::PermissionDenied,
+            "BetterStudio builds models only in a copy of its fixture place: a file on this computer named fixture-run-*, with the fixture's marker.".to_string(),
+            false,
+        ),
+        "not_edit" => (
+            ErrorCode::CapabilityUnavailable,
+            "That Studio is in a playtest, or starting or ending one. A model is built only in Edit mode. Try again once the playtest is over.".into(),
+            true,
+        ),
+        "name_taken" => (
+            ErrorCode::InvalidRequest,
+            format!("Workspace already has something named {shown}, and asset.import never replaces or changes what is there. asset.check says whether it matches the file. To build a second copy, give it another `name`."),
+            false,
+        ),
+        "run_lost" | "already_added" => (
+            ErrorCode::CapabilityUnavailable,
+            "What was prepared in Studio's memory is gone: the place was closed or another import cleared it.".into(),
+            true,
+        ),
+        "prepared_changed" => (
+            ErrorCode::CapabilityUnavailable,
+            "Something changed the model while it was being prepared, so it was not added.".into(),
+            true,
+        ),
+        "recording_unavailable" => (
+            ErrorCode::CapabilityUnavailable,
+            "Studio wouldn't start an undo recording, so the model was not added.".into(),
+            true,
+        ),
+        "not_prepared" => (
+            ErrorCode::CapabilityUnavailable,
+            format!("Studio couldn't make {}.", detail.unwrap_or("part of it")),
+            false,
+        ),
+        _ => (
+            ErrorCode::Internal,
+            format!("The import template stopped ({reason})."),
+            false,
+        ),
+    };
+    let mut details = json!({ "reason": reason, "studio_id": studio_id, "name": name });
+    if let Some(detail) = detail {
+        details["studio_text"] = json!(detail);
+    }
+    error(code, message, details, retriable)
+}
+
+/// The daemon is stopping, so an import was ended before its model was added.
+pub fn import_cut_short(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "The BetterStudio daemon is stopping, so the import was ended.",
+        json!({ "reason": "daemon_stopping", "studio_id": studio_id }),
+        true,
+    )
+}
+
+/// The model kept changing while it was read, so there is no one state to compare.
+pub fn model_keeps_changing(studio_id: &str) -> OperationError {
+    error(
+        ErrorCode::CapabilityUnavailable,
+        "The model kept changing while it was being read, so it couldn't be compared with the file.",
+        json!({ "reason": "changed_while_read", "studio_id": studio_id }),
+        true,
+    )
+}
+
 /// The daemon is stopping, so the tests were ended before they finished, or never started
 /// (decision 0013 rule 4).
 pub fn tests_cut_short(studio_id: &str) -> OperationError {

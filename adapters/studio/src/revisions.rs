@@ -810,6 +810,14 @@ impl Revisions {
         }
     }
 
+    /// Puts an import whose outcome nothing can settle any more on the lost list (decision 0018
+    /// rule 4). It sent no properties; `run` is its key.
+    pub(crate) fn lose_import(&mut self, studio_id: &str, run: &str, path: &str, record: InDoubt) {
+        let key = InstanceKey::UniqueId(run.to_string());
+        let reason = LostReason::StudioGone;
+        self.push_lost(studio_id, &key, path.to_string(), record, reason);
+    }
+
     /// Adds an entry to the lost list (only for an instance with a `uniqueId`, the only kind a
     /// write reaches), dropping the oldest when it is full.
     fn push_lost(

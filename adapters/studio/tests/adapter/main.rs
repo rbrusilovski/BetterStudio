@@ -10,7 +10,10 @@ mod contract;
 mod fake;
 mod fake_restart;
 mod fake_sync;
+mod import;
 mod in_doubt;
+#[path = "../support/mock_studio.rs"]
+mod mock_studio;
 mod playtest;
 mod probe;
 mod read;

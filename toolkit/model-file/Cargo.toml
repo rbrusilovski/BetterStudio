@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 # The one SHA-256 helper every part shares.
 betterstudio-protocol = { path = "../../sdk/protocol" }
+# Turns a PNG or JPEG into pixels, which is what Studio takes.
+image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

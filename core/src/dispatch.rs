@@ -118,11 +118,16 @@ impl Dispatcher {
 
     /// For a request that runs a tool: when to stop waiting for its result, and the result to give
     /// then. A tool's programs are killed at its time limit, but its own work in this process can't
-    /// be, so the channel answers without it (`toolkit/README.md`). `None` for any other request.
+    /// be, so the channel answers without it (`toolkit/README.md`). `None` for any other request,
+    /// and for a tool that changes something: only its own answer says what became of that, and
+    /// `failed` would claim that nothing did.
     pub(crate) fn overdue(&self, bytes: &[u8]) -> Option<(Duration, OperationResult)> {
         let request = Request::from_json(std::str::from_utf8(bytes).ok()?).ok()?;
         let descriptor = self.registry.descriptor(&request.operation)?;
         let tool = descriptor.tool.as_ref()?;
+        if descriptor.side_effects != SideEffects::ReadOnly {
+            return None;
+        }
         let late = tools::given_up(&request.operation.name, tool.limits.time_seconds);
         let result = failure(request.operation.clone(), request.dry_run, late);
         Some((self.deadline_of(descriptor), finalize(result)))

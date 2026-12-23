@@ -21,6 +21,12 @@ rmcp = { version = "=3.13.0", default-features = false }
 # SQLite. Default features off leaves out the statement cache and its crates. MIT; SQLite itself
 # is public domain.
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
+# Decodes the PNG and JPEG images in a model file (roadmap 2E), and nothing else: default features
+# off leaves out every other format. MIT OR Apache-2.0.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Dev-dependency only: runs the import's Luau templates in tests, in a real Luau, against a stand-in
+# for Studio's own objects. Builds Luau from C++ source. MIT.
+mlua = { version = "0.11", default-features = false, features = ["luau", "send", "vendored"] }
 # Dev-dependency only: checks sdk/schemas/ with a general JSON Schema validator. Default features
 # off drops its HTTP and file resolvers, which these tests don't need.
 jsonschema = { version = "0.66", default-features = false }

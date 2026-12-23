@@ -75,17 +75,21 @@ pub enum Feature {
     /// `studio.run_tests` (decision 0013 rule 2's row in 0007 rule 5's table).
     #[serde(rename = "studio.run_tests")]
     RunTests,
+    /// `asset.import` and `asset.check` (decision 0018).
+    #[serde(rename = "asset.import")]
+    AssetImport,
 }
 
 impl Feature {
     /// Every feature.
-    pub const ALL: [Feature; 6] = [
+    pub const ALL: [Feature; 7] = [
         Feature::ProbeInstances,
         Feature::ProbeBuild,
         Feature::Read,
         Feature::SetProperties,
         Feature::ScriptReadback,
         Feature::RunTests,
+        Feature::AssetImport,
     ];
 
     /// The tools this feature calls.
@@ -109,6 +113,7 @@ impl Feature {
                 StudioTool::ExecuteLuau,
                 StudioTool::StartStopPlay,
             ],
+            Feature::AssetImport => &[StudioTool::ListRobloxStudios, StudioTool::ExecuteLuau],
         }
     }
 
@@ -121,6 +126,7 @@ impl Feature {
             Feature::SetProperties => "studio.set_properties",
             Feature::ScriptReadback => "sync/script_readback",
             Feature::RunTests => "studio.run_tests",
+            Feature::AssetImport => "asset.import",
         }
     }
 }

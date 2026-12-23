@@ -17,6 +17,8 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["process", "time", "sync", "rt", "macros", "io-util"] }
 # The per-run part of revision strings (decision 0007 rule 9).
 uuid.workspace = true
+# Reads the .glb files asset.import builds (roadmap 2E).
+betterstudio-model-file = { path = "../../toolkit/model-file" }
 
 [features]
 # Test-only (spec §24): builds the fake Studio MCP server and the hidden `test_support` module.
@@ -30,6 +32,8 @@ test-support = []
 # This crate itself, with its test-only feature on, for its own tests (see [features]).
 betterstudio-adapter-studio = { path = ".", features = ["test-support"] }
 tempfile.workspace = true
+# Runs the import templates against `tests/support/mock_studio.luau`.
+mlua.workspace = true
 
 # Test-only, built only with the test-support feature: the stand-in for Studio's MCP server that
 # the integration tests start through CARGO_BIN_EXE_betterstudio-fake-studio-mcp (roadmap 1.3
