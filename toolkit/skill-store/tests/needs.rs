@@ -395,7 +395,7 @@ fn every_merged_circle_can_be_undone() {
     for skills in circles {
         let world = merged(&skills.iter().collect::<Vec<_>>());
         let mut steps = 0;
-        // As the message says: what it names after "can go now", or first of all what needs them.
+        // As the message says: what "can go now", or what is to be removed first.
         while let Some((_, skill)) = (world.store().look().unwrap().into_iter())
             .find(|(_, skill)| skill.stops.iter().any(|stop| reason(stop) == "circle"))
         {
@@ -403,7 +403,7 @@ fn every_merged_circle_can_be_undone() {
             let message = &stop.unwrap().message;
             let named = message
                 .split_once("can go now: ")
-                .or_else(|| message.split_once("one of these: "));
+                .or_else(|| message.split_once("remove these first: "));
             let name = named.unwrap().1.split('`').nth(1).unwrap();
             if let Err(err) = world.remove(name) {
                 assert_eq!(reason(&err), "needed");
@@ -494,4 +494,135 @@ fn hundreds_of_linked_skills_are_looked_at_in_time() {
         // What is wrong further down is given in short.
         assert!(skills.values().all(|skill| skill.stops.len() <= 12));
     }
+}
+
+/// `from` counts and `below` doesn't, for each way that two skills can meet.
+#[test]
+fn a_version_outside_the_range_never_counts() {
+    let user = make("user", "1.0.0").needs("base", "1.2.0", "2.0.0", false);
+    for (there, fits) in [
+        ("1.1.9", false),
+        ("1.2.0", true),
+        ("1.99999.0", true),
+        ("2.0.0", false),
+        ("10.0.0", false),
+    ] {
+        let base = make("base", there);
+        let both = merged(&[&user, &base]);
+        let opened = both.open("user");
+        assert_eq!(opened.is_ok(), fits, "{there}");
+        // It keeps only what it can use.
+        assert_eq!(both.remove("base").is_err(), fits, "{there}");
+        // Whichever is installed first.
+        let first = world(&[&user, &base]);
+        first.install("base").unwrap();
+        assert_eq!(first.install("user").is_ok(), fits, "{there}");
+        if fits {
+            continue;
+        }
+        assert_eq!(reason(&opened.unwrap_err()), "skill_version", "{there}");
+        let alone = merged(&[&user]);
+        let err = alone.install_folder(&base).unwrap_err();
+        assert_eq!(reason(&err), "skill_version", "{there}: {err:?}");
+    }
+}
+
+/// Another skill shares the needed one, and can use both versions. All it takes is said, and that
+/// skill is there again at the end.
+#[test]
+fn a_shared_skill_is_replaced_step_by_step() {
+    let other = make("other", "1.0.0").needs("base", "1.0.0", "3.0.0", false);
+    let user = make("user", "1.0.0").needs("base", "2.0.0", "3.0.0", false);
+    let bases = [make("base", "1.0.0"), make("base", "2.0.0")];
+    let shared = |others: &Make| {
+        let world = merged(&[others, &bases[0]]);
+        World {
+            shelf: Shelf::with([others, &user, &bases[0], &bases[1]].map(Make::package)),
+            ..world
+        }
+    };
+    let world = shared(&other);
+    let err = world.install("user").unwrap_err();
+    let steps = "Do this first, in this order: `betterstudio skills remove other`, `betterstudio \
+                 skills remove base`, `betterstudio skills install base --version 2.0.0`, \
+                 `betterstudio skills install other --version 1.0.0`";
+    assert!(err.message.contains(steps), "{err:?}");
+    follow(&world, "user", None);
+    world.open("other").unwrap();
+
+    // One that only a person can bring back isn't given as a command.
+    let mut world = shared(&other);
+    world.shelf = Shelf::with([&user, &bases[0], &bases[1]].map(Make::package));
+    world.install_folder(&other).unwrap();
+    let err = world.install("user").unwrap_err();
+    let person = "a person installs `other` 1.0.0 from its folder again";
+    assert!(
+        err.message.ends_with(&format!("{person}, in a terminal")),
+        "{err:?}"
+    );
+}
+
+/// The newest version that fits would close a circle or lacks something itself, so an older one is
+/// named.
+#[test]
+fn a_version_that_leads_nowhere_is_never_advised() {
+    let user = make("user", "1.0.0").needs("base", "1.0.0", "9.0.0", false);
+    let far = make("base", "4.0.0").needs("mid", "1.0.0", "2.0.0", false);
+    let mid = make("mid", "1.0.0").needs("user", "1.0.0", "2.0.0", false);
+    let lacks = make("base", "3.0.0").needs("floor", "5.0.0", "6.0.0", false);
+    let world = world(&[
+        &user,
+        &far,
+        &mid,
+        &lacks,
+        &make("base", "2.0.0"),
+        &make("floor", "1.0.0"),
+    ]);
+    let err = world.install("user").unwrap_err();
+    assert!(
+        err.message
+            .contains(": install that first: `betterstudio skills install base --version 2.0.0`"),
+        "{err:?}"
+    );
+    follow(&world, "user", None);
+}
+
+/// The lock file names a version that another skill can't use, as after a bad merge. The person
+/// hears it before the yes.
+#[test]
+fn a_person_hears_which_skills_cant_use_this_version() {
+    let user = make("user", "1.0.0").needs("base", "2.0.0", "3.0.0", false);
+    let base = make("base", "1.0.0");
+    let mut world = merged(&[&user, &base]);
+    world.shelf = Shelf::with([user.package()]);
+    let done = (world.store())
+        .install_approved(base.package(), true)
+        .unwrap();
+    let problems = done.problems().join("\n");
+    assert!(
+        problems.contains("`user` needs `base`, version 2.0.0 or later"),
+        "{problems}"
+    );
+}
+
+/// A message about another skill may be shown on one line, where a command would run into the rest.
+#[cfg(unix)]
+#[test]
+fn the_command_that_finds_a_file_is_only_given_where_it_has_its_own_line() {
+    let world = world(&[&make("alpha", "1.0.0"), &make("beta", "1.0.0")]);
+    world.install("alpha").unwrap();
+    std::fs::write(world.copy("alpha").join("Zqx odd"), "").unwrap();
+    let whole = world.open("alpha").unwrap_err().message;
+    assert!(
+        whole.lines().any(|line| line.starts_with("find . ")),
+        "{whole}"
+    );
+    assert!(whole.contains("a person can run this"), "{whole}");
+    let err = world.install("beta").unwrap_err().message;
+    assert!(!err.contains("find . "), "{err}");
+    assert!(
+        err.contains("`betterstudio skills inspect alpha` says how"),
+        "{err}"
+    );
+    assert!(err.contains("install alpha` puts it back"), "{err}");
 }

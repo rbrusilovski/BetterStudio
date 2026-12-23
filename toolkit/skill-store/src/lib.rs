@@ -29,6 +29,7 @@ mod computer;
 mod copies;
 mod files;
 mod fit;
+mod plan;
 mod problem;
 mod shelf;
 mod store;

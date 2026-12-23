@@ -84,10 +84,10 @@ fn a_skill_is_installed_listed_inspected_and_removed() {
     for said in [
         "full-fixture 1.4.0: STOPPED",
         "`blender`",
-        "Status: preview",
-        "Needs: blender",
+        "| It calls itself: preview",
+        "Says it needs: blender",
         "Conflicts with: other-fixture",
-        "May run the tools: mesh.inspect (tested with version 1, 2; can't run here), \
+        "Tools it may run: mesh.inspect (tested with version 1, 2; can't run here), \
          studio.look (tested with version 1; can't run here, optional)",
         "Needs the skills: small-fixture (0.1.0 or later, earlier than 0.2.0, optional)",
         "| Source: ",
@@ -199,7 +199,7 @@ fn a_skill_nobody_approved_shows_only_its_id_version_and_checksum() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_person_sees_what_a_package_may_do_and_says_yes() {
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::process::{Command, Stdio};
 
     let world = World::new();
@@ -219,24 +219,48 @@ fn a_person_sees_what_a_package_may_do_and_says_yes() {
             .spawn()
             .expect("`script` from util-linux");
         let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(answer.as_bytes()).unwrap();
-        let out = child.wait_with_output().unwrap();
-        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+        let mut stdout = child.stdout.take().unwrap();
+        let mut said = Vec::new();
+        if answer == "yes" {
+            // The question is read first, because it has the number.
+            let mut byte = [0];
+            while !String::from_utf8_lossy(&said).contains("changes nothing: ") {
+                assert_eq!(stdout.read(&mut byte).unwrap(), 1, "no question");
+                said.push(byte[0]);
+            }
+            let text = String::from_utf8_lossy(&said).into_owned();
+            let number = text.split_once("install it, type ").unwrap().1;
+            let (number, _) = number.split_once('.').unwrap();
+            stdin.write_all(format!("{number}\n").as_bytes()).unwrap();
+        } else {
+            stdin.write_all(answer.as_bytes()).unwrap();
+        }
+        stdout.read_to_end(&mut said).unwrap();
+        let code = child.wait().unwrap().code();
+        (code, String::from_utf8(said).unwrap())
     };
     let (code, said) = answer("n\n");
     assert_eq!(code, Some(5), "{said}");
     for shown in [
         "| Use when: Zqx in",
-        "# May run the tools: nothing",
+        "# Tools it may run: nothing",
         "SKILL.md (",
-        "read them",
+        "Read its pages before you say yes",
         "# BetterStudio found no problems",
     ] {
         assert!(said.contains(shown), "{shown}: {said}");
     }
     assert!(!world.lock().exists());
 
-    let (code, said) = answer("y\n");
+    // Typed or pasted before the question was there, so it isn't an answer to it.
+    for early in ["y\n", "yes\n", "\n"] {
+        let (code, said) = answer(early);
+        assert_eq!(code, Some(5), "{said}");
+        assert!(said.contains("nothing was changed"), "{said}");
+        assert!(!world.lock().exists());
+    }
+
+    let (code, said) = answer("yes");
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("Installed `stranger` 0.1.0"), "{said}");
     let run = world.cli(&["skills", "inspect", "stranger"]);
@@ -257,11 +281,11 @@ fn a_person_sees_what_a_package_may_do_and_says_yes() {
     let package = betterstudio_skill_package::Package::read_folder(&folder).unwrap();
     let text = text.replace(old.as_str().unwrap(), &package.checksum());
     fs::write(world.lock(), &text).unwrap();
-    let (code, said) = answer("y\n");
+    let (code, said) = answer("yes");
     assert_eq!(code, Some(0), "{said}");
-    let (asked, after) = said.split_once("[y/N]").unwrap();
+    let (asked, after) = said.split_once("changes nothing: ").unwrap();
     for part in [
-        "NAMES WITHOUT SAYING SO: sync.write_script",
+        "And these, WITHOUT SAYING SO: sync.write_script",
         "2 PROBLEMS",
         "it needs `blender`",
     ] {
@@ -277,7 +301,7 @@ fn a_person_sees_what_a_package_may_do_and_says_yes() {
     // Changed files are put back, and the person is told where theirs are.
     let copy = Path::new(".betterstudio/skills/stranger").join(package.checksum());
     fs::write(world.project.path().join(copy).join("SKILL.md"), "Mine.\n").unwrap();
-    let (code, said) = answer("y\n");
+    let (code, said) = answer("yes");
     assert_eq!(code, Some(0), "{said}");
     let place = said.split_once("changed ones are kept in ").unwrap().1;
     let place = place

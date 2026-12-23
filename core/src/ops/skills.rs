@@ -75,7 +75,10 @@ fn on_this_computer(command: &LaunchCommand) -> bool {
 /// Says that it is about the lock file, which nobody named in the request.
 pub fn lock_file_refused(err: OperationError) -> OperationError {
     OperationError {
-        message: format!("{LOCK_FILE} can't be used: {}", err.message),
+        message: format!(
+            "{LOCK_FILE} can't be used: {}. It must be a real file in the project's own folder",
+            err.message
+        ),
         ..err
     }
 }

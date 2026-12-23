@@ -8,9 +8,12 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use betterstudio_protocol::OperationError;
-use betterstudio_skill_package::{NeededSkill, Package, PartKind, SkillId, SkillVersion, tokens};
+use betterstudio_skill_package::{
+    NeededSkill, Package, PartKind, SkillId, SkillVersion, tokens, without_how_to_find,
+};
 
 use crate::computer::{Computer, Offer};
+use crate::plan::{Plan, Planner, Step};
 use crate::problem::{missing, refused};
 use crate::shelf::Shelf;
 
@@ -33,7 +36,31 @@ pub(crate) struct Member {
 /// The skills of a project.
 pub(crate) type Set = BTreeMap<SkillId, Member>;
 
-fn in_range(need: &NeededSkill, version: SkillVersion) -> bool {
+/// One skill, as far as the others are concerned. Without a package if it can't be read here.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Here<'a> {
+    pub version: SkillVersion,
+    pub package: Option<&'a Package>,
+}
+
+/// The skills of a project, or of what it could become.
+pub(crate) type View<'a> = BTreeMap<&'a SkillId, Here<'a>>;
+
+pub(crate) fn view(set: &Set) -> View<'_> {
+    let here = |member: &'_ Member| Here {
+        version: member.version,
+        package: None,
+    };
+    let mut view: View<'_> = set.iter().map(|(id, member)| (id, here(member))).collect();
+    for (id, member) in set {
+        if let (Some(here), Ok(package)) = (view.get_mut(id), &member.package) {
+            here.package = Some(package);
+        }
+    }
+    view
+}
+
+pub(crate) fn in_range(need: &NeededSkill, version: SkillVersion) -> bool {
     need.from <= version && version < need.below
 }
 
@@ -56,33 +83,39 @@ pub(crate) fn names(ids: impl IntoIterator<Item = impl std::fmt::Display>) -> St
 }
 
 /// The skills that `package` needs.
-fn needs(package: &Package) -> &[NeededSkill] {
+pub(crate) fn needs(package: &Package) -> &[NeededSkill] {
     &package.manifest().skills
 }
 
-fn package<'a>(id: &SkillId, set: &'a Set) -> Option<&'a Package> {
-    set.get(id)?.package.as_ref().ok()
+/// The skills that `id` needs, if it can be read.
+pub(crate) fn needs_of<'a>(id: &SkillId, view: &View<'a>) -> &'a [NeededSkill] {
+    let package = view.get(id).and_then(|here| here.package);
+    package.map(needs).unwrap_or_default()
+}
+
+pub(crate) fn fits(need: &NeededSkill, view: &View<'_>) -> bool {
+    view.get(&need.id)
+        .is_some_and(|here| in_range(need, here.version))
 }
 
 /// The skills that `id` needs and that fit, the optional ones only if asked.
-fn links<'a>(id: &SkillId, set: &'a Set, optional: bool) -> impl Iterator<Item = &'a SkillId> {
-    let needs = package(id, set).map(needs).unwrap_or_default();
-    needs
-        .iter()
+pub(crate) fn links<'v, 'a>(
+    id: &SkillId,
+    view: &'v View<'a>,
+    optional: bool,
+) -> impl Iterator<Item = &'a SkillId> + use<'v, 'a> {
+    (needs_of(id, view).iter())
         .filter(move |need| optional || !need.optional)
-        .filter(|need| {
-            set.get(&need.id)
-                .is_some_and(|member| in_range(need, member.version))
-        })
+        .filter(|need| fits(need, view))
         .map(|need| &need.id)
 }
 
 /// The skill, every skill it requires and has here, and every one those require.
-fn needed<'a>(id: &'a SkillId, set: &'a Set) -> BTreeSet<&'a SkillId> {
+pub(crate) fn needed<'a>(id: &'a SkillId, view: &View<'a>) -> BTreeSet<&'a SkillId> {
     let mut all = BTreeSet::from([id]);
     let mut left = vec![id];
     while let Some(id) = left.pop() {
-        for need in links(id, set, false) {
+        for need in links(id, view, false) {
             if all.insert(need) {
                 left.push(need);
             }
@@ -93,7 +126,7 @@ fn needed<'a>(id: &'a SkillId, set: &'a Set) -> BTreeSet<&'a SkillId> {
 
 /// The skills that need each other in circles.
 #[derive(Debug, Default)]
-struct Circles<'a> {
+pub(crate) struct Circles<'a> {
     all: Vec<BTreeSet<&'a SkillId>>,
     /// Which one a skill is in.
     of: BTreeMap<&'a SkillId, usize>,
@@ -102,22 +135,22 @@ struct Circles<'a> {
 impl<'a> Circles<'a> {
     /// Kosaraju's way to find them, with lists in place of calls, so that a long chain can't use up
     /// the stack.
-    fn among(set: &'a Set, optional: bool) -> Self {
+    pub(crate) fn among(view: &View<'a>, optional: bool) -> Self {
         let mut done = Vec::new();
         let mut seen = BTreeSet::new();
         let mut back: BTreeMap<&SkillId, Vec<&SkillId>> = BTreeMap::new();
-        for start in set.keys() {
+        for &start in view.keys() {
             if !seen.insert(start) {
                 continue;
             }
-            let mut path = vec![(start, links(start, set, optional))];
+            let mut path = vec![(start, links(start, view, optional))];
             while let Some((id, needs)) = path.last_mut() {
                 let id = *id;
                 match needs.next() {
                     Some(need) => {
                         back.entry(need).or_default().push(id);
                         if seen.insert(need) {
-                            path.push((need, links(need, set, optional)));
+                            path.push((need, links(need, view, optional)));
                         }
                     }
                     None => {
@@ -153,16 +186,16 @@ impl<'a> Circles<'a> {
         circles
     }
 
-    fn with(&self, id: &SkillId) -> Option<&BTreeSet<&'a SkillId>> {
+    pub(crate) fn with(&self, id: &SkillId) -> Option<&BTreeSet<&'a SkillId>> {
         self.of.get(id).map(|at| &self.all[*at])
     }
 }
 
 /// What to say about a circle. `inner` are those that skills require each other in.
-fn way_out(circle: &BTreeSet<&SkillId>, set: &Set, inner: &Circles<'_>) -> OperationError {
+fn way_out(circle: &BTreeSet<&SkillId>, view: &View<'_>, inner: &Circles<'_>) -> OperationError {
     // Only what nothing else requires can go.
     let users: Vec<_> = (circle.iter())
-        .map(|id| (id, users(id, set, inner).require))
+        .map(|id| (id, users(id, view, inner).require))
         .collect();
     let first = users.iter().filter(|(_, users)| users.is_empty());
     let first = names(first.map(|(id, _)| id));
@@ -170,7 +203,7 @@ fn way_out(circle: &BTreeSet<&SkillId>, set: &Set, inner: &Circles<'_>) -> Opera
         let outside: BTreeSet<_> = users.iter().flat_map(|(_, users)| users).collect();
         let outside = outside.into_iter().filter(|id| !circle.contains(*id));
         format!(
-            "Other skills need them. Remove those first, and then one of these: {}",
+            "Others need them, so remove these first: {}. Then remove one of the circle",
             names(outside)
         )
     } else {
@@ -188,29 +221,34 @@ fn way_out(circle: &BTreeSet<&SkillId>, set: &Set, inner: &Circles<'_>) -> Opera
 /// A project's skills with everything that is wrong between them and with this computer.
 pub(crate) struct Fit<'a> {
     set: &'a Set,
+    view: View<'a>,
     shelf: &'a Shelf,
     circles: Circles<'a>,
     /// What to say about each of them.
     ways_out: Vec<OperationError>,
     /// What each skill finds, apart from the skills it needs.
     own: BTreeMap<&'a SkillId, Offer>,
+    /// The skills that are said how to get what they require.
+    planned: BTreeSet<&'a SkillId>,
     /// The first reason why a skill can't be used, once it was asked for.
     blocked: RefCell<BTreeMap<&'a SkillId, Option<String>>>,
 }
 
 impl<'a> Fit<'a> {
-    pub fn new(set: &'a Set, shelf: &'a Shelf, computer: &Computer) -> Self {
-        let circles = Circles::among(set, true);
-        let inner = Circles::among(set, false);
+    /// `new` is the skill of `set` that isn't in the project yet, if there is one.
+    pub fn new(set: &'a Set, shelf: &'a Shelf, computer: &Computer, new: Option<&SkillId>) -> Self {
+        let view = view(set);
+        let circles = Circles::among(&view, true);
+        let inner = Circles::among(&view, false);
         let ways_out = circles
             .all
             .iter()
-            .map(|c| way_out(c, set, &inner))
+            .map(|c| way_out(c, &view, &inner))
             .collect();
         // Either side of a conflict may name it.
         let mut conflicts: BTreeMap<&SkillId, BTreeSet<&SkillId>> = BTreeMap::new();
-        for id in set.keys() {
-            let named = package(id, set).map(|p| &p.manifest().conflicts[..]);
+        for (&id, here) in &view {
+            let named = here.package.map(|p| &p.manifest().conflicts[..]);
             for other in named.unwrap_or_default() {
                 if let Some((other, _)) = set.get_key_value(other) {
                     conflicts.entry(id).or_default().insert(other);
@@ -218,21 +256,35 @@ impl<'a> Fit<'a> {
                 }
             }
         }
-        // What to do about a need is the same for everyone who has it.
-        let mut advice = BTreeMap::new();
+        let mut planner = Planner::new(&view, shelf);
         let mut own = BTreeMap::new();
-        for id in set.keys() {
-            let Some(package) = package(id, set) else {
+        let mut planned = BTreeSet::new();
+        for (&id, here) in &view {
+            let Some(package) = here.package else {
                 continue;
             };
-            let mut stops = Vec::new();
-            for need in needs(package).iter().filter(|need| !need.optional) {
-                stops.extend(
-                    misfit(need, set, shelf, &mut advice).map(|why| OperationError {
-                        message: format!("it needs {}", why.message),
-                        ..why
-                    }),
-                );
+            let unmet = needs(package).iter().filter(|need| !fits(need, &view));
+            let (likes, requires): (Vec<_>, Vec<_>) = unmet.partition(|need| need.optional);
+            let mut stops: Vec<_> = requires.iter().map(|need| misfit(need, &view)).collect();
+            // One plan for all of them, because what fits one need may not fit the next.
+            let ours: Vec<_> = (requires.iter().copied())
+                .filter(|need| shelf.of(&need.id).next().is_some())
+                .collect();
+            let plan = match ours.is_empty() {
+                true => None,
+                false => planner.plan(id, new == Some(id), &ours),
+            };
+            let mut plan =
+                plan.map(|plan| (planned.insert(id), what_to_do(&plan, new == Some(id))));
+            for (stop, need) in stops.iter_mut().zip(&requires) {
+                let advice = match shelf.of(&need.id).next() {
+                    None => format!(": {ASK}"),
+                    Some(_) if planned.contains(id) => {
+                        plan.take().map(|(_, text)| text).unwrap_or_default()
+                    }
+                    Some(_) => format!(": {NONE_FITS}"),
+                };
+                stop.message = format!("it needs {}{advice}", stop.message);
             }
             for other in conflicts.get(id).into_iter().flatten() {
                 stops.push(refused(
@@ -246,19 +298,30 @@ impl<'a> Fit<'a> {
             let mut offer = computer.offer(package);
             stops.append(&mut offer.stops);
             offer.stops = stops;
-            for need in needs(package).iter().filter(|need| need.optional) {
-                if let Some(why) = misfit(need, set, shelf, &mut advice) {
-                    (offer.gaps).push(format!("does without something optional, {}", why.message));
-                }
+            for need in likes {
+                let advice = match shelf.of(&need.id).next() {
+                    None => format!(": {ASK}"),
+                    // It comes after the skill itself, which does without.
+                    Some(_) => match planner.plan(id, false, &[need]) {
+                        Some(plan) => what_to_do(&plan, false),
+                        None => format!(": {NONE_FITS}"),
+                    },
+                };
+                (offer.gaps).push(format!(
+                    "does without something optional, {}{advice}",
+                    misfit(need, &view).message
+                ));
             }
             own.insert(id, offer);
         }
         Self {
             set,
+            view,
             shelf,
             circles,
             ways_out,
             own,
+            planned,
             blocked: RefCell::default(),
         }
     }
@@ -269,7 +332,7 @@ impl<'a> Fit<'a> {
         let Some((id, _)) = self.set.get_key_value(id) else {
             return all;
         };
-        let needed = needed(id, self.set);
+        let needed = needed(id, &self.view);
         all.stops.extend(self.circle(&needed));
         let mut others = Offer::default();
         for &by in &needed {
@@ -277,15 +340,17 @@ impl<'a> Fit<'a> {
             let Some(own) = self.own.get(by) else {
                 if let (Err(why), true) = (&member.package, by != id) {
                     others.stops.push(OperationError {
-                        message: format!("it needs `{by}`, which can't be used: {}", why.message),
+                        message: format!(
+                            "it needs `{by}`, which can't be used: {}",
+                            brief(by, &why.message)
+                        ),
                         ..why.clone()
                     });
                 }
                 continue;
             };
-            let optional = package(by, self.set).map(needs).unwrap_or_default();
-            let gaps = optional.iter().filter(|need| need.optional);
-            let gaps = gaps.filter(|need| in_range_here(need, self.set));
+            let gaps = needs_of(by, &self.view).iter();
+            let gaps = gaps.filter(|need| need.optional && fits(need, &self.view));
             let gaps = gaps.filter_map(|need| {
                 // An optional skill that itself can't be used is one to do without.
                 let why = self.blocked(&need.id)?;
@@ -309,7 +374,7 @@ impl<'a> Fit<'a> {
             others.stops.extend(stops);
             others
                 .gaps
-                .extend(gaps.map(|gap| format!("`{by}`, which it needs, {gap}")));
+                .extend(gaps.map(|gap| format!("needs `{by}`, which {gap}")));
         }
         let more = others.stops.len().saturating_sub(MOST);
         all.stops.extend(others.stops.into_iter().take(MOST));
@@ -343,20 +408,20 @@ impl<'a> Fit<'a> {
         }
         let first = || {
             if let Err(why) = &self.set[id].package {
-                return Some(why.message.clone());
+                return Some(brief(id, &why.message));
             }
-            let needed = needed(id, self.set);
+            let needed = needed(id, &self.view);
             if let Some(circle) = self.circle(&needed) {
                 return Some(circle.message);
             }
             let others = needed.into_iter().filter(|by| *by != id);
             [id].into_iter().chain(others).find_map(|by| {
                 let why = match &self.set[by].package {
-                    Err(why) => &why.message,
-                    Ok(_) => &self.own.get(by)?.stops.first()?.message,
+                    Err(why) => brief(by, &why.message),
+                    Ok(_) => self.own.get(by)?.stops.first()?.message.clone(),
                 };
                 Some(match by == id {
-                    true => why.clone(),
+                    true => why,
                     false => format!("`{by}`, which it needs: {why}"),
                 })
             })
@@ -374,15 +439,17 @@ impl<'a> Fit<'a> {
 
     /// Why `id`, which is new to the project, can't be installed beside the others.
     pub fn newcomer(&self, id: &SkillId) -> Result<(), OperationError> {
-        let coming = coming(id, self.set, self.shelf);
-        let circles = Circles::among(&coming, true);
-        let circle = needed(id, &coming).into_iter();
-        if let Some(circle) = circle.flat_map(|id| circles.with(id)).next() {
+        let Some((id, here)) = self.view.get_key_value(id) else {
+            return Ok(());
+        };
+        // A plan was tried out to its end, and led around every circle.
+        if !self.planned.contains(id)
+            && let Some(circle) = circle_ahead(id, &self.view, self.shelf)
+        {
             return Err(refused(
                 "circle",
                 format!(
-                    "it can't be installed, because these skills need each other in a circle, in \
-                     the newest versions that fit: {}",
+                    "these skills need each other in a circle, in the newest versions that fit: {}",
                     names(circle)
                 ),
             ));
@@ -394,7 +461,7 @@ impl<'a> Fit<'a> {
             stops.filter(|stop| BETWEEN.contains(&reason(stop)))
         };
         let mut problems: Vec<OperationError> = of(id).cloned().collect();
-        for by in needed(id, self.set).into_iter().filter(|by| *by != id) {
+        for by in needed(id, &self.view).into_iter().filter(|by| by != id) {
             problems.extend(of(by).map(|stop| OperationError {
                 message: format!("`{by}`, which it needs: {}", stop.message),
                 ..stop.clone()
@@ -415,42 +482,33 @@ impl<'a> Fit<'a> {
                 ..problem
             });
         }
-        for (other, member) in self.set.iter().filter(|(other, _)| *other != id) {
-            let package = match &member.package {
-                Ok(package) => package,
-                Err(why) => {
-                    return Err(OperationError {
-                        message: format!(
-                            "nothing can be added while `{other}` can't be read here, because the \
-                             two may conflict. Remove `{other}`, or put it right: {}",
-                            why.message
-                        ),
-                        ..why.clone()
-                    });
-                }
-            };
-            let version = self.set[id].version;
-            let mut needs = needs(package).iter();
-            if let Some(need) =
-                needs.find(|need| need.id == *id && !need.optional && !in_range(need, version))
-            {
-                let mut others = self.set.clone();
-                others.remove(id);
-                let instead = match choose(need, &others, self.shelf) {
-                    Some(package) => format!(
-                        ". Install this one instead: {}",
-                        command(id, package.manifest().version)
+        for (other, member) in self.set.iter().filter(|(other, _)| other != id) {
+            if let Err(why) = &member.package {
+                return Err(OperationError {
+                    message: format!(
+                        "nothing can be added while `{other}` can't be read here, because the two \
+                         may conflict. Remove `{other}`, or put it right: {}",
+                        brief(other, &why.message)
                     ),
-                    None => String::new(),
-                };
-                return Err(refused(
-                    "skill_version",
-                    format!(
-                        "`{other}` needs `{id}`, {}, and this is {version}{instead}",
-                        range(need)
-                    ),
-                ));
+                    ..why.clone()
+                });
             }
+        }
+        if let Some((other, need)) = unfit(id, &self.view).next() {
+            let mut others = self.view.clone();
+            others.remove(id);
+            let plan = Planner::new(&others, self.shelf).plan(other, false, &[need]);
+            let instead = match plan.as_deref() {
+                Some([Step::Install(id, version)]) => {
+                    format!(". Install this one instead: {}", command(id, *version))
+                }
+                Some(plan) => what_to_do(plan, false),
+                None => String::new(),
+            };
+            return Err(refused(
+                "skill_version",
+                format!("{}{instead}", unfit_for(other, need, here.version)),
+            ));
         }
         match self.too_long(id) {
             Some(problem) => Err(problem),
@@ -458,33 +516,92 @@ impl<'a> Fit<'a> {
         }
     }
 
+    /// The skills that require another version of `id` than the one here, each as a sentence.
+    pub fn users_it_fails(&self, id: &SkillId) -> Vec<String> {
+        let version = self.view.get(id).map(|here| here.version);
+        let users = unfit(id, &self.view).zip(version.into_iter().cycle());
+        let users = users.map(|((other, need), version)| unfit_for(other, need, version));
+        users.collect()
+    }
+
     /// Whether `id` makes a skill and those it needs too long to read together.
     pub fn too_long(&self, id: &SkillId) -> Option<OperationError> {
-        let mut lengths = BTreeMap::new();
-        for user in self.set.keys() {
-            let needed = needed(user, self.set);
-            if !needed.contains(id) {
-                continue;
-            }
-            let (mut entries, mut workflow) = (0, 0);
-            for by in needed {
-                let (entry, longest) = *(lengths.entry(by)).or_insert_with(|| length(by, self.set));
-                entries += entry;
-                workflow = workflow.max(longest);
-            }
-            let tokens = entries + workflow;
-            if tokens > INSTRUCTION_TOKENS {
-                return Some(refused(
-                    "too_long_together",
-                    format!(
-                        "`{user}` and the skills it needs have about {tokens} tokens of \
-                         instructions, and one use may have {INSTRUCTION_TOKENS}: shorten their \
-                         pages"
-                    ),
-                ));
-            }
+        let (user, tokens) = too_long(id, &self.view)?;
+        Some(refused(
+            "too_long_together",
+            format!(
+                "`{user}` and the skills it needs have about {tokens} tokens of instructions, and \
+                 one use may have {INSTRUCTION_TOKENS}: shorten their pages"
+            ),
+        ))
+    }
+}
+
+/// A skill that `id` makes too long to read together with those it needs, and their tokens.
+pub(crate) fn too_long<'a>(id: &SkillId, view: &View<'a>) -> Option<(&'a SkillId, usize)> {
+    let mut lengths = BTreeMap::new();
+    // Only those that need it, however far off, can become longer.
+    let mut users = BTreeSet::new();
+    let mut left: Vec<_> = view
+        .get_key_value(id)
+        .map(|(id, _)| *id)
+        .into_iter()
+        .collect();
+    let mut back: BTreeMap<&SkillId, Vec<&SkillId>> = BTreeMap::new();
+    for &user in view.keys() {
+        for need in links(user, view, false) {
+            back.entry(need).or_default().push(user);
         }
-        None
+    }
+    while let Some(id) = left.pop() {
+        if users.insert(id) {
+            left.extend(back.get(id).into_iter().flatten());
+        }
+    }
+    for user in users {
+        let (mut entries, mut workflow) = (0, 0);
+        for by in needed(user, view) {
+            let (entry, longest) = *(lengths.entry(by)).or_insert_with(|| length(by, view));
+            entries += entry;
+            workflow = workflow.max(longest);
+        }
+        let tokens = entries + workflow;
+        if tokens > INSTRUCTION_TOKENS {
+            return Some((user, tokens));
+        }
+    }
+    None
+}
+
+/// The skills that require another version of `id` than the one here.
+pub(crate) fn unfit<'v, 'a>(
+    id: &'v SkillId,
+    view: &'v View<'a>,
+) -> impl Iterator<Item = (&'a SkillId, &'a NeededSkill)> + use<'v, 'a> {
+    let others = view.keys().filter(move |other| **other != id);
+    others.filter_map(move |other| {
+        let mut needs = needs_of(other, view).iter();
+        let need = needs.find(|need| need.id == *id && !need.optional)?;
+        (!fits(need, view)).then_some((*other, need))
+    })
+}
+
+fn unfit_for(other: &SkillId, need: &NeededSkill, version: SkillVersion) -> String {
+    format!(
+        "`{other}` needs `{}`, {}, and this is {version}",
+        need.id,
+        range(need)
+    )
+}
+
+/// What is wrong with a skill, for a message that may be shown on one line. The command that finds a
+/// file from its number needs a line of its own, which it has where the skill is looked at.
+pub(crate) fn brief(id: &SkillId, message: &str) -> String {
+    match without_how_to_find(message) {
+        None => message.into(),
+        Some(rest) => {
+            format!("{rest}\n`betterstudio skills inspect {id}` says how to find such a file")
+        }
     }
 }
 
@@ -496,161 +613,150 @@ fn reason(err: &OperationError) -> &str {
     reason.unwrap_or_default()
 }
 
-fn in_range_here(need: &NeededSkill, set: &Set) -> bool {
-    set.get(&need.id)
-        .is_some_and(|member| in_range(need, member.version))
-}
-
 fn command(id: &SkillId, version: SkillVersion) -> String {
     format!("`betterstudio skills install {id} --version {version}`")
 }
 
-/// Needs with the same range get the same advice.
-type Advice<'a> = BTreeMap<(&'a SkillId, SkillVersion, SkillVersion), Option<OperationError>>;
+const NONE_FITS: &str = "no version in this BetterStudio fits it and the project's other skills: \
+                         update BetterStudio, or use other versions of the skills that need it";
+const ASK: &str = "BetterStudio doesn't come with it: ask the person for the folder of a version \
+                   that fits, and to install it from there, in a terminal";
 
-/// What is wrong with the skill that another one needs, apart from whether it can be used here, and
-/// what to do. The message goes on from "needs" or "does without".
-fn misfit<'a>(
-    need: &'a NeededSkill,
-    set: &'a Set,
-    shelf: &Shelf,
-    known: &mut Advice<'a>,
-) -> Option<OperationError> {
-    let look = || {
-        let (id, range) = (&need.id, range(need));
-        let here = set.get(id).map(|member| member.version);
-        if here.is_some_and(|version| in_range(need, version)) {
-            return None;
+/// A need of a skill that the project doesn't meet. The message goes on from "needs".
+fn misfit(need: &NeededSkill, view: &View<'_>) -> OperationError {
+    let text = format!("the skill `{}`, {}", need.id, range(need));
+    match view.get(&need.id) {
+        None => missing(
+            "skill_missing",
+            format!("{text}, which isn't in this project"),
+        ),
+        Some(here) => refused(
+            "skill_version",
+            format!("{text}, and this project has {}", here.version),
+        ),
+    }
+}
+
+/// Goes on from what is wrong. `again` is whether the skill it is about is still to be installed.
+fn what_to_do(plan: &Plan<'_>, again: bool) -> String {
+    let steps = plan.iter().map(|step| match step {
+        Step::Remove(id) => format!("`betterstudio skills remove {id}`"),
+        Step::Install(id, version) => command(id, *version),
+        Step::Folder(id, version) => {
+            format!("a person installs `{id}` {version} from its folder again, in a terminal")
         }
-        let fits = choose(need, set, shelf).map(|p| command(id, p.manifest().version));
-        // Without one of ours that fits.
-        let ask = match shelf.of(id).next() {
-            Some(_) => {
-                "no version in this BetterStudio fits it and the project's other skills: update \
-                 BetterStudio, or use other versions of the skills that need it"
-            }
-            None => {
-                "BetterStudio doesn't come with it: ask the person for the folder of a version \
-                 that fits, and to install it from there, in a terminal"
-            }
-        };
-        Some(match here {
-            None => {
-                let what_to_do = match fits {
-                    Some(command) => format!("install that first: {command}"),
-                    None => ask.into(),
-                };
-                let text = format!("the skill `{id}`, {range}, which isn't in this project");
-                missing("skill_missing", format!("{text}: {what_to_do}"))
-            }
-            Some(version) => {
-                let what_to_do = match fits {
-                    Some(command) => format!(
-                        "remove that with `betterstudio skills remove {id}`, then install one that \
-                         fits: {command}"
-                    ),
-                    None => ask.into(),
-                };
-                let text = format!("the skill `{id}`, {range}, and this project has {version}");
-                refused("skill_version", format!("{text}: {what_to_do}"))
-            }
-        })
-    };
-    let key = (&need.id, need.from, need.below);
-    known.entry(key).or_insert_with(look).clone()
+    });
+    let steps: Vec<_> = steps.collect();
+    match &steps[..] {
+        [step] if again => format!(": install that first: {step}"),
+        [step] => format!(": install that: {step}"),
+        _ if again => format!(". Do this first, in this order: {}", steps.join(", ")),
+        _ => format!(". Do this, in this order: {}", steps.join(", ")),
+    }
 }
 
-/// The version to install for a need: the newest that every skill requiring it can use, and that
-/// conflicts with none and closes no circle. Without one that is through its checks, a candidate.
-fn choose<'a>(need: &NeededSkill, set: &Set, shelf: &'a Shelf) -> Option<&'a Package> {
-    let fits = fitting(need, set, shelf);
-    let good = |package: &&&Package| {
-        let m = package.manifest();
-        let conflict = m.conflicts.iter().any(|id| set.contains_key(id))
-            || (set
-                .values()
-                .filter_map(|member| member.package.as_ref().ok()))
-            .any(|other| other.manifest().conflicts.contains(&m.id));
-        !conflict && !closes_a_circle(package, set)
-    };
-    fits.iter().find(good).copied()
+/// A circle that `id` is in or needs, or that would only be found after sending someone around it:
+/// once what is still missing is there too.
+pub(crate) fn circle_ahead<'a>(
+    id: &'a SkillId,
+    view: &View<'a>,
+    shelf: &'a Shelf,
+) -> Option<BTreeSet<&'a SkillId>> {
+    let coming = coming(id, view, shelf);
+    let circles = Circles::among(&coming, true);
+    let mut needed = needed(id, &coming).into_iter();
+    needed.find_map(|id| circles.with(id).cloned())
 }
 
-/// The released versions of a need that every skill requiring it can use, the best first.
-fn fitting<'a>(need: &NeededSkill, set: &Set, shelf: &'a Shelf) -> Vec<&'a Package> {
-    let packages = set
-        .values()
-        .filter_map(|member| member.package.as_ref().ok());
-    let all: Vec<_> = (packages.flat_map(needs))
-        .filter(|other| other.id == need.id && !other.optional)
-        .chain([need])
-        .collect();
-    let mut fits: Vec<_> = (shelf.of(&need.id))
-        .filter(|p| all.iter().all(|need| in_range(need, p.manifest().version)))
+/// `view` with what is still missing for `id`, each in the newest version that every skill
+/// requiring it can use, without a conflict or a circle if there is one.
+fn coming<'a>(id: &'a SkillId, view: &View<'a>, shelf: &'a Shelf) -> View<'a> {
+    let mut coming = view.clone();
+    let mut seen = BTreeSet::new();
+    let mut left = vec![id];
+    while let Some(id) = left.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        for need in needs_of(id, &coming) {
+            if !coming.contains_key(&need.id) {
+                let ids = coming.keys();
+                let required = ids.flat_map(|id| needs_of(id, &coming));
+                let required: Vec<_> = required
+                    .filter(|other| other.id == need.id && !other.optional)
+                    .chain([need])
+                    .collect();
+                let fits = fitting(&need.id, &required, shelf);
+                let good = |package: &&&Package| {
+                    !conflicts(package, &coming) && !closes_a_circle(package, &coming)
+                };
+                let Some(next) = fits.iter().find(good).or(fits.first()) else {
+                    continue;
+                };
+                coming.insert(&next.manifest().id, here(next));
+            }
+            left.push(&need.id);
+        }
+    }
+    coming
+}
+
+pub(crate) fn here(package: &Package) -> Here<'_> {
+    Here {
+        version: package.manifest().version,
+        package: Some(package),
+    }
+}
+
+/// The released versions of a skill that all these needs can use, the best first: the newest, and
+/// those that aren't through their checks last.
+pub(crate) fn fitting<'a>(
+    id: &SkillId,
+    required: &[&NeededSkill],
+    shelf: &'a Shelf,
+) -> Vec<&'a Package> {
+    let mut fits: Vec<_> = (shelf.of(id))
+        .filter(|p| (required.iter()).all(|need| in_range(need, p.manifest().version)))
         .collect();
     fits.sort_by_key(|p| std::cmp::Reverse((!Shelf::is_candidate(p), p.manifest().version)));
     fits
 }
 
+/// Whether `package` and a skill here conflict. Either may name the other.
+pub(crate) fn conflicts(package: &Package, view: &View<'_>) -> bool {
+    let m = package.manifest();
+    let named = m.conflicts.iter().any(|id| view.contains_key(id));
+    named
+        || (view.values().filter_map(|here| here.package))
+            .any(|other| other.manifest().conflicts.contains(&m.id))
+}
+
 /// Whether `package`, once in the project, would be in a circle.
-fn closes_a_circle(package: &Package, set: &Set) -> bool {
+pub(crate) fn closes_a_circle(package: &Package, view: &View<'_>) -> bool {
     let m = package.manifest();
     let mut seen = BTreeSet::new();
     let mut left: Vec<&SkillId> = (needs(package).iter())
-        .filter(|need| in_range_here(need, set))
+        .filter(|need| fits(need, view))
         .map(|need| &need.id)
         .collect();
     while let Some(id) = left.pop() {
         if !seen.insert(id) {
             continue;
         }
-        let user = set.get(id).and_then(|member| member.package.as_ref().ok());
         let back = |need: &NeededSkill| need.id == m.id && in_range(need, m.version);
-        if user.is_some_and(|user| needs(user).iter().any(back)) {
+        if needs_of(id, view).iter().any(back) {
             return true;
         }
-        left.extend(links(id, set, true).filter(|id| **id != m.id));
+        left.extend(links(id, view, true).filter(|id| **id != m.id));
     }
     false
 }
 
-/// `set` with what still has to be installed for `id`, each in the version that the advice names. It
-/// shows a circle that would otherwise only be found after sending someone around it.
-fn coming(id: &SkillId, set: &Set, shelf: &Shelf) -> Set {
-    let mut coming = set.clone();
-    let mut seen = BTreeSet::new();
-    let mut left = vec![id.clone()];
-    while let Some(id) = left.pop() {
-        if !seen.insert(id.clone()) {
-            continue;
-        }
-        let Some(package) = package(&id, &coming).cloned() else {
-            continue;
-        };
-        for need in needs(&package) {
-            if !coming.contains_key(&need.id) {
-                let next = choose(need, &coming, shelf);
-                let next = next.or_else(|| fitting(need, &coming, shelf).first().copied());
-                let Some(next) = next else {
-                    continue;
-                };
-                let member = Member {
-                    version: next.manifest().version,
-                    package: Ok(next.clone()),
-                };
-                coming.insert(need.id.clone(), member);
-            }
-            left.push(need.id.clone());
-        }
-    }
-    coming
-}
-
 /// The tokens of a skill's entry page and of its largest workflow, each with what is added around
 /// it. That is what an agent has to read for one use at least. One skill by itself always fits.
-fn length(id: &SkillId, set: &Set) -> (usize, usize) {
+fn length(id: &SkillId, view: &View<'_>) -> (usize, usize) {
     let (mut entry, mut workflow) = (0, 0);
-    if let Some(package) = package(id, set) {
+    if let Some(package) = view.get(id).and_then(|here| here.package) {
         for part in &package.manifest().parts {
             let tokens = || {
                 let text = package.text(&part.path).unwrap_or_default();
@@ -679,20 +785,20 @@ pub(crate) struct Users<'a> {
 
 /// `circles` are those that skills require each other in: an optional need never keeps a skill from
 /// being removed, so it can't be what keeps a circle together either.
-fn users<'a>(id: &SkillId, set: &'a Set, circles: &Circles<'_>) -> Users<'a> {
+pub(crate) fn users<'a>(id: &SkillId, view: &View<'a>, circles: &Circles<'_>) -> Users<'a> {
     let mut users = Users {
         require: Vec::new(),
         in_circle: Vec::new(),
         optional: Vec::new(),
         unread: Vec::new(),
     };
-    for (other, member) in set.iter().filter(|(other, _)| *other != id) {
-        let Ok(package) = &member.package else {
+    for (&other, here) in view.iter().filter(|(other, _)| **other != id) {
+        let Some(package) = here.package else {
             users.unread.push(other);
             continue;
         };
         let need = needs(package).iter().find(|need| need.id == *id);
-        match need.filter(|need| in_range_here(need, set)) {
+        match need.filter(|need| fits(need, view)) {
             Some(need) if need.optional => users.optional.push(other),
             Some(_) if circles.with(id).is_some_and(|c| c.contains(other)) => {
                 users.in_circle.push(other);
@@ -706,5 +812,6 @@ fn users<'a>(id: &SkillId, set: &'a Set, circles: &Circles<'_>) -> Users<'a> {
 
 /// The skills that use `id`.
 pub(crate) fn users_of<'a>(id: &SkillId, set: &'a Set) -> Users<'a> {
-    users(id, set, &Circles::among(set, false))
+    let view = view(set);
+    users(id, &view, &Circles::among(&view, false))
 }

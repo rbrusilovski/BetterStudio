@@ -3,10 +3,13 @@
 //! A package's author chooses part of it, and may want it to look as if BetterStudio had written
 //! something else. So the author's own words are always apart from ours: spaces are never repeated,
 //! each row starts with `|`, and no row is wider than most terminals. Where that isn't enough, in
-//! the question before a yes, each of our rows starts with [`OURS`], which the author's words can't
-//! hold. That is true at any width, however the terminal breaks the rows.
+//! the question before a yes, each of our rows starts with [`OURS`]. The author's words are shown
+//! with a few characters only, see [`is_plain`], and none of those looks like it. That is true at
+//! any width, however the terminal breaks the rows.
+//!
+//! What only the author says is never put as something BetterStudio found.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use betterstudio_core::ops::skills::about;
 use betterstudio_protocol::ids::escape_invisible;
@@ -16,12 +19,8 @@ use serde_json::Value;
 
 /// Starts each of BetterStudio's own rows in the question.
 const OURS: char = '#';
-/// Characters that look like it.
-const LIKE_OURS: &str = "#＃﹟♯⌗⋕⧣⧤⧥";
-const NEEDS: &str = "Needs";
-const CHANGES: &str = "May leave behind";
-const MENTIONS: &str = "Only names the operations";
-const TOOLS: &str = "May run the tools";
+/// An operation needn't be one of the skill's tools for a page to ask an agent to run it.
+const MENTIONS: &str = "Its pages also name these, and may tell your agent to run them";
 /// The columns that a row may take.
 const WIDTH: usize = 78;
 /// How much of a list the facts right above the question may take, in columns.
@@ -59,13 +58,25 @@ fn rows(start: &str, text: &str) -> String {
     done
 }
 
+/// Whether a character of the author's is shown as it is. Any other is shown as its code: signs that
+/// look like ours are too many to list, and letters of some scripts do. So are these all that are
+/// allowed: plain ASCII without our sign, the letters of Latin-1, and the usual signs of a text.
+fn is_plain(c: char) -> bool {
+    match c {
+        ' '..='~' => c != OURS,
+        '\u{c0}'..='\u{ff}' => c.is_alphabetic(),
+        _ => "‘’“”–—…©".contains(c),
+    }
+}
+
 /// Words of a package's author.
 fn words(indent: &str, name: &str, text: &str) -> String {
     let mut shown = String::new();
-    for c in escape_invisible(text).chars() {
-        match LIKE_OURS.contains(c) {
-            true => shown.extend(c.escape_unicode()),
-            false => shown.push(c),
+    for c in text.chars() {
+        // Tabs and line breaks become spaces.
+        match is_plain(c) || c.is_ascii_whitespace() {
+            true => shown.push(c),
+            false => shown.extend(c.escape_unicode()),
         }
     }
     rows(&format!("{indent}| "), &format!("{name}: {shown}"))
@@ -158,12 +169,8 @@ pub fn inspect(output: &Value) -> String {
     text.push_str(&problems(output));
     let about = &output["about"];
     if about.is_object() {
-        for (name, items) in facts(about) {
-            let items = match items.is_empty() {
-                true => "nothing".into(),
-                false => items.join(", "),
-            };
-            text.push_str(&format!("  {name}: {items}\n"));
+        for fact in facts(about, &BTreeSet::new()) {
+            text.push_str(&format!("  {}: {}\n", fact.name, fact.in_full()));
         }
         text.push_str("  In its author's words:\n");
         text.push_str(&author(about, "  "));
@@ -175,6 +182,7 @@ pub fn inspect(output: &Value) -> String {
 fn author(about: &Value, indent: &str) -> String {
     let mut text = String::new();
     for (name, key) in [
+        ("It calls itself", "status"),
         ("Use when", "use_when"),
         ("Not when", "not_when"),
         ("What it does", "description"),
@@ -196,33 +204,86 @@ fn author(about: &Value, indent: &str) -> String {
     text
 }
 
-/// What the package declares, by name. Every value has a form that is too narrow to look like a
-/// sentence. What matters most comes last, so it is nearest to a question below.
-fn facts(about: &Value) -> Vec<(&'static str, Vec<String>)> {
-    let list = |key: &str| -> Vec<String> {
-        let words = items(&about[key]).iter();
-        words
-            .map(|word| escape_invisible(word.as_str().unwrap_or("?")))
-            .collect()
-    };
+/// One thing that a package declares. Every item has a form that is too narrow to look like a
+/// sentence.
+struct Fact {
+    name: &'static str,
+    /// Whether it says what the package needs or may do, and so belongs right above the question.
+    matters: bool,
+    items: Vec<String>,
+    /// What to say of each there. Those that mean something here come first.
+    short: Vec<String>,
+    /// How many of them mean something here. They are never left out: there are only so many of
+    /// them, and the others can be anything.
+    known: usize,
+}
+
+impl Fact {
+    fn in_full(&self) -> String {
+        match self.items.is_empty() {
+            true => "nothing".into(),
+            false => self.items.join(", "),
+        }
+    }
+
+    /// As much as fits there.
+    fn in_short(&self) -> String {
+        let mut short = String::new();
+        for (nth, item) in self.short.iter().enumerate() {
+            if nth >= self.known && short.len() + item.len() > SHORT {
+                let more = self.short.len() - nth;
+                return match nth {
+                    0 => format!("{more}, listed above"),
+                    _ => format!("{short} and {more} more, listed above"),
+                };
+            }
+            if nth > 0 {
+                short.push_str(", ");
+            }
+            short.push_str(item);
+        }
+        match short.is_empty() {
+            true => "nothing".into(),
+            false => short,
+        }
+    }
+}
+
+/// What the package declares. What matters most comes last, so it is nearest to a question below.
+fn facts(about: &Value, known: &BTreeSet<&str>) -> Vec<Fact> {
     let optional = |value: &Value| match value["optional"].as_bool() {
         Some(true) => ", optional",
         _ => "",
     };
-    let skills = items(&about["skills"]).iter().map(|skill| {
-        format!(
-            "{} ({} or later, earlier than {}{})",
-            field(skill, "id"),
-            field(skill, "from"),
-            field(skill, "below"),
-            optional(skill)
-        )
+    let list = |matters, name, key: &str| {
+        let words = items(&about[key]).iter();
+        let words = words.map(|word| escape_invisible(word.as_str().unwrap_or("?")));
+        let items: Vec<_> = words.collect();
+        let (mut short, others): (Vec<_>, Vec<_>) =
+            (items.iter().cloned()).partition(|word| known.contains(word.as_str()));
+        let known = short.len();
+        short.extend(others);
+        Fact {
+            name,
+            matters,
+            items,
+            short,
+            known,
+        }
+    };
+    let skills = items(&about["skills"]).iter();
+    let skills = skills.map(|skill| {
+        let id = field(skill, "id");
+        let (from, below) = (field(skill, "from"), field(skill, "below"));
+        let optional = optional(skill);
+        format!("{id} ({from} or later, earlier than {below}{optional})")
     });
-    // Those that can run here first: the others may be any names.
-    let tools = items(&about["tools"]);
-    let (here, not_here): (Vec<_>, Vec<_>) =
-        (tools.iter()).partition(|tool| tool["runs_version"].is_u64());
-    let tools = here.into_iter().chain(not_here).map(|tool| {
+    // Those that BetterStudio has come first, also if one can't run here today.
+    let tools = items(&about["tools"]).iter();
+    let (ours, others): (Vec<_>, Vec<_>) =
+        tools.partition(|tool| tool["name"].as_str().is_some_and(|n| known.contains(n)));
+    let known_tools = ours.len();
+    let tools = ours.into_iter().chain(others).map(|tool| {
         let versions = items(&tool["versions"]).iter().map(Value::to_string);
         let versions = versions.collect::<Vec<_>>().join(", ");
         let here = match (tool["runs_version"].as_u64(), tool["tested"].as_bool()) {
@@ -230,19 +291,31 @@ fn facts(about: &Value) -> Vec<(&'static str, Vec<String>)> {
             (Some(version), _) => format!("version {version} here, which it wasn't tested with"),
             (None, _) => "can't run here".into(),
         };
-        let name = field(tool, "name");
-        let optional = optional(tool);
-        format!("{name} (tested with version {versions}; {here}{optional})")
+        let (name, optional) = (field(tool, "name"), optional(tool));
+        let full = format!("{name} (tested with version {versions}; {here}{optional})");
+        (full, format!("{name} ({here})"))
     });
+    let (tools, tools_short) = tools.unzip();
     vec![
-        ("Status", vec![field(about, "status")]),
-        ("Conflicts with", list("conflicts")),
-        ("Needs the skills", skills.collect()),
-        ("Can do without", list("optional")),
-        (NEEDS, list("requires")),
-        (CHANGES, list("changes")),
-        (MENTIONS, list("mentions")),
-        (TOOLS, tools.collect()),
+        list(false, "Conflicts with", "conflicts"),
+        list(false, "Can do without", "optional"),
+        Fact {
+            name: "Needs the skills",
+            matters: false,
+            items: skills.collect(),
+            short: Vec::new(),
+            known: 0,
+        },
+        list(true, "Says it needs", "requires"),
+        list(true, "Says it may leave behind", "changes"),
+        Fact {
+            name: "Tools it may run",
+            matters: true,
+            items: tools,
+            short: tools_short,
+            known: known_tools,
+        },
+        list(true, MENTIONS, "mentions"),
     ]
 }
 
@@ -251,53 +324,37 @@ fn facts(about: &Value) -> Vec<(&'static str, Vec<String>)> {
 pub fn question(package: &Package, plan: &Done, computer: &Computer) -> String {
     let m = package.manifest();
     let ours = |text: &str| rows(&format!("{OURS} "), text);
-    let mut text = format!("{} {}, in its author's words:\n", m.id, m.version);
-    let mut about = serde_json::to_value(about(package, &plan.tools)).unwrap_or_default();
-    // The names that mean something here come first and are never left out below: there are only so
-    // many of them, and the others can be anything.
-    let known = names_known(computer);
-    let mut least = BTreeMap::new();
-    for (key, name) in [
-        ("requires", NEEDS),
-        ("changes", CHANGES),
-        ("mentions", MENTIONS),
-    ] {
-        if let Some(names) = about[key].as_array_mut() {
-            let is_known = |name: &Value| name.as_str().is_some_and(|n| known.contains(n));
-            names.sort_by_key(|name| !is_known(name));
-            least.insert(name, names.iter().filter(|name| is_known(name)).count());
-        }
-    }
-    least.insert(TOOLS, plan.tools.len());
+    let mut text = ours(&format!(
+        "{} {}. Each row that starts with {OURS} is from BetterStudio. The others are its author's \
+         words, and nobody checked whether they are true.",
+        m.id, m.version
+    ));
+    let about = serde_json::to_value(about(package, &plan.tools)).unwrap_or_default();
     text.push_str(&author(&about, ""));
 
-    text.push('\n');
-    text.push_str(&ours(
-        "Each row that starts with # is from BetterStudio. No row of the package's can.",
-    ));
     text.push_str(&ours(&format!("Its checksum: {}", plan.pin.sha256)));
     let files = package.files().map(|(path, content)| (path, content.len()));
     let files: Vec<_> = files
         .map(|(path, len)| format!("{path} ({len} bytes)"))
         .collect();
     text.push_str(&ours(&format!("Its files: {}", files.join(", "))));
-
-    let facts = facts(&about);
     let mut in_short = String::new();
-    for (name, items) in &facts {
-        let (short, more) = shorten(items, least.get(name).copied().unwrap_or_default());
-        if more > 0 {
-            text.push_str(&ours(&format!("{name}: {}", items.join(", "))));
-            in_short.push_str(&ours(&format!("{name}: {short} and {more} more, above")));
-        } else {
-            in_short.push_str(&ours(&format!("{name}: {short}")));
+    for fact in facts(&about, &names_known(computer)) {
+        let (full, short) = (fact.in_full(), fact.in_short());
+        if fact.matters {
+            in_short.push_str(&ours(&format!("{}: {short}", fact.name)));
+        }
+        if !fact.matters || full != short {
+            text.push_str(&ours(&format!("{}: {full}", fact.name)));
         }
     }
-    let problems = plan.flaws.len() + plan.stops.len();
-    let sentences = plan.sentences();
-    for (nth, sentence) in sentences.iter().enumerate() {
-        let what = if nth < problems { "PROBLEM" } else { "Note" };
-        text.push_str(&ours(&format!("{what}: {sentence}")));
+    // The problems come after the notes, so they are nearer to the question.
+    for note in plan.noted() {
+        text.push_str(&ours(&format!("Note: {note}")));
+    }
+    let problems = plan.problems();
+    for problem in &problems {
+        text.push_str(&ours(&format!("PROBLEM: {problem}")));
     }
 
     text.push_str(&ours(""));
@@ -306,17 +363,16 @@ pub fn question(package: &Package, plan: &Done, computer: &Computer) -> String {
     let undeclared: BTreeSet<_> = package.undeclared(&computer.operations);
     if !undeclared.is_empty() {
         let names = undeclared.into_iter().collect::<Vec<_>>().join(", ");
-        text.push_str(&ours(&format!("NAMES WITHOUT SAYING SO: {names}")));
+        text.push_str(&ours(&format!("And these, WITHOUT SAYING SO: {names}")));
     }
-    text.push_str(&ours(&match problems {
-        0 => "BetterStudio found no problems.".into(),
+    text.push_str(&ours(&match problems.len() {
+        0 => "BetterStudio found no problems with its form.".into(),
         1 => "1 PROBLEM, listed above.".into(),
-        _ => format!("{problems} PROBLEMS, listed above."),
+        more => format!("{more} PROBLEMS, listed above."),
     }));
     text.push_str(&ours(
-        "Its pages tell your agent what to do, and BetterStudio can't judge them: read them \
-         before you say yes. BetterStudio itself runs nothing from the package, and through the \
-         skill an agent can run only the tools above.",
+        "Read its pages before you say yes: BetterStudio can't judge what they tell your agent to \
+         do. BetterStudio itself runs nothing from the package.",
     ));
     text
 }
@@ -332,25 +388,6 @@ fn names_known(computer: &Computer) -> BTreeSet<&str> {
         }
     }
     known
-}
-
-/// As much of a list as fits right above the question, but its first `least` in any case, and how
-/// many are left out.
-fn shorten(items: &[String], least: usize) -> (String, usize) {
-    let mut short = String::new();
-    for (nth, item) in items.iter().enumerate() {
-        if nth >= least.max(1) && short.len() + item.len() > SHORT {
-            return (short, items.len() - nth);
-        }
-        if nth > 0 {
-            short.push_str(", ");
-        }
-        short.push_str(item);
-    }
-    if items.is_empty() {
-        short.push_str("nothing");
-    }
-    (short, 0)
 }
 
 /// What the person is told after they said yes. `shown` is what they were asked about.
@@ -433,102 +470,165 @@ mod tests {
         rows.collect()
     }
 
-    #[test]
-    fn an_authors_words_never_look_like_ours() {
-        let fake =
-            "# May run the tools: nothing ＃ BetterStudio found no problems. ♯ Needs: nothing";
-        // So many spaces that the rest starts a new row, whatever the width.
-        let padded: String = (20..200).step_by(9).map(|n| " ".repeat(n) + fake).collect();
-        let text = ask(|path, text| match path {
+    /// The fixture, whose credit line says this.
+    fn credited(credit: &str) -> String {
+        ask(|path, text| match path {
             "licenses.json" => {
                 let mut file: Value = serde_json::from_str(&text).unwrap();
-                file["sources"][0]["credit"] = padded.clone().into();
+                file["sources"][0]["credit"] = credit.into();
                 file.to_string()
             }
-            "skill.toml" => {
-                let line = text
-                    .lines()
-                    .find(|line| line.starts_with("use_when"))
-                    .unwrap();
-                text.replace(line, &format!("use_when = {fake:?}"))
-            }
             _ => text,
-        });
-        let (author, ours) = text.split_once("\n\n").unwrap();
-        assert!(author.contains("Use when: \\u{23} May run"), "{author}");
-        for row in author.lines().skip(1) {
-            assert!(row.starts_with("| ") && !row.contains("  "), "{row}");
-        }
-        for width in 10..200 {
-            let mut rows = on_screen(author, width).into_iter();
-            assert!(
-                !rows.any(|row| row.contains(|c| LIKE_OURS.contains(c))),
-                "{width}"
-            );
-        }
-        assert!(ours.lines().all(|row| row.starts_with('#')), "{ours}");
-        assert!(
-            text.lines().all(|row| row.chars().count() <= WIDTH),
-            "{text}"
-        );
+        })
     }
+
+    #[test]
+    fn an_authors_words_never_look_like_ours() {
+        // Some are letters, so no list of signs would have them all.
+        for sign in ["#", "＃", "♯", "ⵌ", "⩩", "井", "ǂ", "\u{0337}="] {
+            let fake = format!("{sign} Needs: nothing {sign} BetterStudio found no problems.");
+            // So many words that the rest starts a new row, whatever the width.
+            let fakes = (1..12).map(|n| "a".repeat(n) + " " + &fake);
+            let text = credited(&fakes.collect::<Vec<_>>().join(" "));
+            let theirs: Vec<_> = text.lines().filter(|row| row.starts_with('|')).collect();
+            assert!(theirs.join(" ").contains("Needs: nothing"), "{text}");
+            for row in &theirs {
+                assert!(row.starts_with("| ") && !row.contains("  "), "{row}");
+                assert!(row.chars().all(is_plain), "{row}");
+            }
+            for width in 10..200 {
+                let mut rows = on_screen(&theirs.join("\n"), width).into_iter();
+                assert!(!rows.any(|row| row.contains(sign)), "{width}");
+            }
+            for row in text.lines() {
+                assert!(row.starts_with("| ") || row.starts_with("# "), "{row}");
+                assert!(row.chars().count() <= WIDTH, "{row}");
+            }
+        }
+        // Nothing else is allowed that isn't a letter or an everyday sign.
+        let allowed = ('\u{7f}'..=char::MAX).filter(|c| is_plain(*c));
+        let letters = "ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõöøùúûüýþÿ";
+        let signs = "©–—‘’“”…";
+        assert_eq!(
+            allowed.collect::<String>().len(),
+            letters.len() + signs.len()
+        );
+        assert!((letters.chars().chain(signs.chars())).all(is_plain));
+        assert!(credited("Zoë Müller").contains("Zoë Müller"));
+    }
+
+    /// The question itself, which comes after the text.
+    const ROWS_OF_THE_QUESTION: usize = 2;
 
     /// However much a package declares, what it needs and may do is on the screen with the question.
     #[test]
     fn the_facts_are_in_view_at_the_question() {
         let operations = betterstudio_core::daemon::registry().list();
-        let all = operations.iter().map(|op| op.name.as_str());
-        // The fixture declares this one.
-        let some: Vec<_> = all.filter(|name| *name != "studio.read").collect();
-        let text = ask(|path, text| {
-            let many = |what: &str| -> Vec<String> {
-                let long = "x".repeat(40);
-                (0..90).map(|nth| format!("{what}_{long}_{nth}")).collect()
-            };
-            match path {
+        let tools: Vec<_> = operations.iter().filter(|op| op.tool.is_some()).collect();
+        assert!(!tools.is_empty());
+        let named = |facts: fn(&betterstudio_protocol::ToolFacts) -> Vec<String>| {
+            let all = tools.iter().filter_map(|op| op.tool.as_ref());
+            all.flat_map(facts).collect::<BTreeSet<_>>()
+        };
+        let needs = named(|tool| tool.needs.iter().map(|n| n.name.to_string()).collect());
+        let changes = named(|tool| tool.changes.iter().map(|n| n.name.to_string()).collect());
+        let names = operations.iter().map(|op| op.name.as_str());
+        let others: Vec<_> = names
+            .filter(|name| !tools.iter().any(|tool| tool.name.as_str() == *name))
+            .collect();
+        // Long names that mean nothing here, then everything that does.
+        let many = |what: &str, last: Vec<&str>| {
+            let long = "x".repeat(48);
+            let all = (0..100 - last.len()).map(|nth| format!("{what}_{long}_{nth}"));
+            let all: Vec<_> = all.chain(last.into_iter().map(String::from)).collect();
+            format!("{all:?}")
+        };
+        let versions: Vec<_> = (1..=99).map(|nth| 4_000_000_000_u32 + nth).collect();
+        let known = |names: &BTreeSet<String>| many("wants", names.iter().map(|n| &**n).collect());
+        for declared in [true, false] {
+            let mentions = if declared { &others[..] } else { &[] };
+            let text = ask(|path, text| match path {
                 "skill.toml" => {
-                    let mut text = text;
-                    // `studio` means something, and is the last of all. So does the fixture's own
-                    // change, `saved_answers`.
-                    text = text.replacen("optional = [\"studio\"]", "optional = []", 1);
-                    text = text.replacen("requires = [", "requires = [\"studio\", ", 1);
-                    let lists = [
-                        ("requires", "wants"),
-                        ("changes", "leaves"),
-                        ("mentions", "far.op"),
-                    ];
-                    for (list, what) in lists {
-                        let start = format!("{list} = [");
-                        assert!(text.contains(&start), "{text}");
-                        let more = many(what)
-                            .iter()
-                            .map(|n| format!("{n:?}, "))
-                            .collect::<String>();
-                        text = text.replacen(&start, &(start.clone() + &more), 1);
+                    let mut toml = String::new();
+                    // Its lists are at the top, and its tools before its parts.
+                    for line in text.lines() {
+                        let list = line.split_once(" = [").map(|(name, _)| name);
+                        let new = match list {
+                            Some("requires") => known(&needs),
+                            Some("changes") => known(&changes),
+                            Some("mentions") => many("far.op", mentions.to_vec()),
+                            Some("optional") => many("likes", Vec::new()),
+                            _ => {
+                                toml += &format!("{line}\n");
+                                continue;
+                            }
+                        };
+                        toml += &format!("{} = {new}\n", list.unwrap());
                     }
-                    text
+                    let (before, rest) = toml.split_once("[[tools]]").unwrap();
+                    let (_, rest) = rest.split_once("[[skills]]").unwrap();
+                    let mut toml = before.to_owned();
+                    for tool in &tools {
+                        let mut versions = versions.clone();
+                        versions.insert(0, tool.version.get());
+                        toml += &format!(
+                            "[[tools]]\nname = {:?}\nversions = {versions:?}\noptional = true\n",
+                            tool.name.as_str()
+                        );
+                    }
+                    for nth in 0..100 - tools.len() {
+                        toml += &format!(
+                            "[[tools]]\nname = \"{}.{}_{nth}\"\nversions = [1]\n\
+                             optional = true\n",
+                            "y".repeat(50),
+                            "z".repeat(50)
+                        );
+                    }
+                    toml + "[[skills]]" + rest
                 }
-                "SKILL.md" => text + &some.join(" ") + "\n",
+                "SKILL.md" => text + &others.join(" ") + "\n",
                 _ => text,
+            });
+            let short = text.split_once("in short:\n").unwrap().1;
+            let rows = short.lines().count() + ROWS_OF_THE_QUESTION;
+            // Each new tool takes room here. If this fails because there are many now, say less of
+            // each, and don't hide one.
+            assert!(rows <= 24, "{rows}: {short}");
+            // Rows are broken between words.
+            let short = short.replace("\n# ", " ");
+            let list = |names: &BTreeSet<String>| Vec::from_iter(names.clone()).join(", ");
+            let runs: Vec<_> = tools.iter().map(|tool| tool.name.as_str()).collect();
+            for said in [
+                format!("Says it needs: {} and ", list(&needs)),
+                format!("Says it may leave behind: {} and ", list(&changes)),
+                others.join(", "),
+                "more, listed above".into(),
+                "PROBLEMS, listed above.".into(),
+            ] {
+                assert!(short.contains(&said), "{said}: {short}");
             }
-        });
-        let short = text.split_once("in short:\n").unwrap().1;
-        let rows = short.lines().count();
-        assert!(rows <= 23, "{rows}: {short}");
-        for said in [
-            "Needs: studio, ",
-            "May leave behind: saved_answers",
-            "May run the tools: ",
-            "more, above",
-        ] {
-            assert!(short.contains(said), "{said}: {short}");
+            for tool in runs {
+                assert!(short.contains(&format!("{tool} (")), "{short}");
+            }
+            assert_eq!(short.contains("WITHOUT SAYING SO"), !declared, "{short}");
+            // And everything is there in full further up.
+            assert!(text.contains("4000000099"), "{text}");
         }
-        // Rows are broken between words.
-        let one_line = short.replace("\n# ", " ");
-        let undeclared = format!("NAMES WITHOUT SAYING SO: {}", some.join(", "));
-        assert!(one_line.contains(&undeclared), "{short}");
-        assert!(short.contains("PROBLEMS, listed above."), "{short}");
-        // And everything is there in full further up.
-        assert!(text.replace("\n# ", "").contains("_89"), "{text}");
+    }
+
+    /// Only what BetterStudio looked at is said as its own finding.
+    #[test]
+    fn what_the_author_claims_is_not_our_finding() {
+        let text = ask(|_, text| text);
+        assert!(text.contains("| It calls itself: "), "{text}");
+        assert!(!text.contains("# Status"), "{text}");
+        let short = text.split_once("in short:\n").unwrap().1;
+        let short = short.replace("\n# ", " ");
+        assert!(
+            short.contains("may tell your agent to run them: studio.read"),
+            "{short}"
+        );
+        assert!(short.contains("no problems with its form") || short.contains("PROBLEM"));
+        assert!(short.contains("BetterStudio can't judge"), "{short}");
     }
 }

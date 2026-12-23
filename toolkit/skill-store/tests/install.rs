@@ -556,6 +556,26 @@ fn a_file_that_another_program_holds_is_waited_for_or_named() {
     });
     assert_eq!(world.leftovers(), Vec::<String>::new());
 
+    // Whoever holds it changes it while we wait. That is kept.
+    let mut held = {
+        let mut options = fs::File::options();
+        let options = options.write(true).truncate(false).share_mode(READ);
+        options.open(world.lock_path()).unwrap()
+    };
+    let theirs = world.lock_text().unwrap() + "\n";
+    let both = theirs.clone();
+    let err = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            use std::io::Write;
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            held.write_all(both.as_bytes()).unwrap();
+        });
+        world.remove("beta").unwrap_err()
+    });
+    assert_eq!(reason(&err), "lock_changed", "{err:?}");
+    assert_eq!(world.lock_text().unwrap(), theirs);
+    assert_eq!(world.leftovers(), Vec::<String>::new());
+
     // Nobody may even read it.
     let held = hold(&world.lock_path(), 0);
     let err = world.open("alpha").unwrap_err();

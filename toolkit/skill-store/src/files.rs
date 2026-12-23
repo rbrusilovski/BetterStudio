@@ -119,15 +119,32 @@ pub(crate) fn is_in_use(err: &io::Error) -> bool {
 /// Gives a file or folder another name, over a file that has it. Waits up to a second for another
 /// program that has one of them open.
 pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    rename_if(from, to, || Some(true)).map(drop)
+}
+
+/// The same, but the other program may change the file while we wait for it. So `same` looks again
+/// after each wait whether it is as before, or gives nothing if that can't be told yet. If it isn't,
+/// nothing is done and the answer is `false`.
+fn rename_if(from: &Path, to: &Path, same: impl Fn() -> Option<bool>) -> io::Result<bool> {
     step()?;
     let ends = Instant::now() + Duration::from_secs(1);
+    let mut ready = true;
+    let mut in_use = None;
     loop {
-        match fs::rename(from, to) {
-            Err(err) if is_in_use(&err) && Instant::now() < ends => {
-                std::thread::sleep(Duration::from_millis(50));
+        if ready {
+            match fs::rename(from, to) {
+                Err(err) if is_in_use(&err) => in_use = Some(err),
+                done => return done.map(|()| true),
             }
-            done => return done,
         }
+        if Instant::now() >= ends {
+            return Err(in_use.unwrap_or_else(|| io::ErrorKind::TimedOut.into()));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        ready = match same() {
+            Some(false) => return Ok(false),
+            same => same.is_some(),
+        };
     }
 }
 
@@ -150,6 +167,15 @@ impl Unfinished {
         rename(self.path(), to)?;
         self.path = None;
         Ok(())
+    }
+
+    /// See [`rename_if`].
+    pub fn finish_if(mut self, to: &Path, same: impl Fn() -> Option<bool>) -> io::Result<bool> {
+        let done = rename_if(self.path(), to, same)?;
+        if done {
+            self.path = None;
+        }
+        Ok(done)
     }
 }
 

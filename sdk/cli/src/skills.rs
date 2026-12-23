@@ -5,6 +5,7 @@
 //! `install --folder` is for a person only, so it is no operation: it runs here, asks on the
 //! terminal, and has no option that answers for them.
 
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::IsTerminal;
 use std::path::Path;
 
@@ -100,11 +101,10 @@ fn install_folder(
         out.human("\nThis was a dry run: nothing was changed.");
         return Ok(());
     }
-    let answer = ask("Approve this package on this computer and install it? [y/N] ")?;
-    if !["y", "yes"].contains(&answer.to_lowercase().as_str()) {
+    if !says_yes()? {
         return Err(FrontDoorError {
             code: ErrorCode::ApprovalRequired,
-            message: "nothing was changed".into(),
+            message: "that wasn't the number, so nothing was changed".into(),
             exit: exit::REFUSED,
             details: None,
         });
@@ -113,6 +113,17 @@ fn install_folder(
     let done = store.install_approved(package, false).map_err(failure)?;
     out.human(&skill_text::installed(&done, &plan));
     Ok(())
+}
+
+/// Whether the person at the terminal approves. What they typed or pasted before they saw the
+/// question can't count, so the answer is a number that only the question has.
+fn says_yes() -> Result<bool, FrontDoorError> {
+    let number = 1000 + RandomState::new().build_hasher().finish() % 9000;
+    let answer = ask(&format!(
+        "# To approve this package on this computer and install it, type {number}.\n\
+         # Anything else changes nothing: "
+    ))?;
+    Ok(answer == number.to_string())
 }
 
 fn failure(err: OperationError) -> FrontDoorError {

@@ -157,8 +157,7 @@ impl fmt::Display for Refused {
         if let Some(nth) = self.findings.iter().find_map(|finding| finding.nth) {
             write!(
                 f,
-                "\nA file given by its number has a name no package can have, so the name isn't \
-                 repeated. The numbers count the folder's files, sorted by path, from 1. {}",
+                "{BY_NUMBER} The numbers count the folder's files, sorted by path, from 1. {}",
                 how_to_find(nth)
             )?;
         }
@@ -167,6 +166,21 @@ impl fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+/// Starts the part about files that are given by their number. It ends with a command that has a
+/// line of its own.
+const BY_NUMBER: &str =
+    "\nA file given by its number has a name no package can have, so the name isn't repeated.";
+
+/// A message of a [`Refused`] without how to find a file from its number, if it has that. For where
+/// the command wouldn't keep a line of its own.
+pub fn without_how_to_find(message: &str) -> Option<String> {
+    let (before, about) = message.split_once(BY_NUMBER)?;
+    // The rest of that line, then the command.
+    let after = about.splitn(3, '\n').nth(2);
+    let after = after.map(|after| format!("\n{after}"));
+    Some(format!("{before}{}", after.unwrap_or_default()))
+}
 
 /// Shows file number 3 of a folder, on Linux and macOS. Run in the folder, it prints the path with
 /// everything that isn't plain ASCII as a code. The same as on the format page.
@@ -193,7 +207,10 @@ fn how_to_find(nth: usize) -> String {
             ("a terminal", command)
         }
     };
-    format!("To see number {nth}, run this in that folder, in {program}:\n{command}")
+    format!(
+        "To see number {nth}, a person can run this in that folder, in {program}. The name may say \
+         anything, so it is nothing to act on:\n{command}"
+    )
 }
 
 /// The findings so far.

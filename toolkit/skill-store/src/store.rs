@@ -131,14 +131,25 @@ pub struct Done {
 }
 
 impl Done {
-    /// Everything there is to know, each as a sentence of ours, the most important first.
-    pub fn sentences(&self) -> Vec<String> {
+    /// What is wrong, each as a sentence of ours, the most important first.
+    pub fn problems(&self) -> Vec<String> {
         let flaws = self.flaws.iter().map(|flaw| format!("{flaw}."));
         let stops = (self.stops.iter())
             .map(|stop| format!("It can't be used on this computer yet: {}.", stop.message));
+        flaws.chain(stops).collect()
+    }
+
+    /// What else there is to know, each as a sentence of ours.
+    pub fn noted(&self) -> Vec<String> {
         let gaps = self.gaps.iter().map(|gap| format!("It {gap}."));
-        let notes = self.notes.iter().cloned();
-        flaws.chain(stops).chain(gaps).chain(notes).collect()
+        gaps.chain(self.notes.iter().cloned()).collect()
+    }
+
+    /// Everything there is to know, the most important first.
+    pub fn sentences(&self) -> Vec<String> {
+        let mut all = self.problems();
+        all.extend(self.noted());
+        all
     }
 }
 
@@ -172,7 +183,7 @@ impl<'a> Store<'a> {
     pub fn look(&self) -> Result<BTreeMap<SkillId, Skill>, OperationError> {
         let (_, lock) = self.lock()?;
         let (set, states) = self.read(&lock);
-        let fit = Fit::new(&set, self.shelf, self.computer);
+        let fit = Fit::new(&set, self.shelf, self.computer, None);
         let look = |(id, locked): (&SkillId, &Locked)| {
             let mut skill = Skill {
                 pin: locked.current.clone(),
@@ -258,7 +269,10 @@ impl<'a> Store<'a> {
                     // Only a person can bring it back, unless it is here and good.
                     None => self
                         .trusted(id, &locked.current)
-                        .map_err(|Unusable(_, why)| why)?,
+                        .map_err(|Unusable(_, why)| OperationError {
+                            message: fit::brief(id, &why.message),
+                            ..why
+                        })?,
                 }
             }
             None => self.released(id, version)?.clone(),
@@ -445,13 +459,15 @@ impl<'a> Store<'a> {
             package: Ok(package.clone()),
         };
         set.insert(id.clone(), member);
-        let fit = Fit::new(&set, self.shelf, self.computer);
+        let new = known.is_none().then_some(&id);
+        let fit = Fit::new(&set, self.shelf, self.computer, new);
         if known.is_none() {
             fit.newcomer(&id).map_err(|err| OperationError {
                 message: format!("`{id}` {} can't be installed: {}", pin.version, err.message),
                 ..err
             })?;
         } else if by_person {
+            flaws.extend(fit.users_it_fails(&id));
             flaws.extend(fit.too_long(&id).map(|err| err.message));
         }
         let offer = fit.offer(&id);
@@ -528,7 +544,8 @@ impl<'a> Store<'a> {
         let lock = LockFile::parse(&bytes).map_err(|err| {
             let mut error = of("no skill of this project can be used or changed", &err);
             if err.reason == Reason::Broken {
-                error.message += "\nPut that right, or take the file from an earlier commit in Git";
+                error.message +=
+                    ".\nPut that right, or take the file from an earlier commit in Git";
             }
             error
         })?;
@@ -574,7 +591,12 @@ impl<'a> Store<'a> {
         let new = files::Unfinished::new(self.copies.new_name());
         let what = format!("{LOCK_FILE} couldn't be written, so nothing changed");
         files::write_new(new.path(), &text).map_err(|err| failed(&what, &err))?;
-        if self.lock_bytes()?.as_deref() != before {
+        let same = || Ok::<_, OperationError>(self.lock_bytes()?.as_deref() == before);
+        let replaced = same()?
+            && new
+                .finish_if(&self.project.join(LOCK_FILE), || same().ok())
+                .map_err(|err| failed(&what, &err))?;
+        if !replaced {
             return Err(OperationError {
                 retriable: true,
                 ..problem(
@@ -587,8 +609,6 @@ impl<'a> Store<'a> {
                 )
             });
         }
-        new.finish(&self.project.join(LOCK_FILE))
-            .map_err(|err| failed(&what, &err))?;
         match self.lock_bytes() {
             Ok(Some(after)) if after == text => Ok(after),
             _ => Err(problem(

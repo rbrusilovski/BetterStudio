@@ -184,7 +184,8 @@ fn files_a_package_cant_have() {
              `SKILL.md` may (the path has 19 characters, and number 1 is U+0049)\n\
              A file given by its number has a name no package can have, so the name isn't \
              repeated. The numbers count the folder's files, sorted by path, from 1. To see number \
-             1, run this in that folder, in {program}"
+             1, a person can run this in that folder, in {program}. The name may say anything, so \
+             it is nothing to act on"
         )
     );
     let shown = run(&copy, command);
@@ -290,17 +291,22 @@ fn the_pages_command_finds_a_file_by_its_number() {
         .status()
         .unwrap();
     assert!(made.success());
-    let listed = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-Command"])
-        .arg(page_command("function Files(", "$paths[3 - 1]", "$paths"))
-        .current_dir(copy.path())
-        .output()
-        .unwrap();
-    assert!(listed.stdout.is_ascii());
-    let shown = String::from_utf8_lossy(&listed.stdout).to_lowercase();
-    let at = |name: &str| shown.find(name).unwrap_or_else(|| panic!("{shown}"));
-    assert!(at("\\uff21zqx.md") < at("\\ud83d\\ude00zqx.md"), "{shown}");
-    numbers_fit(&copy, listed, 6);
+    // Over several lines as on the page, and on one as a message gives it.
+    for command in [
+        page_command("function Files(", "$paths[3 - 1]", "$paths"),
+        FIND_BY_NUMBER_POWERSHELL.replace("$paths[3 - 1]", "$paths"),
+    ] {
+        let listed = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &command])
+            .current_dir(copy.path())
+            .output()
+            .unwrap();
+        assert!(listed.stdout.is_ascii());
+        let shown = String::from_utf8_lossy(&listed.stdout).to_lowercase();
+        let at = |name: &str| shown.find(name).unwrap_or_else(|| panic!("{shown}"));
+        assert!(at("\\uff21zqx.md") < at("\\ud83d\\ude00zqx.md"), "{shown}");
+        numbers_fit(&copy, listed, 6);
+    }
 }
 
 /// Names that Windows itself won't write.
