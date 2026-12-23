@@ -124,7 +124,7 @@ fn engine_data_is_found_in_the_ways_people_write_it() {
             "[{\n\"name\": \"Blueprint\",\n\"about\": \"x\",\n\"type\": \"PlanString\"\n},\n\
              {\n\"name\": \"Speed\",\n\"about\": \"x\",\n\"type\": \"float\"\n},\n\
              {\n\"name\": \"Assemble\",\n\"about\": \"x\",\n\"type\": \"AssemblyResult\"\n},\n\
-             {\n\"name\": \"Polish\",\n\"about\": \"x\",\n\"type\": \"Shine\"\n}]",
+             {\n\"Name\": \"Polish\",\n\"about\": \"x\",\n\"type\": \"Shine\"\n}]",
         ),
         (
             "names, each with its type on the next line",

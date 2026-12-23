@@ -196,7 +196,7 @@ impl Place {
     }
 
     /// Whatever is in a snapshot's folder that BetterStudio didn't put there, and so never
-    /// deletes. It could be a copy of the snapshot.
+    /// deletes. It could be a copy of the snapshot. Names a folder that can't be looked in too.
     pub fn added_by_a_person(&self) -> Result<Vec<PathBuf>> {
         let look = |folder: &Path| -> io::Result<Vec<PathBuf>> {
             fs::read_dir(folder)?
@@ -209,7 +209,12 @@ impl Place {
             if snapshot_id(&name_of(&folder)).is_none() {
                 continue;
             }
-            let files = look(&folder).map_err(failed)?;
+            let files = match look(&folder) {
+                Ok(files) => files,
+                // Another command deleted it just now.
+                Err(_) if folder.symlink_metadata().is_err() => continue,
+                Err(_) => vec![folder],
+            };
             added.extend(files.into_iter().filter(|file| {
                 let name = name_of(file);
                 !SNAPSHOT_FILES

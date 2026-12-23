@@ -52,13 +52,13 @@ What it finds, on the real sources:
 | Full name and security level, capability or thread safety | 99% or more |
 | Full name and tag | 72%; a class's own tags only beside the word `tag` or `tags` |
 | A class and its parent (`inherits`, `extends`, `:`, "is a subclass of") | all |
-| One class's short names, each followed by its type on the same or the next line: a table (also in HTML), a plain or printed list, a Luau table, or JSON with `name`, `property` or the name itself as the key, then `type` | from four different names, 98% or more |
+| One class's short names, each followed by its type on the same or the next line: a table (also in HTML with plain `<td>` cells), a plain or printed list, a Luau table, or JSON with `name`, `property` or the name itself as the key, then `type` | from four different names: 98% or more of whole classes, a little less with exactly four names |
 | The same in JSON or YAML with other fields between `name` and `type`, a line each | all |
 
 **What it can't find:**
 
 - Reworded text, quotes under 12 words, and longer ones with fewer than seven different words.
-- Text with something of its own in every few words, such as short lines with line numbers in front.
+- Text with something of its own in every few words, such as short lines with line numbers in front, or a paragraph with a link every few words copied from the web page: Roblox's files have the links' targets in it.
 - Up to three short names with a type (`Shape: Type`), and a signature of a global function with one parameter.
 - Most signatures that give only the types, and a type written before the name.
 - Short names with something else between the name and the type, such as another column, except as in the last row above. Also `---@param` lines.

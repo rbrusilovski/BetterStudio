@@ -722,6 +722,14 @@ fn what_the_computer_adds_to_a_folder_doesnt_stop_a_removal() {
     assert_eq!(fs::read_dir(&old).unwrap().count(), 1);
     // It is named, because it could be a copy with the data in it.
     assert_eq!(place.added_by_a_person().unwrap(), [old.join("notes.txt")]);
+    // Something odd with a snapshot's name is named too, and stops nothing.
+    let odd = place
+        .root()
+        .join("snapshot-00000000-0000-4000-8000-000000000000");
+    fs::write(&odd, "x").unwrap();
+    let named = place.added_by_a_person().unwrap();
+    assert!(named.contains(&odd) && named.contains(&old.join("notes.txt")));
+    fs::remove_file(&odd).unwrap();
     assert!(matches!(
         remove_engine_data(&place).unwrap(),
         Removed::AlreadyGone(_)
