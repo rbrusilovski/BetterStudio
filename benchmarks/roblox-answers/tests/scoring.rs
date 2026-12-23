@@ -846,7 +846,15 @@ fn private_files_stay_out_of_git() {
     );
     assert!(!repo.join("deep").exists());
     let around = dir.path().join("missing/../repo/run");
-    assert!(start(&around, &outside).unwrap().contains("goes back out"));
+    // Windows works out `..` without looking at the folders, so there it is plainly inside. On macOS
+    // and Linux it can't be followed until the folder exists.
+    let why = if cfg!(windows) {
+        "run folder"
+    } else {
+        "goes back out"
+    };
+    assert!(start(&around, &outside).unwrap().contains(why));
+    assert!(!repo.join("run").exists());
     assert!(CheckedSet::read(&inside).is_err() && CheckedSet::read(&practice_inside).is_ok());
     assert_eq!(start(&dir.path().join("b"), &outside), None);
     assert_eq!(start(&dir.path().join("c"), &practice_inside), None);
