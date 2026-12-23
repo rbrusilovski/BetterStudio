@@ -173,6 +173,9 @@
      },
      "input": {
       "type": "object"
+     },
+     "dry_run": {
+      "type": "boolean"
      }
     },
     "required": [

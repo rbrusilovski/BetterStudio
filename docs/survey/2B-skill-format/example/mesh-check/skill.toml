@@ -20,6 +20,9 @@ changes = ["saved_answers"]
 # IDs of skills that can't be in the same project.
 conflicts = []
 
+# Operations its pages name but don't run through the skill, such as "studio.read".
+mentions = []
+
 # The toolkit tools it may run, each with every version it was made and tested for.
 [[tools]]
 name = "mesh.inspect"
