@@ -67,11 +67,30 @@ pub fn status(out: Output) -> u8 {
                     .into(),
             );
         }
+        if !manifest.engine_data {
+            notes.extend(added_by_a_person(&place)?);
+        }
         Ok((place, Some(manifest), notes))
     };
     finish(out, look().map_err(|err| front(&err)), |found| {
         show(out, KnowledgeCommand::Status, found)
     })
+}
+
+/// Files that BetterStudio doesn't delete, because a person put them beside a snapshot. One can
+/// be a copy of it, with the engine data in it.
+fn added_by_a_person(place: &Place) -> betterstudio_knowledge::error::Result<Option<String>> {
+    let files = place.added_by_a_person()?;
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let mut lines = vec![
+        "BetterStudio didn't make these files, so it left them. If one is a copy of the snapshot, \
+         it can still have the engine data in it, so delete it yourself:"
+            .to_string(),
+    ];
+    lines.extend(files.iter().map(|file| format!("  {}", file.display())));
+    Ok(Some(lines.join("\n")))
 }
 
 /// Whether a snapshot is what a fetch would make now: from the commits this build pins, and
@@ -133,9 +152,12 @@ pub fn remove_engine_data(out: Output) -> u8 {
                  fetch` in a terminal for a new one.",
             ),
             Removed::AlreadyGone(manifest) => (Some(manifest), "It had already been removed."),
-            Removed::Done(manifest) => (Some(manifest), "Removed all engine data."),
+            Removed::Done(manifest) => {
+                (Some(manifest), "Removed all engine data from the snapshot.")
+            }
         };
-        let notes = vec![note.to_string(), "Later fetches leave it out too.".into()];
+        let mut notes = vec![note.to_string(), "Later fetches leave it out too.".into()];
+        notes.extend(added_by_a_person(&place)?);
         Ok((place, manifest, notes))
     };
     finish(out, run().map_err(|err| front(&err)), |found| {
@@ -442,6 +464,9 @@ impl Search {
 /// A file's name and what Git holds for it, if it is a file.
 type Named = (String, Option<Vec<u8>>);
 
+/// Names a submodule whatever the settings say, as Git does without any.
+const SUBMODULES: &str = "--ignore-submodules=untracked";
+
 /// The Git repository this runs in. A person's own Git settings must not change what is found.
 struct Repository {
     top: PathBuf,
@@ -495,7 +520,7 @@ impl Repository {
         let how: &[&str] = if command[0] == "ls-files" {
             &["-z"]
         } else {
-            &["-z", "--name-only", "--no-renames"]
+            &["-z", "--name-only", "--no-renames", SUBMODULES]
         };
         let list = self.text(&[command, how, more].concat())?;
         let mut seen = HashSet::new();
@@ -515,6 +540,7 @@ impl Repository {
             "--no-ext-diff",
             "--no-textconv",
             "--no-renames",
+            SUBMODULES,
             "--text",
             "--",
             name,
@@ -654,6 +680,8 @@ fn leaks_text(report: &KnowledgeLeaksReport) -> String {
         )
     } else if report.looked_through > 0 && !report.clean {
         format!("Found nothing in {looked}, but that isn't everything:")
+    } else if !report.not_looked_inside.is_empty() {
+        "Nothing here could be read in full, so this says nothing.".into()
     } else if report.looked_through == 0 {
         "There was nothing to look through, so this says nothing.".into()
     } else {

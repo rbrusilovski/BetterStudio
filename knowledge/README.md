@@ -33,6 +33,7 @@ A person runs these in a terminal. No daemon operation or MCP tool starts a down
 
 - a call whose variables are named like Roblox's own parameters (`Class:Method(player, amount)`);
 - a function written with a Roblox callback's name and its parameters;
+- a function or type of your own whose first parameters or fields are named and typed like a class and one of its properties (`widget: Widget, handle: Gizmo`, if `Handle` were one);
 - a list of four or more fields named like one class's members, each beside its type.
 
 If the line states what a member takes, returns or is, take it out. If it is code that only uses it, keep it, and name the line in the pull request so that the reviewer looks too. The check keeps failing on it until the branch is merged. Don't rename things only to make it pass.
@@ -43,7 +44,7 @@ What it finds, on the real sources:
 
 | Written as | Found |
 |---|---|
-| 12 or more words in a row with at least seven different ones, whatever the case, punctuation, line breaks or comment marks | all |
+| 12 or more words in a row with at least seven different ones, whatever the case, punctuation, line breaks or comment marks. Words in web addresses don't count | all |
 | A signature with the full name (`Class:Method(name: Type)`) | 98% with one parameter, all with more |
 | A signature with the short name | 99% with two or more parameters, almost none with one |
 | Full name and return type | 98% |
@@ -51,7 +52,8 @@ What it finds, on the real sources:
 | Full name and security level, capability or thread safety | 99% or more |
 | Full name and tag | 72%; a class's own tags only beside the word `tag` or `tags` |
 | A class and its parent (`inherits`, `extends`, `:`, "is a subclass of") | all |
-| A table or JSON list of one class's short names with their types | from four different names, 99% or more |
+| One class's short names, each followed by its type on the same or the next line: a table (also in HTML), a plain or printed list, a Luau table, or JSON with `name`, `property` or the name itself as the key, then `type` | from four different names, 98% or more |
+| The same in JSON or YAML with other fields between `name` and `type`, a line each | all |
 
 **What it can't find:**
 
@@ -59,13 +61,13 @@ What it finds, on the real sources:
 - Text with something of its own in every few words, such as short lines with line numbers in front.
 - Up to three short names with a type (`Shape: Type`), and a signature of a global function with one parameter.
 - Most signatures that give only the types, and a type written before the name.
-- Tables with another column between the name and the type, and `---@param` lines.
+- Short names with something else between the name and the type, such as another column, except as in the last row above. Also `---@param` lines.
 - An enum item without the enum's name, and a capability named in a sentence.
 - Signatures whose only parameters have names of one or two letters, such as `x` and `y`, without their types.
 - That a member has no security level, takes no parameters or returns nothing.
 - Default values, categories, serialization, memory categories, and what a math operator takes and gives.
 - Engine data written with other words between the name and the fact.
-- Text that is encoded or escaped, such as base64.
+- Text that is encoded or escaped, such as base64. A packed file of a few dozen bytes can also pass for text.
 
 Read your diff too.
 
@@ -92,7 +94,7 @@ A fetch builds a new snapshot beside the one in use and switches to it in one st
 - **record:** one file of a source: its text, link at the exact commit, whether it is Roblox's words or the community's, and which row of 0016 it falls under. Its source has the commit, its date and the date fetched.
 - **credit:** each license and credit line a record needs, and what it covers.
 - **symbol:** one class, member, enum, item, type or library function: its name and Roblox's written text about it (row 3a).
-- **engine_data:** every other field of the engine reference, one row each. All of row 3b is in this one table, so removing it is emptying the table and its credit lines, dropping lists without text, which only say how many parameters there were, and rewriting the file so nothing is left in it. A field this code doesn't know goes here too.
+- **engine_data:** every other field of the engine reference, one row each. All of row 3b is in this one table, so removing it is emptying the table and its credit lines, dropping lists without text, which only say how many parameters there were, and rewriting the file so nothing is left in it. A file you put in the snapshot's folder yourself stays, and is named, because it could be a copy. A field this code doesn't know goes here too.
 
 `content_id` is a hash of everything but the dates fetched, so two computers with the same commits and the same BetterStudio show the same one. A newer BetterStudio can read the same commits differently. `REVISION` in [`src/store.rs`](src/store.rs) counts those changes, and `status` says "out of date" until the next fetch.
 

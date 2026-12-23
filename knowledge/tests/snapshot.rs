@@ -720,10 +720,28 @@ fn what_the_computer_adds_to_a_folder_doesnt_stop_a_removal() {
         Removed::Done(_)
     ));
     assert_eq!(fs::read_dir(&old).unwrap().count(), 1);
+    // It is named, because it could be a copy with the data in it.
+    assert_eq!(place.added_by_a_person().unwrap(), [old.join("notes.txt")]);
     assert!(matches!(
         remove_engine_data(&place).unwrap(),
         Removed::AlreadyGone(_)
     ));
+}
+
+#[test]
+fn what_an_earlier_version_left_of_the_engine_data_is_removed_again() {
+    let (_dir, place) = place();
+    World::new().fetch(&place).unwrap();
+    remove_engine_data(&place).unwrap();
+    let manifest = folders(&place)[0].join("manifest.json");
+    let text = fs::read_to_string(&manifest).unwrap();
+    assert!(text.contains("\"revision\":1,"));
+    fs::write(&manifest, text.replace("\"revision\":1,", "")).unwrap();
+    assert!(matches!(
+        remove_engine_data(&place).unwrap(),
+        Removed::Done(_)
+    ));
+    assert_eq!(place.added_by_a_person().unwrap(), [] as [PathBuf; 0]);
 }
 
 /// `status` compares the revision, so it must change whenever the rows do.

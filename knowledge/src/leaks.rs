@@ -4,7 +4,7 @@
 //! It finds two things:
 //!
 //! - **Copied text:** [`RUN`] words in a row that are also in a fetched file. Case, punctuation,
-//!   line breaks and comment marks don't matter.
+//!   line breaks and comment marks don't matter, and web addresses are left out.
 //! - **Engine data** (row 3b): a member's full name followed by its parameters, return type, type,
 //!   security, tags, capabilities or thread safety, a class followed by its parent, and a table of
 //!   one class's members with their types. `knowledge/README.md` lists what this misses.
@@ -27,7 +27,7 @@ const DIFFERENT_WORDS: usize = 7;
 
 /// The words around engine data in YAML, JSON, code and sentences. They are skipped, so a fact is found
 /// however it is laid out.
-const FIELD_WORDS: [&str; 30] = [
+const FIELD_WORDS: [&str; 32] = [
     "a",
     "an",
     "the",
@@ -58,6 +58,15 @@ const FIELD_WORDS: [&str; 30] = [
     "null",
     "true",
     "false",
+    // Of a table in HTML.
+    "td",
+    "code",
+];
+
+/// The [`FIELD_WORDS`] that say that what follows is a fact about what came before, also on the
+/// next line. `name` isn't one: a new entry starts there.
+const LABELS: [&str; 7] = [
+    "type", "types", "returns", "return", "security", "td", "code",
 ];
 
 /// What a file's bytes hold, as far as this check can tell.
@@ -142,8 +151,18 @@ fn is_utf16(bytes: &[u8]) -> bool {
     let low_first = match pairs.first() {
         Some([0xff, 0xfe]) => true,
         Some([0xfe, 0xff]) => false,
-        // Without a mark: mostly-English text has its zeros on one side.
-        _ => pairs.iter().filter(|b| b[1] == 0).count() * 10 >= pairs.len() * 8,
+        // Without a mark: mostly-English text has its zeros on one side. Packed or random bytes
+        // don't.
+        _ => {
+            let mostly = |side: usize| {
+                pairs.iter().filter(|pair| pair[side] == 0).count() * 10 >= pairs.len() * 8
+            };
+            match (mostly(1), mostly(0)) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => return false,
+            }
+        }
     };
     let read = if low_first {
         u16::from_le_bytes
@@ -157,8 +176,20 @@ fn is_utf16(bytes: &[u8]) -> bool {
     let mixed = pairs
         .windows(3)
         .any(|run| run.iter().flatten().all(|byte| plain(*byte)));
+    // After a stray byte, plain characters have their zero on the other side. A row of one
+    // character, such as a line drawn across a table, can look like that too.
+    let shifted = pairs.windows(3).any(|run| {
+        let swapped = |pair: &[u8; 2]| {
+            let [zero, byte] = if low_first { *pair } else { [pair[1], pair[0]] };
+            zero == 0 && plain(byte)
+        };
+        run.iter().all(swapped) && run.iter().any(|pair| *pair != run[0])
+    });
     let control = |unit: u16| unit < 32 && !matches!(unit, 9 | 10 | 12 | 13 | 27);
-    !mixed && !units.iter().any(|unit| control(*unit)) && String::from_utf16(&units).is_ok()
+    !mixed
+        && !shifted
+        && !units.iter().any(|unit| control(*unit))
+        && String::from_utf16(&units).is_ok()
 }
 
 /// Where and what was found. Never the text.
@@ -239,13 +270,16 @@ struct Word {
     /// The hash with its capitals as written.
     exact: u64,
     line: usize,
-    /// Whether it says something: it has a letter in it and isn't part of a web address, which
-    /// anyone may give.
-    telling: bool,
+    /// Whether it has a letter in it.
+    letters: bool,
+    /// Whether it is part of a web address, which anyone may give.
+    link: bool,
     /// Whether nothing but a colon, spaces and quote marks stands between it and the word before.
     after_colon: bool,
     /// Whether it starts a value and so can't be a type: `Gizmo.new` and `function(`.
     is_value: bool,
+    /// Whether one of [`LABELS`] was left out between it and the word before.
+    labelled: bool,
 }
 
 /// Each word of a text. Escapes such as `\n` and `\"` in JSON count as white space.
@@ -254,11 +288,15 @@ struct Words {
     all: Vec<Word>,
     /// The same without [`FIELD_WORDS`].
     plain: Vec<Word>,
+    /// Every word that isn't part of a web address.
+    own: Vec<Word>,
 }
 
 fn words(text: &str) -> Words {
     static FIELDS: LazyLock<HashSet<u64>> =
         LazyLock::new(|| FIELD_WORDS.iter().map(|word| hash(*word)).collect());
+    static LABELLING: LazyLock<HashSet<u64>> =
+        LazyLock::new(|| LABELS.iter().map(|word| hash(*word)).collect());
     let mut all: Vec<Word> = Vec::new();
     // What stands between two words, as far as a colon goes.
     let (mut colons, mut other) = (0, false);
@@ -281,13 +319,15 @@ fn words(text: &str) -> Words {
                 hash: hash(word.to_lowercase().as_str()),
                 exact: hash(word.as_str()),
                 line,
-                telling: word.contains(char::is_alphabetic) && !link.ends_with("://"),
+                letters: word.contains(char::is_alphabetic),
+                link: link.ends_with("://"),
                 after_colon: colons == 1 && !other,
                 is_value: match c {
                     Some('.') => chars.peek().is_some_and(|c| c.is_alphabetic()),
                     Some('(') => word == "function",
                     _ => false,
                 },
+                labelled: false,
             });
             word.clear();
             (colons, other) = (0, false);
@@ -296,6 +336,12 @@ fn words(text: &str) -> Words {
             match c {
                 Some(c @ (':' | '/')) => link.push(c),
                 _ => link.clear(),
+            }
+            // `https` belongs to it too.
+            if link.ends_with("://")
+                && let Some(word) = all.last_mut()
+            {
+                word.link = true;
             }
         } else if c.is_none_or(|c| c.is_whitespace() || "\\\"'`<>()[]|,;".contains(c)) {
             link.clear();
@@ -323,12 +369,18 @@ fn words(text: &str) -> Words {
             Some(_) => {}
         }
     }
-    let plain = all
-        .iter()
-        .copied()
-        .filter(|word| !FIELDS.contains(&word.hash))
-        .collect();
-    Words { all, plain }
+    let mut plain = Vec::new();
+    let mut labelled = false;
+    for word in &all {
+        if FIELDS.contains(&word.hash) {
+            labelled |= LABELLING.contains(&word.hash);
+        } else {
+            plain.push(Word { labelled, ..*word });
+            labelled = false;
+        }
+    }
+    let own = all.iter().copied().filter(|word| !word.link).collect();
+    Words { all, plain, own }
 }
 
 fn run_hash(run: &[Word]) -> u64 {
@@ -343,7 +395,7 @@ fn run_hash(run: &[Word]) -> u64 {
 fn is_telling(run: &[Word]) -> bool {
     let different: HashSet<u64> = run
         .iter()
-        .filter(|word| word.telling)
+        .filter(|word| word.letters)
         .map(|word| word.hash)
         .collect();
     different.len() >= DIFFERENT_WORDS
@@ -408,7 +460,7 @@ impl Index {
         while let Some(row) = rows.next()? {
             let id = self.id(row.get(0)?);
             let words = words(row.get_ref(1)?.as_str()?);
-            for run in words.all.windows(RUN).filter(|run| is_telling(run)) {
+            for run in words.own.windows(RUN).filter(|run| is_telling(run)) {
                 self.runs.push((run_hash(run), id));
             }
         }
@@ -503,7 +555,7 @@ impl Index {
     pub fn scan(&self, text: &str) -> Vec<Finding> {
         let words = words(text);
         let mut found = Vec::new();
-        self.scan_for(&words.all, RUN, &self.runs, false, &mut found);
+        self.scan_for(&words.own, RUN, &self.runs, false, &mut found);
         let mut data = Vec::new();
         for (facts, words) in [(&self.facts, &words.plain), (&self.whole_facts, &words.all)] {
             for length in &facts.lengths {
@@ -516,9 +568,12 @@ impl Index {
             }
         }
         self.scan_entries(text, &mut data);
-        self.scan_tables(&words.all, &mut data);
-        // The same without the words `name` and `type`, as a list in JSON has them.
-        self.scan_tables(&words.plain, &mut data);
+        self.scan_tables(&words.all, |_, _| true, &mut data);
+        // The same without words such as `name` and `type`, as a list in JSON has them. There a
+        // name can be followed by the end of its entry, as in a place file, so on another line
+        // only a label makes it that name's type.
+        let belongs = |name: &Word, kind: &Word| name.line == kind.line || kind.labelled;
+        self.scan_tables(&words.plain, belongs, &mut data);
         // One fact can be recognised in several ways, and a line can hold several facts. The line
         // is what a person needs.
         data.sort_by_key(|finding| (finding.line, finding.last_line));
@@ -566,7 +621,7 @@ impl Index {
                 Some((name, value)) => {
                     key = name.trim_end_matches(['"', '\'']);
                     names.retain(|(known, _)| *known <= column);
-                    if key == "name" {
+                    if key.eq_ignore_ascii_case("name") {
                         names.retain(|(known, _)| *known < column);
                         names.push((column, value));
                         continue;
@@ -607,9 +662,7 @@ impl Index {
     fn pairs_in(&self, words: &[Word], mut hit: impl FnMut(usize, Pair)) {
         for length in &self.pair_lengths {
             for (at, run) in words.windows(*length).enumerate() {
-                // On one line: in a list with a line for each, one entry's name isn't followed by
-                // its own type but by the next entry.
-                if !run[length - 1].is_value && run[0].line == run[length - 1].line {
+                if !run[length - 1].is_value {
                     let known = self.pairs.get(&run_hash(run)).into_iter().flatten();
                     known.for_each(|pair| hit(at, *pair));
                 }
@@ -619,9 +672,20 @@ impl Index {
 
     /// Finds a table or a list of one class's members by their short names, each with its type,
     /// security and so on. One such pair says nothing about a class; [`TABLE`] close together do.
-    fn scan_tables(&self, words: &[Word], found: &mut Vec<Finding>) {
+    ///
+    /// `belongs` says whether what follows a name can be about it.
+    fn scan_tables(
+        &self,
+        words: &[Word],
+        belongs: impl Fn(&Word, &Word) -> bool,
+        found: &mut Vec<Finding>,
+    ) {
         let mut hits = Vec::new();
-        self.pairs_in(words, |at, pair| hits.push((at, words[at].line, pair)));
+        self.pairs_in(words, |at, pair| {
+            if belongs(&words[at], &words[at + 1]) {
+                hits.push((at, words[at].line, pair));
+            }
+        });
         self.tables(hits, TABLE_GAP, found);
     }
 

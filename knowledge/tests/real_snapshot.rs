@@ -92,6 +92,9 @@ fn a_planted_real_sentence_is_found() {
     assert!(looked > 20);
 }
 
+/// How one short name and its type are written down.
+type Row = fn(&str, &str) -> String;
+
 /// Check 3, on every real engine fact, written the ways people write them. `knowledge/README.md`
 /// gives these shares.
 #[test]
@@ -198,25 +201,40 @@ fn engine_facts_are_found_as_often_as_the_readme_says() {
         *counts = (counts.0 + 1, counts.1 + u32::from(found));
     };
     for rows in tables.values().filter(|rows| rows.len() >= 4) {
-        let write = |row: fn(&str, &str) -> String| -> String {
-            rows.iter().map(|(name, kind)| row(name, kind)).collect()
-        };
-        lists(
-            "short names, in a table",
-            write(|name, kind| format!("| {name} | {kind} |\n")),
-        );
-        lists(
-            "short names, in JSON on one line",
-            write(|name, kind| format!(r#"{{"name":"{name}","type":"{kind}"}},"#)),
-        );
-        lists(
-            "short names, in JSON with a line for each field",
-            write(|name, kind| {
-                format!(
-                    "{{\n  \"name\": \"{name}\",\n  \"about\": \"x\",\n  \"type\": \"{kind}\"\n}},\n"
-                )
+        let layouts: [(&str, Row); 10] = [
+            ("short names, in a table", |n, k| format!("| {n} | {k} |\n")),
+            ("short names, the type below", |n, k| format!("{n}\n{k}\n")),
+            ("short names as headings, the type below", |n, k| {
+                format!("### {n}\n\n`{k}`\n\n")
             }),
-        );
+            ("short names, in printed pairs", |n, k| {
+                format!("  [\n    \"{n}\",\n    \"{k}\"\n  ],\n")
+            }),
+            ("short names, in an HTML table", |n, k| {
+                format!("<tr>\n<td>{n}</td>\n<td><code>{k}</code></td>\n</tr>\n")
+            }),
+            ("short names, in JSON on one line", |n, k| {
+                format!(r#"{{"name":"{n}","type":"{k}"}},"#)
+            }),
+            ("short names, in JSON, a line for each field", |n, k| {
+                format!("{{\n  \"property\": \"{n}\",\n  \"Type\": \"{k}\"\n}},\n")
+            }),
+            ("short names, in JSON, by name", |n, k| {
+                format!("\"{n}\": {{\n  \"type\": \"{k}\"\n}},\n")
+            }),
+            ("short names, in JSON, with more fields", |n, k| {
+                format!("{{\n  \"Name\": \"{n}\",\n  \"about\": \"x\",\n  \"Type\": \"{k}\"\n}},\n")
+            }),
+            ("short names, in a Luau table", |n, k| {
+                format!("{{\n  name = \"{n}\",\n  type = \"{k}\",\n}},\n")
+            }),
+        ];
+        for (way, row) in layouts {
+            lists(
+                way,
+                rows.iter().map(|(name, kind)| row(name, kind)).collect(),
+            );
+        }
     }
     for (way, (all, found)) in &ways {
         println!("{way}: {found} of {all}");

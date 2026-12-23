@@ -463,6 +463,53 @@ fn a_persons_git_settings_hide_nothing() {
     assert_eq!(from_inside(&setup), 1);
     setup.git(&["commit", "-qm", "Add"]);
     assert_eq!(from_inside(&setup), 1);
+    // A first commit, which has nothing before it to compare with.
+    setup.git(&["checkout", "-q", "--orphan", "fresh"]);
+    setup.git(&["commit", "-qm", "Fresh"]);
+    assert_eq!(from_inside(&setup), 1);
+}
+
+#[test]
+fn a_new_submodule_is_named_whatever_the_settings_say() {
+    let setup = started();
+    setup.git(&["init", "-q", "part"]);
+    let part = ["-C", "part"];
+    setup.git(&[&part[..], &["commit", "-q", "--allow-empty", "-m", "Part"]].concat());
+    setup.write(
+        ".gitmodules",
+        "[submodule \"part\"]\n\tpath = part\n\turl = ./part\n\tignore = all\n",
+    );
+    setup.git(&["config", "diff.ignoreSubmodules", "all"]);
+    setup.git(&["-c", "advice.addEmbeddedRepo=false", "add", "-f", "."]);
+    assert_eq!(since(&setup).1, ["staged, part"]);
+    setup.git(&["commit", "-qm", "Add a part"]);
+    assert_eq!(since(&setup).1, [", part"]);
+}
+
+#[test]
+fn a_file_that_removal_leaves_is_named() {
+    let setup = Setup::with_snapshot();
+    let folder = std::fs::read_dir(setup.place().root()).unwrap();
+    let mut folder = folder.map(|entry| entry.unwrap().path());
+    let folder = folder.find(|path| path.is_dir()).unwrap();
+    let copy = folder.join("knowledge copy.db");
+    std::fs::copy(folder.join("knowledge.db"), &copy).unwrap();
+    for command in ["remove-engine-data", "remove-engine-data", "status"] {
+        let (exit, report) = setup.json(&[command]);
+        assert_eq!(exit, 0);
+        assert!(report.to_string().contains("knowledge copy.db"), "{report}");
+    }
+    assert!(copy.exists());
+}
+
+#[test]
+fn one_file_that_cant_be_read_isnt_called_nothing() {
+    let setup = started();
+    std::fs::write(setup.repo().join("a.png"), b"\x89PNG\r\n\x1a\n\0").unwrap();
+    let output = setup.command(&["leaks", "a.png"]).output().unwrap();
+    let said = String::from_utf8(output.stdout.clone()).unwrap();
+    assert_eq!(code(&output), 1);
+    assert!(said.contains("could be read in full") && !said.contains("There was nothing"));
 }
 
 #[test]

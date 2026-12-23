@@ -126,6 +126,32 @@ fn engine_data_is_found_in_the_ways_people_write_it() {
              {\n\"name\": \"Assemble\",\n\"about\": \"x\",\n\"type\": \"AssemblyResult\"\n},\n\
              {\n\"name\": \"Polish\",\n\"about\": \"x\",\n\"type\": \"Shine\"\n}]",
         ),
+        (
+            "names, each with its type on the next line",
+            "Blueprint\nPlanString\nSpeed\nfloat\nAssemble\nAssemblyResult\nPolish\nShine\n",
+        ),
+        (
+            "headings with the type below",
+            "### Blueprint\n\n`PlanString`\n\n### Speed\n\n`float`\n\n\
+             ### Assemble\n\n`AssemblyResult`\n\n### Polish\n\n`Shine`\n",
+        ),
+        (
+            "printed pairs",
+            "[\n  [\n    \"Blueprint\",\n    \"PlanString\"\n  ],\n  [\n    \"Speed\",\n    \"float\"\n  ],\n\
+             \x20 [\n    \"Assemble\",\n    \"AssemblyResult\"\n  ],\n  [\n    \"Polish\",\n    \"Shine\"\n  ]\n]",
+        ),
+        (
+            "a list in JSON by name",
+            "{\"Blueprint\": {\n\"type\": \"PlanString\"\n},\n\"Speed\": {\n\"type\": \"float\"\n},\n\
+             \"Assemble\": {\n\"returns\": \"AssemblyResult\"\n},\n\"Polish\": {\n\"returns\": \"Shine\"\n}}",
+        ),
+        (
+            "a table in HTML",
+            "<tr>\n<td>Blueprint</td>\n<td><code>PlanString</code></td>\n</tr>\n\
+             <tr>\n<td>Speed</td>\n<td><code>float</code></td>\n</tr>\n\
+             <tr>\n<td>Assemble</td>\n<td><code>AssemblyResult</code></td>\n</tr>\n\
+             <tr>\n<td>Polish</td>\n<td><code>Shine</code></td>\n</tr>\n",
+        ),
         ("a property's type", "Widget.Blueprint: PlanString"),
         ("its security", "Widget.Blueprint | WorkshopSecurity"),
         ("inheritance", "Widget inherits Gizmo"),
@@ -171,6 +197,9 @@ fn links_are_not_copied_text() {
         index.scan(&format!("https://example.com/a {COPIED}")).len(),
         1
     );
+    // A link in the middle hides nothing.
+    let linked = COPIED.replace(" which only", " [which](https://example.com/one/two) only");
+    assert_eq!(index.scan(&linked).len(), 1);
 }
 
 #[test]
@@ -229,6 +258,11 @@ fn a_file_in_two_encodings_is_searched_in_both_and_never_called_read() {
             "{what}"
         );
     }
+    // One stray byte at the end of each line, as when a tool for plain text adds them. Two lines,
+    // so the length stays even.
+    let line = [utf16("One line of our own words.\n"), b"\r".to_vec()].concat();
+    let stray = [mark.clone(), line.clone(), line].concat();
+    assert!(!Contents::of(&stray).understood, "stray bytes");
     let short = Contents::of(&[mark.clone(), utf16(&other), b"err\r\n ok".to_vec()].concat());
     assert!(!short.understood, "a few words in the other encoding");
     for (what, bytes) in [
@@ -241,6 +275,10 @@ fn a_file_in_two_encodings_is_searched_in_both_and_never_called_read() {
             .concat(),
         ),
         ("unmarked", utf16("Our own words.")),
+        (
+            "a line across",
+            utf16("Our own words:\r\n\u{2500}\u{2500}\u{2500}\u{2500}\r\n"),
+        ),
         ("swapped", swapped("Our own words.")),
         ("UTF-8", "Our \u{201c}own\u{201d} words.".into()),
         (
@@ -255,6 +293,8 @@ fn a_file_in_two_encodings_is_searched_in_both_and_never_called_read() {
         !Contents::of(zlib).understood,
         "packed without a zero in it"
     );
+    let lzma = b"\x5d\x00\x00\x80\x00\xff\xff\xff\xff\xff\xff\xff\xff\x00\x30\x99\x4a\xa1";
+    assert!(!Contents::of(lzma).understood, "packed with zeros in it");
 }
 
 #[test]
@@ -282,6 +322,11 @@ fn our_own_words_names_and_ordinary_code_are_fine() {
         "Widget.Blueprint = PlanString.new(3)\nBlueprint = PlanString.new(),\nSpeed = float.max,\n\
          Assemble = AssemblyResult.none,\nPolish = Shine.bright,",
         "function(a: float, b: float) end",
+        // A place file with empty values: each entry's end follows its name.
+        "<PlanString name=\"Blueprint\">\n<null></null>\n</PlanString>\n\
+         <float name=\"Speed\">\n<null></null>\n</float>\n\
+         <AssemblyResult name=\"Assemble\">\n<null></null>\n</AssemblyResult>\n\
+         <Shine name=\"Polish\">\n<null></null>\n</Shine>\n",
         "",
     ] {
         assert_eq!(index.scan(text), [], "{text}");

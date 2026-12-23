@@ -195,6 +195,33 @@ impl Place {
         ))
     }
 
+    /// Whatever is in a snapshot's folder that BetterStudio didn't put there, and so never
+    /// deletes. It could be a copy of the snapshot.
+    pub fn added_by_a_person(&self) -> Result<Vec<PathBuf>> {
+        let look = |folder: &Path| -> io::Result<Vec<PathBuf>> {
+            fs::read_dir(folder)?
+                .map(|entry| Ok(entry?.path()))
+                .collect()
+        };
+        let failed = |err: io::Error| Error::io("look in the knowledge folder", &err);
+        let mut added = Vec::new();
+        for folder in look(&self.root).map_err(failed)? {
+            if snapshot_id(&name_of(&folder)).is_none() {
+                continue;
+            }
+            let files = look(&folder).map_err(failed)?;
+            added.extend(files.into_iter().filter(|file| {
+                let name = name_of(file);
+                !SNAPSHOT_FILES
+                    .iter()
+                    .chain(&CLUTTER)
+                    .any(|ours| *ours == name)
+            }));
+        }
+        added.sort();
+        Ok(added)
+    }
+
     fn current(&self) -> Result<Option<Uuid>> {
         let text = match fs::read(self.root.join(CURRENT)) {
             Ok(text) => text,
@@ -355,6 +382,11 @@ impl Change<'_> {
         }
         all_gone
     }
+}
+
+fn name_of(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
 }
 
 /// The id in a snapshot folder's name.

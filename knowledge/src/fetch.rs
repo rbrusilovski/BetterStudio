@@ -13,7 +13,7 @@ use crate::error::{Error, ErrorKind, Result};
 use crate::import::{KnownLines, import};
 use crate::place::{DOWNLOAD, Place};
 use crate::sources::{Repository, SourceKind, Sources, files_digest};
-use crate::store::{self, Content, Manifest, SnapshotSource};
+use crate::store::{self, Content, Manifest, REVISION, SnapshotSource};
 use crate::terms::{check_notices, check_terms};
 
 /// The first line of `NOTICES.txt`, which also marks a snapshot's files as ones to keep out of Git.
@@ -233,7 +233,8 @@ pub fn remove_engine_data(place: &Place) -> Result<Removed> {
         }
         Err(err) => return Err(err),
     };
-    if !snapshot.manifest().engine_data {
+    // What an earlier version left of it is removed again.
+    if !snapshot.manifest().engine_data && snapshot.manifest().revision == REVISION {
         let manifest = snapshot.manifest().clone();
         drop(snapshot);
         return if change.nothing_unused_left() {
