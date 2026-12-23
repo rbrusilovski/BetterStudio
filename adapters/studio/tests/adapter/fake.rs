@@ -237,3 +237,29 @@ async fn late_answers_and_late_work_overlap_with_other_calls() {
         let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
     }
 }
+
+#[tokio::test]
+async fn an_exited_fake_isnt_mistaken_for_another_process_with_its_id() {
+    let log = LogDir::new();
+    let (client, mut child) = rmcp_client("normal", &log).await;
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(5), child.wait())
+        .await
+        .expect("the fake exits when its stdin closes")
+        .unwrap();
+    // The OS gave the fake's ID to another process: this one stands in for it.
+    let (old, now) = (log.pids()[0], std::process::id());
+    let alive = |pid: u32| format!("{}.{pid}.alive", log.path().display());
+    std::fs::rename(alive(old), alive(now)).unwrap();
+    std::fs::write(log.path(), format!("started\npid {now}\n")).unwrap();
+    assert!(!log.runs(now));
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+#[should_panic(expected = "is still running")]
+async fn a_fake_left_running_is_noticed() {
+    let log = LogDir::new();
+    let _running = rmcp_client("normal", &log).await;
+    log.assert_all_gone();
+}
