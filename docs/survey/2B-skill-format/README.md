@@ -127,6 +127,8 @@ Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-packag
 - **Entries are counted from 0,** as they are in the file. Fields are compared with each other once all of `skill.toml` can be read, so an entry that can't be read never makes another look wrong.
 - A refusal gives its first 20 findings and how many more there are. Notes on a good package are all given, the ones about its tools first.
 
+- **How to find the file is in the message** (the coordinator's call on 2026-12-23, for Rik to confirm). Stage check 5 wants the changed file named, and a name with another form, such as `.DS_Store`, is still given only by its number. The message then has the command below for that computer, on one line, with the number filled in.
+
 **In a package**
 
 - **A newer `format_version`** in `skill.toml` or `licenses.json` is looked for before anything else. If the file is an ordinary one of at most 64 KB and our reader takes it as TOML or JSON, "update BetterStudio" is the only finding, whatever else is in the folder. What we would call broken may be right in the newer format. The number must fit in 64 bits, and the reader stops at about 80 levels of TOML or 127 of JSON.
@@ -145,7 +147,8 @@ Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-packag
 **In the lock file**
 
 - Skills out of alphabetical order are accepted, because a merge done by hand can leave them so. BetterStudio writes them in order.
-- It is at most 1 MB (1,048,576 bytes).
+- It is at most 1 MB (1,048,576 bytes). One that would only be larger because of its lines and spaces is written without them.
+- One that is empty or starts with a byte-order mark is refused, with what to do.
 - A `previous` with the current version and another checksum is refused, like any ID and version with two checksums. One that is the same as the current one is accepted: it only means a rollback changes nothing.
 
 **Installing** (pull request 3, with [`toolkit/skill-store`](../../../toolkit/skill-store/README.md)). Where this page was silent, the stricter reading was taken.
@@ -154,15 +157,18 @@ Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-packag
 - **Another version than the one in the lock file is an update,** so installing it is refused. Until pull request 4, that takes removing the skill and installing it again.
 - **A folder is installed only on the command line,** `skills install --folder`, with a terminal for input and output. There is no option that says yes, and an agent's `--json` is refused. A person who gives an agent a real terminal gives it this too.
 - **The yes is saved first,** then the copy, then the lock file. On a second computer the same command asks again, for the package the lock file names, and leaves the lock file as it is.
+- **What a person sees before the yes** is everything about the package on this computer. If the lock file names that version already, undeclared operations, passed limits, an ID BetterStudio uses too, conflicts and missing needs don't refuse it, but all are listed, and nothing says that a skill which stops can be used.
+- **The author's words stay apart from ours** there. Each row of ours starts with `#`, and theirs can't hold that character or one that looks like it, so nothing they write can pass for ours at any width. What the skill needs, may change, may run and names comes last, right above the question.
 - **"The same ID and version with another checksum is refused"** looks at the lock file, `previous` included. It isn't remembered once the skill is removed.
 - **An installed skill that can't be read on this computer** might conflict with a new one, so nothing new is installed until it can be read. In use it only gives a note on the other skills. It can still be removed.
-- **A need or tool that is missing on this computer doesn't stop installing,** because the lock file is for the whole team. It is said, and stops the skill here, or if it is optional, is said each time. A missing skill, a version outside `from` and `below`, a conflict and a circle do stop installing. A circle through an optional skill counts, also one that only appears once a skill it needs is installed.
+- **A need or tool that is missing on this computer doesn't stop installing,** because the lock file is for the whole team. It is said, and stops the skill here, or if it is optional, is said each time. A missing skill, a version outside `from` and `below`, a conflict and a circle do stop installing. A circle through an optional skill counts, also one that only appears once a skill it needs is installed, in the newest version that fits. Two skills are linked only if the version that is there, or would be installed, is one the other can use.
+- **Skills outside a circle** go on. One that requires a skill in it stops, and one that only likes it works without.
 - **The need `studio`** means that Studio is installed on this computer, not that it is open. A need this BetterStudio doesn't know counts as missing.
 - **Which version of a tool runs:** the newest one the skill was tested with. If none is here, the newest later one whose author says it still fits (rule 3). What the skill declares is compared with that version's needs and changes again at each use.
 - **The 4,000** for skills that need each other counts all their entry pages, the largest single workflow and 250 around each page. The project's notes (pull request 4) must be added there.
 - **A changed copy is never repaired silently.** Installing it again puts the good files back and keeps the changed ones beside them. If the copy's list was changed to match, the skill still stops. The file is then only named if BetterStudio comes with the package.
 - **A copy that is gone** is put back at the next use if BetterStudio comes with that version. Otherwise a person has to install it from its folder again.
-- **A skill another one requires** can't be removed. One another does without can, and that is said.
+- **A skill another one requires** can't be removed, if the version that is there is one the other can use. Skills in a circle are no reason to keep each other, so a circle that Git merged can be undone. One another does without can be removed too, and that is said.
 - **Two changes at once** wait for each other for 10 s at most (`timeout`). If something else changed the lock file, nothing is done and `retriable` is true. In the instant between the last look and the replacing, another program's change can still be lost: no system offers a safer way that all three share. If the lock file isn't what was written right after, the change is `unknown` and says how to look.
 - **`skills.install` and `skills.remove` take no `expected_revision`,** and refuse one.
 - **`approved-skills.json`** has its own `format_version`, 1, and at most 1 MB. If it is broken or newer, it is left alone, and only the skills from folders stop.

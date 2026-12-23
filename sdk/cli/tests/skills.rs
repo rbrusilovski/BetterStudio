@@ -87,10 +87,10 @@ fn a_skill_is_installed_listed_inspected_and_removed() {
         "Status: preview",
         "Needs: blender",
         "Conflicts with: other-fixture",
-        "May run: mesh.inspect (tested with version 1, 2; can't run here)",
-        "May run: studio.look (tested with version 1; can't run here, optional)",
-        "Needs the skill: small-fixture (0.1.0 or later, earlier than 0.2.0, optional)",
-        "Source: ",
+        "May run the tools: mesh.inspect (tested with version 1, 2; can't run here), \
+         studio.look (tested with version 1; can't run here, optional)",
+        "Needs the skills: small-fixture (0.1.0 or later, earlier than 0.2.0, optional)",
+        "| Source: ",
     ] {
         assert!(run.stdout.contains(said), "{said}: {}", run.stdout);
     }
@@ -225,7 +225,13 @@ fn a_person_sees_what_a_package_may_do_and_says_yes() {
     };
     let (code, said) = answer("n\n");
     assert_eq!(code, Some(5), "{said}");
-    for shown in ["Zqx in", "May run: no tools", "SKILL.md (", "read them"] {
+    for shown in [
+        "| Use when: Zqx in",
+        "# May run the tools: nothing",
+        "SKILL.md (",
+        "read them",
+        "# BetterStudio found no problems",
+    ] {
         assert!(said.contains(shown), "{shown}: {said}");
     }
     assert!(!world.lock().exists());
@@ -235,6 +241,92 @@ fn a_person_sees_what_a_package_may_do_and_says_yes() {
     assert!(said.contains("Installed `stranger` 0.1.0"), "{said}");
     let run = world.cli(&["skills", "inspect", "stranger"]);
     assert!(run.stdout.contains("stranger 0.1.0: READY"), "{run:?}");
-    assert!(run.stdout.contains("Use when: Zqx in"), "{run:?}");
+    assert!(run.stdout.contains("| Use when: Zqx in"), "{run:?}");
+
+    // Another computer, where the lock file names it already and something is wrong: the person
+    // hears it before the yes, and isn't told afterwards that the skill can be used.
+    fs::remove_dir_all(world.dir.path().join("home/.betterstudio")).unwrap();
+    let text = fs::read_to_string(world.lock()).unwrap();
+    let folder = world.stranger();
+    let toml = fs::read_to_string(folder.join("skill.toml")).unwrap();
+    let toml = toml.replace("requires = []", "requires = [\"blender\"]");
+    fs::write(folder.join("skill.toml"), toml).unwrap();
+    let page = fs::read_to_string(folder.join("SKILL.md")).unwrap();
+    fs::write(folder.join("SKILL.md"), page + "Call sync.write_script.\n").unwrap();
+    let old = serde_json::from_str::<Value>(&text).unwrap()["skills"]["stranger"]["sha256"].clone();
+    let package = betterstudio_skill_package::Package::read_folder(&folder).unwrap();
+    let text = text.replace(old.as_str().unwrap(), &package.checksum());
+    fs::write(world.lock(), &text).unwrap();
+    let (code, said) = answer("y\n");
+    assert_eq!(code, Some(0), "{said}");
+    let (asked, after) = said.split_once("[y/N]").unwrap();
+    for part in [
+        "NAMES WITHOUT SAYING SO: sync.write_script",
+        "2 PROBLEMS",
+        "it needs `blender`",
+    ] {
+        assert!(asked.contains(part), "{part}: {said}");
+    }
+    assert!(
+        after.contains("It can't be used on this computer yet"),
+        "{said}"
+    );
+    assert!(!after.contains("It can be used"), "{said}");
+    assert_eq!(fs::read_to_string(world.lock()).unwrap(), text);
+
+    // Changed files are put back, and the person is told where theirs are.
+    let copy = Path::new(".betterstudio/skills/stranger").join(package.checksum());
+    fs::write(world.project.path().join(copy).join("SKILL.md"), "Mine.\n").unwrap();
+    let (code, said) = answer("y\n");
+    assert_eq!(code, Some(0), "{said}");
+    let place = said.split_once("changed ones are kept in ").unwrap().1;
+    let place = place
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .trim_end_matches('.');
+    let kept = world.project.path().join(place).join("SKILL.md");
+    assert_eq!(fs::read_to_string(kept).unwrap(), "Mine.\n");
+    daemon.stop();
+}
+
+/// What stops a change is said in words that lead somewhere.
+#[test]
+fn a_project_that_allows_no_changes_says_so() {
+    let mut world = World::new();
+    world.project = project(AccessLevel::ReadOnly);
+    let daemon = Foreground::start(&world.env);
+    for args in [
+        &["skills", "install", "full-fixture"],
+        &["skills", "remove", "full-fixture"],
+    ] {
+        let run = world.cli(args);
+        assert_eq!(run.code, 5, "{run:?}");
+        assert!(run.stdout.contains("`max_access`"), "{run:?}");
+        assert!(!run.stdout.contains("--write"), "{run:?}");
+    }
+    daemon.stop();
+}
+
+/// Seen before it is installed or after, a skill lacks the same things.
+#[test]
+fn inspect_and_a_dry_run_say_the_same() {
+    let world = World::new();
+    let daemon = Foreground::start(&world.env);
+    let inspected = world
+        .cli(&["skills", "inspect", "full-fixture", "--json"])
+        .json();
+    let output = &inspected["output"];
+    let dry = ["skills", "install", "full-fixture", "--dry-run", "--json"];
+    let dry = world.cli(&dry).json();
+    let said: Vec<_> = dry["warnings"].as_array().unwrap().iter().collect();
+    let said = said.iter().map(|w| w["message"].as_str().unwrap());
+    let said = said.collect::<Vec<_>>().join("\n");
+    let problems = output["problems"].as_array().unwrap();
+    let gaps = output["gaps"].as_array().unwrap();
+    assert!(!problems.is_empty() && !gaps.is_empty(), "{output}");
+    for text in problems.iter().map(|p| &p["message"]).chain(gaps) {
+        assert!(said.contains(text.as_str().unwrap()), "{text}: {said}");
+    }
     daemon.stop();
 }

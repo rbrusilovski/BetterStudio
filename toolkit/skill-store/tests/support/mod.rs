@@ -61,6 +61,13 @@ impl Make {
         self
     }
 
+    /// More text on the entry page.
+    pub fn body(mut self, text: &str) -> Self {
+        self.body += text;
+        self.body += "\n";
+        self
+    }
+
     /// More words on the entry page.
     pub fn words(mut self, words: usize) -> Self {
         self.body += &"word ".repeat(words);

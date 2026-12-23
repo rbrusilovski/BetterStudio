@@ -74,6 +74,14 @@ impl LockFile {
         let Ok(text) = str::from_utf8(bytes) else {
             return Err(whole(None, "isn't UTF-8 text".into()));
         };
+        if text.trim().is_empty() {
+            let message = "is empty. If the project has no skills, delete it".into();
+            return Err(whole(None, message));
+        }
+        if text.starts_with('\u{feff}') {
+            let message = "starts with a byte-order mark: save it as UTF-8 without one".into();
+            return Err(whole(Some(1), message));
+        }
         // JSON can't have such a line, so this only says better what is wrong.
         let marks = ["<<<<<<<", "|||||||", ">>>>>>>"];
         if let Some(at) = (text.lines()).position(|line| marks.iter().any(|m| line.starts_with(m)))
@@ -106,7 +114,8 @@ impl LockFile {
     }
 
     /// The file's text: skills in the order of their IDs, plain line endings, and the same bytes on
-    /// every computer.
+    /// every computer. One that would be over [`MOST_LOCK_BYTES`] is written without spaces and
+    /// lines, so what could be read can always be written again.
     pub fn to_text(&self) -> String {
         #[derive(Serialize)]
         struct File<'a> {
@@ -136,8 +145,12 @@ impl LockFile {
                 .map(|(id, l)| (id.as_str(), entry(&l.current, l.previous.as_ref())))
                 .collect(),
         };
-        let text = serde_json::to_string_pretty(&file).expect("plain values always serialize");
-        text + "\n"
+        let fine = "plain values always serialize";
+        let text = serde_json::to_string_pretty(&file).expect(fine) + "\n";
+        if text.len() > MOST_LOCK_BYTES {
+            return serde_json::to_string(&file).expect(fine);
+        }
+        text
     }
 }
 

@@ -39,7 +39,7 @@ pub use check::{
     ENTRY_TOKENS, HEADINGS, OTHER_TOKENS, OUTLINE_TOKENS, SUMMARY_TOKENS, USE_WHEN_TOKENS,
     WORKFLOW_TOKENS,
 };
-pub use finding::{Finding, Reason, Refused};
+pub use finding::{FIND_BY_NUMBER_POWERSHELL, FIND_BY_NUMBER_SH, Finding, Reason, Refused};
 pub use folder::{MOST_FILE_BYTES, MOST_FILES, changed_files, read_at_most};
 pub use forms::{SkillId, SkillVersion};
 pub use licenses::Source;

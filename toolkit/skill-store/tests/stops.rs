@@ -229,7 +229,7 @@ fn a_lock_file_that_changes_meanwhile_is_left_alone() {
 #[test]
 fn waiting_for_another_change_ends() {
     let world = before("install");
-    let lock = world.project().join(".betterstudio/skills/lock");
+    let lock = world.project().join(".betterstudio/skills/.lock");
     let file = std::fs::File::options().write(true).open(lock).unwrap();
     file.lock().unwrap();
     let err = world.install("beta").unwrap_err();

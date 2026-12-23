@@ -15,11 +15,12 @@ betterstudio skills check path/to/package
 | A package that is in the program itself | `Package::from_files` | As `read_copy`, without a folder |
 | Which files of a copy changed | `changed_files` | Compares a folder with the list kept beside it, whatever is in the folder |
 | A version that is new to the lock file | `Package::check` as well | Token limits, the entry page's headings, and the tools and operations it names. Never call it to refuse a version the lock file already names |
+| What a person must hear about a version that isn't new | `Package::flaws`, `Package::undeclared` | All of what `check` would refuse, not only the first 20 |
 | A lock file | `LockFile::parse` | Every value has its form. Any fault refuses the whole file. `LockFile::to_text` writes one, always the same way |
 | The token estimate | `tokens::count` | It can be too low |
 
 - **Use the bytes in the `Package`,** not the files again. They are the ones that were checked.
-- **An error never repeats what a package or lock file says,** only where it is wrong. The one exception is a file's path of the allowed form, marked as the package's own. A file with any other name is given by its number ([the format page](../../docs/survey/2B-skill-format/README.md#filled-in-with-the-code) says how to find it). Keep it so: `tests/bad_packages.rs` puts a marker in the bad values and names, and looks for it in every message.
+- **An error never repeats what a package or lock file says,** only where it is wrong. The one exception is a file's path of the allowed form, marked as the package's own. A file with any other name is given by its number and the message says how to find it. Keep it so: `tests/bad_packages.rs` puts a marker in the bad values and names, and looks for it in every message.
 - **A newer format always says "update BetterStudio",** whatever else is in the folder.
 - **No limit of the form may go down.** What a new version must keep to is in `Package::check`, and can change.
 - **Any file gets an answer,** however it is made, also on a small stack: `tests/deep_files.rs`. TOML is read on a thread of its own with a larger one, because the `toml` crate goes down a level for every table when it throws them away.

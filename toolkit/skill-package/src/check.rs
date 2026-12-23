@@ -58,14 +58,45 @@ impl Package {
     /// already names for any of this (the format page, "Naming an operation").
     pub fn check(&self, operations: &[OperationDescriptor]) -> Result<Vec<Finding>, Refused> {
         let mut found = Findings::default();
-        let mut notes = Vec::new();
-        self.check_limits(&mut found);
-        self.check_headings(&mut found);
-        self.check_tools(operations, &mut found, &mut notes);
-        self.check_names(operations, &mut found, &mut notes);
-        self.note_unread_parts(&mut notes);
+        let notes = self.look(operations, &mut found);
         found.done()?;
         Ok(notes)
+    }
+
+    /// Everything [`Package::check`] would refuse and everything it would note, for a person who is
+    /// asked about a version that the lock file names already: it isn't refused for this, but they
+    /// have to know.
+    pub fn flaws(&self, operations: &[OperationDescriptor]) -> (Vec<Finding>, Vec<Finding>) {
+        let mut found = Findings::in_full();
+        let notes = self.look(operations, &mut found);
+        (found.into_list(), notes)
+    }
+
+    /// The operations that its pages name and it doesn't declare, of those in `operations`.
+    pub fn undeclared<'a>(&self, operations: &'a [OperationDescriptor]) -> BTreeSet<&'a str> {
+        let m = self.manifest();
+        let declared: BTreeSet<_> = (m.tools.iter().map(|tool| tool.name.as_str()))
+            .chain(m.mentions.iter().map(|name| name.as_str()))
+            .collect();
+        let named = |name: &&str| {
+            let mut pages = m.parts.iter().filter_map(|part| self.text(&part.path));
+            pages.any(|text| find_name(text, name).is_some())
+        };
+        let known = operations.iter().map(|op| op.name.as_str());
+        known
+            .filter(|name| !declared.contains(name))
+            .filter(named)
+            .collect()
+    }
+
+    fn look(&self, operations: &[OperationDescriptor], found: &mut Findings) -> Vec<Finding> {
+        let mut notes = Vec::new();
+        self.check_limits(found);
+        self.check_headings(found);
+        self.check_tools(operations, found, &mut notes);
+        self.check_names(operations, found, &mut notes);
+        self.note_unread_parts(&mut notes);
+        notes
     }
 
     fn check_limits(&self, found: &mut Findings) {
@@ -155,9 +186,7 @@ impl Package {
     ) {
         let m = self.manifest();
         let known: BTreeSet<_> = operations.iter().map(|op| op.name.as_str()).collect();
-        let declared: BTreeSet<_> = (m.tools.iter().map(|tool| tool.name.as_str()))
-            .chain(m.mentions.iter().map(|name| name.as_str()))
-            .collect();
+        let undeclared = self.undeclared(operations);
         let pages = || {
             m.parts
                 .iter()
@@ -165,7 +194,7 @@ impl Package {
         };
         for (path, text) in pages() {
             // Only names BetterStudio has are looked for, so a message never repeats the page's own.
-            for name in known.difference(&declared) {
+            for name in &undeclared {
                 if let Some(at) = find_name(text, name) {
                     let message = format!(
                         "names `{name}`, which is in neither `[[tools]]` nor `mentions` of `skill.toml`"

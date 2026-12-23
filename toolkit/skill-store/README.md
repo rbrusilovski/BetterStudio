@@ -8,7 +8,7 @@ A project's skills: installs and removes them, says how each one is, and hands o
 | A skill to use | `Store::open` | The bytes that were just checked, of the skill and of every skill it requires, or a refusal. It is the only way to a skill's text |
 | Installing one that comes with BetterStudio | `Store::install` | Safe to give an agent: it takes an ID, never a folder |
 | Installing one from a folder | `Store::install_approved` | **Only after a person saw what the package may do and said yes.** Never call it from an operation or an MCP tool |
-| Removing one | `Store::remove` | Refused while another skill requires it |
+| Removing one | `Store::remove` | Refused while another skill requires it. Skills in a circle don't count for each other, so a circle that Git merged can be undone |
 
 ## Where things are
 
@@ -22,15 +22,18 @@ A project's skills: installs and removes them, says how each one is, and hands o
 
 All three, each time it is read: the lock file names its checksum, its files give that checksum, and either this BetterStudio carries that same package or a person approved it here. Where the lock file says a skill came from is never a reason. Until then nothing the package says leaves this crate, only its ID, version and checksum, and the paths of changed files.
 
+**What a person is asked about** is a dry run of `Store::install_approved`. Its `Done` has everything that is wrong: `flaws` a new version would be refused for, `stops`, `gaps` and `notes`. Show all of them. Never print the author's words next to ours without `sdk/cli/src/skill_text.rs`, which keeps them apart.
+
 **A copy that changed is never repaired silently.** The skill stops and names the files. Installing it again puts the good files back and keeps the changed ones in `.betterstudio/skills/<id>/changed-<uuid>/`. If someone changes a copy and its list so that they agree, the skill still stops. The message can then name the file only if BetterStudio carries the package.
 
 ## Stopping halfway
 
 Copies are written first, under names nothing reads, and the lock file is replaced last, in one step. `tests/stops.rs` stops an install and a removal at every step, by killing it and by a full disk: the project then has either the old skills or the new ones, never something between, and the next try works.
 
+- A file that another program holds open on Windows is waited for up to 1 s. Then nothing changes, and the message says so.
 - Two changes to one project wait for each other, at most 10 s.
 - If something else, such as Git, changes the lock file during a change, nothing is done and the message says to try again. It is looked at one last time just before it is replaced. A change in the instant between is lost, because no system replaces a file only if it is still the same one.
-- What a stopped change leaves has a name that starts with `.new-`. It is never read, and the next change removes it. Changed copies put aside and the copies of removed skills stay: nothing removes them yet.
+- What a stopped change leaves has a name that starts with `.new-`. Every name of ours beside the skills' folders starts with a dot, which no ID does. It is never read, and the next change removes it. Changed copies put aside and the copies of removed skills stay: nothing removes them yet.
 
 ## Adding a skill to BetterStudio
 

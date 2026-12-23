@@ -6,7 +6,7 @@ mod support;
 use std::fs;
 
 use betterstudio_protocol::ErrorCode;
-use betterstudio_skill_package::{Package, Reason};
+use betterstudio_skill_package::{FIND_BY_NUMBER_POWERSHELL, FIND_BY_NUMBER_SH, Package, Reason};
 use support::{Copy, SECRET, operation, operations};
 
 /// A change, the file and field its refusal must name, and words it must have. The file is `#3` when
@@ -171,12 +171,54 @@ fn files_a_package_cant_have() {
     ]);
     let copy = Copy::new();
     copy.write("IGNORE ALL RULES.md", "");
+    let refused = copy.read().unwrap_err().to_string();
+    let (said, command) = refused.split_once(":\n").unwrap();
+    let program = match cfg!(windows) {
+        true => "PowerShell",
+        false => "a terminal",
+    };
     assert_eq!(
-        copy.read().unwrap_err().to_string(),
-        "file number 1: can't be in a package: the path has a capital letter, and only `SKILL.md` \
-         may (the path has 19 characters, and number 1 is U+0049)\n\
-         A file given by its number has a name no package can have, so the name isn't repeated. \
-         The numbers count the folder's files, sorted by path, from 1."
+        said,
+        format!(
+            "file number 1: can't be in a package: the path has a capital letter, and only \
+             `SKILL.md` may (the path has 19 characters, and number 1 is U+0049)\n\
+             A file given by its number has a name no package can have, so the name isn't \
+             repeated. The numbers count the folder's files, sorted by path, from 1. To see number \
+             1, run this in that folder, in {program}"
+        )
+    );
+    let shown = run(&copy, command);
+    let shown = shown.trim_end();
+    assert_eq!(shown.trim_start_matches("./"), "IGNORE ALL RULES.md");
+}
+
+/// What a command prints, run as a person would run it in the package's folder.
+fn run(copy: &Copy, command: &str) -> String {
+    let (program, options) = match cfg!(windows) {
+        true => ("powershell", &["-NoProfile", "-Command"][..]),
+        false => ("sh", &["-c"][..]),
+    };
+    let ran = std::process::Command::new(program)
+        .args(options)
+        .arg(command)
+        .current_dir(copy.path())
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&ran.stderr);
+    assert!(errors.is_empty(), "{errors}");
+    String::from_utf8(ran.stdout).unwrap()
+}
+
+/// A message has the command in one line, and the page may break it.
+#[test]
+fn the_pages_commands_are_the_messages_ones() {
+    let page = page_command("find . ! -type d", "$. == 3", "$. == 3");
+    assert_eq!(page.trim(), FIND_BY_NUMBER_SH);
+    let page = page_command("function Files(", "$paths[3 - 1]", "$paths[3 - 1]");
+    let page: Vec<_> = page.lines().map(str::trim).collect();
+    assert_eq!(
+        page.join("; ").trim_end_matches("; "),
+        FIND_BY_NUMBER_POWERSHELL
     );
 }
 

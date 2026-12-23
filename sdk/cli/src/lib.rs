@@ -16,6 +16,7 @@ pub mod evidence;
 pub mod mcp;
 pub mod op;
 pub mod output;
+mod skill_text;
 pub mod skills;
 pub mod sync;
 

@@ -59,6 +59,11 @@ impl Approvals {
         Self { folder }
     }
 
+    /// Fails if a yes couldn't be noted, to be found out before a person is asked.
+    pub(crate) fn check(&self) -> Result<(), OperationError> {
+        self.read().map(|_| ())
+    }
+
     /// Whether a person approved exactly this package here.
     pub fn has(&self, sha256: &str) -> Result<bool, OperationError> {
         Ok(self.read()?.approved.contains_key(sha256))
@@ -139,6 +144,7 @@ impl Approvals {
     /// Without the home folder's name, which is often the person's.
     fn shown(&self) -> String {
         let folder = self.folder.file_name().map(Path::new);
-        format!("{}/{FILE}", folder.unwrap_or(Path::new("")).display())
+        let folder = folder.unwrap_or(Path::new("")).display();
+        format!("{folder}/{FILE} in this person's home folder")
     }
 }

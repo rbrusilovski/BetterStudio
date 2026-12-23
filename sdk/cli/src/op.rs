@@ -479,15 +479,15 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
     })?;
     let hint = matches!(filled, Filled::FromChoice(_))
         && raw.result.errors.first().is_some_and(studio::is_gone);
-    // `tool run` has no --write to speak of.
-    let hint_write = !only_tools;
-    print_result(
-        out,
-        &raw,
-        Some((granted, hint_write)),
-        hint,
-        descriptor.as_ref(),
-    );
+    // `tool run` has no --write to speak of, and whoever may already write learns why not.
+    let more = match (only_tools, args.write) {
+        (true, _) => "",
+        (false, false) => " (pass --write to change anything)",
+        (false, true) => {
+            " (this project allows no more: `max_access` in .betterstudio/project.json)"
+        }
+    };
+    print_result(out, &raw, Some((granted, more)), hint, descriptor.as_ref());
     Ok(exit::exit_code(&raw.result))
 }
 
@@ -579,11 +579,11 @@ async fn run_daemon_operation(
 }
 
 /// Prints a result: with `--json`, the envelope exactly as the daemon sent it; otherwise the
-/// session's access, with how to get more if `granted` says so, and the summary.
+/// session's access, with what `granted` adds to a `read_only` one, and the summary.
 fn print_result(
     out: Output,
     raw: &RawResult,
-    granted: Option<(AccessLevel, bool)>,
+    granted: Option<(AccessLevel, &str)>,
     choose_again: bool,
     descriptor: Option<&OperationDescriptor>,
 ) {
@@ -595,13 +595,10 @@ fn print_result(
         return;
     }
     let mut text = String::new();
-    if let Some((access, hint_write)) = granted {
-        text.push_str(match access {
-            AccessLevel::ReadOnly if hint_write => {
-                "session: read_only (pass --write to change anything)\n"
-            }
-            AccessLevel::ReadOnly => "session: read_only\n",
-            AccessLevel::ReadWrite => "session: read_write\n",
+    if let Some((access, more)) = granted {
+        text.push_str(&match access {
+            AccessLevel::ReadOnly => format!("session: read_only{more}\n"),
+            AccessLevel::ReadWrite => "session: read_write\n".into(),
         });
     }
     text.push_str(&summarize_for(&raw.result, descriptor));

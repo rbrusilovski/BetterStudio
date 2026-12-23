@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use betterstudio_protocol::{ErrorCode, OperationError};
 use betterstudio_skill_package::{
-    LOCK_FILE, LockFile, Locked, MOST_LOCK_BYTES, Origin, Package, Pin, SkillId, SkillVersion,
-    read_at_most,
+    Finding, LOCK_FILE, LockFile, Locked, MOST_LOCK_BYTES, Origin, Package, Pin, Reason, SkillId,
+    SkillVersion, read_at_most,
 };
 use serde_json::json;
 
@@ -14,7 +14,7 @@ use crate::approvals::Approvals;
 use crate::computer::{Computer, Offer, ToolChoice};
 use crate::copies::{Bad, Copies, Put};
 use crate::files;
-use crate::fit::{self, Member, Set, names};
+use crate::fit::{self, Fit, Member, Set, names};
 use crate::problem::{failed, missing, of, problem, refused, with};
 use crate::shelf::Shelf;
 
@@ -116,8 +116,30 @@ pub struct Done {
     pub before: Option<Vec<u8>>,
     /// And after, as it was read back. The same bytes when the lock file didn't change.
     pub after: Option<Vec<u8>>,
-    /// What the person or agent should know. Each is a sentence of ours.
+    /// What a version that is new to a project would be refused for. The lock file named this one
+    /// already, so it isn't.
+    pub flaws: Vec<String>,
+    /// Why the skill can't be used on this computer, each with what to do. Empty when it can, or
+    /// was removed.
+    pub stops: Vec<OperationError>,
+    /// What it does without, each as the end of a sentence about it.
+    pub gaps: Vec<String>,
+    /// The version of each of its tools that it would run.
+    pub tools: BTreeMap<String, ToolChoice>,
+    /// What else the person or agent should know. Each is a sentence of ours.
     pub notes: Vec<String>,
+}
+
+impl Done {
+    /// Everything there is to know, each as a sentence of ours, the most important first.
+    pub fn sentences(&self) -> Vec<String> {
+        let flaws = self.flaws.iter().map(|flaw| format!("{flaw}."));
+        let stops = (self.stops.iter())
+            .map(|stop| format!("It can't be used on this computer yet: {}.", stop.message));
+        let gaps = self.gaps.iter().map(|gap| format!("It {gap}."));
+        let notes = self.notes.iter().cloned();
+        flaws.chain(stops).chain(gaps).chain(notes).collect()
+    }
 }
 
 /// Where a package to install is from.
@@ -150,6 +172,7 @@ impl<'a> Store<'a> {
     pub fn look(&self) -> Result<BTreeMap<SkillId, Skill>, OperationError> {
         let (_, lock) = self.lock()?;
         let (set, states) = self.read(&lock);
+        let fit = Fit::new(&set, self.shelf, self.computer);
         let look = |(id, locked): (&SkillId, &Locked)| {
             let mut skill = Skill {
                 pin: locked.current.clone(),
@@ -162,7 +185,7 @@ impl<'a> Store<'a> {
             match &set[id].package {
                 Err(why) => skill.stops.push(why.clone()),
                 Ok(package) => {
-                    let offer = fit::offer(id, &set, self.computer);
+                    let offer = fit.offer(id);
                     if !offer.stops.is_empty() {
                         skill.state = State::Stopped;
                     }
@@ -265,7 +288,7 @@ impl<'a> Store<'a> {
             None => return Err(not_in_project(id)),
         };
         let (set, _) = self.read(&lock);
-        let users = fit::users(id, &set);
+        let users = fit::users_of(id, &set);
         if !users.require.is_empty() {
             return Err(refused(
                 "needed",
@@ -276,6 +299,13 @@ impl<'a> Store<'a> {
             ));
         }
         let mut notes = Vec::new();
+        if !users.in_circle.is_empty() {
+            let users = names(users.in_circle);
+            notes.push(format!(
+                "These skills needed `{id}` in a circle, and still can't be used without a version \
+                 of it: {users}. Remove them too, or install one that doesn't need them back."
+            ));
+        }
         if !users.optional.is_empty() {
             let users = names(users.optional);
             notes.push(format!("These skills now do without `{id}`: {users}."));
@@ -295,6 +325,10 @@ impl<'a> Store<'a> {
             what: What::Removed,
             before,
             after: Some(after),
+            flaws: Vec::new(),
+            stops: Vec::new(),
+            gaps: Vec::new(),
+            tools: BTreeMap::new(),
             notes,
         })
     }
@@ -359,63 +393,77 @@ impl<'a> Store<'a> {
                 Source::Person => Origin::Folder,
             },
         };
-        let mut notes = Vec::new();
         let known = lock.skills.get(&id).cloned();
-        match &known {
-            Some(locked) => {
-                for old in [Some(&locked.current), locked.previous.as_ref()] {
-                    let same = old.filter(|old| old.version == pin.version);
-                    if same.is_some_and(|old| old.sha256 != pin.sha256) {
-                        return Err(other_checksum(&id, &pin));
-                    }
+        let by_person = matches!(source, Source::Person);
+        // Not only of the shelf's: a yes may be asked for a package that came with Git.
+        let taken = by_person && self.shelf.of(&id).next().is_some();
+        let (mut flaws, mut notes) = (Vec::new(), Vec::new());
+        let noted = |note: &Finding| format!("In the package, {note}.");
+        if let Some(locked) = &known {
+            for old in [Some(&locked.current), locked.previous.as_ref()] {
+                let same = old.filter(|old| old.version == pin.version);
+                if same.is_some_and(|old| old.sha256 != pin.sha256) {
+                    return Err(other_checksum(&id, &pin));
                 }
-                self.same_version(&id, &locked.current, Some(pin.version))?;
-                pin.from = locked.current.from;
             }
-            None => {
-                if matches!(source, Source::Person) && self.shelf.of(&id).next().is_some() {
-                    return Err(refused(
-                        "id_taken",
-                        format!(
-                            "BetterStudio comes with a skill `{id}`, so no other package may use \
-                             that ID: give this one another"
-                        ),
-                    ));
-                }
-                let checked = package.check(&self.computer.operations);
-                let checked = checked.map_err(|err| of("the skill package was refused", &err))?;
-                notes.extend(
-                    checked
-                        .iter()
-                        .map(|note| format!("In the package, {note}.")),
-                );
-                let locked = Locked {
-                    current: pin.clone(),
-                    previous: None,
-                };
-                let (mut set, _) = self.read(&lock);
-                let version = pin.version;
-                let package = Ok(package.clone());
-                set.insert(id.clone(), Member { version, package });
-                fit::newcomer(&id, &set, &self.coming(&set)).map_err(|err| OperationError {
-                    message: format!("`{id}` {version} can't be installed: {}", err.message),
-                    ..err
-                })?;
-                let offer = fit::offer(&id, &set, self.computer);
-                notes.extend(offer.stops.iter().map(|stop| {
-                    format!("It can't be used on this computer yet: {}.", stop.message)
-                }));
-                notes.extend(offer.gaps.iter().map(|gap| format!("It {gap}.")));
-                lock.skills.insert(id.clone(), locked);
+            self.same_version(&id, &locked.current, Some(pin.version))?;
+            pin.from = locked.current.from;
+            if by_person {
+                let (found, more) = package.flaws(&self.computer.operations);
+                flaws.extend(found.iter().map(|flaw| format!("In the package, {flaw}")));
+                notes.extend(more.iter().map(noted));
             }
+            if taken && self.shelf.exact(&id, &pin).is_none() {
+                flaws.push(format!(
+                    "BetterStudio comes with a skill `{id}` too, and this isn't that one"
+                ));
+            }
+        } else {
+            if taken {
+                return Err(refused(
+                    "id_taken",
+                    format!(
+                        "BetterStudio comes with a skill `{id}`, so no other package may use that \
+                         ID: give this one another"
+                    ),
+                ));
+            }
+            let checked = package.check(&self.computer.operations);
+            let checked = checked.map_err(|err| of("the skill package was refused", &err))?;
+            notes.extend(checked.iter().map(noted));
+            let locked = Locked {
+                current: pin.clone(),
+                previous: None,
+            };
+            lock.skills.insert(id.clone(), locked);
+        }
+        let mut others = lock.clone();
+        others.skills.remove(&id);
+        let (mut set, _) = self.read(&others);
+        let member = Member {
+            version: pin.version,
+            package: Ok(package.clone()),
+        };
+        set.insert(id.clone(), member);
+        let fit = Fit::new(&set, self.shelf, self.computer);
+        if known.is_none() {
+            fit.newcomer(&id).map_err(|err| OperationError {
+                message: format!("`{id}` {} can't be installed: {}", pin.version, err.message),
+                ..err
+            })?;
+        } else if by_person {
+            flaws.extend(fit.too_long(&id).map(|err| err.message));
+        }
+        let offer = fit.offer(&id);
+        if by_person {
+            // Before the person is asked, not after.
+            self.approvals.as_ref().map_err(Clone::clone)?.check()?;
         }
         let mut put = Put::default();
         if !dry_run {
-            if matches!(source, Source::Person) {
-                self.approvals
-                    .as_ref()
-                    .map_err(Clone::clone)?
-                    .add(&package)?;
+            if by_person {
+                let approvals = self.approvals.as_ref().map_err(Clone::clone)?;
+                approvals.add(&package)?;
             }
             put = self.copies.write(&id, &pin, &package)?;
         }
@@ -440,6 +488,10 @@ impl<'a> Store<'a> {
             what,
             before,
             after,
+            flaws,
+            stops: offer.stops,
+            gaps: offer.gaps,
+            tools: offer.tools,
             notes,
         })
     }
@@ -463,25 +515,6 @@ impl<'a> Store<'a> {
         }
     }
 
-    /// `set` and the newest released version of every skill that is needed and missing.
-    fn coming(&self, set: &Set) -> Set {
-        let mut coming = set.clone();
-        loop {
-            let packages = coming.values().filter_map(|m| m.package.as_ref().ok());
-            let needs = packages.flat_map(|p| &p.manifest().skills);
-            let next = needs
-                .filter(|need| !coming.contains_key(&need.id))
-                .find_map(|need| self.shelf.newest(&need.id));
-            let Some(next) = next.cloned() else {
-                return coming;
-            };
-            let m = next.manifest();
-            let (id, version) = (m.id.clone(), m.version);
-            let package = Ok(next);
-            coming.insert(id, Member { version, package });
-        }
-    }
-
     /// A dry run changes nothing, so it needs no turn.
     fn turn(&self, dry_run: bool) -> Result<Option<files::Turn>, OperationError> {
         (!dry_run).then(|| self.copies.turn()).transpose()
@@ -492,8 +525,13 @@ impl<'a> Store<'a> {
         let Some(bytes) = self.lock_bytes()? else {
             return Ok((None, LockFile::default()));
         };
-        let lock = LockFile::parse(&bytes)
-            .map_err(|err| of("no skill of this project can be used or changed", &err))?;
+        let lock = LockFile::parse(&bytes).map_err(|err| {
+            let mut error = of("no skill of this project can be used or changed", &err);
+            if err.reason == Reason::Broken {
+                error.message += "\nPut that right, or take the file from an earlier commit in Git";
+            }
+            error
+        })?;
         Ok((Some(bytes), lock))
     }
 

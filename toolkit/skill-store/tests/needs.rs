@@ -4,7 +4,7 @@
 mod support;
 
 use betterstudio_protocol::ErrorCode;
-use betterstudio_skill_store::{INSTRUCTION_TOKENS, State};
+use betterstudio_skill_store::{INSTRUCTION_TOKENS, State, What};
 use support::{Make, World, id, make, reason, version, world};
 
 fn stops(world: &World, name: &str) -> String {
@@ -42,8 +42,11 @@ fn a_missing_need_stops_it_and_a_missing_optional_one_is_reported() {
 
     // It installs, because another computer of the project may have it, and says so.
     let done = world.install("strict").unwrap();
-    assert!(done.notes[0].contains("can't be used on this computer yet"));
-    assert!(done.notes[0].contains(advice));
+    let said = done.sentences();
+    assert!(said[0].contains("can't be used on this computer yet") && said[0].contains(advice));
+    // And again each time, not only the first.
+    let again = world.install("strict").unwrap();
+    assert_eq!((again.what, again.sentences()), (What::Nothing, said));
     assert!(stops(&world, "strict").contains(advice));
     let err = world.open("strict").unwrap_err();
     assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
@@ -145,7 +148,7 @@ fn a_needed_skill_comes_first_and_stays() {
 
     // Without it, the one that only likes it works.
     let done = world.install("fan").unwrap();
-    assert!(done.notes[0].contains("does without something optional"));
+    assert!(done.gaps[0].contains("does without something optional"));
     world.open("fan").unwrap();
 
     // The newest doesn't fit. For the one that only likes it, that is no reason to refuse.
@@ -297,4 +300,204 @@ fn skills_that_are_too_long_together_are_refused() {
     assert_eq!(reason(&err), "too_long_together");
     let most = INSTRUCTION_TOKENS.to_string();
     assert!(err.message.contains(&most), "{err:?}");
+}
+
+/// Installs a skill, and first what the messages say that it needs, until it can be used.
+fn follow(world: &World, name: &str, wanted: Option<&str>) {
+    for _ in 0..10 {
+        let done = (world.store()).install(&id(name), wanted.map(version), false);
+        let message = match done.and_then(|_| world.open(name)) {
+            Ok(_) => return,
+            Err(err) => err.message,
+        };
+        let commands = message.split('`').filter(|text| text.contains("skills "));
+        let commands: Vec<_> = commands.collect();
+        assert!(!commands.is_empty(), "nothing to do: {message}");
+        for command in commands {
+            match command.split(' ').collect::<Vec<_>>()[2..] {
+                ["remove", other] => drop(world.remove(other).unwrap()),
+                ["install", other, "--version", version] => follow(world, other, Some(version)),
+                _ => panic!("{command}"),
+            }
+        }
+    }
+    panic!("round and round");
+}
+
+#[test]
+fn the_advice_about_a_needed_skill_leads_to_one_that_works() {
+    let user = make("user", "1.0.0").needs("base", "1.0.0", "2.0.0", false);
+    let deep = make("base", "1.5.0").needs("floor", "1.0.0", "1.1.0", false);
+    let floors = [make("floor", "1.0.5"), make("floor", "1.2.0")];
+    let world = world(&[
+        &user,
+        &make("base", "1.2.0"),
+        &deep,
+        &make("base", "3.0.0"),
+        &floors[0],
+        &floors[1],
+    ]);
+    let err = world.install("user").unwrap_err();
+    assert!(!err.message.contains("needs it needs"), "{err:?}");
+    assert!(err.message.contains("needs the skill `base`"), "{err:?}");
+    follow(&world, "user", None);
+    assert_eq!(world.look("base").pin.version, version("1.5.0"));
+    assert_eq!(world.look("floor").pin.version, version("1.0.5"));
+
+    // The other way round: the newest is there, and doesn't fit.
+    for name in ["user", "base", "floor"] {
+        world.remove(name).unwrap();
+    }
+    world.install("base").unwrap();
+    follow(&world, "user", None);
+    world.open("user").unwrap();
+
+    // Nothing of ours fits, or there is none of ours.
+    let far = make("far", "1.0.0").needs("base", "7.0.0", "8.0.0", false);
+    let odd = make("odd", "1.0.0").needs("elsewhere", "1.0.0", "2.0.0", false);
+    let err = world.install_folder(&far).unwrap_err();
+    assert!(err.message.contains("update BetterStudio"), "{err:?}");
+    let err = world.install_folder(&odd).unwrap_err();
+    assert!(err.message.contains("ask the person"), "{err:?}");
+}
+
+/// Skills that Git merged into circles: BetterStudio's own commands get out of each, and what is
+/// needed from outside stays as long as that is there.
+#[test]
+fn every_merged_circle_can_be_undone() {
+    let need = |name: &str, other: &str| make(name, "1.0.0").needs(other, "1.0.0", "2.0.0", false);
+    let like = |make: Make, other: &str| make.needs(other, "1.0.0", "2.0.0", true);
+    let pair = [need("aa", "zz"), need("zz", "aa")];
+    let used = [
+        need("aa", "zz"),
+        need("zz", "aa"),
+        need("user", "aa"),
+        need("top", "user"),
+    ];
+    let both = [
+        need("aa", "zz"),
+        need("zz", "aa"),
+        need("user", "aa"),
+        need("other", "zz"),
+    ];
+    let mixed = [
+        need("aa", "bb"),
+        like(make("bb", "1.0.0"), "cc"),
+        need("cc", "aa"),
+    ];
+    let two = [
+        need("aa", "bb"),
+        need("bb", "aa").needs("cc", "1.0.0", "2.0.0", false),
+        need("cc", "dd"),
+        need("dd", "cc"),
+    ];
+    let circles: [&[Make]; 5] = [&pair, &used, &both, &mixed, &two];
+    for skills in circles {
+        let world = merged(&skills.iter().collect::<Vec<_>>());
+        let mut steps = 0;
+        // As the message says: what it names after "can go now", or first of all what needs them.
+        while let Some((_, skill)) = (world.store().look().unwrap().into_iter())
+            .find(|(_, skill)| skill.stops.iter().any(|stop| reason(stop) == "circle"))
+        {
+            let stop = skill.stops.iter().find(|stop| reason(stop) == "circle");
+            let message = &stop.unwrap().message;
+            let named = message
+                .split_once("can go now: ")
+                .or_else(|| message.split_once("one of these: "));
+            let name = named.unwrap().1.split('`').nth(1).unwrap();
+            if let Err(err) = world.remove(name) {
+                assert_eq!(reason(&err), "needed");
+                let other = err.message.split_once("need it: ").unwrap().1;
+                let mut other = other.split('`').nth(1).unwrap().to_owned();
+                while let Err(err) = world.remove(&other) {
+                    let next = err.message.split_once("need it: ").unwrap().1;
+                    other = next.split('`').nth(1).unwrap().to_owned();
+                }
+            }
+            steps += 1;
+            assert!(steps < 10, "round and round: {message}");
+        }
+    }
+    let world = merged(&used.iter().collect::<Vec<_>>());
+    let err = world.remove("aa").unwrap_err();
+    assert!(
+        err.message.contains("`user`") && !err.message.contains("`zz`"),
+        "{err:?}"
+    );
+    let done = world.remove("zz").unwrap();
+    assert!(done.notes[0].contains("`aa`"), "{done:?}");
+}
+
+/// The two skills aren't linked if neither can use the version of the other.
+#[test]
+fn only_versions_that_fit_make_a_circle() {
+    let aa = make("aa", "1.0.0").needs("bb", "1.0.0", "2.0.0", false);
+    let back = |version| make("bb", version).needs("aa", "1.0.0", "2.0.0", false);
+    // The newest one needs `aa` back, and `aa` can't use it.
+    let one = world(&[&aa, &make("bb", "1.0.0"), &back("2.0.0")]);
+    follow(&one, "aa", None);
+    assert_eq!(one.look("bb").pin.version, version("1.0.0"));
+    // The same with a version that fits, while an older one is no trouble.
+    let one = world(&[&aa, &make("bb", "1.0.0"), &back("1.5.0")]);
+    follow(&one, "aa", None);
+    assert_eq!(one.look("bb").pin.version, version("1.0.0"));
+    // The only one that fits does, and this is said before anything is installed.
+    let one = world(&[&aa, &back("1.0.0"), &make("bb", "2.0.0")]);
+    assert_eq!(reason(&one.install("aa").unwrap_err()), "circle");
+}
+
+#[test]
+fn a_skill_that_only_likes_one_in_a_circle_works_without() {
+    let one = make("one", "1.0.0").needs("two", "1.0.0", "2.0.0", false);
+    let two = make("two", "1.0.0").needs("one", "1.0.0", "2.0.0", false);
+    let fan = make("fan", "1.0.0").needs("one", "1.0.0", "2.0.0", true);
+    let late = make("late", "1.0.0").needs("one", "1.0.0", "2.0.0", true);
+    let mut world = merged(&[&one, &two, &fan]);
+    world.shelf = world_shelf(&world, &late);
+    for name in ["fan", "late"] {
+        if name == "late" {
+            world.install(name).unwrap();
+        }
+        let opened = world.open(name).unwrap();
+        assert!(opened.gaps[0].contains("circle"), "{:?}", opened.gaps);
+        assert_eq!(opened.packages.len(), 1);
+    }
+}
+
+/// The shelf with one more skill on it.
+fn world_shelf(world: &World, more: &Make) -> betterstudio_skill_store::Shelf {
+    let folder = world.dir.path().join("shelf");
+    more.write(&folder);
+    betterstudio_skill_store::Shelf::from_folder(&folder)
+}
+
+/// Far more than a project would have. In a release build it takes a tenth of this.
+#[test]
+fn hundreds_of_linked_skills_are_looked_at_in_time() {
+    let name = |nth: usize| format!("link-{nth}");
+    let chain = (0..400).map(|nth| match nth {
+        0 => make(&name(0), "1.0.0").list("requires", &["blender"]),
+        _ => make(&name(nth), "1.0.0").needs(&name(nth - 1), "1.0.0", "2.0.0", false),
+    });
+    let ring = (0..300).map(|nth| {
+        make(&name(nth), "1.0.0").needs(&name((nth + 1) % 300), "1.0.0", "2.0.0", false)
+    });
+    // Each likes the hundred before it, the most a package can.
+    let web = (0..300usize).map(|nth| {
+        let before = nth.saturating_sub(100)..nth;
+        before.fold(make(&name(nth), "1.0.0"), |make, other| {
+            make.needs(&name(other), "1.0.0", "2.0.0", true)
+        })
+    });
+    let all: [Vec<Make>; 3] = [chain.collect(), ring.collect(), web.collect()];
+    for makes in &all {
+        let world = merged(&makes.iter().collect::<Vec<_>>());
+        let started = std::time::Instant::now();
+        let skills = world.store().look().unwrap();
+        assert_eq!(skills.len(), makes.len());
+        let took = started.elapsed();
+        assert!(took.as_secs() < 15, "{took:?}");
+        // What is wrong further down is given in short.
+        assert!(skills.values().all(|skill| skill.stops.len() <= 12));
+    }
 }

@@ -6,7 +6,7 @@ mod support;
 use std::fs;
 
 use betterstudio_protocol::ErrorCode;
-use betterstudio_skill_package::{LOCK_FILE, Origin, Package};
+use betterstudio_skill_package::{Origin, Package};
 use betterstudio_skill_store::{State, What};
 use support::{SECRET, World, id, make, reason, version, world};
 
@@ -337,8 +337,8 @@ fn a_bad_lock_file_stops_everything_and_is_kept() {
     for (text, says) in [
         (marks.as_str(), "finish the merge first"),
         (&newer, "update BetterStudio"),
-        (cut, LOCK_FILE),
-        ("", LOCK_FILE),
+        (cut, "from an earlier commit in Git"),
+        ("", "is empty"),
         (&" ".repeat(1024 * 1024 + 1), "over 1048576 bytes"),
     ] {
         world.bring(text);
@@ -407,7 +407,164 @@ fn a_damaged_or_newer_list_of_approvals_is_refused_and_kept() {
         assert_eq!(reason(&world.open("beta").unwrap_err()), name);
         // BetterStudio's own skills need no approval.
         world.open("alpha").unwrap();
-        assert!(world.install_folder(&make("beta", "1.0.0")).is_err());
+        // Found out before a person is asked, and said where the file is.
+        for dry_run in [true, false] {
+            let beta = make("beta", "1.0.0").package();
+            let err = world.store().install_approved(beta, dry_run).unwrap_err();
+            assert!(err.message.contains("home folder"), "{err:?}");
+        }
         assert_eq!(fs::read_to_string(&file).unwrap(), text);
     }
+}
+
+/// Every ID that can be a skill's, also those that sound like something of ours.
+#[test]
+fn no_id_meets_a_name_the_store_uses() {
+    let ids = ["lock", "new", "changed", "skills", "approved-skills"];
+    let makes: Vec<_> = ids.iter().map(|id| make(id, "1.0.0")).collect();
+    let world = world(&makes.iter().collect::<Vec<_>>());
+    for id in ids {
+        world.install(id).unwrap();
+        world.open(id).unwrap();
+    }
+    for id in ids {
+        assert_eq!(world.look(id).state, State::Ready);
+    }
+    let folder = world.project().join(".betterstudio/skills");
+    for entry in fs::read_dir(folder).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let is_id = betterstudio_skill_package::SkillId::parse(&name).is_some();
+        assert_eq!(is_id, ids.contains(&name.as_str()), "{name}");
+    }
+}
+
+/// On a second computer the lock file names the package already, so none of this refuses it. The
+/// person still has to know, before the yes and after.
+#[test]
+fn a_person_hears_everything_about_a_package_the_lock_file_names() {
+    let stranger = make("stranger", "1.0.0")
+        .words(2500)
+        .list("requires", &["blender"])
+        .list("conflicts", &["alpha"])
+        .needs("gone", "1.0.0", "2.0.0", false)
+        .body("Call `sync.write_script`.");
+    let ours = make("stranger", "3.0.0");
+    let mut world = world(&[&make("alpha", "1.0.0"), &ours]);
+    world.install("alpha").unwrap();
+    world
+        .computer
+        .operations
+        .push(support::packages::operation("sync.write_script", 1, None));
+    let package = stranger.package();
+    let mut lock = world.lock();
+    let pin = betterstudio_skill_package::Pin {
+        version: version("1.0.0"),
+        sha256: package.checksum(),
+        from: betterstudio_skill_package::Origin::Folder,
+    };
+    let locked = betterstudio_skill_package::Locked {
+        current: pin,
+        previous: None,
+    };
+    lock.skills.insert(id("stranger"), locked);
+    world.bring(lock.to_text());
+
+    let asked = world
+        .store()
+        .install_approved(package.clone(), true)
+        .unwrap();
+    let done = world.store().install_approved(package, false).unwrap();
+    assert_eq!(done.what, What::PutBack);
+    for done in [asked, done] {
+        let said = done.sentences().join("\n");
+        for part in [
+            "names `sync.write_script`",
+            "may have at most 1700",
+            "comes with a skill `stranger` too",
+            "`stranger` and `alpha` conflict",
+            "needs the skill `gone`",
+            "needs `blender`",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert_eq!(done.stops.len(), 3, "{:?}", done.stops);
+    }
+    assert_eq!(world.look("stranger").state, State::Stopped);
+}
+
+/// What a stopped change left is removed by the next one. A link in it goes, and what it leads to
+/// stays.
+#[test]
+fn leftovers_are_removed_and_no_link_in_them_is_followed() {
+    let world = world(&[&make("alpha", "1.0.0")]);
+    let outside = tempfile::tempdir().unwrap();
+    fs::create_dir(outside.path().join("folder")).unwrap();
+    let mine = outside.path().join("folder/mine.md");
+    fs::write(&mine, "mine").unwrap();
+    let skills = world.project().join(".betterstudio/skills");
+    let half = skills.join(".new-half");
+    fs::create_dir_all(half.join("deep")).unwrap();
+    fs::write(half.join("deep/page.md"), "half").unwrap();
+    let folder = outside.path().join("folder");
+    for link in [half.join("deep/link"), skills.join(".new-link")] {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&folder, link).unwrap();
+        // A junction, which needs no special right.
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([link, folder.clone()])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&mine, skills.join(".new-file")).unwrap();
+    world.install("alpha").unwrap();
+    assert_eq!(world.leftovers(), Vec::<String>::new());
+    assert_eq!(fs::read(&mine).unwrap(), b"mine");
+}
+
+/// A virus scanner, an editor or a backup may have a file open so that nobody else can touch it.
+#[cfg(windows)]
+#[test]
+fn a_file_that_another_program_holds_is_waited_for_or_named() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let hold = |path: &std::path::Path, share: u32| {
+        let mut options = fs::File::options();
+        options.read(true).share_mode(share).open(path).unwrap()
+    };
+    const READ: u32 = 1;
+    let world = world(&[&make("alpha", "1.0.0"), &make("beta", "1.0.0")]);
+    world.install("alpha").unwrap();
+    let before = world.lock_text();
+
+    // Others may read the lock file, and nobody may replace it.
+    let held = hold(&world.lock_path(), READ);
+    let err = world.install("beta").unwrap_err();
+    assert!(err.message.contains("may have it open"), "{err:?}");
+    assert_eq!(world.lock_text(), before);
+    // For a moment only.
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(held);
+        });
+        world.install("beta").unwrap();
+    });
+    assert_eq!(world.leftovers(), Vec::<String>::new());
+
+    // Nobody may even read it.
+    let held = hold(&world.lock_path(), 0);
+    let err = world.open("alpha").unwrap_err();
+    assert!(err.message.contains("may have it open"), "{err:?}");
+    drop(held);
+    // A page of a copy.
+    let held = hold(&world.copy("alpha").join("SKILL.md"), 0);
+    assert_eq!(world.look("alpha").state, State::Unreadable);
+    assert!(world.install("alpha").is_err());
+    drop(held);
+    world.open("alpha").unwrap();
 }

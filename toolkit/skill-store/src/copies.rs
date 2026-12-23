@@ -2,10 +2,13 @@
 //!
 //! - `<id>/<checksum>/` is one package, exactly the bytes its checksum is made from.
 //! - `<id>/<checksum>.sha256` is its checksum list, which tells which file changed when one did.
-//! - `lock` keeps changes apart.
+//! - `.lock` keeps changes apart.
 //! - A name that starts with `.new-` is something a stopped change left. The next change removes it.
 //! - A name that starts with `changed-` is a copy that was changed and then installed again. It is
 //!   kept, because someone may want what they wrote in it.
+//!
+//! Every name beside the skills' folders starts with a dot, which no skill's ID does, so none can
+//! ever be taken for the other.
 
 use std::fs;
 use std::io;
@@ -22,6 +25,7 @@ use crate::problem::{failed, of, refused};
 const CONFIG_DIR: &str = ".betterstudio";
 const FOLDER: &str = "skills";
 const NEW: &str = ".new-";
+const LOCK: &str = ".lock";
 /// More than 100 files with the longest paths.
 const MOST_LIST_BYTES: usize = 64 * 1024;
 
@@ -62,7 +66,7 @@ impl Copies {
         let made = self.folder.parent().map_or(Ok(()), files::make_folder);
         made.and_then(|()| files::make_folder(&self.folder))
             .map_err(|err| failed("the project's folder for skills can't be used", &err))?;
-        let turn = files::turn(&self.folder.join("lock"), files::WAIT)?;
+        let turn = files::turn(&self.folder.join(LOCK), files::WAIT)?;
         for entry in fs::read_dir(&self.folder).into_iter().flatten().flatten() {
             if entry.file_name().to_string_lossy().starts_with(NEW) {
                 files::remove(&entry.path());
@@ -85,7 +89,10 @@ impl Copies {
     /// package as BetterStudio has it, if it does.
     pub fn read(&self, id: &SkillId, pin: &Pin, shipped: Option<&Package>) -> Result<Package, Bad> {
         let copy = self.copy(id, &pin.sha256);
-        let what = format!("the copy of `{id}` {} in this project", pin.version);
+        let what = format!(
+            "the copy of `{id}` {} in {CONFIG_DIR}/{FOLDER}/{id}/{}",
+            pin.version, pin.sha256
+        );
         match files::is_there(&copy) {
             Ok(true) => {}
             Ok(false) => return Err(Bad::Gone),

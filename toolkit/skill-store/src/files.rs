@@ -107,18 +107,23 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Gives a file or folder another name, over a file that has it. On Windows another program that
-/// has one of them open, such as a virus scanner, makes that fail for a moment.
+/// Whether another program has the file open in a way that keeps us out, which only Windows does. A
+/// virus scanner does so for a moment.
+pub(crate) fn is_in_use(err: &io::Error) -> bool {
+    /// Access denied, which a folder with an open file in it gives, a sharing violation and a lock
+    /// violation.
+    const CODES: [i32; 3] = [5, 32, 33];
+    cfg!(windows) && err.raw_os_error().is_some_and(|code| CODES.contains(&code))
+}
+
+/// Gives a file or folder another name, over a file that has it. Waits up to a second for another
+/// program that has one of them open.
 pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     step()?;
     let ends = Instant::now() + Duration::from_secs(1);
     loop {
         match fs::rename(from, to) {
-            Err(err)
-                if cfg!(windows)
-                    && err.kind() == io::ErrorKind::PermissionDenied
-                    && Instant::now() < ends =>
-            {
+            Err(err) if is_in_use(&err) && Instant::now() < ends => {
                 std::thread::sleep(Duration::from_millis(50));
             }
             done => return done,

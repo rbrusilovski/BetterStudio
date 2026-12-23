@@ -241,7 +241,11 @@ fn a_newer_format_is_called_newer() {
 #[test]
 fn what_isnt_a_lock_file() {
     let refuse = |bytes: &[u8]| LockFile::parse(bytes).unwrap_err().to_string();
-    assert!(refuse(b"").contains("isn't valid JSON"));
+    for nothing in ["", " \n"] {
+        assert!(refuse(nothing.as_bytes()).contains("is empty. If the project has no skills"));
+    }
+    let marked = format!("\u{feff}{}", good());
+    assert!(refuse(marked.as_bytes()).contains("save it as UTF-8 without one"));
     assert!(refuse(b"[]").contains("must be a table"));
     assert!(refuse(b"\xff").contains("isn't UTF-8"));
     assert!(refuse(&good().as_bytes()[..100]).contains("isn't valid JSON"));
@@ -289,4 +293,22 @@ fn a_package_that_isnt_the_locked_one() {
             .to_string()
             .contains("`id`")
     );
+}
+
+/// One written without lines can be larger than allowed once it has them.
+#[test]
+fn what_could_be_read_can_be_written() {
+    let mut lock = LockFile::parse(good().as_bytes()).unwrap();
+    let locked = lock.skills.values().next().unwrap().clone();
+    let mut nth = 0;
+    while lock.to_text().contains('\n') {
+        for _ in 0..100 {
+            let id = SkillId::parse(&format!("skill-{nth}")).unwrap();
+            lock.skills.insert(id, locked.clone());
+            nth += 1;
+        }
+    }
+    let text = lock.to_text();
+    assert!(text.len() < MOST_LOCK_BYTES);
+    assert_eq!(LockFile::parse(text.as_bytes()).unwrap(), lock);
 }

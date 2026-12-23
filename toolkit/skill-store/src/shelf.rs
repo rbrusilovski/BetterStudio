@@ -64,10 +64,15 @@ impl Shelf {
         self.of(id).find(|p| p.manifest().version == version)
     }
 
+    /// Whether the version isn't through its checks yet.
+    pub(crate) fn is_candidate(package: &Package) -> bool {
+        package.manifest().status == Stage::Candidate
+    }
+
     /// The version to install when nobody names one: the newest that is through its checks.
     pub fn newest(&self, id: &SkillId) -> Option<&Package> {
         self.of(id)
-            .filter(|p| p.manifest().status != Stage::Candidate)
+            .filter(|p| !Self::is_candidate(p))
             .max_by_key(|p| p.manifest().version)
     }
 

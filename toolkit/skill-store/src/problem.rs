@@ -32,6 +32,9 @@ pub(crate) fn missing(reason: &str, message: impl Into<String>) -> OperationErro
 pub(crate) fn failed(what: &str, err: &io::Error) -> OperationError {
     let hint = match err.kind() {
         io::ErrorKind::StorageFull => ". Free some disk space, then try again",
+        _ if crate::files::is_in_use(err) => {
+            ". Another program may have it open: close that, then try again"
+        }
         io::ErrorKind::PermissionDenied => {
             ". Another program may have it open, or it is write-protected"
         }

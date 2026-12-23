@@ -336,3 +336,20 @@ fn the_files_that_changed_are_named() {
     assert!(said.contains("\"a0.md\": was added"), "{said}");
     assert!(!said.contains("Ignore"), "{said}");
 }
+
+/// A version the lock file names isn't refused for these, so a person must be told all of them.
+#[test]
+fn every_flaw_is_given_however_many_there_are() {
+    let copy = Copy::new();
+    let names: Vec<_> = (0..30).map(|nth| format!("new.op_{nth}")).collect();
+    copy.add("SKILL.md", &format!("\n{}\n", names.join(", ")));
+    let package = copy.read().unwrap();
+    let mut operations = operations();
+    assert_eq!(package.flaws(&operations), (vec![], vec![]));
+    operations.extend(names.iter().map(|name| operation(name, 1, None)));
+    let refused = package.check(&operations).unwrap_err();
+    assert_eq!((refused.findings.len(), refused.more), (20, 10));
+    let (flaws, _) = package.flaws(&operations);
+    assert_eq!(flaws.len(), 30);
+    assert_eq!(package.undeclared(&operations).len(), 30);
+}

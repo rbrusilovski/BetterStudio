@@ -72,13 +72,21 @@ fn on_this_computer(command: &LaunchCommand) -> bool {
     }
 }
 
+/// Says that it is about the lock file, which nobody named in the request.
+pub fn lock_file_refused(err: OperationError) -> OperationError {
+    OperationError {
+        message: format!("{LOCK_FILE} can't be used: {}", err.message),
+        ..err
+    }
+}
+
 /// Runs `work` with the project's skills, once the session may use the lock file.
 fn with_store<T>(
     ctx: &Context<'_>,
     work: impl FnOnce(&Store<'_>) -> Result<T, OperationError>,
 ) -> Result<T, OperationError> {
     let project = ctx.project_session()?.project();
-    ctx.resolve_path(LOCK_FILE)?;
+    ctx.resolve_path(LOCK_FILE).map_err(lock_file_refused)?;
     let computer = computer(ctx.registry());
     let approvals = Approvals::in_home();
     work(&Store::new(
@@ -488,18 +496,22 @@ impl Handler for SkillsInspect {
                 Err(err) => candidate().ok_or(err)?,
             };
             let version = package.manifest().version;
-            let offer = store.offer(package);
+            // The same as installing it would say.
+            let (problems, gaps, tools) = match store.install(&id, Some(version), true) {
+                Ok(done) => (done.stops, done.gaps, done.tools),
+                Err(err) => {
+                    let offer = store.offer(package);
+                    (vec![err], offer.gaps, offer.tools)
+                }
+            };
             Ok(SkillsInspectOutput {
                 id: id.to_string(),
                 version: version.to_string(),
                 sha256: package.checksum(),
                 state: SkillState::Available,
-                problems: match store.install(&id, Some(version), true) {
-                    Ok(_) => offer.stops.into_iter().map(Into::into).collect(),
-                    Err(err) => vec![err.into()],
-                },
-                gaps: offer.gaps,
-                about: Some(about(package, &offer.tools)),
+                problems: problems.into_iter().map(Into::into).collect(),
+                gaps,
+                about: Some(about(package, &tools)),
             })
         })?;
         Ok(Outcome::output(output))
@@ -564,6 +576,7 @@ fn lock_file() -> ResourceRef {
 
 /// A change to the lock file as an operation's outcome.
 fn report(done: Done, dry_run: bool) -> Outcome<SkillChangeOutput> {
+    let sentences = done.sentences();
     let before = done.before.as_deref().map(file_revision);
     let after = done.after.as_deref().map(file_revision);
     let state = if dry_run {
@@ -585,7 +598,7 @@ fn report(done: Done, dry_run: bool) -> Outcome<SkillChangeOutput> {
     };
     let mut outcome = Outcome {
         revision_before: before.clone(),
-        warnings: (done.notes.into_iter())
+        warnings: (sentences.into_iter())
             .map(|message| Warning {
                 message,
                 resource: Some(lock_file()),
