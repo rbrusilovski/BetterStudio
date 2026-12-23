@@ -18,6 +18,9 @@ betterstudio-knowledge = { path = "../knowledge" }
 # Reads the .glb files of asset.import and asset.check.
 betterstudio-model-file = { path = "../toolkit/model-file" }
 betterstudio-protocol = { path = "../sdk/protocol" }
+# A project's skills: the packages, the lock file and what each skill needs (decision 0019).
+betterstudio-skill-package = { path = "../toolkit/skill-package" }
+betterstudio-skill-store = { path = "../toolkit/skill-store" }
 # Runs the programs tools need, under their limits.
 betterstudio-toolkit = { path = "../toolkit" }
 # The evidence store the dispatcher saves every change's record in (decision 0012 rules 1 and 4).
@@ -51,6 +54,7 @@ test-support = [
     "betterstudio-adapter-filesystem/test-support",
     "betterstudio-adapter-studio/test-support",
     "betterstudio-toolkit/test-support",
+    "betterstudio-skill-store/test-support",
 ]
 
 [dev-dependencies]

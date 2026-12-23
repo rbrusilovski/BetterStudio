@@ -21,8 +21,10 @@ betterstudio-core = { path = "../../core" }
 betterstudio-knowledge = { path = "../../knowledge" }
 betterstudio-protocol = { path = "../protocol" }
 betterstudio-sdk = { path = ".." }
-# `skills check` reads the package itself: it needs no daemon.
+# `skills check` reads the package itself: it needs no daemon. Neither does `skills install
+# --folder`, which only a person may run, so no session has it.
 betterstudio-skill-package = { path = "../../toolkit/skill-package" }
+betterstudio-skill-store = { path = "../../toolkit/skill-store" }
 # Where the person's choice of Blender is kept, and how a Blender says its version (`blender use`).
 betterstudio-toolkit = { path = "../../toolkit" }
 clap.workspace = true

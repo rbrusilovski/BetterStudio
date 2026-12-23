@@ -11,6 +11,7 @@ So far it holds:
 - `rig`, in the same crate: says what a rig's joints connect and which faults it has, from a plain list of its parts.
 - [`model-file/`](model-file/README.md): reads a `.glb` model file into plain data, and lists what Studio can't take (roadmap 2E).
 - [`skill-package/`](skill-package/README.md): reads and checks skill packages and a project's lock file (roadmap 2B).
+- [`skill-store/`](skill-store/README.md): installs and removes a project's skills, and hands out only the exact bytes the lock file names (roadmap 2B).
 
 Layout and conventions: [decision 0004](../docs/decisions/0004-repo-layout-and-conventions.md).
 
@@ -234,6 +235,9 @@ The limit is on the result, as `--json` prints it. An MCP result carries it twic
 
 1. In `core/src/tools/`, write a type that implements `Tool`: `info` (the table above), `run`, and `files` and `check` if it needs them. `test_tool.rs` there is a small example.
 2. Add it with `registry.add_tool(...)` in `registry()` in `core/src/daemon.rs`. Both front doors list it by themselves.
+3. A need no tool had before also goes in `needs()` in `core/src/ops/skills.rs`, with how to see that it is there. A test there fails until it is.
+
+**When a tool's version goes up,** every skill made for the old one stops until it is tested again, which is safe. If the same input still works, every field of the answer keeps its meaning and unit, and it needs and changes nothing new, say so with `Tool::fits_since`: such skills then run it, and are told they weren't tested with it (decision 0019 rule 3). A wrong yes lets a skill misread an answer.
 
 That is for a tool that only reads. One that changes something is a `Handler` whose descriptor carries `ToolInfo::facts()`, so that it settles its own lost answers and decides until when it can be cancelled. It takes one of the eight runs itself (`Registry::runs`), and calls `ctx.sends_change()` right before it sends its change. Until then a run that is late after a cancel or its time limit is answered for, and `sends_change` then fails, so that the change is never sent. From then on its own answer is waited for. See `core/src/ops/asset.rs`.
 
