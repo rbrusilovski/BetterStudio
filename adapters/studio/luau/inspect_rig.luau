@@ -87,6 +87,9 @@ end
 
 -- The number of `instance` in `nodes`, which lists it after everything above it.
 local function add(instance)
+	if ids[instance] then
+		return ids[instance]
+	end
 	local above = {}
 	if instance ~= top and instance:IsDescendantOf(top) then
 		local up = instance.Parent
@@ -98,9 +101,7 @@ local function add(instance)
 	for i = #above, 1, -1 do
 		add_one(above[i])
 	end
-	if not ids[instance] then
-		add_one(instance)
-	end
+	add_one(instance)
 	return ids[instance]
 end
 

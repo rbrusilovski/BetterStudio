@@ -75,12 +75,12 @@ impl Tool for StudioCapture {
                           back. Fails if the picture is one flat colour or can't be opened, if the \
                           camera isn't where it was asked to be, or if Studio isn't seen drawing \
                           the view, as when it is minimised. It can't tell what the picture shows: \
-                          look at it. That it is new is judged only by counting frames, and a \
-                          playtest's scripts can change the view.",
+                          look at it. That it is new is judged only by counting the frames Studio \
+                          draws, and in a playtest the game's own scripts can change the view.",
             duration: DurationClass::Seconds,
-            cost: "Two execute_luau calls, or four with a camera; each adds an undo step and \
-                   empties Redo. Waits its turn behind other work in that Studio, at most a third \
-                   of its time.",
+            cost: "Two execute_luau calls, or four with a camera, and one more if an answer is \
+                   lost; each adds one undo waypoint in that Studio and empties its Redo. Waits its turn behind the live edits, test runs and other captures \
+                   there, at most a third of its time.",
             needs: &[(
                 STUDIO,
                 "Roblox Studio with the place open and its MCP server on, to take the picture in.",

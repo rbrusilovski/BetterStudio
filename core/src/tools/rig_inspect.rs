@@ -47,13 +47,14 @@ impl Tool for RigInspect {
         ToolInfo {
             name: "rig.inspect",
             version: 1,
-            // Short: MCP clients cut the text that holds every tool's. The output schema and
-            // `toolkit/README.md` say the rest.
-            description: "Lists a rig's joints in the open place (Motor6D, Bone, \
-                          AnimationConstraint), what each connects and what is wrong, or says it \
-                          isn't a rig.",
+            // MCP's list of tools has the first sentence alone; `describe_operation` has it all.
+            description: "Lists the joints of a rig in the open place, as it is edited, with what \
+                          each connects and what is wrong with them, or says it isn't a rig. It \
+                          reads Motor6D, Bone and AnimationConstraint joints. During a playtest it \
+                          still reads the place as it is edited, not the running game.",
             duration: DurationClass::Seconds,
-            cost: "One execute_luau call; adds an undo step and empties Redo.",
+            cost: "One execute_luau call, which adds one undo waypoint in that Studio and empties its \
+                   Redo. Waits its turn behind the live edits, test runs and captures there.",
             needs: &[(
                 STUDIO,
                 "Roblox Studio with the place open and its MCP server on.",

@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use betterstudio_protocol::{OperationDescriptor, SideEffects};
+use betterstudio_protocol::{OperationDescriptor, SideEffects, ToolFact};
 use betterstudio_sdk::frontdoor::mcp_family;
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 use serde::Deserialize;
@@ -89,7 +89,8 @@ pub const FAMILIES: [(&str, &str); 7] = [
     (
         TOOLS,
         "Runs one of BetterStudio's tools. Changes nothing in the project or the place; what else a \
-         run can leave behind is listed for each tool. status succeeded means it finished: the \
+         run can leave behind is listed below. None costs money: a run costs the time of this \
+         computer, or of the person's Studio. status succeeded means it finished: the \
          result is in output.answer or, when that would be over 32 KB, in the file output.saved \
          names (its path is relative to the project folder). Otherwise the code says why: \
          errors[0].code, or error.code in an answer without a status. timeout: it wasn't finished \
@@ -189,6 +190,7 @@ pub fn operation_entry(d: &OperationDescriptor) -> String {
 }
 
 /// A family tool's description: its opening line, how to call it, then one entry per operation.
+/// [`TOOLS`] has [`tools_description`] instead.
 fn family_description(intro: &str, ops: &[&OperationDescriptor]) -> String {
     let mut text = format!(
         "{intro}\n\nName the operation in `operation` and give its input in `input` (a JSON \
@@ -202,6 +204,93 @@ fn family_description(intro: &str, ops: &[&OperationDescriptor]) -> String {
     for d in ops {
         text.push_str(&operation_entry(d));
     }
+    text
+}
+
+/// What names in a tool's needs and changes mean, where the name alone could mislead.
+const MEANINGS: [(&str, &str); 3] = [
+    ("studio", "Roblox Studio open"),
+    ("camera_moved", "the person's view moves for a moment"),
+    (
+        "undo_waypoints",
+        "steps in Studio's undo history, which change nothing but empty Redo",
+    ),
+];
+
+/// Says once for a group of tools what each of `facts` gives: every value, and for which tools.
+fn once(
+    ops: &[&OperationDescriptor],
+    facts: impl Fn(&OperationDescriptor) -> Vec<String>,
+) -> String {
+    let mut by_value: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for d in ops {
+        for value in facts(d) {
+            by_value.entry(value).or_default().push(d.name.as_str());
+        }
+    }
+    let said = by_value.into_iter().map(|(value, names)| {
+        let meaning = MEANINGS.iter().find(|(name, _)| *name == value);
+        let meaning = meaning.map_or(String::new(), |(_, meaning)| format!(" ({meaning})"));
+        let whose = if names.len() == ops.len() {
+            "all".to_string()
+        } else {
+            names.join(", ")
+        };
+        format!("{value}{meaning}: {whose}")
+    });
+    let said: Vec<String> = said.collect();
+    if said.is_empty() {
+        "nothing".into()
+    } else {
+        said.join("; ")
+    }
+}
+
+/// The description of [`TOOLS`]: a line for each tool, the first sentence of its own description, and
+/// once for all of them what they change, take and need (decision 0019 rule 11).
+/// `describe_operation` gives the rest, so this stays short however many there are.
+fn tools_description(intro: &str, ops: &[&OperationDescriptor]) -> String {
+    let mut text = format!(
+        "{intro}\n\nName the tool in `operation` and give its input in `input` (a JSON object). Before \
+         you run one for the first time, read what describe_operation says of it: its input and \
+         output schemas, cost, limits, and what it can't tell. A studio_id may be left out when the \
+         project has a chosen Studio (`betterstudio connect`). The result is BetterStudio's result \
+         envelope.\n\nTools:\n"
+    );
+    for d in ops {
+        let first = d.description.split_once(". ");
+        let first = first.map_or(d.description.as_str(), |(first, _)| first);
+        let first = first.trim_end_matches('.');
+        let version = d.version.get();
+        text.push_str(&format!(
+            "- {} (version {version}): {first}.\n",
+            d.name.as_str()
+        ));
+    }
+    let names = |facts: &[ToolFact]| facts.iter().map(|fact| fact.name.clone()).collect();
+    let time = |d: &OperationDescriptor| {
+        let limit = d.tool.iter().map(|t| t.limits.time_seconds);
+        limit
+            .map(|s| format!("{}, at most {s} s", name_of(&d.duration)))
+            .collect()
+    };
+    let needs = |d: &OperationDescriptor| {
+        let mut needs: Vec<String> = d.tool.as_ref().map(|t| names(&t.needs)).unwrap_or_default();
+        let studio = "studio".to_string();
+        if d.needs_editor && !needs.contains(&studio) {
+            needs.push(studio);
+        }
+        needs
+    };
+    let leaves = |d: &OperationDescriptor| d.tool.as_ref().map(|t| names(&t.changes));
+    text.push_str(&format!(
+        "\nFor all of them:\nside effects: {}\naccess needed: {}\nduration: {}\nneeds: {}\ncan leave behind: {}\n",
+        once(ops, |d| vec![effects_name(d.side_effects).to_string()]),
+        once(ops, |d| vec![name_of(&d.required_access)]),
+        once(ops, time),
+        once(ops, needs),
+        once(ops, |d| leaves(d).unwrap_or_default()),
+    ));
     text
 }
 
@@ -286,13 +375,14 @@ pub fn tools(list: &[OperationDescriptor]) -> Vec<Tool> {
         if ops.is_empty() {
             continue;
         }
-        let tool = Tool::new(
-            name,
-            family_description(intro, &ops),
-            family_schema(name, &ops),
-        )
-        .with_title(title(name))
-        .annotate(annotations(name, &ops));
+        let description = if name == TOOLS {
+            tools_description(intro, &ops)
+        } else {
+            family_description(intro, &ops)
+        };
+        let tool = Tool::new(name, description, family_schema(name, &ops))
+            .with_title(title(name))
+            .annotate(annotations(name, &ops));
         tools.push(tool);
     }
     let all = exposed(list, None);

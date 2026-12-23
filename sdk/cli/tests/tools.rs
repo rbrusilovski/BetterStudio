@@ -194,7 +194,7 @@ fn tools_are_listed_and_described_on_both_sides() {
             "test.tool (version 7)",
             "stubborn_program",
             "saved_answers",
-            "3 s to finish",
+            "at most 3 s",
         ] {
             assert!(description.contains(said), "{said}: {description}");
         }

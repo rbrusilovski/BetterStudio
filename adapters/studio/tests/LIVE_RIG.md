@@ -28,15 +28,17 @@ Expected: `2 passed; 0 failed`.
 
 The test rigs are ours, so they can't show a mistake in how we think Roblox builds a character.
 
-1. From the repo root, install this branch's `betterstudio` and stop any older daemon, or the check runs old code:
+1. From the repo root, stop any older daemon and install this branch's `betterstudio`, or the check runs old code. In this order, because Windows can't replace a program that is running:
 
    ```sh
-   cargo install --path sdk/cli --locked
    betterstudio daemon stop
+   cargo install --path sdk/cli --locked
    ```
 
+   If no daemon is running, `daemon stop` says so and exits with 3. If `betterstudio` was never installed, the command isn't found. Both are fine: go on.
+
 2. In an empty folder outside the repo, run `betterstudio connect --init`, and take the `studio_id` that `betterstudio op run studio.probe --json` gives.
-3. In that folder, make a file `rig.json` with this in it, with your `studio_id`. For each row below, change `path` to the one the row names and save the file. A file is used because Windows PowerShell 5.1 drops the quotes from JSON typed after `--input`.
+3. In that folder, make a file `rig.json` with this in it, with your `studio_id`. For each row below, change `path` to the one the row names and save the file as UTF-8. A file is used because Windows PowerShell 5.1 drops the quotes from JSON typed after `--input`.
 
    ```json
    {"studio_id": "<id>", "path": "Workspace.TestR15"}
@@ -48,14 +50,14 @@ The test rigs are ours, so they can't show a mistake in how we think Roblox buil
    betterstudio tool run rig.inspect --input "@rig.json" --json
    ```
 
-The Rig Builder is in Studio's Avatar tab. It calls every rig `Rig`, so rename each one in the Explorer as the row says, or two have the same path and the tool refuses it (`ambiguous_path`).
+Rig Generator is in Studio's Avatar tab. It calls every rig `Rig`, so rename each one in the Explorer as the row says, or two have the same path and the tool refuses it (`ambiguous_path`).
 
 | # | Do this | `path` | Expect in `output.answer` |
 |---|---|---|---|
 | 3 | Insert an R15 rig and rename it `TestR15` | `Workspace.TestR15` | `is_rig` is true, 15 `Motor6D` or `AnimationConstraint` joints, `roots` is only `HumanoidRootPart`, `faults` is empty |
 | 4 | Insert an R6 rig and rename it `TestR6` | `Workspace.TestR6` | 6 joints, `faults` is empty |
 | 5 | In `TestR15`, delete the `Motor6D` or `AnimationConstraint` named `LeftElbow` (search the Explorer for it), and nothing else | `Workspace.TestR15` | 14 joints, and `missing_joint` naming `LeftUpperArm` and `LeftLowerArm`. If nothing else held the arm, also `not_connected` naming `LeftLowerArm` |
-| 6 | Only if you have a skinned model with bones: insert it and rename it `TestBones` | `Workspace.TestBones` | PASS when `counts.bone` is the number of `Bone`s the Explorer finds in it, and every fault named is true. Without such a model, write NOT RUN |
+| 6 | Only if you have a skinned model with bones: insert it and rename it `TestBones` | `Workspace.TestBones` | PASS when `counts.bone` is the number of `Bone`s the Explorer finds in it, and every fault named is true. A big answer is in the file that `output.saved` names instead. Without such a model, write NOT RUN |
 | 7 | Look at the undo history | | Each run added one "Assistant" step, and the rigs are as you left them |
 | 8 | Open a second fixture copy in a second Studio window, and put that window's `studio_id` in `rig.json` | `Workspace.TestR15` | A refusal: `errors[0].details.reason` is `not_found`, since that place has no such rig |
 | 9 | Close both Studios without saving, and run it once more | `Workspace.TestR15` | `errors[0].code` is `not_connected`, and the exit code is 7 (`echo $?`, or `$LASTEXITCODE` in PowerShell) |

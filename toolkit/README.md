@@ -21,7 +21,7 @@ betterstudio tool describe <name>
 betterstudio tool run <name> --input '{...}' --json
 ```
 
-Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. Both ways ask the same daemon and get the same answer.
+Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. The text of `tools` has only the first sentence of each tool's `description`, and says once for all of them what they change, take and need: **make that first sentence say what the tool is for.** It also says that none costs money, so change that (`sdk/cli/src/mcp/tools.rs`) with the first tool that does. Both ways ask the same daemon and get the same answer.
 
 ## The tools
 
@@ -85,11 +85,11 @@ betterstudio tool run rig.inspect --input '{"studio_id":"<from studio.probe>","p
 | `not_connected` | Parts that nothing joins to the rest, and that aren't anchored: they fall off |
 | `same_name` | An animation finds what to move by name, and these share one |
 | `wrong_parts`, `root_has_parent` | An R6 or R15 character whose joints connect the wrong body parts, or move its `HumanoidRootPart` |
-| `missing_joint` | An R6 or R15 character has two body parts that belong together and no joint between them, whatever else holds them |
+| `missing_joint` | An R6 or R15 character has two body parts that belong together and no joint between them, whatever else holds them. A joint on the way through an extra part, such as a neck piece, counts |
 | `wrong_rig_type` | A `Humanoid` says R6 and its body is R15, or the other way round |
 | `bone_misplaced` | A bone in neither a part nor another bone |
 
-It always reads the place as it is edited, also during a playtest (with a warning), so a character that is only there while playing isn't found. It doesn't judge where joints sit, how a mesh is skinned, or animations. It can't see a joint that is kept outside the inspected model, so parts held only by one are called `not_connected`, and a body's `missing_joint`. A character is held to the R6 or R15 body when it has at least half of its parts, by name; so are those in a model around it, and a rider's. It reads at most 20,000 instances, and refuses one whose list or answer would be too long (`too_long`, about 8 and 16 MB): name the rig, not the whole map. Each run adds one "Assistant" step to Studio's undo history, which changes nothing in the place but empties Redo. Whether real Studio does all of this is checked by hand: [`LIVE_RIG.md`](../adapters/studio/tests/LIVE_RIG.md).
+It always reads the place as it is edited, also during a playtest (with a warning), so a character that is only there while playing isn't found. It doesn't judge where joints sit, how a mesh is skinned, or animations. It can't see a joint that is kept outside the inspected model, so parts held only by one are called `not_connected`, and a body's `missing_joint`. A body is held to R6 or R15 when it has at least half of its parts, by name, also without a `Humanoid`, in a model around it, or as a rider. A folder names the models that each hold parts joined together, so each car in a map and not its wheels; but a model that only groups machines, inspected itself, is taken for one rig unless it holds several characters. It reads at most 20,000 instances, and refuses one whose list or answer would be too long (`too_long`, about 8 and 16 MB): name the rig, not the whole map. Each run adds one "Assistant" step to Studio's undo history, which changes nothing in the place but empties Redo. Whether real Studio does all of this is checked by hand: [`LIVE_RIG.md`](../adapters/studio/tests/LIVE_RIG.md).
 
 ## What a tool says about itself
 

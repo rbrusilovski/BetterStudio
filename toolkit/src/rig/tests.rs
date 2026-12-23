@@ -421,7 +421,121 @@ fn a_character_with_one_joint_changed_has_that_fault() {
     let place = |name: &str| list.iter().position(|one| one["name"] == name).unwrap();
     let (wrist, arm) = (place("LeftWrist"), place("RightLowerArm"));
     list[wrist]["part1"] = json!(arm + 1);
-    assert_eq!(kinds(&rig(json!(list))), [FaultKind::WrongParts]);
+    let both = [FaultKind::WrongParts, FaultKind::MissingJoint];
+    assert_eq!(kinds(&rig(json!(list))), both);
+}
+
+/// A joint through a part of the character's own moves the limb too, and so does one to a part that
+/// is welded to it.
+#[test]
+fn an_extra_part_between_two_standard_ones_is_no_missing_joint() {
+    for (rig_type, body) in [("R6", &R6_BODY[..]), ("R15", &R15_BODY[..])] {
+        for (child, joint, parent) in body {
+            for (first, second, is_joined) in [
+                ("Motor6D", "Motor6D", true),
+                ("Motor6D", "Weld", true),
+                ("Weld", "AnimationConstraint", true),
+                ("Weld", "WeldConstraint", false),
+                ("Motor6D", "BallSocketConstraint", false),
+            ] {
+                let held_by = |j: &str| if j == *joint { vec![] } else { vec!["Motor6D"] };
+                let mut list = character(rig_type, body, held_by);
+                let place = |name: &str| list.iter().position(|o| o["name"] == name).unwrap() + 1;
+                let (from, to) = (place(parent), place(child));
+                list.push(part("Extra", false));
+                let extra = list.len();
+                for (class, a, b) in [(first, from, extra), (second, extra, to)] {
+                    let is_joint = ["Motor6D", "AnimationConstraint"].contains(&class);
+                    let kind = if is_joint { "joint" } else { "link" };
+                    list.push(joins(kind, class, a, b));
+                }
+                let kinds = kinds(&rig(json!(list)));
+                let missing = kinds.contains(&FaultKind::MissingJoint);
+                assert_eq!(missing, !is_joined, "{joint} {first} {second}: {kinds:?}");
+                assert!(!is_joined || kinds.is_empty(), "{joint}: {kinds:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_body_without_a_humanoid_is_checked_too() {
+    for instead in ["Motor6D", "BallSocketConstraint"] {
+        let held_by = |joint: &str| {
+            vec![if joint == "LeftElbow" {
+                instead
+            } else {
+                "Motor6D"
+            }]
+        };
+        let mut list = character("R15", &R15_BODY, held_by);
+        let wanted = match instead {
+            "Motor6D" => vec![],
+            _ => vec![FaultKind::MissingJoint],
+        };
+        // Moved by an AnimationController, or by nothing: then it is only a thing with no meaning.
+        for class in ["AnimationController", "Configuration"] {
+            let mut mind = json!({ "name": class, "class": class, "parent": 1 });
+            if class == "AnimationController" {
+                mind["kind"] = json!("controller");
+            }
+            list[1] = mind;
+            assert_eq!(kinds(&rig(json!(list))), wanted, "{class} {instead}");
+        }
+    }
+}
+
+/// Only the joint of that body and between those parts says why a limb has none.
+#[test]
+fn a_joint_elsewhere_doesnt_hide_a_missing_one() {
+    let held_by = |joint: &str| vec![if joint == "Neck" { "Weld" } else { "Motor6D" }];
+    let sound = character("R6", &R6_BODY, held_by);
+    let has = |more: Vec<Value>| {
+        let mut list = sound.clone();
+        list.extend(more);
+        kinds(&rig(json!(list))).contains(&FaultKind::MissingJoint)
+    };
+    let place = |name: &str| sound.iter().position(|one| one["name"] == name).unwrap() + 1;
+    let next = sound.len() + 1;
+    let neck = |a: Option<usize>, b: Option<usize>, enabled: bool| {
+        let mut neck = motor(1, 1);
+        (neck["part1"], neck["part2"]) = (json!(a), json!(b));
+        (neck["name"], neck["enabled"]) = (json!("Neck"), json!(enabled));
+        neck
+    };
+    let bone = |i| json!({ "name": "Neck", "class": "Bone", "kind": "bone", "parent": i });
+    let torso = place("Torso");
+    assert!(has(vec![]));
+    assert!(has(vec![bone(torso), bone(torso)]), "two bones named Neck");
+    let elsewhere = neck(Some(torso), Some(next), false);
+    assert!(
+        has(vec![part("Cape", false), elsewhere]),
+        "a Neck that is off"
+    );
+    let elsewhere = neck(None, Some(next), true);
+    assert!(
+        has(vec![part("Cape", false), elsewhere]),
+        "a Neck with no part"
+    );
+    // These are the joint itself, and have a fault of their own.
+    assert!(!has(vec![neck(Some(torso), Some(place("Head")), false)]));
+    assert!(!has(vec![neck(None, Some(place("Head")), true)]));
+}
+
+#[test]
+fn a_weld_against_one_joint_of_a_ring_names_that_joint() {
+    let ring = rig(model(vec![
+        part("A", true),
+        part("B", false),
+        part("C", false),
+        motor(2, 3),
+        motor(3, 4),
+        motor(4, 2),
+        joins("link", "Weld", 4, 2),
+    ]));
+    let welded = |f: &&Fault| f.kind == FaultKind::WeldedTogether;
+    let fault = ring.faults.iter().find(welded).unwrap();
+    assert_eq!(fault.joints, [2]);
 }
 
 #[test]
@@ -489,29 +603,109 @@ fn a_character_in_a_plain_model_is_checked_and_so_is_a_rider() {
     assert!(!kinds.contains(&FaultKind::WrongParts), "{kinds:?}");
 }
 
-#[test]
-fn a_folder_names_the_whole_car_and_not_its_wheels() {
-    let model =
-        |name: &str, parent: usize| json!({ "name": name, "class": "Model", "parent": parent });
-    let within = |mut one: Value, parent: usize| {
-        one["parent"] = json!(parent);
-        one
-    };
-    let list = json!([
-        { "name": "Cars", "class": "Folder" },
-        model("Car", 1),
-        within(part("Chassis", false), 2),
-        model("Wheel", 2),
-        within(part("Tyre", false), 4),
-        within(motor(3, 5), 4),
-        // Without a model of its own.
-        within(part("Loose", false), 1),
-        within(motor(7, 7), 7),
+fn inside(list: Vec<Value>) -> NotARig {
+    let listing = Listing::new(serde_json::from_value(json!(list)).unwrap(), true, None);
+    listing.unwrap().describe().unwrap().not_a_rig.unwrap()
+}
+
+fn names(inside: &NotARig) -> Vec<&str> {
+    let ends = inside.rigs_inside.iter();
+    ends.map(|end| end.path.as_str()).collect()
+}
+
+fn holder(class: &str, name: &str, parent: usize) -> Value {
+    json!({ "name": name, "class": class, "parent": parent })
+}
+
+fn within(mut one: Value, parent: usize) -> Value {
+    one["parent"] = json!(parent);
+    one
+}
+
+/// A car: a chassis, and a wheel in a model of its own that turns by itself and is held by `held_by`.
+fn add_car(list: &mut Vec<Value>, name: &str, parent: usize, held_by: Value) {
+    let car = list.len() + 1;
+    list.extend([
+        holder("Model", name, parent),
+        within(part("Chassis", false), car),
+        holder("Model", "Wheel", car),
+        within(part("Tyre", false), car + 2),
+        within(part("Cap", false), car + 2),
+        within(motor(car + 3, car + 4), car + 2),
     ]);
-    let listing = Listing::new(serde_json::from_value(list).unwrap(), true, None);
-    let inside = listing.unwrap().describe().unwrap().not_a_rig.unwrap();
-    let inside: Vec<_> = inside.rigs_inside.iter().map(|end| &end.path).collect();
-    assert_eq!(inside, ["Car", "Loose"]);
+    let mut held_by = within(held_by, car + 2);
+    (held_by["part1"], held_by["part2"]) = (json!(car + 1), json!(car + 3));
+    list.push(held_by);
+}
+
+#[test]
+fn a_folder_names_each_whole_rig_and_no_group_of_them() {
+    let top = || json!({ "name": "All", "class": "Folder" });
+    let hinge = || joins("link", "HingeConstraint", 1, 1);
+    for held_by in [motor(1, 1), hinge()] {
+        // Straight in the folder, and in a model that only groups them, with a character.
+        let mut list = vec![top()];
+        add_car(&mut list, "Car", 1, held_by.clone());
+        list.push(holder("Model", "Map", 1));
+        let map = list.len();
+        for name in ["Red", "Blue", "Green"] {
+            add_car(&mut list, name, map, held_by.clone());
+        }
+        let cars = ["Car", "Map.Red", "Map.Blue", "Map.Green"];
+        assert_eq!(names(&inside(list.clone())), cars);
+        list.push(holder("Model", "Rig", map));
+        let rig = list.len();
+        add_character(&mut list, rig, "R6", &R6_BODY, |_| vec!["Motor6D"]);
+        let inside = inside(list);
+        assert_eq!(names(&inside), [&cars[..], &["Map.Rig"]].concat());
+        assert_eq!(inside.more_rigs, None);
+    }
+    // One without a model of its own.
+    let loose = vec![top(), part("Loose", false), within(motor(2, 2), 2)];
+    assert_eq!(names(&inside(loose)), ["Loose"]);
+}
+
+#[test]
+fn a_joint_between_two_characters_is_no_rig_of_its_own() {
+    let mut list = vec![json!({ "name": "All", "class": "Folder" })];
+    let mut roots = Vec::new();
+    for name in ["X", "Y"] {
+        list.push(holder("Model", name, 1));
+        let rig = list.len();
+        roots.push(rig + 2);
+        add_character(&mut list, rig, "R6", &R6_BODY, |_| vec!["Motor6D"]);
+    }
+    list.push(motor(roots[0], roots[1]));
+    assert_eq!(names(&inside(list)), ["X", "Y"]);
+    // Nothing but such a joint.
+    let list = vec![
+        json!({ "name": "All", "class": "Folder" }),
+        part("A", false),
+        part("B", false),
+        motor(2, 3),
+    ];
+    let inside = inside(list);
+    assert!(inside.rigs_inside.is_empty());
+    assert!(inside.message.contains("no model to inspect"));
+}
+
+#[test]
+fn more_rigs_than_are_named_are_counted() {
+    let mut list = vec![json!({ "name": "All", "class": "Folder" })];
+    for i in 0..60 {
+        add_car(&mut list, &format!("Car{i}"), 1, motor(1, 1));
+    }
+    let inside = inside(list);
+    assert_eq!((inside.rigs_inside.len(), inside.more_rigs), (50, Some(10)));
+}
+
+/// The template sends no such list, but what Studio answers is never trusted.
+#[test]
+fn an_odd_list_is_no_panic() {
+    let mut list = character("R15", &R15_BODY, |_| vec!["Motor6D"]);
+    list[1]["kind"] = Value::Null;
+    list[2]["rig_type"] = json!("R15");
+    rig(json!(list));
 }
 
 /// As much as `rig.inspect` ever reads, in the shapes that are the hardest work. Each must end well
@@ -557,7 +751,20 @@ fn the_biggest_lists_are_no_trouble() {
     );
     minds.push(bone(1));
 
+    // Outside parts, which are named by their whole path.
+    let outside = |name: &str| {
+        let path = format!("{}{name}", "F".repeat(300_000));
+        json!({ "name": path, "class": "Part", "kind": "part", "outside": true })
+    };
+    let mut far = vec![outside("A"), outside("B")];
+    far.extend((4..most).map(|_| motor(2, 3)));
+    // The same with few of them to a part, so that the most is left for the work after.
+    let mut wide: Vec<Value> = (0..25).map(|i| outside(&i.to_string())).collect();
+    wide.extend((0..most).map(|i| motor(2 + i % 25, 2 + (i + 1) % 25)));
+
     for (what, list, is_too_long) in [
+        ("far", far, true),
+        ("wide", wide, true),
         ("round", round, false),
         ("welded", welded, false),
         ("star", star, true),

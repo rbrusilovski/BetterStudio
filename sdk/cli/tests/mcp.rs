@@ -715,6 +715,50 @@ fn mcp_tools_lists_exactly_the_eight_tools_with_honest_hints() {
                 assert_eq!(schema["properties"]["input"]["additionalProperties"], true);
             }
             assert!(!family.is_empty(), "{}", tool.name);
+            // Decision 0019 rule 11: a line for each tool, and the rest once for all of them.
+            if tool.name == "tools" {
+                for d in &family {
+                    let first = d.description.split(". ").next().unwrap();
+                    let line = format!("- {} (version {}): {first}", d.name, d.version.get());
+                    assert!(description.contains(&line), "{line}:\n{description}");
+                    assert!(!description.contains(&d.cost), "{description}");
+                }
+                // Which tools add undo steps, as their own descriptions say.
+                let undo = |d: &&&OperationDescriptor| {
+                    let changes = d.tool.iter().flat_map(|tool| &tool.changes);
+                    changes.into_iter().any(|c| c.name == "undo_waypoints")
+                };
+                let undo: Vec<&str> = family
+                    .iter()
+                    .filter(undo)
+                    .map(|d| d.name.as_str())
+                    .collect();
+                assert!(undo.contains(&"studio.capture") && undo.contains(&"rig.inspect"));
+                let undo = match undo.len() == family.len() {
+                    true => "all".to_string(),
+                    false => undo.join(", "),
+                };
+                let undo = format!(
+                    "undo_waypoints (steps in Studio's undo history, which change nothing but \
+                     empty Redo): {undo}"
+                );
+                for once in [
+                    "None costs money",
+                    "side effects: read_only: all",
+                    "access needed: read_only: all",
+                    "duration: seconds, at most ",
+                    "needs: ",
+                    "studio (Roblox Studio open): ",
+                    "saved_answers: all",
+                    &undo,
+                ] {
+                    let times = description.matches(once).count();
+                    assert_eq!(times, 1, "{once}:\n{description}");
+                }
+                // Room for many more: each adds a line.
+                assert!(length <= 3000, "{length} characters:\n{description}");
+                continue;
+            }
             for d in family {
                 let name_of = |v: Value| v.as_str().unwrap().to_string();
                 for fact in [

@@ -110,9 +110,13 @@ pub struct NotARig {
     pub reason: String,
     /// The same in words.
     pub message: String,
-    /// `holds_rigs`: the outermost models in it that have joints, at most 50. Inspect one of these.
+    /// `holds_rigs`: the models in it that each hold parts joined to each other, at most 50. Inspect
+    /// one of these.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rigs_inside: Vec<End>,
+    /// How many more there are than `rigs_inside` names. Inspect a smaller part to have them named.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub more_rigs: Option<usize>,
 }
 
 /// How many joints of each type there are.
@@ -406,8 +410,10 @@ struct Reader<'a> {
     paths: Vec<String>,
     /// Which of those with its path an instance is, where there are several.
     nth: Vec<Option<usize>>,
-    /// The nearest thing above or at each instance that has a `Humanoid` in it: the character it
-    /// belongs to.
+    /// The first instance with each one's name. Comparing these takes no longer for a long name.
+    name: Vec<usize>,
+    /// The nearest thing above or at each instance that has a `Humanoid` or an `AnimationController`
+    /// in it, or else the inspected instance: the character it belongs to. None outside.
     character: Vec<Option<usize>>,
     /// Whether each is in something a character wears or holds. Studio joins that to the character by
     /// itself, once it is in play.
@@ -448,14 +454,23 @@ impl<'a> Reader<'a> {
             }
         }
 
-        let humanoids = list.iter().filter(|one| one.rig_type.is_some());
-        let bodies: HashSet<usize> = humanoids.filter_map(|h| h.parent).map(|p| p - 1).collect();
+        let mut names: HashMap<&str, usize> = HashMap::new();
+        let first = list.iter().enumerate();
+        let name = first.map(|(i, one)| *names.entry(&one.name).or_insert(i));
+        let name = name.collect();
+
+        let controllers = list.iter().filter(|one| one.kind == Some(Kind::Controller));
+        let bodies: HashSet<usize> = controllers
+            .filter_map(|c| c.parent)
+            .map(|p| p - 1)
+            .collect();
         let (mut character, mut worn, mut part_above) = (vec![], vec![], vec![]);
         // Everything comes after what it is in.
         for (i, one) in list.iter().enumerate() {
             let up = one.parent.map(|p| p - 1);
             let above = up.and_then(|up| character[up]);
-            character.push(if bodies.contains(&i) { Some(i) } else { above });
+            let is_holder = i == 0 || (bodies.contains(&i) && !one.outside);
+            character.push(if is_holder { Some(i) } else { above });
             // The inspected instance itself may be a tool: then its parts are the rig.
             let worn_class = |up: usize| {
                 let class = list[up].class.as_str();
@@ -474,6 +489,7 @@ impl<'a> Reader<'a> {
         Ok(Self {
             list,
             nth,
+            name,
             character,
             worn,
             part_above,
@@ -621,6 +637,10 @@ fn describe(reader: &Reader<'_>, container: bool, primary: Option<usize>) -> Rig
     rig.joints = edges.iter().map(|e| joint(reader, e)).collect();
     let moved: BTreeSet<usize> = edges.iter().filter_map(|e| e.child).collect();
     let movers: BTreeSet<usize> = edges.iter().filter_map(|e| e.parent).collect();
+    // Nothing after this can shorten it.
+    if reader.left.get().is_none() {
+        return rig;
+    }
     rig.roots = movers.difference(&moved).map(|i| reader.end(*i)).collect();
     let characters = characters(reader);
     if let Some((character, body)) = characters.iter().find_map(|c| Some((c, c.body?))) {
@@ -670,6 +690,7 @@ fn not_a_rig(reader: &Reader<'_>, edges: &[Edge], container: bool) -> Option<Not
             message: "This isn't a rig: it has no Motor6D, Bone or AnimationConstraint inside."
                 .into(),
             rigs_inside: Vec::new(),
+            more_rigs: None,
         });
     }
     // A model that holds several characters is no rig either. One of its own controllers would make it
@@ -690,41 +711,121 @@ fn not_a_rig(reader: &Reader<'_>, edges: &[Edge], container: bool) -> Option<Not
     if !container && !holds_several(0) {
         return None;
     }
-    // For each instance, the outermost model at or above it that is one rig, and the thing in the
-    // inspected instance that holds it. A car is one, not each of its wheels.
-    let mut within: Vec<(Option<usize>, usize)> = vec![(None, 0)];
-    for (i, one) in list.iter().enumerate().skip(1) {
-        let (model, top) = match one.parent {
-            Some(parent) if parent > 1 => within[parent - 1],
-            _ => (None, i),
-        };
-        let is_one = one.class == "Model" && !holds_several(i);
-        within.push((model.or(is_one.then_some(i)), top));
-    }
-    let inside = edges.iter().map(|edge| {
-        let (model, top) = within[edge.joint];
-        model.unwrap_or(top)
-    });
-    let inside: BTreeSet<usize> = inside.collect();
+    let inside = rigs_inside(reader, edges, &owners, holds_several);
+    let message = if inside.is_empty() {
+        "This isn't one rig: it holds joints between things that are in no model together, so there \
+         is no model to inspect."
+    } else {
+        "This isn't one rig but something that holds rigs. Inspect one of `rigs_inside`."
+    };
+    let more = inside.len().saturating_sub(MOST_INSIDE);
+    let named = inside.into_iter().take(MOST_INSIDE);
     Some(NotARig {
         reason: "holds_rigs".into(),
-        message: "This isn't one rig but something that holds rigs. Inspect one of `rigs_inside`."
-            .into(),
-        rigs_inside: inside
-            .into_iter()
-            .take(MOST_INSIDE)
-            .map(|i| reader.end(i))
-            .collect(),
+        message: message.into(),
+        rigs_inside: named.map(|i| reader.end(i)).collect(),
+        more_rigs: (more > 0).then_some(more),
     })
+}
+
+/// The models in the inspected instance that are each one rig: the smallest that holds all parts that
+/// joints and links hold together, or the character it is part of. So a car is named once, and not its
+/// wheels, but a model that only groups cars isn't. `owners` hold a controller.
+fn rigs_inside(
+    reader: &Reader<'_>,
+    edges: &[Edge],
+    owners: &BTreeSet<usize>,
+    holds_several: impl Fn(usize) -> bool,
+) -> BTreeSet<usize> {
+    let list = reader.list;
+    // The nearest model, and the nearest thing with a controller, at or above each instance. The
+    // inspected instance is neither.
+    let (mut model, mut owner, mut depth) = (vec![None], vec![None], vec![0_usize]);
+    for (i, one) in list.iter().enumerate().skip(1) {
+        let up = one.parent.map_or(0, |p| p - 1);
+        model.push(if one.class == "Model" {
+            Some(i)
+        } else {
+            model[up]
+        });
+        owner.push(if owners.contains(&i) {
+            Some(i)
+        } else {
+            owner[up]
+        });
+        depth.push(depth[up] + 1);
+    }
+    // The nearest instance that is at or above both. The way up is no longer than their paths, whose
+    // length together is limited.
+    let over_both = |mut a: usize, mut b: usize| {
+        while a != b {
+            if depth[a] < depth[b] {
+                std::mem::swap(&mut a, &mut b);
+            }
+            a = list[a].parent.map_or(0, |p| p - 1);
+        }
+        a
+    };
+    // What each joint holds that is inside; one that holds nothing is only where it is.
+    let ends = |edge: &Edge| -> Vec<usize> {
+        let first = match reader.part_above[edge.joint] {
+            Some(part) if edge.is_bone => Some(part),
+            _ => edge.parent,
+        };
+        let ends = [first, edge.child].into_iter().flatten();
+        let ends: Vec<usize> = ends.filter(|i| !list[*i].outside).collect();
+        if ends.is_empty() {
+            list[edge.joint].parent.map(|p| p - 1).into_iter().collect()
+        } else {
+            ends
+        }
+    };
+    let held: Vec<Vec<usize>> = edges.iter().map(ends).collect();
+    let links = reader.of_kind(Kind::Link).filter(|i| list[*i].enabled);
+    let links = links.filter_map(|i| Some(vec![list[i].part1? - 1, list[i].part2? - 1]));
+    let links = links.filter(|ends| ends.iter().all(|i| !list[*i].outside));
+    let links: Vec<Vec<usize>> = links.collect();
+
+    // For each instance, the model of everything held together with it, if that is one rig.
+    let homes = |held_by: &[&[Vec<usize>]]| -> Vec<Option<usize>> {
+        let mut groups = Groups::new(list.len());
+        let holds = || held_by.iter().copied().flatten();
+        for ends in holds().filter(|ends| ends.len() == 2) {
+            groups.join(ends[0], ends[1]);
+        }
+        let mut over: BTreeMap<usize, usize> = BTreeMap::new();
+        for i in holds().flatten() {
+            let over = over.entry(groups.of(*i)).or_insert(*i);
+            *over = over_both(*over, *i);
+        }
+        let home = |i| {
+            let over = over.get(&groups.of(i))?;
+            model[*over].filter(|m| !holds_several(*m))
+        };
+        (0..list.len()).map(home).collect()
+    };
+    // With the links first: they hold a wheel to its car. If they reach too far, by the joints alone.
+    let (by_all, by_joints) = (homes(&[&held, &links]), homes(&[&held]));
+    let rig = |ends: &Vec<usize>| {
+        let first = *ends.first()?;
+        let own = || {
+            let over = ends.iter().copied().reduce(over_both)?;
+            let in_no_model = ends.iter().all(|i| model[*i].is_none());
+            model[over].or((in_no_model && over != 0).then_some(over))
+        };
+        let home = by_all[first].or(by_joints[first]).or_else(own)?;
+        Some(owner[home].unwrap_or(home))
+    };
+    held.iter().filter_map(rig).collect()
 }
 
 type Body = &'static [(&'static str, &'static str, &'static str)];
 
-/// A character in the rig: what holds a `Humanoid`, and its parts.
+/// A character in the rig: what holds a `Humanoid` or an `AnimationController`, and its parts. The
+/// inspected instance is one too, whatever it holds.
 struct Character<'a> {
-    /// What the `Humanoid` is in.
     holder: usize,
-    humanoid: usize,
+    humanoid: Option<usize>,
     parts: HashMap<&'a str, usize>,
     /// The body its parts make, if it has at least half of one. A creature with parts of its own, and
     /// a `Humanoid` that says R6 because every new one does, has none.
@@ -736,10 +837,14 @@ struct Character<'a> {
 /// The characters in the rig, its own first.
 fn characters<'a>(reader: &Reader<'a>) -> Vec<Character<'a>> {
     let list = reader.list;
-    let mut by_holder: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut humanoids: HashMap<usize, usize> = HashMap::new();
+    let mut holders = BTreeSet::from([0]);
     for i in reader.of_kind(Kind::Controller) {
-        if let (Some(holder), Some(_)) = (list[i].parent, &list[i].rig_type) {
-            by_holder.entry(holder - 1).or_insert(i);
+        if let Some(holder) = list[i].parent.map(|p| p - 1) {
+            holders.insert(holder);
+            if list[i].rig_type.is_some() {
+                humanoids.entry(holder).or_insert(i);
+            }
         }
     }
     // One pass over all parts, not one for each character.
@@ -750,19 +855,20 @@ fn characters<'a>(reader: &Reader<'a>) -> Vec<Character<'a>> {
             own.entry(list[i].name.as_str()).or_insert(i);
         }
     }
-    let described = by_holder.into_iter().map(|(holder, humanoid)| {
+    let described = holders.into_iter().map(|holder| {
         let parts = parts.remove(&holder).unwrap_or_default();
         let is_body = |body: &Body| {
             let there = body.iter().filter(|(_, _, p)| parts.contains_key(p));
             let there = there.count() + usize::from(parts.contains_key(ROOT_PART));
             there * 2 > body.len()
         };
-        let (said, other): (Body, Body) = match list[humanoid].rig_type.as_deref() {
-            Some("R15") => (&R15, &R6),
+        let humanoid = humanoids.get(&holder).copied();
+        let (said, other): (Body, Body) = match humanoid.map(|h| list[h].rig_type.as_deref()) {
+            Some(Some("R15")) => (&R15, &R6),
             _ => (&R6, &R15),
         };
         let body = [said, other].into_iter().find(is_body);
-        let wrong_type = !is_body(&said) && body.is_some();
+        let wrong_type = humanoid.is_some() && !is_body(&said) && body.is_some();
         Character {
             holder,
             humanoid,
@@ -997,23 +1103,29 @@ impl Checks<'_> {
             }
         }
         let tree = Tree::new(&next);
+        let direct = working.iter().map(|(n, a, b)| ((*a.min(b), *a.max(b)), *n));
+        let direct: HashMap<(usize, usize), usize> = direct.collect();
         for (weld, a, b) in against {
-            let joints = tree.joints_between(self.reader, a, b);
+            // A joint straight between the two is what the weld works against, whatever way round
+            // there is.
+            let joints = match direct.get(&(a.min(b), a.max(b))) {
+                Some(joint) => vec![*joint],
+                None => tree.joints_between(self.reader, a, b),
+            };
             self.fault(FaultKind::WeldedTogether, joints, &[weld]);
         }
     }
 
     fn names(&mut self, working: &[(usize, usize, usize)]) {
-        let list = self.reader.list;
         // A bone's name only has to be its own among the bones of the same part.
-        let mut named: BTreeMap<(Option<usize>, &str), BTreeSet<usize>> = BTreeMap::new();
+        let mut named: BTreeMap<(Option<usize>, usize), BTreeSet<usize>> = BTreeMap::new();
         for (_, _, child) in working {
-            let name = list[*child].name.as_str();
+            let name = self.reader.name[*child];
             named.entry((None, name)).or_default().insert(*child);
         }
         for bone in self.edges.iter().filter(|e| e.is_bone).map(|e| e.joint) {
             let part = self.reader.part_above[bone].unwrap_or(0);
-            let name = list[bone].name.as_str();
+            let name = self.reader.name[bone];
             named.entry((Some(part), name)).or_default().insert(bone);
         }
         let mut moving: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -1042,12 +1154,14 @@ impl Checks<'_> {
             let Some(character) = of(*child).filter(|c| of(*parent) == Some(*c)) else {
                 continue;
             };
+            let Some(character) = by_holder.get(&character) else {
+                continue;
+            };
             let (from, to) = (list[*parent].name.as_str(), list[*child].name.as_str());
-            if to == ROOT_PART {
+            if to == ROOT_PART && (character.humanoid.is_some() || character.body.is_some()) {
                 wrong.push((FaultKind::RootHasParent, *n, vec![*child]));
                 continue;
             }
-            let character = by_holder[&character];
             let Some(body) = character.body else {
                 continue;
             };
@@ -1070,36 +1184,108 @@ impl Checks<'_> {
         }
         self.missing_joints(characters);
         for character in characters.iter().filter(|c| c.wrong_type) {
-            let humanoid = [character.humanoid];
-            self.fault(FaultKind::WrongRigType, Vec::new(), &humanoid);
+            let humanoid = character.humanoid.as_slice();
+            self.fault(FaultKind::WrongRigType, Vec::new(), humanoid);
         }
     }
 
-    /// Names body parts that belong together and have no joint between them, whatever else holds them.
-    /// One whose joint is there with a fault of its own is named by that.
+    /// Names body parts that belong together and that no joint moves against each other, whatever else
+    /// holds them. The joint may also be on the way through parts that aren't of the standard body, such
+    /// as a neck piece. One that is there but turned off, or lacks a side, has a fault of its own.
     fn missing_joints(&mut self, characters: &[Character<'_>]) {
-        let list = self.reader.list;
-        let (mut joined, mut faulty) = (HashSet::new(), HashSet::new());
-        // By name, so that a joint to one of two parts with the same name counts.
-        let named = |i: usize| (self.reader.character[i], list[i].name.as_str());
-        for edge in self.edges.iter().filter(|e| !e.is_bone) {
-            if let Some((a, b)) = edge.sides() {
-                joined.extend([(named(a), named(b)), (named(b), named(a))]);
+        let (list, reader) = (self.reader.list, self.reader);
+        // For each part of a standard body, the first of its character with that name: a joint to
+        // either of two counts.
+        let mut standard: Vec<Option<usize>> = vec![None; list.len()];
+        let by_holder: HashMap<usize, &Character<'_>> =
+            characters.iter().map(|c| (c.holder, c)).collect();
+        for i in reader.of_kind(Kind::Part).filter(|i| !reader.worn[*i]) {
+            let character = reader.character[i].and_then(|c| by_holder.get(&c));
+            let Some((character, body)) = character.and_then(|c| Some((c, c.body?))) else {
+                continue;
+            };
+            let name = list[i].name.as_str();
+            if name == ROOT_PART || body.iter().any(|(_, _, part)| *part == name) {
+                standard[i] = character.parts.get(name).copied();
             }
         }
-        for n in self.faults.iter().flat_map(|fault| &fault.joints) {
-            faulty.insert(named(self.edges[*n].joint));
+
+        // Each hold between two parts of one character, and whether it is a joint.
+        let joints = self.edges.iter().filter(|e| !e.is_bone);
+        let joints = joints.filter_map(|e| e.sides()).map(|(a, b)| (a, b, true));
+        let welds = reader.of_kind(Kind::Link).map(|i| &list[i]);
+        let welds = welds.filter(|link| link.rigid && link.enabled);
+        let welds = welds.filter_map(|link| Some((link.part1? - 1, link.part2? - 1, false)));
+        let holds: Vec<(usize, usize, bool)> = joints
+            .chain(welds)
+            .filter(|(a, b, _)| {
+                reader.character[*a].is_some() && reader.character[*a] == reader.character[*b]
+            })
+            .collect();
+        let mut direct = HashSet::new();
+        // The other parts, grouped by all that holds them, and by welds alone.
+        let (mut moving, mut stuck) = (Groups::new(list.len()), Groups::new(list.len()));
+        for (a, b, is_joint) in &holds {
+            match (standard[*a], standard[*b]) {
+                (Some(a), Some(b)) if *is_joint => {
+                    direct.insert((a.min(b), a.max(b)));
+                }
+                (None, None) => {
+                    moving.join(*a, *b);
+                    if !is_joint {
+                        stuck.join(*a, *b);
+                    }
+                }
+                _ => {}
+            }
         }
+        // The groups each standard part is held to.
+        let mut to_moving: HashMap<usize, HashSet<usize>> = HashMap::new();
+        let mut to_stuck: HashMap<usize, HashSet<usize>> = HashMap::new();
+        for (a, b, is_joint) in &holds {
+            let (part, other) = match (standard[*a], standard[*b]) {
+                (Some(part), None) => (part, *b),
+                (None, Some(part)) => (part, *a),
+                _ => continue,
+            };
+            to_moving.entry(part).or_default().insert(moving.of(other));
+            if !is_joint {
+                to_stuck.entry(part).or_default().insert(stuck.of(other));
+            }
+        }
+        let share = |held: &HashMap<usize, HashSet<usize>>, a: usize, b: usize| {
+            let both = held.get(&a).zip(held.get(&b));
+            both.is_some_and(|(a, b)| !a.is_disjoint(b))
+        };
+
+        // Joints that lack a side, or have the same one twice, by character and name: what they do hold.
+        let mut broken: HashMap<(usize, &str), Vec<Vec<usize>>> = HashMap::new();
+        for edge in self.edges {
+            if let (Some(character), None, false) =
+                (reader.character[edge.joint], edge.sides(), edge.is_bone)
+            {
+                let sides = [edge.parent, edge.child].into_iter().flatten();
+                let sides = sides.map(|i| standard[i].unwrap_or(i)).collect();
+                let name = list[edge.joint].name.as_str();
+                broken.entry((character, name)).or_default().push(sides);
+            }
+        }
+
         let mut missing = Vec::new();
         for character in characters {
             for (joint, parent, child) in character.body.into_iter().flatten() {
                 let parts = character.parts.get(parent).zip(character.parts.get(child));
-                let Some((parent, child)) = parts else {
+                let Some((a, b)) = parts.map(|(a, b)| (*a, *b)) else {
                     continue;
                 };
-                let is_joined = joined.contains(&(named(*parent), named(*child)));
-                if !is_joined && !faulty.contains(&(Some(character.holder), *joint)) {
-                    missing.push([*parent, *child]);
+                let is_joined = direct.contains(&(a.min(b), a.max(b)))
+                    || (share(&to_moving, a, b) && !share(&to_stuck, a, b));
+                let mut named = broken
+                    .get(&(character.holder, *joint))
+                    .into_iter()
+                    .flatten();
+                if !is_joined && !named.any(|sides| sides.iter().all(|i| [a, b].contains(i))) {
+                    missing.push([a, b]);
                 }
             }
         }

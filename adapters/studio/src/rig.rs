@@ -51,7 +51,8 @@ const STEP_SECONDS: u64 = 20;
 pub struct RigRequest {
     /// The Studio to read, from `studio.probe`. Never chosen for the agent.
     pub studio_id: String,
-    /// The rig's dot path, such as `Workspace.Dragon`: the model that holds all of it.
+    /// The rig's dot path, such as `Workspace.Dragon`: the model that holds all of it. It is read in
+    /// the place as it is edited, also during a playtest.
     pub path: String,
 }
 

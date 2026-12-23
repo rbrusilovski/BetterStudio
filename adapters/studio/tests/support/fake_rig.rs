@@ -7,6 +7,8 @@
 //! template failed halfway), `garbled` (a list whose numbers lead nowhere) and `huge` (as many joints
 //! as fit, each welded too).
 
+use std::collections::BTreeSet;
+
 use serde_json::{Value, json};
 
 use super::Fake;
@@ -44,6 +46,16 @@ const READINGS: [&str; 20] = [
     reading!("machine"),
 ];
 
+/// The settings a template reads: each word after `params.`, comments aside.
+fn settings_read(code: &str) -> BTreeSet<&str> {
+    let lines = code
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("--"));
+    let reads = lines.flat_map(|line| line.split("params.").skip(1));
+    let word = |c: char| c != '_' && !c.is_ascii_alphanumeric();
+    reads.filter_map(|rest| rest.split(word).next()).collect()
+}
+
 /// A chain of 6,600 parts, each joined and welded to the next.
 fn huge() -> Value {
     let most = 6_600;
@@ -72,6 +84,9 @@ impl Fake {
     pub fn inspect_rig(&mut self, code: &str) -> (bool, String) {
         let params = super::long_bracket_param(code).expect("the inspect_rig template's PARAMS");
         self.log("luau inspect_rig");
+        // Real Luau would fail on a setting that wasn't sent.
+        let sent: BTreeSet<&str> = params.as_object().unwrap().keys().map(|k| &**k).collect();
+        assert_eq!(sent, settings_read(code), "sent, and read by the template");
         let readings = READINGS.iter().map(|r| serde_json::from_str::<Value>(r));
         let mut readings = readings.map(|r| r.expect("a reading"));
         let mut out = readings
