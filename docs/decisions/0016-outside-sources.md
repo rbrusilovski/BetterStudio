@@ -43,15 +43,12 @@ Also **no**: the same docs on `create.roblox.com` (no open license, and Roblox's
 | 1, 2 | `Roblox/creator-docs` (`main`), `content/en-us/` | 2026-12-22 | 1: A. 2: B, `Copyright (c) 2023 Roblox Corporation` |
 | 3 | Same, `content/en-us/reference/engine/` | 2026-12-22 | A |
 | 7 | `luau-lang/site` (`master`), `src/content/docs/` | 2026-12-18 | B, `Copyright (c) 2019-2026 Roblox Corporation` and `Copyright (c) 1994–2019 Lua.org, PUC-Rio.` Add `Luau is a trademark of Roblox Corporation.` |
-| 10 | As named (`main`) | 2026-12-18 | B, `Copyright (c) 2026 Roblox Corporation` |
-| 11 | As named (`main`) | 2026-12-17 | B, `Copyright (c) 2026 nonlooped` |
-| 12 | As named (`main`) | 2026-12-02 | B, `Copyright (c) 2026 TabooHarmony` |
-| 13 | As named (`main`) | 2026-10-12 | B, `Copyright (c) 2026 RobLe3` |
+| 10 to 13 | As named (`main`) | In order: 2026-12-18, 12-17, 12-02, 10-12 | B, `Copyright (c) 2026 <name>`, in order: `Roblox Corporation`, `nonlooped`, `TabooHarmony`, `RobLe3` |
 | 14 | This repository and the evidence store | Per finding | None |
 
 A program fetches `https://codeload.github.com/<repository>/tar.gz/refs/heads/<branch>`.
 
-- **Credit A**, on each record: `Based on "<page title>" (<link to the file>) by Roblox Corporation, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changed by BetterStudio. Not endorsed by Roblox.`
+- **Credit A**, on each record, with no added terms or locks on the CC BY parts: `Based on "<page title>" (<link to the file>) by Roblox Corporation, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changed by BetterStudio. Not endorsed by Roblox.`
 - **Credit B**, in a notices file that ships with the product: the repository's link, the copyright line above, then the full MIT text from its license file.
 
 ### Rules for 2D's importer
@@ -80,6 +77,4 @@ Using the API list because everyone does, or the website because it invites AI a
 ## What it costs
 
 - **Row 3 rests on a reading.** Roblox licenses "prose" and "code samples", and the fields are neither. We say yes because Roblox says of these files that we may "use them in your own projects". Without row 3, 2D has no exact lookups.
-- We can't add terms or locks to the CC BY parts.
 - 0002 plans to use rbx-dom, whose file reader depends on the database in row 5. Settle that before adding it.
-- Revisit if a license changes.
