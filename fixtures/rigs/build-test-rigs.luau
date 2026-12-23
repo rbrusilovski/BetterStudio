@@ -1,12 +1,14 @@
--- Builds the BetterStudio test rigs, test-rigs/1 (roadmap 2A): a character, a machine, a rig for each
--- fault rig.inspect names, and something that isn't a rig. They are in Workspace.BetterStudioTestRigs.
+-- Builds the BetterStudio test rigs, test-rigs/2 (roadmap 2A): a character, a machine, a rig for each
+-- fault rig.inspect names but one, and something that isn't a rig. They are in
+-- Workspace.BetterStudioTestRigs. The one without a rig is bone_misplaced: Studio refuses to put a bone
+-- anywhere but in a part or another bone (test-rigs/1 stopped at that).
 --
 -- Run it once in a copy of the fixture place or in a new place, never in a real game: pasted into the
 -- Command Bar, or through Studio's MCP server (execute_luau with datamodel "Edit"). What rig.inspect
 -- must say of each rig is in the *.expected.json files beside this one: change them together, with a
 -- new VERSION.
 
-local VERSION = "test-rigs/1"
+local VERSION = "test-rigs/2"
 local Workspace = game:GetService("Workspace")
 
 if Workspace:FindFirstChild("BetterStudioTestRigs") then
@@ -129,7 +131,7 @@ make("Animator", "Animator", make("AnimationController", "AnimationController", 
 local crate = make("Model", "Crate", all)
 weld("Weld", part(crate, "Box", 14, 1, 0), part(crate, "Lid", 14, 2, 0))
 
--- One rig for each fault: an anchored base, an arm and a hand, with that one thing done to it.
+-- One rig for each of those faults: an anchored base, an arm and a hand, with that one thing done to it.
 local broken = make("Folder", "Broken", all)
 local at = 20
 
@@ -183,9 +185,6 @@ hand.Name = "Arm"
 
 _, _, _, hand = arm("not_connected")
 hand.Wrist:Destroy()
-
-_, _, _, hand = arm("bone_misplaced")
-make("Bone", "Finger", make("Folder", "Bones", hand))
 
 local wrong = character("wrong_parts", broken, at + 6)
 wrong.LeftLowerArm.LeftElbow.Part1 = wrong.RightLowerArm
