@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 
-use serde::de::{IgnoredAny, SeqAccess, Visitor};
+use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use crate::error::{ReadError, broken, quoted};
-use crate::model::{ItemKind, LeftOut};
+use crate::model::{Item, ItemKind, LeftOutList};
 
 const MAGIC: &[u8] = b"glTF";
 const JSON_CHUNK: u32 = 0x4E4F_534A;
@@ -63,6 +63,9 @@ pub(crate) struct Gltf {
     pub buffer_views: Capped<BufferView>,
     #[serde(default)]
     pub buffers: Capped<Buffer>,
+    #[serde(default)]
+    pub extensions: Extensions,
+    pub extras: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -71,10 +74,15 @@ pub(crate) struct Asset {
     pub version: String,
     pub min_version: Option<String>,
     pub generator: Option<String>,
+    pub extras: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct Scene {
+    pub name: Option<String>,
+    #[serde(default)]
+    pub extensions: Extensions,
+    pub extras: Option<IgnoredAny>,
     #[serde(default)]
     pub nodes: Vec<usize>,
 }
@@ -107,7 +115,8 @@ pub(crate) struct Mesh {
     pub primitives: Vec<Primitive>,
     #[serde(default)]
     pub extensions: Extensions,
-    pub extras: Option<IgnoredAny>,
+    #[serde(default)]
+    pub extras: MeshExtras,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +129,7 @@ pub(crate) struct Primitive {
     pub targets: Vec<IgnoredAny>,
     #[serde(default)]
     pub extensions: Extensions,
+    pub extras: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -149,6 +159,9 @@ pub(crate) struct Pbr {
     pub roughness_factor: Option<f64>,
     pub base_color_texture: Option<TextureUse>,
     pub metallic_roughness_texture: Option<TextureUse>,
+    #[serde(default)]
+    pub extensions: Extensions,
+    pub extras: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -156,7 +169,7 @@ pub(crate) struct Pbr {
 pub(crate) struct TextureUse {
     pub index: usize,
     #[serde(default)]
-    pub tex_coord: u32,
+    pub tex_coord: i64, // Blender writes -1 for a mesh with no UV map.
     pub scale: Option<f64>,
     #[serde(default)]
     pub extensions: Extensions,
@@ -166,6 +179,8 @@ pub(crate) struct TextureUse {
 pub(crate) struct Texture {
     pub source: Option<usize>,
     pub sampler: Option<usize>,
+    #[serde(default)]
+    pub extensions: Extensions,
 }
 
 #[derive(Deserialize)]
@@ -173,6 +188,7 @@ pub(crate) struct Texture {
 pub(crate) struct Sampler {
     pub wrap_s: Option<u32>,
     pub wrap_t: Option<u32>,
+    pub mag_filter: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -213,6 +229,67 @@ pub(crate) struct BufferView {
 pub(crate) struct Buffer {
     pub byte_length: u64,
     pub uri: Option<IgnoredAny>,
+}
+
+/// Whether a mesh has custom properties, apart from the names of its shape keys: Blender stores
+/// those the same way.
+#[derive(Default)]
+pub(crate) struct MeshExtras {
+    pub custom: bool,
+}
+
+impl<'de> Deserialize<'de> for MeshExtras {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Keys;
+
+        impl<'de> Visitor<'de> for Keys {
+            type Value = MeshExtras;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("custom properties")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<MeshExtras, A::Error> {
+                let mut custom = false;
+                while let Some((key, IgnoredAny)) = map.next_entry::<String, IgnoredAny>()? {
+                    custom |= key != "targetNames";
+                }
+                Ok(MeshExtras { custom })
+            }
+
+            // The format allows any JSON here, though it recommends an object.
+            fn visit_seq<A: SeqAccess<'de>>(self, items: A) -> Result<MeshExtras, A::Error> {
+                IgnoredAny.visit_seq(items)?;
+                Ok(MeshExtras { custom: true })
+            }
+
+            fn visit_unit<E>(self) -> Result<MeshExtras, E> {
+                Ok(MeshExtras { custom: false })
+            }
+
+            fn visit_bool<E>(self, _: bool) -> Result<MeshExtras, E> {
+                Ok(MeshExtras { custom: true })
+            }
+
+            fn visit_i64<E>(self, _: i64) -> Result<MeshExtras, E> {
+                Ok(MeshExtras { custom: true })
+            }
+
+            fn visit_u64<E>(self, _: u64) -> Result<MeshExtras, E> {
+                Ok(MeshExtras { custom: true })
+            }
+
+            fn visit_f64<E>(self, _: f64) -> Result<MeshExtras, E> {
+                Ok(MeshExtras { custom: true })
+            }
+
+            fn visit_str<E>(self, _: &str) -> Result<MeshExtras, E> {
+                Ok(MeshExtras { custom: true })
+            }
+        }
+
+        from.deserialize_any(Keys)
+    }
 }
 
 /// A list that refuses to grow past [`MAX_LIST`], so a small file can't fill the memory.
@@ -319,7 +396,8 @@ fn check_names(file: &Gltf) -> Result<(), ReadError> {
         .chain(file.meshes.iter().map(|m| &m.name))
         .chain(file.materials.iter().map(|m| &m.name))
         .chain(file.images.iter().map(|i| &i.name))
-        .chain(file.animations.iter().map(|a| &a.name));
+        .chain(file.animations.iter().map(|a| &a.name))
+        .chain(file.scenes.iter().map(|s| &s.name));
     match names.flatten().find(|name| name.len() > MAX_NAME_BYTES) {
         Some(name) => Err(ReadError::TooMuch(format!(
             "the name {} is over {MAX_NAME_BYTES} bytes long",
@@ -385,20 +463,42 @@ pub(crate) fn name_of(name: Option<&String>, kind: &str, index: usize) -> String
 
 /// Lists extensions and custom properties, which this reader knows only by name.
 pub(crate) fn list_extras(
-    kind: ItemKind,
-    name: &str,
+    item: Item<'_>,
     extensions: &Extensions,
     custom_properties: bool,
-    left_out: &mut Vec<LeftOut>,
+    left_out: &mut LeftOutList,
 ) {
     for extension in extensions.keys() {
         let what = match extension.as_str() {
             "KHR_lights_punctual" => "its light".to_owned(),
             other => format!("what the extension {} adds", quoted(other)),
         };
-        left_out.push(LeftOut::not_carried(kind, name, what));
+        left_out.not_carried(item, what);
     }
     if custom_properties {
-        left_out.push(LeftOut::not_carried(kind, name, "its custom properties"));
+        left_out.not_carried(item, "its custom properties");
+    }
+}
+
+/// Lists what belongs to the file or to the scenes themselves.
+pub(crate) fn list_file_extras(file: &Gltf, left_out: &mut LeftOutList) {
+    let mut extensions = file.extensions.clone();
+    // The lights themselves. Each is listed with the object that holds it.
+    extensions.remove("KHR_lights_punctual");
+    let custom = file.extras.is_some() || file.asset.extras.is_some();
+    let item = Item {
+        kind: ItemKind::File,
+        index: 0,
+        name: "",
+    };
+    list_extras(item, &extensions, custom, left_out);
+    for (index, scene) in file.scenes.iter().enumerate() {
+        let name = name_of(scene.name.as_ref(), "scene", index);
+        let item = Item {
+            kind: ItemKind::Scene,
+            index,
+            name: &name,
+        };
+        list_extras(item, &scene.extensions, scene.extras.is_some(), left_out);
     }
 }

@@ -1,6 +1,6 @@
 """Export the .glb fixtures and write down what each one must contain (roadmap 2E).
 
-The three Blender fixtures are opened from ../blender and exported as they are; awkward_prop is built here. Each
+The three Blender fixtures are opened from ../blender and exported as they are; the others are built here. Each
 <fixture>.expected.json is worked out from the Blender scene, never from the exported file, so a reader checked against
 it is checked against Blender. See README.md.
 
@@ -35,6 +35,13 @@ NOT_CARRIED = {
         ("mesh", "Lid mesh"),
         ("object", "Kamera"),
         ("object", "Lámpara"),
+    ],
+    "rigged_prop": [
+        ("material", "Pixels without UVs"),
+        ("mesh", "Moved box mesh"),
+        ("mesh", "Scaled box mesh"),
+        ("object", "Moved box"),
+        ("object", "Scaled box"),
     ],
 }
 
@@ -135,6 +142,44 @@ def build_awkward_prop(folder):
     add("Lámpara", bpy.data.lights.new("Lámpara", "POINT"), location=(0, 0, 5))
 
 
+# ---- rigged_prop: boxes on a moved and on a scaled rig, and pixelated textures with and without a UV map
+
+def pixelated(name, image_name, folder):
+    mat, tree, bsdf = material(name)
+    texture = tree.nodes.new("ShaderNodeTexImage")
+    texture.image = image(image_name, 4, (0.2, 0.4, 0.6), folder)
+    texture.interpolation = "Closest"
+    tree.links.new(texture.outputs["Color"], bsdf.inputs["Base Color"])
+    return mat
+
+
+def add_rig(name, location, scale):
+    rig = add(name, bpy.data.armatures.new(name + " bones"), location=location, scale=scale)
+    bpy.context.view_layer.objects.active = rig
+    bpy.ops.object.mode_set(mode="EDIT")
+    bone = rig.data.edit_bones.new(name + " bone")
+    bone.head, bone.tail = (0, 0, 0), (0, 0, 1)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    return rig
+
+
+def build_rigged_prop(folder):
+    for name, location, scale in (("Moved", (5, 0, 0), (1, 1, 1)), ("Scaled", (0, 5, 0), (2, 2, 2))):
+        rig = add_rig(name + " rig", location, scale)
+        skinned = add(name + " box", box(name + " box mesh", (0, 0, 0), (1, 1, 1), []), rig)
+        skinned.vertex_groups.new(name=name + " rig bone").add(range(8), 1.0, "REPLACE")
+        skinned.modifiers.new("Rig", "ARMATURE").object = rig
+    plain = box("Pixel box", (0, 0, 0), (1, 1, 1), ["UVMap"])
+    plain.materials.append(pixelated("Pixels", "pixels", folder))
+    add("Pixel box", plain)
+    bare = box("Bare box", (0, 0, 0), (1, 1, 1), [])
+    bare.materials.append(pixelated("Pixels without UVs", "unplaced pixels", folder))
+    add("Bare box", bare, location=(0, 0, 2))
+
+
+BUILT_HERE = {"awkward_prop": build_awkward_prop, "rigged_prop": build_rigged_prop}
+
+
 # ---- what the exported file must contain, from the Blender scene
 
 def r(x):
@@ -191,17 +236,19 @@ def linked_image(socket):
     return None
 
 
-def describe_material(mat):
+def describe_material(mat, has_uvs):
     bsdf = next(n for n in mat.node_tree.nodes if n.bl_idname == "ShaderNodeBsdfPrincipled")
     colour, metal, rough = (bsdf.inputs[n] for n in ("Base Color", "Metallic", "Roughness"))
     images = {"color": linked_image(colour), "metallic_roughness": linked_image(rough), "normal": linked_image(bsdf.inputs["Normal"])}
+    closest = any(n.bl_idname == "ShaderNodeTexImage" and n.interpolation == "Closest" for n in mat.node_tree.nodes)
     return {
+        "pixelated": closest and has_uvs,
         # A linked input leaves glTF's factor at 1. That covers the procedural wood too: its colour can't be exported.
         "color": [1.0] * 4 if colour.is_linked else [r(v) for v in colour.default_value],
         "metallic": 1.0 if metal.is_linked else r(metal.default_value),
         "roughness": 1.0 if rough.is_linked else r(rough.default_value),
         "double_sided": not mat.use_backface_culling,
-        "images": {use: img.name if img else None for use, img in images.items()},
+        "images": {use: img.name if img and has_uvs else None for use, img in images.items()},
     }, [img for img in images.values() if img]
 
 
@@ -212,18 +259,29 @@ def describe(fixture):
         # Cameras and lights look along their own -Z in Blender and in glTF, so their own axes stay as they are.
         own_axes = Matrix() if obj.type in ("CAMERA", "LIGHT") else TO_GLTF.inverted()
         world = TO_GLTF @ obj.matrix_world @ own_axes
+        rigged = any(m.type == "ARMATURE" for m in obj.modifiers)
         entry = {
             "parent": obj.parent.name if obj.parent else None,
             "position": [r(v) for v in world.translation],
             "world": [[r(v) for v in row] for row in world],
             "mesh": None,
         }
+        if obj.type == "ARMATURE":  # Each bone is an object in the file, with its own axes as Blender has them
+            for bone in obj.data.bones:
+                at = TO_GLTF @ obj.matrix_world @ bone.matrix_local
+                objects[bone.name] = {"parent": obj.name, "position": [r(v) for v in at.translation],
+                                      "world": [[r(v) for v in row] for row in at], "mesh": None}
         if obj.type == "MESH":
-            entry["mesh"] = obj.data.name
-            entry["bounds"] = bounds(point(obj.matrix_world @ v.co) for v in obj.data.vertices)
-            meshes.setdefault(obj.data.name, describe_mesh(obj.data, obj.data.materials))
+            if not rigged:  # A mesh on bones isn't placed by its object, so the reader gives that object none
+                entry["mesh"] = obj.data.name
+                entry["bounds"] = bounds(point(obj.matrix_world @ v.co) for v in obj.data.vertices)
+            shape = obj.data
+            if rigged:  # The exporter writes such a mesh where it is in the scene
+                shape = shape.copy()
+                shape.transform(obj.matrix_world)
+            meshes.setdefault(obj.data.name, describe_mesh(shape, obj.data.materials))
             for mat in obj.data.materials:
-                materials[mat.name], used = describe_material(mat)
+                materials[mat.name], used = describe_material(mat, bool(obj.data.uv_layers))
                 images.update({img.name: {"size": list(img.size)} for img in used})
         objects[obj.name] = entry
     return {
@@ -245,9 +303,9 @@ def main():
     os.makedirs(out, exist_ok=True)
     for fixture in NOT_CARRIED:
         with tempfile.TemporaryDirectory() as folder:
-            if fixture == "awkward_prop":
+            if fixture in BUILT_HERE:
                 bpy.ops.wm.read_factory_settings(use_empty=True)
-                build_awkward_prop(folder)
+                BUILT_HERE[fixture](folder)
             else:
                 bpy.ops.wm.open_mainfile(filepath=os.path.join(BLENDER_FIXTURES, fixture + ".blend"), load_ui=False)
             expected = describe(fixture)

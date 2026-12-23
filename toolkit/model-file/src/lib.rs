@@ -32,6 +32,7 @@ use std::io::Read;
 use std::path::Path;
 
 use betterstudio_protocol::digest::sha256_hex;
+use model::LeftOutList;
 
 pub use error::{OversizedMesh, ReadError};
 pub use model::{
@@ -47,6 +48,8 @@ pub const MAX_MESH_TRIANGLES: usize = 20_000;
 pub const MAX_IMAGE_SIDE: u32 = 1024;
 /// The longest side a part can have in Studio, in studs.
 pub const MAX_PART_SIDE: f64 = 2048.0;
+/// The shortest side a part can have in Studio, in studs.
+pub const MIN_PART_SIDE: f64 = 0.001;
 /// The longest name Studio gives an instance, in characters.
 pub const MAX_NAME_LENGTH: usize = 100;
 /// The largest file this reader opens, in bytes. Our own limit, not Studio's.
@@ -86,7 +89,8 @@ pub fn read_bytes(bytes: &[u8]) -> Result<ModelFile, ReadError> {
         return Err(ReadError::FileTooBig);
     }
     let (file, data) = gltf::open(bytes)?;
-    let mut left_out = Vec::new();
+    let mut left_out = LeftOutList::default();
+    gltf::list_file_extras(&file, &mut left_out);
     // The size check comes first, before any geometry is read.
     geometry::check_sizes(&file, data)?;
     let (images, image_places) = image::read_all(&file, data, &mut left_out)?;
@@ -96,11 +100,11 @@ pub fn read_bytes(bytes: &[u8]) -> Result<ModelFile, ReadError> {
     Ok(ModelFile {
         sha256: sha256_hex(bytes),
         bytes: bytes.len() as u64,
-        made_with: file.asset.generator,
+        made_with: (file.asset.generator).map(|g| g.chars().take(200).collect()),
         objects,
         meshes,
         materials,
         images,
-        left_out,
+        left_out: left_out.finish()?,
     })
 }

@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::buffer::Numbers;
-use crate::error::{OversizedMesh, ReadError, broken, quoted};
+use crate::error::{OversizedMesh, ReadError, broken, quoted, unsupported};
 use crate::gltf::{self, Gltf, Primitive, list_extras, name_of};
-use crate::model::{Bounds, ItemKind, LeftOut, Mesh, Piece};
+use crate::model::{Bounds, Item, ItemKind, LeftOutList, Mesh, Piece};
 use crate::{MAX_MESH_TRIANGLES, MAX_MESH_VERTICES};
 
 /// The most triangles in all meshes together. Many meshes can share the same bytes, so the size of
@@ -69,7 +69,7 @@ fn open_positions<'a>(
     label: &str,
 ) -> Result<(usize, Numbers<'a>), ReadError> {
     let Some(&index) = primitive.attributes.get("POSITION") else {
-        return broken(format!("{label} has a part with no positions"));
+        return unsupported(format!("{label} has a part with no positions"));
     };
     let what = format!("the positions of {label}");
     let positions = Numbers::open(file, data, index, &what)?;
@@ -136,7 +136,7 @@ pub(crate) fn check_sizes(file: &Gltf, data: &[u8]) -> Result<(), ReadError> {
 pub(crate) fn read_all(
     file: &Gltf,
     data: &[u8],
-    left_out: &mut Vec<LeftOut>,
+    left_out: &mut LeftOutList,
 ) -> Result<Vec<Mesh>, ReadError> {
     let meshes = file.meshes.iter().enumerate();
     meshes
@@ -149,7 +149,7 @@ fn read(
     data: &[u8],
     index: usize,
     mesh: &gltf::Mesh,
-    left_out: &mut Vec<LeftOut>,
+    left_out: &mut LeftOutList,
 ) -> Result<Mesh, ReadError> {
     let name = name_of(mesh.name.as_ref(), "mesh", index);
     let label = label(mesh, index);
@@ -158,8 +158,10 @@ fn read(
     let mut extensions = mesh.extensions.clone();
     // Per list of positions: how many it has, and which of them a triangle uses.
     let mut used: BTreeMap<usize, (usize, BTreeSet<u32>)> = BTreeMap::new();
+    let mut custom = mesh.extras.custom;
     for primitive in &mesh.primitives {
         extensions.extend(primitive.extensions.clone());
+        custom |= primitive.extras.is_some();
         if POINTS_AND_LINES.contains(&mode(primitive)) {
             not_carried.insert("its loose points or lines".to_owned());
             continue;
@@ -178,6 +180,20 @@ fn read(
                 not_carried.insert(describe_attribute(attribute));
             }
         }
+        // Many parts can add to this before any of it is counted.
+        if not_carried.len() + extensions.len() > LeftOutList::MAX {
+            return Err(LeftOutList::too_long());
+        }
+        if let Some(material) = primitive.material
+            && !primitive.attributes.contains_key("TEXCOORD_0")
+            && has_usable_image(&file.materials[material])
+        {
+            let material = name_of(file.materials[material].name.as_ref(), "material", material);
+            not_carried.insert(format!(
+                "the images of its material {}, because it has no UV map to place them",
+                quoted(&material)
+            ));
+        }
         let (list, piece, old) = read_piece(file, data, primitive, &label)?;
         let (_, seen) = used
             .entry(list.0)
@@ -190,13 +206,15 @@ fn read(
     if unused > 0 {
         not_carried.insert(format!("{unused} vertices that no triangle uses"));
     }
+    let item = Item {
+        kind: ItemKind::Mesh,
+        index,
+        name: &name,
+    };
     for detail in not_carried {
-        left_out.push(LeftOut::not_carried(ItemKind::Mesh, &name, detail));
+        left_out.not_carried(item, detail);
     }
-    // Blender stores the names of shape keys as custom properties; those are listed already.
-    let has_targets = mesh.primitives.iter().any(|p| !p.targets.is_empty());
-    let custom = mesh.extras.is_some() && !has_targets;
-    list_extras(ItemKind::Mesh, &name, &extensions, custom, left_out);
+    list_extras(item, &extensions, custom, left_out);
 
     let points = pieces.iter().flat_map(|p: &Piece| &p.positions);
     Ok(Mesh {
@@ -206,6 +224,17 @@ fn read(
         name,
         pieces,
     })
+}
+
+/// Whether a material has an image that would go by the mesh's first UV map.
+fn has_usable_image(material: &gltf::Material) -> bool {
+    let pbr = &material.pbr_metallic_roughness;
+    let maps = [
+        &pbr.base_color_texture,
+        &pbr.metallic_roughness_texture,
+        &material.normal_texture,
+    ];
+    maps.into_iter().flatten().any(|map| map.tex_coord == 0)
 }
 
 fn describe_attribute(attribute: &str) -> String {

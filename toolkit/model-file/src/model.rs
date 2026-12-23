@@ -1,6 +1,10 @@
 //! What a model file holds, as plain data.
 
+use std::sync::Arc;
+
 use serde::Serialize;
+
+use crate::error::ReadError;
 
 /// A 4 by 4 matrix, row by row: a point is a column, and the last column holds the position.
 pub type Matrix = [[f64; 4]; 4];
@@ -14,7 +18,7 @@ pub struct ModelFile {
     pub sha256: String,
     /// How many bytes that was.
     pub bytes: u64,
-    /// The program that wrote the file, as the file claims.
+    /// The program that wrote the file, as the file claims. Cut after 200 characters.
     pub made_with: Option<String>,
     /// The objects of the scene the file shows. A parent always comes before its children.
     pub objects: Vec<Object>,
@@ -33,9 +37,12 @@ pub struct ModelFile {
 pub struct Object {
     /// Its name in the file, or `Unnamed object 3` (counted from 0) when it has none.
     pub name: String,
+    /// Its number in the file, which is what [`LeftOut::index`] gives.
+    pub index: usize,
     /// Its parent, in [`ModelFile::objects`].
     pub parent: Option<usize>,
-    /// Its mesh, in [`ModelFile::meshes`].
+    /// Its mesh, in [`ModelFile::meshes`]. None for a mesh on bones, which its object doesn't
+    /// place; that is listed in [`ModelFile::left_out`].
     pub mesh: Option<usize>,
     /// Where it sits relative to its parent.
     pub local: Matrix,
@@ -120,6 +127,8 @@ pub struct Material {
     pub metallic_roughness_image: Option<usize>,
     /// Normal map (green points up), in [`ModelFile::images`].
     pub normal_image: Option<usize>,
+    /// Whether its images keep hard pixel edges when shown large, instead of being smoothed.
+    pub pixelated: bool,
     /// What the alpha does.
     pub alpha: Alpha,
     /// Whether the back of each triangle shows too.
@@ -138,9 +147,12 @@ pub enum Alpha {
     Blended,
 }
 
-/// An image, still in its own file format. Its header and structure were checked, its pixels not.
+/// An image, still in its own file format. Its header and structure were checked, its pixels not,
+/// so a picture that reads here can still fail to decode.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Image {
+    /// Its number in the file, which is what [`LeftOut::index`] gives.
+    pub index: usize,
     /// Its name in the file, or `Unnamed image 3`.
     pub name: String,
     /// The format its bytes are in, whatever the file claims.
@@ -151,7 +163,7 @@ pub struct Image {
     pub height: u32,
     /// The PNG or JPEG file.
     #[serde(skip)]
-    pub data: Vec<u8>,
+    pub data: Arc<[u8]>,
 }
 
 /// The image formats glTF allows.
@@ -169,7 +181,11 @@ pub enum ImageFormat {
 pub struct LeftOut {
     /// What kind of thing it is, or belongs to.
     pub kind: ItemKind,
-    /// That thing's name, exactly as the file has it.
+    /// Its number among the file's things of that kind, from 0, because names can repeat. For a
+    /// mesh or material that is also its place in the answer's list; an object or image that is in
+    /// the answer has it as its `index`.
+    pub index: usize,
+    /// Its name, as [`Object::name`] and the like give it. Empty for the file itself.
     pub name: String,
     /// Whether it is missing from the answer.
     pub why: Why,
@@ -187,6 +203,8 @@ pub enum ItemKind {
     Material,
     Image,
     Animation,
+    Scene,
+    File,
 }
 
 /// Why something is in [`ModelFile::left_out`].
@@ -199,21 +217,60 @@ pub enum Why {
     WontFit,
 }
 
-impl LeftOut {
-    pub(crate) fn not_carried(kind: ItemKind, name: &str, detail: impl Into<String>) -> Self {
-        Self::new(kind, name, Why::NotCarried, detail)
+/// The thing an entry of the list is about.
+#[derive(Clone, Copy)]
+pub(crate) struct Item<'a> {
+    pub kind: ItemKind,
+    pub index: usize,
+    pub name: &'a str,
+}
+
+/// The list while it is being made. Every entry repeats a name, so a small file could otherwise
+/// make it endless.
+#[derive(Default)]
+pub(crate) struct LeftOutList {
+    items: Vec<LeftOut>,
+    overflowed: bool,
+}
+
+impl LeftOutList {
+    /// The most entries. Far more than anyone can act on.
+    pub(crate) const MAX: usize = 10_000;
+
+    pub(crate) fn not_carried(&mut self, item: Item<'_>, detail: impl Into<String>) {
+        self.add(item, Why::NotCarried, detail);
     }
 
-    pub(crate) fn wont_fit(kind: ItemKind, name: &str, detail: impl Into<String>) -> Self {
-        Self::new(kind, name, Why::WontFit, detail)
+    pub(crate) fn wont_fit(&mut self, item: Item<'_>, detail: impl Into<String>) {
+        self.add(item, Why::WontFit, detail);
     }
 
-    fn new(kind: ItemKind, name: &str, why: Why, detail: impl Into<String>) -> Self {
-        Self {
-            kind,
-            name: name.to_owned(),
+    fn add(&mut self, item: Item<'_>, why: Why, detail: impl Into<String>) {
+        if self.items.len() == Self::MAX {
+            self.overflowed = true;
+            return;
+        }
+        self.items.push(LeftOut {
+            kind: item.kind,
+            index: item.index,
+            name: item.name.to_owned(),
             why,
             detail: detail.into(),
+        });
+    }
+
+    /// The finished list, or a refusal if it didn't hold everything.
+    pub(crate) fn finish(self) -> Result<Vec<LeftOut>, ReadError> {
+        if self.overflowed {
+            return Err(Self::too_long());
         }
+        Ok(self.items)
+    }
+
+    pub(crate) fn too_long() -> ReadError {
+        ReadError::TooMuch(format!(
+            "over {} things in it can't be carried over",
+            Self::MAX
+        ))
     }
 }

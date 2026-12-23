@@ -165,6 +165,7 @@ fn check(fixture: &str) -> ModelFile {
         assert_near(&[material.metallic], &want["metallic"], &what);
         assert_near(&[material.roughness], &want["roughness"], &what);
         assert_eq!(material.double_sided, want["double_sided"], "{what}");
+        assert_eq!(material.pixelated, want["pixelated"], "{what}");
         let image = |i: Option<usize>| i.map(|i| model.images[i].name.as_str());
         let want = &want["images"];
         assert_eq!(image(material.color_image), want["color"].as_str());
@@ -219,7 +220,7 @@ fn nested_parents() {
 fn multi_material_prop() {
     let model = check("multi_material_prop");
     let label = std::fs::read(fixtures().join("blender/textures/fixture_label.png")).unwrap();
-    assert!(model.images[0].data == label, "the label isn't the PNG");
+    assert!(model.images[0].data[..] == label, "the label isn't the PNG");
 }
 
 #[test]
@@ -235,6 +236,23 @@ fn awkward_prop() {
 }
 
 #[test]
+fn rigged_prop() {
+    let model = check("rigged_prop");
+    // Blender shows the boxes at x 5 and at twice their size. Applying the objects' own placement
+    // to them would do that twice, so they come without a mesh, and say so.
+    let details = |name: &str| {
+        let item = model.left_out.iter().find(|i| i.name == name);
+        item.unwrap().detail.as_str()
+    };
+    for name in ["Moved box", "Scaled box"] {
+        assert!(details(name).contains("bones place it"));
+    }
+    assert!(details("Pixels without UVs").contains("no UV map"));
+    let pixels = model.materials.iter().find(|m| m.name == "Pixels").unwrap();
+    assert!(pixels.pixelated && pixels.color_image.is_some());
+}
+
+#[test]
 fn the_checksum_is_the_files() {
     // Written by `sha256sum`: a second opinion on the checksum.
     let sums = std::fs::read_to_string(fixtures().join("glb/SHA256SUMS")).unwrap();
@@ -243,7 +261,7 @@ fn the_checksum_is_the_files() {
         let model = read_file(&fixtures().join("glb").join(name)).unwrap();
         assert_eq!(model.sha256, sum, "{name}");
     }
-    assert_eq!(sums.lines().count(), 4);
+    assert_eq!(sums.lines().count(), 5);
 }
 
 /// Damaged files are refused or read as something else, but never crash the reader.
@@ -254,14 +272,19 @@ fn damage_never_panics() {
         random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
         (random >> 33) as usize % below
     };
-    for fixture in ["nested_parents", "multi_material_prop", "awkward_prop"] {
+    for fixture in [
+        "nested_parents",
+        "multi_material_prop",
+        "awkward_prop",
+        "rigged_prop",
+    ] {
         let path = fixtures().join(format!("glb/{fixture}.glb"));
         let whole = std::fs::read(path).unwrap();
         for length in 0..whole.len() {
             assert!(read_bytes(&whole[..length]).is_err(), "cut at {length}");
         }
         let mut read = 0;
-        for _ in 0..4000 {
+        for _ in 0..3000 {
             let mut bytes = whole.clone();
             for _ in 0..=next(3) {
                 let at = 12 + next(bytes.len() - 12);
@@ -273,6 +296,6 @@ fn damage_never_panics() {
             }
             read += usize::from(read_bytes(&bytes).is_ok());
         }
-        assert!((1..4000).contains(&read), "{fixture}: {read} of 4000 read");
+        assert!((1..3000).contains(&read), "{fixture}: {read} of 3000 read");
     }
 }

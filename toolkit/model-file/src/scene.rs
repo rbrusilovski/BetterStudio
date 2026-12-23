@@ -2,8 +2,8 @@
 
 use crate::error::{ReadError, broken, quoted};
 use crate::gltf::{Gltf, Node, list_extras, name_of};
-use crate::model::{Bounds, ItemKind, LeftOut, Matrix, Mesh, Object};
-use crate::{MAX_NAME_LENGTH, MAX_PART_SIDE};
+use crate::model::{Bounds, Item, ItemKind, LeftOutList, Matrix, Mesh, Object};
+use crate::{MAX_NAME_LENGTH, MAX_PART_SIDE, MIN_PART_SIDE};
 
 /// The most vertices in all objects together, counting a shared mesh once per object.
 const MAX_PLACED_VERTICES: usize = 20_000_000;
@@ -18,7 +18,7 @@ const IDENTITY: Matrix = [
 pub(crate) fn read(
     file: &Gltf,
     meshes: &[Mesh],
-    left_out: &mut Vec<LeftOut>,
+    left_out: &mut LeftOutList,
 ) -> Result<Vec<Object>, ReadError> {
     let mut has_parent = vec![false; file.nodes.len()];
     for &child in file.nodes.iter().flat_map(|n| &n.children) {
@@ -55,6 +55,9 @@ pub(crate) fn read(
         let label = format!("object {}", quoted(&name));
         let mesh = match node.mesh.map(|m| meshes.get(m)) {
             Some(None) => return broken(format!("{label} uses a mesh the file doesn't have")),
+            // Bones place this mesh, and its object doesn't (glTF says to ignore it), so giving the
+            // object that mesh would put it in the wrong place.
+            Some(_) if node.skin.is_some() => None,
             Some(mesh) => mesh,
             None => None,
         };
@@ -65,7 +68,7 @@ pub(crate) fn read(
             )));
         }
         let above = parent.map_or(&IDENTITY, |p| &objects[p].world);
-        let object = place(node, name, parent, above, mesh, &label)?;
+        let object = place(node, index, name, parent, above, mesh, &label)?;
         list_losses(node, &object, left_out);
         to_do.extend(
             node.children
@@ -83,19 +86,24 @@ pub(crate) fn read(
         if !reached[index] {
             let name = name_of(node.name.as_ref(), "object", index);
             let why = "it isn't in the scene the file shows";
-            left_out.push(LeftOut::not_carried(ItemKind::Object, &name, why));
+            let kind = ItemKind::Object;
+            let name = &name;
+            left_out.not_carried(Item { kind, index, name }, why);
         }
     }
     for (index, animation) in file.animations.iter().enumerate() {
         let name = name_of(animation.name.as_ref(), "animation", index);
         let why = "animations aren't carried over";
-        left_out.push(LeftOut::not_carried(ItemKind::Animation, &name, why));
+        let kind = ItemKind::Animation;
+        let name = &name;
+        left_out.not_carried(Item { kind, index, name }, why);
     }
     Ok(objects)
 }
 
 fn place(
     node: &Node,
+    index: usize,
     name: String,
     parent: Option<usize>,
     above: &Matrix,
@@ -121,35 +129,41 @@ fn place(
     };
     Ok(Object {
         name,
+        index,
         parent,
-        mesh: node.mesh,
+        mesh: mesh.and(node.mesh),
         local,
         position: axis(&world, 3),
         size,
         bounds,
-        mirrored: determinant(&world) < 0.0,
+        mirrored: !is_flat(&world) && determinant(&world) < 0.0,
         sheared: slanted(0, 1) || slanted(0, 2) || slanted(1, 2),
         world,
     })
 }
 
-fn list_losses(node: &Node, object: &Object, left_out: &mut Vec<LeftOut>) {
+fn list_losses(node: &Node, object: &Object, left_out: &mut LeftOutList) {
     let name = &object.name;
-    let kind = ItemKind::Object;
+    let item = Item {
+        kind: ItemKind::Object,
+        index: object.index,
+        name,
+    };
     if node.camera.is_some() {
-        left_out.push(LeftOut::not_carried(kind, name, "its camera"));
+        left_out.not_carried(item, "its camera");
     }
     if node.skin.is_some() {
-        left_out.push(LeftOut::not_carried(kind, name, "its bones (skin)"));
+        let detail = "its mesh, because bones place it (a rig), and those aren't carried over";
+        left_out.not_carried(item, detail);
     }
     let custom = node.extras.is_some();
-    list_extras(kind, name, &node.extensions, custom, left_out);
+    list_extras(item, &node.extensions, custom, left_out);
 
     let length = name.chars().count();
     if length > MAX_NAME_LENGTH {
         let detail =
             format!("its name has {length} characters, and Studio takes at most {MAX_NAME_LENGTH}");
-        left_out.push(LeftOut::wont_fit(kind, name, detail));
+        left_out.wont_fit(item, detail);
     }
     let Some(size) = object.size else {
         return;
@@ -159,11 +173,16 @@ fn list_losses(node: &Node, object: &Object, left_out: &mut Vec<LeftOut>) {
         let detail = format!(
             "it is {x:.3} by {y:.3} by {z:.3} studs, and a part's side is at most {MAX_PART_SIDE}"
         );
-        left_out.push(LeftOut::wont_fit(kind, name, detail));
+        left_out.wont_fit(item, detail);
     }
-    if determinant(&object.world) == 0.0 {
+    if is_flat(&object.world) {
         let detail = "it is scaled to nothing in at least one direction";
-        left_out.push(LeftOut::wont_fit(kind, name, detail));
+        left_out.wont_fit(item, detail);
+    } else if size.iter().any(|side| *side < MIN_PART_SIDE) {
+        let detail = format!(
+            "it is thinner than a part can be, so Studio makes it {MIN_PART_SIDE} studs thick"
+        );
+        left_out.wont_fit(item, detail);
     }
 }
 
@@ -223,6 +242,13 @@ fn axis(m: &Matrix, column: usize) -> [f64; 3] {
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Whether an object's axes span no volume. Turning and scaling leave rounding errors, so nearly
+/// none counts as none.
+fn is_flat(m: &Matrix) -> bool {
+    let lengths = [0, 1, 2].map(|c| dot(axis(m, c), axis(m, c)).sqrt());
+    determinant(m).abs() <= 1e-9 * lengths.iter().product::<f64>()
 }
 
 fn determinant(m: &Matrix) -> f64 {

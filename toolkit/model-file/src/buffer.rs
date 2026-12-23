@@ -1,6 +1,6 @@
 //! Numbers in the file's binary part, with every size and offset checked before use.
 
-use crate::error::{ReadError, broken};
+use crate::error::{ReadError, broken, unsupported};
 use crate::gltf::Gltf;
 
 /// The bytes a buffer view covers.
@@ -55,7 +55,7 @@ impl<'a> Numbers<'a> {
             )));
         }
         let Some(view_index) = accessor.buffer_view else {
-            return broken(format!("{what} has no data"));
+            return unsupported(format!("{what} is left out, to be read as zeros"));
         };
         let bytes = view(file, data, view_index, what)?;
         let size = match accessor.component_type {

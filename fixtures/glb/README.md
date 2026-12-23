@@ -6,6 +6,7 @@
 |---|---|
 | `lopsided_axes`, `nested_parents`, `multi_material_prop` | The scenes in [`../blender`](../blender/README.md), exported as they are. |
 | `awkward_prop` | Names with spaces and other scripts, a mesh that three objects share, an empty, a mirrored and a slanted object, a color, normal and roughness/metalness map, and things that can't be carried over: a light, a camera, an animation, shape keys, a second UV map and glow. |
+| `rigged_prop` | Boxes on a moved and on a scaled rig, and a pixelated texture on a box with a UV map and on one without. |
 
 `not_carried` in the JSON is the one part written by hand, in `export_glb.py`. `SHA256SUMS` comes from `sha256sum`.
 

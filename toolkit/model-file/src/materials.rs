@@ -2,14 +2,15 @@
 
 use crate::error::{ReadError, broken, quoted};
 use crate::gltf::{self, Gltf, TextureUse, list_extras, name_of};
-use crate::model::{Alpha, ItemKind, LeftOut, Material};
+use crate::model::{Alpha, Item, ItemKind, LeftOutList, Material};
 
 const REPEAT: u32 = 10497;
+const NEAREST: u32 = 9728;
 
 pub(crate) fn read_all(
     file: &Gltf,
     images: &[Option<usize>],
-    left_out: &mut Vec<LeftOut>,
+    left_out: &mut LeftOutList,
 ) -> Result<Vec<Material>, ReadError> {
     let materials = file.materials.iter().enumerate();
     materials
@@ -22,7 +23,7 @@ fn read(
     images: &[Option<usize>],
     index: usize,
     material: &gltf::Material,
-    left_out: &mut Vec<LeftOut>,
+    left_out: &mut LeftOutList,
 ) -> Result<Material, ReadError> {
     let name = name_of(material.name.as_ref(), "material", index);
     let label = format!("material {}", quoted(&name));
@@ -44,9 +45,12 @@ fn read(
         }
     };
 
-    let mut lost = |detail: String| {
-        left_out.push(LeftOut::not_carried(ItemKind::Material, &name, detail));
+    let item = Item {
+        kind: ItemKind::Material,
+        index,
+        name: &name,
     };
+    let mut lost = |detail: String| left_out.not_carried(item, detail);
     let mut image = |texture: Option<&TextureUse>, map: &str| {
         find_image(file, images, texture, map, &label, &mut lost)
     };
@@ -61,6 +65,18 @@ fn read(
     {
         lost(format!("the strength of its normal map ({scale})"));
     }
+    let maps = [
+        (color_image, &pbr.base_color_texture),
+        (metallic_roughness_image, &pbr.metallic_roughness_texture),
+        (normal_image, &material.normal_texture),
+    ];
+    let mut hard_edges = (maps.iter())
+        .filter(|(image, _)| image.is_some())
+        .filter_map(|(_, map)| map.as_ref().map(|map| is_pixelated(file, map)));
+    let pixelated = hard_edges.next().unwrap_or(false);
+    if hard_edges.any(|other| other != pixelated) {
+        lost("that some of its images are pixelated and others smooth".into());
+    }
     if material.occlusion_texture.is_some() {
         lost("its ambient occlusion map".into());
     }
@@ -68,14 +84,10 @@ fn read(
     if glows || material.emissive_texture.is_some() {
         lost("its glow (emission)".into());
     }
-    let custom = material.extras.is_some();
-    list_extras(
-        ItemKind::Material,
-        &name,
-        &material.extensions,
-        custom,
-        left_out,
-    );
+    let mut extensions = material.extensions.clone();
+    extensions.extend(pbr.extensions.clone());
+    let custom = material.extras.is_some() || pbr.extras.is_some();
+    list_extras(item, &extensions, custom, left_out);
     Ok(Material {
         name,
         color,
@@ -84,9 +96,16 @@ fn read(
         color_image,
         metallic_roughness_image,
         normal_image,
+        pixelated,
         alpha,
         double_sided: material.double_sided,
     })
+}
+
+fn is_pixelated(file: &Gltf, map: &TextureUse) -> bool {
+    let sampler = file.textures.get(map.index).and_then(|t| t.sampler);
+    let sampler = sampler.and_then(|s| file.samplers.get(s));
+    sampler.is_some_and(|s| s.mag_filter == Some(NEAREST))
 }
 
 /// The image a map uses, if it can be carried over. Lists it as lost if not, along with anything
@@ -117,8 +136,18 @@ fn find_image(
         Some(Some(image)) => *image,
         None => None,
     };
+    for extension in texture.extensions.keys() {
+        let extension = quoted(extension);
+        lost(format!("what the extension {extension} adds to its {what}"));
+    }
     if image.is_none() {
         lost(format!("its {what}, because the image can't be read"));
+        return Ok(None);
+    }
+    if map.tex_coord < 0 {
+        lost(format!(
+            "its {what}, because there is no UV map to place it"
+        ));
         return Ok(None);
     }
     if map.tex_coord != 0 {

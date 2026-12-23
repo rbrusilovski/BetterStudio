@@ -36,6 +36,7 @@
     "normal": null
    },
    "metallic": 0.25,
+   "pixelated": false,
    "roughness": 0.75
   },
   "Lack – 漆": {
@@ -52,6 +53,7 @@
     "normal": "normal map"
    },
    "metallic": 1.0,
+   "pixelated": false,
    "roughness": 1.0
   }
  },

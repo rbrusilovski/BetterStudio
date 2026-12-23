@@ -56,8 +56,9 @@ impl fmt::Display for ReadError {
                     f,
                     "Studio takes at most {MAX_MESH_VERTICES} vertices and {MAX_MESH_TRIANGLES} triangles in one mesh. Over that:"
                 )?;
-                for (i, mesh) in meshes.iter().enumerate() {
-                    let end = if i + 1 == meshes.len() { "." } else { ";" };
+                let shown = meshes.len().min(MAX_SHOWN);
+                for (i, mesh) in meshes.iter().take(shown).enumerate() {
+                    let end = if i + 1 == shown { "" } else { ";" };
                     write!(
                         f,
                         " mesh {} ({} vertices, {} triangles",
@@ -66,15 +67,28 @@ impl fmt::Display for ReadError {
                         mesh.triangles
                     )?;
                     if !mesh.objects.is_empty() {
-                        let names: Vec<_> = mesh.objects.iter().map(|n| quoted(n)).collect();
+                        let names = mesh.objects.iter().take(MAX_SHOWN);
+                        let names: Vec<_> = names.map(|n| quoted(n)).collect();
                         write!(f, ", used by {}", names.join(", "))?;
+                        and_more(f, mesh.objects.len())?;
                     }
                     write!(f, "){end}")?;
                 }
-                Ok(())
+                and_more(f, meshes.len())?;
+                f.write_str(".")
             }
             Self::TooMuch(why) => write!(f, "The file holds too much: {why}."),
         }
+    }
+}
+
+/// The most names one list in a message gives.
+const MAX_SHOWN: usize = 10;
+
+fn and_more(f: &mut fmt::Formatter<'_>, all: usize) -> fmt::Result {
+    match all.checked_sub(MAX_SHOWN) {
+        None | Some(0) => Ok(()),
+        Some(more) => write!(f, " and {more} more"),
     }
 }
 
@@ -91,6 +105,10 @@ pub(crate) fn quoted(name: &str) -> String {
         ""
     };
     format!("{cut:?}{more}")
+}
+
+pub(crate) fn unsupported<T>(why: impl Into<String>) -> Result<T, ReadError> {
+    Err(ReadError::Unsupported(why.into()))
 }
 
 pub(crate) fn broken<T>(why: impl Into<String>) -> Result<T, ReadError> {

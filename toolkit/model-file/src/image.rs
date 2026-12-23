@@ -1,110 +1,174 @@
 //! Images: found, recognised and measured, but not decoded.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::Arc;
+
 use crate::MAX_IMAGE_SIDE;
 use crate::buffer::view;
 use crate::error::{ReadError, quoted};
 use crate::gltf::{Gltf, name_of};
-use crate::model::{Image, ImageFormat, ItemKind, LeftOut};
+use crate::model::{Image, ImageFormat, Item, ItemKind, LeftOutList};
 
 /// The images that could be read and, for each image of the file, its place among them.
 pub(crate) type Images = (Vec<Image>, Vec<Option<usize>>);
 
+struct Picture {
+    format: ImageFormat,
+    width: u32,
+    height: u32,
+    data: Arc<[u8]>,
+}
+
 pub(crate) fn read_all(
     file: &Gltf,
     data: &[u8],
-    left_out: &mut Vec<LeftOut>,
+    left_out: &mut LeftOutList,
 ) -> Result<Images, ReadError> {
     let mut images = Vec::new();
     let mut places = Vec::new();
+    // Images can share the same bytes, which are then checked and kept once. Bytes that only
+    // overlap are kept separately, so the size of the file alone doesn't limit the total.
+    let mut seen: HashMap<(*const u8, usize), Option<Picture>> = HashMap::new();
     let mut total = 0_usize;
     for (index, image) in file.images.iter().enumerate() {
         let name = name_of(image.name.as_ref(), "image", index);
-        let mut lost = |why: &str| {
-            left_out.push(LeftOut::not_carried(ItemKind::Image, &name, why));
-            places.push(None);
+        let item = Item {
+            kind: ItemKind::Image,
+            index,
+            name: &name,
         };
         let Some(view_index) = image.buffer_view else {
-            lost(match &image.uri {
+            let why = match &image.uri {
                 Some(uri) if uri.starts_with("data:") => {
                     "it is stored as text, which this reader doesn't take"
                 }
                 Some(_) => "it is a link to somewhere else, and links are never followed",
                 None => "it is missing from the file",
-            });
+            };
+            left_out.not_carried(item, why);
+            places.push(None);
             continue;
         };
         let bytes = view(file, data, view_index, &format!("image {}", quoted(&name)))?;
-        // Images can share the same bytes, so the size of the file alone doesn't limit this.
-        total = total.saturating_add(bytes.len());
-        if total > data.len() {
-            return Err(ReadError::TooMuch(
-                "its images are bigger together than the file".into(),
-            ));
+        let key = (bytes.as_ptr(), bytes.len());
+        if let Entry::Vacant(new) = seen.entry(key) {
+            total = total.saturating_add(bytes.len());
+            if total > data.len() {
+                return Err(ReadError::TooMuch(
+                    "its images are bigger together than the file".into(),
+                ));
+            }
+            new.insert(recognise(bytes));
         }
-        let Some((format, width, height)) = png(bytes)
-            .map(|(w, h)| (ImageFormat::Png, w, h))
-            .or_else(|| jpeg(bytes).map(|(w, h)| (ImageFormat::Jpeg, w, h)))
-        else {
-            lost("it is cut off, or not a PNG or JPEG");
+        let Some(picture) = &seen[&key] else {
+            left_out.not_carried(item, "it is damaged or cut off, or not a PNG or JPEG");
+            places.push(None);
             continue;
         };
+        let (width, height) = (picture.width, picture.height);
         if width.max(height) > MAX_IMAGE_SIDE {
-            left_out.push(LeftOut::wont_fit(
-                ItemKind::Image,
-                &name,
+            left_out.wont_fit(
+                item,
                 format!(
                     "it is {width} by {height} pixels, and Studio takes at most {MAX_IMAGE_SIDE} by {MAX_IMAGE_SIDE}"
                 ),
-            ));
+            );
         }
         places.push(Some(images.len()));
         images.push(Image {
+            index,
             name,
-            format,
+            format: picture.format,
             width,
             height,
-            data: bytes.to_vec(),
+            data: Arc::clone(&picture.data),
         });
     }
     Ok((images, places))
 }
 
-/// A PNG's width and height, if every chunk up to its last one is there.
+fn recognise(bytes: &[u8]) -> Option<Picture> {
+    let (format, (width, height)) = png(bytes)
+        .map(|size| (ImageFormat::Png, size))
+        .or_else(|| jpeg(bytes).map(|size| (ImageFormat::Jpeg, size)))?;
+    Some(Picture {
+        format,
+        width,
+        height,
+        data: bytes.into(),
+    })
+}
+
+/// A PNG's width and height, if it has picture data and every chunk is there, up to the last one
+/// and with the right checksum.
 fn png(bytes: &[u8]) -> Option<(u32, u32)> {
     let mut rest = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
     let word = |b: &[u8]| Some(u32::from_be_bytes(b.get(..4)?.try_into().ok()?));
     let mut size = None;
+    let mut has_picture = false;
     loop {
         let length = usize::try_from(word(rest)?).ok()?;
+        let end = length.checked_add(8)?;
         let kind = rest.get(4..8)?;
-        let body = rest.get(8..length.checked_add(8)?)?;
+        let body = rest.get(8..end)?;
+        if word(&rest[end..])? != crc32(&rest[4..end]) {
+            return None;
+        }
         if size.is_none() {
             if kind != b"IHDR" || length != 13 {
                 return None;
             }
             size = Some((word(body)?, word(&body[4..])?));
         }
-        rest = rest.get(length.checked_add(12)?..)?;
+        has_picture |= kind == b"IDAT" && length > 0;
         if kind == b"IEND" {
-            return size.filter(|(w, h)| *w > 0 && *h > 0);
+            return size.filter(|(w, h)| has_picture && *w > 0 && *h > 0);
         }
+        rest = &rest[end + 4..];
     }
 }
 
-/// A JPEG's width and height, if its frame header and end are there.
+/// The checksum PNG uses.
+fn crc32(bytes: &[u8]) -> u32 {
+    const TABLE: [u32; 256] = {
+        let mut table = [0; 256];
+        let mut i = 0;
+        while i < 256 {
+            let mut n = i as u32;
+            let mut bit = 0;
+            while bit < 8 {
+                n = (n >> 1) ^ (0xEDB8_8320 * (n & 1));
+                bit += 1;
+            }
+            table[i] = n;
+            i += 1;
+        }
+        table
+    };
+    !bytes.iter().fold(!0, |crc, byte| {
+        (crc >> 8) ^ TABLE[usize::from(crc as u8 ^ byte)]
+    })
+}
+
+/// A JPEG's width and height, if it runs from its frame header through picture data to its end.
 fn jpeg(bytes: &[u8]) -> Option<(u32, u32)> {
     let mut rest = bytes.strip_prefix(b"\xff\xd8")?;
-    if !bytes.windows(2).any(|pair| pair == b"\xff\xd9") {
-        return None;
-    }
+    let mut size = None;
+    let mut has_picture = false;
     loop {
         rest = rest.strip_prefix(b"\xff")?;
         let marker = *rest.first()?;
         if marker == 0xff {
             continue; // Padding between segments.
         }
+        if marker == 0xd9 {
+            return size.filter(|_| has_picture);
+        }
+        // A segment is skipped whole, so the end of a thumbnail inside one doesn't count.
         let length = usize::from(u16::from_be_bytes([*rest.get(1)?, *rest.get(2)?]));
         let body = rest.get(3..length.checked_add(1)?)?;
+        rest = &rest[length + 1..];
         match marker {
             // The frame headers. The three numbers left out in between mean other things.
             0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
@@ -112,11 +176,18 @@ fn jpeg(bytes: &[u8]) -> Option<(u32, u32)> {
                     let pair = [*body.get(at)?, *body.get(at + 1)?];
                     Some(u32::from(u16::from_be_bytes(pair))).filter(|n| *n > 0)
                 };
-                return Some((side(3)?, side(1)?));
+                size = Some((side(3)?, side(1)?));
             }
-            // The picture itself, or its end, before any frame header.
-            0xd9 | 0xda => return None,
-            _ => rest = rest.get(length + 1..)?,
+            // Picture data runs to the next marker. In it, FF 00 is a plain FF, and FF D0 to D7
+            // only divide it.
+            0xda => {
+                size?;
+                let next = (rest.windows(2))
+                    .position(|p| p[0] == 0xff && !matches!(p[1], 0 | 0xd0..=0xd7 | 0xff))?;
+                has_picture |= next > 0;
+                rest = &rest[next..];
+            }
+            _ => {}
         }
     }
 }

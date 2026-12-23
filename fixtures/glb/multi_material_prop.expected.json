@@ -24,6 +24,7 @@
     "normal": null
    },
    "metallic": 0.0,
+   "pixelated": false,
    "roughness": 0.5
   },
   "Crate_Metal": {
@@ -40,6 +41,7 @@
     "normal": null
    },
    "metallic": 1.0,
+   "pixelated": false,
    "roughness": 0.3
   },
   "Crate_Wood": {
@@ -56,6 +58,7 @@
     "normal": null
    },
    "metallic": 0.0,
+   "pixelated": false,
    "roughness": 0.8
   }
  },
