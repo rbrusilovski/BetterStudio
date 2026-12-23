@@ -329,7 +329,7 @@ impl StudioAdapter {
     }
 
     /// `studio_id` as Studio lists it, or the reason why nobody can say.
-    async fn listed(&self, studio_id: &str) -> Result<StudioInstance, OperationError> {
+    pub(crate) async fn listed(&self, studio_id: &str) -> Result<StudioInstance, OperationError> {
         let listed = self.list_instances(Some(studio_id)).await;
         if let Some(error) = listed.error {
             return Err(error);

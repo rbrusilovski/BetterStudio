@@ -49,8 +49,8 @@ const EXIT_GRACE: Duration = Duration::from_secs(1);
 /// Every operation this BetterStudio has, tools included: what the daemon runs with, and what
 /// `betterstudio skills check` compares a skill's pages with, without a daemon.
 pub fn registry() -> Registry {
-    #[cfg_attr(not(feature = "test-support"), allow(unused_mut))]
     let mut registry = Registry::builtin();
+    registry.add_tool(crate::tools::studio_capture::StudioCapture);
     #[cfg(feature = "test-support")]
     crate::tools::test_tool::add_if_asked(&mut registry);
     registry

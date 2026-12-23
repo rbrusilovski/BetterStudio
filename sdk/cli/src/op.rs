@@ -458,8 +458,9 @@ async fn run_inner(out: Output, args: RunArgs, only_tools: bool) -> Result<u8, F
     })?;
     let hint = matches!(filled, Filled::FromChoice(_))
         && raw.result.errors.first().is_some_and(studio::is_gone);
-    // `tool run` has no --write to speak of.
-    let hint_write = !only_tools;
+    // A tool never needs --write, whichever command runs it, and `tool run` has none.
+    let is_tool = descriptor.as_ref().is_some_and(|d| d.tool.is_some());
+    let hint_write = !only_tools && !is_tool;
     print_result(
         out,
         &raw,

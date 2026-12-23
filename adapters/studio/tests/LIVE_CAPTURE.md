@@ -1,0 +1,103 @@
+# Live check of `studio.capture` (roadmap 2A)
+
+What only a real Roblox Studio can show, in one sitting of about 30 minutes. Do it once on macOS and once on Windows. Nothing here has been run on a real Studio until a person sends the results back.
+
+**Only a copy of the fixture place, and nothing private on screen.** A picture shows whatever Studio's 3D view does. Keep the pictures and the evidence folder outside the repo, which is public.
+
+## Prepare
+
+1. Do steps 1 to 3 of [`LIVE.md`](LIVE.md): open one `fixture-run-*` copy, turn on Studio's MCP server and set `BETTERSTUDIO_EVIDENCE_DIR`. Put the terminal beside Studio, not over it, and leave the 3D view in front.
+2. Quit Claude Code and anything else that uses BetterStudio. On Windows a running program can't be replaced, so the order matters: first stop, then install.
+3. From the repo root, stop an older daemon and install this branch's program. If `betterstudio` isn't found, nothing is installed yet: go on.
+
+   ```sh
+   betterstudio daemon stop
+   cargo install --path sdk/cli --locked
+   ```
+
+## Part 1: the tests
+
+From the repo root, on both systems. Leave Studio alone, except where a line says `NEEDS YOU`.
+
+```sh
+cargo test -p betterstudio-adapter-studio --locked --test live_capture -- --ignored --test-threads=1 --nocapture
+cargo test -p betterstudio-core --locked --test live_capture -- --ignored --nocapture
+```
+
+| Test | You do | It passes when |
+|---|---|---|
+| `live_capture_by_hand` | What each `NEEDS YOU` line says, within 90 s | A playtest gives the player's view, and its camera comes back and follows the player again; a minimised window and a script tab in front are refused (`not_drawing`); a camera that moves gets a warning |
+| `live_capture_in_edit` | Nothing, for about a minute | Pictures from your camera and from two others, and five cancels; your camera is back each time |
+| `live_capture_after_a_kill` | Nothing, for about two minutes | The daemon is really killed while the camera is moved. The next daemon's capture puts your camera back; and after a second kill, Studio does it by itself within the time limit |
+
+Expected: `2 passed`, then `1 passed`. `inconclusive` means that no kill came at the right moment: run that test again. A step you miss is listed at the end, and the others still run.
+
+One test alone, for example the first:
+
+```sh
+cargo test -p betterstudio-adapter-studio --locked --test live_capture live_capture_by_hand -- --ignored --nocapture
+```
+
+Then look yourself:
+
+- **1a.** Open the pictures in the evidence folder. `edit-here` shows what your 3D view showed. `edit-aside` looks down at the middle of the place from a corner, and `edit-above` straight down. `play`, `play-here`, `play-aside` and `play-back` show the playtest. Does any picture show something else, such as Studio's own panels, or an older view?
+- **1b.** Is the 3D view where you left it?
+- **1c.** Note `frames` in the `.json` file for `edit-here`, `minimised` and `script-tab`.
+
+If `live_capture_by_hand` says `NOT SEEN` for `minimised` or `script-tab`, Studio goes on counting frames there, and the picture may be an old one. In Part 2, after 2b, bring Studio into that state again and run `aside.json`. It must be refused, or its picture must be the view from that camera, as in 2b. Any other picture is a FAIL.
+
+## Part 2: from the command line and from Claude Code
+
+In an empty folder outside the repo, run `betterstudio connect --init`. `betterstudio op run studio.probe --json` gives the `studio_id`. Then make two files there. Put your own ID in the first line.
+
+macOS:
+
+```sh
+id='<studio_id>'
+echo "{\"studio_id\":\"$id\"}" > here.json
+echo "{\"studio_id\":\"$id\",\"camera\":{\"position\":[60,45,60],\"look_at\":[0,5,0]}}" > aside.json
+```
+
+Windows PowerShell (`-Encoding ascii` matters: `>` writes a kind of file that BetterStudio refuses):
+
+```powershell
+$id = '<studio_id>'
+Set-Content -Encoding ascii here.json ('{"studio_id":"' + $id + '"}')
+Set-Content -Encoding ascii aside.json ('{"studio_id":"' + $id + '","camera":{"position":[60,45,60],"look_at":[0,5,0]}}')
+```
+
+The command, with one of the two files:
+
+```sh
+betterstudio tool run studio.capture --input "@here.json" --json
+```
+
+To see its exit code, run `echo $?` on macOS or `echo $LASTEXITCODE` in PowerShell right after it.
+
+Before 2a, note the newest few steps in Studio's undo history (the arrow beside Undo).
+
+| # | Do this | Expect |
+|---|---|---|
+| 2a | Run it with `here.json` | `succeeded`; the file in `output.answer.picture.file.path` opens and shows the 3D view. Two new undo steps |
+| 2b | Run it with `aside.json` | `succeeded`, from that camera; yours is back. Four new undo steps |
+| 2c | Run it with `aside.json` and press Ctrl-C as soon as the view jumps. If it ends first, try again | `cancelled`; your camera is back, or the message says it may not be |
+| 2d | Press Play, then run it with `here.json` and look at the undo history after you press Stop | `mode` is `play`. Say whether undo steps were added |
+| 2e | Open a second fixture copy, with another name, in a second Studio window. Turn its camera until its view is clearly different, with part of the place still in it (only sky counts as blank). `betterstudio op run studio.probe --json` lists both; make `here.json` with each `studio_id` in turn and run it. Then close the second copy, and make both files again with the first copy's ID | Each answer names its own place, and its picture shows that window's view |
+| 2f | Run it with `aside.json`, and press Play in Studio at the same moment. Try a few times | A picture whose `mode` is right, or a failure. Never an `edit` answer with a playtest in the picture |
+| 2g | Run it with `aside.json`, and close the place **without saving** at the same moment | A failure, or a right picture if it was taken before the place closed. Never a picture of something else |
+| 2h | Open the copy again. A reopened place has a new ID: run `betterstudio op run studio.probe --json`, make `here.json` and `aside.json` again with it, and run `betterstudio connect`. Then register the MCP server as step 7 of [`sdk/cli/LIVE.md`](../../../sdk/cli/LIVE.md) says, and ask Claude Code: "Take a picture of the place open in Studio and tell me what it shows". Then quit it and run `claude mcp remove betterstudio` | It runs `studio.capture` through `tools`, opens the file and describes the fixture place |
+| 2i | In the copy, add a `LocalScript` to `StarterPlayer > StarterPlayerScripts` with the lines below the table. Press Play, run it with `aside.json`, and look at the Output window before you press Stop | The run says `succeeded` and `mode` is `play`; otherwise nothing was tested: fix that and run it again. Then only `false false`. A `true` means that a game's scripts can reach what BetterStudio keeps: report it as a FAIL |
+| 2j | Close Studio and run it with `here.json` | `not_connected`, exit 7 |
+
+For 2i:
+
+```lua
+while true do
+	print(rawget(_G, "BetterStudioCapture1") ~= nil, rawget(shared, "BetterStudioCapture1") ~= nil)
+	task.wait(0.2)
+end
+```
+
+## Send back
+
+Each test, 1a to 1c and 2a to 2j as PASS or FAIL with what you saw, the tests' output, the `.json` files and Studio's build. Look through the pictures before you send any. Close the copies without saving.

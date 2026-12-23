@@ -1,0 +1,291 @@
+//! Opens a picture and says whether it shows anything (spec §24: a failed capture can't become a
+//! passing visual check). Knows nothing of where the picture came from.
+
+use std::io::Cursor;
+
+use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader, Limits};
+use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::bytestream::ZCursor;
+use zune_jpeg::zune_core::colorspace::ColorSpace;
+use zune_jpeg::zune_core::options::DecoderOptions;
+
+/// The widest and highest a picture may be, in pixels.
+const MOST_SIDE: u32 = 16_384;
+/// The most pixels a picture may have: more than an 8K screen shows. With [`MOST_MEMORY`] it bounds
+/// what a small file that unpacks into a huge picture can cost.
+const MOST_PIXELS: u64 = 40_000_000;
+/// The most memory one opened picture may take, at 4 bytes a pixel. Opening it can take a few times
+/// that for a while, which only the number of pixels bounds.
+const MOST_MEMORY: u64 = 4 * MOST_PIXELS;
+
+/// How far a pixel's red, green and blue may be from the picture's usual ones and still count as the
+/// same colour: a JPEG of one flat colour comes back within this.
+const SAME: u8 = 8;
+/// A picture is blank when fewer than one pixel in this many has another colour. In a picture of
+/// 1000 by 700 pixels that is a spot of 26 by 26.
+const SHOWS: u64 = 1000;
+
+/// A picture that opens and shows something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Picture {
+    /// `jpeg` or `png`.
+    pub format: &'static str,
+    /// Its width in pixels.
+    pub width: u32,
+    /// Its height in pixels.
+    pub height: u32,
+}
+
+/// Why a picture is no use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unusable {
+    /// It doesn't open, or isn't whole. Completes the sentence "the picture …".
+    Unreadable(String),
+    /// It opens, but is one flat colour.
+    Blank,
+}
+
+/// Opens `bytes` and looks at every pixel. A picture cut short or with a part missing is unreadable,
+/// even where a lenient viewer would show the rest of it. Damage that still unpacks into a picture of
+/// the right size can't be told from a real one.
+pub fn check(bytes: &[u8]) -> Result<Picture, Unusable> {
+    let (format, picture) = match image::guess_format(bytes) {
+        Ok(ImageFormat::Jpeg) => ("jpeg", open_jpeg(bytes)),
+        Ok(ImageFormat::Png) => ("png", open_png(bytes)),
+        _ => return Err(Unusable::Unreadable("isn't a JPEG or PNG file".into())),
+    };
+    let picture = picture.map_err(Unusable::Unreadable)?;
+    let (width, height) = picture.dimensions();
+    if is_blank(&picture) {
+        return Err(Unusable::Blank);
+    }
+    Ok(Picture {
+        format,
+        width,
+        height,
+    })
+}
+
+fn check_size(width: u32, height: u32) -> Result<(), String> {
+    let pixels = u64::from(width) * u64::from(height);
+    if width > MOST_SIDE || height > MOST_SIDE || pixels > MOST_PIXELS {
+        return Err(format!("is too big to open: {width} by {height} pixels"));
+    }
+    Ok(())
+}
+
+fn open_png(bytes: &[u8]) -> Result<DynamicImage, String> {
+    let failed = |err: image::ImageError| format!("can't be opened: {err}");
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(MOST_MEMORY);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
+    reader.limits(limits);
+    let decoder = reader.into_decoder().map_err(failed)?;
+    let (width, height) = decoder.dimensions();
+    check_size(width, height)?;
+    DynamicImage::from_decoder(decoder).map_err(failed)
+}
+
+/// `image` opens a JPEG leniently and fills in what is missing, so this asks its decoder to be
+/// strict.
+fn open_jpeg(bytes: &[u8]) -> Result<DynamicImage, String> {
+    if !jpeg_ends(bytes) {
+        return Err("is cut short".into());
+    }
+    match jpeg_kind(bytes) {
+        Some(0xC0 | 0xC1) => {}
+        Some(0xC2 | 0xC6 | 0xCA | 0xCE) => {
+            return Err("is a progressive JPEG, in which a missing part can't be seen".into());
+        }
+        _ => return Err("has no JPEG frame that can be read".into()),
+    }
+    let options = DecoderOptions::default()
+        .set_strict_mode(true)
+        .set_max_width(MOST_SIDE as usize)
+        .set_max_height(MOST_SIDE as usize)
+        .jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    let failed = |err| format!("can't be opened: {err:?}");
+    decoder.decode_headers().map_err(failed)?;
+    let (width, height) = decoder.dimensions().ok_or("says no size")?;
+    let (width, height) = (width as u32, height as u32);
+    check_size(width, height)?;
+    let pixels = decoder.decode().map_err(failed)?;
+    let picture = image::RgbImage::from_raw(width, height, pixels);
+    Ok(picture.ok_or("isn't whole")?.into())
+}
+
+/// Whether the end marker of a JPEG is there. Some writers put a few bytes after it.
+fn jpeg_ends(bytes: &[u8]) -> bool {
+    let tail = &bytes[bytes.len().saturating_sub(64)..];
+    tail.windows(2).any(|two| two == [0xFF, 0xD9])
+}
+
+/// The marker of a JPEG's frame header, which says how it is stored: 0xC0 or 0xC1 is the ordinary way.
+/// A progressive one is built up in several passes, and when one of those is missing the rest still
+/// opens as a vaguer picture, also strictly. None if anything but whole segments comes before it.
+fn jpeg_kind(bytes: &[u8]) -> Option<u8> {
+    let mut rest = bytes.get(2..)?;
+    loop {
+        let [0xFF, marker, after @ ..] = rest else {
+            return None;
+        };
+        match marker {
+            // A marker may have more than one 0xFF before it.
+            0xFF => rest = &rest[1..],
+            // Among the frame headers' numbers, these are tables.
+            0xC4 | 0xC8 | 0xCC => rest = after_segment(after)?,
+            0xC0..=0xCF => return Some(*marker),
+            _ => rest = after_segment(after)?,
+        }
+    }
+}
+
+/// What comes after a segment, which starts with its own length.
+fn after_segment(segment: &[u8]) -> Option<&[u8]> {
+    let length = u16::from_be_bytes([*segment.first()?, *segment.get(1)?]);
+    segment.get(usize::from(length)..)
+}
+
+fn is_blank(picture: &DynamicImage) -> bool {
+    // Read in place: a copy would double the memory. Nobody sees the colour of a pixel that is fully
+    // see-through.
+    let pixels = || {
+        picture.pixels().map(|(_, _, pixel)| match pixel.0 {
+            [_, _, _, 0] => [0; 4],
+            seen => seen,
+        })
+    };
+    let mut counts = [[0u64; 256]; 3];
+    for pixel in pixels() {
+        for (channel, counts) in counts.iter_mut().enumerate() {
+            counts[usize::from(pixel[channel])] += 1;
+        }
+    }
+    let (width, height) = picture.dimensions();
+    let total = u64::from(width) * u64::from(height);
+    let usual = counts.map(|counts| {
+        let mut seen = 0;
+        let middle = counts.iter().position(|count| {
+            seen += count;
+            seen * 2 >= total
+        });
+        middle.unwrap_or(0) as u8
+    });
+    let other = pixels()
+        .filter(|pixel| (0..3).any(|c| pixel[c].abs_diff(usual[c]) > SAME))
+        .count() as u64;
+    other * SHOWS < total.max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgba, RgbaImage};
+
+    /// A `width` by `height` grey picture with a white square of `spot` pixels a side.
+    fn made(width: u32, height: u32, spot: u32, format: ImageFormat) -> Vec<u8> {
+        let picture = RgbaImage::from_fn(width, height, |x, y| {
+            let light = if x < spot && y < spot { 255 } else { 90 };
+            Rgba([light, light, light, 255])
+        });
+        written(picture.into(), format)
+    }
+
+    fn written(picture: DynamicImage, format: ImageFormat) -> Vec<u8> {
+        let picture = match format {
+            ImageFormat::Jpeg => picture.into_rgb8().into(),
+            _ => picture,
+        };
+        let mut bytes = Cursor::new(Vec::new());
+        picture.write_to(&mut bytes, format).unwrap();
+        bytes.into_inner()
+    }
+
+    const BOTH: [(ImageFormat, &str); 2] = [(ImageFormat::Jpeg, "jpeg"), (ImageFormat::Png, "png")];
+
+    #[test]
+    fn a_picture_that_shows_something_gives_its_format_and_size() {
+        for (format, name) in BOTH {
+            let expected = Picture {
+                format: name,
+                width: 200,
+                height: 100,
+            };
+            assert_eq!(check(&made(200, 100, 20, format)), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn one_flat_colour_is_blank_and_a_small_thing_in_view_is_not() {
+        for (format, _) in BOTH {
+            assert_eq!(check(&made(400, 400, 0, format)), Err(Unusable::Blank));
+            // 1 pixel in 1000 is 160: a square of 12 is under it, one of 16 over it.
+            assert_eq!(check(&made(400, 400, 10, format)), Err(Unusable::Blank));
+            assert!(check(&made(400, 400, 16, format)).is_ok());
+        }
+        let hidden = RgbaImage::from_fn(50, 50, |x, y| Rgba([x as u8 * 5, y as u8 * 5, 0, 0]));
+        let hidden = written(hidden.into(), ImageFormat::Png);
+        assert_eq!(check(&hidden), Err(Unusable::Blank));
+    }
+
+    #[test]
+    fn a_picture_that_isnt_whole_or_isnt_one_is_unreadable() {
+        for (format, _) in BOTH {
+            let whole = made(200, 100, 20, format);
+            for bytes in [
+                &whole[..whole.len() / 2],
+                &whole[..whole.len() - 20],
+                &whole[..20],
+            ] {
+                let found = check(bytes);
+                assert!(matches!(found, Err(Unusable::Unreadable(_))), "{found:?}");
+            }
+        }
+        // A part in the middle gone, and half of it with the end marker put back.
+        let whole = made(200, 100, 60, ImageFormat::Jpeg);
+        let cut = |to: usize| whole[..whole.len() * to / 10].to_vec();
+        let gap = [cut(8), whole[whole.len() * 9 / 10..].to_vec()].concat();
+        let half = [cut(8), vec![0xFF, 0xD9]].concat();
+        for bytes in [gap, half] {
+            let found = check(&bytes);
+            assert!(matches!(found, Err(Unusable::Unreadable(_))), "{found:?}");
+        }
+        for bytes in [&b""[..], b"hello", b"GIF89a\x01\x00\x01\x00"] {
+            assert!(matches!(check(bytes), Err(Unusable::Unreadable(_))));
+        }
+    }
+
+    #[test]
+    fn a_progressive_jpeg_is_refused() {
+        // Only the frame header's marker tells: nothing after it is read.
+        let mut bytes = made(200, 100, 20, ImageFormat::Jpeg);
+        let frame = bytes.windows(2).position(|two| two == [0xFF, 0xC0]);
+        let frame = frame.unwrap();
+        bytes[frame + 1] = 0xC2;
+        let Err(Unusable::Unreadable(why)) = check(&bytes) else {
+            panic!("it was opened");
+        };
+        assert!(why.contains("progressive"), "{why}");
+        // Nor can a stray byte before the header hide it.
+        bytes.insert(frame, 0);
+        let Err(Unusable::Unreadable(why)) = check(&bytes) else {
+            panic!("it was opened");
+        };
+        assert!(why.contains("no JPEG frame"), "{why}");
+    }
+
+    /// A small file can say it unpacks into gigabytes.
+    #[test]
+    fn a_picture_too_big_to_open_is_refused_before_it_is_opened() {
+        for (format, _) in BOTH {
+            let huge = made(MOST_SIDE + 1, 1, 0, format);
+            let Err(Unusable::Unreadable(why)) = check(&huge) else {
+                panic!("it was opened");
+            };
+            assert!(why.contains("too big") || why.contains("16384"), "{why}");
+        }
+        assert!(check_size(7680, 4320).is_ok(), "an 8K screen");
+        assert!(check_size(7000, 6000).is_err());
+    }
+}
