@@ -15,6 +15,11 @@
 //! next request starts another one. The calls still waiting on it keep it until the last of them
 //! has ended, so nobody is cut off by somebody else's timeout ([`Process`], [`GivenUp`]).
 //!
+//! **Stopping a server never holds an answer up past its deadline.** A task of its own ends each
+//! server that is to go, and stays until the process has exited ([`Connection::end`]). Whoever had
+//! it stopped waits for that only while its operation has time; a server that takes longer counts
+//! as running until it has gone, and answers say so ([`Connection::slow_to_exit`]).
+//!
 //! **Answers are judged by when they were asked for.** One can be handled after a later one, or
 //! come from a server that a Studio hadn't attached to yet, so it takes [`Answer::may_have_missed`]
 //! to say whether a Studio that it doesn't know is gone.
@@ -27,7 +32,7 @@ pub mod launch;
 #[cfg(feature = "test-support")]
 pub(crate) mod test_hooks;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -41,7 +46,6 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, MutexGuard, OwnedRwLockWriteGuard, RwLock, watch};
-use tokio::task::JoinHandle;
 
 use crate::contract::{self, ContractReport, ToolEntry};
 use crate::errors::ReplyKind;
@@ -53,6 +57,18 @@ pub use launch::{LaunchCommand, LaunchPlan, TargetOs};
 /// is lost or replaced meanwhile, the next may do better. A server that dies whenever it is asked
 /// would otherwise be started for as long as the operation has time.
 const ATTACH_WAITS: usize = 2;
+
+/// How long, at most, anyone waits for a server that was killed to exit.
+const EXIT_WAIT: Duration = Duration::from_secs(5);
+
+/// How long an operation waits for that when its time is up. A killed process usually goes within
+/// milliseconds, so this tells the usual exit from a slow one, and is too short to matter to the
+/// deadline.
+const EXIT_MOMENT: Duration = Duration::from_millis(100);
+
+/// How long a killed server may take before answers say that it hasn't gone, when no operation
+/// waited for it.
+const EXIT_USUAL: Duration = Duration::from_secs(1);
 
 /// Timeouts and the launch plan (0007 rules 2 and 3).
 #[derive(Debug, Clone)]
@@ -219,6 +235,8 @@ pub struct ShutdownReport {
     pub killed: bool,
     /// Whether `try_wait` confirmed the process has exited. `true` when nothing was running.
     pub exited: bool,
+    /// The process IDs of servers stopped earlier that still hadn't exited.
+    pub left_running: Vec<u32>,
 }
 
 /// Counts what the connection did, for tests and the probe.
@@ -373,8 +391,26 @@ struct GivenUp {
     running: usize,
     /// When the last of them ended; when the connection was made, if there never was one.
     quiet_since: Instant,
-    /// The tasks that end those that calls were still waiting on.
-    endings: Vec<JoinHandle<()>>,
+    /// Every server that is being ended and hasn't gone, also those that never finished starting.
+    endings: Vec<Ending>,
+    /// The process IDs of those that were killed and take longer to exit than they should.
+    slow: BTreeSet<u32>,
+}
+
+/// A server on its way out ([`Connection::end`]).
+#[derive(Debug, Clone)]
+struct Ending {
+    pid: Option<u32>,
+    /// `true` once the process has exited. Set under the lock on [`GivenUp`].
+    gone: watch::Receiver<bool>,
+}
+
+impl Ending {
+    /// Waits until the process has exited, for `wait` at most, and says whether it has.
+    async fn within(&mut self, wait: Duration) -> bool {
+        let gone = tokio::time::timeout(wait, self.gone.wait_for(|gone| *gone));
+        matches!(gone.await, Ok(Ok(_)))
+    }
 }
 
 impl Shared {
@@ -386,12 +422,21 @@ impl Shared {
                 running: 0,
                 quiet_since: Instant::now(),
                 endings: Vec::new(),
+                slow: BTreeSet::new(),
             }),
         }
     }
 
     fn given_up(&self) -> std::sync::MutexGuard<'_, GivenUp> {
         self.given_up.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Notes that a server that was killed should have exited by now, unless it has.
+    fn slow_to_exit(&self, ending: &Ending) {
+        let mut given_up = self.given_up();
+        if !*ending.gone.borrow() {
+            given_up.slow.extend(ending.pid);
+        }
     }
 
     /// Notes that `studio_id` has just been heard from: it answered, or a server listed it.
@@ -793,36 +838,101 @@ impl Connection {
                 .as_ref()
                 .is_some_and(|live| Arc::ptr_eq(&live.process, process))
         {
-            self.let_go(&mut slot).await;
+            self.let_go(&mut slot, false).await;
         }
     }
 
-    /// Takes a server that was given up on out of `slot`, and has it stopped as soon as no call
-    /// waits on it: each of them ends by itself, within its own time. If none does, returns once it
-    /// is gone. A task of its own stops it, so that it goes, and is counted as gone, even if
-    /// whoever called this is dropped meanwhile.
-    async fn let_go(&self, slot: &mut Option<Live>) {
+    /// Takes a server that nothing new is sent to out of `slot`, and has it stopped: at once if it
+    /// is `broken`, or else as soon as no call waits on it, since each of them ends by itself,
+    /// within its own time. Unless it has to wait for one, sees it off ([`Self::see_off`]).
+    async fn let_go(&self, slot: &mut Option<Live>, broken: bool) {
         let live = slot.take().expect("the caller has looked");
-        let mut calls = live.process.calls.subscribe();
-        let idle = calls.borrow().waiting == 0;
+        let at_once = broken || live.process.calls.borrow().waiting == 0;
+        let ending = self.end(live.child, Some(live.client), Some((live.process, at_once)));
+        if at_once {
+            self.see_off(ending).await;
+        }
+    }
+
+    /// Ends a server: kills it, closes its stdin (on Windows that is what ends the `StudioMCP.exe`
+    /// behind the `cmd.exe` killed here, decision 0007 rule 2) and waits until it has exited,
+    /// however long that takes. A `process` that isn't to go `at_once` keeps running until no call
+    /// waits on it. A task of its own does it, so that the server goes, and counts as running until
+    /// it has, even if whoever called this is dropped or answers meanwhile.
+    fn end(
+        &self,
+        mut child: Child,
+        client: Option<RunningService<RoleClient, Handler>>,
+        process: Option<(Arc<Process>, bool)>,
+    ) -> Ending {
+        let (sender, gone) = watch::channel(false);
+        let pid = child.id();
+        let ending = Ending { pid, gone };
         let mut stopping = self.stopping.subscribe();
-        let ending = tokio::spawn(async move {
-            let mut calls = live.process.calls.subscribe();
-            tokio::select! {
-                _ = calls.wait_for(|calls| calls.waiting == 0) => {}
-                _ = stopping.wait_for(|stop| *stop) => {}
+        let shared = Arc::clone(&self.shared);
+        let this = ending.clone();
+        #[cfg(feature = "test-support")]
+        let lingers = self.hooks.lingers();
+        tokio::spawn(async move {
+            if let Some((process, false)) = &process {
+                let mut calls = process.calls.subscribe();
+                tokio::select! {
+                    _ = calls.wait_for(|calls| calls.waiting == 0) => {}
+                    _ = stopping.wait_for(|stop| *stop) => {}
+                }
             }
-            Self::stop(Some(live), Duration::ZERO).await;
+            let exit = async {
+                #[cfg(feature = "test-support")]
+                tokio::time::sleep(lingers).await;
+                let _ = child.start_kill();
+                drop(client);
+                child.wait().await
+            };
+            tokio::pin!(exit);
+            let exited = match tokio::time::timeout(EXIT_USUAL, &mut exit).await {
+                Ok(exited) => exited,
+                Err(_) => {
+                    shared.slow_to_exit(&this);
+                    exit.await
+                }
+            };
+            // If the system can't say that it exited, it goes on counting as running.
+            if exited.is_err() {
+                shared.slow_to_exit(&this);
+                return;
+            }
+            if let Some((process, _)) = process {
+                process.ended();
+            }
+            let mut given_up = shared.given_up();
+            if let Some(pid) = pid {
+                given_up.slow.remove(&pid);
+            }
+            sender.send_replace(true);
         });
-        {
-            let mut given_up = self.shared.given_up();
-            given_up.endings.retain(|ending| !ending.is_finished());
-            given_up.endings.push(ending);
+        let mut given_up = self.shared.given_up();
+        given_up.endings.retain(|ending| !*ending.gone.borrow());
+        given_up.endings.push(ending.clone());
+        ending
+    }
+
+    /// Waits for a server that is being ended to exit, but never so long that the operation answers
+    /// late for it (decision 0010 rule 16), or has no time left for a call to the next server. One
+    /// that hasn't gone by then counts as slow ([`Self::slow_to_exit`]).
+    async fn see_off(&self, mut ending: Ending) {
+        let wait = deadline::time_left().map_or(EXIT_WAIT, |left| {
+            left.saturating_sub(self.config.min_call_time)
+                .clamp(EXIT_MOMENT, EXIT_WAIT)
+        });
+        if !ending.within(wait).await {
+            self.shared.slow_to_exit(&ending);
         }
-        if idle {
-            // The task holds the sender until the server has gone, so this can't miss it.
-            let _ = calls.wait_for(|calls| calls.ended).await;
-        }
+    }
+
+    /// The process IDs of the servers that BetterStudio stopped and that should have exited by now,
+    /// but haven't. An answer given meanwhile says that they may still be running.
+    pub fn slow_to_exit(&self) -> Vec<u32> {
+        self.shared.given_up().slow.iter().copied().collect()
     }
 
     /// Since when no server that was given up on has been running; `None` while one is. Until then
@@ -834,7 +944,8 @@ impl Connection {
 
     /// Stops the server, if one is running, and confirms it exited (0003 rule 4). Final: every
     /// call in flight is cut short (it fails `Disconnected`, and the server is killed), and no
-    /// later call starts a server again. Servers that were given up on are gone too.
+    /// later call starts a server again. Servers that were stopped earlier are gone too, or named
+    /// in the report.
     pub async fn shutdown(&self) -> ShutdownReport {
         self.stopping.send_replace(true);
         let live = self.live.lock().await.take();
@@ -847,10 +958,14 @@ impl Connection {
         } else {
             self.config.shutdown_grace
         };
-        let report = Self::stop(live, grace).await;
+        let mut report = Self::stop(live, grace).await;
         let endings = std::mem::take(&mut self.shared.given_up().endings);
-        for ending in endings {
-            let _ = ending.await;
+        let until = Instant::now() + EXIT_WAIT;
+        for mut ending in endings {
+            let left = until.saturating_duration_since(Instant::now());
+            if !ending.within(left).await {
+                report.left_running.extend(ending.pid);
+            }
         }
         report
     }
@@ -859,6 +974,12 @@ impl Connection {
     #[cfg(feature = "test-support")]
     pub(crate) fn arm_cut(&self, tool: StudioTool, after: Duration) {
         self.hooks.arm(tool, after);
+    }
+
+    /// Test-only: has every server stopped from now on run for `time` more before it is killed.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn linger(&self, time: Duration) {
+        self.hooks.linger(time);
     }
 
     /// Test-only: what the last cut did.
@@ -931,14 +1052,20 @@ impl Connection {
     /// given up on, with the contract re-checked if the server said its tools changed.
     async fn ensure<'a>(&self, slot: &'a mut Option<Live>) -> Result<&'a mut Live, CallError> {
         if self.is_stopping() {
-            Self::stop(slot.take(), Duration::ZERO).await;
+            if slot.is_some() {
+                self.let_go(slot, true).await;
+            }
             return Err(Self::stopping_error(Stage::Launch));
         }
         if let Some(live) = slot.as_mut() {
-            if live.client.is_transport_closed() || !matches!(live.child.try_wait(), Ok(None)) {
-                Self::stop(slot.take(), Duration::ZERO).await;
-            } else if live.process.is_given_up() {
-                self.let_go(slot).await;
+            let runs = matches!(live.child.try_wait(), Ok(None));
+            let broken = live.client.is_transport_closed() || !runs;
+            if broken || live.process.is_given_up() {
+                if runs {
+                    // What was sent to it may still be on its way until it has gone.
+                    live.process.give_up();
+                }
+                self.let_go(slot, broken).await;
             }
         }
         if slot.is_none() {
@@ -956,7 +1083,7 @@ impl Connection {
                     live.list_changed.store(true, Ordering::SeqCst);
                     if given_up_for(&e) {
                         live.process.give_up();
-                        self.let_go(slot).await;
+                        self.let_go(slot, false).await;
                     }
                     return Err(e);
                 }
@@ -994,7 +1121,7 @@ impl Connection {
         self.counters.starts.fetch_add(1, Ordering::SeqCst);
         let pid = child.id();
         let (Some(stdout), Some(stdin)) = (child.stdout.take(), child.stdin.take()) else {
-            Self::kill_and_reap(&mut child).await;
+            self.see_off(self.end(child, None, None)).await;
             return Err(CallError::Disconnected {
                 stage: Stage::Launch,
                 detail: "the server's stdin or stdout wasn't piped".into(),
@@ -1009,14 +1136,14 @@ impl Connection {
         let client = match tokio::time::timeout(init_cap, handler.serve((stdout, stdin))).await {
             Ok(Ok(client)) => client,
             Ok(Err(e)) => {
-                Self::kill_and_reap(&mut child).await;
+                self.see_off(self.end(child, None, None)).await;
                 return Err(CallError::Disconnected {
                     stage: Stage::Initialize,
                     detail: e.to_string(),
                 });
             }
             Err(_) => {
-                Self::kill_and_reap(&mut child).await;
+                self.see_off(self.end(child, None, None)).await;
                 return Err(CallError::Timeout {
                     stage: Stage::Initialize,
                     after: init_cap,
@@ -1041,8 +1168,7 @@ impl Connection {
         let tools = match listed {
             Ok(tools) => tools,
             Err(e) => {
-                let _ = client.cancel().await;
-                Self::kill_and_reap(&mut child).await;
+                self.see_off(self.end(child, Some(client), None)).await;
                 return Err(e);
             }
         };
@@ -1065,6 +1191,7 @@ impl Connection {
                 pid: None,
                 killed: false,
                 exited: true,
+                left_running: Vec::new(),
             };
         };
         let mut killed = false;
@@ -1086,17 +1213,20 @@ impl Connection {
             }
         }
         let exited = matches!(live.child.try_wait(), Ok(Some(_)));
-        live.process.ended();
+        if exited {
+            live.process.ended();
+        }
         ShutdownReport {
             pid: live.pid,
             killed,
             exited,
+            left_running: Vec::new(),
         }
     }
 
     async fn kill_and_reap(child: &mut Child) {
         let _ = child.start_kill();
-        let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+        let _ = tokio::time::timeout(EXIT_WAIT, child.wait()).await;
     }
 }
 

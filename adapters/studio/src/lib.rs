@@ -101,6 +101,12 @@ impl StudioAdapter {
         Self::new(ConnectionConfig::new(connection::launch::plan_from_env()))
     }
 
+    /// The process IDs of Studio's MCP servers that BetterStudio stopped and that should have exited
+    /// by now, but haven't ([`Connection::slow_to_exit`]).
+    pub fn servers_slow_to_exit(&self) -> Vec<u32> {
+        self.connection.slow_to_exit()
+    }
+
     /// The connection to Studio's MCP server. Crate-private: nothing outside the adapter may
     /// send a tool call (0007 rules 4 and 10).
     pub(crate) fn connection(&self) -> &Connection {

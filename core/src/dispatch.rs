@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use betterstudio_protocol::{
     Acknowledgement, ChangeState, ConflictReport, ENVELOPE_VERSION, EnvelopeError, ErrorCode,
     IdempotencyKey, Operation, OperationError, OperationName, OperationResult, OperationVersion,
-    ProjectId, Request, RuleViolation, SideEffects, Status,
+    ProjectId, Request, RuleViolation, SideEffects, Status, Warning,
 };
 use betterstudio_toolkit::process::Stop;
 use serde_json::{Value, json};
@@ -317,7 +317,7 @@ impl Dispatcher {
                 }))
             })
         });
-        let result = match attached {
+        let mut result = match attached {
             Ok(Ok(Ok(result))) => result,
             Ok(Err(err)) => {
                 // A handler's error is a result with no change (0005): its note goes.
@@ -346,6 +346,12 @@ impl Dispatcher {
                 failed
             }
         };
+        // An operation doesn't wait past its deadline for a Studio server it had stopped, so its
+        // answer, and every other until that server has gone, says that it may still be running.
+        let slow = self.state.studio().adapter().servers_slow_to_exit();
+        result
+            .warnings
+            .extend(slow.into_iter().map(server_still_running));
         if let (Some(key), Some(fingerprint), Some(session)) = (key, fingerprint, session) {
             self.idempotency
                 .finish(session.project_id(), key, fingerprint, &result);
@@ -371,6 +377,17 @@ impl ToolCall {
     pub(crate) fn given_up(self, stop: &Stop) -> OperationResult {
         let late = tools::given_up(&self.operation.name, self.limit_seconds, stop.asked());
         finalize(failure(self.operation, self.dry_run, late))
+    }
+}
+
+fn server_still_running(pid: u32) -> Warning {
+    Warning {
+        message: format!(
+            "BetterStudio stopped a Studio MCP server that didn't answer (process {pid}), but it \
+             hasn't exited yet, so it may still be running, and a change sent through it may still \
+             reach Studio. The next request uses a new one."
+        ),
+        resource: None,
     }
 }
 

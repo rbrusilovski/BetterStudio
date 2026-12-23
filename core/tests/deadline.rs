@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use betterstudio_adapter_filesystem::file_revision;
 use betterstudio_core::registry::Registry;
-use betterstudio_protocol::{ChangeState, ErrorCode, Status};
+use betterstudio_protocol::{ChangeState, ErrorCode, OperationResult, Status};
 use serde_json::{Value, json};
 use support::harness::{Harness, Options, ROUND_TRIP, SCRIPT, STUDIO};
 
@@ -273,4 +273,84 @@ fn deadline_every_builtin_operation_declares_one() {
     // Decision 0013 rule 2: inside the 60 s Codex waits for a tool by default.
     assert_eq!(declared("studio.run_tests"), Some(50));
     assert_eq!(declared("daemon.shutdown"), Some(15));
+}
+
+/// Checks that `result` says that the one server stopped so far may still be running, that it
+/// does, and that later answers say so too, until it has gone.
+fn says_what_still_runs(h: &Harness, result: &OperationResult) {
+    let says = |result: &OperationResult| {
+        let mut warnings = result.warnings.iter();
+        warnings.any(|w| w.message.contains("hasn't exited yet"))
+    };
+    let slow = || {
+        h.dispatcher
+            .state()
+            .studio()
+            .adapter()
+            .servers_slow_to_exit()
+    };
+    assert!(says(result), "{result:#?}");
+    assert_eq!(slow().len(), 1);
+    assert!(says(&h.run("daemon.status", json!({})).0));
+    let until = Instant::now() + Duration::from_secs(20);
+    while !slow().is_empty() {
+        assert!(Instant::now() < until, "it never went");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!says(&h.run("daemon.status", json!({})).0));
+}
+
+/// How much longer than its deadline a server that is slow to exit runs in the tests below: more
+/// than any answer may be late.
+const LINGERS: Duration = Duration::from_secs(5);
+
+#[test]
+fn deadline_studio_read_isnt_late_for_a_server_slow_to_exit() {
+    let deadline = Duration::from_secs(2);
+    let h = harness("hang", &[("studio.read", deadline)]);
+    h.linger(LINGERS);
+    let (result, took) = h.run("studio.read", read_input());
+    h.in_time("studio.read", took, deadline);
+    assert_eq!(result.errors[0].code, ErrorCode::Timeout, "{result:#?}");
+    says_what_still_runs(&h, &result);
+    h.finish();
+}
+
+#[test]
+fn deadline_set_properties_isnt_late_for_a_server_slow_to_exit() {
+    let deadline = Duration::from_secs(4);
+    let h = harness("write_hang", &[("studio.set_properties", deadline)]);
+    h.run("studio.read", read_input());
+    h.linger(LINGERS);
+    let (result, took) = h.run(
+        "studio.set_properties",
+        json!({ "studio_id": STUDIO, "path": ROUND_TRIP, "properties": { "Transparency": 0.5 } }),
+    );
+    h.in_time("studio.set_properties", took, deadline);
+    assert_eq!(result.changes[0].state, ChangeState::Unknown, "{result:#?}");
+    says_what_still_runs(&h, &result);
+    h.finish();
+}
+
+#[test]
+fn deadline_sync_write_script_isnt_late_for_a_server_slow_to_exit() {
+    let deadline = Duration::from_secs(3);
+    let h = harness("hang", &[("sync.write_script", deadline)]);
+    h.linger(LINGERS);
+    let (result, took) = h.run_with(
+        "sync.write_script",
+        json!({
+            "expected_revision": file_revision(b"return {}\n").as_str(),
+            "input": {
+                "studio_id": STUDIO,
+                "path": SCRIPT,
+                "content": "return { changed = true }\n",
+                "wait_seconds": 30
+            }
+        }),
+    );
+    h.in_time("sync.write_script", took, deadline);
+    assert_eq!(result.changes[0].state, ChangeState::Written, "{result:#?}");
+    says_what_still_runs(&h, &result);
+    h.finish();
 }

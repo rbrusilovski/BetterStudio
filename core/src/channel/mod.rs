@@ -250,6 +250,12 @@ pub async fn serve(mut listener: Listener, dispatcher: Arc<Dispatcher>, options:
              Stop in Studio"
         );
     }
+    for pid in studio.left_running {
+        eprintln!(
+            "betterstudio-daemon: an earlier Studio MCP server (pid {pid}) may still be running; \
+             its exit couldn't be confirmed"
+        );
+    }
     if let Some(pid) = studio.pid {
         let how = if studio.killed { "killed" } else { "exited" };
         if studio.exited {

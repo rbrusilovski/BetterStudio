@@ -55,3 +55,15 @@ pub fn cut_next_call(adapter: &StudioAdapter, tool: StudioTool, after: Duration)
 pub fn last_cut(adapter: &StudioAdapter) -> Option<CutReport> {
     adapter.connection().last_cut()
 }
+
+/// `adapter`'s connection.
+pub fn connection(adapter: &StudioAdapter) -> &Connection {
+    adapter.connection()
+}
+
+/// Has every server that `connection` stops from now on run for `time` more, as one that is slow to
+/// exit does: the process really runs until then. Not one that is stopped by a shutdown while in
+/// use.
+pub fn linger(connection: &Connection, time: Duration) {
+    connection.linger(time);
+}

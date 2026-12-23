@@ -13,7 +13,7 @@ use std::time::Duration;
 use betterstudio_adapter_studio::luau::PropertyValue;
 use betterstudio_adapter_studio::read::SettleOutcome;
 use betterstudio_adapter_studio::revisions::{InstanceKey, LostReason};
-use betterstudio_adapter_studio::test_support::kill_server;
+use betterstudio_adapter_studio::test_support::{connection, kill_server, linger};
 use betterstudio_adapter_studio::{
     ReadOutput, ReadRequest, SetPropertiesRequest, StudioAdapter, WriteOutcome,
 };
@@ -234,6 +234,36 @@ async fn in_doubt_read_settles_landed() {
         2,
         "the cut-off write once, the next once"
     );
+    a.shutdown().await;
+    log.assert_all_gone();
+}
+
+#[tokio::test]
+async fn in_doubt_read_settles_nothing_while_the_old_server_is_slow_to_exit() {
+    // Decision 0014 rule 2: until the server the write was sent to has really gone, the write may
+    // still be on its way to Studio, however long that takes. Here it runs for 9 s more, longer
+    // than anyone waits for it, and `settle_after` is over long before.
+    let log = LogDir::new();
+    let a = adapter("write_hang", &log, Duration::from_millis(100));
+    let (first, _) = read(&a).await;
+    linger(connection(&a), Duration::from_secs(9));
+    let cut = tokio::time::Instant::now();
+    cut_off_write(&a, &first.revision).await;
+    // Its own 5 s of waiting for an answer, then more than the 5 s anyone waits for the exit.
+    tokio::time::sleep_until(cut + Duration::from_millis(11_500)).await;
+    let (back, warnings) = read(&a).await;
+    assert!(log.runs(log.pids()[0]), "the first server still runs");
+    assert!(back.settled.is_none(), "{back:?}");
+    assert!(warnings[0].message.contains("in doubt"), "{warnings:?}");
+    assert!(in_doubt(&a));
+    while !a.servers_slow_to_exit().is_empty() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (back, _) = read(&a).await;
+    let baseline = first.properties["Transparency"].clone();
+    settled_one(&back, "not_landed", baseline);
+    assert_eq!(log.count(LUAU_WRITE), 1, "sent once");
     a.shutdown().await;
     log.assert_all_gone();
 }
