@@ -58,6 +58,8 @@ enum Mode {
     /// Run no program. In every mode the tool then works for `seconds` in the daemon, without
     /// watching the clock.
     Work,
+    /// Run no program, and look at the clock all the time until the run is over.
+    Wait,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -97,7 +99,7 @@ impl TestTool {
             Mode::Crash => command.arg("crash"),
             Mode::Escape => command.arg("escape"),
             Mode::EscapeQuietly => command.arg("escape-quietly"),
-            Mode::Work => return None,
+            Mode::Work | Mode::Wait => return None,
         };
         Some(command)
     }
@@ -138,6 +140,12 @@ impl Tool for TestTool {
         }
         for n in 0..input.warnings {
             run.warn(&format!("Warning {n}."));
+        }
+        if let Mode::Wait = input.mode {
+            loop {
+                run.check_time()?;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
         }
         let said = match self.command(input.mode, input.letters) {
             Some(command) => run.program(command)?.stdout,
