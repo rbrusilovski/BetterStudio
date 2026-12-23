@@ -196,6 +196,7 @@ async fn a_playtest_and_a_png_are_named_as_what_they_are() {
 async fn a_picture_that_shows_nothing_is_never_a_finished_capture() {
     for (what, why) in [
         ("blank", "blank_picture"),
+        ("hidden", "blank_picture"),
         ("truncated", "unreadable_picture"),
         ("garbage", "unreadable_picture"),
         ("bad_base64", "unreadable_picture"),

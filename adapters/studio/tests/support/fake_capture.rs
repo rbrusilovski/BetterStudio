@@ -10,7 +10,7 @@
 //! before, and `picture <Edit or Client>`.
 //!
 //! `capture=<what>` (repeatable):
-//! - The picture: `blank`, `truncated`, `garbage` (no picture at all), `bad_base64`, `png`, `none`,
+//! - The picture: `hidden` (white, with only a view cube), `blank`, `truncated`, `garbage` (no picture at all), `bad_base64`, `png`, `none`,
 //!   `two`, `error`.
 //! - The view: `not_drawing`, `frames_unknown` (they can't be counted), `no_camera`, `other_view`
 //!   (a playtest showing the server's side), `ignores_aim` (the camera stays where it was),
@@ -29,6 +29,7 @@ use super::Fake;
 const SCENE: &[u8] = include_bytes!("../fixtures/pictures/scene.jpg");
 const SCENE_PNG: &[u8] = include_bytes!("../fixtures/pictures/scene.png");
 const ELSEWHERE: &[u8] = include_bytes!("../fixtures/pictures/elsewhere.jpg");
+const HIDDEN: &[u8] = include_bytes!("../fixtures/pictures/hidden.jpg");
 const BLANK: &[u8] = include_bytes!("../fixtures/pictures/blank.jpg");
 
 /// Where both cameras start: `CFrame:GetComponents()`, looking along -z.
@@ -333,6 +334,7 @@ impl Fake {
         let home = is_at(&self.cameras.view(client)["cframe"], &json!(HOME));
         let shows = |what: &str| self.capture(what);
         let bytes = match home {
+            _ if shows("hidden") => HIDDEN,
             _ if shows("blank") => BLANK,
             _ if shows("truncated") => &SCENE[..SCENE.len() / 2],
             _ if shows("garbage") => b"this is no picture".as_slice(),

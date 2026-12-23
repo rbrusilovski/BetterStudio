@@ -139,13 +139,49 @@ async fn a_picture_from_the_camera_asked_for_and_the_persons_camera_goes_back() 
 async fn a_playtest_is_seen_as_its_player_sees_it() {
     let log = LogDir::new();
     let a = adapter("playtest=already", &log);
-    for request in [here(), aside()] {
-        let shot = take(&a, &request).await.unwrap();
-        assert_eq!(shot.mode, Mode::Play);
-    }
-    assert_eq!(log.count("picture Client"), 2);
-    assert!(moved_and_back(&log));
+    let shot = take(&a, &here()).await.unwrap();
+    assert_eq!(shot.mode, Mode::Play);
+    assert_eq!(log.count("picture Client"), 1);
     a.shutdown().await;
+}
+
+/// Real Studio takes the camera back there, so it isn't tried.
+#[tokio::test]
+async fn another_camera_in_a_playtest_is_refused_before_anything_runs() {
+    let log = LogDir::new();
+    let err = fails("playtest=already", &aside(), &log).await;
+    assert_eq!(reason(&err), "camera_in_playtest");
+    assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
+    assert!(!err.retriable && !maybe_moved(&err));
+    assert!(err.message.contains("Leave out `camera`"), "{err:?}");
+    assert_eq!(log.count("tools/call execute_luau"), 0);
+    assert_eq!(log.count("tools/call screen_capture"), 0);
+}
+
+/// What real Studio gave with a script tab in front, made up: white, with only its view cube.
+#[tokio::test]
+async fn a_hidden_views_picture_shows_nothing() {
+    let log = LogDir::new();
+    let a = adapter("capture=hidden", &log);
+    let shot = take(&a, &here()).await.unwrap();
+    let err = shot.check(STUDIO).unwrap_err();
+    assert_eq!(reason(&err), "blank_picture");
+    assert!(err.retriable);
+    a.shutdown().await;
+
+    let survey = "../../docs/survey/2E-local-build/results-macos";
+    let survey = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(survey);
+    for real in [
+        "1-build.jpg",
+        "4-edit.jpg",
+        "4-playtest-built-by-client.jpg",
+    ] {
+        let shot = Captured {
+            picture: std::fs::read(survey.join(real)).unwrap(),
+            ..shot.clone()
+        };
+        assert!(shot.check(STUDIO).is_ok(), "{real}, from real Studio");
+    }
 }
 
 #[tokio::test]
@@ -303,14 +339,12 @@ async fn a_studio_that_forgets_the_move_is_never_said_to_have_its_camera_back() 
 
 #[tokio::test]
 async fn a_playtest_that_ends_before_the_first_look_is_a_refusal_that_says_so() {
-    for request in [here(), aside()] {
-        let log = LogDir::new();
-        let scenario = "playtest=already,capture=play_ends_early";
-        let err = fails(scenario, &request, &log).await;
-        assert_eq!(reason(&err), "view_changed", "{err:?}");
-        assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
-        assert!(err.retriable && !maybe_moved(&err));
-    }
+    let log = LogDir::new();
+    let scenario = "playtest=already,capture=play_ends_early";
+    let err = fails(scenario, &here(), &log).await;
+    assert_eq!(reason(&err), "view_changed", "{err:?}");
+    assert_eq!(err.code, ErrorCode::CapabilityUnavailable);
+    assert!(err.retriable && !maybe_moved(&err));
 }
 
 /// Nothing that fails after the camera was moved, or a picture asked for, reads as a refusal: then
@@ -326,7 +360,6 @@ async fn a_failure_halfway_is_never_a_refusal() {
         ("capture=ignores_aim", aside()),
         ("capture=error", here()),
         ("playtest=already,capture=play_ends", here()),
-        ("playtest=already,capture=play_ends", aside()),
     ] {
         let log = LogDir::new();
         let err = fails(scenario, &request, &log).await;
@@ -334,7 +367,7 @@ async fn a_failure_halfway_is_never_a_refusal() {
         assert!(err.retriable, "{scenario}: {err:?}");
         if scenario.ends_with("play_ends") {
             assert_eq!(reason(&err), "view_changed");
-            assert!(!maybe_moved(&err), "its camera went with it: {err:?}");
+            assert!(!maybe_moved(&err), "{err:?}");
         } else if request.camera.is_some() && scenario != "capture=ignores_aim" {
             assert!(!maybe_moved(&err), "{scenario}: {err:?}");
             assert!(never_moved(&log) || moved_and_back(&log), "{scenario}");

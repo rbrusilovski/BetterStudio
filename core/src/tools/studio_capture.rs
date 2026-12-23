@@ -7,7 +7,6 @@ use betterstudio_adapter_studio::capture::{
 };
 use betterstudio_adapter_studio::errors;
 use betterstudio_protocol::{DurationClass, OperationError};
-use betterstudio_toolkit::picture::{self, Unusable};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -23,8 +22,8 @@ pub struct StudioCapture;
 /// What `studio.capture` returns.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct CaptureAnswer {
-    /// The picture. It was opened, and shows more than one flat colour; what it shows is for whoever
-    /// looks at it.
+    /// The picture. It was opened, and shows more than one flat colour and Studio's view cube; what it
+    /// shows is for whoever looks at it.
     pub picture: SavedPicture,
     /// The Studio it was taken in.
     pub studio_id: String,
@@ -70,13 +69,17 @@ impl Tool for StudioCapture {
             version: 1,
             description: "Takes a picture of the 3D view of the place open in Studio, in Edit mode \
                           or in a playtest, and saves it in the project. Says which place it shows, \
-                          the mode, and where the camera was and looked. With a camera, takes it \
-                          from there: the person's camera moves for a second or two and is put \
-                          back. Fails if the picture is one flat colour or can't be opened, if the \
-                          camera isn't where it was asked to be, or if Studio isn't seen drawing \
-                          the view, as when it is minimised. It can't tell what the picture shows: \
-                          look at it. That it is new is judged only by counting the frames Studio \
-                          draws, and in a playtest the game's own scripts can change the view.",
+                          the mode, and where the camera was and looked. With a camera, which only \
+                          works in Edit mode, takes it from there: the person's camera moves for a \
+                          second or two and is put back. In a playtest a camera is refused before \
+                          anything moves; leave it out for the player's view. Fails if the picture \
+                          is one flat colour (leaving out the top right quarter, where Studio \
+                          draws its view cube), as when a script tab is in front, if it can't be \
+                          opened, if the camera isn't where it was asked to be, or if Studio isn't \
+                          seen drawing the view. It can't tell what the picture shows: look at it. \
+                          That it is new is judged only by counting the frames Studio draws, which \
+                          it also does while the view is hidden, and in a playtest the game's own \
+                          scripts can change the view.",
             duration: DurationClass::Seconds,
             cost: "Two execute_luau calls, or four with a camera, and one more if an answer is \
                    lost; each adds one undo waypoint in that Studio and empties its Redo. Waits its turn behind the live edits, test runs and other captures \
@@ -128,23 +131,7 @@ impl Tool for StudioCapture {
             run.warn(warning);
         }
         let studio_id = input.studio_id;
-        let seen = picture::check(&captured.picture).map_err(|why| {
-            let (reason, message) = match why {
-                Unusable::Blank => (
-                    "blank_picture",
-                    "Studio's picture is one flat colour, so it shows nothing. The 3D view may be \
-                     hidden, or the camera may be inside something or look at nothing."
-                        .to_string(),
-                ),
-                Unusable::Unreadable(why) => {
-                    ("unreadable_picture", format!("Studio's picture {why}."))
-                }
-            };
-            OperationError {
-                message,
-                ..errors::capture_failed(&studio_id, reason, None)
-            }
-        })?;
+        let seen = captured.check(&studio_id)?;
         let shape = |width: f64, height: f64| width / height;
         let view = shape(captured.viewport.width, captured.viewport.height);
         let picture = shape(seen.width.into(), seen.height.into());

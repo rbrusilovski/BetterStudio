@@ -15,12 +15,14 @@ use std::time::{Duration, Instant};
 use betterstudio_adapter_studio::StudioAdapter;
 use betterstudio_adapter_studio::capture::{CameraAt, CameraView, CaptureRequest, Captured, Mode};
 use betterstudio_protocol::OperationError;
-use betterstudio_toolkit::picture;
 use live_common::{Evidence, choose_fixture, fake_adapter, ms, say};
 use serde_json::json;
 
 /// How long a step waits for the person.
 const WAIT: Duration = Duration::from_secs(90);
+
+/// How long the person has to minimise Studio: nothing tells the test when they have.
+const MINIMISE: Duration = Duration::from_secs(20);
 
 struct Live {
     adapter: StudioAdapter,
@@ -71,39 +73,48 @@ impl Live {
         }
     }
 
-    /// Takes a picture, and saves and records it as `step`. Fails if it doesn't open or is blank.
+    /// Takes a picture and checks it as the tool does. Gives the picture also if it is no good.
+    async fn shoot(
+        &self,
+        camera: Option<CameraView>,
+    ) -> (Result<Captured, OperationError>, Option<Vec<u8>>) {
+        let request = self.request(camera);
+        let taken = self.adapter.capture(&request, &|| false).await;
+        let picture = taken.as_ref().ok().map(|shot| shot.picture.clone());
+        let taken = taken.and_then(|shot| shot.check(&self.studio_id).map(|_| shot));
+        (taken, picture)
+    }
+
+    /// Takes a picture, and saves and records it as `step`.
     async fn take(
         &mut self,
         step: &str,
         camera: Option<CameraView>,
     ) -> Result<Captured, OperationError> {
         let started = Instant::now();
-        let request = self.request(camera);
-        let taken = self.adapter.capture(&request, &|| false).await;
-        let opened = self.record(step, started, &taken);
-        assert!(opened, "{step}: see its picture and the evidence");
+        let (taken, picture) = self.shoot(camera).await;
+        self.record(step, started, &taken, picture);
         taken
     }
 
-    /// Saves the picture and what was said of it. `false` if it doesn't open or is blank.
+    /// Saves the picture and what was said of it.
     fn record(
         &mut self,
         step: &str,
         started: Instant,
         taken: &Result<Captured, OperationError>,
-    ) -> bool {
+        picture: Option<Vec<u8>>,
+    ) {
         self.taken += 1;
         let step = format!("{:02}-{step}", self.taken);
         let mut said = json!({ "ms": ms(started) });
-        let mut is_picture = true;
+        if let Some(picture) = picture {
+            let name = format!("{step}.jpg");
+            std::fs::write(self.folder.join(&name), picture).unwrap();
+            said["file"] = json!(name);
+        }
         match taken {
             Ok(shot) => {
-                let name = format!("{step}.jpg");
-                std::fs::write(self.folder.join(&name), &shot.picture).unwrap();
-                let opened = picture::check(&shot.picture);
-                is_picture = opened.is_ok();
-                said["file"] = json!(name);
-                said["opened"] = json!(format!("{opened:?}"));
                 said["mode"] = json!(shot.mode);
                 said["place"] = json!(shot.place);
                 said["camera"] = json!(shot.camera);
@@ -117,7 +128,6 @@ impl Live {
             Err(error) => said["error"] = json!(error),
         }
         self.evidence.set(&step, said);
-        is_picture
     }
 
     /// Asks the person for something, and takes pictures until one ends as `wanted` says. Only that
@@ -131,13 +141,12 @@ impl Live {
     ) -> bool {
         say(&format!("NEEDS YOU: {ask}"));
         let ends = Instant::now() + WAIT;
-        let request = self.request(None);
         loop {
             let started = Instant::now();
-            let taken = self.adapter.capture(&request, &|| false).await;
+            let (taken, picture) = self.shoot(None).await;
             let seen = wanted(&taken);
             if seen || started > ends {
-                self.record(step, started, &taken);
+                self.record(step, started, &taken, picture);
                 say(&format!(
                     "{step}: {}",
                     if seen { "seen" } else { "NOT SEEN" }
@@ -166,6 +175,13 @@ fn aside() -> CameraView {
     }
 }
 
+fn above() -> CameraView {
+    CameraView {
+        position: [0.0, 120.0, 0.0],
+        look_at: [0.0, 0.0, 0.0],
+    }
+}
+
 fn same(a: &CameraAt, b: &CameraAt) -> bool {
     let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.001);
     near(a.position, b.position) && near(a.direction, b.direction)
@@ -180,13 +196,18 @@ fn apart(a: &CameraAt, b: &CameraAt) -> f64 {
     squares.sum::<f64>().sqrt()
 }
 
-/// Refused because Studio wasn't drawing its view.
-fn hidden(taken: &Result<Captured, OperationError>) -> bool {
+fn failed_with(taken: &Result<Captured, OperationError>, reasons: &[&str]) -> bool {
     let details = taken
         .as_ref()
         .err()
         .and_then(|error| error.details.as_ref());
-    details.is_some_and(|details| details["reason"] == "not_drawing")
+    let reason = details.and_then(|details| details["reason"].as_str());
+    reason.is_some_and(|reason| reasons.contains(&reason))
+}
+
+/// Failed because the 3D view was hidden.
+fn hidden(taken: &Result<Captured, OperationError>) -> bool {
+    failed_with(taken, &["not_drawing", "blank_picture"])
 }
 
 /// From where the person looks, from two other cameras, and cancelled at five moments: each time the
@@ -197,11 +218,7 @@ async fn in_edit(live: &mut Live) {
     assert_eq!(here.camera_after, None, "leave the camera alone meanwhile");
     assert_eq!(here.warnings, [""; 0], "PreRender can be counted in Edit");
 
-    let above = CameraView {
-        position: [0.0, 120.0, 0.0],
-        look_at: [0.0, 0.0, 0.0],
-    };
-    for (step, camera) in [("edit-aside", aside()), ("edit-above", above)] {
+    for (step, camera) in [("edit-aside", aside()), ("edit-above", above())] {
         let shot = live.take(step, Some(camera)).await.expect("a picture");
         assert_ne!(shot.picture, here.picture, "{step}: another view");
         let back = live.take("edit-back", None).await.expect("a picture");
@@ -261,8 +278,7 @@ async fn live_capture_by_hand() {
     }
     live.until("edit", "press Stop", |t| mode(t, Mode::Edit))
         .await;
-    live.until("minimised", "minimise Studio's window", hidden)
-        .await;
+    minimised(&mut live).await;
     let ask = "bring Studio's window back, with the 3D view in front";
     live.until("shown", ask, |t| mode(t, Mode::Edit)).await;
     let ask = "open any script in the fixture, so its tab covers the 3D view";
@@ -290,26 +306,44 @@ async fn live_capture_by_hand() {
     live.finish().await;
 }
 
-/// In a playtest: the player's camera is back after a picture from another one, and follows the
-/// player again.
+/// Minimised, Studio may go on drawing. Then its picture must be a live one: from a camera that no
+/// picture before it was from.
+async fn minimised(live: &mut Live) {
+    let before = live.take("before-minimising", None).await;
+    let Ok(before) = before else {
+        return live.missed.push("a picture before minimising".into());
+    };
+    say(&format!(
+        "NEEDS YOU: minimise Studio's window within {} s, and leave it so until the next line",
+        MINIMISE.as_secs()
+    ));
+    tokio::time::sleep(MINIMISE).await;
+    let taken = live.take("minimised", Some(above())).await;
+    let live_picture = taken
+        .as_ref()
+        .is_ok_and(|shot| shot.picture != before.picture);
+    if !live_picture && !hidden(&taken) {
+        live.missed.push("minimised".into());
+    }
+}
+
+/// In a playtest: a picture from another camera is refused, and the player's camera stays.
 async fn in_play(live: &mut Live) {
     // The player has landed by then.
     tokio::time::sleep(Duration::from_secs(3)).await;
     let before = live.take("play-here", None).await;
     let aimed = live.take("play-aside", Some(aside())).await;
     let after = live.take("play-back", None).await;
-    let (Ok(before), Ok(_), Ok(after)) = (before, aimed, after) else {
+    if !failed_with(&aimed, &["camera_in_playtest"]) {
+        live.missed
+            .push("another camera refused in the playtest".into());
+    }
+    let (Ok(before), Ok(after)) = (before, after) else {
         return live.missed.push("a picture in the playtest".into());
     };
     if apart(&before.camera, &after.camera) > 0.5 {
-        live.missed.push("the player's camera back".into());
+        live.missed.push("the player's camera where it was".into());
     }
-    let ask = "click in the 3D view and walk with W until told to stop";
-    live.until("play-walk", ask, |t| {
-        t.as_ref()
-            .is_ok_and(|shot| apart(&shot.camera, &after.camera) > 2.0)
-    })
-    .await;
 }
 
 /// The live check itself, against the fake: runs in CI.
@@ -323,4 +357,17 @@ async fn the_check_in_edit_runs_against_the_fake() {
     live.finish().await;
     let evidence = std::fs::read_to_string(folder.path().join("rehearsal.json")).unwrap();
     assert!(evidence.contains("capture_stopped"), "{evidence}");
+}
+
+/// With a script tab in front, a white picture must not pass as the view, here as in the tool.
+#[tokio::test]
+async fn a_hidden_view_fails_the_live_check_too() {
+    let folder = tempfile::tempdir().unwrap();
+    let adapter = fake_adapter(&["--scenario", "capture=hidden"]);
+    let fake = Some("<studio-id-1>".to_string());
+    let mut live = Live::with(adapter, fake, folder.path().into(), "hidden").await;
+    let taken = live.take("script-tab", None).await;
+    assert!(hidden(&taken), "{taken:?}");
+    assert!(folder.path().join("01-script-tab.jpg").exists());
+    live.finish().await;
 }

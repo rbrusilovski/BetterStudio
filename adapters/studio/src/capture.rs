@@ -7,7 +7,8 @@
 //! 1. Which data model the view shows (`get_studio_state`).
 //! 2. Wait until Studio has drawn the view, and read the camera (the template's `look` step). A
 //!    Studio that draws nothing, or can't say, has maybe only an old picture to give.
-//! 3. If a camera was asked for, move it there (`aim`), and `look` again. `screen_capture` can take a
+//! 3. If a camera was asked for, move it there (`aim`), and `look` again. Only in Edit: in a playtest
+//!    Studio takes the camera back, so that is refused before step 2. `screen_capture` can take a
 //!    camera itself, but doesn't say whether it did, nor where it leaves the person's.
 //! 4. Take the picture.
 //! 5. Read the camera again, and put it back if it was moved (`done`). This is also done when
@@ -21,7 +22,8 @@
 //! What fails before anything was moved or a picture asked for is a refusal. What fails later isn't
 //! (`toolkit/README.md`, "How a run ends").
 //!
-//! Whether the picture shows anything is the caller's to check. Studio's and the place's text is
+//! Studio counts frames, and answers with a picture, also while its 3D view is hidden, so the caller
+//! must look at the picture itself ([`Captured::check`]). Studio's and the place's text is
 //! data: it goes in fields or an error's `details`, never in its `message`.
 
 use std::future::Future;
@@ -32,6 +34,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use betterstudio_protocol::time::rfc3339;
 use betterstudio_protocol::{ErrorCode, OperationError};
+use betterstudio_toolkit::picture::{self, Picture, Unusable};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -101,8 +104,8 @@ pub struct CameraView {
 pub struct CaptureRequest {
     /// The Studio to take the picture in, from `studio.probe`. Never chosen for the agent.
     pub studio_id: String,
-    /// Where to take it from. Left out: from where the person's camera is. The camera is moved there
-    /// for a second or two and then put back.
+    /// Where to take it from, in Edit mode only: a playtest refuses it. Left out: from where the
+    /// person's camera is. The camera is moved there for a second or two and then put back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<CameraView>,
 }
@@ -157,7 +160,7 @@ pub struct Viewport {
     pub height: f64,
 }
 
-/// A picture, not yet checked, and what is true of it.
+/// A picture, not yet checked ([`Captured::check`]), and what is true of it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Captured {
     /// The open place.
@@ -181,6 +184,23 @@ pub struct Captured {
     pub picture: Vec<u8>,
     /// What the agent should know besides.
     pub warnings: Vec<String>,
+}
+
+impl Captured {
+    /// Opens the picture, and fails if it shows nothing of the 3D view. With a script tab in front,
+    /// real Studio gave a white one with only its view cube. The cube sits in the view's top right
+    /// corner, and how big it gets isn't known, so nothing in that quarter counts as showing the view.
+    /// Not yet tried on that real picture.
+    pub fn check(&self, studio_id: &str) -> Result<Picture, OperationError> {
+        let judged = |(x, y), (width, height)| x < width / 2 || y >= height / 2;
+        picture::check(&self.picture, judged).map_err(|why| match why {
+            Unusable::Blank => errors::capture_failed(studio_id, "blank_picture", None),
+            Unusable::Unreadable(why) => OperationError {
+                message: format!("Studio's picture {why}."),
+                ..errors::capture_failed(studio_id, "unreadable_picture", None)
+            },
+        })
+    }
 }
 
 /// One of the template's answers.
@@ -336,6 +356,9 @@ impl StudioAdapter {
             self.or_stopped(stopped, studio_id, self.mode(studio_id)),
         )
         .await?;
+        if mode == Mode::Play && request.camera.is_some() {
+            return Err(errors::no_view(studio_id, "camera_in_playtest", None));
+        }
         let mut reached = Reached {
             token: token(),
             moved: false,
@@ -351,8 +374,7 @@ impl StudioAdapter {
 
         let token = reached.moved.then_some(reached.token.as_str());
         let done = Box::pin(self.done(studio_id, mode, token, stopped)).await;
-        let mut is_back =
-            token.is_none() || done.as_ref().is_ok_and(|done| done.is_back == Some(true));
+        let is_back = token.is_none() || done.as_ref().is_ok_and(|done| done.is_back == Some(true));
         let taken = match (shot, done) {
             (Err(error), _) | (_, Err(error)) => Err(error),
             (_, Ok(_)) if !is_back => {
@@ -368,10 +390,6 @@ impl StudioAdapter {
             Ok(now) => *now != mode,
             Err(error) => reason_of(error) == Some("other_view"),
         };
-        if mode == Mode::Play && matches!(now, Ok(Mode::Edit)) {
-            // Its camera went with the playtest.
-            is_back = true;
-        }
         let gone = |error: &OperationError| error.code == ErrorCode::NotConnected;
         let taken = match taken {
             Err(error) if gone(&error) || stopped() => Err(error),

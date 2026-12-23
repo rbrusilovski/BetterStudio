@@ -45,16 +45,17 @@ Takes a picture of the 3D view of the place open in Studio, in Edit mode or in a
 betterstudio tool run studio.capture --input "@capture.json" --json
 ```
 
-Leave out `camera` to take the picture from where the person's camera is. Otherwise it moves for a second or two and is put back. Positions are in studs, y is up.
+Leave out `camera` to take the picture from where the person's camera is. Otherwise it moves for a second or two and is put back. A `camera` only works in Edit mode: during a playtest Studio takes the camera back, so it is refused before anything moves, and the picture is the player's view or none. Positions are in studs, y is up.
 
 The answer names the Studio, the place, `edit` or `play`, the camera's position and direction, the picture's size and file, and the time. BetterStudio reads what the picture is of before and after it is taken, and only says what was the same both times.
 
 | `details.reason` | Because |
 |---|---|
-| `not_drawing`, `drawing_unknown` | Studio wasn't seen drawing the view, so a picture could be an old one: it is minimised, or a script tab is in front |
+| `not_drawing`, `drawing_unknown` | Studio wasn't seen drawing the view, so a picture could be an old one |
+| `camera_in_playtest` | A `camera` was asked for during a playtest. Nothing moved, and trying again doesn't help: leave out `camera`, or stop the playtest |
 | `no_camera`, `other_view` | The place has no camera now, or a playtest shows the server's side |
 | `camera_not_kept`, `earlier_camera_not_back` | The camera wasn't moved, because Studio can't keep where it was, or because an earlier capture's camera can't be put back |
-| `blank_picture`, `unreadable_picture`, `no_picture`, `several_pictures` | Studio's answer is no whole picture that shows something. Blank means one flat colour |
+| `blank_picture`, `unreadable_picture`, `no_picture`, `several_pictures` | Studio's answer is no whole picture that shows something. Blank means one flat colour, leaving out the top right quarter, where Studio draws its view cube. Behind a script tab Studio gives a white one |
 | `camera_not_taken`, `camera_moved` | The picture isn't, or may not be, from the camera asked for |
 | `view_changed` | A playtest began or ended, or another place opened, meanwhile |
 | `camera_lost` | Where the camera was after the picture couldn't be read |
@@ -64,8 +65,8 @@ A failure is a refusal (`capability_unavailable`) only if nothing had been moved
 
 What it can't tell:
 
-- **What the picture shows.** Look at it. It can be of something BetterStudio doesn't expect, and a view of only sky, or of one plain wall, counts as blank.
-- **Whether the picture is new,** other than by counting the frames Studio draws just before it.
+- **What the picture shows.** Look at it. It can be of something BetterStudio doesn't expect, and a view of one plain colour, such as a wall close by, counts as blank, also if something shows in its top right quarter only.
+- **Whether the picture is new,** other than by counting the frames Studio draws just before it. It counts them while the view is hidden too. A minimised Studio on macOS went on drawing, and its pictures were right.
 - **What a playtest's own scripts do** to the view between two looks at the camera.
 - **Some damage.** A JPEG with a part missing is refused, but not one whose colours are wrong. A progressive JPEG is always refused, since a missing part can't be seen in one; Studio's are of the ordinary kind.
 

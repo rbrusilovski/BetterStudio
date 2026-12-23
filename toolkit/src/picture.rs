@@ -45,10 +45,14 @@ pub enum Unusable {
     Blank,
 }
 
-/// Opens `bytes` and looks at every pixel. A picture cut short or with a part missing is unreadable,
-/// even where a lenient viewer would show the rest of it. Damage that still unpacks into a picture of
-/// the right size can't be told from a real one.
-pub fn check(bytes: &[u8]) -> Result<Picture, Unusable> {
+/// Opens `bytes` and looks at the pixels that `judged` picks, given where one is (from the top left)
+/// and the picture's size: leave out what may be drawn over a view that shows nothing. A picture cut
+/// short or with a part missing is unreadable, even where a lenient viewer would show the rest of it.
+/// Damage that still unpacks into a picture of the right size can't be told from a real one.
+pub fn check(
+    bytes: &[u8],
+    judged: impl Fn((u32, u32), (u32, u32)) -> bool,
+) -> Result<Picture, Unusable> {
     let (format, picture) = match image::guess_format(bytes) {
         Ok(ImageFormat::Jpeg) => ("jpeg", open_jpeg(bytes)),
         Ok(ImageFormat::Png) => ("png", open_png(bytes)),
@@ -56,7 +60,7 @@ pub fn check(bytes: &[u8]) -> Result<Picture, Unusable> {
     };
     let picture = picture.map_err(Unusable::Unreadable)?;
     let (width, height) = picture.dimensions();
-    if is_blank(&picture) {
+    if is_blank(&picture, judged) {
         return Err(Unusable::Blank);
     }
     Ok(Picture {
@@ -147,11 +151,13 @@ fn after_segment(segment: &[u8]) -> Option<&[u8]> {
     segment.get(usize::from(length)..)
 }
 
-fn is_blank(picture: &DynamicImage) -> bool {
+fn is_blank(picture: &DynamicImage, judged: impl Fn((u32, u32), (u32, u32)) -> bool) -> bool {
+    let size = picture.dimensions();
     // Read in place: a copy would double the memory. Nobody sees the colour of a pixel that is fully
     // see-through.
     let pixels = || {
-        picture.pixels().map(|(_, _, pixel)| match pixel.0 {
+        let judged = picture.pixels().filter(|(x, y, _)| judged((*x, *y), size));
+        judged.map(|(_, _, pixel)| match pixel.0 {
             [_, _, _, 0] => [0; 4],
             seen => seen,
         })
@@ -162,8 +168,7 @@ fn is_blank(picture: &DynamicImage) -> bool {
             counts[usize::from(pixel[channel])] += 1;
         }
     }
-    let (width, height) = picture.dimensions();
-    let total = u64::from(width) * u64::from(height);
+    let total: u64 = counts[0].iter().sum();
     let usual = counts.map(|counts| {
         let mut seen = 0;
         let middle = counts.iter().position(|count| {
@@ -182,6 +187,10 @@ fn is_blank(picture: &DynamicImage) -> bool {
 mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
+
+    fn check(bytes: &[u8]) -> Result<Picture, Unusable> {
+        super::check(bytes, |_, _| true)
+    }
 
     /// A `width` by `height` grey picture with a white square of `spot` pixels a side.
     fn made(width: u32, height: u32, spot: u32, format: ImageFormat) -> Vec<u8> {
@@ -227,6 +236,18 @@ mod tests {
         let hidden = RgbaImage::from_fn(50, 50, |x, y| Rgba([x as u8 * 5, y as u8 * 5, 0, 0]));
         let hidden = written(hidden.into(), ImageFormat::Png);
         assert_eq!(check(&hidden), Err(Unusable::Blank));
+    }
+
+    #[test]
+    fn what_isnt_judged_doesnt_make_a_picture_show_something() {
+        for (format, _) in BOTH {
+            let spot = made(400, 400, 40, format);
+            let without_the_spot =
+                super::check(&spot, |(x, y), (width, _)| x >= width / 2 || y >= 60);
+            assert_eq!(without_the_spot, Err(Unusable::Blank));
+            assert!(super::check(&spot, |(x, _), _| x < 200).is_ok());
+            assert_eq!(super::check(&spot, |_, _| false), Err(Unusable::Blank));
+        }
     }
 
     #[test]
