@@ -54,7 +54,7 @@ repo, named for the OS and date.
 | Variable | Needed | What it does |
 |---|---|---|
 | `BETTERSTUDIO_EVIDENCE_DIR` | yes | Where each test writes `<test>.json`. The tests fail without it. |
-| `BETTERSTUDIO_LIVE_STUDIO_ID` | only with several Studio windows | The `studio_id` of the window holding the copy. Without it the tests pick the only window whose place is named `fixture-run-*`. `betterstudio op run studio.probe --json` lists the IDs. It needs a running daemon and never starts one: run `betterstudio daemon start` first, and `betterstudio daemon stop` after. |
+| `BETTERSTUDIO_LIVE_STUDIO_ID` | only with several Studio windows | The `studio_id` of the window holding the copy. Without it the tests pick the only window whose place is named `fixture-run-*`. How to get it is below. |
 | `BETTERSTUDIO_LIVE_WAIT_SECONDS` | no | How long a hands-on step waits for you (default 60; `live_atomicity` waits up to twice this for your edit). |
 | `BETTERSTUDIO_LIVE_OFFLINE` | only for `live_offline` | Set to `1` once the network is off (step 5). |
 | `BETTERSTUDIO_STUDIO_MCP` | **no: leave it unset** | Replaces the launch command. The Windows run must use the default `cmd.exe /c %LOCALAPPDATA%\Roblox\mcp.bat` (stage 6.3), and the macOS run the default `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP`. |
@@ -72,6 +72,18 @@ Windows PowerShell:
 $env:BETTERSTUDIO_EVIDENCE_DIR = "$env:TEMP\bs-evidence\windows-$(Get-Date -Format yyyy-MM-dd)"
 Remove-Item Env:BETTERSTUDIO_STUDIO_MCP -ErrorAction SilentlyContinue
 ```
+
+Only with several Studio windows, to get the `studio_id`, on both systems: install the program from
+the repo root with `cargo install --path sdk/cli --locked`. Then run this in an empty folder outside
+the repo:
+
+```sh
+betterstudio connect --init
+betterstudio op run studio.probe --json
+betterstudio daemon stop
+```
+
+`op run` needs a running daemon and a folder set up for BetterStudio. `connect --init` sees to both.
 
 ## 4. Run the live tests
 
@@ -231,10 +243,10 @@ a second run of `live_import` on the same copy fails, because the first left a m
 Send back yes or no for the looks in 2, 4 and 5, with what the terminal showed.
 
 The files are `live_import.json` (its `wrong` lists every problem) and `live_import_reopened.json`.
-`Crate_Label` of `multi_material_prop` is exactly flat, and Studio gives a flat part no hull. So for
-`BS import multi_material_prop Hull` the script expects one difference, `solid` on that part, and
-lists anything else in `wrong`, also a label that is solid after all. This was seen on macOS with
-Studio 0.751; nobody has tried it on Windows yet.
+`Crate_Label` of `multi_material_prop` is exactly flat, and Studio 0.751 on macOS gave it no hull. So
+for `BS import multi_material_prop Hull` the script expects one difference, `solid` on that part, and
+lists anything else in `wrong`, also a label that is solid after all. That was seen once; nobody has
+tried it on Windows yet.
 
 ## 7. Clean up and send back
 

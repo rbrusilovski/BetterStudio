@@ -622,8 +622,8 @@ local function raycast(_, from, way, filter)
 			local fidelity = raw(part).props.CollisionFidelity
 			local precise = fidelity == Enum.CollisionFidelity.PreciseConvexDecomposition
 			local size = raw(part.Size)
-			-- Studio gives a flat part no hull, so a ray goes through it. No side is under 0.001,
-			-- which Studio holds as a little more.
+			-- A ray goes through a flat part with a hull. This rule comes from one exactly flat part
+			-- in Studio 0.751 on macOS. No side is under 0.001, which Studio holds as a little more.
 			local flat = math.min(size[1], size[2], size[3]) < 0.00101
 			local solid = not (flat and fidelity == Enum.CollisionFidelity.Hull)
 			local at = solid and (precise and mesh_hit or box_hit)(part, lf, lw)

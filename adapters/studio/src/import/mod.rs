@@ -130,8 +130,8 @@ pub enum Collision {
     Default,
     /// A box around the part. The quickest.
     Box,
-    /// One shape without hollows around the part. A flat part gets no collision, and
-    /// the import then says that it differs.
+    /// One shape without hollows around the part. A flat part may get no
+    /// collision (seen on one part, in Studio 0.751 on macOS). The import then says that it differs.
     Hull,
     /// The closest to the mesh, and slow: a large mesh can take longer than one call may.
     Precise,

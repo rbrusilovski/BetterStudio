@@ -606,7 +606,7 @@ async fn every_way_a_model_can_differ_is_named() {
             "force(plain, 'CollisionFidelity', Enum.CollisionFidelity.Hull)",
             &["collision"],
         ),
-        // `part` is flat, and a flat part has no hull.
+        // `part` is flat, and the stand-in gives a flat part no hull.
         (
             "force(part, 'CollisionFidelity', Enum.CollisionFidelity.Hull)",
             &["collision", "solid"],
