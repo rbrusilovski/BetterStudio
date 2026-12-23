@@ -2,7 +2,16 @@
 
 What BetterStudio's production tools share (spec §13.3, §19, §20; roadmap 2A). Shared logic goes here; never copy code between skills.
 
-So far it holds `process::run`, which runs another program with a time limit and stops everything that program started, `blender`, which finds Blender and runs BetterStudio's own scripts in it, and `blend`, which reads `.blend` files itself and makes the clean copies Blender is given. A **tool** is an operation of the daemon, so `core/src/tools/` holds what makes one a tool. This page covers both.
+So far it holds:
+
+- `process::run`, in this folder's own crate: runs another program with a time limit and stops everything that program started.
+- `blend`, in the same crate: reads `.blend` files itself, and makes the clean copies that Blender is given.
+- `blender`, in the same crate: finds Blender and runs BetterStudio's own scripts in it.
+- [`model-file/`](model-file/README.md): reads a `.glb` model file into plain data, and lists what Studio can't take (roadmap 2E).
+
+Layout and conventions: [decision 0004](../docs/decisions/0004-repo-layout-and-conventions.md).
+
+A **tool** is an operation of the daemon, so `core/src/tools/` holds what makes one a tool. The rest of this page covers running programs and tools.
 
 ## Using a tool
 

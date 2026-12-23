@@ -1,0 +1,16 @@
+[package]
+name = "betterstudio-model-file"
+version = "0.0.0"
+description = "BetterStudio's reader for .glb model files: objects, meshes, materials and images, and a list of what can't be carried into Studio (roadmap 2E, spec §13.6, §19.9)."
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The one SHA-256 helper every part shares.
+betterstudio-protocol = { path = "../../sdk/protocol" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
