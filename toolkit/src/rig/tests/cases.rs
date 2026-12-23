@@ -28,12 +28,12 @@ impl Scene {
 
     fn joint(&mut self, parent: usize, how: &str, a: usize, b: usize) {
         let (kind, class) = match how {
-            ">" => ("joint", "Motor6D"),
+            ">" | "off" => ("joint", "Motor6D"),
             "=" | "x" => ("link", "Weld"),
             _ => ("link", "HingeConstraint"),
         };
         let joint = self.add(Some(parent), joins(kind, class, a, b));
-        self.list[joint]["enabled"] = json!(how != "x");
+        self.list[joint]["enabled"] = json!(!["x", "off"].contains(&how));
     }
 
     /// `what` is as `cases.md` describes it.
@@ -132,7 +132,7 @@ impl Scene {
             above.truncate(depth);
             let mut parent = above.last().copied();
             let words: Vec<&str> = line.split_whitespace().collect();
-            if [">", "=", "~", "x"].contains(&words[1]) {
+            if [">", "off", "=", "~", "x"].contains(&words[1]) {
                 // Its number is kept: the order is the place's own.
                 let joint = scene.add(parent, json!({ "name": "" }));
                 joints.push((joint, parent.unwrap(), words));
@@ -260,6 +260,8 @@ fn in_words(rig: &Rig) -> String {
         said.extend(rig.faults.iter().map(|fault| {
             let kind = json!(fault.kind);
             format!("{} {}", kind.as_str().unwrap(), paths(&fault.at))
+                .trim_end()
+                .to_string()
         }));
         return said.join("; ");
     };
@@ -295,6 +297,12 @@ fn in_words(rig: &Rig) -> String {
 
 #[test]
 fn each_case_is_answered_as_written() {
+    for heading in CASES.lines().filter(|line| line.starts_with('#')) {
+        let is_known = ["# ", "## ", "### "]
+            .iter()
+            .any(|start| heading.starts_with(start));
+        assert!(is_known, "`{heading}` can't be read");
+    }
     let mut wrong = Vec::new();
     let mut count = 0;
     for case in CASES.split("\n### ").skip(1) {
