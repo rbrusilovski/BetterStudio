@@ -282,7 +282,11 @@ impl Context<'_> {
         let turn = self
             .daemon
             .edit_turns()
-            .take(studio_id.to_string(), crate::deadline::turn_ends())
+            .take_unless(
+                studio_id.to_string(),
+                crate::deadline::turn_ends(),
+                self.stop,
+            )
             .map_err(|why| no_edit_turn(why, studio_id, arrived.elapsed()))?;
         Ok(EditTurn {
             _turn: turn,
@@ -307,6 +311,11 @@ fn no_edit_turn(why: NoTurn, studio_id: &str, waited: Duration) -> OperationErro
             ErrorCode::NotConnected,
             "the daemon is stopping, so this live edit, still waiting for its turn, was never \
              sent; start the daemon again, then send it again"
+                .to_string(),
+        ),
+        NoTurn::Cancelled => (
+            ErrorCode::Cancelled,
+            "cancelled while it waited for its turn in this Studio, so nothing was sent"
                 .to_string(),
         ),
     };

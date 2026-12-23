@@ -12,7 +12,7 @@ use std::fmt;
 pub enum StudioTool {
     /// `list_roblox_studios`: the open Studio instances and their `studio_id`s.
     ListRobloxStudios,
-    /// `get_studio_state`: a Studio's mode and data models, as text.
+    /// `get_studio_state`: a Studio's mode and data models, as text (`studio.capture`).
     GetStudioState,
     /// `search_game_tree`: the instance tree under a path.
     SearchGameTree,
@@ -26,7 +26,7 @@ pub enum StudioTool {
     StartStopPlay,
     /// `get_console_output`: the output log (for 3.5).
     GetConsoleOutput,
-    /// `screen_capture`: a screenshot (for 4.1–4.3).
+    /// `screen_capture`: a picture of the 3D view (`studio.capture`).
     ScreenCapture,
 }
 

@@ -610,6 +610,7 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
                 "skills.install",
                 "skills.list",
                 "skills.remove",
+                "studio.capture",
                 "studio.probe",
                 "studio.read",
                 "studio.run_tests",
@@ -638,8 +639,12 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
                 descriptor.name
             );
         }
-        // Each schema is the registry's own for that operation, unchanged (0006 rule 9).
-        assert_eq!(list.operations, expected);
+        // Each schema is the registry's own for that operation, unchanged (0006 rule 9). Tools are
+        // added by the daemon; what they say is checked where they are tested.
+        let (tools, builtin): (Vec<_>, Vec<_>) =
+            list.operations.into_iter().partition(|d| d.tool.is_some());
+        assert_eq!(builtin, expected);
+        assert_eq!(tools.len(), 1);
     }
 
     drop(session);

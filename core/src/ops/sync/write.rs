@@ -657,6 +657,12 @@ fn no_file_turn(why: NoTurn, resource: &ResourceRef, waited: Duration) -> Operat
              made; start the daemon again, check the file (sync.check), then send it again"
                 .to_string(),
         ),
+        // Only a tool's run can be cancelled, and those don't wait for a file.
+        NoTurn::Cancelled => (
+            ErrorCode::Cancelled,
+            "this write was cancelled while it waited for its file's turn, so it was never made"
+                .to_string(),
+        ),
     };
     OperationError {
         code,

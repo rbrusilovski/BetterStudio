@@ -488,7 +488,8 @@ mod tests {
             match path {
                 "skill.toml" => {
                     let mut text = text;
-                    // `studio` means something, and is the last of all.
+                    // `studio` means something, and is the last of all. So does the fixture's own
+                    // change, `saved_answers`.
                     text = text.replacen("optional = [\"studio\"]", "optional = []", 1);
                     text = text.replacen("requires = [", "requires = [\"studio\", ", 1);
                     let lists = [
@@ -516,7 +517,7 @@ mod tests {
         assert!(rows <= 23, "{rows}: {short}");
         for said in [
             "Needs: studio, ",
-            "leaves_",
+            "May leave behind: saved_answers",
             "May run the tools: ",
             "more, above",
         ] {

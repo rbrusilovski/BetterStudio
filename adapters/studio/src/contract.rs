@@ -75,17 +75,21 @@ pub enum Feature {
     /// `studio.run_tests` (decision 0013 rule 2's row in 0007 rule 5's table).
     #[serde(rename = "studio.run_tests")]
     RunTests,
+    /// `studio.capture` (roadmap 2A).
+    #[serde(rename = "studio.capture")]
+    Capture,
 }
 
 impl Feature {
     /// Every feature.
-    pub const ALL: [Feature; 6] = [
+    pub const ALL: [Feature; 7] = [
         Feature::ProbeInstances,
         Feature::ProbeBuild,
         Feature::Read,
         Feature::SetProperties,
         Feature::ScriptReadback,
         Feature::RunTests,
+        Feature::Capture,
     ];
 
     /// The tools this feature calls.
@@ -109,6 +113,12 @@ impl Feature {
                 StudioTool::ExecuteLuau,
                 StudioTool::StartStopPlay,
             ],
+            Feature::Capture => &[
+                StudioTool::ListRobloxStudios,
+                StudioTool::GetStudioState,
+                StudioTool::ExecuteLuau,
+                StudioTool::ScreenCapture,
+            ],
         }
     }
 
@@ -121,6 +131,7 @@ impl Feature {
             Feature::SetProperties => "studio.set_properties",
             Feature::ScriptReadback => "sync/script_readback",
             Feature::RunTests => "studio.run_tests",
+            Feature::Capture => "studio.capture",
         }
     }
 }
@@ -380,7 +391,8 @@ mod tests {
             [
                 Feature::ProbeBuild,
                 Feature::SetProperties,
-                Feature::RunTests
+                Feature::RunTests,
+                Feature::Capture
             ]
         );
         assert!(report.allows(Feature::Read));

@@ -14,7 +14,7 @@ use betterstudio_sdk::frontdoor::mcp_family;
 use serde_json::{Value, json};
 use support::*;
 
-const FAMILY_TOOLS: [&str; 9] = [
+const FAMILY_TOOLS: [&str; 10] = [
     "project",
     "evidence",
     "scene_read",
@@ -23,6 +23,7 @@ const FAMILY_TOOLS: [&str; 9] = [
     "test_run",
     "skills",
     "skills_change",
+    "tools",
     "describe_operation",
 ];
 
@@ -644,7 +645,7 @@ fn mcp_tools_test_run_takes_no_key_and_no_revision() {
 }
 
 #[test]
-fn mcp_tools_lists_exactly_the_nine_tools_with_honest_hints() {
+fn mcp_tools_lists_exactly_the_ten_tools_with_honest_hints() {
     let env = Env::new();
     let daemon = Foreground::start(&env);
     let project = connected_project();
@@ -707,7 +708,8 @@ fn mcp_tools_lists_exactly_the_nine_tools_with_honest_hints() {
                 assert_eq!(required, &[json!("operation")]);
                 for key in ["input", "expected_revision", "dry_run", "idempotency_key"] {
                     let left_out: &[&str] = match tool.name.as_ref() {
-                        "test_run" => &["expected_revision", "idempotency_key"],
+                        // Neither has a first result worth giving back, nor a revision.
+                        "test_run" | "tools" => &["expected_revision", "idempotency_key"],
                         // It never overwrites a lock file that changed.
                         "skills_change" => &["expected_revision"],
                         _ => &[],

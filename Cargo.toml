@@ -9,10 +9,18 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+# Reads the pictures Studio's MCP server sends, which come as base64 text (the Studio adapter).
+# MIT OR Apache-2.0.
+base64 = { version = "0.22", default-features = false, features = ["std"] }
 # The arguments, help text and usage errors of the `betterstudio` CLI (decision 0008 rule 1) and of
 # the answer scoring in benchmarks/. Default features off drops colour and suggestions, and their
 # crates; `derive` builds the parser from types.
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# Opens a captured picture to check it (the toolkit): JPEG, which Studio sends, and PNG. Everything
+# else it can read is off. MIT OR Apache-2.0.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# Luau itself, built from source, to run BetterStudio's own templates in tests. Never shipped. MIT.
+mlua = { version = "0.11", default-features = false, features = ["luau", "serialize"] }
 # The MCP SDK, pinned exactly (decision 0003 rule 3): an upgrade is its own PR that re-runs the
 # live Studio tests. The Studio adapter uses the client side (decision 0007).
 rmcp = { version = "=3.13.0", default-features = false }
@@ -56,3 +64,6 @@ uuid = { version = "1", features = ["v4"] }
 # Windows only: the named pipe's security descriptor and the current user's SID (decision 0006
 # rule 3). The version tokio already resolves to on Windows; each crate names its own features.
 windows-sys = { version = "0.61", default-features = false }
+# The JPEG decoder inside `image`, asked for directly because only it can be told to refuse a damaged
+# picture (the toolkit). MIT OR Apache-2.0 OR Zlib.
+zune-jpeg = "0.5"

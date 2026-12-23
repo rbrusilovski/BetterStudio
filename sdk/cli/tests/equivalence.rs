@@ -580,6 +580,22 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             .await;
         assert_eq!(got["errors"][0]["code"], "invalid_request", "{got}");
 
+        // A tool, refused before it needs Studio. What a run gives is compared in `tests/tools.rs`.
+        let nowhere = json!({ "position": [1, 2, 3], "look_at": [1, 2, 3] });
+        let input = json!({ "studio_id": "<studio-id-1>", "camera": nowhere });
+        let got = sides
+            .compare(
+                &Case::new("studio.capture", input),
+                false,
+                "a camera that looks at itself",
+                &mut compared,
+            )
+            .await;
+        assert_eq!(
+            got["errors"][0]["details"]["field"], "camera.look_at",
+            "{got}"
+        );
+
         compared.insert("daemon.operations".to_string());
         compared.insert("studio.set_properties".to_string());
 

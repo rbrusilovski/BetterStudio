@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use crate::model::{Model, Settings};
 use crate::rules::Answer;
-use crate::run::{Judged, Purse, judge};
+use crate::run::{Judged, Purse, TOO_MANY_FAILURES, TOO_MANY_UNKNOWN, judge};
 use crate::set::{CheckedSet, in_git};
 
 /// An answer whose right mark is known.
@@ -47,9 +47,12 @@ pub struct Trial {
     cost_usd: f64,
     unknown_costs: usize,
     unknown_usd: f64,
+    /// Whether a call cost more than it should be able to.
+    overspent: bool,
 }
 
-/// Has each answer marked once, one after the other, until the money runs out.
+/// Has each answer marked once, one after the other, until the money runs out or too many calls
+/// fail.
 pub fn try_out(
     set: &CheckedSet,
     known: &[KnownAnswer],
@@ -63,13 +66,15 @@ pub fn try_out(
     };
     // Set once a call cost more than it can.
     let mut passed = None;
+    let mut failures = 0;
     for (i, one) in known.iter().enumerate() {
         let Some(question) = set.set.questions.iter().find(|q| q.id == one.question) else {
             continue;
         };
         let judged = judge(question, &one.answer, &[], |request, read| {
             let most_usd = model.most_usd(settings, request, None);
-            if passed.is_some() || !purse.take(most_usd) {
+            let stop = passed.is_some() || trial.unknown_costs >= TOO_MANY_UNKNOWN;
+            if stop || !purse.take(most_usd) {
                 return Ok(None);
             }
             let result = model.call(settings, request, None);
@@ -91,6 +96,13 @@ pub fn try_out(
         let name = format!("{} answer {}", question.id, i + 1);
         let mark = match judged {
             Ok(Judged::ByProgram(mark) | Judged::ByMarker(mark)) => mark,
+            Ok(Judged::NoMoney) if passed.is_some() => break,
+            Ok(Judged::NoMoney) if trial.unknown_costs >= TOO_MANY_UNKNOWN => {
+                trial.lines.push(format!(
+                    "Stopped: Claude Code didn't say all that {TOO_MANY_UNKNOWN} calls cost"
+                ));
+                break;
+            }
             Ok(Judged::NoMoney) => {
                 trial
                     .lines
@@ -99,6 +111,13 @@ pub fn try_out(
             }
             Err(message) => {
                 trial.lines.push(format!("{name}: not marked, {message}"));
+                failures += 1;
+                if failures >= TOO_MANY_FAILURES {
+                    trial
+                        .lines
+                        .push("Stopped: too many calls failed".to_owned());
+                    break;
+                }
                 continue;
             }
         };
@@ -114,14 +133,15 @@ pub fn try_out(
             }
         ));
     }
+    trial.overspent = passed.is_some();
     trial.lines.extend(passed);
     trial
 }
 
 impl Trial {
-    /// Whether every answer got the mark it should have.
+    /// Whether every answer got the mark it should have, and no call cost too much.
     pub fn all_as_they_should_be(&self) -> bool {
-        self.agreed == self.of
+        self.agreed == self.of && !self.overspent
     }
 
     /// The trial as text.

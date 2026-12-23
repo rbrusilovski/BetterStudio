@@ -379,7 +379,8 @@ fn is_quote(text: &str, quote: &str) -> bool {
 /// The answer without two traces of the lookup that can go without changing what it says:
 ///
 /// - A link to a page becomes the page's name (`roblox/creator-docs:studio/mcp`), so nothing shows
-///   which site or commit it was linked at. A link in quotes or backticks may be code, and stays.
+///   which site or commit it was linked at. Two different links to one page stay as they are,
+///   because the difference may be what the answer is about. So does a link in code or quotes.
 /// - The lookup's own tools become "the reference".
 ///
 /// Everything else stays, also words such as "snapshot" and build numbers: they can be what the
@@ -402,23 +403,127 @@ pub fn blind(question: &Question, answer: &str, tools: &[String]) -> String {
     if about("://") {
         return text;
     }
+    let links = links(&text);
     let mut out = String::with_capacity(text.len());
-    let mut rest = text.as_str();
-    while let Some(start) = rest.find("https://") {
-        let (before, link) = rest.split_at(start);
-        out.push_str(before);
-        let ends = |c: char| c.is_whitespace() || "\"'`<>()[]{}|\\".contains(c);
-        let link = &link[..link.find(ends).unwrap_or(link.len())];
-        let link = link.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_']);
-        let in_code = before.ends_with(['"', '\'', '`']);
-        match source::page(link).filter(|_| !in_code) {
-            Some(page) => {
-                out.push_str(&page);
-                out.push_str(&link[link.find(['#', '?']).unwrap_or(link.len())..]);
-            }
-            None => out.push_str(link),
+    let mut from = 0;
+    for link in &links {
+        let Some(page) = &link.page else { continue };
+        let differs = |other: &Link<'_>| {
+            other.page.as_ref() == Some(page) && other.address() != link.address()
+        };
+        if in_code(&text, link) || links.iter().any(differs) {
+            continue;
         }
-        rest = &rest[start + link.len()..];
+        out.push_str(&text[from..link.start]);
+        out.push_str(page);
+        out.push_str(&link.text[link.address().len()..]);
+        from = link.start + link.text.len();
     }
-    out + rest
+    out + &text[from..]
+}
+
+struct Link<'a> {
+    start: usize,
+    text: &'a str,
+    /// The page it names, in a source that counts.
+    page: Option<String>,
+}
+
+impl Link<'_> {
+    /// Without any `#part` or `?query`.
+    fn address(&self) -> &str {
+        &self.text[..self.text.find(['#', '?']).unwrap_or(self.text.len())]
+    }
+}
+
+/// The links in a text, in order. One ends where the next begins, so no two share a part.
+fn links(text: &str) -> Vec<Link<'_>> {
+    const START: &str = "https://";
+    text.match_indices(START)
+        .map(|(start, _)| {
+            let ends = |c: char| c.is_whitespace() || "\"'`<>()[]{}|\\".contains(c);
+            let next = text[start + START.len()..].find(START);
+            let end = next.map_or(text.len(), |next| start + START.len() + next);
+            let link = &text[start..end];
+            let link = &link[..link.find(ends).unwrap_or(link.len())];
+            let link = link.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_']);
+            Link {
+                start,
+                text: link,
+                page: source::page(link),
+            }
+        })
+        .collect()
+}
+
+/// Whether a link is in quotes, a Luau long string, backticks or a code block. It goes by the signs
+/// around it, so it is a good guess and not a full reading of Markdown.
+fn in_code(text: &str, link: &Link<'_>) -> bool {
+    let (before, after) = (&text[..link.start], &text[link.start + link.text.len()..]);
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    let rest = after.lines().next().unwrap_or_default();
+    let bracket = before.trim_end();
+    before.ends_with(['"', '\'', '`'])
+        || line.matches('"').count() % 2 == 1 && rest.contains('"')
+        || bracket.ends_with("[[")
+        || bracket.ends_with("=[")
+        || line.starts_with("    ")
+        || line.starts_with('\t')
+        || in_backticks(text, link.start)
+}
+
+/// Whether a place in the text is in a code block, or in code between backticks.
+fn in_backticks(text: &str, at: usize) -> bool {
+    // The open code block's sign and how often it stands there.
+    let mut block: Option<(char, usize)> = None;
+    let (mut start, mut paragraph) = (0, 0);
+    for line in text.split_inclusive('\n') {
+        let end = start + line.len();
+        if end > at {
+            break;
+        }
+        // A block can be in a list or a quote.
+        let bare = line.trim_start_matches(|c: char| " \t>-*+.".contains(c) || c.is_ascii_digit());
+        let sign = bare.chars().next().filter(|c| "`~".contains(*c));
+        let fence = sign.map(|sign| {
+            let rest = bare.trim_start_matches(sign);
+            (sign, bare.len() - rest.len(), rest)
+        });
+        match (block, fence) {
+            (Some((open, n)), Some((sign, m, rest))) if sign == open && m >= n => {
+                if rest.trim().is_empty() {
+                    (block, paragraph) = (None, end);
+                }
+            }
+            (None, Some((sign, m, rest))) if m >= 3 && !rest.contains('`') => {
+                block = Some((sign, m));
+            }
+            _ if line.trim().is_empty() => paragraph = end,
+            _ => {}
+        }
+        start = end;
+    }
+    if block.is_some() {
+        return true;
+    }
+    // As many backticks as opened the code close it, on this line or a later one.
+    let text = &text[paragraph..];
+    let text = &text[..text.find("\n\n").unwrap_or(text.len())];
+    let mut runs = Vec::new();
+    let mut from = 0;
+    while let Some(found) = text[from..].find('`') {
+        let begins = from + found;
+        let n = text[begins..].bytes().take_while(|b| *b == b'`').count();
+        runs.push((paragraph + begins, n));
+        from = begins + n;
+    }
+    let mut i = 0;
+    while let Some(&(open, n)) = runs.get(i) {
+        match runs[i + 1..].iter().position(|run| run.1 == n) {
+            Some(more) if open < at && at < runs[i + 1 + more].0 => return true,
+            Some(more) => i += more + 2,
+            None => i += 1,
+        }
+    }
+    false
 }
