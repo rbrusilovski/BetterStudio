@@ -1,0 +1,20 @@
+{
+  "format_version": 1,
+  "skills": {
+    "full-fixture": {
+      "version": "1.4.0",
+      "sha256": "beb392900a9c7939d4ebe4473005226a4fb0d42ffd8fb140630165148476a17f",
+      "from": "folder",
+      "previous": {
+        "version": "1.3.0",
+        "sha256": "da53422a4618735f8ae72abdb21c16d340849b1a510ef20768b131171f8f7122",
+        "from": "folder"
+      }
+    },
+    "small-fixture": {
+      "version": "0.1.0",
+      "sha256": "a67f1d2f49aa45850150395d518aa0daf2c7043efa940bd805acb8eef05774c7",
+      "from": "betterstudio"
+    }
+  }
+}

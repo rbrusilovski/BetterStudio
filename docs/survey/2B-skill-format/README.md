@@ -1,6 +1,6 @@
 # 2B · The skill format in full
 
-For [decision 0019](../../decisions/0019-skill-package-and-lock.md). The fields, limits and names here are part of it. The measurements are why some of them are what they are.
+For [decision 0019](../../decisions/0019-skill-package-and-lock.md). The fields, limits and names here are part of it. The measurements are why some of them are what they are. What this page left open and the code had to settle is under [Filled in with the code](#filled-in-with-the-code), which counts as much as the rest.
 
 [`example/`](example/) is a project's side of one skill. It is written as if the skill came with BetterStudio. It doesn't: `mesh.inspect` isn't merged yet, and nobody has run this skill.
 
@@ -96,6 +96,58 @@ The entry page has six headings, from spec §13.4: When to use, When not to use,
   "credit": "Based on \"<title>\" (<link>) by Roblox Corporation, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changed by BetterStudio. Not endorsed by Roblox."
 }
 ```
+
+## Filled in with the code
+
+Added on 2026-12-23 with [`toolkit/skill-package`](../../../toolkit/skill-package/README.md), pull request 2 of 2B. The page left these open, except two that change what was accepted. They are marked **for Rik to confirm**: naming files is an exception to rule 6 of 0019, and refusing hidden characters in comments is stricter than this page.
+
+**What a message may say**
+
+- **No message repeats a value.** The checker names the file, the field and, for a character that isn't allowed, its code. Rule 6 keeps every text of a package nobody approved away from an agent, apart from its ID, version and checksum, and an error message is a way to reach one.
+- **Naming a file is an exception to rule 6 (for Rik to confirm).** A refusal may name a file only when its path has the form under [Files](#files), marked as the package's file. That is up to 80 of `a-z 0-9 - _ . /` that whoever made the package chose. Without it, an author couldn't tell which file is wrong. Nothing else may use it: a good package's parts and notes are given by their entry and line in `skill.toml`.
+- **Any other file is given by its number,** never its name, with the length of its path and the place and code of the first character no path may have. The numbers count everything in the folder that isn't a folder, sorted by the bytes of the path, from 1. To see number 3 on Linux or a Mac, inside the package, with every character that isn't plain ASCII as a code:
+
+  ```sh
+  find . ! -type d -print0 | LC_ALL=C sort -z | perl -0ne 'chomp; s/[^ -~]/sprintf "\\x%02x", ord $&/ge; print "$_\n" if $. == 3'
+  ```
+
+  And in PowerShell on Windows:
+
+  ```powershell
+  function Files($in) { Get-ChildItem -LiteralPath ".\$in" -Force | ForEach-Object { if ($_.PSIsContainer -and !$_.LinkType) { Files "$in$($_.Name)/" } else { "$in$($_.Name)" } } }
+  $paths = [string[]](Files '')
+  [Array]::Sort($paths, [StringComparer]::Ordinal)
+  $paths[3 - 1]
+  ```
+
+- **A folder that couldn't be read** is given the same way, by the length of its path and that character.
+
+- **The line** is given for every finding about a field, a character or a heading that is there. One about a whole file, about the folder or about a missing heading has none. A field that is missing gets the line its table starts on, and none in the file's top table.
+- **Entries are counted from 0,** as they are in the file. Fields are compared with each other once all of `skill.toml` can be read, so an entry that can't be read never makes another look wrong.
+- A refusal gives its first 20 findings and how many more there are. Notes on a good package are all given, the ones about its tools first.
+
+**In a package**
+
+- **A newer `format_version`** in `skill.toml` or `licenses.json` is looked for before anything else. If the file is an ordinary one of at most 64 KB and our reader takes it as TOML or JSON, "update BetterStudio" is the only finding, whatever else is in the folder. What we would call broken may be right in the newer format. The number must fit in 64 bits, and the reader stops at about 80 levels of TOML or 127 of JSON.
+- **Hidden characters are refused in comments too (for Rik to confirm).** The rule on characters also covers the text of `skill.toml` and `licenses.json` as it stands, apart from the line feeds and tabs that lay it out. This page says "the values as they are read", so it is stricter: a comment could otherwise mislead the person who reads the file.
+- **The entry page's six headings** are each there once, written `## When to use` and so on, in the order above. Other headings are fine. What counts as a heading is CommonMark's rule, so a line in a code block or a comment doesn't.
+- **Refused as contradictions:** an entry that repeats an earlier one of its list, blank text, a tool without a version, a need in both `requires` and `optional`, a `below` that isn't later than `from`, and a skill that needs itself, conflicts with itself or conflicts with one it needs.
+- **An optional tool's needs** must be in `requires` or `optional`.
+- **A tool this BetterStudio has only in versions the skill doesn't list** is reported, not refused. Its needs and changes can't be checked then. Also only reported: a name in `mentions` that no part has, and a part that `SKILL.md` doesn't name.
+- **A tag** has at most 40 characters.
+- **`notice`** in `licenses.json` is the path of a part whose kind is `notice`.
+- **Every file is at most 64 KB** (65,536 bytes), not only the two above, counted after CRLF is read as LF. A part at its token limit has at most 7,500 bytes.
+- **Empty folders are ignored** whatever they are called. Looking stops at 1,000 folders inside the package, empty ones included.
+- **`skill.toml` is TOML 1.1.**
+- **Only for a version that is new to the lock file:** the token limits, the six headings, and everything about operations and tools. The rest is the form, which every read checks. **No limit of the form may ever go down,** or a version a project already uses could no longer be read.
+
+**In the lock file**
+
+- Skills out of alphabetical order are accepted, because a merge done by hand can leave them so. BetterStudio writes them in order.
+- It is at most 1 MB (1,048,576 bytes).
+- A `previous` with the current version and another checksum is refused, like any ID and version with two checksums. One that is the same as the current one is accepted: it only means a rollback changes nothing.
+
+**`skills check <folder>`** exits 0 for a good package and 2 for a refused one, one with a newer format included. It exits 1 when the computer couldn't read a file or folder, which says nothing about the package. It needs no daemon and no project, and with `--json` prints [`skill-check-report`](../../../sdk/schemas/skill-check-report.schema.json) or the usual error with the findings in `details`.
 
 ## `betterstudio.lock.json`
 
