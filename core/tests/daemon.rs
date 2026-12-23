@@ -592,11 +592,14 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
     let request = control.request("daemon.operations", 1, json!({}));
     let from_control = control.call(&request).await.unwrap();
 
+    // What the daemon adds to the registry's own operations: a new tool goes in here.
+    let added = ["rig.inspect", "studio.capture"];
     let expected = Registry::builtin().list();
     for result in [&from_session, &from_control] {
         assert_eq!(result.status, Status::Succeeded, "{result:?}");
         let list: OperationList = serde_json::from_value(result.output.clone().unwrap()).unwrap();
         let names: Vec<&str> = list.operations.iter().map(|d| d.name.as_str()).collect();
+        let names: Vec<&str> = names.into_iter().filter(|n| !added.contains(n)).collect();
         assert_eq!(
             names,
             [
@@ -610,7 +613,6 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
                 "skills.install",
                 "skills.list",
                 "skills.remove",
-                "studio.capture",
                 "studio.probe",
                 "studio.read",
                 "studio.run_tests",
@@ -644,7 +646,8 @@ async fn e2e_daemon_operations_lists_every_builtin_from_a_session_and_a_control_
         let (tools, builtin): (Vec<_>, Vec<_>) =
             list.operations.into_iter().partition(|d| d.tool.is_some());
         assert_eq!(builtin, expected);
-        assert_eq!(tools.len(), 1);
+        let tools: Vec<&str> = tools.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(tools, added);
     }
 
     drop(session);

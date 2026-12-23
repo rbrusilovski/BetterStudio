@@ -6,6 +6,7 @@ So far it holds:
 
 - `process::run`, in this folder's own crate: runs another program with a time limit and stops everything that program started.
 - `picture`, in the same crate: opens a PNG or JPEG all the way, refuses a damaged one, and tells one flat colour from a picture that shows something.
+- `rig`, in the same crate: says what a rig's joints connect and which faults it has, from a plain list of its parts.
 - [`model-file/`](model-file/README.md): reads a `.glb` model file into plain data, and lists what Studio can't take (roadmap 2E).
 - [`skill-package/`](skill-package/README.md): reads and checks skill packages and a project's lock file (roadmap 2B).
 - [`skill-store/`](skill-store/README.md): installs and removes a project's skills, and hands out only the exact bytes the lock file names (roadmap 2B).
@@ -22,7 +23,7 @@ betterstudio tool describe <name>
 betterstudio tool run <name> --input '{...}' --json
 ```
 
-Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. Both ways ask the same daemon and get the same answer.
+Over MCP, the same tools are in `tools`, and `describe_operation` gives one's full description. The text of `tools` has only the first sentence of each tool's `description`, and says once for all of them what they change, take and need: **make that first sentence say what the tool is for.** It also says that none costs money, so change that (`sdk/cli/src/mcp/tools.rs`) with the first tool that does. Both ways ask the same daemon and get the same answer.
 
 ## The tools
 
@@ -67,6 +68,30 @@ What it can't tell:
 **What it leaves.** Each capture adds two "Assistant" steps to that Studio's undo history, or four with a camera, and one more if an answer is lost. They change nothing in the place, but empty Studio's Redo. Nothing removes old pictures, and they show whatever the 3D view did, so look before you share one.
 
 Whether real Studio does all of this is checked by hand: [`LIVE_CAPTURE.md`](../adapters/studio/tests/LIVE_CAPTURE.md).
+
+### `rig.inspect`
+
+Lists every joint of a rig in the place open in Studio, and names what is wrong with it. It needs Studio, reads in one go, and takes at most 60 s; usually well under a second.
+
+```sh
+betterstudio tool run rig.inspect --input '{"studio_id":"<from studio.probe>","path":"Workspace.Dragon"}' --json
+```
+
+`path` names the model that holds the whole rig. The answer names the Studio and the place, and gives each joint's type (`Motor6D`, `Bone` or `AnimationConstraint`), what it moves (`child`) and against what (`parent`). `is_rig: false` with `not_a_rig` says plainly that something isn't one: `no_joints`, or `holds_rigs` for a folder or a model with several, whose rigs it names.
+
+| Fault | What is wrong |
+|---|---|
+| `missing_part`, `joined_to_itself`, `part_outside` | The joint names no part on a side, the same part twice, or a part outside the inspected model |
+| `disabled`, `both_anchored`, `welded_together` | The joint can't move anything: it is off, both its parts are anchored, or a weld holds them |
+| `duplicate_joint`, `two_parents`, `loop` | Joints compete for the same parts, or go round in a circle |
+| `not_connected` | Parts that nothing joins to the rest, or a machine that nothing joins to its anchored base, and that aren't anchored: they fall off |
+| `same_name` | An animation finds what to move by name, and these share one. What Studio really does with two of one name isn't proven yet |
+| `wrong_parts`, `root_has_parent` | An R6 or R15 character whose joints connect the wrong body parts, or move its `HumanoidRootPart` |
+| `missing_joint` | An R6 or R15 character has two body parts that belong together and no joint between them, whatever else holds them. A joint on the way through an extra part, such as a neck piece, counts |
+| `wrong_rig_type` | A `Humanoid` says R6 and its body is R15, or the other way round |
+| `bone_misplaced` | A bone in neither a part nor another bone |
+
+It always reads the place as it is edited, also during a playtest (with a warning), so a character that is only there while playing isn't found. It doesn't judge where joints sit, how a mesh is skinned, or animations. It can't see a joint that is kept outside the inspected model, so parts held only by one are called `not_connected`, and a body's `missing_joint`. A body is held to R6 or R15 when it has at least half of its parts, by name, also without a `Humanoid`, in a model around it, or as a rider. A folder, or a model with several characters, names what each holds parts joined together (`rigs_inside`), so each car in a map and not its wheels: a model, `Actor` or `Tool`, or where there is none a folder or part. Joints in none of these are in `other_joints`. One with joints of its own, and no model and at most one such folder or part inside, is taken for one rig itself. Models that share a path are listed, but can't be inspected until each has a name of its own. [`cases.md`](src/rig/cases.md) says what comes of each kind of place, and its test reads it. Two limits come from a place not saying what is one machine: a model that only groups machines, inspected itself, is taken for one rig unless it holds several characters, and so are machines welded or jointed to something they share in one model, such as cars to their map's floor. Such an answer can hold faults that aren't real (`same_name`, `not_connected`), so it has `may_be_several` when there is a sign of it: joints that start at several places, or one of those faults between two models or folders. No mark proves nothing. An unanchored machine beside an anchored part that nothing joins it to is called `not_connected`, with the mark, because it may have come off its base or only stand there, so don't weld or anchor it on that alone. A character with a `HumanoidRootPart` or a standard body isn't, nor is a creature that only bones move; any other creature is. A machine that has come apart, or one with a turning piece welded on, can get it too. Then inspect each machine's own model or folder. It reads at most 20,000 instances, and refuses one whose list or answer would be too long (`too_long`, about 8 and 16 MB): name the rig, not the whole map. Each run adds one "Assistant" step to Studio's undo history, which changes nothing in the place but empties Redo. Whether real Studio does all of this is checked by hand: [`LIVE_RIG.md`](../adapters/studio/tests/LIVE_RIG.md).
 
 ## What a tool says about itself
 
@@ -158,4 +183,4 @@ If the computer doesn't confirm within 4 s that all of it is gone, the result sa
 
 ## Tests
 
-`cargo test -p betterstudio-toolkit --locked` stops a program that ignores a polite stop and has started a second one (`tests/support/stubborn.rs`). `core/src/tools/tests.rs` covers the checks and saved answers, and `sdk/cli/tests/tools.rs` a tool from both front doors on a real daemon. `studio.capture` is tested against a stand-in for Studio, in `core/tests/studio_capture.rs` and `adapters/studio/tests/adapter/capture.rs`, and its Luau in the real Luau, in `adapters/studio/src/capture/template_tests.rs`. Those tests build Luau, so on Linux `cargo test --workspace` needs a C++ compiler (`g++` or `clang++`); on Windows and macOS the tools in [`docs/setup.md`](../docs/setup.md) include one. Building and installing BetterStudio doesn't need it.
+`cargo test -p betterstudio-toolkit --locked` stops a program that ignores a polite stop and has started a second one (`tests/support/stubborn.rs`). `core/src/tools/tests.rs` covers the checks and saved answers, and `sdk/cli/tests/tools.rs` a tool from both front doors on a real daemon. `studio.capture` is tested against a stand-in for Studio, in `core/tests/studio_capture.rs` and `adapters/studio/tests/adapter/capture.rs`, and its Luau in the real Luau, in `adapters/studio/src/capture/template_tests.rs`. The tests of that Luau build it, so on Linux `cargo test --workspace` needs a C++ compiler (`g++` or `clang++`); on Windows and macOS the tools in [`docs/setup.md`](../docs/setup.md) include one. Building and installing BetterStudio doesn't need it. `rig.inspect` is tested on the [test rigs](../fixtures/rigs/README.md) in `src/rig/tests.rs`, and against the same stand-in in `core/tests/rig_inspect.rs` and `adapters/studio/tests/adapter/rig.rs`.

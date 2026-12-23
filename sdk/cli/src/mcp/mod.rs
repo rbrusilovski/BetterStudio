@@ -100,7 +100,7 @@ pub fn instructions(read_only: bool) -> String {
          (install or remove one), `tools` (when listed: BetterStudio's own tools for inspecting meshes, rigs \
          and scenes; read-only) and `describe_operation` (one operation's exact input and output \
          schemas). Each family tool takes `operation` and that operation's `input`; each \
-         description lists, per operation, its side effects, duration, cost, the access it needs \
+         description gives its operations' side effects, duration, cost, the access they need \
          and whether Studio must be open. Check a script file with project's sync.check before \
          writing it with script_change. structuredContent is BetterStudio's result envelope; \
          isError is true when its status is `failed`, and the text then names each error's code, a \

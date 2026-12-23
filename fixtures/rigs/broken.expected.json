@@ -1,0 +1,223 @@
+{
+  "fixture": "test-rigs/1",
+  "about": "Each rig in Broken is named after its fault. `faults` is all that is wrong with it: some faults leave a part loose too. `joints` and `at` are names, in no order.",
+  "path": "Workspace.BetterStudioTestRigs.Broken",
+  "rigs": {
+    "missing_part": [
+      {
+        "kind": "missing_part",
+        "joints": [
+          "Wrist"
+        ],
+        "at": []
+      },
+      {
+        "kind": "not_connected",
+        "joints": [],
+        "at": [
+          "Hand"
+        ]
+      }
+    ],
+    "joined_to_itself": [
+      {
+        "kind": "joined_to_itself",
+        "joints": [
+          "Wrist"
+        ],
+        "at": []
+      },
+      {
+        "kind": "not_connected",
+        "joints": [],
+        "at": [
+          "Hand"
+        ]
+      }
+    ],
+    "part_outside": [
+      {
+        "kind": "part_outside",
+        "joints": [
+          "Grip"
+        ],
+        "at": [
+          "Workspace.BetterStudioTestRigs.Crate.Box"
+        ]
+      }
+    ],
+    "disabled": [
+      {
+        "kind": "disabled",
+        "joints": [
+          "Wrist"
+        ],
+        "at": []
+      }
+    ],
+    "duplicate_joint": [
+      {
+        "kind": "duplicate_joint",
+        "joints": [
+          "Wrist",
+          "Wrist2"
+        ],
+        "at": []
+      }
+    ],
+    "two_parents": [
+      {
+        "kind": "two_parents",
+        "joints": [
+          "Wrist",
+          "SideWrist"
+        ],
+        "at": [
+          "Hand"
+        ]
+      }
+    ],
+    "loop": [
+      {
+        "kind": "loop",
+        "joints": [
+          "Wrist",
+          "Grab",
+          "Back"
+        ],
+        "at": []
+      },
+      {
+        "kind": "two_parents",
+        "joints": [
+          "Shoulder",
+          "Back"
+        ],
+        "at": [
+          "Arm"
+        ]
+      }
+    ],
+    "welded_together": [
+      {
+        "kind": "welded_together",
+        "joints": [
+          "Shoulder",
+          "Wrist"
+        ],
+        "at": [
+          "Base.Brace"
+        ]
+      }
+    ],
+    "both_anchored": [
+      {
+        "kind": "both_anchored",
+        "joints": [
+          "Shoulder"
+        ],
+        "at": []
+      }
+    ],
+    "same_name": [
+      {
+        "kind": "same_name",
+        "joints": [
+          "Shoulder",
+          "Wrist"
+        ],
+        "at": [
+          "Arm",
+          "Arm"
+        ]
+      }
+    ],
+    "not_connected": [
+      {
+        "kind": "not_connected",
+        "joints": [],
+        "at": [
+          "Hand"
+        ]
+      }
+    ],
+    "bone_misplaced": [
+      {
+        "kind": "bone_misplaced",
+        "joints": [
+          "Finger"
+        ],
+        "at": [
+          "Hand.Bones.Finger"
+        ]
+      }
+    ],
+    "wrong_parts": [
+      {
+        "kind": "wrong_parts",
+        "joints": [
+          "LeftElbow"
+        ],
+        "at": [
+          "LeftUpperArm",
+          "RightLowerArm"
+        ]
+      },
+      {
+        "kind": "two_parents",
+        "joints": [
+          "LeftElbow",
+          "RightElbow"
+        ],
+        "at": [
+          "RightLowerArm"
+        ]
+      },
+      {
+        "kind": "missing_joint",
+        "joints": [],
+        "at": [
+          "LeftUpperArm",
+          "LeftLowerArm"
+        ]
+      },
+      {
+        "kind": "not_connected",
+        "joints": [],
+        "at": [
+          "LeftLowerArm"
+        ]
+      }
+    ],
+    "root_has_parent": [
+      {
+        "kind": "root_has_parent",
+        "joints": [
+          "Root"
+        ],
+        "at": [
+          "HumanoidRootPart"
+        ]
+      }
+    ],
+    "missing_joint": [
+      {
+        "kind": "missing_joint",
+        "joints": [],
+        "at": [
+          "LeftUpperArm",
+          "LeftLowerArm"
+        ]
+      }
+    ],
+    "wrong_rig_type": [
+      {
+        "kind": "wrong_rig_type",
+        "joints": [],
+        "at": [
+          "Humanoid"
+        ]
+      }
+    ]
+  }
+}
