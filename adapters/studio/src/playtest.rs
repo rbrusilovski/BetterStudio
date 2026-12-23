@@ -421,13 +421,12 @@ impl StudioAdapter {
             ),
             ("timeout".to_string(), json!(seconds)),
         ]);
-        let answer = tokio::select! {
-            answer = held.call(StudioTool::ExecuteLuau, args) => answer,
-            () = self.winding_down() => {
-                return Err(Cut::MayBePlaying(errors::tests_cut_short(studio_id)));
-            }
+        let cut_short = async {
+            self.winding_down().await;
+            Err(Cut::MayBePlaying(errors::tests_cut_short(studio_id)))
         };
-        match answer {
+        let tests = async { Ok(held.call(StudioTool::ExecuteLuau, args).await) };
+        match self.connection().unless(cut_short, tests).await? {
             Ok(reply) => read_answer(studio_id, &reply),
             Err(CallError::Timeout { .. }) => {
                 Err(Cut::MayBePlaying(errors::tests_timed_out(studio_id, None)))
