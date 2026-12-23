@@ -126,9 +126,13 @@ fn status_shows_the_sources_and_then_what_is_missing() {
 #[test]
 fn without_a_snapshot_every_command_says_how_to_get_one() {
     let setup = Setup::new();
-    for args in [&["status"][..], &["leaks"], &["lookup", "Widget"]] {
+    for (args, exit) in [
+        (&["status"][..], 1),
+        (&["leaks"], 1),
+        (&["lookup", "Widget"], 7),
+    ] {
         let output = setup.command(args).output().unwrap();
-        assert_eq!(code(&output), 1, "never a clean result");
+        assert_eq!(code(&output), exit, "never a clean result");
         let said = String::from_utf8(output.stderr).unwrap();
         assert!(said.contains("betterstudio knowledge fetch"), "{said}");
     }
@@ -186,6 +190,28 @@ fn lookup_shows_a_person_everything_with_its_source() {
     // Nothing a name holds reaches the terminal as it is.
     let (_, text) = run(&["Wid\u{1b}[2Jget"]);
     assert!(!text.contains('\u{1b}'), "{text:?}");
+}
+
+/// A changed copy of the reference could hold characters that turn a terminal's text around.
+#[test]
+fn nothing_in_the_snapshot_reaches_the_terminal_unescaped() {
+    let setup = Setup::new();
+    let mut world = World::new();
+    world.put(
+        "docs",
+        "content/en-us/reference/engine/classes/Odd.yaml",
+        "name: Odd\ntype: class\nsummary: ''\ninherits: []\ntags: []\nproperties:\n  \
+         - name: \"Odd.Han\\u202Edle\"\n    summary: \"A \\u202E one\"\n    type: \"in\\u202Et\"\n    \
+         tags: [\"Hid\\u202Eden\"]\n",
+    );
+    world.publish();
+    world.fetch(&setup.place()).unwrap();
+    let args = ["lookup", "Odd", "Odd.Handle", "Odd.*"];
+    let output = setup.command(&args).output().unwrap();
+    let text = String::from_utf8([&output.stdout[..], &output.stderr].concat()).unwrap();
+    assert_eq!(code(&output), 0, "{text:?}");
+    assert!(text.contains("Spelled alike"), "{text:?}");
+    assert!(!text.contains('\u{202e}'), "{text:?}");
 }
 
 /// Check 3: a copy planted where it could get out is caught, and the answer doesn't repeat it.

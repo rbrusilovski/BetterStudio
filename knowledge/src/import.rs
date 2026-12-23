@@ -290,6 +290,14 @@ pub(crate) fn based_on(title: &str, link: &str) -> String {
     )
 }
 
+/// Credit C's line.
+pub(crate) fn api_data(link: &str) -> String {
+    format!(
+        "API data from Roblox's engine reference ({link}). Changed by BetterStudio. Not endorsed \
+         by Roblox."
+    )
+}
+
 fn code(repo: &Repository, path: &str, text: String, roblox_docs: &KnownLines) -> Record {
     let title = path.rsplit('/').next().unwrap_or(path).to_string();
     let mut record = blank(repo, path, RecordKind::Code, title);
@@ -537,11 +545,7 @@ fn engine(repo: &Repository, path: &str, text: &str) -> std::result::Result<Reco
         row: "3b".into(),
         covers: "engine data",
         license: "none by name: accepted as a risk in decision 0016",
-        line: format!(
-            "API data from Roblox's engine reference ({}). Changed by BetterStudio. Not endorsed \
-             by Roblox.",
-            record.link
-        ),
+        line: api_data(&record.link),
     });
     Ok(record)
 }

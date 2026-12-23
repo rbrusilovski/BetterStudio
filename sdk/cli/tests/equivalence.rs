@@ -588,7 +588,15 @@ fn equivalence_every_exposed_operation_gives_the_same_envelope_both_ways() {
             got["errors"][0]["details"]["reason"], "damaged_snapshot",
             "{got}"
         );
-        assert_eq!(env.cli(&["knowledge", "lookup", "Widget"]).code, 1);
+        // The command refuses in the operation's own words, and neither names a folder.
+        let run = env.cli(&["knowledge", "lookup", "--json", "Widget"]);
+        assert_eq!(run.code, 7, "{run:?}");
+        let error = &run.json()["error"];
+        for field in ["code", "message", "details"] {
+            assert_eq!(error[field], got["errors"][0][field], "{error}");
+        }
+        let said = error["message"].as_str().unwrap();
+        assert!(!said.contains(['/', '\\']), "{said}");
         // A tool, refused before it needs Studio. What a run gives is compared in `tests/tools.rs`.
         let nowhere = json!({ "position": [1, 2, 3], "look_at": [1, 2, 3] });
         let input = json!({ "studio_id": "<studio-id-1>", "camera": nowhere });

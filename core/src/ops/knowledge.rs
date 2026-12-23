@@ -6,7 +6,7 @@
 //! snapshot that can be trusted this fails with `capability_unavailable` and says what to run.
 //! The daemon's own `BETTERSTUDIO_KNOWLEDGE_DIR`, when set, says where the snapshot is.
 
-use betterstudio_knowledge::error::{Error, ErrorKind};
+use betterstudio_knowledge::error::Error;
 use betterstudio_knowledge::lookup::{Lookup, Query, Reader, Refused};
 use betterstudio_knowledge::place::Place;
 use betterstudio_protocol::{DurationClass, ErrorCode, OperationError, SideEffects};
@@ -65,21 +65,10 @@ impl Handler for KnowledgeLookup {
 
 /// There is no snapshot to answer from. An agent gets no guess, and no path of this computer.
 fn unavailable(err: &Error) -> OperationError {
-    let reason = match err.kind {
-        ErrorKind::NoSnapshot => "no_snapshot",
-        ErrorKind::Damaged => "damaged_snapshot",
-        ErrorKind::Place => "bad_snapshot_folder",
-        _ => "unreadable_snapshot",
-    };
-    let message = match err.kind {
-        ErrorKind::Place => "the folder for this computer's knowledge snapshot can't be used. \
-                             `betterstudio knowledge status` in a terminal says why"
-            .to_string(),
-        _ => err.message.clone(),
-    };
+    let (reason, message) = Refused::unavailable(err);
     OperationError {
         code: ErrorCode::CapabilityUnavailable,
-        message: format!("nothing was looked up: {message}"),
+        message,
         resource: None,
         details: Some(json!({ "reason": reason })),
         retriable: false,
@@ -88,15 +77,26 @@ fn unavailable(err: &Error) -> OperationError {
 
 #[cfg(test)]
 mod tests {
+    use betterstudio_knowledge::error::ErrorKind;
+
     use super::*;
 
     #[test]
     fn a_refusal_says_what_to_do_and_names_no_folder() {
-        let err = Error::new(ErrorKind::Place, "can't be kept in /home/someone/game");
-        let refused = unavailable(&err);
-        assert_eq!(refused.code, ErrorCode::CapabilityUnavailable);
-        assert!(!refused.message.contains("someone"), "{}", refused.message);
-        assert!(refused.message.contains("betterstudio knowledge status"));
+        for kind in [
+            ErrorKind::NoSnapshot,
+            ErrorKind::Damaged,
+            ErrorKind::Busy,
+            ErrorKind::Unreadable,
+            ErrorKind::Place,
+            ErrorKind::Io,
+        ] {
+            let refused = unavailable(&Error::new(kind, "can't open /home/someone/game"));
+            assert_eq!(refused.code, ErrorCode::CapabilityUnavailable);
+            let said = refused.message;
+            assert!(!said.contains("someone"), "{said}");
+            assert!(said.contains("betterstudio knowledge fetch"), "{said}");
+        }
     }
 
     /// Decision 0006 rule 8: the crate it reads with can also download, so the daemon must never
@@ -116,12 +116,14 @@ mod tests {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
-                let after = text.split("betterstudio_knowledge::").skip(1);
-                used.extend(after.filter_map(|rest| {
-                    let word = rest
-                        .split(|c: char| !c.is_alphanumeric() && c != '_')
-                        .next();
-                    word.filter(|word| !word.is_empty()).map(str::to_string)
+                // Every use names one module right after the crate, so a list of them, a `*` or
+                // another name for the crate shows up here as something else.
+                let after = text.split(concat!("betterstudio_", "knowledge")).skip(1);
+                used.extend(after.map(|rest| {
+                    let name = |c: &char| c.is_alphanumeric() || "_:".contains(*c);
+                    let path: String = rest.chars().take_while(name).collect();
+                    let module = path.trim_start_matches("::").split("::").next();
+                    module.unwrap_or_default().to_string()
                 }));
             }
         }

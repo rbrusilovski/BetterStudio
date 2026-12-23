@@ -9,11 +9,12 @@ use std::fmt::Write as _;
 
 use betterstudio_knowledge::lookup::{Answer, Lookup, Match, Query, Reader, Refused, Security};
 use betterstudio_knowledge::place::Place;
+use betterstudio_protocol::ErrorCode;
 use betterstudio_protocol::ids::escape_invisible;
 use betterstudio_sdk::frontdoor::{FrontDoorError, exit};
+use serde_json::json;
 
 use crate::args::LookupArgs;
-use crate::knowledge::front;
 use crate::output::Output;
 
 /// `knowledge lookup`. Exits 0 whenever the reference could be read, also for a name that isn't
@@ -26,7 +27,16 @@ pub fn run(out: Output, args: LookupArgs) -> u8 {
     };
     let refused = |refused| match refused {
         Refused::Query(message) => FrontDoorError::invalid(message),
-        Refused::Snapshot(err) => front(&err),
+        // As the operation says it, so that both can be read the same way.
+        Refused::Snapshot(err) => {
+            let (reason, message) = Refused::unavailable(&err);
+            FrontDoorError {
+                code: ErrorCode::CapabilityUnavailable,
+                message,
+                exit: exit::STUDIO_UNAVAILABLE,
+                details: Some(json!({ "reason": reason })),
+            }
+        }
     };
     let done = Place::of_this_user()
         .map_err(Refused::Snapshot)
@@ -56,7 +66,11 @@ fn text(lookup: &Lookup) -> String {
         let _ = writeln!(text, "{left_out}\n");
     }
     for source in &lookup.sources {
-        let _ = writeln!(text, "Source: {}\n  {}", source.file, source.link);
+        let (file, link) = (
+            escape_invisible(&source.file),
+            escape_invisible(&source.link),
+        );
+        let _ = writeln!(text, "Source: {file}\n  {link}");
         for credit in &source.credits {
             let _ = writeln!(text, "  {}", escape_invisible(credit));
         }
@@ -65,7 +79,9 @@ fn text(lookup: &Lookup) -> String {
     let _ = write!(
         text,
         "Snapshot: Studio {}, from {}, content id {}",
-        used.studio_build, used.commit_date, used.content_id
+        escape_invisible(&used.studio_build),
+        escape_invisible(&used.commit_date),
+        escape_invisible(&used.content_id)
     );
     if let Some(warning) = &used.warning {
         let _ = write!(text, "\nWarning: {warning}");
@@ -81,7 +97,12 @@ fn text(lookup: &Lookup) -> String {
 }
 
 fn show(text: &mut String, answer: &Answer) {
-    let _ = writeln!(text, "{}: {}", answer.asked, answer.says);
+    let _ = writeln!(
+        text,
+        "{}: {}",
+        escape_invisible(&answer.asked),
+        escape_invisible(&answer.says)
+    );
     for found in &answer.matches {
         show_match(text, found);
     }
@@ -94,7 +115,7 @@ fn show(text: &mut String, answer: &Answer) {
         ),
     ] {
         if !list.is_empty() {
-            let _ = writeln!(text, "  {what}: {}", list.join(", "));
+            let _ = writeln!(text, "  {what}: {}", escape_invisible(&list.join(", ")));
         }
     }
     for more in &answer.more {
@@ -129,7 +150,8 @@ fn show_match(text: &mut String, found: &Match) {
         None => {}
     }
     if let Some(needed) = &found.capabilities {
-        line("Capabilities: ", &needed.join(", "));
+        let none = if needed.is_empty() { "none" } else { "" };
+        line("Capabilities: ", &(needed.join(", ") + none));
     }
     if let Some(safety) = &found.thread_safety {
         line("Thread safety: ", safety);
@@ -148,10 +170,10 @@ fn show_match(text: &mut String, found: &Match) {
             None => line(label, "."),
         }
     }
-    if found.type_is_deprecated {
+    if !found.deprecated_types.is_empty() {
         line(
-            "",
-            "The type it is on is deprecated, or has a message about that.",
+            "Types that are deprecated, or have a message about that: ",
+            &found.deprecated_types.join(", "),
         );
     }
     for (label, list) in [

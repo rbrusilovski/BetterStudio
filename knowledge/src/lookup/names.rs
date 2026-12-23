@@ -25,6 +25,16 @@ const KINDS: [(&str, &str); 5] = [
     ("Global", "global"),
 ];
 
+/// The word Roblox puts in front of an enum's name, and its datatype for one enum. `Enum.Finish`
+/// is a value of that type.
+const ENUM: &str = "Enum";
+/// A class with this method gives out services.
+const GIVES_SERVICES: &str = "GetService";
+/// Objects of a class with this method have children, which code can also reach by their names.
+const HAS_CHILDREN: &str = "FindFirstChild";
+/// Roblox's tag for a service.
+const SERVICE: &str = "Service";
+
 /// Where a name is in [`Names`].
 pub(super) type At = usize;
 
@@ -60,9 +70,13 @@ pub(super) struct Names {
     orphans: HashSet<At>,
     /// The type of each global variable. Empty without engine data.
     variables: HashMap<At, String>,
+    /// Classes tagged as services. Empty without engine data.
+    services: HashSet<At>,
     /// What each operator takes: left and right. Empty without engine data.
     operands: HashMap<At, (String, String)>,
     engine_data: bool,
+    /// Every character that a name has.
+    letters: HashSet<char>,
 }
 
 /// One thing a name stands for.
@@ -80,13 +94,13 @@ pub(super) struct Hit {
 pub(super) struct Resolved {
     pub status: Status,
     pub hits: Vec<Hit>,
-    /// The type that was named and is in the reference.
-    pub owner: Option<At>,
     /// Classes below `owner` that do have the name.
     pub on_subclasses: Vec<At>,
     /// Everything else with exactly this name.
     pub elsewhere: Vec<At>,
     pub close: Vec<String>,
+    /// What to say of the hits in place of what they are.
+    pub lead: Option<String>,
     /// More to say than the status does.
     pub note: Option<String>,
 }
@@ -96,12 +110,16 @@ impl Resolved {
         Self {
             status,
             hits: Vec::new(),
-            owner: None,
             on_subclasses: Vec::new(),
             elsewhere: Vec::new(),
             close: Vec::new(),
+            lead: None,
             note: None,
         }
+    }
+
+    fn with_elsewhere(self, elsewhere: Vec<At>) -> Self {
+        Self { elsewhere, ..self }
     }
 
     fn not_a_name(why: &str) -> Self {
@@ -140,6 +158,12 @@ fn operation(text: &str) -> Option<(&str, &str, &str)> {
         !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     };
     (word(left) && word(right)).then_some((left, operator, right))
+}
+
+/// Whether `text` has only what plain names are made of.
+fn is_plain(text: &str) -> bool {
+    let fits = |c: char| c.is_alphanumeric() || "_.:".contains(c);
+    text.chars().all(fits)
 }
 
 /// A call's arguments, such as in `Gizmo.new("Widget")`.
@@ -186,6 +210,9 @@ impl Names {
                 names.short.entry(short.clone()).or_default().push(at);
                 names.members.entry(owner).or_default().push(at);
             }
+            if kind != "math_operation" {
+                names.letters.extend(name.chars());
+            }
             if !["enum_item", "math_operation"].contains(&kind.as_str()) {
                 let full = name.trim().to_string();
                 names.full.entry(full).or_default().push(at);
@@ -216,7 +243,7 @@ impl Names {
             .db()
             .prepare(
                 "SELECT e.symbol, e.field, e.value FROM engine_data e JOIN symbol s ON s.id = e.symbol
-                 WHERE (s.kind = 'class' AND e.field = 'inherits')
+                 WHERE (s.kind = 'class' AND e.field IN ('inherits', 'tags'))
                     OR (s.kind = 'property' AND e.field = 'type' AND s.record IN
                         (SELECT record FROM symbol WHERE kind = 'global'))
                     OR (s.kind = 'math_operation' AND e.field IN ('type_a', 'type_b'))",
@@ -236,6 +263,13 @@ impl Names {
                     let parents = serde_json::from_str::<Option<Vec<String>>>(&value);
                     for parent in parents.ok().flatten().unwrap_or_default() {
                         inherits.push((at, parent));
+                    }
+                }
+                "tags" => {
+                    let tags = serde_json::from_str::<Option<Vec<String>>>(&value);
+                    let tags = tags.ok().flatten().unwrap_or_default();
+                    if tags.iter().any(|tag| tag == SERVICE) {
+                        self.services.insert(at);
                     }
                 }
                 "type" => {
@@ -295,6 +329,11 @@ impl Names {
             _ if self.types(None, name.name.trim()).len() > 1 => {
                 let word = prefix(&name.kind).unwrap_or_default();
                 format!("{word}.{}", name.name)
+            }
+            // `Enum:Method` alone reads as a call on the global variable `Enum`.
+            _ if name.owner != at && self.variable(&owner.name).is_some() => {
+                let word = prefix(&owner.kind).unwrap_or_default();
+                format!("{word}.{}", name.name.trim())
             }
             _ => name.name.trim().to_string(),
         }
@@ -403,7 +442,11 @@ impl Names {
         }
         let hits = self.hits(&readings);
         if !hits.is_empty() {
-            return self.found(text, hits);
+            return self.found(text, hits, self.same_as_a_variable(text));
+        }
+        let through = readings.iter().find_map(|reading| self.through(*reading));
+        if let Some(resolved) = through {
+            return resolved;
         }
         if let Some((left, operator, right)) = operation(text) {
             return self.operators(left, operator, right);
@@ -413,17 +456,44 @@ impl Names {
         }
         // With a word such as `Class.` in front, that is how it was meant.
         let reading = readings[readings.len() - 1];
+        if !is_plain(text) {
+            return self.odd(reading);
+        }
         match reading.split() {
             Some((_, _, member)) if member.contains(['.', ':']) => Resolved::not_a_name(
                 "ask for one type and one member of it, such as `Type.Member`, not for a longer \
                  expression",
             ),
             Some((owner, sign, member)) => self.missing_member(reading.kind, owner, sign, member),
-            None if text.contains(char::is_whitespace) => Resolved::not_a_name(
-                "this looks up exact names, such as `Type` or `Type.Member`, not questions",
-            ),
             None => self.missing_name(reading),
         }
+    }
+
+    /// Text with a character that plain names never have. A few of Roblox's properties have spaces
+    /// and signs, so it can still be one of those, by its short name or spelled a little wrong.
+    fn odd(&self, reading: Reading<'_>) -> Resolved {
+        if reading.kind.is_none() && self.short.contains_key(reading.text) {
+            return self.missing_name(reading);
+        }
+        let used = |c: char| is_plain(c.encode_utf8(&mut [0; 4])) || self.letters.contains(&c);
+        if reading.text.chars().all(used)
+            && let Some((owner, sign, member)) = reading.split()
+        {
+            let named = self.short.get(member).into_iter().flatten();
+            if named.clone().any(|at| self.all[*at].kind == "property") {
+                return self.missing_member(reading.kind, owner, sign, member);
+            }
+            let owners = self.types(reading.kind, owner);
+            let all = owners.iter().flat_map(|at| self.with_inherited(*at));
+            let odd = all.filter(|at| !is_plain(self.short(*at)));
+            let near = near::closest(member, odd.map(|at| (self.short(at), at)));
+            if !near.is_empty() {
+                return self.missing_member(reading.kind, owner, sign, member);
+            }
+        }
+        Resolved::not_a_name(
+            "this looks up exact names, such as `Type` or `Type.Member`, not questions or code",
+        )
     }
 
     fn hits(&self, readings: &[Reading<'_>]) -> Vec<Hit> {
@@ -458,7 +528,57 @@ impl Names {
             .collect()
     }
 
-    fn found(&self, text: &str, hits: Vec<Hit>) -> Resolved {
+    /// The types that `owner` is a value of, when it is one, and how that is.
+    fn value_types(&self, kind: Option<&str>, owner: &str) -> Vec<(Vec<At>, String)> {
+        let mut found = Vec::new();
+        if kind.is_none_or(|kind| kind == "global")
+            && let Some(variable) = self.variable(owner)
+            && let Some(of) = self.variables.get(&variable)
+        {
+            let why = format!("`{owner}` is a global variable of type `{of}`.");
+            found.push((self.types(None, of), why));
+        }
+        if self
+            .types(kind, owner)
+            .iter()
+            .any(|at| self.all[*at].kind == "enum")
+        {
+            let why = format!(
+                "`{ENUM}.{owner}` is one enum, and this is of the datatype for one enum, \
+                 `{ENUM}`: it works on `{ENUM}.{owner}` itself."
+            );
+            found.push((self.types(Some("datatype"), ENUM), why));
+        }
+        found
+    }
+
+    /// A member of what the name in front is a value of, such as a global variable's type.
+    fn through(&self, reading: Reading<'_>) -> Option<Resolved> {
+        let (owner, sign, member) = reading.split()?;
+        for (types, why) in self.value_types(reading.kind, owner) {
+            let hits = types.iter().flat_map(|at| self.member(*at, sign, member));
+            let hits: Vec<Hit> = hits.collect();
+            if !hits.is_empty() {
+                return Some(self.found(reading.text, hits, Some(why)));
+            }
+        }
+        None
+    }
+
+    /// Says so when the type in `text` has the name of a global variable that is something else.
+    fn same_as_a_variable(&self, text: &str) -> Option<String> {
+        let (owner, _, _) = Reading { kind: None, text }.split()?;
+        let of = self.variables.get(&self.variable(owner)?)?;
+        let kind = &self.all[*self.types(None, owner).first()?].kind;
+        (of != owner).then(|| {
+            format!(
+                "Here `{owner}` is the {kind}. The global variable `{owner}` is of another type, \
+                 `{of}`."
+            )
+        })
+    }
+
+    fn found(&self, text: &str, hits: Vec<Hit>, why: Option<String>) -> Resolved {
         // A type, or a global: members with that name are something else, but worth knowing of.
         let elsewhere = if text.contains(['.', ':']) {
             Vec::new()
@@ -470,10 +590,10 @@ impl Names {
         };
         let asked_sign = text.chars().rev().find(|c| ".:".contains(*c));
         let sign = self.sign(hits[0].at);
-        let note = (asked_sign.is_some() && sign.is_some() && asked_sign != sign)
+        let written = (asked_sign.is_some() && sign.is_some() && asked_sign != sign)
             .then(|| format!("It is written with `{}`.", sign.unwrap_or_default()));
+        let note = join([why, written]);
         Resolved {
-            owner: None,
             elsewhere,
             note,
             hits,
@@ -533,54 +653,94 @@ impl Names {
         sign: char,
         member: &str,
     ) -> Resolved {
+        let mut elsewhere = self.called(member);
+        let mut notes = Vec::new();
         let mut owners = self.types(kind, owner);
-        let mut note = None;
-        if owners.is_empty()
-            && kind.is_none()
-            && let Some(variable) = self.variable(owner)
-        {
-            let Some(of) = self.variables.get(&variable) else {
-                return Resolved {
-                    elsewhere: self.short.get(member).cloned().unwrap_or_default(),
-                    note: Some(format!(
+        let variable = self.variable(owner);
+        let variable = variable.filter(|_| kind.is_none_or(|kind| kind == "global"));
+        if let Some(variable) = variable {
+            let of = self.variables.get(&variable);
+            let types = of.map_or(Vec::new(), |of| self.types(None, of));
+            // Nobody can say what such a variable holds.
+            if types.is_empty() {
+                let why = match of {
+                    Some(of) => format!(
+                        "`{owner}` is a global variable of type `{of}`, and the reference has no \
+                         page about what that holds."
+                    ),
+                    None => format!(
                         "`{owner}` is a global variable, and its type was removed from this \
                          snapshot with the engine data."
-                    )),
+                    ),
+                };
+                return Resolved {
+                    elsewhere,
+                    note: Some(why),
                     ..Resolved::new(Status::CantTell)
                 };
-            };
-            owners = self.types(None, of);
-            note = Some(format!("`{owner}` is a global variable of type `{of}`."));
-            let hits: Vec<Hit> = owners
-                .iter()
-                .flat_map(|at| self.member(*at, sign, member))
-                .collect();
-            if !hits.is_empty() {
-                return Resolved {
-                    hits,
-                    note,
-                    ..Resolved::new(Status::Found)
-                };
             }
+            notes.extend(of.map(|of| format!("`{owner}` is a global variable of type `{of}`.")));
+            owners.extend(types);
         }
-        let mut elsewhere = self.short.get(member).cloned().unwrap_or_default();
-        let Some(&first) = owners.first() else {
-            let close = self.close_types(kind, owner, sign, member);
+        if owners.is_empty() {
+            // Meant for a type of another kind: what that has comes first.
+            let others = self.types(None, owner).into_iter();
+            let meant = others.flat_map(|at| self.member(at, sign, member));
+            let mut first: Vec<At> = meant.map(|hit| hit.at).collect();
+            elsewhere.retain(|at| !first.contains(at));
+            first.extend(elsewhere);
             return Resolved {
-                elsewhere,
-                close,
-                note: Some(format!("There is nothing called `{owner}` in it.")),
-                ..Resolved::new(Status::NotInReference)
-            };
-        };
+                close: self.close_types(kind, owner, sign, member),
+                note: Some(self.not_a_type(kind, owner)),
+                ..Resolved::new(if first.is_empty() {
+                    Status::NotInReference
+                } else {
+                    Status::Misplaced
+                })
+            }
+            .with_elsewhere(first);
+        }
+        let classes = self.types(Some("class"), member);
+        if let Some(service) = classes.iter().find(|at| self.services.contains(at))
+            && let Some(giver) = owners.iter().find(|at| self.has(**at, GIVES_SERVICES))
+        {
+            elsewhere.retain(|at| at != service);
+            let giver = &self.all[*giver].name;
+            return Resolved {
+                hits: vec![Hit {
+                    at: *service,
+                    inherited_by: None,
+                    hides: Vec::new(),
+                }],
+                lead: Some(format!(
+                    "`{member}` is a service: a class of its own, not a member of `{giver}`"
+                )),
+                note: Some(format!(
+                    "`{GIVES_SERVICES}` gives a script the service. `{owner}.{member}` can reach \
+                     it only as a child with that name."
+                )),
+                ..Resolved::new(Status::Found)
+            }
+            .with_elsewhere(elsewhere);
+        }
         let on_subclasses: Vec<At> = {
             let below = |at: &At| {
                 let above = self.ancestors(self.all[*at].owner);
-                owners.iter().any(|owner| above.contains(owner))
+                self.all[*at].owner != *at && owners.iter().any(|owner| above.contains(owner))
             };
             elsewhere.iter().copied().filter(below).collect()
         };
         elsewhere.retain(|at| !on_subclasses.contains(at));
+        // A name in code can be a child's, which no reference can list.
+        if sign == '.'
+            && (variable.is_some() || !classes.is_empty())
+            && owners.iter().any(|at| self.has(*at, HAS_CHILDREN))
+        {
+            notes.push(format!(
+                "Code can also reach an object's children by name, so this can't say whether there \
+                 is a child called `{member}`."
+            ));
+        }
         // Without the engine data nobody knows what a class inherits.
         let unknown = |at: &At| {
             let class = self.all[*at].kind == "class";
@@ -589,7 +749,7 @@ impl Names {
         let status = if elsewhere.is_empty() && on_subclasses.is_empty() {
             Status::NotInReference
         } else if owners.iter().any(unknown) {
-            note = Some(format!(
+            notes.push(format!(
                 "Not everything `{owner}` inherits is known here{}.",
                 if self.engine_data {
                     ""
@@ -602,13 +762,50 @@ impl Names {
             Status::Misplaced
         };
         Resolved {
-            owner: Some(first),
             on_subclasses,
-            elsewhere,
             close: self.close_members(&owners, member),
-            note,
+            note: join(notes),
             ..Resolved::new(status)
         }
+        .with_elsewhere(elsewhere)
+    }
+
+    /// Why `owner` isn't a type to look a member up on.
+    fn not_a_type(&self, kind: Option<&str>, owner: &str) -> String {
+        let named = self.called(owner);
+        if named.is_empty() {
+            return format!("There is nothing called `{owner}` in it.");
+        }
+        let some: Vec<String> = named.iter().take(3).map(|at| self.label(*at)).collect();
+        let more = match named.len() - some.len() {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        format!(
+            "`{owner}` is in it only as {}{more}, not as a {}.",
+            some.join(", "),
+            kind.unwrap_or("type")
+        )
+    }
+
+    /// Everything called exactly `name`: types, then members and globals.
+    fn called(&self, name: &str) -> Vec<At> {
+        let mut found = self.types(None, name);
+        found.extend(self.short.get(name).into_iter().flatten());
+        found
+    }
+
+    /// Whether objects of `owner` have a member called `member`.
+    fn has(&self, owner: At, member: &str) -> bool {
+        self.with_inherited(owner)
+            .any(|at| self.short(at) == member)
+    }
+
+    /// The members of `owner` and of every class above it.
+    fn with_inherited(&self, owner: At) -> impl Iterator<Item = At> + '_ {
+        std::iter::once(owner)
+            .chain(self.ancestors(owner))
+            .flat_map(|at| self.members(at).iter().copied())
     }
 
     fn lacks_a_parent(&self, class: At) -> bool {
@@ -630,14 +827,14 @@ impl Names {
     fn missing_name(&self, reading: Reading<'_>) -> Resolved {
         let named = self.short.get(reading.text).cloned().unwrap_or_default();
         if let Some(kind) = reading.kind {
-            let other = self.types(None, reading.text);
-            let status = if other.is_empty() {
+            let elsewhere = self.called(reading.text);
+            let status = if elsewhere.is_empty() {
                 Status::NotInReference
             } else {
                 Status::Misplaced
             };
             return Resolved {
-                elsewhere: other.into_iter().chain(named).collect(),
+                elsewhere,
                 close: self.close_names(Some(kind), reading.text),
                 note: Some(format!(
                     "There is no {kind} called `{}` in it.",
@@ -698,8 +895,7 @@ impl Names {
     fn close_members(&self, owners: &[At], member: &str) -> Vec<String> {
         let here = owners
             .iter()
-            .flat_map(|at| std::iter::once(*at).chain(self.ancestors(*at)))
-            .flat_map(|at| self.members(at).iter().copied())
+            .flat_map(|at| self.with_inherited(*at))
             .map(|at| (self.short(at), at));
         let near = near::closest(member, here).into_iter();
         let mut close: Vec<String> = near.map(|(_, at)| self.label(at)).collect();
@@ -733,6 +929,12 @@ impl Names {
         }
         dedup(close)
     }
+}
+
+/// The sentences there are, as one text.
+fn join(sentences: impl IntoIterator<Item = impl Into<Option<String>>>) -> Option<String> {
+    let all: Vec<String> = sentences.into_iter().filter_map(Into::into).collect();
+    (!all.is_empty()).then(|| all.join(" "))
 }
 
 fn dedup(mut close: Vec<String>) -> Vec<String> {

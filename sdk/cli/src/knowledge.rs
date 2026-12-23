@@ -25,7 +25,7 @@ use crate::args::{FetchArgs, LeaksArgs};
 use crate::output::Output;
 
 /// A knowledge problem as this CLI reports it.
-pub(crate) fn front(err: &Error) -> FrontDoorError {
+fn front(err: &Error) -> FrontDoorError {
     let message = err.message.clone();
     match err.kind {
         ErrorKind::Place => FrontDoorError::invalid(message),

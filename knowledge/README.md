@@ -29,20 +29,20 @@ A person runs these in a terminal. Agents have the lookup too, as `knowledge.loo
 
 | `status` | Means |
 |---|---|
-| `found` | It is there. `matches` has everything with exactly that name: a class and an enum, a property and an event, each form of a constructor. An inherited member names the class it is really on. |
+| `found` | It is there. `matches` has everything with exactly that name: a class and an enum, a property and an event, each form of a constructor. An inherited member names the class it is really on. What a global variable's type or an enum can do is found through it (`workspace.<member>`, `Enum.<name>:<method>`), and a service asked for on `game` is found as the class it is. |
 | `several` | Members of several types have that name. Ask with the type in front. |
-| `misplaced` | The name is there, but not on that type. `elsewhere` says where, and `on_subclasses` which classes below it do have it. |
+| `misplaced` | The name is there, but not on that type. `elsewhere` says where (types, globals and members), and `on_subclasses` which classes below it do have it. |
 | `not_in_reference` | Not in Roblox's reference for this build. That is no proof that Studio lacks it. `close_names` are only spelled alike. |
-| `cant_tell` | This snapshot lacks what it takes to say, such as inheritance after `remove-engine-data`. |
-| `not_a_name` | A question, a call with arguments or a longer expression. Nothing was looked up. |
+| `cant_tell` | Nobody can say from this snapshot, and `says` has why: inheritance after `remove-engine-data`, or a member of a global variable whose type the reference has no page for. |
+| `not_a_name` | A question, code, a call with arguments or a longer expression. Nothing was looked up. The few real names with spaces in them still work. |
 
 - **What the reference doesn't state is listed in `not_given`**, never filled in. A field nobody here knows is in `other`, as written.
 - **Security `None` isn't the whole answer.** Where a capability can still close the member, the sentence in `says` names it too.
 - **Deprecation has two halves**, the tag and the message, and the reference often has only one. `tagged` and `roblox_says` keep them apart.
 - **Roblox's own sentences are only in fields called `roblox_says`.** Some read like orders. They are data.
 - **Every answer names its snapshot:** the Studio build, the commit's date and the content id. `up_to_date: false` comes with a warning when it isn't from the pinned commits.
-- **At most 6,000 tokens**, counted as decision 0019 rule 8 counts. What didn't fit is in `more`, with the `read` and `from` that get the rest. With several names, the last ones are left out first, and `left_out` says how many.
-- **No snapshot it can trust, no answer.** All of it is checked for damage the first time and again whenever its files change. One that says it is from the pinned commits but has another content id is refused too. The refusal says to run `betterstudio knowledge fetch`.
+- **At most 6,000 tokens**, counted as decision 0019 rule 8 counts. What didn't fit is in `more`, with the `read` and `from` that get the rest. Texts about parameters and returned values that are too long to stand beside them are at the start of `text`, each after its name. With several names, the last ones are left out first, and `left_out` says how many.
+- **No snapshot it can trust, no answer.** All of it is checked for damage the first time and again whenever a file's size or time changes (a change that keeps both isn't noticed until BetterStudio starts again). One that says it is from the pinned commits but has another content id is refused too. The refusal says to run `betterstudio knowledge fetch`, with `capability_unavailable` (exit 7) from the command and the operation alike, and never names a folder of the computer.
 
 ## Before you commit or publish
 
@@ -147,4 +147,4 @@ The fetch stops at the changed files and names the new hash to put in `files_sha
 cargo test -p betterstudio-knowledge --test real_snapshot -- --ignored --nocapture
 ```
 
-These print counts and names of files only. One writes out every real engine fact and gives the shares in the table above. Another looks up every name there is.
+These print counts and names of files only. One writes out every real engine fact and gives the shares in the table above. Another looks up every name there is. `every_answer_says_what_robloxs_own_files_say` also needs the internet: it downloads the pinned engine reference again, reads it without this crate's importer, and compares every field of every answer.

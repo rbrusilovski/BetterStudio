@@ -199,9 +199,13 @@ pub(crate) fn damaged(what: impl std::fmt::Display) -> Error {
     )
 }
 
-/// A database problem while reading a snapshot. SQLite's text can name a table, never a source.
+/// A database problem while reading a snapshot. SQLite's own text can name the file with its whole
+/// folder, so only its kind is told.
 pub(crate) fn unreadable(err: rusqlite::Error) -> Error {
-    damaged(err)
+    match err.sqlite_error_code() {
+        Some(code) => damaged(format!("{DATABASE} can't be read: {code:?}")),
+        None => damaged(format!("{DATABASE} can't be read")),
+    }
 }
 
 /// A database problem while writing one, such as a full disk.

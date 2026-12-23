@@ -1,6 +1,7 @@
 //! What the reference says about one name, field by field. A field it doesn't give is left out or
 //! named in [`Match::not_given`], never filled in.
 
+use betterstudio_skill_package::tokens;
 use rusqlite::params;
 use serde_json::{Map, Value};
 
@@ -19,6 +20,45 @@ pub(super) struct Facts {
     pub members: Vec<Member>,
     /// The classes that inherit from this one.
     pub children: Vec<String>,
+}
+
+impl Facts {
+    /// Moves the texts beside the facts to the long text, which can be read in parts, from the one
+    /// that would make them cost more than `most`.
+    pub fn shorten(&mut self, most: usize) {
+        let mut left = most;
+        let mut moved = String::new();
+        let mut keep = |what: Option<&str>, says: &mut Option<String>| {
+            let Some(text) = says else { return };
+            let costs = tokens::count(text);
+            if costs <= left {
+                left -= costs;
+                return;
+            }
+            left = 0;
+            if let Some(what) = what {
+                moved.push_str(&format!("{what}: "));
+            }
+            moved.push_str(text);
+            moved.push_str("\n\n");
+            *says = None;
+        };
+        let shown = &mut self.shown;
+        keep(None, &mut shown.roblox_says.summary);
+        if let Some(deprecated) = &mut shown.deprecated {
+            keep(Some("deprecation_message"), &mut deprecated.roblox_says);
+        }
+        for parameter in &mut shown.parameters {
+            let name = parameter.name.clone();
+            keep(name.as_deref(), &mut parameter.roblox_says);
+        }
+        for returned in &mut shown.returns {
+            keep(Some("returns"), &mut returned.roblox_says);
+        }
+        shown.parameters.retain(Parameter::says_something);
+        shown.returns.retain(Returned::says_something);
+        self.text.insert_str(0, &moved);
+    }
 }
 
 /// One row of the snapshot.
@@ -260,7 +300,15 @@ pub(super) fn read(snapshot: &Snapshot, names: &Names, hit: &Hit) -> Result<Fact
         .as_ref()
         .map(|tags| tags.iter().any(|tag| tag == "Deprecated"));
     let message = some(&row.deprecation);
-    let deprecated_type = !own && deprecated(snapshot, &names.get(name.owner).id)?;
+    // The class asked about first, then the one the member is on.
+    let mut deprecated_types = Vec::new();
+    if !own {
+        for at in hit.inherited_by.into_iter().chain([name.owner]) {
+            if deprecated(snapshot, &names.get(at).id)? {
+                deprecated_types.push(names.get(at).name.clone());
+            }
+        }
+    }
     let inherits: Vec<String> = names
         .ancestors(hit.at)
         .iter()
@@ -282,14 +330,14 @@ pub(super) fn read(snapshot: &Snapshot, names: &Names, hit: &Hit) -> Result<Fact
         hides: hit.hides.iter().map(|at| names.label(*at)).collect(),
         signature,
         security,
-        capabilities: capabilities.filter(|list| !list.is_empty()),
+        capabilities,
         thread_safety,
         not_given,
         deprecated: (tagged == Some(true) || message.is_some()).then_some(Deprecated {
             tagged,
             roblox_says: message,
         }),
-        type_is_deprecated: deprecated_type,
+        deprecated_types,
         tags: tags.unwrap_or_default(),
         inherits: inherits_known
             .then_some(inherits)

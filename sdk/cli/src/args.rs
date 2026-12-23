@@ -16,7 +16,8 @@ Exit codes:
   4  the outcome needs a readback (partially applied, or a change is unknown)
   5  refused (permission denied, or approval required)
   6  conflict (stale revision)
-  7  Studio isn't available (not connected, or a capability is missing)
+  7  Studio, or something else it needs, isn't available (not connected, no usable
+     knowledge snapshot for a lookup, or another capability is missing)
   8  doctor found something not ready
   9  the tests ran and at least one failed, or none ran (op run studio.run_tests)
 `daemon run` exits like betterstudio-daemon instead: 0 stopped, 1 couldn't start,
@@ -254,7 +255,7 @@ pub enum KnowledgeCommand {
     /// [read-only] Look up exact Roblox API names in this computer's snapshot: signature, where
     /// each is, security, inheritance, deprecation and source. A name that isn't in Roblox's
     /// reference is said not to be, and never guessed. Uses no internet. Exits 0 whenever the
-    /// reference could be read.
+    /// reference could be read, and 7 without a usable snapshot.
     Lookup(LookupArgs),
     /// [read-only] Show this computer's knowledge snapshot: its sources, commits and dates, the
     /// Studio build it is for and what is missing. Reads all of it to check for damage. Exits 1

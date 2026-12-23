@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::error::{Error, ErrorKind, Result};
-use crate::import::{Words, based_on};
+use crate::import::{Words, api_data, based_on};
 use crate::place::Place;
 use crate::sources::ENGINE_FOLDER;
 use crate::store::{FETCH_AGAIN, MISSING_WITHOUT_ENGINE_DATA, Snapshot, Standing, damaged};
@@ -36,6 +36,9 @@ pub const MOST_TOKENS: usize = 6_000;
 /// The most names in one query.
 pub const MOST_NAMES: usize = 20;
 
+/// How much of an answer the texts beside the facts may take, such as those about parameters.
+/// The rest of them goes with the long text.
+const MOST_ALWAYS: usize = 2_500;
 /// Kept free for what an answer is wrapped in: the operation's name and status, and warnings.
 const WRAPPING: usize = 250;
 /// How much of each long part an answer has when nobody asked for that part.
@@ -142,7 +145,7 @@ pub enum Status {
     Misplaced,
     /// It isn't in Roblox's reference for this build. That is no proof that Studio lacks it.
     NotInReference,
-    /// This snapshot lacks what it takes to say.
+    /// Nobody can say from this snapshot: `says` has why.
     CantTell,
     /// It can't be read as a name, so nothing was looked up.
     NotAName,
@@ -207,7 +210,8 @@ pub struct Match {
     /// Who may use it. `None` isn't the whole answer: see `capabilities` too.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub security: Option<Security>,
-    /// What a script must also be allowed, even where `security` is `None`.
+    /// What a script must also be allowed, even where `security` is `None`. Empty when the
+    /// reference says it needs nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Vec<String>>,
     /// Whether it may be used from parallel code.
@@ -220,9 +224,10 @@ pub struct Match {
     /// Present when Roblox marks it deprecated or has a message about that.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deprecated: Option<Deprecated>,
-    /// The type it is on has the `Deprecated` tag, or a message about that.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub type_is_deprecated: bool,
+    /// Which of the type it is on and the class asked about have the `Deprecated` tag, or a
+    /// message about that.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deprecated_types: Vec<String>,
     /// Roblox's tags, such as `ReadOnly`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
@@ -354,7 +359,8 @@ struct Member {
 /// One file the answer is from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Source {
-    /// Its path in Roblox's engine reference, or that of the whole reference.
+    /// Its path in Roblox's engine reference, or "the whole engine reference" for names that
+    /// aren't in it as asked.
     pub file: String,
     /// Its address at the fetched commit.
     pub link: String,
@@ -371,6 +377,36 @@ pub enum Refused {
     Query(String),
     /// There is no snapshot that can be trusted.
     Snapshot(Error),
+}
+
+impl Refused {
+    /// For [`Refused::Snapshot`], the reason in one word and the sentence for whoever asked. The
+    /// error itself can name a folder of this computer, and so the person's account, so none of
+    /// its words are in here.
+    pub fn unavailable(err: &Error) -> (&'static str, String) {
+        let (reason, what) = match err.kind {
+            ErrorKind::NoSnapshot => ("no_snapshot", "this computer has no knowledge snapshot yet"),
+            ErrorKind::Damaged => (
+                "damaged_snapshot",
+                "this computer's knowledge snapshot is damaged, or isn't what its commits give",
+            ),
+            ErrorKind::Place => (
+                "bad_snapshot_folder",
+                "the folder for this computer's knowledge snapshot can't be used",
+            ),
+            _ => (
+                "unreadable_snapshot",
+                "this computer's knowledge snapshot can't be read",
+            ),
+        };
+        let fix = match err.kind {
+            ErrorKind::NoSnapshot | ErrorKind::Damaged => FETCH_AGAIN,
+            _ => {
+                "`betterstudio knowledge status` in a terminal says why. Then run `betterstudio knowledge fetch`"
+            }
+        };
+        (reason, format!("nothing was looked up: {what}. {fix}"))
+    }
 }
 
 /// Opens this computer's snapshot for looking things up.
@@ -485,8 +521,10 @@ struct Draft {
     facts: Vec<Facts>,
     on_subclasses: Vec<String>,
     elsewhere: Vec<String>,
-    /// Records it is from besides its matches'. Empty for the reference as a whole.
-    records: Vec<String>,
+    /// It rests on the reference as a whole, not on the pages of its matches.
+    on_all: bool,
+    /// Fields left out because they were too long for any answer.
+    too_long: Vec<&'static str>,
 }
 
 /// How many tokens of each long part to show, and where to begin.
@@ -539,6 +577,17 @@ fn entry_cost(text: &str) -> usize {
     cost(&text) + 2 + 5
 }
 
+/// The longest beginning of `text` that costs at most `room`.
+fn fitting(text: &str, room: usize) -> &str {
+    let ends: Vec<usize> = text
+        .char_indices()
+        .map(|(at, _)| at)
+        .chain([text.len()])
+        .collect();
+    let fits = ends.partition_point(|end| cost(&&text[..*end]) <= room);
+    &text[..ends[fits.saturating_sub(1)]]
+}
+
 /// Hands out a part that can be long: from `from`, for as much as there is room.
 struct Stream {
     from: usize,
@@ -588,20 +637,10 @@ impl Stream {
             self.room -= cost(&kept);
             return Some(kept);
         }
-        let mut shown = 0;
-        let mut used = 0;
-        for piece in kept.split_inclusive([' ', '\n']) {
-            used += entry_cost(piece);
-            if used > self.room {
-                break;
-            }
-            shown += piece.len();
-        }
-        let mut shown = &kept[..shown];
-        if let Some(line) = shown.rfind('\n')
-            && line > shown.len() / 2
-        {
-            shown = &shown[..=line];
+        let mut shown = fitting(&kept, self.room);
+        let cut = |at: Option<usize>| at.filter(|at| *at > shown.len() / 2);
+        if let Some(end) = cut(shown.rfind('\n')).or(cut(shown.rfind(' '))) {
+            shown = &shown[..=end];
         }
         self.rest = Some(start + skip + shown.chars().count());
         self.room = 0;
@@ -643,48 +682,53 @@ impl Reference {
 
     fn answer(&self, query: &Query) -> Result<Lookup> {
         let names: Vec<&str> = query.names.iter().map(String::as_str).collect();
-        let drafts: Vec<Draft> = names
+        let mut drafts: Vec<Draft> = names
             .iter()
             .map(|name| self.draft(name))
             .collect::<Result<_>>()?;
         let most = MOST_TOKENS - WRAPPING;
-        let bare = Room::usual(0);
+        let from = query.from.unwrap_or(0) as usize;
+        let room = |tokens| match query.read {
+            Some(part) => Room::only(part, from, tokens),
+            None => Room::usual(tokens),
+        };
+        let asked = drafts.len();
         // As many names as fit with nothing long, in order.
-        let mut kept = drafts.len();
-        while kept > 1 && cost(&self.lookup(&drafts[..kept], drafts.len(), bare)?) > most {
-            kept -= 1;
-        }
-        let shown = &drafts[..kept];
-        let mut left = most.saturating_sub(cost(&self.lookup(shown, drafts.len(), bare)?)) / kept;
-        loop {
-            let from = query.from.unwrap_or(0) as usize;
-            let room = match query.read {
-                Some(part) => Room::only(part, from, left),
-                None => Room::usual(left),
-            };
-            let lookup = self.lookup(shown, drafts.len(), room)?;
-            if left == 0 || cost(&lookup) <= most {
-                return Ok(lookup);
+        while cost(&self.lookup(&drafts, asked, room(0))?) > most {
+            if drafts.len() > 1 {
+                drafts.pop();
+            } else if !drafts[0].drop_a_field() {
+                break;
             }
-            left = left * 4 / 5;
+        }
+        let bare = cost(&self.lookup(&drafts, asked, room(0))?);
+        let mut left = most.saturating_sub(bare) / drafts.len();
+        loop {
+            let mut lookup = self.lookup(&drafts, asked, room(left))?;
+            if left > 0 && cost(&lookup) > most {
+                left = left * 4 / 5;
+                continue;
+            }
+            if let Some(part) = query.read
+                && let Some(why) = nothing_to_read(&drafts[0], part, from)
+            {
+                lookup.left_out = Some(why);
+            }
+            return Ok(lookup);
         }
     }
 
     fn draft(&self, asked: &str) -> Result<Draft> {
         let resolved = self.names.resolve(asked);
-        let facts: Vec<Facts> = resolved
+        let mut facts: Vec<Facts> = resolved
             .hits
             .iter()
             .map(|hit| facts::read(&self.snapshot, &self.names, hit))
             .collect::<Result<_>>()?;
+        let each = MOST_ALWAYS / facts.len().max(1);
+        facts.iter_mut().for_each(|facts| facts.shorten(each));
         let label = |list: &[At]| list.iter().map(|at| self.names.label(*at)).collect();
-        let mut records = Vec::new();
-        if resolved.status != Status::Found && resolved.status != Status::NotAName {
-            match resolved.owner {
-                Some(owner) => records.push(self.names.get(owner).record.clone()),
-                None => records.push(String::new()),
-            }
-        }
+        let on_all = ![Status::Found, Status::NotAName].contains(&resolved.status);
         let asked = asked.trim();
         let asked = if resolved.status == Status::NotAName {
             let safe = betterstudio_protocol::ids::escape_invisible(
@@ -704,7 +748,8 @@ impl Reference {
             facts,
             on_subclasses: label(&resolved.on_subclasses),
             elsewhere: label(&resolved.elsewhere),
-            records,
+            on_all,
+            too_long: Vec::new(),
             resolved,
         })
     }
@@ -717,6 +762,7 @@ impl Reference {
             Status::Found => {
                 let first = &facts[0].shown;
                 let what = match &first.inherited_by {
+                    _ if resolved.lead.is_some() => resolved.lead.clone().unwrap_or_default(),
                     Some(class) => {
                         let owner = &self
                             .names
@@ -753,7 +799,9 @@ impl Reference {
                  Studio lacks it."
             ),
             Status::CantTell => {
-                format!("This snapshot can't say whether `{asked}` is in {reference}.")
+                format!(
+                    "Whether Roblox has `{asked}` can't be told from {reference} on this computer."
+                )
             }
             Status::NotAName => "This can't be read as a name, so nothing was looked up: ".into(),
         };
@@ -777,6 +825,11 @@ impl Reference {
             left_out.push(format!(
                 "Only the first {} of {asked} names are answered: ask for the others again.",
                 drafts.len()
+            ));
+        }
+        for field in drafts.iter().flat_map(|draft| &draft.too_long) {
+            left_out.push(format!(
+                "`{field}` is too long to show: it is on the source's page."
             ));
         }
         if answers.iter().any(|answer| !answer.more.is_empty()) {
@@ -804,7 +857,8 @@ impl Reference {
                 warning: (!self.is_up_to_date()).then(|| {
                     format!(
                         "This snapshot is out of date: it isn't from the commits this BetterStudio \
-                         pins, so another computer can answer differently. {FETCH_AGAIN}."
+                         pins, so nobody has checked what is in it, and another computer can \
+                         answer differently. {FETCH_AGAIN}."
                     )
                 }),
                 missing: if manifest.engine_data {
@@ -837,27 +891,30 @@ impl Reference {
                 let quoted = serde_json::to_string(&shown.roblox_says).unwrap_or_default();
                 wanted.push((&facts.record, quoted.contains("```")));
             }
-            wanted.extend(draft.records.iter().map(|record| (record.as_str(), false)));
         }
         let mut seen = HashSet::new();
         let mut sources = Vec::new();
+        // Once for every name that isn't there: a page for each would crowd the answers out.
+        if drafts.iter().any(|draft| draft.on_all) {
+            let link = format!(
+                "https://github.com/{}/tree/{}/{}",
+                source.repository,
+                source.commit,
+                ENGINE_FOLDER.trim_end_matches('/')
+            );
+            let mut credits = vec![based_on("Engine API reference", &link)];
+            if self.snapshot.manifest().engine_data {
+                credits.push(api_data(&link));
+            }
+            sources.push(Source {
+                file: "the whole engine reference".into(),
+                link,
+                words: Words::Roblox.name().into(),
+                credits,
+            });
+        }
         for (record, _) in &wanted {
             if !seen.insert(*record) {
-                continue;
-            }
-            if record.is_empty() {
-                let link = format!(
-                    "https://github.com/{}/tree/{}/{}",
-                    source.repository,
-                    source.commit,
-                    ENGINE_FOLDER.trim_end_matches('/')
-                );
-                sources.push(Source {
-                    file: "the whole engine reference".into(),
-                    credits: vec![based_on("Engine API reference", &link)],
-                    link,
-                    words: Words::Roblox.name().into(),
-                });
                 continue;
             }
             let stored = self
@@ -879,6 +936,45 @@ impl Reference {
             });
         }
         Ok(sources)
+    }
+}
+
+impl Draft {
+    /// Leaves out one kind of field that no part of the reference has at such a length today, so
+    /// that the answer fits. False when none is left.
+    fn drop_a_field(&mut self) -> bool {
+        let shown = self.facts.iter_mut().map(|facts| &mut facts.shown);
+        for shown in shown {
+            let field = if !shown.other.is_empty() {
+                shown.other.clear();
+                "other"
+            } else if !shown.tags.is_empty() {
+                shown.tags.clear();
+                "tags"
+            } else if shown.signature.take().is_some() {
+                "signature"
+            } else {
+                continue;
+            };
+            self.too_long.push(field);
+            return true;
+        }
+        false
+    }
+}
+
+/// Says so when `part` has nothing at `from`.
+fn nothing_to_read(draft: &Draft, part: Part, from: usize) -> Option<String> {
+    let name = serde_json::to_value(part).unwrap_or_default();
+    let name = name.as_str().unwrap_or_default();
+    // With no room at all, what is left begins at the start and says how long the part is.
+    match answer(draft, Room::only(part, 0, 0)).more.first() {
+        None => Some(format!("This name has no `{name}` to read.")),
+        Some(all) if from >= all.of as usize => Some(format!(
+            "There is nothing to read at {from}: this name's `{name}` end at {}.",
+            all.of
+        )),
+        Some(_) => None,
     }
 }
 
@@ -950,7 +1046,10 @@ fn looks_open(shown: &Match) -> Option<String> {
         Security::Both(level) => open(level),
         Security::Split(split) => open(&split.read) || open(&split.write),
     };
-    let needed = shown.capabilities.as_ref().filter(|_| open)?;
+    let needed = shown.capabilities.as_ref()?;
+    if !open || needed.is_empty() {
+        return None;
+    }
     Some(format!(
         " Security `None` isn't all of it: a script also needs the capability {}.",
         needed
@@ -975,7 +1074,7 @@ fn only_its_name(shown: Match) -> Match {
         thread_safety: None,
         not_given: Vec::new(),
         deprecated: None,
-        type_is_deprecated: false,
+        deprecated_types: Vec::new(),
         tags: Vec::new(),
         inherits: None,
         parameters: Vec::new(),
