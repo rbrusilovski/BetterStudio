@@ -36,6 +36,8 @@ Read-only commands (they change nothing and never start the daemon):
   sync status            Show the project's script sync and what the daemon tracks
   evidence list          List the saved evidence of changes, newest first
   evidence inspect       Show one evidence record and look again at whether it still holds
+  knowledge status       Show this computer's knowledge snapshot and check it for damage
+  knowledge leaks        Look for text copied from the snapshot before you commit or publish
   daemon status          Show whether the daemon runs, its version and who is connected
   op list                List every operation the daemon offers
   op describe <name>     Show one operation and its input and output schemas
@@ -49,6 +51,10 @@ Commands that change something:
   daemon run             Run the daemon in the foreground
   sync map <dir> <path>  Declare a Script Sync folder in .betterstudio/sync.json (asks
                          first, or --yes)
+  knowledge fetch        Download the accepted Roblox docs and build this computer's
+                         knowledge snapshot from them
+  knowledge remove-engine-data  Take Roblox's engine data out of the snapshot and
+                         keep it out
   op run --write <name>  Run an operation, letting it change the project or Studio
   mcp                    Serve the operations to an MCP client (such as Claude Code) over
                          stdin and stdout; starts the daemon if needed
@@ -90,6 +96,9 @@ pub enum Command {
     /// Saved evidence of the changes BetterStudio made.
     #[command(subcommand)]
     Evidence(EvidenceCommand),
+    /// This computer's copy of the Roblox docs and other accepted sources (decision 0016).
+    #[command(subcommand)]
+    Knowledge(KnowledgeCommand),
     /// The BetterStudio daemon.
     #[command(subcommand)]
     Daemon(DaemonCommand),
@@ -224,6 +233,51 @@ pub struct EvidenceInspectArgs {
     /// The record: an ID from a change's evidence_ids or from `evidence list`.
     #[arg(long, value_name = "ID")]
     pub id: String,
+}
+
+/// `knowledge` subcommands (roadmap 2D). None needs a project or the daemon, and no agent can
+/// reach `fetch` through BetterStudio: a person runs it in a terminal.
+#[derive(Debug, Subcommand)]
+pub enum KnowledgeCommand {
+    /// [read-only] Show this computer's knowledge snapshot: its sources, commits and dates, the
+    /// Studio build it is for and what is missing. Reads all of it to check for damage. Exits 1
+    /// when there is none or it is damaged.
+    Status,
+    /// [read-only] Look for text copied from the snapshot, which must never reach the public
+    /// repository (decision 0016). Exits 1 when it finds any, naming the place but never showing
+    /// the text.
+    Leaks(LeaksArgs),
+    /// [changes something] Download the sources decision 0016 accepts, at the commits in
+    /// knowledge/sources.json, and build this computer's snapshot from them. It uses the
+    /// internet and stops if a license has changed. The snapshot you have keeps working until the
+    /// new one is complete.
+    Fetch(FetchArgs),
+    /// [changes something] Take every engine data field (types, signatures, security and so on;
+    /// decision 0016 row 3b) out of this computer's snapshot and keep them out of later fetches.
+    /// Everything else still works.
+    RemoveEngineData,
+}
+
+/// `knowledge fetch`'s arguments.
+#[derive(Debug, Args)]
+pub struct FetchArgs {
+    /// Bring back the engine data that `knowledge remove-engine-data` took out.
+    #[arg(long)]
+    pub with_engine_data: bool,
+}
+
+/// `knowledge leaks`' arguments.
+#[derive(Debug, Args)]
+pub struct LeaksArgs {
+    /// Files and folders to look through, or `-` for standard input, such as a pull request's
+    /// text or a test's output (default: every file Git tracks or would add in the current
+    /// repository).
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
+    /// Look only through what was added since this commit, such as origin/main: each commit's
+    /// message and added lines, uncommitted changes and new files.
+    #[arg(long, value_name = "COMMIT", conflicts_with = "paths")]
+    pub since: Option<String>,
 }
 
 /// The sync tools `sync map` can declare.

@@ -13,6 +13,7 @@ pub mod connect;
 pub mod daemon;
 pub mod doctor;
 pub mod evidence;
+pub mod knowledge;
 pub mod mcp;
 pub mod op;
 pub mod output;
@@ -24,7 +25,9 @@ use betterstudio_sdk::frontdoor::{FrontDoorError, exit};
 use clap::Parser;
 use clap::error::ErrorKind;
 
-use crate::args::{Cli, Command, DaemonCommand, EvidenceCommand, OpCommand, SyncCommand};
+use crate::args::{
+    Cli, Command, DaemonCommand, EvidenceCommand, KnowledgeCommand, OpCommand, SyncCommand,
+};
 use crate::output::Output;
 
 /// Parses the command line, runs the command and returns its exit code (decision 0008 rule 6).
@@ -63,6 +66,12 @@ async fn run(out: Output, command: Command) -> u8 {
         Command::Sync(SyncCommand::Map(args)) => sync::map(out, args),
         Command::Evidence(EvidenceCommand::List(args)) => evidence::list(out, args).await,
         Command::Evidence(EvidenceCommand::Inspect(args)) => evidence::inspect(out, args).await,
+        Command::Knowledge(KnowledgeCommand::Status) => knowledge::status(out),
+        Command::Knowledge(KnowledgeCommand::Leaks(args)) => knowledge::leaks(out, &args),
+        Command::Knowledge(KnowledgeCommand::Fetch(args)) => knowledge::fetch(out, &args),
+        Command::Knowledge(KnowledgeCommand::RemoveEngineData) => {
+            knowledge::remove_engine_data(out)
+        }
         Command::Daemon(DaemonCommand::Run) => unreachable!("handled before the runtime starts"),
         Command::Daemon(DaemonCommand::Start) => daemon::start(out).await,
         Command::Daemon(DaemonCommand::Stop) => daemon::stop(out).await,

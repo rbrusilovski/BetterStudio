@@ -1,0 +1,308 @@
+//! Where the snapshot lives: one folder per computer user, outside every project and repository,
+//! and how one snapshot replaces another without a lookup ever finding half of one.
+//!
+//! `current.json` names the snapshot in use. A new one is built in a folder of its own and only
+//! then named there, in one step. Whatever isn't named there is left over and is deleted by the
+//! next fetch.
+
+use std::fs::{self, File, TryLockError};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::error::{Error, ErrorKind, Result};
+use crate::store::{FETCH_AGAIN, Snapshot};
+
+/// Overrides the folder. It must be an absolute path.
+pub const FOLDER_ENV: &str = "BETTERSTUDIO_KNOWLEDGE_DIR";
+
+const CURRENT: &str = "current.json";
+const LOCK: &str = "fetch.lock";
+/// Present while row 3b must stay out, so that a later fetch doesn't bring it back.
+const NO_ENGINE_DATA: &str = "no-engine-data";
+
+/// `current.json`.
+#[derive(Serialize, Deserialize)]
+struct Current {
+    snapshot: String,
+}
+
+/// The snapshot folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    root: PathBuf,
+}
+
+impl Place {
+    /// This user's folder: [`FOLDER_ENV`], or the usual place for an app's own data.
+    pub fn of_this_user() -> Result<Self> {
+        let var = |name: &str| {
+            std::env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        let usual = || {
+            if cfg!(windows) {
+                Some(var("LOCALAPPDATA")?.join("BetterStudio"))
+            } else if cfg!(target_os = "macos") {
+                Some(var("HOME")?.join("Library/Application Support/BetterStudio"))
+            } else {
+                let data = var("XDG_DATA_HOME").filter(|path| path.is_absolute());
+                Some(
+                    data.or_else(|| Some(var("HOME")?.join(".local/share")))?
+                        .join("betterstudio"),
+                )
+            }
+            .map(|folder| folder.join("knowledge"))
+        };
+        let root = var(FOLDER_ENV).or_else(usual).ok_or_else(|| {
+            Error::new(
+                ErrorKind::Place,
+                format!("couldn't find your user folder. Set {FOLDER_ENV} to a folder for the knowledge snapshot"),
+            )
+        })?;
+        Self::at(root)
+    }
+
+    /// A folder, refused when it isn't absolute or is inside a repository or a project: what is
+    /// fetched must never be able to reach Git (decision 0016).
+    pub fn at(root: PathBuf) -> Result<Self> {
+        let refuse = |why: String| {
+            Err(Error::new(
+                ErrorKind::Place,
+                format!(
+                    "the knowledge snapshot can't be kept in {}: {why}. Set {FOLDER_ENV} to a \
+                     folder outside every project",
+                    root.display()
+                ),
+            ))
+        };
+        if !root.is_absolute() {
+            return refuse("it isn't an absolute path".into());
+        }
+        // Follow links in the part that exists, so a link can't lead into a repository.
+        let real = root
+            .ancestors()
+            .find_map(|folder| fs::canonicalize(folder).ok())
+            .unwrap_or_else(|| root.clone());
+        for folder in real.ancestors().chain(root.ancestors()) {
+            for mark in [".git", ".betterstudio"] {
+                if folder.join(mark).exists() {
+                    return refuse(format!(
+                        "{} holds a project or repository",
+                        folder.display()
+                    ));
+                }
+            }
+        }
+        Ok(Self { root })
+    }
+
+    /// The folder.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Whether row 3b must stay out of new snapshots.
+    pub fn engine_data_refused(&self) -> bool {
+        self.root.join(NO_ENGINE_DATA).exists()
+    }
+
+    /// Opens the snapshot in use. A fetch that replaces it at this very moment only means looking
+    /// again.
+    pub fn open(&self) -> Result<Snapshot> {
+        let mut last = None;
+        for _ in 0..5 {
+            let Some(id) = self.current()? else {
+                return Err(Error::new(
+                    ErrorKind::NoSnapshot,
+                    format!("this computer has no knowledge snapshot yet. {FETCH_AGAIN}"),
+                ));
+            };
+            match Snapshot::open(&self.root.join(id.to_string())) {
+                Ok(snapshot) => return Ok(snapshot),
+                Err(err) if self.current()? == Some(id) => return Err(err),
+                Err(err) => last = Some(err),
+            }
+        }
+        Err(last.expect("the loop ran"))
+    }
+
+    fn current(&self) -> Result<Option<Uuid>> {
+        let text = match fs::read(self.root.join(CURRENT)) {
+            Ok(text) => text,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(Error::io(format!("read {CURRENT}"), &err)),
+        };
+        // Only an id is ever joined to the folder, so the file can't point anywhere else.
+        let id = serde_json::from_slice::<Current>(&text)
+            .ok()
+            .and_then(|current| current.snapshot.parse::<Uuid>().ok());
+        match id {
+            Some(id) => Ok(Some(id)),
+            None => Err(Error::new(
+                ErrorKind::Damaged,
+                format!("the knowledge folder's {CURRENT} is damaged. {FETCH_AGAIN}"),
+            )),
+        }
+    }
+
+    /// Takes the one turn to change the folder, making it first if needed. Held until dropped,
+    /// also by a crash.
+    pub fn change(&self) -> Result<Change<'_>> {
+        let failed = |err: io::Error| Error::io("make the knowledge folder", &err);
+        let mut make = fs::DirBuilder::new();
+        make.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+        make.create(&self.root).map_err(failed)?;
+        // If a repository is ever made around this folder, Git still leaves it alone.
+        fs::write(self.root.join(".gitignore"), "*\n").map_err(failed)?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.root.join(LOCK))
+            .map_err(failed)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(Error::new(
+                    ErrorKind::Busy,
+                    "another BetterStudio is already changing the knowledge snapshot. Wait until it \
+                     is done",
+                ));
+            }
+            Err(TryLockError::Error(err)) => {
+                return Err(Error::io("lock the knowledge folder", &err));
+            }
+        }
+        let change = Change {
+            place: self,
+            _lock: lock,
+        };
+        // Left over from a fetch that was cut off. One still open on Windows waits for next time.
+        let _ = change.delete_unused();
+        Ok(change)
+    }
+}
+
+/// The turn to change the snapshot folder.
+#[derive(Debug)]
+pub struct Change<'a> {
+    place: &'a Place,
+    _lock: File,
+}
+
+/// A folder a new snapshot is built in. Deleted unless it becomes the one in use.
+#[derive(Debug)]
+pub struct Building {
+    id: Uuid,
+    folder: PathBuf,
+}
+
+impl Building {
+    /// The folder to build in.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+}
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+impl Change<'_> {
+    /// A new, empty folder to build a snapshot in.
+    pub fn build(&self) -> Result<Building> {
+        let id = Uuid::new_v4();
+        let folder = self.place.root.join(id.to_string());
+        fs::create_dir(&folder).map_err(|err| Error::io("make a folder to build in", &err))?;
+        Ok(Building { id, folder })
+    }
+
+    /// Makes `built` the snapshot in use, then deletes the one before it. Returns whether nothing
+    /// of it is left on disk.
+    pub fn put_in_use(&self, built: Building) -> Result<bool> {
+        let current = Current {
+            snapshot: built.id.to_string(),
+        };
+        let text = serde_json::to_string(&current).expect("an id always serializes");
+        let new = built.folder.join(CURRENT);
+        crate::store::write_new(&new, text.as_bytes())?;
+        replace(&new, &self.place.root.join(CURRENT))
+            .map_err(|err| Error::io("switch to the new snapshot", &err))?;
+        std::mem::forget(built);
+        Ok(self.delete_unused())
+    }
+
+    /// Stops using the snapshot and deletes it. Returns whether nothing of it is left on disk.
+    pub fn delete_all(&self) -> Result<bool> {
+        match fs::remove_file(self.place.root.join(CURRENT)) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                Err(Error::io("delete the snapshot", &err))
+            }
+            _ => Ok(self.delete_unused()),
+        }
+    }
+
+    /// Keeps row 3b out of every later snapshot, or lets it back in.
+    pub fn refuse_engine_data(&self, refuse: bool) -> Result<()> {
+        let mark = self.place.root.join(NO_ENGINE_DATA);
+        let done = if refuse {
+            fs::write(
+                mark,
+                "Removed with `betterstudio knowledge remove-engine-data`.\n",
+            )
+        } else {
+            match fs::remove_file(mark) {
+                Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+                _ => Ok(()),
+            }
+        };
+        done.map_err(|err| Error::io("save the choice about engine data", &err))
+    }
+
+    /// Whether the only snapshot on disk is the one in use.
+    pub fn nothing_unused_left(&self) -> bool {
+        self.delete_unused()
+    }
+
+    /// Deletes every snapshot folder that isn't in use. Only folders named like one are touched.
+    fn delete_unused(&self) -> bool {
+        // With a damaged current.json nothing can be read anyway, so every folder is unused.
+        let current = self.place.current().unwrap_or(None);
+        let Ok(entries) = fs::read_dir(&self.place.root) else {
+            return false;
+        };
+        let mut all_gone = true;
+        for entry in entries.flatten() {
+            let id = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.parse::<Uuid>().ok());
+            if id.is_some() && id != current {
+                all_gone &= fs::remove_dir_all(entry.path()).is_ok();
+            }
+        }
+        all_gone
+    }
+}
+
+/// Renames over a file. On Windows a reader can hold the old one for a moment.
+fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    for _ in 0..40 {
+        match fs::rename(from, to) {
+            Err(err) if cfg!(windows) && err.kind() == io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+    fs::rename(from, to)
+}

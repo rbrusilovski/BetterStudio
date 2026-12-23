@@ -17,7 +17,8 @@ use betterstudio_protocol::{
 };
 
 use crate::frontdoor::reports::{
-    ConnectReport, DaemonReport, DoctorReport, ErrorReport, SyncMapReport,
+    ConnectReport, DaemonReport, DoctorReport, ErrorReport, KnowledgeLeaksReport, KnowledgeReport,
+    SyncMapReport,
 };
 
 /// File name suffix of every generated schema file.
@@ -112,6 +113,16 @@ pub fn registry() -> Vec<SchemaEntry> {
         SchemaEntry {
             name: "sync-map-report",
             schema: output_schema::<SyncMapReport>(),
+        },
+        // What `betterstudio knowledge status|fetch|remove-engine-data --json` prints.
+        SchemaEntry {
+            name: "knowledge-report",
+            schema: output_schema::<KnowledgeReport>(),
+        },
+        // What `betterstudio knowledge leaks --json` prints.
+        SchemaEntry {
+            name: "knowledge-leaks-report",
+            schema: output_schema::<KnowledgeLeaksReport>(),
         },
         // The `details` of every `stale_revision` error (decision 0010 rules 1–5), written by
         // the daemon.

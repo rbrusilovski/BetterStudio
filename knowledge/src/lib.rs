@@ -1,0 +1,32 @@
+//! BetterStudio knowledge (spec §16, roadmap 2D): a copy of the outside sources decision 0016
+//! accepts, which each computer fetches for itself.
+//!
+//! - [`sources`]: which files, at which commits. The data is in `knowledge/sources.json`.
+//! - [`fetch`]: downloads them, checks their terms and builds a snapshot.
+//! - [`place`]: where the snapshot lives, and how a new one replaces the old one.
+//! - [`store`]: the snapshot itself, and reading it.
+//! - [`leaks`]: looks for text from the snapshot in places it must never reach.
+//!
+//! **The repository is public.** No fetched text, and nothing built from it, may be committed or
+//! printed by a test. Tests use made-up classes and pages.
+
+#![warn(missing_docs)]
+#![forbid(unsafe_code)]
+
+// Decision 0003: on Windows, only the MSVC toolchain is supported.
+#[cfg(all(windows, not(target_env = "msvc")))]
+compile_error!("BetterStudio needs an MSVC Rust toolchain on Windows; see docs/setup.md");
+
+pub mod archive;
+pub mod download;
+pub mod error;
+pub mod fetch;
+pub mod import;
+pub mod leaks;
+pub mod place;
+pub mod sources;
+pub mod store;
+pub mod terms;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
+pub mod yaml;
