@@ -864,6 +864,65 @@ async fn conflict_report_instance_replaced() {
     }
 }
 
+/// A test run or an import that is still being checked changes nothing in Studio (decision 0013 rule
+/// 4). A daemon asked to stop while Studio's server starts for that doesn't wait for it, and the
+/// caller gets its answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn lifecycle_a_daemon_asked_to_stop_as_studios_server_starts_answers_the_caller() {
+    let import = json!({ "studio_id": STUDIO, "file": "crate.glb", "name": "Crate" });
+    for (operation, input, code, says) in [
+        (
+            "studio.run_tests",
+            json!({ "studio_id": STUDIO }),
+            ErrorCode::CapabilityUnavailable,
+            "didn't start the tests",
+        ),
+        (
+            "asset.import",
+            import,
+            ErrorCode::Cancelled,
+            "Nothing was added to the place",
+        ),
+    ] {
+        let address = TestAddress::new();
+        let log = FakeLog::new();
+        let holder = tempfile::tempdir().unwrap();
+        let mut daemon = daemon_in_a_world(&address, "slow_start_ms=60000", &log, &holder).await;
+        let project = project_dir(AccessLevel::ReadWrite);
+        let glb = "/../fixtures/glb/multi_material_prop.glb";
+        let glb = format!("{}{glb}", env!("CARGO_MANIFEST_DIR"));
+        std::fs::copy(glb, project.path().join("crate.glb")).unwrap();
+        let mut c = client(&address, &project, AccessLevel::ReadWrite).await;
+        let mut control = control(&address).await;
+        let run = async { (call(&mut c, operation, input).await, Instant::now()) };
+        let stop = async {
+            let deadline = Instant::now() + TIMEOUT;
+            while log.count("initialize") == 0 {
+                assert!(Instant::now() < deadline, "the server was never started");
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let asked = Instant::now();
+            let request = control.request("daemon.shutdown", 1, json!({}));
+            let result = control.call(&request).await.unwrap();
+            assert_eq!(result.status, Status::Succeeded, "{result:?}");
+            asked
+        };
+        let ((result, answered), asked) = tokio::join!(run, stop);
+        let took = answered.saturating_duration_since(asked);
+        assert!(took < Duration::from_secs(3), "{operation}: {took:?}");
+        assert_eq!(first_error(&result), code, "{result:?}");
+        let details = result.errors[0].details.as_ref().unwrap();
+        assert_eq!(details["reason"], "daemon_stopping", "{result:?}");
+        assert!(result.errors[0].message.contains(says), "{result:?}");
+        assert_eq!(daemon.exited().await.code(), Some(0), "{}", daemon.stderr());
+        let stderr = daemon.stderr();
+        assert!(!stderr.contains("requests still running"), "{stderr}");
+        assert_eq!(log.count("tools/call execute_luau"), 0);
+        assert_eq!(log.count("asked to start"), 0);
+        all_fakes_gone(&log).await;
+    }
+}
+
 /// Decision 0013 rule 4: a daemon asked to stop while tests run ends them there and stops their
 /// playtest before it closes Studio's server, because afterwards nothing could.
 #[tokio::test(flavor = "multi_thread")]
@@ -891,6 +950,8 @@ async fn lifecycle_a_daemon_asked_to_stop_mid_run_stops_the_playtest_first() {
     let error = &result.errors[0];
     let details = error.details.as_ref().unwrap();
     assert_eq!(details["reason"], "daemon_stopping", "{error:?}");
+    let says = "ended the tests before they finished";
+    assert!(error.message.contains(says), "{error:?}");
     assert!(details.get("playtest").is_none(), "it stopped: {details}");
     assert!(!error.retriable, "it did run");
     assert_eq!(daemon.exited().await.code(), Some(0), "{}", daemon.stderr());

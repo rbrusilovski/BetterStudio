@@ -5,7 +5,7 @@
 //! capture ends.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use betterstudio_adapter_studio::capture::{CameraView, CaptureRequest, Captured, Mode};
 use betterstudio_adapter_studio::connection::deadline;
@@ -459,10 +459,14 @@ async fn a_picture_that_never_comes_ends_in_time_to_put_the_camera_back() {
     a.shutdown().await;
 }
 
-/// Runs a capture in `scenario`, stops it once the fake has logged `line`, and says what it failed
-/// with. Fails if that took longer than a cancelled tool may (decision 0017).
-async fn stopped_at(scenario: &str, line: &str, log: &LogDir) -> OperationError {
-    let a = adapter_with_timeout(scenario, log, Duration::from_secs(60));
+/// Runs a capture, and stops it once the fake has logged `line`. Says what it failed with, when it
+/// was stopped and how long it took after that: never longer than a cancelled tool may (decision
+/// 0017).
+async fn stop_at(
+    a: &StudioAdapter,
+    line: &str,
+    log: &LogDir,
+) -> (OperationError, SystemTime, Duration) {
     let stop = AtomicBool::new(false);
     let request = aside();
     let stopped = || stop.load(Ordering::Relaxed);
@@ -473,12 +477,20 @@ async fn stopped_at(scenario: &str, line: &str, log: &LogDir) -> OperationError 
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         stop.store(true, Ordering::Relaxed);
-        Instant::now()
+        (SystemTime::now(), Instant::now())
     };
-    let (taken, asked) = tokio::join!(a.capture(&request, &stopped), watch);
-    assert!(asked.elapsed() < Duration::from_millis(4500), "{scenario}");
+    let (taken, (at, asked)) = tokio::join!(a.capture(&request, &stopped), watch);
+    let took = asked.elapsed();
+    assert!(took < Duration::from_millis(4500), "{:?}", log.lines());
+    (taken.expect_err("it was stopped"), at, took)
+}
+
+/// [`stop_at`] in `scenario`.
+async fn stopped_at(scenario: &str, line: &str, log: &LogDir) -> OperationError {
+    let a = adapter_with_timeout(scenario, log, Duration::from_secs(60));
+    let (err, _, _) = stop_at(&a, line, log).await;
     a.shutdown().await;
-    taken.expect_err(scenario)
+    err
 }
 
 #[tokio::test]
@@ -530,11 +542,34 @@ async fn a_cancel_while_the_camera_is_put_back_ends_in_time_and_says_what_it_kno
     let err = stopped_at(silent, "luau capture done", &log).await;
     assert_eq!(reason(&err), "capture_stopped");
     assert!(maybe_moved(&err), "{err:?}");
-    // The first is lost and the second comes.
-    let log = LogDir::new();
-    let err = stopped_at("never_answer=4:execute_luau", "luau capture done", &log).await;
-    assert!(!maybe_moved(&err), "{err:?}");
-    assert!(moved_and_back(&log));
+    // The first is lost and the second comes. Each has 1.2 s to, so the second has until 2.4 s after
+    // the cancel. It takes milliseconds, unless the machine holds the fake up. Only that excuses a
+    // capture that can't say that the camera is back, and only the fake's log can show it. The capture
+    // itself still gives up in time.
+    for _ in 0..5 {
+        let log = LogDir::new();
+        let a = adapter_with_timeout("never_answer=4:execute_luau", &log, Duration::from_secs(60));
+        let (err, cancelled, took) = stop_at(&a, "luau capture done", &log).await;
+        // Whatever it says, the second try was sent, and the camera is back.
+        let until = Instant::now() + Duration::from_secs(20);
+        while log.count("luau capture done") < 2 {
+            assert!(Instant::now() < until, "one try: {:?}", log.lines());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(moved_and_back(&log), "{:?}", log.lines());
+        // The last thing the fake logs.
+        let written = std::fs::metadata(log.path()).and_then(|m| m.modified());
+        let second = written.unwrap().duration_since(cancelled).unwrap();
+        a.shutdown().await;
+        if !maybe_moved(&err) {
+            return;
+        }
+        assert_eq!(reason(&err), "capture_stopped");
+        assert!(took < Duration::from_secs(3), "given up after {took:?}");
+        let held_up = second > Duration::from_millis(1800) && took > Duration::from_millis(2300);
+        assert!(held_up, "came after {second:?}, given up after {took:?}");
+    }
+    panic!("the fake was held up each time");
 }
 
 #[tokio::test]

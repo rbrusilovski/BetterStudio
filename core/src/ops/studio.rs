@@ -9,7 +9,7 @@
 use std::future::Future;
 
 use betterstudio_adapter_studio::connection::deadline;
-use betterstudio_adapter_studio::errors::tests_cut_short;
+use betterstudio_adapter_studio::errors::tests_not_started;
 use betterstudio_adapter_studio::probe::ProbePart;
 use betterstudio_adapter_studio::{
     ProbeReport, ReadOutput, ReadRequest, ReadbackCheck, RunTestsOutput, RunTestsRequest,
@@ -355,7 +355,7 @@ impl Handler for StudioRunTests {
             host.run(adapter.refuse_tests_early(&input))??;
             turn = match ctx.edit_turn(&input.studio_id) {
                 Err(_) if ctx.daemon().shutdown().is_requested() => {
-                    return Err(tests_cut_short(&input.studio_id));
+                    return Err(tests_not_started(&input.studio_id));
                 }
                 turn => Some(turn?),
             };

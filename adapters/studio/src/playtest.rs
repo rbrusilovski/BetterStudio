@@ -226,7 +226,7 @@ impl StudioAdapter {
             held = self.connection().hold(studio_id, CALLS_END) => {
                 held.ok_or_else(|| errors::studio_busy(studio_id))?
             }
-            () = self.winding_down() => return Err(errors::tests_cut_short(studio_id)),
+            () = self.winding_down() => return Err(errors::tests_not_started(studio_id)),
         };
 
         // The checks, the start and the tests get the deadline less the time kept for stopping.
@@ -254,7 +254,7 @@ impl StudioAdapter {
     /// stopping.
     fn claim_playtest<'a>(&'a self, studio_id: &'a str) -> Result<Claim<'a>, OperationError> {
         if self.is_winding_down() {
-            return Err(errors::tests_cut_short(studio_id));
+            return Err(errors::tests_not_started(studio_id));
         }
         if !self.hold_playtest(studio_id) {
             return Err(errors::tests_running(studio_id));
@@ -271,8 +271,9 @@ impl StudioAdapter {
         held: &Held<'_>,
         studio_id: &str,
     ) -> Result<(StudioDetails, Counted), Cut> {
+        let checks = self.check_can_play(held, studio_id);
         let place = self
-            .check_can_play(held, studio_id)
+            .unless_winding_down(studio_id, checks)
             .await
             .map_err(Cut::NotStarted)?;
         self.start_playtest(held, studio_id).await?;
@@ -288,14 +289,32 @@ impl StudioAdapter {
         &self,
         request: &RunTestsRequest,
     ) -> Result<(), OperationError> {
-        check_text("studio_id", &request.studio_id, 256)?;
-        self.check_tools(Feature::RunTests).await?;
-        let studio = self.listed(&request.studio_id).await?;
-        let known = studio.answers && studio.state == InstanceState::Ready;
-        if known && !studio.has_fixture_copy_open() {
-            return Err(errors::not_a_fixture(&request.studio_id));
-        }
-        Ok(())
+        let studio_id = request.studio_id.as_str();
+        check_text("studio_id", studio_id, 256)?;
+        self.unless_winding_down(studio_id, async {
+            self.check_tools(Feature::RunTests).await?;
+            let studio = self.listed(studio_id).await?;
+            let known = studio.answers && studio.state == InstanceState::Ready;
+            if known && !studio.has_fixture_copy_open() {
+                return Err(errors::not_a_fixture(studio_id));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// `checks`, unless the daemon is asked to stop first. They may be starting Studio's server,
+    /// which can take longer than a stopping daemon waits, and nothing has to be undone.
+    fn unless_winding_down<T>(
+        &self,
+        studio_id: &str,
+        checks: impl Future<Output = Result<T, OperationError>>,
+    ) -> impl Future<Output = Result<T, OperationError>> {
+        let cut_short = async {
+            self.winding_down().await;
+            Err(errors::tests_not_started(studio_id))
+        };
+        self.connection().unless(cut_short, checks)
     }
 
     /// Refuses unless the tools are as built against, and Studio has a fixture copy open in Edit
@@ -364,7 +383,7 @@ impl StudioAdapter {
     /// Starts the playtest, unless there is no time left for one or BetterStudio is stopping.
     async fn start_playtest(&self, held: &Held<'_>, studio_id: &str) -> Result<(), Cut> {
         if self.is_winding_down() {
-            return Err(Cut::NotStarted(errors::tests_cut_short(studio_id)));
+            return Err(Cut::NotStarted(errors::tests_not_started(studio_id)));
         }
         if deadline::time_left().is_some_and(|left| left < START_NEEDS) {
             let stage = Stage::Call(StudioTool::StartStopPlay);
