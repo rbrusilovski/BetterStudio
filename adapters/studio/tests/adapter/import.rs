@@ -541,6 +541,24 @@ async fn a_prepare_call_that_fails_means_no_add() {
     assert_eq!(s.there("Prop"), 0);
 }
 
+/// The daemon runs each request on a thread with 2 MiB of stack, and a stack that overflows ends the
+/// whole daemon. An import nests many calls, so it must do with half of that.
+#[test]
+fn an_import_leaves_room_on_the_stack() {
+    let run = || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        runtime.unwrap().block_on(async {
+            let s = Setup::new("multi_material_prop");
+            s.studio.then("import_add", 1, Then::Exit);
+            assert_done(&s.import("Prop").await);
+        });
+    };
+    let small = std::thread::Builder::new().stack_size(1024 * 1024);
+    small.spawn(run).unwrap().join().unwrap();
+}
+
 /// Cancelled after each of its calls in turn: nothing is there, or the whole model is and the
 /// answer says so. Importing it again never makes a second one.
 #[tokio::test]

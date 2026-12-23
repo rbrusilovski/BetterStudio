@@ -106,7 +106,8 @@ impl StudioAdapter {
             ("datamodel_type".to_string(), json!("Edit")),
             ("code".to_string(), json!(template.fill(params, data))),
         ]);
-        let answer = match self.connection().call(tool, args).await {
+        // On the heap: an import nests many calls, and their state would fill the thread's stack.
+        let answer = match Box::pin(self.connection().call(tool, args)).await {
             Ok(answer) => answer,
             Err(e) => {
                 let error = errors::from_call_error(&e);

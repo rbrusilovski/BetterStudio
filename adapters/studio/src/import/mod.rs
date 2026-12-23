@@ -526,14 +526,17 @@ impl StudioAdapter {
         let end = deadline::phase_end().and_then(|end| end.checked_sub(AFTER_PREPARING));
         let mut stopped = false;
         let prepared = tokio::select! {
-            // First, so that nothing is added once it is asked for.
-            biased;
-            error = stop => {
-                stopped = true;
-                Err(error)
-            }
-            done = in_phase(end, self.prepare(plan, studio_id, &key, &mut out.warnings)) => done,
-        };
+                    // First, so that nothing is added once it is asked for.
+                    biased;
+                    error = stop => {
+                        stopped = true;
+                        Err(error)
+                    }
+                    done = in_phase(
+         end,
+         Box::pin(self.prepare(plan, studio_id, &key, &mut out.warnings)),
+        ) => done,
+                };
         let added = match prepared {
             Ok(()) => self.add(plan, studio_id, &key).await,
             Err(error) if stopped => {
@@ -551,7 +554,7 @@ impl StudioAdapter {
                 return out;
             }
             Err(Stopped::Unsure(error)) => {
-                let settled = self.settle_cut_off(plan, studio_id, &key, &error).await;
+                let settled = Box::pin(self.settle_cut_off(plan, studio_id, &key, &error)).await;
                 match settled {
                     Settled::Landed => out.warnings.push(warning(format!(
                         "The answer of the call that added the model was lost ({}), but Studio shows that it was added.",
@@ -569,7 +572,7 @@ impl StudioAdapter {
             }
         }
         out.change = Some(ChangeState::Synced);
-        self.read_back(plan, studio_id, &key, &mut out).await;
+        Box::pin(self.read_back(plan, studio_id, &key, &mut out)).await;
         out.report.state = out.change;
         out
     }
