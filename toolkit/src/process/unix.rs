@@ -204,6 +204,7 @@ impl Drop for Group {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustix::process::test_kill_process_group;
     use std::time::Duration;
 
     /// The guard's second half: the pipe is still open, but nobody ends the group at its limit.
@@ -247,7 +248,8 @@ mod tests {
         thread::sleep(Duration::from_millis(500));
         let second = Pid::from_child(&group.running.as_ref().unwrap().second_guard);
         assert!(group.end());
-        while !all_dead(second, kill_process_group(second, Signal::KILL)) {
+        // Only looks: a signal here would clear up the very thing this test is about.
+        while !all_dead(second, test_kill_process_group(second)) {
             assert!(started.elapsed() < Duration::from_secs(10), "still running");
             thread::sleep(POLL);
         }
