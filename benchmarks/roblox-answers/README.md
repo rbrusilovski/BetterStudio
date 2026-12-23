@@ -89,5 +89,5 @@ Set by Rik on 2026-12-22, before any scored run. **Each** of the three runs with
 
 - A false statement nobody listed in `must_not_say` goes unnoticed.
 - A style of writing could still hint at the lookup.
-- The marker is a model and can be wrong. Try it on the known answers first, and read some of its marks: they are in the run folder.
+- The marker is a model and can be wrong. Try it on the known answers first, and read some of its marks: the run folder has each one, with the marker's quotes.
 - Files in a run folder can be edited by hand, and a whole run can be thrown away. Report every run folder.

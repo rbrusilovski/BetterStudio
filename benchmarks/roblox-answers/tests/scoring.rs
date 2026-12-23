@@ -397,6 +397,7 @@ fn marks_need_every_claim_and_a_real_quote() {
     };
     let good = marks(&[(1, true, "one AND two"), (2, true, "two"), (3, false, "")]).unwrap();
     assert!(good.right());
+    assert_eq!(good.quotes[&2], "two");
     let missing = marks(&[(1, true, "one"), (2, false, ""), (3, false, "")]).unwrap();
     assert_eq!((missing.right(), missing.missing), (false, vec![2]));
     let false_claim = marks(&[(1, true, "one"), (2, true, "two"), (3, true, "two")]).unwrap();

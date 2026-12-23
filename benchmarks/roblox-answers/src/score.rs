@@ -40,8 +40,12 @@ pub struct Wrong {
     pub question: String,
     /// The status the answer had.
     pub status: Status,
-    /// Why it is wrong.
-    pub mark: Mark,
+    /// Whether that is the right status.
+    pub right_status: bool,
+    /// The needed claims it lacks, by number.
+    pub missing: Vec<usize>,
+    /// The false claims it makes, by number.
+    pub false_claims: Vec<usize>,
 }
 
 /// One run on one side.
@@ -170,7 +174,9 @@ pub fn score_run(
             score.wrong.push(Wrong {
                 question: question.id.clone(),
                 status: answer.status,
-                mark,
+                right_status: mark.right_status,
+                missing: mark.missing,
+                false_claims: mark.false_claims,
             });
         }
     }
@@ -329,21 +335,18 @@ impl Wrong {
                 .join(", ")
         };
         let mut why = Vec::new();
-        if !self.mark.right_status {
+        if !self.right_status {
             why.push(match self.status {
                 Status::Answered => "answered".to_owned(),
                 Status::NotInReference => "said not in reference".to_owned(),
                 Status::DontKnow => "said don't know".to_owned(),
             });
         }
-        if !self.mark.missing.is_empty() {
-            why.push(format!("lacks claim {}", list(&self.mark.missing)));
+        if !self.missing.is_empty() {
+            why.push(format!("lacks claim {}", list(&self.missing)));
         }
-        if !self.mark.false_claims.is_empty() {
-            why.push(format!(
-                "makes false claim {}",
-                list(&self.mark.false_claims)
-            ));
+        if !self.false_claims.is_empty() {
+            why.push(format!("makes false claim {}", list(&self.false_claims)));
         }
         format!("{} ({})", self.question, why.join(", "))
     }

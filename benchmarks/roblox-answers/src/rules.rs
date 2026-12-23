@@ -3,6 +3,8 @@
 //! These are fixed before the search exists, so the search can't be tuned by changing them. A run
 //! folder records [`digest`], and refuses to go on once they change.
 
+use std::collections::BTreeMap;
+
 use betterstudio_protocol::digest::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -176,6 +178,9 @@ pub struct Mark {
     pub missing: Vec<usize>,
     /// The false claims it makes, numbered from 1 in the same list.
     pub false_claims: Vec<usize>,
+    /// The answer's words behind each claim it makes, by claim number, so a person can check the
+    /// marker. Private, like the answer: never put these in a report.
+    pub quotes: BTreeMap<usize, String>,
 }
 
 impl Mark {
@@ -196,6 +201,7 @@ pub fn marker_request(question: &Question, answer: &Answer) -> Result<Request, M
             right_status: false,
             missing: Vec::new(),
             false_claims: Vec::new(),
+            quotes: BTreeMap::new(),
         });
     }
     let claims: Vec<_> = claims(question)
@@ -231,6 +237,7 @@ pub fn read_marks(question: &Question, answer: &Answer, reply: &Value) -> Result
     let reply = Reply::deserialize(reply).map_err(|_| "the marks aren't in the format")?;
     let claims = claims(question);
     let mut said = vec![None; claims.len()];
+    let mut quotes = BTreeMap::new();
     let text = plain(&blind(question, &answer.answer));
     for one in reply.marks {
         let place = one.claim.checked_sub(1).and_then(|i| said.get_mut(i));
@@ -242,11 +249,15 @@ pub fn read_marks(question: &Question, answer: &Answer, reply: &Value) -> Result
         if one.says && (quote.is_empty() || !text.contains(&quote)) {
             return Err("a quote isn't in the answer".to_owned());
         }
+        if one.says {
+            quotes.insert(one.claim, one.quote);
+        }
     }
     let mut mark = Mark {
         right_status: true,
         missing: Vec::new(),
         false_claims: Vec::new(),
+        quotes,
     };
     for (i, ((_, needed), said)) in claims.iter().zip(said).enumerate() {
         match (needed, said.ok_or("a claim has no mark")?) {
