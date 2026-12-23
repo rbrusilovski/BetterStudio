@@ -13,14 +13,15 @@ use std::time::{Duration, Instant};
 
 use betterstudio_adapter_studio::StudioAdapter;
 use betterstudio_adapter_studio::connection::{ConnectionConfig, LaunchCommand, LaunchPlan};
-use betterstudio_core::dispatch::{DEFAULT_IDEMPOTENCY_CAP, Dispatcher};
+use betterstudio_core::dispatch::{DEFAULT_IDEMPOTENCY_CAP, Dispatcher, last_handler};
 use betterstudio_core::ops::studio::StudioHost;
 use betterstudio_core::project::Project;
 use betterstudio_core::registry::Registry;
 use betterstudio_core::session::{ClientInfo, Session, SessionTable};
 use betterstudio_core::state::DaemonState;
 use betterstudio_protocol::{
-    AccessLevel, EvidenceId, OperationResult, ResourceRef, Revision, Status,
+    AccessLevel, EvidenceId, OperationDescriptor, OperationResult, ResourceRef, Revision,
+    SideEffects, Status,
 };
 use betterstudio_verification::{EvidenceStore, Stored};
 use serde_json::{Map, Value, json};
@@ -42,6 +43,10 @@ pub const DOOR_SOURCE: &str = "local door = script.Parent\nprint(door)\n";
 
 /// The time an answer may take past its deadline: building it once the last call ended.
 pub const SLACK: Duration = Duration::from_secs(1);
+/// The time an operation that changes the project may take past its deadline in all, with the
+/// dispatcher's own use of the evidence store before and after its handler: what the front doors
+/// wait beyond the deadline (decisions 0010 rule 18 and 0012 rule 8).
+const FRONT_DOOR_MARGIN: Duration = Duration::from_secs(10);
 
 /// How to build a [`Harness`].
 pub struct Options<'a> {
@@ -280,25 +285,39 @@ impl Harness {
             .unwrap()
     }
 
+    fn descriptor(&self, name: &str) -> OperationDescriptor {
+        let all = self.dispatcher.registry().list();
+        all.into_iter().find(|d| d.name.as_str() == name).unwrap()
+    }
+
     /// The descriptor's `deadline_seconds`.
     pub fn declared(&self, name: &str) -> Duration {
-        let d = self
-            .dispatcher
-            .registry()
-            .list()
-            .into_iter()
-            .find(|d| d.name.as_str() == name)
-            .unwrap();
+        let d = self.descriptor(name);
         Duration::from_secs(u64::from(d.deadline_seconds.expect("a deadline")))
     }
 
-    /// Checks that `took` is inside `deadline` and the descriptor's.
+    /// Checks that `name`, just run on this thread, kept `deadline` and the descriptor's. Its
+    /// handler must end by them (decision 0010 rule 16). `took`, the whole answer, may be longer
+    /// only for an operation that changes the project: saving its evidence isn't part of the
+    /// deadline (decision 0012 rule 8) and takes long on a slow disk, but the answer must still
+    /// come before a front door gives up (0010 rule 18).
     pub fn in_time(&self, name: &str, took: Duration, deadline: Duration) {
+        let deadline = deadline.min(self.declared(name));
+        let (ran, handler) = last_handler().expect("an operation ran on this thread");
+        assert_eq!(ran, name, "another operation ran since");
         assert!(
-            took <= deadline + SLACK,
-            "{name} took {took:?}, past its {deadline:?} deadline"
+            handler <= deadline + SLACK,
+            "{name}'s handler took {handler:?}, past its {deadline:?} deadline"
         );
-        assert!(took <= self.declared(name) + SLACK, "{name} took {took:?}");
+        let margin = match self.descriptor(name).side_effects {
+            SideEffects::ChangesProject => FRONT_DOOR_MARGIN,
+            _ => SLACK,
+        };
+        assert!(
+            took <= deadline + margin,
+            "{name} took {took:?} in all ({handler:?} in its handler), more than {margin:?} past \
+             its {deadline:?} deadline"
+        );
     }
 
     /// The daemon's run (decision 0010 rule 17).
