@@ -8,7 +8,7 @@
 
 ## Why
 
-Spec §16 wants every source's license checked before import. This assumes BetterStudio is public and may be sold. It isn't legal advice. Quotes, links and dates are in [the evidence file](../survey/2C-source-terms.md), under the same numbers.
+Spec §16 wants licenses checked before import. We assume BetterStudio is public and may be sold. This isn't legal advice. Quotes and links are in [the evidence file](../survey/2C-source-terms.md).
 
 ## Decision
 
@@ -68,14 +68,11 @@ How-to questions (1, 2), what a class or member is called and does (3a), Luau it
 
 - **Without 3b, no exact signatures, security or inheritance,** and no sign of the 210 deprecations (of 642) that have a tag but no message. With it, all of these are exact.
 - **Security alone misleads.** `Script.Source` has security `None` but capability `PluginOrOpenCloud`. Show both.
-- **Missing isn't proof of absence.** 2D (and 2F) may say "not in Roblox's reference", never "doesn't exist".
-- **One Studio build per snapshot,** in the folder's `STUDIO_VERSION` file. Every record should show it. Nothing dates single members.
+- **Missing isn't proof of absence.** Say "not in Roblox's reference", never "doesn't exist".
+- **One Studio build per snapshot,** in the folder's `STUDIO_VERSION` file. Every record should show it; members have no dates.
 - **No class property defaults,** and most code samples are only an ID.
 
-## What we didn't choose
+## What we didn't choose, and what it costs
 
-The API list because everyone uses it, or the website because it invites AI agents. Neither is a license.
-
-## What it costs
-
-Rows 1 to 3a rely on the open licenses holding despite Roblox's stricter Terms. The evidence file says why.
+- Not chosen: the API list because everyone uses it, or the website because it invites AI agents. Neither is a license.
+- Rows 1 to 3a rely on open licenses holding despite Roblox's stricter Terms (reasons in the evidence file).
