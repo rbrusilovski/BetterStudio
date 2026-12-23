@@ -1130,3 +1130,46 @@ fn an_oversized_mesh_is_named_however_long_the_list_is() {
     let refused = draft.refusal();
     assert!(matches!(refused, ReadError::MeshTooBig(_)), "{refused}");
 }
+
+#[test]
+fn pixels_are_decoded_only_as_the_header_says() {
+    let encoded = |picture: image::DynamicImage, format| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut bytes, format).unwrap();
+        bytes.into_inner()
+    };
+    let picture = |format, width, height, data: Vec<u8>| betterstudio_model_file::Image {
+        index: 0,
+        name: "a".into(),
+        format,
+        width,
+        height,
+        data: data.into(),
+    };
+    let rgba = vec![255, 0, 0, 255, 0, 128, 255, 7];
+    let small = image::RgbaImage::from_raw(2, 1, rgba.clone()).unwrap();
+    let png = encoded(small.into(), image::ImageFormat::Png);
+    assert_eq!(
+        picture(ImageFormat::Png, 2, 1, png.clone()).pixels(),
+        Ok(rgba)
+    );
+    let gray = image::GrayImage::from_raw(1, 2, vec![9, 200]).unwrap();
+    let gray = encoded(gray.into(), image::ImageFormat::Png);
+    let wanted = vec![9, 9, 9, 255, 200, 200, 200, 255];
+    assert_eq!(picture(ImageFormat::Png, 1, 2, gray).pixels(), Ok(wanted));
+    let flat = image::RgbImage::from_pixel(8, 8, image::Rgb([200, 100, 50]));
+    let jpeg = encoded(flat.into(), image::ImageFormat::Jpeg);
+    let got = picture(ImageFormat::Jpeg, 8, 8, jpeg).pixels().unwrap();
+    assert_eq!(got.len(), 8 * 8 * 4);
+    assert!(got[0].abs_diff(200) < 4 && got[2].abs_diff(50) < 4 && got[3] == 255);
+
+    // A picture larger or smaller than it said, cut off, or in the other format.
+    for (format, width, height, data) in [
+        (ImageFormat::Png, 1, 1, png.clone()),
+        (ImageFormat::Png, 4, 4, png.clone()),
+        (ImageFormat::Png, 2, 1, png[..png.len() / 2].to_vec()),
+        (ImageFormat::Jpeg, 2, 1, png.clone()),
+    ] {
+        assert!(picture(format, width, height, data).pixels().is_err());
+    }
+}

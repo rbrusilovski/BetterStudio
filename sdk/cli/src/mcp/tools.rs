@@ -51,7 +51,10 @@ pub const FAMILIES: [(&str, &str); 9] = [
          dry_run reports what would change and applies nothing. If the daemon connection breaks \
          mid-change, this server asks the same daemon for the result by the change's idempotency \
          key and never sends it to a restarted daemon: that answer is not_connected, outcome \
-         unknown, with a studio.read of the instance in details.readback.",
+         unknown, with a studio.read of the instance in details.readback. asset.import \
+         differs: it only adds a model, built from a .glb file in this project, so it takes no \
+         expected_revision. It can be cancelled until the model is being added. After a cancel \
+         or an unknown outcome, run tools' asset.check with the same input.",
     ),
     (
         "script_change",
@@ -125,6 +128,12 @@ pub const TOOLS: &str = "tools";
 
 /// The family that changes the project's skills.
 const SKILLS_CHANGE: &str = "skills_change";
+
+/// Whether `call` runs one of BetterStudio's tools, which can be cancelled and shows its progress
+/// (decision 0017): any in the family [`TOOLS`], or the one that changes the place.
+pub fn runs_a_tool(family: &str, call: &FamilyCall) -> bool {
+    family == TOOLS || call.operation == "asset.import"
+}
 
 /// The tool that describes one operation.
 pub const DESCRIBE: &str = "describe_operation";
@@ -211,13 +220,17 @@ pub fn operation_entry(d: &OperationDescriptor) -> String {
 /// A family tool's description: its opening line, how to call it, then one entry per operation.
 /// [`TOOLS`] has [`tools_description`] instead.
 fn family_description(intro: &str, ops: &[&OperationDescriptor]) -> String {
+    // These take a studio_id without requiring one.
+    let syncs = if ops.iter().any(|d| d.name.as_str().starts_with("sync.")) {
+        ", and sync.check's, sync.read_script's and sync.write_script's,"
+    } else {
+        ""
+    };
     let mut text = format!(
         "{intro}\n\nName the operation in `operation` and give its input in `input` (a JSON \
-         object, checked by BetterStudio against the operation's input schema; \
-         describe_operation gives the exact schema). A studio_id an operation requires, and \
-         sync.check's, sync.read_script's and sync.write_script's, may be left out when the \
-         project has a chosen \
-         Studio (`betterstudio connect`). The result is \
+         object; describe_operation gives the exact schema). A studio_id an operation \
+         requires{syncs} may be left out when the project has a chosen Studio (`betterstudio \
+         connect`). The result is \
          BetterStudio's result envelope.\n\nOperations:\n"
     );
     for d in ops {
@@ -682,8 +695,8 @@ mod tests {
     /// A daemon that was already running when BetterStudio was updated has fewer operations.
     #[test]
     fn mcp_tools_an_older_daemon_is_missing_a_family_and_the_note_says_what_to_do() {
-        // The tools aren't in here: the daemon adds them when it starts (`tests/mcp.rs`).
         let mut list = betterstudio_core::registry::Registry::builtin().list();
+        list.retain(|d| d.tool.is_none());
         assert_eq!(missing(&list), ["tools"]);
         list.retain(|d| d.name.as_str() != "studio.run_tests");
         assert_eq!(missing(&list), ["test_run", "tools"]);

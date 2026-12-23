@@ -3,8 +3,10 @@
 //! (decision 0007 rule 12, decision 0013 rule 2), 1.4's `daemon.operations` and `sync.status` and
 //! 1.6's `sync.check` and `sync.write_script` in [`sync`] (decision 0008 rule 11, decision 0009
 //! rule 11), and 1.8's `evidence.list` and `evidence.inspect` in [`evidence`] (decision 0012 rules
-//! 10 and 11). 2B's `skills.*` are in [`skills`] (decision 0019).
+//! 10 and 11). 2E's `asset.import` and `asset.check` are in [`asset`] (decision 0018), and 2B's
+//! `skills.*` in [`skills`] (decision 0019).
 
+pub mod asset;
 pub mod evidence;
 pub mod skills;
 pub mod studio;
@@ -31,6 +33,7 @@ pub(crate) fn register(registry: &mut Registry) {
     studio::register(registry);
     sync::register(registry);
     evidence::register(registry);
+    asset::register(registry);
     skills::register(registry);
 }
 
@@ -271,7 +274,9 @@ mod tests {
     use super::*;
 
     /// Every built-in operation, as `daemon.operations` must list them.
-    const BUILTIN: [&str; 18] = [
+    const BUILTIN: [&str; 20] = [
+        "asset.check",
+        "asset.import",
         "daemon.operations",
         "daemon.shutdown",
         "daemon.status",

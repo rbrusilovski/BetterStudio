@@ -12,6 +12,8 @@ publish.workspace = true
 betterstudio-adapter-filesystem = { path = "../adapters/filesystem" }
 # The Studio adapter, which the daemon hosts (decision 0007 rules 1 and 12).
 betterstudio-adapter-studio = { path = "../adapters/studio" }
+# Reads the .glb files of asset.import and asset.check.
+betterstudio-model-file = { path = "../toolkit/model-file" }
 betterstudio-protocol = { path = "../sdk/protocol" }
 # A project's skills: the packages, the lock file and what each skill needs (decision 0019).
 betterstudio-skill-package = { path = "../toolkit/skill-package" }
@@ -59,6 +61,8 @@ betterstudio-sdk = { path = "../sdk" }
 # Test-only: holds the evidence store's write lock from another connection, to check what the
 # dispatcher does with a busy store (decision 0012 rule 7). The same pinned crate the store uses.
 rusqlite.workspace = true
+# Runs the import templates against the adapter's `mock_studio.luau`.
+mlua.workspace = true
 tempfile.workspace = true
 
 # Test-only, built only with the test-support feature: the fake Studio MCP server, built from the

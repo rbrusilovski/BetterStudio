@@ -120,6 +120,31 @@ fn a_tool_that_needs_more_than_the_skill_says_never_runs() {
     assert!(opened.gaps[0].contains("without declaring `blender`"));
 }
 
+/// How a skill runs a tool that changes something isn't decided, so none does. The agent still can.
+#[test]
+fn a_tool_that_changes_something_is_run_by_no_skill() {
+    let must = make("must", "1.0.0").tool("model.build", &[1], false);
+    let may = make("may", "1.0.0").tool("model.build", &[1], true);
+    let mut world = world(&[&must, &may]);
+    world.operation("model.build", 1, &[], &[]);
+    let built = world.computer.operations.last_mut().unwrap();
+    built.side_effects = betterstudio_protocol::SideEffects::ChangesProject;
+    for name in ["must", "may"] {
+        world.install(name).unwrap();
+    }
+    assert_eq!(
+        reason(&world.open("must").unwrap_err()),
+        "changes_something"
+    );
+    let opened = world.open("may").unwrap();
+    assert!(opened.tools.is_empty());
+    assert!(
+        opened.gaps[0].contains("no skill can run such a tool yet"),
+        "{:?}",
+        opened.gaps
+    );
+}
+
 #[test]
 fn an_optional_tool_without_what_it_needs_is_reported() {
     let skill = make("alpha", "1.0.0")

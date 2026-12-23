@@ -11,7 +11,7 @@
 //!
 //! Nothing here saves, opens or closes a place, inserts or uploads anything, or publishes. Some
 //! tests (`live_contract`, `live_partial_and_conflict`, `live_template_conflict`,
-//! `live_atomicity`, `live_undo_cost`, `live_player_input_probe`, `live_run_tests`) open their own
+//! `live_atomicity`, `live_undo_cost`, `live_player_input_probe`, `live_run_tests`, `live_import`) open their own
 //! `rmcp` client to Studio's server, outside the adapter: decision 0007 rule 4's one test-only
 //! exception, and the only code that names a tool off the adapter's allowlist.
 //! `live_template_conflict` also uses the adapter's test-only `test_support` hook, which exists
@@ -20,6 +20,8 @@
 //! The guard's refusal is tested without Studio, against the fake server
 //! (`guard_refuses_a_place_that_isnt_a_fixture_copy`), so CI runs it.
 
+#[path = "live_common/import.rs"]
+mod import;
 mod live_common;
 
 use std::collections::BTreeMap;

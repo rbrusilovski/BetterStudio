@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use betterstudio_protocol::OperationDescriptor;
+use betterstudio_protocol::{OperationDescriptor, SideEffects};
 
 use crate::ENTRY_FILE;
 use crate::finding::{Finding, Findings, Refused};
@@ -257,6 +257,11 @@ impl Package {
                     continue;
                 }
                 tested = true;
+                if op.side_effects != SideEffects::ReadOnly {
+                    let message = "changes something, and no skill can run such a tool yet. If a \
+                                   page only names it, put it in `mentions`";
+                    notes.push(self.places.finding(&field, message.into()));
+                }
                 let needs = facts.needs.iter().filter_map(|need| {
                     let name = &need.name;
                     if m.requires.contains(name) {

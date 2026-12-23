@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 
 use betterstudio_core::ops::skills::about;
 use betterstudio_protocol::ids::escape_invisible;
+use betterstudio_protocol::{OperationDescriptor, SideEffects};
 use betterstudio_skill_package::Package;
 use betterstudio_skill_store::{Computer, Done};
 use serde_json::Value;
@@ -181,7 +182,8 @@ pub fn inspect(output: &Value) -> String {
     text.push_str(&problems(output));
     let about = &output["about"];
     if about.is_object() {
-        for fact in facts(about, &BTreeSet::new()) {
+        let operations = betterstudio_core::daemon::registry().list();
+        for fact in facts(about, &BTreeSet::new(), &changing(&operations)) {
             text.push_str(&format!("  {}: {}\n", fact.name, fact.in_full()));
         }
         text.push_str("  In its author's words:\n");
@@ -270,7 +272,8 @@ impl Fact {
 }
 
 /// What the package declares. What matters most comes last, so it is nearest to a question below.
-fn facts(about: &Value, known: &BTreeSet<&str>) -> Vec<Fact> {
+/// `changing` are the operations that change something.
+fn facts(about: &Value, known: &BTreeSet<&str>, changing: &BTreeSet<&str>) -> Vec<Fact> {
     let optional = |value: &Value| match value["optional"].as_bool() {
         Some(true) => ", optional",
         _ => "",
@@ -337,6 +340,11 @@ fn facts(about: &Value, known: &BTreeSet<&str>) -> Vec<Fact> {
         names.retain(|name| seen.insert(*name));
         names
     };
+    let known_mentions = mentioned
+        .iter()
+        .filter(|name| known.contains(*name))
+        .count();
+    let mentioned = marked(mentioned, known, changing);
     vec![
         list(false, "Conflicts with", "conflicts"),
         list(false, "Can do without", "optional"),
@@ -350,8 +358,12 @@ fn facts(about: &Value, known: &BTreeSet<&str>) -> Vec<Fact> {
         },
         // Only the exact names are looked for, so it isn't said that there is nothing.
         Fact {
+            name: MENTIONS,
+            matters: true,
+            short: mentioned.clone(),
+            items: mentioned,
+            known: known_mentions,
             none: "none that it says",
-            ..named(true, MENTIONS, mentioned)
         },
         Fact {
             name: "Tools it may run",
@@ -366,6 +378,31 @@ fn facts(about: &Value, known: &BTreeSet<&str>) -> Vec<Fact> {
         list(true, "Says it needs", "requires"),
         list(true, "Says it may leave behind", "changes"),
     ]
+}
+
+/// These operations, first those that change something, then the others that BetterStudio has.
+fn marked(names: Vec<&str>, known: &BTreeSet<&str>, changing: &BTreeSet<&str>) -> Vec<String> {
+    let (change, others): (Vec<_>, Vec<_>) =
+        (names.into_iter()).partition(|name| changing.contains(name));
+    let (ours, others): (Vec<_>, Vec<_>) =
+        (others.into_iter()).partition(|name| known.contains(name));
+    let mut all: Vec<_> = change.iter().map(|name| escape_invisible(name)).collect();
+    if let Some(last) = all.last_mut() {
+        last.push_str(match change.len() {
+            1 => " (this changes something)",
+            _ => " (all these change something)",
+        });
+    }
+    all.extend(ours.into_iter().chain(others).map(escape_invisible));
+    all
+}
+
+/// The operations that change something.
+fn changing(operations: &[OperationDescriptor]) -> BTreeSet<&str> {
+    let change = operations
+        .iter()
+        .filter(|op| op.side_effects != SideEffects::ReadOnly);
+    change.map(|op| op.name.as_str()).collect()
 }
 
 /// What a person sees before they say yes: what the package says about itself, then everything that
@@ -389,7 +426,8 @@ pub fn question(package: &Package, plan: &Done, computer: &Computer) -> String {
     text.push_str(&ours(&format!("Its files: {}", files.join(", "))));
     let mut in_short = String::new();
     let undeclared: BTreeSet<_> = package.undeclared(&computer.operations);
-    for mut fact in facts(&about, &names_known(computer)) {
+    let (known, changing) = (names_known(computer), changing(&computer.operations));
+    for mut fact in facts(&about, &known, &changing) {
         if fact.name == MENTIONS && undeclared.is_empty() {
             fact.none = "none found by exact name";
         }
@@ -398,8 +436,8 @@ pub fn question(package: &Package, plan: &Done, computer: &Computer) -> String {
             in_short.push_str(&ours(&format!("{}: {short}", fact.name)));
         }
         if fact.name == MENTIONS && !undeclared.is_empty() {
-            let names: Vec<_> = undeclared.iter().copied().collect();
-            let names = names.join(", ");
+            let names = undeclared.iter().copied().collect();
+            let names = marked(names, &known, &changing).join(", ");
             in_short.push_str(&ours(&format!("And these, WITHOUT SAYING SO: {names}")));
         }
         if !fact.matters || full != short {
@@ -489,7 +527,6 @@ mod tests {
     use std::path::Path;
 
     use betterstudio_core::ops::skills::computer;
-    use betterstudio_protocol::OperationDescriptor;
     use betterstudio_skill_store::{Approvals, Shelf, Store};
     use serde_json::json;
     use tempfile::TempDir;
@@ -592,10 +629,14 @@ mod tests {
     #[test]
     fn the_facts_are_in_view_at_the_question() {
         let operations = betterstudio_core::daemon::registry().list();
-        let tools: Vec<_> = operations.iter().filter(|op| op.tool.is_some()).collect();
+        // Those that a skill can run. One that changes something is only named.
+        let runs = |op: &&OperationDescriptor| {
+            op.tool.is_some() && op.side_effects == SideEffects::ReadOnly
+        };
+        let tools: Vec<_> = operations.iter().filter(runs).collect();
         assert!(!tools.is_empty());
         let named = |facts: fn(&betterstudio_protocol::ToolFacts) -> Vec<String>| {
-            let all = tools.iter().filter_map(|op| op.tool.as_ref());
+            let all = operations.iter().filter_map(|op| op.tool.as_ref());
             all.flat_map(facts).collect::<BTreeSet<_>>()
         };
         let needs = named(|tool| tool.needs.iter().map(|n| n.name.to_string()).collect());
@@ -617,13 +658,13 @@ mod tests {
         // Where the operations are named that are no tools: in `mentions`, only on a page, or in
         // `[[tools]]` with the tools. And whether the tools are there in a version that runs.
         let all = ["mentions", "page", "tools"].map(|place| [(place, true), (place, false)]);
-        for (place, runs) in all.into_iter().flatten() {
+        for (place, fits) in all.into_iter().flatten() {
             let mentions = if place == "mentions" {
                 &others[..]
             } else {
                 &[]
             };
-            let in_tools = |op: &&OperationDescriptor| op.tool.is_some() || place == "tools";
+            let in_tools = |op: &&OperationDescriptor| runs(op) || place == "tools";
             let text = ask(|path, text| match path {
                 "skill.toml" => {
                     let mut toml = String::new();
@@ -651,7 +692,7 @@ mod tests {
                     let mut toml = before.to_owned();
                     for tool in operations.iter().filter(in_tools) {
                         let mut versions = versions.clone();
-                        if runs {
+                        if fits {
                             versions.insert(0, tool.version.get());
                         }
                         toml += &format!(
@@ -681,7 +722,7 @@ mod tests {
             );
             // Each new tool takes room here. If this fails because there are many now, say less of
             // each, and don't hide one.
-            assert!(rows <= 24, "{place}, {runs}: {rows}: {short}");
+            assert!(rows <= 24, "{place}, {fits}: {rows}: {short}");
             // Rows are broken between words.
             let short = short.replace("\n# ", " ");
             let list = |names: &BTreeSet<String>| Vec::from_iter(names.clone()).join(", ");
@@ -699,8 +740,8 @@ mod tests {
             let (named, run) = short.split_once("Tools it may run: ").unwrap();
             assert!(named.contains(MENTIONS), "{short}");
             for tool in &names_of_tools {
-                assert_eq!(run.contains(&format!("{tool} (")), runs, "{tool}: {short}");
-                assert_eq!(named.contains(tool), !runs, "{tool}: {short}");
+                assert_eq!(run.contains(&format!("{tool} (")), fits, "{tool}: {short}");
+                assert_eq!(named.contains(tool), !fits, "{tool}: {short}");
             }
             for name in &others {
                 assert!(named.contains(name), "{name}: {short}");
@@ -773,8 +814,17 @@ mod tests {
             named.split_once(" Tools it may run").unwrap().0.to_owned()
         };
         // One that was tested in another version, and one that no skill may run.
-        for (name, version) in [("studio.capture", 7), ("sync.write_script", 1)] {
+        // And one that changes something, which no skill can run yet.
+        let changes = " (this changes something)";
+        for (name, version, more) in [
+            ("studio.capture", 7, ""),
+            ("sync.write_script", 1, changes),
+            ("asset.import", 1, changes),
+        ] {
             let named = tool(name, version);
+            assert_eq!(named.contains(changes), !more.is_empty(), "{named}");
+            let name = format!("{name}{more}");
+            let name = name.as_str();
             assert!(named.contains(name), "{named}");
             assert!(!named.contains("nothing"), "{named}");
         }

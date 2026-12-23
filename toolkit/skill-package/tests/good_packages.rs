@@ -263,6 +263,15 @@ fn notes_dont_refuse() {
         "mentions[0]",
         "isn't an operation this BetterStudio has",
     );
+    // One that no skill can run yet.
+    let mut changes = operation("mesh.inspect", 1, Some((&["blender"], &[])));
+    changes.side_effects = betterstudio_protocol::SideEffects::ChangesProject;
+    note(
+        &copy,
+        &[changes],
+        "tools[0].name",
+        "no skill can run such a tool yet",
+    );
     // Only a version it wasn't tested with, whatever that one needs.
     let newer = [operation("mesh.inspect", 3, Some((&["other"], &[])))];
     note(

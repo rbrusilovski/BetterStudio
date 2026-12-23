@@ -28,6 +28,7 @@ local function part(model: Instance, name: string, x: number, y: number, z: numb
 	new.Size = Vector3.new(1, 1, 1)
 	new.CFrame = CFrame.new(x, y, z)
 	new.CanCollide = false
+	new.Anchored = false
 	new.Parent = model
 	return new
 end
@@ -39,6 +40,7 @@ local function motor(name: string, part0: any, part1: any): any
 	new.C0 = part0.CFrame:Inverse() * part1.CFrame
 	new.Part0 = part0
 	new.Part1 = part1
+	new.Enabled = true
 	new.Parent = part1
 	return new
 end
@@ -49,6 +51,7 @@ local function constraint(name: string, part0: any, part1: any): any
 	local new = make("AnimationConstraint", name, nil)
 	new.Attachment0 = from
 	new.Attachment1 = make("Attachment", name .. "RigAttachment", part1)
+	new.Enabled = true
 	new.Parent = part1
 	return new
 end
@@ -57,6 +60,7 @@ local function weld(name: string, part0: any, part1: any): any
 	local new = make("WeldConstraint", name, nil)
 	new.Part0 = part0
 	new.Part1 = part1
+	new.Enabled = true
 	new.Parent = part0
 	return new
 end
@@ -198,6 +202,7 @@ lower.LeftElbow:Destroy()
 local socket = make("BallSocketConstraint", "LeftElbowBallSocket", nil)
 socket.Attachment0 = make("Attachment", "LeftElbowRigAttachment", socketed.LeftUpperArm)
 socket.Attachment1 = make("Attachment", "LeftElbowRigAttachment", lower)
+socket.Enabled = true
 socket.Parent = lower
 
 character("wrong_rig_type", broken, at + 24).Humanoid.RigType = Enum.HumanoidRigType.R6

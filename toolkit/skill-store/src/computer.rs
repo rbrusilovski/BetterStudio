@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use betterstudio_protocol::{OperationDescriptor, OperationError, OperationName, OperationVersion};
+use betterstudio_protocol::{
+    OperationDescriptor, OperationError, OperationName, OperationVersion, SideEffects,
+};
 use betterstudio_skill_package::{Package, SkillTool};
 
 use crate::problem::{missing, refused};
@@ -129,6 +131,15 @@ impl Computer {
                 format!("it runs `{name}`, which isn't a toolkit tool, so no skill may run it"),
             ));
         };
+        if chosen.side_effects != SideEffects::ReadOnly {
+            return Err(refused(
+                "changes_something",
+                format!(
+                    "it runs the tool `{name}`, which changes something, and no skill can run such \
+                     a tool yet: a version of the skill that only names it in `mentions` can be used"
+                ),
+            ));
+        }
         let m = package.manifest();
         let declared: BTreeSet<&str> = (m.requires.iter())
             .chain(m.optional.iter().filter(|_| tool.optional))
