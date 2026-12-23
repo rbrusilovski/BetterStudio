@@ -34,7 +34,7 @@ Copies are written first, under names nothing reads, and the lock file is replac
 
 - A file that another program holds open on Windows is waited for up to 1 s. Then nothing changes, and the message says so.
 - Two changes to one project wait for each other, at most 10 s.
-- If something else, such as Git, changes the lock file during a change, nothing is done and the message says to try again. It is looked at one last time just before it is replaced. A change in the instant between is lost, because no system replaces a file only if it is still the same one.
+- If something else, such as Git, changes the lock file during a change, nothing is done and the message says to try again. It is looked at one last time just before it is replaced. A change in the instant between can be lost, because no system replaces a file only if it is still the same one. On Windows no program can write into the file in that instant: its write fails and isn't lost. That doesn't stop a program that puts a new file in its place, as Git does. It also can't be done on a disk that replaces no open file, or when another program was in the way for the whole second we wait.
 - What a stopped change leaves has a name that starts with `.new-`. Every name of ours beside the skills' folders starts with a dot, which no ID does. It is never read, and the next change removes it. Changed copies put aside and the copies of removed skills stay: nothing removes them yet.
 
 ## Adding a skill to BetterStudio
