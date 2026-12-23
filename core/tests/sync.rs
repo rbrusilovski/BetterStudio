@@ -577,6 +577,29 @@ async fn sync_write_a_stopping_daemon_says_the_file_is_written() {
     }
 }
 
+/// A file that someone else replaced while a stopping daemon waited for Studio's answer is
+/// reported as that, not as this write's.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_write_a_stopping_daemon_says_the_file_was_replaced() {
+    let theirs = "-- somebody else's\n";
+    let replaced = |log: &FakeLog, fx: &Fixture| {
+        let reading = is_written(fx, LOGIC) && log.count("tools/call script_read") == 2;
+        if reading {
+            fx.write(LOGIC, theirs);
+        }
+        reading
+    };
+    let hangs = "normal,never_answer=2:script_read";
+    let (result, fx) = stopped_while_writing(hangs, LOGIC, 30, replaced).await;
+    assert_eq!(result.status, Status::PartiallyApplied, "{result:#?}");
+    let error = &result.errors[0];
+    assert_eq!(error.code, ErrorCode::StaleRevision, "{result:#?}");
+    let details = error.details.as_ref().unwrap();
+    assert_eq!(details["reason"], "file_changed", "{result:#?}");
+    assert_eq!(details["cause"], "while_waiting", "{result:#?}");
+    assert_eq!(fx.read(LOGIC), theirs.as_bytes());
+}
+
 /// A daemon asked to stop after the write still waits for Studio (decision 0006 rule 5): whatever
 /// Studio shows in the time left is the answer, as it is without a stop.
 #[tokio::test(flavor = "multi_thread")]
