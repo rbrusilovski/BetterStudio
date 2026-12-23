@@ -74,13 +74,15 @@ impl Tool for StudioCapture {
             description: "Takes a picture of the 3D view of the place open in Studio, in Edit mode \
                           or in a playtest, and saves it in the project. Says which place it shows, \
                           the mode, and where the camera was and looked. With a camera, takes it \
-                          from there: the person's camera moves for about a second and is put back. \
-                          A picture that is blank, can't be opened or isn't from the camera asked \
-                          for is a failure, never an answer. It shows whatever is in the 3D view. \
-                          Studio must be drawing that view: not minimised.",
+                          from there: the person's camera moves for a second or two and is put \
+                          back. Fails if the picture is one flat colour or can't be opened, if the \
+                          camera isn't where it was asked to be, or if Studio isn't seen drawing \
+                          the view, as when it is minimised. It can't tell what the picture shows: \
+                          look at it. That it is new is judged only by counting the frames Studio \
+                          draws, and in a playtest the game's own scripts can change the view.",
             duration: DurationClass::Seconds,
-            cost: "Two execute_luau calls, or three with a camera; each adds one undo waypoint in \
-                   that Studio. Waits its turn behind the live edits, test runs and other captures \
+            cost: "Two execute_luau calls, or four with a camera, and one more if an answer is \
+                   lost; each adds one undo waypoint in that Studio and empties its Redo. Waits its turn behind the live edits, test runs and other captures \
                    there, at most a third of its time.",
             needs: &[(
                 STUDIO,
@@ -89,8 +91,15 @@ impl Tool for StudioCapture {
             changes: &[
                 (
                     "undo_waypoints",
-                    "Studio's undo history gets one step for each execute_luau call: two, or three \
-                     with a camera. They change nothing in the place.",
+                    "Studio's undo history gets one step for each execute_luau call: two, or four \
+                     with a camera, and one more if an answer is lost. They change nothing in the \
+                     place, but whatever the person could still Redo is lost.",
+                ),
+                (
+                    "camera_moved",
+                    "With a camera, the person's view is elsewhere for a second or two. If \
+                     BetterStudio is killed meanwhile, Studio puts it back by the end of the time \
+                     limit, or the next capture does.",
                 ),
                 (
                     "saved_pictures",

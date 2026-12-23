@@ -480,23 +480,32 @@ pub fn other_view(studio_id: &str, text: &str) -> OperationError {
     )
 }
 
-/// The Studio has no 3D view to take a picture of now (`studio.capture`): `no_camera`, or
-/// `not_drawing` when Studio doesn't draw it.
-pub fn no_view(studio_id: &str, reason: &str) -> OperationError {
+/// Studio has no 3D view that a picture can be taken of now (`studio.capture`), and why. `frames` is
+/// how often it was seen drawing.
+pub fn no_view(studio_id: &str, reason: &str, frames: Option<f64>) -> OperationError {
     let message = match reason {
         "not_drawing" => {
             "Studio isn't drawing its 3D view, so there is nothing to take a picture of: its window may be minimised, or a script tab may be in front. Bring the 3D view to the front and try again."
+        }
+        "drawing_unknown" => {
+            "Studio didn't let BetterStudio see whether it is drawing its 3D view, so a picture could be an old one."
+        }
+        "camera_not_kept" => {
+            "Studio doesn't keep where the camera was between BetterStudio's calls, so it couldn't be put back if something went wrong. The camera wasn't moved. A picture without `camera` is still possible."
+        }
+        "earlier_camera_not_back" => {
+            "An earlier capture moved the camera, and it can't be put back now."
         }
         _ => {
             "The open place has no camera now, so there is nothing to take a picture of. Try again in a moment."
         }
     };
-    error(
-        ErrorCode::CapabilityUnavailable,
-        message,
-        json!({ "reason": reason, "studio_id": studio_id }),
-        true,
-    )
+    let mut details = json!({ "reason": reason, "studio_id": studio_id });
+    if let Some(frames) = frames {
+        details["frames"] = json!(frames);
+    }
+    let again = reason != "camera_not_kept";
+    error(ErrorCode::CapabilityUnavailable, message, details, again)
 }
 
 /// A capture that gives no picture to rely on, and why. `text` is Studio's own.
@@ -512,7 +521,8 @@ pub fn capture_failed(studio_id: &str, reason: &str, text: Option<&str>) -> Oper
         "camera_not_taken" => {
             "The camera couldn't be moved to where it was asked to be, so no picture was taken. A script in the playtest may be holding it."
         }
-        "camera_not_back" | "no_camera" => {
+        "camera_not_back" => "The camera couldn't be put back after the picture.",
+        "camera_lost" => {
             "What the camera did after the picture couldn't be read, so where the picture is from isn't known."
         }
         "view_changed" => {
@@ -537,7 +547,7 @@ pub fn capture_stopped(studio_id: &str) -> OperationError {
     )
 }
 
-/// `error`, met once a picture had been asked for: the capture was under way, so it isn't a refusal
+/// `error`, met once the camera may have been moved or a picture had been asked for: the capture was under way, so it isn't a refusal
 /// (`toolkit/README.md`, "How a run ends").
 pub fn capture_unsure(mut error: OperationError) -> OperationError {
     let refusal = matches!(
@@ -546,6 +556,7 @@ pub fn capture_unsure(mut error: OperationError) -> OperationError {
     );
     if refusal {
         error.code = ErrorCode::Internal;
+        error.retriable = true;
         error.message = format!("The capture was cut short. {}", error.message);
         let details = error.details.get_or_insert_with(|| json!({}));
         if details.get("reason").is_none() {

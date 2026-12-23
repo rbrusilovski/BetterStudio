@@ -15,9 +15,12 @@
 //! - The view: `not_drawing`, `frames_unknown` (they can't be counted), `no_camera`, `other_view`
 //!   (a playtest showing the server's side), `ignores_aim` (the camera stays where it was),
 //!   `aim_errors` (the chunk moves the camera and then fails), `stuck` (it can't be put back),
-//!   `other_viewport` (a square one).
+//!   `forgets` (nothing is kept between chunks), `other_viewport` (a square one).
 //! - Something happens as the picture is taken: `person_moves` (the camera), `play_begins`,
-//!   `closes` (the place), `other_place` (another place is open).
+//!   `play_ends`, `closes` (the place), `other_place` (another place is open).
+//!
+//! The fake only imitates the template; the template itself is tested in
+//! `src/capture/template_tests.rs`.
 
 use serde_json::{Value, json};
 
@@ -45,6 +48,9 @@ fn home(camera_type: &str) -> Value {
 pub struct Cameras {
     edit: Value,
     client: Value,
+    /// What the template keeps between chunks, for the edit view and the player's: `next`, `moved`
+    /// (`token`, `was`, `aimed`, `ends_ms`), `closed` and `by_itself`.
+    kept: [Value; 2],
     /// `capture=closes` has happened.
     pub closed: bool,
     /// `capture=other_place` has happened.
@@ -56,6 +62,7 @@ impl Default for Cameras {
         Self {
             edit: home("Fixed"),
             client: home("Custom"),
+            kept: [json!({}), json!({})],
             closed: false,
             other_place: false,
         }
@@ -68,12 +75,13 @@ impl Cameras {
         if saved.is_object() {
             cameras.edit = saved["edit"].clone();
             cameras.client = saved["client"].clone();
+            cameras.kept = [0, 1].map(|view| saved["kept"][view].clone());
         }
         cameras
     }
 
     pub fn save(&self) -> Value {
-        json!({ "edit": self.edit, "client": self.client })
+        json!({ "edit": self.edit, "client": self.client, "kept": self.kept })
     }
 
     fn view(&mut self, client: bool) -> &mut Value {
@@ -151,6 +159,36 @@ impl Fake {
         *self.cameras.view(client) = camera;
     }
 
+    /// Puts the camera back as the template does, and says whether it is.
+    fn put_back(&mut self, client: bool, always: bool) -> bool {
+        if self.capture("stuck") {
+            return false;
+        }
+        let kept = &mut self.cameras.kept[usize::from(client)];
+        let moved = kept["moved"].take();
+        kept["closed"][moved["token"].as_str().expect("a token")] = json!(true);
+        let mut camera = self.cameras.view(client).clone();
+        if always || is_at(&camera["cframe"], &moved["aimed"]) {
+            camera = moved["was"].clone();
+        }
+        camera["camera_type"] = moved["was"]["camera_type"].clone();
+        self.set_camera(client, camera);
+        true
+    }
+
+    /// What Studio does by itself once a run's time is up.
+    pub fn end_captures(&mut self) {
+        for client in [false, true] {
+            let moved = &self.cameras.kept[usize::from(client)]["moved"];
+            let up = moved["ends_ms"]
+                .as_u64()
+                .is_some_and(|ends| ends <= super::now_ms());
+            if up && self.put_back(client, false) {
+                self.cameras.kept[usize::from(client)]["by_itself"] = json!(true);
+            }
+        }
+    }
+
     /// The capture template (`luau/capture.luau`), which this follows step by step.
     pub fn capture_step(&mut self, code: &str, data_model: Option<&str>) -> (bool, String) {
         let params = super::long_bracket_param(code).expect("the capture template's PARAMS");
@@ -181,13 +219,49 @@ impl Fake {
             out["refused"] = json!("no_camera");
             return (false, out.to_string());
         }
+        self.end_captures();
         let camera = self.cameras.view(client).clone();
+        let view = usize::from(client);
+        let token = params["token"].clone();
+        let is_mine = self.cameras.kept[view]["moved"]["token"] == token;
+        let is_moved = self.cameras.kept[view]["moved"].is_object();
         match step.as_str() {
+            "look" => {
+                if is_moved && !is_mine {
+                    let is_back = self.put_back(client, false);
+                    out["earlier"] = json!(if is_back { "put_back" } else { "not_back" });
+                } else if self.cameras.kept[view]["by_itself"] == true {
+                    out["earlier"] = json!("by_itself");
+                }
+                self.cameras.kept[view]["by_itself"] = Value::Null;
+                self.cameras.kept[view]["next"] = token;
+                if !self.capture("frames_unknown") {
+                    let frames = if self.capture("not_drawing") { 0 } else { 3 };
+                    out["frames"] = json!(frames);
+                }
+                out["camera"] = self.cameras.view(client).clone();
+                let square = self.capture("other_viewport");
+                out["viewport"] = json!([if square { 720 } else { 1280 }, 720]);
+            }
             "aim" => {
-                let goal = look_at(&params["position"], &params["look_at"]);
+                let kept = &self.cameras.kept[view];
+                let name = token.as_str().expect("a token");
+                let late = params["ends_ms"].as_u64().unwrap() <= super::now_ms();
+                if kept["next"] != token || self.capture("forgets") {
+                    out["refused"] = json!("not_kept");
+                    return (false, out.to_string());
+                }
+                if is_moved || kept["closed"][name] == true || late {
+                    out["refused"] = json!("too_late");
+                    return (false, out.to_string());
+                }
+                let goal = json!(look_at(&params["position"], &params["look_at"]));
+                self.cameras.kept[view]["moved"] = json!({
+                    "token": token, "was": camera, "aimed": goal, "ends_ms": params["ends_ms"],
+                });
                 if !self.capture("ignores_aim") {
-                    let mut aimed = camera.clone();
-                    aimed["cframe"] = json!(goal);
+                    let mut aimed = camera;
+                    aimed["cframe"] = goal;
                     if client {
                         aimed["camera_type"] = json!("Scriptable");
                     }
@@ -196,28 +270,16 @@ impl Fake {
                 if self.capture("aim_errors") {
                     return (true, "The fake Studio's chunk failed".into());
                 }
-                out["was"] = camera;
                 out["camera"] = self.cameras.view(client).clone();
             }
-            "look" => {
-                if !self.capture("frames_unknown") {
-                    let frames = if self.capture("not_drawing") { 0 } else { 3 };
-                    out["frames"] = json!(frames);
-                }
-                out["camera"] = camera;
-                let square = self.capture("other_viewport");
-                out["viewport"] = json!([if square { 720 } else { 1280 }, 720]);
-            }
             _ => {
-                let (was, only) = (&params["was"], &params["only_if_at"]);
-                if was.is_object() && (only.is_null() || is_at(&camera["cframe"], only)) {
-                    if !self.capture("stuck") {
-                        self.set_camera(client, was.clone());
-                    }
-                    let now = &self.cameras.view(client)["cframe"];
-                    out["is_back"] = json!(is_at(now, &was["cframe"]));
-                }
                 out["camera"] = camera;
+                if is_mine && is_moved {
+                    out["is_back"] = json!(self.put_back(client, true));
+                } else if let Some(name) = token.as_str() {
+                    self.cameras.kept[view]["closed"][name] = json!(true);
+                    out["is_back"] = json!(true);
+                }
             }
         }
         (false, out.to_string())
@@ -273,6 +335,9 @@ impl Fake {
         }
         if self.capture("play_begins") {
             self.playing = true;
+        }
+        if self.capture("play_ends") {
+            self.playing = false;
         }
         self.cameras.closed = self.capture("closes");
         self.cameras.other_place = self.capture("other_place");

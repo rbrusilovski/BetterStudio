@@ -3,19 +3,26 @@
 
 use std::io::Cursor;
 
-use image::{DynamicImage, ImageFormat, ImageReader, Limits};
+use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader, Limits};
+use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::bytestream::ZCursor;
+use zune_jpeg::zune_core::colorspace::ColorSpace;
+use zune_jpeg::zune_core::options::DecoderOptions;
 
 /// The widest and highest a picture may be, in pixels.
-const MOST_PIXELS: u32 = 16_384;
-/// The most memory opening one may take.
-const MOST_MEMORY: u64 = 512 * 1024 * 1024;
+const MOST_SIDE: u32 = 16_384;
+/// The most pixels a picture may have: more than an 8K screen shows. With [`MOST_MEMORY`] it bounds
+/// what a small file that unpacks into a huge picture can cost.
+const MOST_PIXELS: u64 = 40_000_000;
+/// The most memory opening one may take: 4 bytes a pixel.
+const MOST_MEMORY: u64 = 4 * MOST_PIXELS;
 
 /// How far a pixel's red, green and blue may be from the picture's usual ones and still count as the
 /// same colour: a JPEG of one flat colour comes back within this.
 const SAME: u8 = 8;
 /// A picture is blank when fewer than one pixel in this many has another colour. In a picture of
 /// 1000 by 700 pixels that is a spot of 26 by 26.
-const SHOWS: usize = 1000;
+const SHOWS: u64 = 1000;
 
 /// A picture that opens and shows something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,32 +44,18 @@ pub enum Unusable {
     Blank,
 }
 
-/// Opens `bytes` and looks at every pixel. A picture cut short is unreadable, even where a lenient
-/// viewer would show its first part.
+/// Opens `bytes` and looks at every pixel. A picture cut short or with a part missing is unreadable,
+/// even where a lenient viewer would show the rest of it. Damage that still unpacks into a picture of
+/// the right size can't be told from a real one.
 pub fn check(bytes: &[u8]) -> Result<Picture, Unusable> {
-    let unreadable = |why: String| Unusable::Unreadable(why);
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|err| unreadable(format!("can't be read: {err}")))?;
-    let format = match reader.format() {
-        // The decoder fills in what is missing at the end, so look for the end itself.
-        Some(ImageFormat::Jpeg) if !jpeg_ends(bytes) => {
-            return Err(unreadable("is cut short".into()));
-        }
-        Some(ImageFormat::Jpeg) => "jpeg",
-        Some(ImageFormat::Png) => "png",
-        _ => return Err(unreadable("isn't a JPEG or PNG file".into())),
+    let (format, picture) = match image::guess_format(bytes) {
+        Ok(ImageFormat::Jpeg) => ("jpeg", open_jpeg(bytes)),
+        Ok(ImageFormat::Png) => ("png", open_png(bytes)),
+        _ => return Err(Unusable::Unreadable("isn't a JPEG or PNG file".into())),
     };
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MOST_PIXELS);
-    limits.max_image_height = Some(MOST_PIXELS);
-    limits.max_alloc = Some(MOST_MEMORY);
-    reader.limits(limits);
-    let picture = reader
-        .decode()
-        .map_err(|err| unreadable(format!("can't be opened: {err}")))?;
-    let (width, height) = (picture.width(), picture.height());
-    if is_blank(picture) {
+    let picture = picture.map_err(Unusable::Unreadable)?;
+    let (width, height) = picture.dimensions();
+    if is_blank(&picture) {
         return Err(Unusable::Blank);
     }
     Ok(Picture {
@@ -72,24 +65,72 @@ pub fn check(bytes: &[u8]) -> Result<Picture, Unusable> {
     })
 }
 
+fn check_size(width: u32, height: u32) -> Result<(), String> {
+    let pixels = u64::from(width) * u64::from(height);
+    if width > MOST_SIDE || height > MOST_SIDE || pixels > MOST_PIXELS {
+        return Err(format!("is too big to open: {width} by {height} pixels"));
+    }
+    Ok(())
+}
+
+fn open_png(bytes: &[u8]) -> Result<DynamicImage, String> {
+    let failed = |err: image::ImageError| format!("can't be opened: {err}");
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(MOST_MEMORY);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
+    reader.limits(limits);
+    let decoder = reader.into_decoder().map_err(failed)?;
+    let (width, height) = decoder.dimensions();
+    check_size(width, height)?;
+    DynamicImage::from_decoder(decoder).map_err(failed)
+}
+
+/// `image` opens a JPEG leniently and fills in what is missing, so this asks its decoder to be
+/// strict.
+fn open_jpeg(bytes: &[u8]) -> Result<DynamicImage, String> {
+    if !jpeg_ends(bytes) {
+        return Err("is cut short".into());
+    }
+    let options = DecoderOptions::default()
+        .set_strict_mode(true)
+        .set_max_width(MOST_SIDE as usize)
+        .set_max_height(MOST_SIDE as usize)
+        .jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    let failed = |err| format!("can't be opened: {err:?}");
+    decoder.decode_headers().map_err(failed)?;
+    let (width, height) = decoder.dimensions().ok_or("says no size")?;
+    let (width, height) = (width as u32, height as u32);
+    check_size(width, height)?;
+    let pixels = decoder.decode().map_err(failed)?;
+    let picture = image::RgbImage::from_raw(width, height, pixels);
+    Ok(picture.ok_or("isn't whole")?.into())
+}
+
 /// Whether the end marker of a JPEG is there. Some writers put a few bytes after it.
 fn jpeg_ends(bytes: &[u8]) -> bool {
     let tail = &bytes[bytes.len().saturating_sub(64)..];
     tail.windows(2).any(|two| two == [0xFF, 0xD9])
 }
 
-fn is_blank(picture: DynamicImage) -> bool {
-    let mut pixels = picture.into_rgba8();
-    // Nobody sees the colour of a pixel that is fully see-through.
-    for pixel in pixels.pixels_mut().filter(|p| p.0[3] == 0) {
-        pixel.0 = [0; 4];
-    }
-    let total = pixels.pixels().len();
-    let usual = [0, 1, 2].map(|channel| {
-        let mut counts = [0usize; 256];
-        for pixel in pixels.pixels() {
-            counts[usize::from(pixel.0[channel])] += 1;
+fn is_blank(picture: &DynamicImage) -> bool {
+    // Read in place: a copy would double the memory. Nobody sees the colour of a pixel that is fully
+    // see-through.
+    let pixels = || {
+        picture.pixels().map(|(_, _, pixel)| match pixel.0 {
+            [_, _, _, 0] => [0; 4],
+            seen => seen,
+        })
+    };
+    let mut counts = [[0u64; 256]; 3];
+    for pixel in pixels() {
+        for (channel, counts) in counts.iter_mut().enumerate() {
+            counts[usize::from(pixel[channel])] += 1;
         }
+    }
+    let (width, height) = picture.dimensions();
+    let total = u64::from(width) * u64::from(height);
+    let usual = counts.map(|counts| {
         let mut seen = 0;
         let middle = counts.iter().position(|count| {
             seen += count;
@@ -97,10 +138,9 @@ fn is_blank(picture: DynamicImage) -> bool {
         });
         middle.unwrap_or(0) as u8
     });
-    let other = pixels
-        .pixels()
-        .filter(|p| (0..3).any(|c| p.0[c].abs_diff(usual[c]) > SAME))
-        .count();
+    let other = pixels()
+        .filter(|pixel| (0..3).any(|c| pixel[c].abs_diff(usual[c]) > SAME))
+        .count() as u64;
     other * SHOWS < total.max(1)
 }
 
@@ -168,8 +208,31 @@ mod tests {
                 assert!(matches!(found, Err(Unusable::Unreadable(_))), "{found:?}");
             }
         }
+        // A part in the middle gone, and half of it with the end marker put back.
+        let whole = made(200, 100, 60, ImageFormat::Jpeg);
+        let cut = |to: usize| whole[..whole.len() * to / 10].to_vec();
+        let gap = [cut(8), whole[whole.len() * 9 / 10..].to_vec()].concat();
+        let half = [cut(8), vec![0xFF, 0xD9]].concat();
+        for bytes in [gap, half] {
+            let found = check(&bytes);
+            assert!(matches!(found, Err(Unusable::Unreadable(_))), "{found:?}");
+        }
         for bytes in [&b""[..], b"hello", b"GIF89a\x01\x00\x01\x00"] {
             assert!(matches!(check(bytes), Err(Unusable::Unreadable(_))));
         }
+    }
+
+    /// A small file can say it unpacks into gigabytes.
+    #[test]
+    fn a_picture_too_big_to_open_is_refused_before_it_is_opened() {
+        for (format, _) in BOTH {
+            let huge = made(MOST_SIDE + 1, 1, 0, format);
+            let Err(Unusable::Unreadable(why)) = check(&huge) else {
+                panic!("it was opened");
+            };
+            assert!(why.contains("too big") || why.contains("16384"), "{why}");
+        }
+        assert!(check_size(7680, 4320).is_ok(), "an 8K screen");
+        assert!(check_size(7000, 6000).is_err());
     }
 }

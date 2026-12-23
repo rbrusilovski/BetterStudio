@@ -944,6 +944,7 @@ impl Fake {
         }
         self.calls += 1;
         self.finish_changing();
+        self.end_captures();
         let go_on = self.call(id, &tool, &args);
         self.held = None;
         self.save();
