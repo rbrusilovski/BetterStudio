@@ -9,8 +9,8 @@ use std::collections::HashSet;
 use std::fmt;
 
 use crate::envelope::{
-    Acknowledgement, ChangeState, ENVELOPE_VERSION, ErrorCode, OperationResult, Request,
-    ResourceRef, Status,
+    Acknowledgement, CANCELLED_ENVELOPE_VERSION, ChangeState, ENVELOPE_VERSION, ErrorCode,
+    OperationError, OperationResult, Request, ResourceRef, Status,
 };
 use crate::ids::EvidenceId;
 
@@ -97,6 +97,9 @@ pub enum RuleViolation {
     /// before going on). `acknowledgement` may still be `destination` or `readback`, because
     /// another change in the same result may really have been acknowledged.
     RevisionAfterWithUnknownChange,
+    /// R14: a `cancelled` error is only in a result that says `envelope_version` 2
+    /// (decision 0017 rule 3).
+    CancelledNeedsVersion2,
 }
 
 impl RuleViolation {
@@ -120,6 +123,7 @@ impl RuleViolation {
             }
             RuleViolation::UnreportedUnknownChange => "unreported_unknown_change",
             RuleViolation::RevisionAfterWithUnknownChange => "revision_after_with_unknown_change",
+            RuleViolation::CancelledNeedsVersion2 => "cancelled_needs_version_2",
         }
     }
 }
@@ -130,7 +134,8 @@ impl fmt::Display for RuleViolation {
         match self {
             RuleViolation::UnsupportedEnvelopeVersion { found } => write!(
                 f,
-                "envelope_version {found} is not supported; this build supports {ENVELOPE_VERSION}"
+                "envelope_version {found} is not supported; this build supports \
+                 {ENVELOPE_VERSION}, and {CANCELLED_ENVELOPE_VERSION} in a result"
             ),
             RuleViolation::DuplicateScopeEntry { resource } => write!(
                 f,
@@ -190,6 +195,10 @@ impl fmt::Display for RuleViolation {
                 f,
                 "a change in state unknown means no revision_after: the last revision known for \
                  sure is revision_before until a readback settles the unknown change"
+            ),
+            RuleViolation::CancelledNeedsVersion2 => write!(
+                f,
+                "a cancelled error needs envelope_version {CANCELLED_ENVELOPE_VERSION}"
             ),
         }
     }
@@ -261,7 +270,18 @@ impl Request {
 }
 
 impl OperationResult {
-    /// Checks the result rules (0005 rule 4: R1–R12) and returns every one it breaks.
+    /// The lowest version that has everything this result holds, which is the one it must say
+    /// (decision 0017 rule 3).
+    pub fn version_needed(&self) -> u32 {
+        let cancelled = |error: &OperationError| error.code == ErrorCode::Cancelled;
+        if self.errors.iter().any(cancelled) {
+            CANCELLED_ENVELOPE_VERSION
+        } else {
+            ENVELOPE_VERSION
+        }
+    }
+
+    /// Checks the result rules (0005 rule 4: R1–R13, and 0017 rule 3: R14) and returns every one it breaks.
     pub fn validate(&self) -> Result<(), Vec<RuleViolation>> {
         let mut violations = Vec::new();
         let errors = self.errors.len();
@@ -324,11 +344,13 @@ impl OperationResult {
         if stale && self.status == Status::Succeeded {
             violations.push(RuleViolation::StaleRevisionNotStopped);
         }
-        // R10: an envelope version this build understands.
-        if self.envelope_version != ENVELOPE_VERSION {
+        // R10: an envelope version this build understands. R14: one that has all its codes.
+        if !(ENVELOPE_VERSION..=CANCELLED_ENVELOPE_VERSION).contains(&self.envelope_version) {
             violations.push(RuleViolation::UnsupportedEnvelopeVersion {
                 found: self.envelope_version,
             });
+        } else if self.envelope_version < self.version_needed() {
+            violations.push(RuleViolation::CancelledNeedsVersion2);
         }
         // R11: a new revision or an acknowledgement needs something applied to acknowledge.
         let acknowledged =
@@ -454,7 +476,7 @@ mod request {
 #[cfg(test)]
 mod result {
     use super::*;
-    use crate::envelope::{Change, ChangeKind, OperationError};
+    use crate::envelope::{Change, ChangeKind};
     use serde_json::json;
 
     /// A valid real run that succeeded: one change synced, acknowledged by the destination.
@@ -731,10 +753,10 @@ mod result {
     #[test]
     fn r10_unsupported_envelope_version() {
         let mut result = succeeded();
-        result.envelope_version = 2;
+        result.envelope_version = 3;
         assert_breaks(
             &result,
-            RuleViolation::UnsupportedEnvelopeVersion { found: 2 },
+            RuleViolation::UnsupportedEnvelopeVersion { found: 3 },
         );
     }
 
@@ -906,6 +928,27 @@ mod result {
         // The same result without revision_after passes, acknowledgement and all.
         result.revision_after = None;
         assert_eq!(result.validate(), Ok(()));
+    }
+
+    #[test]
+    fn r14_only_version_2_has_cancelled() {
+        let mut result = succeeded();
+        result.status = Status::Failed;
+        result.revision_after = None;
+        result.acknowledgement = Acknowledgement::None;
+        result.changes.clear();
+        result.errors = vec![error(ErrorCode::Timeout)];
+        assert_eq!((result.version_needed(), result.validate()), (1, Ok(())));
+        result.errors.push(error(ErrorCode::Cancelled));
+        assert_eq!(result.version_needed(), 2);
+        assert_breaks(&result, RuleViolation::CancelledNeedsVersion2);
+        result.envelope_version = 2;
+        assert_eq!(result.validate(), Ok(()));
+        result.envelope_version = 3;
+        assert_breaks(
+            &result,
+            RuleViolation::UnsupportedEnvelopeVersion { found: 3 },
+        );
     }
 
     #[test]

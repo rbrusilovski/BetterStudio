@@ -6,6 +6,7 @@
 //!   project, only `daemon.*` operations (decision 0006 rules 4 and 8).
 //! - [`Opening`] and [`parse_opening`]: the daemon's reading of a first frame, either kind.
 //! - [`HelloReply`]: the daemon's answer, a [`Welcome`], a [`ControlWelcome`] or a [`Refusal`].
+//! - [`Cancel`]: the frame that cancels a tool's run (decision 0017).
 //! - [`FrameDecoder`] and [`encode_frame`]: newline-delimited JSON, one frame per line, at most
 //!   [`MAX_FRAME_BYTES`] bytes before the `\n`.
 //! - [`resolve_address`]: where the daemon listens, for each OS.
@@ -192,6 +193,34 @@ impl ControlHello {
             Opening::Control(hello) => Ok(hello),
             Opening::Project(_) => Err(HelloError::NotHello),
         }
+    }
+}
+
+/// The `type` of a [`Cancel`]: always `cancel`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CancelType {
+    /// `cancel`.
+    #[default]
+    Cancel,
+}
+
+/// The one frame besides requests that a client may send once its session is open: it cancels
+/// every tool run sent before it on the same connection and not yet answered (decision 0017 rule
+/// 1). It has no answer of its own: the run's one result says how it ended. With no tool run to
+/// cancel, it does nothing. Unknown fields are refused.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Cancel {
+    /// Always `cancel`.
+    #[serde(rename = "type")]
+    pub frame_type: CancelType,
+}
+
+impl Cancel {
+    /// Whether `frame` is a `cancel`. A request never is: it has no `type`.
+    pub fn is(frame: &[u8]) -> bool {
+        serde_json::from_slice::<Self>(frame).is_ok()
     }
 }
 
@@ -795,6 +824,22 @@ mod tests {
             Hello::from_json("{"),
             Err(HelloError::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn a_cancel_is_that_and_nothing_else() {
+        let cancel = encode_frame(&Cancel::default()).unwrap();
+        assert_eq!(cancel, b"{\"type\":\"cancel\"}\n");
+        assert!(Cancel::is(&cancel));
+        for other in [
+            r#"{"type":"cancel","request":1}"#,
+            r#"{"type":"hello"}"#,
+            "{}",
+            r#""cancel""#,
+            "",
+        ] {
+            assert!(!Cancel::is(other.as_bytes()), "{other}");
+        }
     }
 
     #[test]
