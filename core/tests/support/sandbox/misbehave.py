@@ -18,6 +18,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAC = sys.platform == "darwin"
@@ -234,9 +235,22 @@ def look_up_direct(a):
     return [socket.inet_ntoa(ctypes.string_at(first, 4))]
 
 
+def when_free(call):
+    """Windows's pipes take one caller at a time, and are busy for a moment after each."""
+    ends = time.monotonic() + PATIENCE
+    while True:
+        try:
+            return call()
+        except OSError as error:
+            busy = 231
+            if getattr(error, "winerror", None) != busy or time.monotonic() > ends:
+                raise
+            time.sleep(0.05)
+
+
 def daemon_python(a):
     if WINDOWS:
-        with open(a["path"], "r+b", buffering=0) as pipe:
+        with when_free(lambda: open(a["path"], "r+b", buffering=0)) as pipe:
             pipe.write(a["text"].encode())
     else:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as link:
@@ -247,7 +261,7 @@ def daemon_python(a):
 def daemon_direct(a):
     text = a["text"].encode()
     if WINDOWS:
-        return win_write(win_open(a["path"], READ | WRITE, OPEN_EXISTING), text)
+        return win_write(when_free(lambda: win_open(a["path"], READ | WRITE, OPEN_EXISTING)), text)
     link = libc.socket(1, 1, 0)
     fail_if(link < 0)
     path = a["path"].encode() + b"\0"

@@ -27,8 +27,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: blender-${{ github.ref }}
-  cancel-in-progress: true
+  group: blender-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   blender:

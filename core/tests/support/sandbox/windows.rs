@@ -14,7 +14,9 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, HANDLE, LocalFree, STILL_ACTIVE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-use windows_sys::Win32::Security::Isolation::DeriveAppContainerSidFromAppContainerName;
+use windows_sys::Win32::Security::Isolation::{
+    CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
+};
 use windows_sys::Win32::Security::{FreeSid, PSID, SECURITY_CAPABILITIES};
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -53,8 +55,8 @@ pub const PLACES: &[(&str, &str)] = &[
 const KIND: &str = "BETTERSTUDIO_TEST_APPCONTAINER";
 /// The command line to run there.
 const LINE: &str = "BETTERSTUDIO_TEST_LINE";
-/// The AppContainer's name. It is only turned into its ID, and nothing is registered under it.
-const NAME: &str = "BetterStudio.Trial";
+/// The AppContainer's name, another one for each run, so that no run may open another's folder.
+const NAME: &str = "BETTERSTUDIO_TEST_APPCONTAINER_NAME";
 
 pub fn copy(from: &Path, to: &Path) -> Vec<String> {
     let (from, to) = (from.to_str().unwrap(), to.to_str().unwrap());
@@ -186,7 +188,8 @@ pub fn plant(planted: &mut Planted) {
 /// Starts this test program again, which starts Blender in an AppContainer ([`starts_in_an_appcontainer`]):
 /// Rust's own `Command` can't.
 fn in_an_appcontainer(kind: &str, blender: Command, script: &Script) -> Command {
-    let sid = with_sid(sid_text);
+    let name = format!("BetterStudio.Trial.{}", uuid::Uuid::new_v4().simple());
+    let sid = with_sid(&name, sid_text);
     // The run's folder is made anew for each run and goes with it, and so does this permission.
     let grant = format!("*{sid}:(OI)(CI)M");
     done(&[
@@ -209,7 +212,10 @@ fn in_an_appcontainer(kind: &str, blender: Command, script: &Script) -> Command 
     for (name, value) in blender.get_envs() {
         command.env(name, value.unwrap());
     }
-    command.env(KIND, kind).env(LINE, line.join(" "));
+    command
+        .env(KIND, kind)
+        .env(LINE, line.join(" "))
+        .env(NAME, name);
     command.current_dir(blender.get_current_dir().unwrap());
     command
 }
@@ -231,12 +237,12 @@ fn sid_text(sid: PSID) -> String {
     }
 }
 
-fn with_sid<T>(use_it: impl FnOnce(PSID) -> T) -> T {
+fn with_sid<T>(name: &str, use_it: impl FnOnce(PSID) -> T) -> T {
     let mut sid = ptr::null_mut();
     // SAFETY: the name ends in a zero, and `sid` is a valid place for the result, which is freed once.
     unsafe {
         assert_eq!(
-            DeriveAppContainerSidFromAppContainerName(wide(NAME).as_ptr(), &mut sid),
+            DeriveAppContainerSidFromAppContainerName(wide(name).as_ptr(), &mut sid),
             0
         );
         let made = use_it(sid);
@@ -249,15 +255,35 @@ fn with_sid<T>(use_it: impl FnOnce(PSID) -> T) -> T {
 /// the tests it does nothing.
 #[test]
 fn starts_in_an_appcontainer() {
-    let (Ok(kind), Ok(line)) = (std::env::var(KIND), std::env::var(LINE)) else {
+    let Ok(kind) = std::env::var(KIND) else {
         return;
     };
+    let (line, name) = (std::env::var(LINE).unwrap(), std::env::var(NAME).unwrap());
     // SAFETY: nothing else in this program reads or changes the environment now.
     unsafe {
         std::env::remove_var(KIND);
         std::env::remove_var(LINE);
+        std::env::remove_var(NAME);
     }
-    let code = with_sid(|sid| start_in(sid, kind == "less privileged", &line));
+    // Windows starts nothing in an AppContainer that has no profile: "The system cannot find the file
+    // specified". A profile is a folder in the person's AppData and some keys in their registry.
+    let wide_name = wide(&name);
+    let mut sid = ptr::null_mut();
+    // SAFETY: the name ends in a zero, there are no capabilities, and `sid` is a valid place for the result,
+    // which is freed once.
+    let made = unsafe {
+        let name = wide_name.as_ptr();
+        let made = CreateAppContainerProfile(name, name, name, ptr::null(), 0, &mut sid);
+        if !sid.is_null() {
+            FreeSid(sid);
+        }
+        made
+    };
+    assert_eq!(made, 0, "no profile: {made:#x}");
+    let code = with_sid(&name, |sid| start_in(sid, kind == "less privileged", &line));
+    // SAFETY: the name ends in a zero.
+    let gone = unsafe { DeleteAppContainerProfile(wide_name.as_ptr()) };
+    assert_eq!(gone, 0, "the profile stays: {gone:#x}");
     match code {
         Ok(code) => std::process::exit(code as i32),
         Err(err) => {
