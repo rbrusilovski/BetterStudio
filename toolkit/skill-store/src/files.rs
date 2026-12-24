@@ -119,32 +119,46 @@ pub(crate) fn is_in_use(err: &io::Error) -> bool {
 /// Gives a file or folder another name, over a file that has it. Waits up to a second for another
 /// program that has one of them open.
 pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    rename_if(from, to, || Some(true)).map(drop)
+    step()?;
+    wait_while_in_use(|_| fs::rename(from, to))
 }
 
-/// The same, but the other program may change the file while we wait for it. So `same` looks again
-/// after each wait whether it is as before, or gives nothing if that can't be told yet. If it isn't,
-/// nothing is done and the answer is `false`.
-fn rename_if(from: &Path, to: &Path, same: impl Fn() -> Option<bool>) -> io::Result<bool> {
-    step()?;
+/// Tries again for up to a second while another program is in the way. `attempt` is told whether it
+/// is the last.
+fn wait_while_in_use<T>(attempt: impl Fn(bool) -> io::Result<T>) -> io::Result<T> {
     let ends = Instant::now() + Duration::from_secs(1);
-    let mut ready = true;
-    let mut in_use = None;
     loop {
-        if ready {
-            match fs::rename(from, to) {
-                Err(err) if is_in_use(&err) => in_use = Some(err),
-                done => return done.map(|()| true),
-            }
+        let last = Instant::now() >= ends;
+        match attempt(last) {
+            Err(err) if is_in_use(&err) && !last => std::thread::sleep(Duration::from_millis(50)),
+            done => return done,
         }
-        if Instant::now() >= ends {
-            return Err(in_use.unwrap_or_else(|| io::ErrorKind::TimedOut.into()));
+    }
+}
+
+/// While the result is kept, no program can write into the file, and we can still replace it. It is
+/// "in use" if a program has it open for writing already. Only Windows can do this.
+fn keep_from_writing(path: &Path) -> io::Result<Option<File>> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_DELETE: u32 = 4;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        let mut options = File::options();
+        options
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        match options.open(path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            opened => opened.map(Some),
         }
-        std::thread::sleep(Duration::from_millis(50));
-        ready = match same() {
-            Some(false) => return Ok(false),
-            same => same.is_some(),
-        };
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Ok(None)
     }
 }
 
@@ -169,9 +183,21 @@ impl Unfinished {
         Ok(())
     }
 
-    /// See [`rename_if`].
-    pub fn finish_if(mut self, to: &Path, same: impl Fn() -> Option<bool>) -> io::Result<bool> {
-        let done = rename_if(self.path(), to, same)?;
+    /// Replaces `to` only if `same` says that it is as before, and gives that answer. It looks again
+    /// at each attempt, because the program we wait for may change the file.
+    pub fn finish_if(mut self, to: &Path, same: impl Fn() -> io::Result<bool>) -> io::Result<bool> {
+        let done = wait_while_in_use(|last| {
+            // Some disks, such as many USB sticks, replace no file that is open, even by us. And a
+            // program may keep the file open for writing and still let us replace it. So the last
+            // attempt goes without.
+            let _kept = if last { None } else { keep_from_writing(to)? };
+            if !same()? {
+                return Ok(false);
+            }
+            step()?;
+            fs::rename(self.path(), to)?;
+            Ok(true)
+        })?;
         if done {
             self.path = None;
         }

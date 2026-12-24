@@ -20,7 +20,8 @@ use betterstudio_protocol::{ErrorCode, OperationError};
 use serde_json::{Value, json};
 
 use crate::support::{
-    LogDir, STUDIO, adapter, adapter_with_sync, adapter_with_timeout, fixtures, world_config,
+    LogDir, STUDIO, adapter, adapter_with_sync, adapter_with_timeout, fixtures, patient_config,
+    world_config,
 };
 
 const BOUNDARY: &str = "FixtureDoorLogic_Test > canUse allows the boundary distance";
@@ -252,7 +253,7 @@ async fn a_studio_that_doesnt_answer_while_a_playtest_starts_is_asked_again() {
 #[tokio::test]
 async fn a_studio_that_never_answers_is_said_to_be_busy() {
     let log = LogDir::new();
-    let mut config = world_config("normal,playtest=silent", &log, Duration::from_secs(5));
+    let mut config = patient_config("normal,playtest=silent", &log);
     config.attach_wait = Duration::from_secs(1);
     let a = StudioAdapter::new(config);
     let err = run(&a).await.unwrap_err();
@@ -375,7 +376,7 @@ async fn tests_that_hang_time_out_and_the_playtest_is_stopped() {
 #[tokio::test]
 async fn studios_server_dying_mid_run_still_stops_the_playtest() {
     let log = LogDir::new();
-    let a = adapter_in_a_world("normal,playtest=die", &log);
+    let a = StudioAdapter::new(patient_config("normal,playtest=die", &log));
     let err = run(&a).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::NotConnected);
     assert!(!err.retriable, "the tests may have run");
@@ -567,7 +568,7 @@ async fn a_dry_run_calls_nothing() {
 #[tokio::test]
 async fn two_runs_at_once_start_one_playtest() {
     let log = LogDir::new();
-    let a = adapter_with_timeout("normal,slow_reply_ms=50", &log, Duration::from_secs(5));
+    let a = adapter("normal,slow_reply_ms=50", &log);
     let (one, two) = tokio::join!(run(&a), run(&a));
     let (done, refused) = match (one, two) {
         (Ok(done), Err(refused)) | (Err(refused), Ok(done)) => (done, refused),
