@@ -27,8 +27,10 @@ async fn read(a: &StudioAdapter, path: &str) -> Result<(RigRead, Rig), Operation
     Ok((read, rig))
 }
 
+/// The error's reason, or "" for one without, such as a call that ran out of time.
 fn reason(err: &OperationError) -> &str {
-    err.details.as_ref().unwrap()["reason"].as_str().unwrap()
+    let details = err.details.as_ref();
+    details.and_then(|d| d["reason"].as_str()).unwrap_or("")
 }
 
 #[tokio::test]
@@ -100,7 +102,7 @@ async fn what_it_cant_read_is_refused_or_fails_with_its_reason() {
 #[tokio::test]
 async fn it_stops_when_asked_while_studio_is_still_silent() {
     let log = LogDir::new();
-    let a = adapter("never_answer=1:execute_luau", &log);
+    let a = adapter_with_timeout("never_answer=1:execute_luau", &log, Duration::from_secs(5));
     let started = Instant::now();
     let asked = || log.count("luau inspect_rig") > 0;
     let err = a.inspect_rig(&at(CRANE), &asked).await.unwrap_err();
@@ -140,7 +142,7 @@ async fn a_read_cancelled_while_its_server_starts_warns_of_it() {
     linger(connection(&a), Duration::from_secs(4));
     let started = || log.count("initialize") == 1;
     let err = a.inspect_rig(&at(CRANE), &started).await.unwrap_err();
-    assert_eq!(reason(&err), "inspect_stopped");
+    assert_eq!(reason(&err), "inspect_stopped", "{err:?}");
     assert_eq!(a.servers_slow_to_exit(), [log.pids()[0]]);
     a.shutdown().await;
 }
@@ -159,7 +161,7 @@ async fn a_read_cancelled_while_its_server_exits_warns_of_it() {
             && lost.get_or_init(Instant::now).elapsed() > Duration::from_millis(200)
     };
     let err = a.inspect_rig(&at(CRANE), &stopped).await.unwrap_err();
-    assert_eq!(reason(&err), "inspect_stopped");
+    assert_eq!(reason(&err), "inspect_stopped", "{err:?}");
     assert_eq!(a.servers_slow_to_exit(), [log.pids()[0]]);
     a.shutdown().await;
 }

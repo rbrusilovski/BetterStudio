@@ -11,7 +11,7 @@ use betterstudio_adapter_studio::{ReadRequest, StillAt, StudioAdapter};
 use betterstudio_protocol::{ErrorCode, OperationError, Revision};
 use serde_json::{Map, Value, json};
 
-use crate::support::{LogDir, STUDIO, adapter, world_config};
+use crate::support::{LogDir, STUDIO, adapter, patient_config};
 
 fn baseplate() -> ReadRequest {
     ReadRequest {
@@ -109,7 +109,7 @@ fn key() -> InstanceKey {
 
 /// An adapter on the fake in `scenario` with a world file, so a person's edit can be made in it.
 fn world(scenario: &str, log: &LogDir) -> StudioAdapter {
-    StudioAdapter::new(world_config(scenario, log, Duration::from_secs(5)))
+    StudioAdapter::new(patient_config(scenario, log))
 }
 
 /// A person's edit in Studio: the fake stopped (so it can't save over it), its world file

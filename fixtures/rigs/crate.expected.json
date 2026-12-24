@@ -1,5 +1,5 @@
 {
-  "fixture": "test-rigs/1",
+  "fixture": "test-rigs/2",
   "about": "Two parts and a weld: not a rig.",
   "path": "Workspace.BetterStudioTestRigs.Crate",
   "is_rig": false,

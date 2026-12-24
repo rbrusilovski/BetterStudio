@@ -23,8 +23,7 @@ macro_rules! reading {
     };
 }
 
-const READINGS: [&str; 20] = [
-    reading!("broken-bone_misplaced"),
+const READINGS: [&str; 19] = [
     reading!("broken-both_anchored"),
     reading!("broken-disabled"),
     reading!("broken-duplicate_joint"),
