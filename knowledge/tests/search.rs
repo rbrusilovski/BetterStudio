@@ -1052,10 +1052,10 @@ fn a_page_made_to_take_long_does_not() {
         .map(|n| format!("Oil{n}.spindle{n}()\nOil{n}.Polish()\n"))
         .collect();
     let setup = Setup::new(&[
-        ("skills", "skills/parts/SKILL.md", &parts),
+        ("docs", "content/en-us/parts.md", &parts),
         (
-            "skills",
-            "skills/names/SKILL.md",
+            "docs",
+            "content/en-us/names.md",
             &format!("# Oil the spindle\n\n```\n{names}```\n"),
         ),
     ]);

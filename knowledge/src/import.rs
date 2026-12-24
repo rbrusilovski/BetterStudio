@@ -9,7 +9,7 @@ use betterstudio_protocol::digest::sha256_hex;
 use crate::archive::{Files, shown};
 use crate::error::{Error, ErrorKind, Result};
 use crate::lookup::names::LONGEST_NAME;
-use crate::search::shortened;
+use crate::search::{parts, shortened};
 use crate::sources::{ENGINE_FOLDER, Repository, STUDIO_VERSION, SourceKind};
 use crate::yaml::{self, Node};
 
@@ -174,15 +174,30 @@ impl KnownLines {
 /// The longest path of a file, in characters. The longest today has 104.
 const LONGEST_PATH: usize = 250;
 /// The most text of one repository, in bytes. Every question's index is made from all of it. The
-/// most today is 18 million.
-const MOST_TEXT: usize = 60_000_000;
+/// most today is 19 million.
+const MOST_TEXT: usize = 25_000_000;
 /// The same for the other repositories, of which the largest has less than a million.
-const MOST_OF_OTHERS: usize = 5_000_000;
+const MOST_OF_OTHERS: usize = 3_000_000;
 /// The most names of the engine reference. Today it has about 10,000.
 const MOST_NAMES: usize = 50_000;
+/// The most parts that the pages and entries of Roblox's docs have, by their headings. Each takes
+/// memory of its own while questions are answered. Today they have about 26,000.
+const MOST_PARTS: usize = 60_000;
+/// The same for the other repositories, of which the largest has about 1,100.
+const MOST_PARTS_OF_OTHERS: usize = 5_000;
+/// The most different words of one repository. Each takes memory of its own too. Roblox's docs have
+/// about 42,000 today.
+const MOST_WORDS: usize = 200_000;
+/// The same for the other repositories, of which the largest has about 8,000.
+const MOST_WORDS_OF_OTHERS: usize = 50_000;
 /// How often the reference has one name, its type included. Today that is up to 6, for the forms
-/// of one constructor. A lookup reads all of them.
-const MOST_WITH_ONE_NAME: u32 = 100;
+/// of one constructor. A lookup shows all of them.
+const MOST_WITH_ONE_NAME: u32 = 20;
+/// The most classes that one class inherits from, over all steps. Today that is up to 6. Every
+/// name that is looked up goes through all of them.
+const MOST_ABOVE: usize = 50;
+/// The longest Studio build, in characters. Today's has 15. It is in every answer.
+const LONGEST_BUILD: usize = 40;
 
 /// Whether `path` is made of what every path has today. It stands in every answer about the file:
 /// other letters could cost more than an answer holds, and spaces could make it read as a sentence.
@@ -199,14 +214,15 @@ pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Res
         let message = format!("{} has far more {what} than it ever had", repo.name);
         Error::new(ErrorKind::Unreadable, message)
     };
-    let most = match repo.kind {
-        SourceKind::CreatorDocs => MOST_TEXT,
-        _ => MOST_OF_OTHERS,
+    let (most, most_parts, most_words) = match repo.kind {
+        SourceKind::CreatorDocs => (MOST_TEXT, MOST_PARTS, MOST_WORDS),
+        _ => (MOST_OF_OTHERS, MOST_PARTS_OF_OTHERS, MOST_WORDS_OF_OTHERS),
     };
     if files.values().map(Vec::len).sum::<usize>() > most {
         return Err(too_much("text"));
     }
-    let mut names = 0;
+    let (mut names, mut in_parts) = (0, 0);
+    let mut words: HashSet<u64> = HashSet::new();
     let mut times: HashMap<String, u32> = HashMap::new();
     for (path, bytes) in files {
         let bad = |what: &str| {
@@ -232,6 +248,11 @@ pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Res
             done.studio_build = Some(studio_build(&text).ok_or_else(|| bad("no Studio build"))?);
             continue;
         }
+        let of_text = text.split(|c: char| !c.is_alphanumeric());
+        words.extend(of_text.map(crate::leaks::hash));
+        if words.len() > most_words {
+            return Err(too_much("different words"));
+        }
         let ending = path.rsplit_once('.').map_or("", |(_, ending)| ending);
         let mut record = match ending {
             "yaml" if path.starts_with(ENGINE_FOLDER) => engine(repo, path, &text),
@@ -243,6 +264,14 @@ pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Res
         names += record.symbols.len();
         if names > MOST_NAMES {
             return Err(too_much("names in its reference"));
+        }
+        in_parts += parts(&record.title, &record.text);
+        for symbol in &record.symbols {
+            let texts = [&symbol.summary, &symbol.description].into_iter().flatten();
+            in_parts += texts.map(|text| parts(&symbol.name, text)).sum::<usize>();
+        }
+        if in_parts > most_parts {
+            return Err(too_much("headings and texts"));
         }
         // Items and operators are written without their type.
         let without_type = ["enum_item", "math_operation"];
@@ -272,7 +301,42 @@ pub fn import(repo: &Repository, files: &Files, roblox_docs: &KnownLines) -> Res
             format!("{} has no {STUDIO_VERSION}", repo.name),
         ));
     }
+    if let Some(class) = inherits_too_much(&done.records) {
+        let class = shown(class);
+        let message = format!(
+            "in {}, {class} inherits from far too many classes",
+            repo.name
+        );
+        return Err(Error::new(ErrorKind::Unreadable, message));
+    }
     Ok(done)
+}
+
+/// A class that inherits from more than [`MOST_ABOVE`] others.
+fn inherits_too_much(records: &[Record]) -> Option<&str> {
+    let mut parents: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for class in records.iter().filter_map(|record| record.symbols.first()) {
+        if let Some(Node::List(list)) = class.engine_data.get("inherits") {
+            let list = list.iter().filter_map(Node::text);
+            parents.entry(&class.name).or_default().extend(list);
+        }
+    }
+    let too_many = |class: &&&str| {
+        let mut above: HashSet<&str> = HashSet::new();
+        let mut next = vec![**class];
+        while let Some(of) = next.pop() {
+            for parent in parents.get(of).into_iter().flatten() {
+                if above.insert(parent) {
+                    next.push(parent);
+                }
+                if above.len() > MOST_ABOVE {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    parents.keys().find(too_many).copied()
 }
 
 /// The first line, when it is written like `0.751.0.7511598`.
@@ -280,7 +344,8 @@ fn studio_build(text: &str) -> Option<String> {
     let line = text.lines().next()?.trim();
     let parts: Vec<&str> = line.split('.').collect();
     let number = |part: &&str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    (parts.len() == 4 && parts.iter().all(number)).then(|| line.to_string())
+    let fits = line.len() <= LONGEST_BUILD && parts.len() == 4;
+    (fits && parts.iter().all(number)).then(|| line.to_string())
 }
 
 fn blank(repo: &Repository, path: &str, kind: RecordKind, title: String) -> Record {
@@ -754,6 +819,48 @@ mod tests {
         let text = ("content/en-us/a.md".into(), vec![b'a'; MOST_TEXT]);
         let said = refused(vec![text]);
         assert!(said.contains("far more text"), "{said}");
+        // A heading and a line make a part, and a page has at most 500 of those.
+        let skills = |of: &dyn Fn(usize) -> String, pages: usize| {
+            let pages = (0..pages).map(|n| (format!("skills/{n}.md"), of(n).into_bytes()));
+            refused_by(SourceKind::CommunitySkills, pages.collect())
+        };
+        let parts = |_| "# Care\nOil it.\n".repeat(499);
+        assert_eq!(skills(&parts, 10), "");
+        let said = skills(&parts, 11);
+        assert!(said.contains("far more headings and texts"), "{said}");
+        let words = |page| (0..9_000).map(|n| format!("w{page}x{n} ")).collect();
+        assert_eq!(skills(&words, 5), "");
+        let said = skills(&words, 6);
+        assert!(said.contains("far more different words"), "{said}");
+    }
+
+    /// Each name that is looked up goes through all classes above its own.
+    #[test]
+    fn a_class_can_only_have_so_many_above_it() {
+        let class = |n: usize, above: &str| {
+            let text = format!("name: C{n}\ntype: class\ninherits: [{above}]\n");
+            let path = format!("{ENGINE_FOLDER}classes/C{n}.yaml");
+            (path, text.into_bytes())
+        };
+        let chain = |long| {
+            let classes = (0..long).map(|n| class(n, &format!("C{}", n + 1)));
+            refused(classes.collect())
+        };
+        assert_eq!(chain(MOST_ABOVE), "");
+        let said = chain(MOST_ABOVE + 1);
+        assert!(said.contains("C0 inherits from far too many"), "{said}");
+        let many: Vec<String> = (1..=MOST_ABOVE + 1).map(|n| format!("C{n}")).collect();
+        let said = refused(vec![class(0, &many.join(", "))]);
+        assert!(said.contains("C0 inherits from far too many"), "{said}");
+        // Two that inherit from each other are no reason to go on for ever.
+        assert_eq!(refused(vec![class(0, "C1"), class(1, "C0")]), "");
+    }
+
+    /// It is in every answer.
+    #[test]
+    fn a_studio_build_is_only_so_long() {
+        assert_eq!(studio_build("0.1.2.3\n").as_deref(), Some("0.1.2.3"));
+        assert_eq!(studio_build(&format!("0.{}.2.3", "1".repeat(40))), None);
     }
 
     #[test]

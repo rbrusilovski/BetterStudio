@@ -22,6 +22,7 @@ use serde_json::json;
 use crate::args::CheckArgs;
 use crate::lookup::{lines, show_or_fail, snapshot, sources};
 use crate::output::Output;
+use crate::search::wrapped;
 
 /// `knowledge check`. Exits 0 whenever the script could be checked, whatever was found.
 pub fn run(out: Output, args: &CheckArgs) -> u8 {
@@ -31,7 +32,7 @@ pub fn run(out: Output, args: &CheckArgs) -> u8 {
     let checked = script.map_err(Failed::Refused).and_then(|(place, script)| {
         check::check_apart(&place, &script, from, &stopped_by_ctrl_c())
     });
-    show_or_fail(out, checked.map_err(why), text)
+    show_or_fail(out, checked.map_err(why), |found| wrapped(&text(found)))
 }
 
 /// Ctrl-C reaches only this program, so it has to pass it on: the one that checks would work on. When

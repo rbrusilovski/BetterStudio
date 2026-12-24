@@ -64,12 +64,13 @@ const WIDEST: usize = 78;
 
 /// `text` with its long lines broken between words. A terminal would break them anywhere, and then
 /// the rest of a source's title could stand where BetterStudio's own lines begin. The rest of a
-/// quote stays behind its `|`, and other rests are further in than any line of ours.
+/// quote stays behind its `|`, and other rests are further in than any line of ours. A lookup and a
+/// checked script are shown this way too.
 ///
 /// Only a source's own address and path stay whole, to be opened. A terminal does break those, but
 /// they have no space or `:` (`fetch` refuses others), so no rest reads like a line of ours. An
 /// address in a title or a quote can hold anything.
-fn wrapped(text: &str) -> String {
+pub fn wrapped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
         // Commands are there to be copied. One with a long name could also hold a sentence.
@@ -82,10 +83,10 @@ fn wrapped(text: &str) -> String {
             out.push_str(line);
             continue;
         }
-        let rest_after = if line.starts_with("  | ") {
-            "  | "
-        } else {
-            "        "
+        let marked = line.trim_start_matches(' ').starts_with("| ");
+        let rest_after = match line.find("| ") {
+            Some(at) if marked => &line[..at + 2],
+            _ => "        ",
         };
         let mut column = 0;
         for word in line.split_inclusive(' ') {

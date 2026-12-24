@@ -42,6 +42,9 @@ pub const MOST_NAMES: usize = 20;
 /// How much of an answer the texts beside the facts may take, such as those about parameters.
 /// The rest of them goes with the long text.
 const MOST_ALWAYS: usize = 2_500;
+/// The sentence about an answer names capabilities of at most this many tokens. Today no member
+/// needs more than three.
+const MOST_CAPABILITIES: usize = 100;
 /// Kept free for what an answer is wrapped in: the operation's name and status, and warnings.
 pub(crate) const WRAPPING: usize = 250;
 /// How much of each long part an answer has when nobody asked for that part.
@@ -1046,24 +1049,34 @@ pub(crate) fn source_of(stored: StoredRecord, shown: impl Fn(&str) -> bool) -> S
 }
 
 impl Draft {
-    /// Leaves out one kind of field that no part of the reference has at such a length today, so
-    /// that the answer fits. False when none is left.
+    /// Leaves out one field of everything found, which no part of the reference has at such a
+    /// length today, so that the answer fits. False when none is left.
     fn drop_a_field(&mut self) -> bool {
-        let shown = self.facts.iter_mut().map(|facts| &mut facts.shown);
-        for shown in shown {
-            let field = if !shown.other.is_empty() {
-                shown.other.clear();
-                "other"
-            } else if !shown.tags.is_empty() {
-                shown.tags.clear();
-                "tags"
-            } else if shown.signature.take().is_some() {
-                "signature"
-            } else {
-                continue;
-            };
-            self.too_long.push(field);
-            return true;
+        /// A field's name, and what takes it out and says whether there was anything.
+        type Field = (&'static str, fn(&mut Match) -> bool);
+        let fields: [Field; 10] = [
+            ("other", |of| !std::mem::take(&mut of.other).is_empty()),
+            ("tags", |of| !std::mem::take(&mut of.tags).is_empty()),
+            ("signature", |of| of.signature.take().is_some()),
+            ("capabilities", |of| of.capabilities.take().is_some()),
+            ("security", |of| of.security.take().is_some()),
+            ("thread_safety", |of| of.thread_safety.take().is_some()),
+            ("parameters", |of| {
+                !std::mem::take(&mut of.parameters).is_empty()
+            }),
+            ("returns", |of| !std::mem::take(&mut of.returns).is_empty()),
+            ("hides", |of| !std::mem::take(&mut of.hides).is_empty()),
+            ("inherits", |of| of.inherits.take().is_some()),
+        ];
+        for (field, take) in fields {
+            let mut there = false;
+            for facts in &mut self.facts {
+                there |= take(&mut facts.shown);
+            }
+            if there {
+                self.too_long.push(field);
+                return true;
+            }
         }
         false
     }
@@ -1158,13 +1171,15 @@ fn looks_open(shown: &Match) -> Option<String> {
     if !open || needed.is_empty() {
         return None;
     }
+    let names: Vec<String> = needed.iter().map(|name| format!("`{name}`")).collect();
+    let names = names.join(" and ");
+    let which = if tokens::count(&names) <= MOST_CAPABILITIES {
+        format!("the capability {names}")
+    } else {
+        format!("{} capabilities", needed.len())
+    };
     Some(format!(
-        " Security `None` isn't all of it: a script also needs the capability {}.",
-        needed
-            .iter()
-            .map(|name| format!("`{name}`"))
-            .collect::<Vec<_>>()
-            .join(" and ")
+        " Security `None` isn't all of it: a script also needs {which}."
     ))
 }
 

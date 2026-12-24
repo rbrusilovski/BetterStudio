@@ -999,6 +999,11 @@ fn add_source(sources: &mut Vec<Source>, source: Source) {
     }
 }
 
+/// In how many parts a page or an entry is read.
+pub(crate) fn parts(title: &str, text: &str) -> usize {
+    index::sections(title, text).len()
+}
+
 pub(crate) fn shortened(title: &str) -> String {
     let start = title.char_indices().nth(MOST_TITLE);
     let start = &title[..start.map_or(title.len(), |(at, _)| at)];

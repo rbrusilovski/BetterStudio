@@ -1161,6 +1161,61 @@ fn fields_too_long_for_any_answer_are_named_and_left_out() {
     );
 }
 
+/// Roblox's reference has nothing of the kind. A page made to do harm could have all of it.
+#[test]
+fn no_field_can_make_an_answer_too_long() {
+    let long = "endless ".repeat(3_000);
+    let many = format!("[{}]", vec!["'EndlessAbility'"; 2_000].join(", "));
+    let one = format!(
+        "    summary: '{long}'\n    description: '{long}'\n    deprecation_message: '{long}'\n    \
+         tags: {many}\n    capabilities: {many}\n    thread_safety: '{long}'\n    odd: '{long}'\n"
+    );
+    let parameters: String = (0..500)
+        .map(|n| format!("      - name: p{n}\n        type: '{long}'\n        summary: Turns.\n"))
+        .collect();
+    let returns = format!("    returns:\n      - type: '{long}'\n        summary: '{long}'\n");
+    let mut world = world();
+    world.put(
+        "docs",
+        &format!("{ENGINE}/classes/Vast.yaml"),
+        &format!(
+            "name: Vast\ntype: class\ninherits: []\nproperties:\n  - name: Vast.Both\n{one}    \
+             security: None\n  - name: Vast.Split\n{one}    security:\n      read: '{long}'\n      \
+             write: '{long}'\nmethods:\n  - name: Vast:Go\n{one}    security: '{long}'\n    \
+             parameters:\n{parameters}{returns}"
+        ),
+    );
+    let forms: String = (0..20)
+        .map(|_| format!("  - name: Many.new\n{one}    security: None\n"))
+        .collect();
+    world.put(
+        "docs",
+        &format!("{ENGINE}/datatypes/Many.yaml"),
+        &format!("name: Many\ntype: datatype\nconstructors:\n{forms}"),
+    );
+    world.publish();
+    let dir = tempfile::tempdir().unwrap();
+    let place = Place::at(dir.path().join("knowledge")).unwrap();
+    world.fetch(&place).unwrap();
+    let reference = Reader::default().open(&place).unwrap();
+    for (name, dropped) in [
+        ("Vast.Both", "capabilities"),
+        ("Vast.Split", "security"),
+        ("Vast:Go", "thread_safety"),
+        ("Many.new", "capabilities"),
+    ] {
+        let lookup = look_up(&reference, &[name]);
+        assert!(cost(&lookup) <= MOST_TOKENS, "{name}: {}", cost(&lookup));
+        assert!(!lookup.answers[0].matches.is_empty(), "{name}");
+        let left_out = lookup.left_out.unwrap();
+        let says = format!("`{dropped}` is too long to show");
+        assert!(left_out.contains(&says), "{name}: {left_out}");
+    }
+    // What it needs is still said, in short.
+    let says = &look_up(&reference, &["Vast.Both"]).answers[0].says;
+    assert!(says.contains("also needs 2000 capabilities"), "{says}");
+}
+
 #[test]
 fn a_snapshot_from_other_commits_says_so() {
     let shop = Shop::new();

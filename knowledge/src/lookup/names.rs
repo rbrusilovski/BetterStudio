@@ -315,6 +315,11 @@ impl Names {
         if self.services.is_empty() {
             return Ok(());
         }
+        let mut called: HashMap<String, Vec<At>> = HashMap::new();
+        for service in &self.services {
+            let name = self.all[*service].name.clone();
+            called.entry(name).or_default().push(*service);
+        }
         for at in 0..self.all.len() {
             let gives = self.provides(at);
             if !gives && !self.services.contains(&at) {
@@ -344,9 +349,8 @@ impl Names {
                         .next()
                 })
                 .collect();
-            let of = self.services.iter().copied();
-            let of = of.filter(|service| named.contains(self.all[*service].name.as_str()));
-            let of: Vec<At> = of.collect();
+            let of = named.into_iter().filter_map(|name| called.get(name));
+            let of: Vec<At> = of.flatten().copied().collect();
             self.given.insert(at, of);
         }
         Ok(())

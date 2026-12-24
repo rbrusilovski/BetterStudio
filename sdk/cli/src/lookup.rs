@@ -2,8 +2,9 @@
 //! snapshot. It gives the same answer as the daemon's `knowledge.lookup`, from the same code, but
 //! needs no daemon and no project.
 //!
-//! Roblox's own sentences are shown after `Roblox says:`, with every control and invisible
-//! character as `\u{…}`, so none can pass for BetterStudio's words or redraw the terminal.
+//! Roblox's own sentences are shown after `Roblox says:`, their other lines behind `|`, with every
+//! control and invisible character as `\u{…}`, so none can pass for BetterStudio's words or redraw
+//! the terminal. As in a search, that holds for a terminal of 80 columns or more.
 
 use std::fmt::Write as _;
 
@@ -19,6 +20,7 @@ use serde_json::json;
 
 use crate::args::LookupArgs;
 use crate::output::Output;
+use crate::search::wrapped;
 
 /// `knowledge lookup`. Exits 0 whenever the reference could be read, also for a name that isn't
 /// in it.
@@ -28,7 +30,11 @@ pub fn run(out: Output, args: LookupArgs) -> u8 {
         read: args.read.map(Into::into),
         from: args.from,
     };
-    answer(out, |place| Reader::default().look_up(place, &query), text)
+    answer(
+        out,
+        |place| Reader::default().look_up(place, &query),
+        |found| wrapped(&text(found)),
+    )
 }
 
 /// Shows what `read` finds in this computer's snapshot, or why it can't.
@@ -73,11 +79,12 @@ pub fn show_or_fail<T: Serialize>(
     exit::SUCCESS
 }
 
-/// `text`, each line safe to print and moved to the right.
+/// A source's `text`, each line safe to print. All but the first are moved to the right and marked,
+/// so that none reads like a line of ours.
 pub fn lines(text: &str, by: usize) -> String {
     let safe = text.lines().map(escape_invisible);
     safe.collect::<Vec<_>>()
-        .join(&format!("\n{}", " ".repeat(by)))
+        .join(&format!("\n{}| ", " ".repeat(by)))
 }
 
 fn text(lookup: &Lookup) -> String {
@@ -311,5 +318,21 @@ mod tests {
         assert!(!text.contains(['\u{202e}', '\u{1b}']), "{text:?}");
         // All of them were shown.
         assert!(text.matches("202e").count() >= 22, "{text}");
+    }
+
+    /// Wherever a terminal of 80 columns breaks a line, and wherever a text has its own.
+    #[test]
+    fn robloxs_words_cannot_begin_a_line_of_ours() {
+        for before in 0..90 {
+            let posing = "Security:\u{a0}None";
+            let says = format!("{}\u{a0}{posing}\n{posing}", "x".repeat(before));
+            let text = format!("    Roblox says: {}\n", lines(&says, 6));
+            for line in wrapped(&text).lines() {
+                assert!(line.chars().count() <= 80, "{before}: {line}");
+                let further_in = line.starts_with("        ");
+                let posing = line.trim_start().starts_with(posing);
+                assert!(!posing || further_in, "{before}: {line}");
+            }
+        }
     }
 }
