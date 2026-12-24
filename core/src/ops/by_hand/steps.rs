@@ -1,7 +1,8 @@
 //! What a person has to click to import a file. The names are those of Studio 0.751.0.7511598 on macOS,
 //! where the steps were followed up to "press Import" on 2026-12-23
-//! (`docs/survey/2E-local-build/import-window.md`). Nobody has done the later ones in real Studio, nor
-//! any of them on Windows (`adapters/studio/tests/LIVE.md`).
+//! (`docs/survey/2E-local-build/import-window.md`). Some words were changed because of that, and nobody
+//! has followed those yet. Nobody has done the later ones in real Studio, nor any of them on Windows
+//! (`adapters/studio/tests/LIVE.md`).
 
 use std::borrow::Cow;
 
