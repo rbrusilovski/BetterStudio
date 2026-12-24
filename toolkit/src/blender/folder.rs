@@ -218,6 +218,7 @@ mod tests {
     }
 
     /// Links `at` to the folder or file `to`. On Windows a folder gets a junction, which needs no rights.
+    /// `mklink` takes a `/` in a path for an option.
     fn link(to: &Path, at: &Path) {
         #[cfg(unix)]
         std::os::unix::fs::symlink(to, at).unwrap();
@@ -225,7 +226,8 @@ mod tests {
         {
             let mut mklink = std::process::Command::new("cmd");
             let made = mklink.args(["/c", "mklink", "/J"]).arg(at).arg(to).output();
-            assert!(made.unwrap().status.success());
+            let made = made.unwrap();
+            assert!(made.status.success(), "{made:?}");
         }
     }
 
@@ -239,9 +241,10 @@ mod tests {
         let folder = place.path().join("run");
 
         // Links in it, at the top and deeper down.
-        fs::create_dir_all(folder.join("deep/er")).unwrap();
+        let deeper = folder.join("deep").join("er");
+        fs::create_dir_all(&deeper).unwrap();
         link(&private, &folder.join("linked"));
-        link(&private, &folder.join("deep/er/linked"));
+        link(&private, &deeper.join("linked"));
         #[cfg(unix)]
         {
             link(&private.join("a"), &folder.join("a"));
