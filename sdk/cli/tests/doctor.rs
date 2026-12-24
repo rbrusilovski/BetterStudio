@@ -26,7 +26,7 @@ fn operation<'a>(report: &'a Value, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no {name}: {report:#}"))
 }
 
-/// Every check that isn't `ok` names a next step.
+/// Each operation that needs Studio is unavailable, for `reason`.
 fn nothing_that_needs_studio_is_ready(report: &Value, reason: &str) {
     for name in [
         "studio.read",
@@ -44,6 +44,7 @@ fn nothing_that_needs_studio_is_ready(report: &Value, reason: &str) {
     assert_eq!(operation(report, "project.info")["status"], "ready");
 }
 
+/// Every check that isn't `ok` names a next step.
 fn every_problem_names_a_next_step(report: &Value) {
     for c in report["checks"].as_array().unwrap() {
         if c["state"] != "ok" {
@@ -420,6 +421,45 @@ fn doctor_no_studio_open_is_not_ready() {
     daemon.stop();
 }
 
+/// `doctor` is the first request to a new server, as after `daemon start`, or after a silent one was
+/// given up on. Studio attaches to it only a second later (decision 0010 rule 11), so an empty list
+/// before then doesn't mean that no Studio is open.
+#[test]
+fn doctor_as_the_first_request_waits_for_studio_to_attach() {
+    for project in [connected_project(), project(AccessLevel::ReadWrite)] {
+        let env = Env::with_scenario("normal,attach_after_ms=1000");
+        let daemon = Foreground::start(&env);
+        let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+        let report = run.json();
+        assert_eq!(check(&report, "studio_instances")["state"], "ok", "{run:?}");
+        for name in ["studio.read", "sync.check", "rig.inspect"] {
+            assert_eq!(operation(&report, name)["status"], "ready", "{name}");
+        }
+        assert_eq!(env.fake.count("tools/call execute_luau"), 0);
+        daemon.stop();
+    }
+}
+
+/// Studio's server answers, but not with a list BetterStudio can read. `sync.check` works without
+/// one and `rig.inspect` doesn't, so `doctor` claims neither, and doesn't say that the connection is
+/// lost: `connect` needs the same list.
+#[test]
+fn doctor_with_a_list_it_cant_read_doesnt_claim_a_lost_connection() {
+    let env = Env::with_scenario("normal,answer_unreadable=*:list_roblox_studios");
+    let daemon = Foreground::start(&env);
+    let project = connected_project();
+    let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+    assert_eq!(run.code, 8, "{run:?}");
+    let report = run.json();
+    assert_eq!(check(&report, "studio_server")["state"], "ok");
+    nothing_that_needs_studio_is_ready(&report, "not_checked");
+    let said = check(&report, "operations")["reason"].as_str().unwrap();
+    assert!(said.contains("update Studio"), "{said}");
+    assert!(!said.contains("betterstudio connect"), "{said}");
+    every_problem_names_a_next_step(&report);
+    daemon.stop();
+}
+
 /// Studio's server never answers for its list, so the probe's answer comes only when its time is up,
 /// after 30 s. It still arrives, and what the server said before that doesn't make anything ready
 /// (seen on a Mac with that server paused).
@@ -439,6 +479,10 @@ fn doctor_waits_for_what_the_probe_says_of_a_list_that_never_came() {
     let listed = check(&report, "studio_instances");
     let said = listed["reason"].as_str().unwrap();
     assert!(said.contains("Studio's MCP server didn't answer"), "{said}");
+    // One next step for one problem: `connect` would only wait for the same list.
+    let said = check(&report, "operations")["reason"].as_str().unwrap();
+    assert!(said.contains("run `betterstudio doctor` again"), "{said}");
+    assert!(!said.contains("betterstudio connect"), "{said}");
     every_problem_names_a_next_step(&report);
     daemon.stop();
 }
@@ -486,7 +530,9 @@ fn doctor_in_a_stopping_daemon_doesnt_say_that_no_studio_is_open() {
     assert!(said.contains("daemon is stopping"), "{said}");
     let choice = check(&report, "studio_choice")["reason"].as_str().unwrap();
     assert!(choice.contains("not checked"), "{choice}");
-    assert_eq!(check(&report, "studio_server")["state"], "ok");
+    let server = check(&report, "studio_server");
+    assert_eq!(server["state"], "not_ready", "{server}");
+    assert!(server["reason"].as_str().unwrap().contains("not checked"));
     nothing_that_needs_studio_is_ready(&report, "not_connected");
     every_problem_names_a_next_step(&report);
 }

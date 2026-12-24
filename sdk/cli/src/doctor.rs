@@ -6,9 +6,10 @@
 //! every check is `ok`, 8 otherwise.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use betterstudio_core::project::{Project, ProjectError};
+use betterstudio_core::tools::DAEMON_STOPPING;
 use betterstudio_protocol::channel::PROTOCOL_VERSION;
 use betterstudio_protocol::{
     ENVELOPE_VERSION, ErrorCode, OperationList, SideEffects, Status, StudioChoice,
@@ -217,27 +218,7 @@ async fn diagnose(folder: &Path) -> DoctorReport {
 
     // Studio, through the probe without a studio_id (no execute_luau, no undo waypoint).
     let probe = match session.as_mut() {
-        Some(client) => {
-            let request = client.request("studio.probe", 1, json!({}));
-            let answer = client.call_raw_within(&request, PROBE_WAIT).await;
-            match answer.map(|raw| raw.result) {
-                Ok(result) if result.status == Status::Succeeded => {
-                    ProbeView::parse(result.output.as_ref()).ok_or_else(|| {
-                        "the daemon's probe output didn't read; run `betterstudio daemon stop`, \
-                         then `betterstudio connect`"
-                            .to_string()
-                    })
-                }
-                Ok(result) => Err(format!(
-                    "the probe failed: {}",
-                    result
-                        .errors
-                        .first()
-                        .map_or("no error given", |e| e.message.as_str())
-                )),
-                Err(err) => Err(format!("the probe failed: {err}")),
-            }
-        }
+        Some(client) => probe_once_attached(client, &choice).await,
         None => Err(if daemon_up {
             "not checked: no project session".to_string()
         } else {
@@ -316,7 +297,7 @@ async fn diagnose(folder: &Path) -> DoctorReport {
                 format!(
                     "unavailable: {}; {}",
                     unavailable.join(", "),
-                    next_steps(&operations)
+                    next_steps(&operations, probe.as_ref().ok().and_then(why_no_list))
                 ),
             )
         });
@@ -362,12 +343,68 @@ async fn diagnose(folder: &Path) -> DoctorReport {
 /// Studio leaves waiting answers only at its deadline.
 pub(crate) const PROBE_WAIT: Duration = Duration::from_secs(40);
 
+/// How long Studio may take to attach to a server that has just started, and how often to look
+/// meanwhile (decision 0010 rule 11).
+const ATTACH_WAIT: Duration = Duration::from_secs(5);
+const ATTACH_POLL: Duration = Duration::from_millis(250);
+
+/// The probe, asked again for as long as the remembered Studio may only not have attached yet: this
+/// can be the first request to a new server, and a probe that names no Studio doesn't wait for one.
+/// Nothing says how old the server is, so a Studio that is really closed is waited for too.
+async fn probe_once_attached(
+    client: &mut Client,
+    choice: &Result<Option<StudioChoice>, FrontDoorError>,
+) -> Result<ProbeView, String> {
+    let mut probe = ask_probe(client).await;
+    let until = Instant::now() + ATTACH_WAIT;
+    while let Ok(view) = &probe
+        && view.instances.error.is_none()
+        && match choice {
+            Ok(Some(c)) => !view.studios().iter().any(|s| s.studio_id == c.studio_id),
+            _ => view.studios().is_empty(),
+        }
+    {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        tokio::time::sleep(left.min(ATTACH_POLL)).await;
+        probe = ask_probe(client).await;
+    }
+    probe
+}
+
+async fn ask_probe(client: &mut Client) -> Result<ProbeView, String> {
+    let request = client.request("studio.probe", 1, json!({}));
+    let answer = client.call_raw_within(&request, PROBE_WAIT).await;
+    match answer.map(|raw| raw.result) {
+        Ok(result) if result.status == Status::Succeeded => {
+            ProbeView::parse(result.output.as_ref()).ok_or_else(|| {
+                "the daemon's probe output didn't read; run `betterstudio daemon stop`, then \
+                 `betterstudio connect`"
+                    .to_string()
+            })
+        }
+        Ok(result) => Err(format!(
+            "the probe failed: {}",
+            result
+                .errors
+                .first()
+                .map_or("no error given", |e| e.message.as_str())
+        )),
+        Err(err) => Err(format!("the probe failed: {err}")),
+    }
+}
+
 /// The probe's reason for a Studio that is open but doesn't answer.
 const BUSY: &str = "busy";
 
 /// What to do about one.
 pub(crate) const WAIT_FOR_STUDIO: &str = "wait a moment, then run `betterstudio doctor` again; if Studio \
                                still doesn't answer, look at its window: it may be frozen";
+
+/// What to do when Studio's tools aren't what BetterStudio was built against.
+const UPDATE: &str = "update Studio and restart it once; if it is up to date, update BetterStudio";
 
 /// `readiness` of an operation that needs Studio, for the Studio it would go to: the remembered one,
 /// when it is listed. The probe names none, so it speaks for whichever Studio could do it, and only
@@ -398,6 +435,9 @@ fn in_the_chosen_studio(
         None if listed("not_answering") => BUSY,
         None if probe.instances.error.is_none() => "no_studio",
         None if (probe.operations.iter()).any(|o| o.reason.as_deref() == Some("os")) => "os",
+        // Some of them work without the list, such as `sync.check`, and others don't. Nothing says
+        // which.
+        None if why_no_list(probe) == Some(NoList::Unusable) => "not_checked",
         None => "not_connected",
     };
     readiness.status = Readiness::Unavailable;
@@ -405,14 +445,30 @@ fn in_the_chosen_studio(
     readiness
 }
 
-/// Whether Studio's server was asked for the open Studios and gave no answer: its name and version
-/// are then from before. Not when time ran out before it was asked, or the daemon is stopping.
-fn went_silent(view: &ProbeView) -> bool {
-    view.instances.error.as_ref().is_some_and(|e| {
-        let has = |name: &str| e.details.as_ref().is_some_and(|d| d.get(name).is_some());
-        matches!(e.code, ErrorCode::Timeout | ErrorCode::NotConnected)
-            && (has("after_ms") || has("transport"))
-    })
+/// Why Studio's server, once started, gave no list of the open Studios.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoList {
+    /// It was asked and didn't answer, or went away. Its name and version are from before.
+    Silent,
+    /// It answers, but not with a list BetterStudio can use, or its list tool has changed.
+    Unusable,
+    /// The daemon is stopping, so nobody waited for the answer.
+    Stopping,
+}
+
+/// `None` when there is a list or no server, or when time ran out before the server was asked.
+fn why_no_list(view: &ProbeView) -> Option<NoList> {
+    let error = view.instances.error.as_ref()?;
+    view.server.value.as_ref()?;
+    let detail = |name: &str| error.details.as_ref().and_then(|d| d.get(name));
+    if detail("reason").and_then(Value::as_str) == Some(DAEMON_STOPPING) {
+        Some(NoList::Stopping)
+    } else if error.code == ErrorCode::CapabilityUnavailable {
+        Some(NoList::Unusable)
+    } else {
+        let asked = detail("after_ms").or(detail("transport")).is_some();
+        asked.then_some(NoList::Silent)
+    }
 }
 
 /// Whether an operation can't run for a reason a person could do something about. A test run that
@@ -424,18 +480,19 @@ fn needs_something(o: &OperationReadiness) -> bool {
 }
 
 /// What to do about the unavailable operations, from their reasons.
-fn next_steps(operations: &[OperationReadiness]) -> String {
+fn next_steps(operations: &[OperationReadiness], no_list: Option<NoList>) -> String {
     let mut steps: Vec<&str> = Vec::new();
     for o in operations.iter().filter(|o| needs_something(o)) {
         let step = match o.reason.as_deref() {
-            Some("contract") => {
-                "update Studio and restart it once; if it is up to date, update BetterStudio"
-            }
+            Some("contract") => UPDATE,
             Some("no_studio") => "open a place in Roblox Studio with its MCP server on",
             Some("os") => "use BetterStudio's Studio operations on Windows or macOS",
+            Some("not_checked") if no_list == Some(NoList::Unusable) => UPDATE,
             Some("not_checked") => "fix the checks above (not checked yet)",
             Some("playing") => "stop the playtest in Studio",
             Some(BUSY) => WAIT_FOR_STUDIO,
+            // `connect` needs that list too.
+            Some("not_connected") if no_list == Some(NoList::Silent) => WAIT_FOR_STUDIO,
             _ => "run `betterstudio connect` to reconnect to Studio",
         };
         if !steps.contains(&step) {
@@ -585,25 +642,27 @@ fn studio_checks(
         ),
     });
     checks.push(match (&view.server.value, &view.server.error) {
-        (Some(server), _) if went_silent(view) => with(
-            check(
-                "studio_server",
-                CheckState::NotReady,
-                format!(
-                    "Studio's MCP server started, but didn't answer when asked for the open Studios: \
-                     {WAIT_FOR_STUDIO}"
+        (Some(server), _) => {
+            let (state, reason) = match why_no_list(view) {
+                Some(NoList::Silent) => (
+                    CheckState::NotReady,
+                    format!(
+                        "Studio's MCP server started, but didn't answer when asked for the open \
+                         Studios: {WAIT_FOR_STUDIO}"
+                    ),
                 ),
-            ),
-            server.clone(),
-        ),
-        (Some(server), _) => with(
-            check(
-                "studio_server",
-                CheckState::Ok,
-                "Studio's MCP server answers",
-            ),
-            server.clone(),
-        ),
+                Some(NoList::Stopping) => (
+                    CheckState::NotReady,
+                    "not checked: the daemon is stopping; run `betterstudio connect` to start it \
+                     again"
+                        .into(),
+                ),
+                Some(NoList::Unusable) | None => {
+                    (CheckState::Ok, "Studio's MCP server answers".into())
+                }
+            };
+            with(check("studio_server", state, reason), server.clone())
+        }
         (None, error) => check(
             "studio_server",
             CheckState::NotReady,
@@ -704,4 +763,106 @@ fn render(report: &DoctorReport, code: u8) -> String {
         "Something isn't ready yet; each line above says what to do.\n"
     });
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A probe by a server that answers, with this `instances` part, and `reason` for `studio.read`.
+    fn probe(instances: Value, reason: Option<&str>) -> ProbeView {
+        let status = if reason.is_some() {
+            "unavailable"
+        } else {
+            "ready"
+        };
+        let view = json!({
+            "server": { "value": { "name": "RobloxStudio" } },
+            "contract": { "value": { "disabled": [] } },
+            "instances": instances,
+            "operations": [{ "operation": "studio.read", "status": status, "reason": reason }],
+        });
+        ProbeView::parse(Some(&view)).unwrap()
+    }
+
+    fn failed(code: &str, details: Value) -> Value {
+        json!({ "error": { "code": code, "message": "m", "details": details, "retriable": true } })
+    }
+
+    /// Why an operation that the probe doesn't list can't run, with no Studio chosen.
+    fn reason_beside(probe: &ProbeView) -> Option<String> {
+        let readiness = OperationReadiness {
+            operation: "sync.check".into(),
+            status: Readiness::Ready,
+            reason: None,
+        };
+        in_the_chosen_studio(readiness, probe, &Ok(None)).reason
+    }
+
+    #[test]
+    fn a_list_that_failed_is_told_apart_by_what_the_error_says() {
+        let cases = [
+            (
+                "timeout",
+                json!({ "after_ms": 30000 }),
+                Some(NoList::Silent),
+                "not_connected",
+            ),
+            (
+                "not_connected",
+                json!({ "transport": "closed" }),
+                Some(NoList::Silent),
+                "not_connected",
+            ),
+            // Time ran out before the server was asked.
+            (
+                "timeout",
+                json!({ "reason": "deadline" }),
+                None,
+                "not_connected",
+            ),
+            (
+                "capability_unavailable",
+                json!({ "reason": DAEMON_STOPPING }),
+                Some(NoList::Stopping),
+                "not_connected",
+            ),
+            (
+                "capability_unavailable",
+                json!({ "reason": "unreadable_answer" }),
+                Some(NoList::Unusable),
+                "not_checked",
+            ),
+            // The list tool itself has changed.
+            (
+                "capability_unavailable",
+                json!({ "reason": "contract" }),
+                Some(NoList::Unusable),
+                "not_checked",
+            ),
+        ];
+        for (code, details, why, reason) in cases {
+            let view = probe(failed(code, details.clone()), Some("not_connected"));
+            assert_eq!(why_no_list(&view), why, "{details}");
+            assert_eq!(reason_beside(&view).as_deref(), Some(reason), "{details}");
+        }
+    }
+
+    #[test]
+    fn a_system_without_studio_is_the_reason_for_everything_that_needs_studio() {
+        let error = failed("capability_unavailable", json!({ "reason": "os" }));
+        let mut view = probe(error.clone(), Some("os"));
+        view.server = serde_json::from_value(error).unwrap();
+        assert_eq!(why_no_list(&view), None);
+        assert_eq!(reason_beside(&view).as_deref(), Some("os"));
+    }
+
+    #[test]
+    fn with_no_studio_chosen_one_that_is_ready_counts_before_one_that_is_silent() {
+        let studio = |id: &str, state: &str| json!({ "studio_id": id, "name": id, "state": state });
+        let both = json!({ "value": [studio("a", "not_answering"), studio("b", "ready")] });
+        assert_eq!(reason_beside(&probe(both, None)), None);
+        let silent = json!({ "value": [studio("a", "not_answering"), studio("c", "starting")] });
+        assert_eq!(reason_beside(&probe(silent, None)).as_deref(), Some(BUSY));
+    }
 }
