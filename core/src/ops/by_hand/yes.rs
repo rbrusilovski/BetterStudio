@@ -70,6 +70,10 @@ pub struct Yes {
     /// make the person forget any of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     earlier: Vec<Trace>,
+    /// The person took it back, or its copy was found gone. It never counts again, whatever comes back
+    /// at the copy's path.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ended: bool,
 }
 
 /// An import by hand that a yes was used for.
@@ -92,6 +96,10 @@ pub struct Import {
     pub last_given: Option<String>,
     /// What was seen of it there. Only this import is noted, never another that looks like it.
     pub seen: Option<Seen>,
+    /// When something was first there that could be this import, such as a model that fits the file but
+    /// has another name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maybe: Option<String>,
 }
 
 /// An import that was found in the place. Until it was recognized as the whole file, it may be another
@@ -134,11 +142,18 @@ impl Seen {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Trace {
     /// The steps were given, and no import with its name was ever found.
-    Steps { first: String, last: Option<String> },
+    Steps {
+        first: String,
+        last: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        maybe: Option<String>,
+    },
     /// Something with its name was found, but never recognized as the whole file.
     Name {
         first: String,
         last: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        maybe: Option<String>,
         seen: String,
     },
     /// It was found whole.
@@ -151,13 +166,19 @@ impl Trace {
     fn of(import: &Import) -> Self {
         let first = import.since.clone();
         let last = import.last_given.clone();
+        let maybe = import.maybe.clone();
         match &import.seen {
-            None => Self::Steps { first, last },
+            None => Self::Steps { first, last, maybe },
             Some(Seen { at, whole, .. }) => {
                 let seen = at.clone();
                 match whole {
                     true => Self::Whole { seen },
-                    false => Self::Name { first, last, seen },
+                    false => Self::Name {
+                        first,
+                        last,
+                        maybe,
+                        seen,
+                    },
                 }
             }
         }
@@ -166,18 +187,25 @@ impl Trace {
     /// For the person. It says what was seen and what isn't known, and never that nothing happened.
     fn told(&self) -> String {
         match self {
-            Self::Steps { first, last } => format!(
+            Self::Steps { first, last, maybe } => format!(
                 "{}: BetterStudio never recognized an import from them, so it doesn't know whether the \
-                 file was imported at any time since the steps were first given.",
-                given(first, last.as_ref())
+                 file was imported at any time since the steps were first given.{}",
+                given(first, last.as_ref()),
+                could_be(maybe.as_ref())
             ),
-            Self::Name { first, last, seen } => format!(
+            Self::Name {
+                first,
+                last,
+                maybe,
+                seen,
+            } => format!(
                 "{}: a model with the name for that import was first in Studio at {}, and BetterStudio \
                  didn't recognize it as the whole file. It may be that import or another model, so \
                  BetterStudio doesn't know whether the file was imported at any time since the steps \
-                 were first given.",
+                 were first given.{}",
                 given(first, last.as_ref()),
-                shown_time(seen)
+                shown_time(seen),
+                could_be(maybe.as_ref())
             ),
             // A note from an older version has the time of the first model with that name.
             Self::Whole { seen } => format!(
@@ -201,13 +229,33 @@ impl Yes {
         all
     }
 
-    /// What a person has to know before they say yes again, line by line: every yes whose import may
-    /// have been done, the latest first. Empty if there was none. It says that the file was imported
-    /// only if it was seen whole.
-    pub fn may_be_imported(&self) -> Vec<String> {
+    /// Notes in the history what a check saw for the earlier yes `was` before this one was given. False if
+    /// there is nothing to add to what is known of it.
+    fn note_late(&mut self, was: &Yes, now: &Yes) -> bool {
+        let (Some(was), Some(import)) = (&was.import, &now.import) else {
+            return false;
+        };
+        let of_it = |trace: &&mut Trace| match trace {
+            Trace::Steps { first, .. } => *first == was.since,
+            Trace::Name { first, .. } => *first == was.since && import.seen.is_some(),
+            Trace::Whole { .. } | Trace::Unreadable { .. } => false,
+        };
+        let is_news = import.seen.is_some() || import.maybe.is_some();
+        match self.earlier.iter_mut().rfind(of_it) {
+            Some(trace) if is_news => {
+                *trace = Trace::of(import);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// What a person has to know before they say yes again, if this file may have been imported. It says
+    /// that it was only if it was seen whole.
+    pub fn may_be_imported(&self) -> Option<String> {
         let traces = self.traces();
         if traces.is_empty() {
-            return Vec::new();
+            return None;
         }
         let whole = |trace: &&Trace| matches!(trace, Trace::Whole { .. });
         let known = match traces.iter().filter(whole).count() {
@@ -215,12 +263,14 @@ impl Yes {
             all if all == traces.len() => "was imported already. Importing",
             _ => "was imported already, and maybe more often than BetterStudio saw. Importing",
         };
-        let mut lines = vec![format!(
-            "This file, or an earlier version of it, {known} it again would be another upload. The \
-             latest first:"
-        )];
-        lines.extend(traces.iter().rev().map(Trace::told));
-        lines
+        Some(format!(
+            "This file, or an earlier version of it, {known} it again would be another upload."
+        ))
+    }
+
+    /// What is known of the import for each yes that got steps, the latest first.
+    pub fn each_import(&self) -> Vec<String> {
+        self.traces().iter().rev().map(Trace::told).collect()
     }
 }
 
@@ -232,6 +282,16 @@ fn given(first: &str, last: Option<&String>) -> String {
         Some(last) if last == first => format!("Steps given at {first}"),
         Some(last) => format!("Steps first given at {first}, and last at {last}"),
     }
+}
+
+/// That something was there which could be the import, for the person.
+fn could_be(maybe: Option<&String>) -> String {
+    maybe.map_or(String::new(), |at| {
+        format!(
+            " At {}, something was in Studio that could be that import, and BetterStudio couldn't tell.",
+            shown_time(at)
+        )
+    })
 }
 
 /// A noted time as a person reads it, such as `2026-12-16 09:30 UTC`.
@@ -266,6 +326,17 @@ fn error(code: ErrorCode, reason: &str, message: impl Into<String>) -> Operation
         resource: None,
         details: Some(json!({ "reason": reason })),
         retriable: false,
+    }
+}
+
+/// The yes isn't what it was when the call began.
+pub fn yes_changed() -> OperationError {
+    let message = "Another agent used the person's yes for this file or noted what it saw just now, or \
+                   the person gave a new one or took it back. Run this again to see where the import \
+                   stands.";
+    OperationError {
+        retriable: true,
+        ..error(ErrorCode::CapabilityUnavailable, "yes_changed", message)
     }
 }
 
@@ -404,6 +475,11 @@ impl Yes {
         let import = self.import.as_ref();
         import.is_some_and(|import| !import.seen.as_ref().is_some_and(|seen| seen.whole))
     }
+
+    /// Whether an import could still be done with it.
+    pub fn is_open(&self) -> bool {
+        !self.ended && (self.import.is_none() || self.is_under_way())
+    }
 }
 
 impl Spot {
@@ -459,6 +535,7 @@ impl Spot {
             id: uuid::Uuid::new_v4().simple().to_string()[..ID_LETTERS].to_string(),
             import: None,
             earlier,
+            ended: false,
         };
         write_via_temp(&self.folder(), &self.copy(&yes), &model.bytes)
             .map_err(|err| failed(what, &err))?;
@@ -479,32 +556,70 @@ impl Spot {
         self.read().map(Some)
     }
 
-    /// Notes what became of a yes. False, and nothing is noted, if it isn't `was` any more: another
-    /// agent used it or noted what it saw, or the person gave a new one. That another check gave the
-    /// same steps again changes nothing, and the latest time is kept.
+    /// Notes what became of a yes. False if it isn't `was` any more: another agent used it or noted what
+    /// it saw, or the person gave a new one or took it back. Then only what was seen for `was` is noted,
+    /// and no newer yes is written over. That another check gave the same steps again, or saw something
+    /// that could be the import, changes nothing: the latest and the earliest time are kept.
     pub fn change(&self, was: &Yes, now: &Yes) -> Result<bool, OperationError> {
         let _turn = self.turn()?;
-        let without_last = |yes: &Yes| {
+        let mut current = self.read()?;
+        if current.id != was.id {
+            if current.note_late(was, now) {
+                self.write(&current)?;
+            }
+            return Ok(false);
+        }
+        let ended = current.ended;
+        if ended && was.import.is_none() {
+            // It ended before any step was given.
+            return Ok(false);
+        }
+        let same = |yes: &Yes| {
             let mut yes = yes.clone();
-            let last = yes.import.as_mut().and_then(|i| i.last_given.take());
-            (yes, last)
+            yes.ended = false;
+            let import = yes.import.as_mut();
+            let times = import.map(|import| (import.last_given.take(), import.maybe.take()));
+            (yes, times.unwrap_or_default())
         };
-        let (current, last) = without_last(&self.read()?);
-        if current != without_last(was).0 {
+        let (current, (last, maybe)) = same(&current);
+        if current != same(was).0 {
             return Ok(false);
         }
         let mut now = now.clone();
+        now.ended = ended;
         if let Some(import) = &mut now.import {
-            import.last_given = import.last_given.take().max(last);
+            // No steps are given for a yes that has ended.
+            import.last_given = match ended {
+                true => last,
+                false => import.last_given.take().max(last),
+            };
+            import.maybe = [import.maybe.take(), maybe].into_iter().flatten().min();
         }
         self.write(&now).map(|()| true)
     }
 
-    /// The model the person said yes to. Refuses a copy that isn't what they saw.
-    pub fn model(&self, yes: &Yes) -> Result<Model, OperationError> {
+    /// The model the person said yes to. None if that yes has ended: a copy that is gone ends it for
+    /// good, because deleting it is a way to take the yes back. Refuses a copy that isn't what they saw.
+    pub fn model(&self, yes: &Yes) -> Result<Option<Model>, OperationError> {
         let _turn = self.turn()?;
-        match Model::read(&self.folder().join(self.copy(yes))) {
-            Ok(model) if model.file.sha256 == yes.sha256 => Ok(model),
+        // As it is now, not as the caller knew it.
+        let mut current = self.read()?;
+        if current.id != yes.id {
+            // The new yes replaced the copy, and must not end with the old one.
+            return Err(yes_changed());
+        }
+        if current.ended {
+            return Ok(None);
+        }
+        let copy = self.folder().join(self.copy(yes));
+        // One that can't be read for a moment isn't gone.
+        if fs::symlink_metadata(&copy).is_err_and(|err| err.kind() == io::ErrorKind::NotFound) {
+            current.ended = true;
+            self.write(&current)?;
+            return Ok(None);
+        }
+        match Model::read(&copy) {
+            Ok(model) if model.file.sha256 == yes.sha256 => Ok(Some(model)),
             _ => Err(error(
                 ErrorCode::ApprovalRequired,
                 "copy_changed",
@@ -515,6 +630,24 @@ impl Spot {
                 ),
             )),
         }
+    }
+
+    /// Takes the person's yes back, and keeps what is known of its import. False if there is none that
+    /// could still be used.
+    pub fn take_back(&self) -> Result<bool, OperationError> {
+        if !self.folder().join(RECORD).exists() {
+            return Ok(false);
+        }
+        let _turn = self.turn()?;
+        let mut yes = self.read()?;
+        if !yes.is_open() {
+            return Ok(false);
+        }
+        yes.ended = true;
+        self.write(&yes)?;
+        // The yes has ended also if this fails.
+        let _ = fs::remove_file(self.folder().join(self.copy(&yes)));
+        Ok(true)
     }
 
     /// One change or look at a time, from any program. The system lets go when the program ends.
@@ -594,7 +727,10 @@ mod tests {
         let first = model("nested_parents.glb");
         let yes = spot.give("props/crate.glb", &first).unwrap();
         assert_eq!(spot.find().unwrap().as_ref(), Some(&yes));
-        assert_eq!(spot.model(&yes).unwrap().file.sha256, first.file.sha256);
+        assert_eq!(
+            spot.model(&yes).unwrap().unwrap().file.sha256,
+            first.file.sha256
+        );
         assert!(!spot.shown(&yes).contains(&dir.path().display().to_string()));
 
         fs::copy(
@@ -606,14 +742,15 @@ mod tests {
         assert_eq!(refused.details.unwrap()["reason"], "copy_changed");
 
         // With no earlier import there is nothing to say of one, and the note is as it always was.
-        assert!(yes.may_be_imported().is_empty());
+        assert_eq!(yes.may_be_imported(), None);
+        assert!(yes.each_import().is_empty());
         let note = fs::read_to_string(spot.folder().join(RECORD)).unwrap();
         assert!(!note.contains("earlier"), "{note}");
 
         // The next yes has a copy of its own, and the earlier one is gone.
         let next = spot.give("props/crate.glb", &first).unwrap();
         assert_ne!(spot.model_name(&next), spot.model_name(&yes));
-        assert!(spot.model(&next).is_ok());
+        assert!(spot.model(&next).unwrap().is_some());
         assert!(!spot.folder().join(spot.copy(&yes)).exists());
     }
 
@@ -624,7 +761,7 @@ mod tests {
             let mut spot = spot(dir.path());
             spot.stem = letter.repeat(61);
             let yes = spot.give("a.glb", &model("nested_parents.glb")).unwrap();
-            assert!(spot.model(&yes).is_ok());
+            assert!(spot.model(&yes).unwrap().is_some());
             assert!(spot.model_name(&yes).ends_with(&tag(&yes.id)));
         }
     }
@@ -642,6 +779,7 @@ mod tests {
                 known: vec![],
                 since: "now".into(),
                 last_given: None,
+                maybe: None,
                 seen: None,
             }),
             ..yes.clone()
@@ -675,9 +813,16 @@ mod tests {
             let steps = Trace::Steps {
                 first: first.clone(),
                 last: last.clone(),
+                maybe: None,
             };
             let seen = "2026-01-06T00:00:00.000Z".to_string();
-            let name = Trace::Name { first, last, seen };
+            let maybe = None;
+            let name = Trace::Name {
+                first,
+                last,
+                maybe,
+                seen,
+            };
             assert!(name.told().contains("Studio at 2026-01-06 00:00 UTC"));
             for said in [steps.told(), name.told()] {
                 assert!(said.starts_with(told), "{said}");
@@ -689,6 +834,79 @@ mod tests {
         }
         // A note that somebody wrote by hand puts nothing else in the terminal.
         assert_eq!(shown_time("\u{1b}[2J"), "an unknown time");
+    }
+
+    /// A copy that can't be read isn't gone, and a yes ends as it is then, not as a caller knew it.
+    #[test]
+    fn only_a_copy_that_is_gone_ends_a_yes() {
+        let dir = tempfile::tempdir().unwrap();
+        let spot = spot(dir.path());
+        let yes = spot.give("a.glb", &model("nested_parents.glb")).unwrap();
+        let copy = spot.folder().join(spot.copy(&yes));
+        let bytes = fs::read(&copy).unwrap();
+        fs::remove_file(&copy).unwrap();
+        // Something is there that can't be read as a file.
+        fs::create_dir(&copy).unwrap();
+        let refused = spot.model(&yes).unwrap_err();
+        assert_eq!(refused.details.unwrap()["reason"], "copy_changed");
+        fs::remove_dir(&copy).unwrap();
+        fs::write(&copy, bytes).unwrap();
+        assert!(spot.model(&yes).unwrap().is_some());
+
+        // Another check gave the steps, and this caller doesn't know.
+        let mut used = yes.clone();
+        used.import = Some(Import {
+            studio_id: "s".into(),
+            place: "p".into(),
+            mark: "m".into(),
+            known: vec![],
+            since: "1".into(),
+            last_given: Some("1".into()),
+            seen: None,
+            maybe: None,
+        });
+        assert!(spot.change(&yes, &used).unwrap());
+        fs::remove_file(&copy).unwrap();
+        assert!(spot.model(&yes).unwrap().is_none());
+        let kept = spot.find().unwrap().unwrap();
+        assert!(kept.ended);
+        assert_eq!(kept.import, used.import);
+    }
+
+    /// An older version refuses a field that it doesn't know, so there is none without need.
+    #[test]
+    fn a_note_has_no_empty_new_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let spot = spot(dir.path());
+        let yes = spot.give("a.glb", &model("nested_parents.glb")).unwrap();
+        let import = |seen| Import {
+            studio_id: "s".into(),
+            place: "p".into(),
+            mark: "m".into(),
+            known: vec![],
+            since: "1".into(),
+            last_given: Some("1".into()),
+            seen,
+            maybe: None,
+        };
+        let seen = Seen {
+            at: "2".into(),
+            whole: false,
+            meshes: vec![],
+        };
+        for seen in [None, Some(seen)] {
+            let earlier = vec![Trace::of(&import(seen))];
+            let note = serde_json::to_string(&Yes {
+                earlier,
+                ..yes.clone()
+            })
+            .unwrap();
+            assert!(note.contains("earlier"), "{note}");
+            for field in ["maybe", "ended"] {
+                assert!(!note.contains(field), "{note}");
+            }
+            assert!(serde_json::from_str::<Yes>(&note).is_ok());
+        }
     }
 
     /// A note from before the last time was kept.
@@ -715,6 +933,7 @@ mod tests {
                 known: vec![],
                 since: "1".into(),
                 last_given: Some(last.into()),
+                maybe: None,
                 seen: None,
             }),
             ..yes.clone()
@@ -726,6 +945,18 @@ mod tests {
         assert!(spot.change(&first, &given("2")).unwrap());
         assert_eq!(spot.find().unwrap(), Some(given("3")));
 
+        // The same with something that could be the import, of which the earliest time counts.
+        let maybe = |last: &str, at: Option<&str>| {
+            let mut yes = given(last);
+            yes.import.as_mut().unwrap().maybe = at.map(String::from);
+            yes
+        };
+        assert!(spot.change(&first, &maybe("4", Some("4"))).unwrap());
+        assert!(spot.change(&first, &maybe("5", Some("5"))).unwrap());
+        assert!(spot.change(&first, &maybe("3", Some("3"))).unwrap());
+        assert!(spot.change(&first, &maybe("2", None)).unwrap());
+        assert_eq!(spot.find().unwrap(), Some(maybe("5", Some("3"))));
+
         // What another check saw, or a new yes, isn't written over.
         let mut seen = given("4");
         seen.import.as_mut().unwrap().seen = Some(Seen {
@@ -735,10 +966,20 @@ mod tests {
         });
         assert!(spot.change(&first, &seen).unwrap());
         assert!(!spot.change(&first, &given("5")).unwrap());
-        assert_eq!(spot.find().unwrap(), Some(seen));
+        let mut kept = maybe("5", Some("3"));
+        kept.import.as_mut().unwrap().seen = seen.import.unwrap().seen;
+        assert_eq!(spot.find().unwrap(), Some(kept));
         let new = spot.give("a.glb", &model("nested_parents.glb")).unwrap();
         assert!(!spot.change(&first, &given("6")).unwrap());
-        assert_eq!(spot.find().unwrap(), Some(new));
+        assert_eq!(spot.find().unwrap().as_ref(), Some(&new));
+        // Its copy is gone because of the new yes, which doesn't end with it.
+        let refused = spot.model(&first).unwrap_err();
+        assert_eq!(refused.details.unwrap()["reason"], "yes_changed");
+        assert!(spot.model(&new).unwrap().is_some());
+        // One that was taken back gets no steps.
+        assert!(spot.take_back().unwrap());
+        assert!(!spot.change(&new, &given("7")).unwrap());
+        assert!(spot.model(&new).unwrap().is_none());
     }
 
     #[test]
@@ -768,9 +1009,10 @@ mod tests {
         // Nobody knows any more whether it was imported, and that isn't forgotten after the next yeses.
         for _ in 0..2 {
             let next = spot.give("a.glb", &model("nested_parents.glb")).unwrap();
-            let said = next.may_be_imported().join("\n");
+            let said = next.may_be_imported().unwrap();
             assert!(said.contains("may have been imported already"), "{said}");
-            assert!(said.contains("couldn't be read"), "{said}");
+            let each = next.each_import();
+            assert!(each[0].contains("couldn't be read"), "{each:?}");
         }
     }
 }
