@@ -333,6 +333,59 @@ fn another_file_is_never_taken_for_this_one() {
     s.studio
         .person::<()>(&format!("workspace['{name}'].Name = 'Mine'"));
     assert_eq!(s.answer()["result"], "arrived");
+    // And once it is gone, one that looks like it isn't it.
+    s.studio.person::<()>("workspace.Mine:Destroy()");
+    s.studio
+        .person::<()>(&by_hand::import("crate", &look_alike));
+    assert_eq!(s.answer()["result"], "gone");
+}
+
+/// The approved copy, copied back into the project, is another file with a yes of its own.
+#[test]
+fn a_file_named_after_another_import_isnt_that_import() {
+    let s = Setup::new();
+    s.say_yes();
+    s.answer();
+    let whole = pieces(&model("multi_material_prop"), 100);
+    let other = s.name() + "-bs62fb72a5";
+    s.studio.person::<()>(&import(&other, &whole));
+    let answer = s.answer();
+    assert_eq!(answer["result"], "nothing_arrived", "{answer:#}");
+    let summary = answer["summary"].as_str().unwrap();
+    assert!(summary.contains("under another name"), "{summary}");
+}
+
+/// Something has the right name, and that alone doesn't say that it is this import.
+#[test]
+fn a_model_with_only_the_name_is_asked_about_and_not_noted() {
+    let mut local = pieces(&model("multi_material_prop"), 100);
+    for piece in &mut local {
+        piece.mesh_id = None;
+    }
+    let whole = pieces(&model("multi_material_prop"), 100);
+    let cases = [
+        (local, "", "none of its meshes"),
+        (
+            whole,
+            "local set = Instance.new('Model') set.Name = 'Set' set.Parent = workspace \
+             workspace['NAME'].Parent = set",
+            "inside the model \"Workspace.Set\"",
+        ),
+    ];
+    for (pieces, then, why) in cases {
+        let s = Setup::new();
+        s.say_yes();
+        s.answer();
+        let name = s.name();
+        s.studio.person::<()>(&import(&name, &pieces));
+        s.studio.person::<()>(&then.replace("NAME", &name));
+        let answer = s.answer();
+        assert_eq!(answer["result"], "cant_tell", "{answer:#}");
+        let summary = answer["summary"].as_str().unwrap();
+        assert!(summary.contains(why), "{summary}");
+        assert!(summary.contains("Never rename or move it yourself"));
+        assert_eq!(s.spot().find().unwrap().unwrap().import.unwrap().seen, None);
+    }
 }
 
 #[test]
@@ -406,6 +459,17 @@ fn a_copy_that_isnt_what_the_person_saw_isnt_imported() {
         refused_but_for_the_copy(&result),
         (ErrorCode::ApprovalRequired, "copy_changed".into())
     );
+    assert!(!result.errors[0].message.contains("imported already"));
+
+    // Once the import was seen, a refusal says so before anyone gives a new yes.
+    s.say_yes();
+    s.answer();
+    s.import("multi_material_prop", 100);
+    assert_eq!(s.answer()["result"], "arrived");
+    std::fs::remove_file(folder.path().join(s.name() + ".glb")).unwrap();
+    let result = s.run();
+    assert_eq!(refused_but_for_the_copy(&result).1, "copy_changed");
+    assert!(result.errors[0].message.contains("imported already"));
 }
 
 /// This one refusal names the copy, for the person to know which file not to import.
@@ -520,6 +584,8 @@ fn a_file_that_isnt_a_prop_is_refused_before_anyone_is_asked() {
         "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteLength":36}],
         "buffers":[{"byteLength":36}],"images":[{"name":"Face",IMAGE}]}"#;
     let linked = String::from_utf8(linked.to_vec()).unwrap();
+    let corners = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let corners: Vec<u8> = corners.iter().flat_map(|n| n.to_le_bytes()).collect();
     for (image, why) in [
         ("\"uri\":\"../../Pictures/passport.png\"", "a link"),
         (
@@ -527,12 +593,30 @@ fn a_file_that_isnt_a_prop_is_refused_before_anyone_is_asked() {
             "not a PNG or JPEG",
         ),
     ] {
-        let bytes = glb(&linked.replace("IMAGE", image));
+        let bytes = glb(&linked.replace("IMAGE", image), &corners);
         std::fs::write(s.h.folder().join(FILE), bytes).unwrap();
         let result = s.run();
         assert_eq!(refused(&result).1, "picture_not_in_file");
         let said = &result.errors[0].message;
         assert!(said.contains("\"Face\"") && said.contains(why), "{said}");
+    }
+    // A picture that is in the file and has a link too, and a link inside an extension.
+    let whole = std::fs::read(fixture("multi_material_prop")).unwrap();
+    let length = |at: usize| u32::from_le_bytes(whole[at..at + 4].try_into().unwrap()) as usize;
+    let end = 20 + length(12);
+    let data = &whole[end + 8..];
+    for (field, value) in [
+        ("uri", json!("../../Pictures/passport.png")),
+        ("extensions", json!({ "X": [{ "uri": "a.dds" }] })),
+    ] {
+        let mut description: Value = serde_json::from_slice(&whole[20..end]).unwrap();
+        assert!(description["images"][0]["bufferView"].is_number());
+        description["images"][0][field] = value;
+        let bytes = glb(&description.to_string(), data);
+        std::fs::write(s.h.folder().join(FILE), bytes).unwrap();
+        let result = s.run();
+        assert_eq!(refused(&result).1, "link_in_file", "{field}");
+        assert!(result.errors[0].message.contains("a link"));
     }
     // A name that a person couldn't check, or Studio couldn't open.
     for name in ["crate\u{202e}.glb", "crate.txt"] {
@@ -556,12 +640,10 @@ fn a_home_folder_inside_the_project_is_refused() {
     }
 }
 
-/// A `.glb` with this JSON, and three corners as its data.
-fn glb(json: &str) -> Vec<u8> {
+/// A `.glb` with this JSON and data.
+fn glb(json: &str, data: &[u8]) -> Vec<u8> {
     let mut json = json.as_bytes().to_vec();
     json.resize(json.len().next_multiple_of(4), b' ');
-    let corners = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-    let data: Vec<u8> = corners.iter().flat_map(|n| n.to_le_bytes()).collect();
     let mut bytes = b"glTF".to_vec();
     let whole = 12 + 8 + json.len() + 8 + data.len();
     for number in [2, whole as u32, json.len() as u32] {

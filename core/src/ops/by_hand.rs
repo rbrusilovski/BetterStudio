@@ -2,15 +2,18 @@
 //! and a person does that by hand. BetterStudio never uploads. It asks for the person's yes, gives the
 //! steps, and checks what arrived.
 //!
-//! The yes is given with `betterstudio asset approve-upload`, which only works for a person at a
-//! terminal. No operation gives one ([`yes`]).
+//! The yes is given with `betterstudio asset approve-upload`, which asks at a terminal. No operation
+//! gives one ([`yes`]). An agent with a terminal of its own can still fake it:
+//! `docs/upload-by-hand.md`.
 
 pub mod steps;
 pub mod yes;
 
 use std::time::SystemTime;
 
-use betterstudio_adapter_studio::import::arrived::{Arrival, ArrivedResult, Sought, cant_import};
+use betterstudio_adapter_studio::import::arrived::{
+    Arrival, ArrivedResult, Doubt, Sought, cant_import,
+};
 use betterstudio_model_file::{MAX_FILE_BYTES, ModelFile};
 use betterstudio_protocol::time::rfc3339;
 use betterstudio_protocol::{DurationClass, ErrorCode, OperationError};
@@ -182,7 +185,7 @@ impl Tool for ImportByHand {
             let why = "The file has changed since the person said yes, and a yes is for one version of it.";
             return Err(no_yes(&input.file, &now?, "file_changed", why));
         }
-        let approved = spot.model(&yes)?;
+        let approved = (spot.model(&yes)).map_err(|err| copy_still_known(err, &yes))?;
         run.check_time()?;
 
         let host = ctx.daemon().studio();
@@ -254,8 +257,8 @@ impl Tool for ImportByHand {
         }
         if answer.found.as_ref().is_some_and(|found| found.twice) {
             run.warn(
-                "The file is in the place more than once, with meshes of its own each time, so it seems \
-                 to have been uploaded more than once. Tell the person.",
+                "This import is in the place more than once, with meshes of its own each time, so the \
+                 file seems to have been uploaded more than once. Tell the person.",
             );
         }
         if let Some(warning) = turn.warning() {
@@ -281,6 +284,13 @@ pub fn can_import(model: &Model) -> Result<(), OperationError> {
              every picture in the file, as PNG or JPEG"
         );
         return refused("picture_not_in_file", &why);
+    }
+    if model.has_link() {
+        return refused(
+            "link_in_file",
+            "it has a link to something outside it (a `uri`). So nobody could say what Studio would \
+             upload for it. Export it as one .glb with everything in it",
+        );
     }
     Ok(())
 }
@@ -384,6 +394,19 @@ fn still_known(mut err: OperationError, import: &Import) -> OperationError {
     err
 }
 
+/// The copy alone doesn't tell that it was imported already.
+fn copy_still_known(mut err: OperationError, yes: &Yes) -> OperationError {
+    let seen = yes.import.as_ref().and_then(|import| import.seen.as_ref());
+    if let Some(seen) = seen {
+        let at = &seen.at;
+        err.message += &format!(
+            " It was imported already, and first seen in Studio at {at}: importing it again is another \
+             upload."
+        );
+    }
+    err
+}
+
 /// Notes what became of the yes, unless somebody else did meanwhile.
 fn note(spot: &Spot, yes: &Yes, import: &Import) -> Result<(), OperationError> {
     let mut now = yes.clone();
@@ -462,7 +485,7 @@ impl Asked<'_> {
             None => "the place, outside any model".into(),
         };
         let (matched, all) = (found.parts_matched, found.parts_in_file);
-        let (result, summary) = match (found.result, &import.seen) {
+        let (result, summary) = match (&found.result, &import.seen) {
             (ArrivedResult::NothingArrived, Some(seen)) => (
                 ByHandResult::Gone,
                 format!(
@@ -476,7 +499,11 @@ impl Asked<'_> {
             (ArrivedResult::NothingArrived, None) => {
                 let others = match found.also_there.is_empty() {
                     true => "",
-                    false => " What else is new there is in `also_there`, and isn't this import.",
+                    false => {
+                        " What else is new there is in `also_there`. This import could be among it \
+                         only under another name and with something different from the file, so ask \
+                         about that too."
+                    }
                 };
                 (
                     ByHandResult::NothingArrived,
@@ -489,16 +516,17 @@ impl Asked<'_> {
                     ),
                 )
             }
-            (ArrivedResult::CantTell, None) => (
+            (ArrivedResult::CantTell(Doubt::OtherNames), _) => (
                 ByHandResult::CantTell,
                 format!(
-                    "What is new in {place} fits this file, but isn't named {name:?}, so it may be \
-                     another file that looks like it. Ask the person. If they imported this file and \
-                     renamed the model, they name it {name:?} again, and you run this again. If they \
-                     pressed Import for this file, they must not do it again: it would be a second \
-                     upload. Only if they didn't, the steps are below."
+                    "The model {place} has the right sizes, but other names inside, and Studio didn't \
+                     let its triangles be counted. So nobody can tell that it is what is in the file. \
+                     Ask the person to look. {AGAIN}"
                 ),
             ),
+            (ArrivedResult::CantTell(doubt), _) => {
+                (ByHandResult::CantTell, self.not_known(doubt, &name, &place))
+            }
             (ArrivedResult::Arrived, _) => (
                 ByHandResult::Arrived,
                 format!(
@@ -522,14 +550,6 @@ impl Asked<'_> {
                      settings, or somebody changed it since. Tell the person. {AGAIN}"
                 ),
             ),
-            (ArrivedResult::CantTell, Some(_)) => (
-                ByHandResult::CantTell,
-                format!(
-                    "The model {place} has the right sizes, but other names inside, and Studio didn't \
-                     let its triangles be counted. So nobody can tell that it is what is in the file. \
-                     Ask the person to look. {AGAIN}"
-                ),
-            ),
         };
         let mut answer = self.answer(import, result, summary);
         if found.path.is_some() || !found.parts.is_empty() || !found.also_there.is_empty() {
@@ -544,12 +564,47 @@ impl Asked<'_> {
         }
     }
 
+    /// What to ask when something could be this import, and isn't known to be. None was seen before.
+    fn not_known(&self, doubt: &Doubt, name: &str, place: &str) -> String {
+        let (why, if_it_is) = match doubt {
+            Doubt::Inside(outer) => (
+                format!(
+                    "The model {place} has the right name, but it is inside the model {outer:?}, so it \
+                     may be a part of another import."
+                ),
+                "If they imported this file and put it in there, they take it out".to_string(),
+            ),
+            Doubt::NothingNew => (
+                format!(
+                    "The model {place} has the right name, but none of its meshes has a Roblox asset ID \
+                     that is new since the steps were given. It may be an older or a local model under \
+                     this name, or an upload that failed or isn't finished: see `differences`."
+                ),
+                "If Studio is still importing, they wait until it is done".to_string(),
+            ),
+            Doubt::NoTag | Doubt::OtherNames => (
+                format!(
+                    "What is new in {place} fits this file, but isn't a model whose name ends as in \
+                     {name:?}, so it may be another file that looks like it."
+                ),
+                format!(
+                    "If they imported this file and changed that, they name the model {name:?} again"
+                ),
+            ),
+        };
+        format!(
+            "{why} Ask the person. {if_it_is}, and you run this again. Never rename or move it yourself: \
+             the check would then say what you made it say. If they pressed Import for this file, they \
+             must not do it again: it would be a second upload. Only if they didn't, the steps are below."
+        )
+    }
+
     fn not_compared(&self) -> String {
         match self.approved.pictures_not_looked_for() {
             0 => NOT_COMPARED.into(),
             many => format!(
-                "{NOT_COMPARED} The file also has {many} picture(s) that no part shows as its color, \
-                 normal, roughness or metalness, such as a glow. Whether they were uploaded isn't known."
+                "{NOT_COMPARED} The file also has {many} picture(s) that weren't looked for, such as a glow, \
+                 or one that uses a second set of UVs. Whether they were uploaded isn't known."
             ),
         }
     }

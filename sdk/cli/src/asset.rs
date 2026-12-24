@@ -37,8 +37,8 @@ fn run(out: Output, args: &ApproveUploadArgs) -> Result<(), FrontDoorError> {
     if !person_is_here(out) {
         return Err(no_yes(
             "only a person can say yes to an upload, after seeing what it is: ask them to run this \
-             command in a terminal, without --json and without sending what it says to a file. An \
-             agent can't answer for them",
+             command in a terminal, without --json and without sending what it says to a file. No \
+             agent may answer for them",
         ));
     }
     let project = Project::open(&project_folder(args.project.project.as_deref())?);

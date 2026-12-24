@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use betterstudio_adapter_studio::StudioAdapter;
 use betterstudio_adapter_studio::import::arrived::{
-    Arrival, ArrivedResult, Before, Sought, cant_import,
+    Arrival, ArrivedResult, Before, Doubt, Sought, cant_import,
 };
 use betterstudio_model_file::{ModelFile, read_bytes, read_file};
 use betterstudio_protocol::{ErrorCode, OperationError};
@@ -267,7 +267,8 @@ async fn without_a_count_the_name_has_to_say_it() {
         piece.object = "Thing".into();
     }
     let found = after(&file, &all).await;
-    assert_eq!(found.result, ArrivedResult::CantTell, "{found:#?}");
+    let other_names = ArrivedResult::CantTell(Doubt::OtherNames);
+    assert_eq!(found.result, other_names, "{found:#?}");
     // With another size it can't.
     all[0].size[0] += 1.0;
     let found = after(&file, &all).await;
@@ -311,6 +312,18 @@ async fn a_second_import_and_other_new_models_are_named() {
     let found = s.look(&before, &file).await.unwrap();
     assert_eq!(found.result, ArrivedResult::Arrived);
     assert!(found.twice, "{found:#?}");
+
+    // The first came only partly, and the person did it again.
+    let s = Setup::new();
+    let before = s.before().await;
+    s.import(NAME, &pieces(&file, 100)[1..]);
+    let found = s.look(&before, &file).await.unwrap();
+    assert_eq!(found.result, ArrivedResult::PartlyArrived);
+    assert!(!found.twice);
+    s.import(NAME, &pieces(&file, 200));
+    let found = s.look(&before, &file).await.unwrap();
+    assert_eq!(found.result, ArrivedResult::Arrived);
+    assert!(found.twice, "{found:#?}");
 }
 
 /// Once it was seen, a person may do with it what they like: its meshes tell what it is.
@@ -328,19 +341,29 @@ async fn it_is_found_wherever_it_is_and_whatever_its_name() {
     assert_eq!(found.result, ArrivedResult::Arrived, "{found:#?}");
     let seen: Vec<String> = found.parts.iter().map(|p| p.mesh_id.clone()).collect();
 
-    // In a group with another new model, before and after it gets a name of the person's own.
+    // In a group with another new model, a local one, and copies of some of its parts, before and after
+    // it gets a name of the person's own.
     s.import("Set", &pieces(&fixture("lopsided_axes"), 300));
+    let mut local = pieces(&file, 900);
+    for piece in &mut local {
+        piece.mesh_id = None;
+    }
+    s.import("Local", &local);
+    s.import("Copy", &pieces(&file, 100)[1..]);
     s.studio.person::<()>(&format!(
-        "game.StarterPack['{NAME}'].Parent = workspace.Set"
+        "game.StarterPack['{NAME}'].Parent = workspace.Set \
+         workspace.Local.Parent = workspace.Set workspace.Copy.Parent = workspace.Set"
     ));
-    let found = s.look(&before, &file).await.unwrap();
-    assert_eq!(found.result, ArrivedResult::Arrived, "{found:#?}");
-    s.studio
-        .person::<()>(&format!("workspace.Set['{NAME}'].Name = 'Mine'"));
-    let found = s.look_again(&before, &file, &seen).await.unwrap();
-    assert!(found.is_ours);
-    assert_eq!(found.result, ArrivedResult::Arrived, "{found:#?}");
-    assert!(found.arranged_differently[0].contains("is named"));
+    for rename in ["", "Mine"] {
+        if !rename.is_empty() {
+            s.studio
+                .person::<()>(&format!("workspace.Set['{NAME}'].Name = '{rename}'"));
+        }
+        let found = s.look_again(&before, &file, &seen).await.unwrap();
+        assert!(found.is_ours);
+        assert_eq!(found.result, ArrivedResult::Arrived, "{found:#?}");
+        assert_eq!(found.differences, []);
+    }
     // Without having been seen, it is in a model with other things, under no name of its own.
     let found = s.look(&before, &file).await.unwrap();
     assert!(!found.is_ours && found.result != ArrivedResult::Arrived);
@@ -362,9 +385,49 @@ async fn one_that_only_looks_like_it_never_arrived() {
     // With no tag at all, nobody can tell.
     s.import("Prop", &pieces(&file, 200));
     let found = s.look(&before, &file).await.unwrap();
-    assert_eq!(found.result, ArrivedResult::CantTell, "{found:#?}");
+    assert_eq!(found.result, ArrivedResult::CantTell(Doubt::NoTag));
     assert_eq!(found.path.as_deref(), Some("Workspace.Prop"));
     assert!(found.arranged_differently[0].contains("\"Prop-bs0123abcd\""));
+    // Studio may put something behind the name. That is no other import's tag.
+    s.studio
+        .person::<()>(&format!("workspace.Prop.Name = '{NAME}.glb'"));
+    let found = s.look(&before, &file).await.unwrap();
+    assert_eq!(found.result, ArrivedResult::CantTell(Doubt::NoTag));
+    // If this import was there and is gone, one that looks like it isn't it.
+    let seen = ["777".to_string()];
+    let found = s.look_again(&before, &file, &seen).await.unwrap();
+    assert_eq!(found.result, ArrivedResult::NothingArrived, "{found:#?}");
+    assert_eq!(found.also_there.len(), 3);
+}
+
+/// A file's own name, and the names of the objects in it, can hold the tag of another import.
+#[tokio::test]
+async fn the_tag_in_another_file_doesnt_count() {
+    let file = fixture("multi_material_prop");
+    let s = Setup::new();
+    let before = s.before().await;
+    // This import's copy was put in the project, and imported with a yes and a tag of its own.
+    let other = format!("{NAME}-bs62fb72a5");
+    s.import(&other, &pieces(&file, 100));
+    let found = s.look(&before, &file).await.unwrap();
+    assert_eq!(found.result, ArrivedResult::NothingArrived, "{found:#?}");
+    assert!(!found.is_ours && found.path.is_none());
+    assert_eq!(found.also_there.len(), 1);
+
+    // Another file, with an object of that name in it.
+    for outer in ["Barrel-bs62fb72a5", "Barrel"] {
+        let s = Setup::new();
+        let before = s.before().await;
+        s.import(outer, &pieces(&fixture("lopsided_axes"), 300));
+        s.import(NAME, &pieces(&file, 100));
+        s.studio.person::<()>(&format!(
+            "workspace['{NAME}'].Parent = workspace['{outer}']"
+        ));
+        let found = s.look(&before, &file).await.unwrap();
+        let inside = Doubt::Inside(format!("Workspace.{outer}"));
+        assert_eq!(found.result, ArrivedResult::CantTell(inside), "{found:#?}");
+        assert!(!found.is_ours);
+    }
 }
 
 /// What was anywhere in the place before doesn't count, even under the right name.
@@ -386,7 +449,8 @@ async fn an_old_model_doesnt_count_wherever_it_was() {
     s.studio
         .person::<()>(&format!("workspace.Old.Name = '{NAME}'"));
     let found = s.look(&before, &file).await.unwrap();
-    assert_eq!(found.result, ArrivedResult::PartlyArrived, "{found:#?}");
+    assert_eq!(found.result, ArrivedResult::CantTell(Doubt::NothingNew));
+    assert!(!found.is_ours);
     assert_eq!(whats(&found).last(), Some(&"not_new"));
 
     // One that was deleted before the steps, and that undo brings back.
@@ -408,8 +472,13 @@ async fn an_upload_that_failed_whole_is_seen() {
     for piece in &mut all {
         piece.mesh_id = None;
     }
-    let found = after(&file, &all).await;
-    assert_eq!(found.result, ArrivedResult::PartlyArrived, "{found:#?}");
+    let s = Setup::new();
+    let before = s.before().await;
+    s.import(NAME, &all);
+    // A local model can have that name too.
+    let found = s.look(&before, &file).await.unwrap();
+    assert_eq!(found.result, ArrivedResult::CantTell(Doubt::NothingNew));
+    assert!(!found.is_ours);
     let names = ["missing", "missing", "missing"];
     assert_eq!(whats(&found)[..3], names);
     assert_eq!(whats(&found)[3], "no_asset_id");

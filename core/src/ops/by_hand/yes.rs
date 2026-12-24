@@ -16,7 +16,7 @@ use std::time::SystemTime;
 
 use betterstudio_adapter_studio::import::arrived::tag;
 use betterstudio_model_file::{
-    ItemKind, LeftOut, MAX_FILE_BYTES, ModelFile, ReadError, read_bytes,
+    ItemKind, LeftOut, MAX_FILE_BYTES, ModelFile, ReadError, has_link, read_bytes,
 };
 use betterstudio_protocol::digest::sha256_hex;
 use betterstudio_protocol::ids::escape_invisible;
@@ -36,6 +36,8 @@ const FORMAT_VERSION: u32 = 1;
 /// The most letters of the file's own name that the copy keeps. Studio cuts long names, and the tag at
 /// the end must not be lost.
 const MOST_NAME: usize = 60;
+/// The same in bytes, because systems take no file name over 255 bytes.
+const MOST_NAME_BYTES: usize = 180;
 /// Room for thousands of asset IDs.
 const MOST_RECORD_BYTES: usize = 1024 * 1024;
 
@@ -138,6 +140,11 @@ impl Model {
         let bytes = bytes.ok_or(ReadError::FileTooBig)?;
         let file = read_bytes(&bytes)?;
         Ok(Self { file, bytes })
+    }
+
+    /// Whether it names anything that isn't in it.
+    pub fn has_link(&self) -> bool {
+        has_link(&self.bytes)
     }
 
     /// Why nobody could check afterwards what became of a picture in it, if there is one like that. A
@@ -261,7 +268,8 @@ impl Spot {
 
     /// What Studio names the model, if the copy for this yes is imported.
     pub fn model_name(&self, yes: &Yes) -> String {
-        let stem: String = self.stem.chars().take(MOST_NAME).collect();
+        let mut stem: String = self.stem.chars().take(MOST_NAME).collect();
+        stem.truncate(stem.floor_char_boundary(MOST_NAME_BYTES));
         stem + &tag(&yes.id)
     }
 
@@ -435,6 +443,18 @@ mod tests {
         assert_ne!(spot.model_name(&next), spot.model_name(&yes));
         assert!(spot.model(&next).is_ok());
         assert!(!spot.folder().join(spot.copy(&yes)).exists());
+    }
+
+    #[test]
+    fn a_name_of_any_letters_fits_in_a_file_name() {
+        let dir = tempfile::tempdir().unwrap();
+        for letter in ["a", "箱", "😀"] {
+            let mut spot = spot(dir.path());
+            spot.stem = letter.repeat(61);
+            let yes = spot.give("a.glb", &model("nested_parents.glb")).unwrap();
+            assert!(spot.model(&yes).is_ok());
+            assert!(spot.model_name(&yes).ends_with(&tag(&yes.id)));
+        }
     }
 
     #[test]

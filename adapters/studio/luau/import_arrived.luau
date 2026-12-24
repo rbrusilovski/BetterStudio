@@ -1,7 +1,7 @@
 -- Looks for what a person brought into the place by hand (roadmap 2E). It may wait, and changes
 -- nothing in the place. Every mesh that Roblox holds has an asset ID, so what is new is the parts
--- whose mesh has an ID that wasn't in the place before. A model with params.tag in its name is the
--- import that is looked for.
+-- whose mesh has an ID that wasn't in the place before. A model whose name ends in params.tag is the
+-- import that is looked for, if it is in no other model.
 --
 -- Without params.known it answers with the asset IDs of all the meshes there are now, and leaves
 -- params.mark in Studio's memory, which goes when the place is closed. With params.known, which are
@@ -65,25 +65,31 @@ for _, id in params.known do
 	known[id] = true
 end
 
+-- Only at the end: the file of another import can have this tag in its own name.
 local function has_tag(model)
-	return string.find(model.Name, params.tag, 1, true) ~= nil
+	return string.sub(model.Name, -#params.tag) == params.tag
 end
 
 -- The outermost model with the tag that `instance` is or is in, or else the outermost model, and the
--- names between the two. That model's own name says nothing: it is the file's.
+-- names between the two. That model's own name says nothing: it is the file's. Last, the outermost
+-- model that the one with the tag is in, if any.
 local function outermost(instance)
-	local top, between, tagged, names = nil, {}, false, {}
+	local top, between, tagged, names, inside = nil, {}, false, {}, nil
 	local at = instance
 	while at and at ~= game and at.Parent ~= game do
-		if at:IsA("Model") and (has_tag(at) or not tagged) then
-			top, between, tagged = at, table.clone(names), has_tag(at)
+		if at:IsA("Model") then
+			if has_tag(at) or not tagged then
+				top, between, tagged, inside = at, table.clone(names), has_tag(at), nil
+			else
+				inside = at
+			end
 		end
 		if at ~= instance then
 			table.insert(names, clean(at.Name))
 		end
 		at = at.Parent
 	end
-	return top, between
+	return top, between, inside
 end
 
 local parts, tops, places = {}, {}, {}
@@ -131,10 +137,12 @@ for i, top in tops do
 			old += 1
 		end
 	end
+	local _, _, inside = outermost(top)
 	models[i] = {
 		name = clean(top.Name),
 		path = clean(top:GetFullName()),
 		has_tag = has_tag(top),
+		inside = inside and clean(inside:GetFullName()),
 		without_id = without,
 		first_without_id = first,
 		not_new = old,
