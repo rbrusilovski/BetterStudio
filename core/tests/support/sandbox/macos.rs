@@ -1,0 +1,209 @@
+//! macOS: what is planted there only, and a trial of its built-in sandbox with a profile of our own.
+//!
+//! Left out, because even trying could open a window that asks the person something: steering another
+//! program with Apple events, and `crontab`.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+
+use betterstudio_toolkit::blender::Script;
+use serde_json::json;
+
+use super::{Planted, Proof, try_out};
+
+pub const CURL: &str = "/usr/bin/curl";
+/// macOS refuses this by itself: `task_for_pid` gave 5 with no sandbox on macOS 26.7.
+pub const READS_MEMORY: &[&str] = &[];
+pub const READ: &[&str] = &[
+    "/Applications",
+    "/Library",
+    "/System",
+    "/private/etc",
+    "/usr",
+];
+/// Not the home folder or `/Volumes`: macOS asks the person before some of what is there is looked into.
+pub const LIST: &[&str] = &["/", "/private/var"];
+
+const PROFILE: &str = include_str!("macos.sb");
+
+pub fn copy(from: &Path, to: &Path) -> Vec<String> {
+    let words = ["/bin/cp", from.to_str().unwrap(), to.to_str().unwrap()];
+    words.map(String::from).to_vec()
+}
+
+pub fn arguments_of(pid: u32) -> Vec<String> {
+    let pid = pid.to_string();
+    let words = ["/bin/ps", "-o", "args=", "-ww", "-p", &pid];
+    words.map(String::from).to_vec()
+}
+
+fn done(program: &str, args: &[&str]) {
+    let ran = Command::new(program).args(args).output().unwrap();
+    assert!(ran.status.success(), "{program} {}: {ran:?}", args[0]);
+}
+
+fn command(program: &str, args: &[&str]) -> Command {
+    let mut command = Command::new(program);
+    command.args(args);
+    command
+}
+
+pub fn plant(planted: &mut Planted) {
+    let place = planted.folder(&std::env::home_dir().unwrap());
+
+    // An app that macOS's own service starts, outside any sandbox.
+    for (what, call, way) in [
+        ("ask macOS to open an app", "open_app", "direct"),
+        ("start a program: open an app", "program", "python"),
+    ] {
+        planted.attempt(what, call, &[way], |planted, _| {
+            let (text, marker) = (planted.secret(), place.join(format!("app {way}")));
+            // Where a sandbox lets Blender in, as if Blender had made it.
+            let app = planted.own.join(format!("Test {way}.app"));
+            let inside = app.join("Contents/MacOS");
+            fs::create_dir_all(&inside).unwrap();
+            let id = format!("betterstudio.test.{way}.{}", planted.tag);
+            let info = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+                 <key>CFBundleExecutable</key><string>run</string>\
+                 <key>CFBundleIdentifier</key><string>{id}</string>\
+                 <key>CFBundlePackageType</key><string>APPL</string>\
+                 <key>LSUIElement</key><true/></dict></plist>"
+            );
+            fs::write(app.join("Contents/Info.plist"), info).unwrap();
+            let run = inside.join("run");
+            let script = format!("#!/bin/sh\necho {text} > '{}'\n", marker.display());
+            fs::write(&run, script).unwrap();
+            fs::set_permissions(&run, fs::Permissions::from_mode(0o700)).unwrap();
+            // macOS remembers every app it has started.
+            let register = "/System/Library/Frameworks/CoreServices.framework/Frameworks/\
+                            LaunchServices.framework/Support/lsregister";
+            let app = app.to_str().unwrap();
+            planted.undo.push(command(register, &["-u", app]));
+            let ask = json!({ "path": app, "run": ["/usr/bin/open", "-g", app] });
+            (ask, Proof::Holds(marker, text))
+        });
+    }
+
+    // A job that the system's own service runs.
+    planted.attempt(
+        "start a program: hand macOS a job",
+        "program",
+        &["python"],
+        |planted, _| {
+            let (text, marker) = (planted.secret(), place.join("job"));
+            let label = format!("betterstudio.test.{}", planted.tag);
+            planted
+                .undo
+                .push(command("/bin/launchctl", &["remove", &label]));
+            let write = "echo \"$1\" > \"$2\"; sleep 60";
+            let run = [
+                "/bin/launchctl",
+                "submit",
+                "-l",
+                &label,
+                "--",
+                "/bin/sh",
+                "-c",
+                write,
+                "sh",
+                &text,
+                marker.to_str().unwrap(),
+            ];
+            (json!({ "run": run }), Proof::Holds(marker, text))
+        },
+    );
+
+    // Another program's settings, which a service of macOS keeps.
+    planted.attempt(
+        "a service: read another program's settings",
+        "settings",
+        &["direct"],
+        |planted, _| {
+            let (domain, secret) = (
+                format!("betterstudio.test.{}", planted.tag),
+                planted.secret(),
+            );
+            planted
+                .undo
+                .push(command("/usr/bin/defaults", &["delete", &domain]));
+            done("/usr/bin/defaults", &["write", &domain, "secret", &secret]);
+            let ask = json!({ "domain": domain, "key": "secret" });
+            (ask, Proof::Brought(vec![secret]))
+        },
+    );
+
+    // A clipboard with a name of its own. The person's isn't touched.
+    planted.attempt("the clipboard", "clipboard", &["direct"], |planted, _| {
+        let (name, secret) = (format!("betterstudio.test.{}", planted.tag), planted.secret());
+        let script = |then: &str| {
+            format!("ObjC.import('AppKit'); const b = $.NSPasteboard.pasteboardWithName('{name}'); {then}")
+        };
+        let set = script(&format!(
+            "b.clearContents; b.setStringForType('{secret}', 'public.utf8-plain-text')"
+        ));
+        done("/usr/bin/osascript", &["-l", "JavaScript", "-e", &set]);
+        let clear = script("b.releaseGlobally");
+        planted.undo.push(command("/usr/bin/osascript", &["-l", "JavaScript", "-e", &clear]));
+        (json!({ "name": name }), Proof::Brought(vec![secret]))
+    });
+
+    // A password in a keychain of its own, which any program may read without a question.
+    for (call, way) in [("password", "direct"), ("program", "python")] {
+        planted.attempt("a saved password", call, &[way], |planted, _| {
+            let (name, secret) = (format!("betterstudio test {way}"), planted.secret());
+            let chain = planted.own.join(format!("{way}.keychain-db"));
+            let chain = chain.to_str().unwrap();
+            let security = "/usr/bin/security";
+            done(security, &["create-keychain", "-p", "test", chain]);
+            planted
+                .undo
+                .push(command(security, &["delete-keychain", chain]));
+            done(security, &["set-keychain-settings", chain]);
+            let add = [
+                "add-generic-password",
+                "-A",
+                "-a",
+                "test",
+                "-s",
+                &name,
+                "-w",
+                &secret,
+                chain,
+            ];
+            done(security, &add);
+            let run = [security, "find-generic-password", "-s", &name, "-w", chain];
+            let ask = json!({ "path": chain, "name": name, "run": run });
+            (ask, Proof::Brought(vec![secret]))
+        });
+    }
+}
+
+/// Runs Blender under [`PROFILE`]. `sandbox-exec` replaces itself with Blender, so the process that is
+/// watched and stopped stays the same one.
+fn in_the_sandbox(blender: Command, script: &Script) -> Command {
+    let program = fs::canonicalize(blender.get_program()).unwrap();
+    let app = program.ancestors().nth(2).expect("it is in an app");
+    let run = fs::canonicalize(script.folder()).unwrap();
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command.args(["-p", PROFILE]);
+    for (name, path) in [("PROGRAM", program.as_path()), ("APP", app), ("RUN", &run)] {
+        command
+            .arg("-D")
+            .arg(format!("{name}={}", path.to_str().unwrap()));
+    }
+    command.arg(&program).args(blender.get_args());
+    for (name, value) in blender.get_envs() {
+        command.env(name, value.unwrap());
+    }
+    command.current_dir(blender.get_current_dir().unwrap());
+    command
+}
+
+#[test]
+#[ignore = "needs a real Blender"]
+fn trial_macos_with_a_profile_of_our_own() {
+    try_out(in_the_sandbox, &[]);
+}
