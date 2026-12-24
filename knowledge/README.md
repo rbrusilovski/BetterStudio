@@ -4,11 +4,11 @@
 
 **The repository is public and the copy isn't.** Nothing fetched, and nothing built from it, may be committed, put in a pull request, printed by a test or saved as evidence. What may be public is our own words, links, short credited samples and our own findings. From the engine data (row 3b: types, signatures, security and so on), nothing.
 
-This crate builds and reads the copy, called the snapshot, and looks exact API names up in it. Plain questions, disagreements between sources and our own findings come in a later pull request of 2D.
+This crate builds and reads the copy, called the snapshot, looks exact API names up in it, and finds passages for plain questions, beside what BetterStudio measured in Studio itself.
 
 ## Commands
 
-A person runs these in a terminal. Agents have the lookup too, as `knowledge.lookup`. No daemon operation or MCP tool starts a download.
+A person runs these in a terminal. Agents have `lookup`, `search` and `read` too, as `knowledge.lookup` and so on. No daemon operation or MCP tool starts a download.
 
 | Command | What it does |
 |---|---|
@@ -17,6 +17,8 @@ A person runs these in a terminal. Agents have the lookup too, as `knowledge.loo
 | `betterstudio knowledge remove-engine-data` | Takes out all of row 3b and keeps later fetches from bringing it back |
 | `betterstudio knowledge fetch --with-engine-data` | Brings it back |
 | `betterstudio knowledge lookup <name>...` | Says what Roblox's reference has on up to 20 exact names |
+| `betterstudio knowledge search "<question>"` | Finds what the sources and our own findings say about a plain question |
+| `betterstudio knowledge read <page>` | Reads a page that a search found |
 | `betterstudio knowledge leaks` | Looks for copies in every file of the repository you are in, as staged and as on disk |
 | `betterstudio knowledge leaks --since origin/main` | Looks only in your work: each commit and its message, what is staged, what isn't yet, and new files |
 | `betterstudio knowledge leaks <path>...` or `-` | Looks in files, folders or standard input |
@@ -43,6 +45,34 @@ A person runs these in a terminal. Agents have the lookup too, as `knowledge.loo
 - **Every answer names its snapshot:** the Studio build, the commit's date and the content id. `up_to_date: false` comes with a warning when it isn't from the pinned commits.
 - **At most 6,000 tokens**, counted as decision 0019 rule 8 counts. What didn't fit is in `more`, with the `read` and `from` that get the rest. Texts about parameters and returned values that are too long to stand beside them are at the start of `text`, each after its name. With several names, the last ones are left out first, and `left_out` says how many.
 - **No snapshot it can trust, no answer.** All of it is checked for damage the first time and again whenever a file's size or time changes (a change that keeps both isn't noticed until BetterStudio starts again). One that says it is from the pinned commits but has another content id is refused too. The refusal says to run `betterstudio knowledge fetch`, with `capability_unavailable` (exit 7) from the command and the operation alike, and never names a folder of the computer.
+
+## Asking a plain question
+
+`betterstudio knowledge search "<question>"` and `knowledge.search` give the same answer ([`src/search.rs`](src/search.rs)). Everything above about snapshots, damage and refusals holds here too.
+
+**It finds passages; it doesn't answer.** It compares words, not meaning, on this computer alone, without a model. A passage can share a question's words and still not answer it, and a page that says the same in other words can be missed. So ask in the words that Roblox's docs would use, with the names of the features and APIs. Every answer says so, and says to ask again that way when nothing fits.
+
+| In an answer | Is |
+|---|---|
+| `status` | `found`; `weak` when only a few passages have enough of the question's words, or only one word was left to look for, and none has them in its title, which is most likely chance; or `nothing_found` when none has enough. Then no page is named at all. Words count by how rare they are, and in a long question one word in five may be missing. |
+| `names` | The API names in the question, and whether Roblox's reference has them. A made-up or misplaced one shows here even when passages were found. The best entry of each is always among the first passages, and goes first unless it is only about the side that wasn't asked about. An everyday word with a capital, such as `Studio`, only counts as a name when it is written as code or nothing else is in the question. |
+| `our_findings` | What BetterStudio measured, with the Studio build, system and date, what it applies to, and a link to the record. It is there when it has enough of the question's words, and either a quarter of its title is in the question and it has a name that the question has, or it names a function or tool in the question. One with enough of the words that isn't about the question by these rules is named in `left_out`; when nothing else fits, it is shown and `status` is `weak`. |
+| `disagreements` | Where sources are known to say different things: each side in our words, with its link, date or build, and what it applies to. It is there when the question brings it up, and whenever a passage, finding or page with one side is shown. |
+| `passages` | At most five, Roblox's before the community's, with a place for the best of the community's when it fits at least half as well. `quote` is the source's own text: data, whatever it says. `lacks` lists words of the question that aren't in it. |
+| `as_of` | For the engine reference, its Studio build. Roblox's pages name none, so there it is the date of the fetched commit, and it says that no build is stated. |
+| `speaks_of`, `careful` | The sides a passage names (client or server, editing or playing, plugin or game). When the question names the other one, the passage goes down and `careful` says so. It also says when a page is a community's, draws on a source 0016 refuses, or names something Roblox's reference calls deprecated. |
+| `left_out` | What didn't fit, and how to get it: more passages, names, findings and disagreements (also those that share the words but seem to be about something else), how many more there are than it names, and words after the 40th. |
+| `more`, `read_on`, `look_up` | How to get the next passages, the rest of a page (`knowledge read`) and everything about a name (`knowledge lookup`). An answer has at most 6,000 tokens. |
+
+- **No disagreement listed doesn't mean that the sources agree.** The list is short and made by people.
+- **A newer page never replaces a measurement.** Each disagreement has a fingerprint of the text that was compared. When the page has changed, both sides still show, and the page's says that nobody has compared it again.
+- **The index is made in memory**, in about a second, when the first question comes. It is never written to disk, holds none of row 3b, and is made again when the snapshot changes.
+- **A page can't make an answer long or slow.** `fetch` refuses a file whose path has more than 250 characters. Of a heading, 300 characters are kept, and of a page's headings, 500; what comes after is read as text.
+- **No list says which everyday word stands for which Roblox word.** Such a list only helps the questions its writer thought of. Only English itself is known: other forms of a word (`vertex`, `vertices`), British spelling, and names read in their words (`TweenService` as "tween service").
+
+### Adding a finding or a disagreement
+
+Both are in [`findings.json`](src/search/findings.json), which is public. So use our own words, and nothing from row 3b (no type, signature, security level, tag or parent). A finding needs the exact Studio build, the system, the date, what it applies to, and a record in this repository that shows the test. A finding's `about` is what a question finds it by, so write it in the words people use for the subject. A disagreement names at least two sides. For a page, that is its id (the source's `file` in an answer), the heading (empty for what stands before the first), what it says there, and `sha256` of the text under that heading. Where a lot stands under it, `names` is a name that the right part has. For an entry of the reference, the page is its file's id and the heading is the entry's name. The test `listed_disagreements_are_about_the_pinned_pages` shows whether it is right, also after moving the pinned commits: then read a changed page again before you put in its new fingerprint.
 
 ## Before you commit or publish
 
@@ -123,6 +153,8 @@ A fetch builds a new snapshot beside the one in use and switches to it in one st
 
 `content_id` is a hash of everything but the dates fetched, so two computers with the same commits and the same BetterStudio show the same one. A newer BetterStudio can read the same commits differently. `REVISION` in [`src/store.rs`](src/store.rs) counts those changes, and `status` says "out of date" until the next fetch.
 
+**What the copy lacks:** the code samples that Roblox's website shows under the entries of the engine reference. Roblox's repository has only their names, not their code. Code inside the guides and inside the reference's own text is there. So an answer without a sample doesn't mean that Roblox shows none.
+
 Source text is data. Some of it is written as instructions to an agent. Whatever shows it must show it as a quote, with its source.
 
 Community pages (rows 11 to 13) get two more things. A passage that cites a source 0016 refuses (such as the Developer Forum) is left out, and `leads` lists its links. A page that names copied API data as its source (row 5, such as luau-lsp's type files) stays whole, because its facts can be anywhere in it, and `leads` marks it. Whatever has leads is only something to test. A page that repeats lines of Roblox's docs is credited to both.
@@ -148,4 +180,4 @@ The fetch stops at the changed files and names the new hash to put in `files_sha
 cargo test -p betterstudio-knowledge --test real_snapshot -- --ignored --nocapture
 ```
 
-These print counts and names of files only. One writes out every real engine fact and gives the shares in the table above. Another looks up every name there is. `every_answer_says_what_robloxs_own_files_say` also needs the internet: it downloads the pinned engine reference again, reads it without this crate's importer, and compares every field of every answer.
+These print counts, names of files and our own questions only. One writes out every real engine fact and gives the shares in the table above. Another looks up every name there is. `practice_questions_find_their_page_or_nothing` asks the builder's own [practice questions](tests/practice-questions.json), which aren't the scored ones. `every_answer_says_what_robloxs_own_files_say` also needs the internet: it downloads the pinned engine reference again, reads it without this crate's importer, and compares every field of every answer.

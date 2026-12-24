@@ -512,6 +512,7 @@ mod tests {
             ("sync.delete_script", ChangesProject, None),
             ("evidence.list", ReadOnly, Some("evidence")),
             ("knowledge.lookup", ReadOnly, Some("knowledge")),
+            ("knowledge.search", ReadOnly, Some("knowledge")),
             ("knowledge.fetch", ChangesDaemon, None),
             ("evidence.inspect", ReadOnly, Some("evidence")),
             ("evidence.prune", ChangesProject, None),

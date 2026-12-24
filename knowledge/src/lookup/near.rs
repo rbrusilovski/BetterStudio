@@ -11,7 +11,7 @@ fn most_different(letters: usize) -> usize {
 }
 
 /// The candidates spelled nearly like `asked`, closest first, then by name.
-pub(super) fn closest<'a, T>(
+pub(crate) fn closest<'a, T>(
     asked: &str,
     candidates: impl Iterator<Item = (&'a str, T)>,
 ) -> Vec<(&'a str, T)> {

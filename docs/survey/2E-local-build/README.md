@@ -1,6 +1,6 @@
 # 2E: what the local build does in real Studio
 
-Stage 2E, check 1. The route is decided in [0018](../../decisions/0018-local-model-build.md); this page has the evidence.
+Stage 2E, check 1. The route is decided in [0018](../../decisions/0018-local-model-build.md); this page has the evidence. What Studio's own import window shows is in [import-window.md](import-window.md).
 
 **Short answer: it works on macOS.** In Edit, with nothing switched on, Studio builds a mesh part from numbers, with collision and every texture map. Shape, collision and color can reach a playtest. After save and reopen, only an empty part with its size and collision is left.
 
