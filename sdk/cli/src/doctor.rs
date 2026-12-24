@@ -406,6 +406,16 @@ pub(crate) const WAIT_FOR_STUDIO: &str = "wait a moment, then run `betterstudio 
 /// What to do when Studio's tools aren't what BetterStudio was built against.
 const UPDATE: &str = "update Studio and restart it once; if it is up to date, update BetterStudio";
 
+/// The operations that need Studio but never ask for the list of open Studios, as the adapter's
+/// `Feature::tools` has it. All others look their Studio up there first.
+const WORK_WITHOUT_THE_LIST: [&str; 5] = [
+    "studio.read",
+    "studio.set_properties",
+    "sync.check",
+    "sync.read_script",
+    "sync.write_script",
+];
+
 /// `readiness` of an operation that needs Studio, for the Studio it would go to: the remembered one,
 /// when it is listed. The probe names none, so it speaks for whichever Studio could do it, and only
 /// for four `studio.*` operations. It doesn't say which Studio has a fixture copy open, so a
@@ -435,9 +445,21 @@ fn in_the_chosen_studio(
         None if listed("not_answering") => BUSY,
         None if probe.instances.error.is_none() => "no_studio",
         None if (probe.operations.iter()).any(|o| o.reason.as_deref() == Some("os")) => "os",
-        // Some of them work without the list, such as `sync.check`, and others don't. Nothing says
-        // which.
-        None if why_no_list(probe) == Some(NoList::Unusable) => "not_checked",
+        None if why_no_list(probe) == Some(NoList::Unusable) => {
+            if WORK_WITHOUT_THE_LIST.contains(&readiness.operation.as_str()) {
+                // The probe takes a list it can't use for a lost connection.
+                if readiness.reason.take().is_some() {
+                    readiness.status = Readiness::Ready;
+                }
+                return readiness;
+            }
+            let error = probe.instances.error.as_ref();
+            let details = error.and_then(|e| e.details.as_ref());
+            match details.and_then(|d| d["reason"].as_str()) {
+                Some("contract") => "contract",
+                _ => "not_checked",
+            }
+        }
         None => "not_connected",
     };
     readiness.status = Readiness::Unavailable;
@@ -789,10 +811,11 @@ mod tests {
         json!({ "error": { "code": code, "message": "m", "details": details, "retriable": true } })
     }
 
-    /// Why an operation that the probe doesn't list can't run, with no Studio chosen.
+    /// Why an operation that the probe doesn't list, and that needs the list of open Studios, can't
+    /// run, with no Studio chosen.
     fn reason_beside(probe: &ProbeView) -> Option<String> {
         let readiness = OperationReadiness {
-            operation: "sync.check".into(),
+            operation: "rig.inspect".into(),
             status: Readiness::Ready,
             reason: None,
         };
@@ -838,7 +861,7 @@ mod tests {
                 "capability_unavailable",
                 json!({ "reason": "contract" }),
                 Some(NoList::Unusable),
-                "not_checked",
+                "contract",
             ),
         ];
         for (code, details, why, reason) in cases {

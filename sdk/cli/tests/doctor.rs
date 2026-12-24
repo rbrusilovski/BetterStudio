@@ -440,23 +440,74 @@ fn doctor_as_the_first_request_waits_for_studio_to_attach() {
     }
 }
 
-/// Studio's server answers, but not with a list BetterStudio can read. `sync.check` works without
-/// one and `rig.inspect` doesn't, so `doctor` claims neither, and doesn't say that the connection is
-/// lost: `connect` needs the same list.
+/// Studio's server answers, but not with a list BetterStudio can read. What doesn't need the list
+/// works, so it is ready, and the rest isn't. `doctor` doesn't say that the connection is lost:
+/// `connect` needs the same list.
 #[test]
-fn doctor_with_a_list_it_cant_read_doesnt_claim_a_lost_connection() {
+fn doctor_with_a_list_it_cant_read_calls_ready_what_works_without_it() {
     let env = Env::with_scenario("normal,answer_unreadable=*:list_roblox_studios");
     let daemon = Foreground::start(&env);
     let project = connected_project();
-    let run = env.cli(&["doctor", "--json", "--project", &arg(project.path())]);
+    let folder = arg(project.path());
+    let run = env.cli(&["doctor", "--json", "--project", &folder]);
     assert_eq!(run.code, 8, "{run:?}");
     let report = run.json();
     assert_eq!(check(&report, "studio_server")["state"], "ok");
-    nothing_that_needs_studio_is_ready(&report, "not_checked");
     let said = check(&report, "operations")["reason"].as_str().unwrap();
     assert!(said.contains("update Studio"), "{said}");
     assert!(!said.contains("betterstudio connect"), "{said}");
     every_problem_names_a_next_step(&report);
+
+    let ready = [
+        "studio.read",
+        "studio.set_properties",
+        "sync.check",
+        "sync.read_script",
+        "sync.write_script",
+    ];
+    for name in ready {
+        assert_eq!(operation(&report, name)["status"], "ready", "{name}");
+    }
+    let needs_the_list = [
+        "studio.run_tests",
+        "studio.capture",
+        "rig.inspect",
+        "asset.import",
+        "asset.check",
+        "asset.import_by_hand",
+        "skills.run_change",
+    ];
+    for name in needs_the_list {
+        let found = operation(&report, name);
+        assert_eq!(found["reason"], "not_checked", "{found}");
+    }
+
+    // And so it is, when they are run.
+    let of_the_door = format!(r#"{{"path":"{ROUND_TRIP}"}}"#);
+    let run_it = |name: &str, more: &[&str]| {
+        let args = ["op", "run", name, "--json", "--write", "--project", &folder];
+        env.cli(&[&args[..], more].concat())
+    };
+    let read = run_it("studio.read", &["--input", &of_the_door]);
+    assert_eq!(read.code, 0, "{read:?}");
+    let read = read.json();
+    let revision = read["output"]["revision"].as_str().unwrap();
+    let input = format!(r#"{{"path":"{ROUND_TRIP}","properties":{{"Transparency":0.5}}}}"#);
+    let set = ["--expected-revision", revision, "--input", &input];
+    let set = run_it("studio.set_properties", &set);
+    assert_eq!(set.code, 0, "{set:?}");
+    let sync = run_it("sync.check", &["--input", "{}"]);
+    assert_eq!(sync.code, 0, "{sync:?}");
+    for (name, input) in [
+        ("studio.run_tests", "{}"),
+        ("studio.capture", "{}"),
+        ("rig.inspect", of_the_door.as_str()),
+    ] {
+        let run = run_it(name, &["--input", input]);
+        let said = &run.json()["errors"][0]["message"];
+        let said = said.as_str().unwrap_or_default();
+        assert!(said.contains("list_roblox_studios"), "{name}: {run:?}");
+    }
     daemon.stop();
 }
 
