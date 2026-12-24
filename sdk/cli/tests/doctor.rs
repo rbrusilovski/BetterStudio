@@ -230,3 +230,19 @@ fn doctor_no_studio_open_is_not_ready() {
     every_problem_names_a_next_step(&report);
     daemon.stop();
 }
+
+/// Not having been able to look isn't the same as no Studio being open.
+#[test]
+fn doctor_in_a_stopping_daemon_doesnt_say_that_no_studio_is_open() {
+    let project = connected_project();
+    let run = stopped_while_listing(1, &["doctor", "--json", "--project", &arg(project.path())]);
+    assert_eq!(run.code, 8, "{run:?}");
+    let report = run.json();
+    let listed = check(&report, "studio_instances");
+    assert_eq!(listed["state"], "not_ready");
+    let said = listed["reason"].as_str().unwrap();
+    assert!(said.contains("daemon is stopping"), "{said}");
+    let choice = check(&report, "studio_choice")["reason"].as_str().unwrap();
+    assert!(choice.contains("not checked"), "{choice}");
+    every_problem_names_a_next_step(&report);
+}

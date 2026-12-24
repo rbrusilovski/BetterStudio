@@ -276,7 +276,8 @@ impl StudioAdapter {
             if reason != Some("not_landed_yet") {
                 return out;
             }
-            last = Some(first.get_or_init(|| out.clone()).clone());
+            first.get_or_init(|| out.clone());
+            last = Some(out);
         }
         last.expect("two readbacks")
     }

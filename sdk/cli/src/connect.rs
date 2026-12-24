@@ -165,18 +165,14 @@ async fn connect(
     // 3. List the Studios, without a studio_id (no undo waypoint).
     let listed = call(&mut client, "studio.probe", json!({})).await?;
     let view = probe_view(&listed)?;
+    couldnt_list(&view)?;
     report.studios = view.studios().to_vec();
     if report.studios.is_empty() {
-        let why = view
-            .instances
-            .error
-            .as_ref()
-            .map_or("no Studio is open", |e| e.message.as_str());
         return Err(FrontDoorError {
             code: ErrorCode::NotConnected,
-            message: format!(
-                "{why}: open a place in Roblox Studio with its MCP server on, then run connect again"
-            ),
+            message: "no Studio is open: open a place in Roblox Studio with its MCP server on, \
+                      then run connect again"
+                .to_string(),
             exit: exit::STUDIO_UNAVAILABLE,
             details: None,
         });
@@ -219,6 +215,7 @@ async fn connect(
     )
     .await?;
     let detail = probe_view(&probed)?;
+    couldnt_list(&detail)?;
     let place_name = detail
         .studio
         .as_ref()
@@ -290,6 +287,23 @@ fn probe_view(
 ) -> Result<ProbeView, FrontDoorError> {
     ProbeView::parse(result.output.as_ref())
         .ok_or_else(|| FrontDoorError::local("the daemon's probe output didn't read"))
+}
+
+/// An error if the open Studios couldn't be listed, which isn't the same as none being open.
+fn couldnt_list(view: &ProbeView) -> Result<(), FrontDoorError> {
+    let Some(error) = &view.instances.error else {
+        return Ok(());
+    };
+    Err(FrontDoorError {
+        code: ErrorCode::NotConnected,
+        message: format!(
+            "the open Studios couldn't be listed: {} Nothing was chosen; check that Roblox Studio \
+             runs with its MCP server on, then run connect again",
+            error.message
+        ),
+        exit: exit::STUDIO_UNAVAILABLE,
+        details: None,
+    })
 }
 
 fn list_ids(studios: &[ListedStudio]) -> String {

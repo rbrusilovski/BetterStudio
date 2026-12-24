@@ -347,7 +347,9 @@ impl StudioAdapter {
                 .filter(asked)
                 .filter(|s| s.has_fixture_copy_open())
                 .collect();
-            if studio_id.is_some() && listed.iter().filter(asked).any(|s| !s.answers) {
+            if instances.value.is_none() {
+                Some(UnavailableReason::NotConnected)
+            } else if studio_id.is_some() && listed.iter().filter(asked).any(|s| !s.answers) {
                 Some(UnavailableReason::Busy)
             } else if copies.is_empty() {
                 Some(UnavailableReason::NotAFixture)

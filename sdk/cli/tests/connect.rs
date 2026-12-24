@@ -317,3 +317,28 @@ fn connect_init_with_read_only_max_access_writes_it() {
     assert_eq!(project.max_access(), AccessLevel::ReadOnly);
     env.stop_and_check();
 }
+
+/// Neither the first list of Studios nor the one for the chosen Studio is answered: the choice
+/// isn't kept, and nobody is told that no Studio is open.
+#[test]
+fn connect_to_a_stopping_daemon_says_so_and_writes_no_choice() {
+    for n in [1, 2] {
+        let project = project(AccessLevel::ReadWrite);
+        let folder = arg(project.path());
+        let args = [
+            "connect",
+            "--studio",
+            STUDIO,
+            "--json",
+            "--project",
+            &folder,
+        ];
+        let run = stopped_while_listing(n, &args);
+        assert_eq!(run.code, 7, "{run:?}");
+        let said = run.json().to_string();
+        assert!(said.contains("daemon is stopping"), "{said}");
+        assert!(!said.contains("no Studio is open"), "{said}");
+        let choice = project.path().join(".betterstudio").join("studio.json");
+        assert!(!choice.exists());
+    }
+}

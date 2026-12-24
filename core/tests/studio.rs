@@ -1047,7 +1047,19 @@ async fn lifecycle_a_stopping_daemon_answers_a_probe_with_what_it_had() {
                 says_stopping(&output[part]["error"], "capability_unavailable");
             }
         }
-        assert!(output["studio"]["error"].is_object(), "{output:#}");
+        // After the list, the details' turn was refused, because the daemon is stopping.
+        let (code, reason) = match had {
+            2 => ("not_connected", "edit_turn"),
+            _ => ("capability_unavailable", "daemon_stopping"),
+        };
+        let error = &output["studio"]["error"];
+        assert_eq!(error["code"], code, "{output:#}");
+        assert_eq!(error["details"]["reason"], reason, "{output:#}");
+        let tests = output["operations"].as_array().unwrap().last().unwrap();
+        assert_eq!(tests["operation"], "studio.run_tests");
+        if had < 3 {
+            assert_eq!(tests["reason"], "not_connected", "{output:#}");
+        }
     }
 }
 
