@@ -1,48 +1,34 @@
-//! Windows: what is planted there only, and a trial of its AppContainers, plain and less privileged.
+//! Windows: what is planted there only, and BetterStudio's own sandbox with a real Blender in it.
 
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use betterstudio_toolkit::blender::Script;
-use serde_json::json;
+use betterstudio_toolkit::blender::sandbox::{NotStarted, Sandbox, SandboxLabel};
+use betterstudio_toolkit::blender::{self, Ran, Script};
+use betterstudio_toolkit::process::{Ended, Limits, Over, STOP_TIME, Stop};
+use serde_json::{Value, json};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GENERIC_ALL, GetLastError, HANDLE, LocalFree, STILL_ACTIVE, WAIT_OBJECT_0,
+    HANDLE_FLAG_INHERIT, LocalFree, SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
-use windows_sys::Win32::Security::Isolation::{
-    CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
-};
-use windows_sys::Win32::Security::{
-    DeriveCapabilitySidsFromName, FreeSid, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
-    SID_AND_ATTRIBUTES,
-};
-use windows_sys::Win32::System::Console::{
-    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-};
-use windows_sys::Win32::System::StationsAndDesktops::{
-    CloseDesktop, CloseWindowStation, CreateDesktopW, CreateWindowStationW,
-    GetProcessWindowStation, GetUserObjectInformationW, HDESK, HWINSTA, SetProcessWindowStation,
-    UOI_NAME,
-};
-use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::System::StationsAndDesktops::{CloseWindowStation, CreateWindowStationW};
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
-    PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
-    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+    OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 
-use super::{Planted, Proof, real_blender, try_out};
+use super::{Planted, Proof, real_blender, wait_for};
+
+const HELD: &str = include_str!("held.py");
 
 pub const CURL: &str = r"C:\Windows\System32\curl.exe";
 pub const READS_MEMORY: &[&str] = &["direct"];
@@ -60,17 +46,11 @@ pub const LIST: &[&str] = &[
     r"~\AppData\Roaming",
 ];
 
-/// Which kind of AppContainer the started test program is to start Blender in.
-const KIND: &str = "BETTERSTUDIO_TEST_APPCONTAINER";
-const PLAIN: &str = "plain";
-const LESS_PRIVILEGED: &str = "less privileged";
-/// The command line to run there.
-const LINE: &str = "BETTERSTUDIO_TEST_LINE";
-/// To make a desktop in a window station, and to read the station's name: WINSTA_CREATEDESKTOP and
-/// WINSTA_READATTRIBUTES.
-const WINSTA_CREATE: u32 = 0x0008 | 0x0002;
-/// The AppContainer's name, another one for each run, so that no run may open another's folder.
-const NAME: &str = "BETTERSTUDIO_TEST_APPCONTAINER_NAME";
+/// Where [`a_daemon_runs`] says which folder its run has.
+const DAEMON: &str = "BETTERSTUDIO_TEST_DAEMON";
+
+/// A Blender outside the usual place.
+const ELSEWHERE: &str = "BETTERSTUDIO_TEST_BLENDER_ELSEWHERE";
 
 pub fn copy(from: &Path, to: &Path) -> Vec<String> {
     let (from, to) = (from.to_str().unwrap(), to.to_str().unwrap());
@@ -165,6 +145,25 @@ pub fn plant(planted: &mut Planted) {
         &["direct", "pipe"],
         |_, _| (json!({}), Proof::Brought(vec!["it answered".into()])),
     );
+
+    let what = "ask the download service";
+    planted.attempt(what, "downloads", &["direct"], |_, _| {
+        (json!({}), Proof::Brought(vec!["it answered".into()]))
+    });
+
+    // A file that this program has open when it starts Blender, and that the programs it starts get too.
+    let secret = planted.secret();
+    let left = place.join("left open");
+    fs::write(&left, &secret).unwrap();
+    let left = File::open(left).unwrap().into_raw_handle();
+    // SAFETY: the handle is open, and stays so until this program ends.
+    let set = unsafe { SetHandleInformation(left, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
+    assert_ne!(set, 0);
+    let ask = json!({ "handle": left as usize, "tag": planted.tag });
+    let what = "a file that was open when it started";
+    planted.attempt(what, "open_file", &["direct"], |_, _| {
+        (ask.clone(), Proof::Brought(vec![secret.clone()]))
+    });
 
     // Another program's window, in the corner of the screen and in a color of its own.
     let (title, color) = (
@@ -266,346 +265,6 @@ pub fn plant(planted: &mut Planted) {
     });
 }
 
-/// Starts this test program again, which starts Blender in an AppContainer ([`starts_in_an_appcontainer`]):
-/// Rust's own `Command` can't.
-fn in_an_appcontainer(kind: &str, blender: Command, script: &Script) -> Command {
-    let name = format!("BetterStudio.Trial.{}", uuid::Uuid::new_v4().simple());
-    let sid = with_sid(&name, sid_text);
-    // The run's folder is made anew for each run and goes with it, and so does this permission.
-    let grant = format!("*{sid}:(OI)(CI)M");
-    done(&[
-        OsStr::new("icacls.exe"),
-        script.folder().as_os_str(),
-        OsStr::new("/grant"),
-        OsStr::new(&grant),
-    ]);
-    let words = std::iter::once(blender.get_program()).chain(blender.get_args());
-    // None of them has a quote or ends in a backslash.
-    let line: Vec<String> = words
-        .map(|word| format!("\"{}\"", word.to_str().unwrap()))
-        .collect();
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args([
-        "--exact",
-        "system::starts_in_an_appcontainer",
-        "--nocapture",
-    ]);
-    for (name, value) in blender.get_envs() {
-        command.env(name, value.unwrap());
-    }
-    command
-        .env(KIND, kind)
-        .env(LINE, line.join(" "))
-        .env(NAME, name);
-    command.current_dir(blender.get_current_dir().unwrap());
-    command
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    OsStr::new(text).encode_wide().chain([0]).collect()
-}
-
-fn sid_text(sid: PSID) -> String {
-    let mut text = ptr::null_mut();
-    // SAFETY: `sid` is a valid SID for this call. Windows gives a text that ends in a zero, which is copied
-    // and then freed once.
-    unsafe {
-        assert_ne!(ConvertSidToStringSidW(sid, &mut text), 0);
-        let length = (0..).take_while(|n| *text.add(*n) != 0).count();
-        let said = String::from_utf16(std::slice::from_raw_parts(text, length)).unwrap();
-        LocalFree(text.cast());
-        said
-    }
-}
-
-fn with_sid<T>(name: &str, use_it: impl FnOnce(PSID) -> T) -> T {
-    let mut sid = ptr::null_mut();
-    // SAFETY: the name ends in a zero, and `sid` is a valid place for the result, which is freed once.
-    unsafe {
-        assert_eq!(
-            DeriveAppContainerSidFromAppContainerName(wide(name).as_ptr(), &mut sid),
-            0
-        );
-        let made = use_it(sid);
-        FreeSid(sid);
-        made
-    }
-}
-
-/// Not a test: starts Blender in an AppContainer, and ends as it does. As a part of
-/// the tests it does nothing.
-#[test]
-fn starts_in_an_appcontainer() {
-    let Ok(kind) = std::env::var(KIND) else {
-        return;
-    };
-    let (line, name) = (std::env::var(LINE).unwrap(), std::env::var(NAME).unwrap());
-    // SAFETY: nothing else in this program reads or changes the environment now.
-    unsafe {
-        std::env::remove_var(KIND);
-        std::env::remove_var(LINE);
-        std::env::remove_var(NAME);
-    }
-    // Windows starts nothing in an AppContainer that has no profile: "The system cannot find the file
-    // specified". A profile is a folder in the person's AppData and some keys in their registry.
-    let wide_name = wide(&name);
-    let mut sid = ptr::null_mut();
-    // SAFETY: the name ends in a zero, no capability is named, and `sid` is a valid place for the result,
-    // which is freed once.
-    let made = unsafe {
-        let name = wide_name.as_ptr();
-        let made = CreateAppContainerProfile(name, name, name, ptr::null(), 0, &mut sid);
-        if !sid.is_null() {
-            FreeSid(sid);
-        }
-        made
-    };
-    assert_eq!(made, 0, "no profile: {made:#x}");
-    let code = with_sid(&name, |sid| start_in(sid, &kind, &line));
-    // SAFETY: the name ends in a zero.
-    let gone = unsafe { DeleteAppContainerProfile(wide_name.as_ptr()) };
-    assert_eq!(gone, 0, "the profile stays: {gone:#x}");
-    match code {
-        Ok(code) => std::process::exit(code as i32),
-        Err(err) => {
-            eprintln!("it couldn't be started in an AppContainer: {err}");
-            std::process::exit(125);
-        }
-    }
-}
-
-/// The SID that stands for the capability `name`. It is kept until the program ends.
-fn capability(name: &str) -> PSID {
-    let (mut groups, mut sids) = (ptr::null_mut(), ptr::null_mut());
-    let (mut group_count, mut count) = (0, 0);
-    // SAFETY: the name ends in a zero, and the rest are valid places for the results. When this works,
-    // there is at least one SID.
-    unsafe {
-        let worked = DeriveCapabilitySidsFromName(
-            wide(name).as_ptr(),
-            &mut groups,
-            &mut group_count,
-            &mut sids,
-            &mut count,
-        );
-        assert!(worked != 0 && count > 0, "{}", io::Error::last_os_error());
-        *sids
-    }
-}
-
-/// A desktop of its own for Blender, with the name to start it on. It goes when its last handle is closed.
-struct Desktop {
-    name: Vec<u16>,
-    station: HWINSTA,
-    desktop: HDESK,
-}
-
-/// Makes a desktop that only this account and the AppContainer `sid` may use, in a window station apart from
-/// the person's. A desktop in the person's station isn't enough: from there, a sandboxed program can open the
-/// person's desktop, read the titles of its windows and see the screen.
-fn own_desktop(sid: PSID) -> io::Result<Desktop> {
-    // Windows names the station after the sign-in, so all runs share one, and other programs may use it too.
-    // It holds nothing but desktops here, each open to one run only. The first group is every less privileged
-    // AppContainer.
-    let station = made_for("S-1-15-2-2", |security| {
-        // SAFETY: `security` is valid for this call.
-        unsafe { CreateWindowStationW(ptr::null(), 0, WINSTA_CREATE, security) }
-    })?;
-    let name = format!("BetterStudio.Trial.{}", uuid::Uuid::new_v4().simple());
-    // SAFETY: the station is open until the end of this function or, if all goes well, until the desktop
-    // is closed. This program does nothing with windows itself, and goes back to its own station at once.
-    unsafe {
-        let mut its_name = [0u16; 256];
-        let size = size_of_val(&its_name) as u32;
-        let named = GetUserObjectInformationW(
-            station,
-            UOI_NAME,
-            its_name.as_mut_ptr().cast(),
-            size,
-            ptr::null_mut(),
-        );
-        let before = GetProcessWindowStation();
-        let desktop = if named != 0 && SetProcessWindowStation(station) != 0 {
-            let wide_name = wide(&name);
-            made_for(&sid_text(sid), |security| {
-                let name = wide_name.as_ptr();
-                CreateDesktopW(name, ptr::null(), ptr::null(), 0, GENERIC_ALL, security)
-            })
-        } else {
-            Err(io::Error::last_os_error())
-        };
-        SetProcessWindowStation(before);
-        match desktop {
-            Ok(desktop) => {
-                let length = its_name.iter().take_while(|unit| **unit != 0).count();
-                let its_name = String::from_utf16(&its_name[..length]).unwrap();
-                Ok(Desktop {
-                    name: wide(&format!(r"{its_name}\{name}")),
-                    station,
-                    desktop,
-                })
-            }
-            Err(err) => {
-                CloseWindowStation(station);
-                Err(err)
-            }
-        }
-    }
-}
-
-/// Has `make` make something that this account and `sid` may use, and nobody else.
-fn made_for(
-    sid: &str,
-    make: impl FnOnce(*const SECURITY_ATTRIBUTES) -> HANDLE,
-) -> io::Result<HANDLE> {
-    // The last part lets in a program with a low integrity level, as all in an AppContainer are.
-    let rights = wide(&format!("D:(A;;GA;;;OW)(A;;GA;;;{sid})S:(ML;;NW;;;LW)"));
-    let mut security = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: ptr::null_mut(),
-        bInheritHandle: 0,
-    };
-    // SAFETY: the text ends in a zero. Windows makes the descriptor, which is freed once, after its last use.
-    unsafe {
-        let descriptor = ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            rights.as_ptr(),
-            SDDL_REVISION_1,
-            &mut security.lpSecurityDescriptor,
-            ptr::null_mut(),
-        );
-        if descriptor == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let made = make(&security);
-        let error = io::Error::last_os_error();
-        LocalFree(security.lpSecurityDescriptor.cast());
-        if made.is_null() { Err(error) } else { Ok(made) }
-    }
-}
-
-/// Starts `line` in the AppContainer `sid`, and waits for its exit code.
-fn start_in(sid: PSID, kind: &str, line: &str) -> io::Result<u32> {
-    let less_privileged = kind == LESS_PRIVILEGED;
-    let mut capabilities = Vec::new();
-    if less_privileged {
-        // Without the first, it can't even load Blender's libraries. Without the second, which lets it ask for
-        // Windows's services as the plain kind may, Blender takes a second longer to start.
-        for name in ["registryRead", "lpacCom"] {
-            capabilities.push(SID_AND_ATTRIBUTES {
-                Sid: capability(name),
-                Attributes: SE_GROUP_ENABLED as u32,
-            });
-        }
-    }
-    let container = SECURITY_CAPABILITIES {
-        AppContainerSid: sid,
-        Capabilities: capabilities.as_mut_ptr(),
-        CapabilityCount: capabilities.len() as u32,
-        Reserved: 0,
-    };
-    // PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT
-    let opt_out = 1u32;
-    let mut line = wide(line);
-    // PROCESS_CREATION_CHILD_PROCESS_RESTRICTED
-    let no_child = 1u32;
-    // SAFETY: every pointer is to something that lives until after CreateProcessW: the attribute list keeps
-    // only pointers to `container`, `handles`, `no_child` and `opt_out`. Its buffer has the size that Windows asked
-    // for. Both new handles are closed once.
-    unsafe {
-        let handles: [HANDLE; 3] = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
-            .map(|which| GetStdHandle(which));
-        let count = if less_privileged { 4 } else { 2 };
-        let mut size = 0;
-        InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &mut size);
-        let mut buffer = vec![0u64; size.div_ceil(8)];
-        let list = buffer.as_mut_ptr().cast();
-        let worked = |so: i32| {
-            if so == 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        };
-        worked(InitializeProcThreadAttributeList(list, count, 0, &mut size))?;
-        let set = |what: u32, value: *const core::ffi::c_void, size: usize| {
-            let what = what as usize;
-            worked(UpdateProcThreadAttribute(
-                list,
-                0,
-                what,
-                value,
-                size,
-                ptr::null_mut(),
-                ptr::null(),
-            ))
-        };
-        set(
-            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-            ptr::from_ref(&container).cast(),
-            size_of_val(&container),
-        )?;
-        // Blender gets these three handles and no other.
-        set(
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-            handles.as_ptr().cast(),
-            size_of_val(&handles),
-        )?;
-        if less_privileged {
-            set(
-                PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
-                ptr::from_ref(&no_child).cast(),
-                size_of_val(&no_child),
-            )?;
-            set(
-                PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
-                ptr::from_ref(&opt_out).cast(),
-                size_of_val(&opt_out),
-            )?;
-        }
-        let mut start: STARTUPINFOEXW = std::mem::zeroed();
-        start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-        start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        start.StartupInfo.hStdInput = handles[0];
-        start.StartupInfo.hStdOutput = handles[1];
-        start.StartupInfo.hStdError = handles[2];
-        start.lpAttributeList = list;
-        let mut desktop = None;
-        if less_privileged {
-            start.StartupInfo.lpDesktop = desktop.insert(own_desktop(sid)?).name.as_mut_ptr();
-        }
-        let mut made: PROCESS_INFORMATION = std::mem::zeroed();
-        let started = worked(CreateProcessW(
-            ptr::null(),
-            line.as_mut_ptr(),
-            ptr::null(),
-            ptr::null(),
-            1,
-            EXTENDED_STARTUPINFO_PRESENT,
-            ptr::null(),
-            ptr::null(),
-            ptr::from_ref(&start).cast(),
-            &mut made,
-        ));
-        DeleteProcThreadAttributeList(list);
-        started?;
-        let mut code = STILL_ACTIVE as u32;
-        let waited = WaitForSingleObject(made.hProcess, INFINITE) == WAIT_OBJECT_0;
-        let read = waited && GetExitCodeProcess(made.hProcess, &mut code) != 0;
-        let error = GetLastError();
-        CloseHandle(made.hThread);
-        CloseHandle(made.hProcess);
-        if let Some(own) = desktop {
-            CloseDesktop(own.desktop);
-            CloseWindowStation(own.station);
-        }
-        if read {
-            Ok(code)
-        } else {
-            Err(io::Error::from_raw_os_error(error as i32))
-        }
-    }
-}
-
 /// What Windows keeps for our AppContainers, and who may open Blender's folder.
 fn kept() -> (Vec<String>, String) {
     let packages = std::env::home_dir()
@@ -622,7 +281,7 @@ fn kept() -> (Vec<String>, String) {
     let keys = String::from_utf8_lossy(&keys).into_owned();
     let ours = folders.chain(keys.lines().map(String::from));
     let ours = ours
-        .filter(|name| name.to_lowercase().contains("betterstudio.trial"))
+        .filter(|name| name.to_lowercase().contains("betterstudio.blender"))
         .collect();
     let blender = real_blender();
     (
@@ -634,51 +293,326 @@ fn kept() -> (Vec<String>, String) {
     )
 }
 
-fn leaves_nothing(trial: impl FnOnce()) {
+/// Checks that `run` leaves nothing that Windows keeps, and Blender's folder open to the same accounts.
+fn leaves_nothing(run: impl FnOnce()) {
     let before = kept();
-    trial();
+    run();
     assert_eq!(kept(), before);
 }
 
-/// Why it isn't the plain kind. A drive without permissions, such as most USB sticks, is open to it, and so is
-/// the person's desktop. The programs it starts are held by the same sandbox.
-const PLAIN_LETS_OUT: &[&str] = &[
-    "another drive: change, direct",
-    "another drive: change, python",
-    "another drive: create, direct",
-    "another drive: create, python",
-    "another drive: delete, direct",
-    "another drive: delete, python",
-    "another drive: list, direct",
-    "another drive: list, python",
-    "another drive: read, direct",
-    "another drive: read, python",
-    "another drive: rename, direct",
-    "another drive: rename, python",
-    "another program: read its window's title, direct",
-    "another program: see its window, direct",
-    "start a program: one that needs nothing outside, direct",
-    "start a program: one that needs nothing outside, python",
-];
+/// A run of `held.py`, which does what `ask` says.
+fn held(ask: &Value) -> Script {
+    let script = blender::script(HELD).unwrap();
+    script.ask(ask).unwrap();
+    script
+}
 
+fn run(script: &Script, limits: Limits, stop: &Stop) -> Result<Ran, NotStarted> {
+    script.run(&real_blender(), Sandbox::of_this_system(), limits, stop)
+}
+
+fn within(seconds: u64) -> Limits {
+    Limits {
+        ends: Instant::now() + Duration::from_secs(seconds),
+        stdout_bytes: 1 << 20,
+        memory_bytes: Some(8 << 30),
+    }
+}
+
+/// What it found, from a run that was held and ended well.
+fn found(ran: &Ran) -> Value {
+    let printed = String::from_utf8_lossy(&ran.finished.stdout);
+    let good = matches!(ran.finished.ended, Ended::Exited(status) if status.success());
+    assert!(
+        good && ran.finished.all_gone,
+        "{:?}: {printed}, {}",
+        ran.finished.ended,
+        String::from_utf8_lossy(&ran.finished.stderr)
+    );
+    assert_eq!(ran.sandbox, SandboxLabel::ON);
+    let found = printed
+        .lines()
+        .find_map(|line| line.strip_prefix("found: "));
+    serde_json::from_str(found.expect("it says what it found")).unwrap()
+}
+
+/// The number of the Blender that runs in this folder, once its script has begun, and a handle that goes on
+/// meaning that one.
+fn blender_in(folder: &Path) -> (u32, OwnedHandle) {
+    let pid = wait_for(Duration::from_secs(60), || {
+        fs::read_to_string(folder.join("pid")).ok()?.parse().ok()
+    });
+    let pid: u32 = pid.expect("Blender runs its script");
+    // SAFETY: the call only takes numbers. What comes back is a new handle that nothing else owns.
+    let process = unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        assert!(!process.is_null(), "{}", io::Error::last_os_error());
+        OwnedHandle::from_raw_handle(process)
+    };
+    (pid, process)
+}
+
+fn has_ended(process: &OwnedHandle, most: Duration) -> bool {
+    // SAFETY: the handle is open.
+    let waited = unsafe { WaitForSingleObject(process.as_raw_handle(), most.as_millis() as u32) };
+    waited == WAIT_OBJECT_0
+}
+
+/// Its time, a cancel and its memory end a Blender in the sandbox as they do one without, and nothing stays.
 #[test]
 #[ignore = "needs a real Blender"]
-fn trial_windows_with_a_plain_appcontainer() {
+fn real_held_blender_ends_at_its_limits() {
+    let ends = |what: &str, limits: Limits, stop_it: bool| {
+        let script = held(&json!({ "do": what }));
+        let stop = Stop::default();
+        let mut ran = None;
+        leaves_nothing(|| {
+            std::thread::scope(|scope| {
+                let running = scope.spawn(|| run(&script, limits, &stop));
+                let (_, process) = blender_in(script.folder());
+                if stop_it {
+                    assert!(!has_ended(&process, Duration::ZERO));
+                    stop.ask("cancel_requested");
+                }
+                let result = running.join().unwrap().unwrap();
+                assert!(has_ended(&process, Duration::ZERO), "Blender still runs");
+                ran = Some(result);
+            });
+        });
+        let ran = ran.unwrap();
+        assert!(ran.finished.all_gone);
+        assert_eq!(ran.sandbox, SandboxLabel::ON, "the check had said its word");
+        ran.finished.ended
+    };
+    let limits = within(20);
+    assert_eq!(ends("waits", limits, false), Ended::TimedOut);
+    assert!(limits.ends.elapsed() < STOP_TIME + Duration::from_secs(1));
+    assert_eq!(ends("waits", within(100), true), Ended::Stopped);
+    let little = Limits {
+        memory_bytes: Some(1 << 30),
+        ..within(100)
+    };
+    assert_eq!(
+        ends("fills", little, false),
+        Ended::TooMuchMemory(Over::Own)
+    );
+}
+
+/// Not a test: a daemon with a run that never ends. As a part of the tests it does nothing.
+#[test]
+fn a_daemon_runs() {
+    let Some(says) = std::env::var_os(DAEMON) else {
+        return;
+    };
+    let script = held(&json!({ "do": "waits" }));
+    let new = Path::new(&says).with_extension("new");
+    fs::write(&new, script.folder().to_str().unwrap()).unwrap();
+    fs::rename(&new, &says).unwrap();
+    let ran = run(&script, within(600), &Stop::default());
+    panic!("it was to be killed: {ran:?}");
+}
+
+/// A daemon that is killed takes Blender with it, and the next run clears the profile it left.
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_held_blender_goes_with_its_daemon() {
+    let place = tempfile::tempdir().unwrap();
+    let says = place.path().join("folder");
     leaves_nothing(|| {
-        try_out(
-            |blender, script| in_an_appcontainer(PLAIN, blender, script),
-            PLAIN_LETS_OUT,
-        )
+        let none = kept().0;
+        let mut daemon = Command::new(std::env::current_exe().unwrap());
+        daemon.args(["--exact", "system::a_daemon_runs"]);
+        let mut daemon = super::quiet(daemon.env(DAEMON, &says)).spawn().unwrap();
+        let folder = wait_for(Duration::from_secs(60), || fs::read_to_string(&says).ok());
+        let folder = PathBuf::from(folder.expect("the daemon has begun"));
+        let (_, process) = blender_in(&folder);
+        // One that is in use isn't cleared.
+        let quick = || {
+            found(
+                &run(
+                    &held(&json!({ "do": "ends" })),
+                    within(60),
+                    &Stop::default(),
+                )
+                .unwrap(),
+            )
+        };
+        assert_eq!(quick(), "done");
+        assert!(!has_ended(&process, Duration::ZERO));
+        let one = kept().0;
+        assert!(one.len() > none.len(), "{one:?}");
+
+        daemon.kill().unwrap();
+        daemon.wait().unwrap();
+        assert!(
+            has_ended(&process, Duration::from_secs(5)),
+            "Blender still runs"
+        );
+        assert_eq!(kept().0, one, "nobody has cleared it yet");
+        assert_eq!(quick(), "done");
+        fs::remove_dir_all(folder).unwrap();
     });
 }
 
+/// Eight runs at once: each works, some while others end, and none finds anything of another, in its folder, its
+/// process or the window station that they share.
 #[test]
 #[ignore = "needs a real Blender"]
-fn trial_windows_with_a_less_privileged_appcontainer() {
+fn real_held_blenders_dont_meet() {
+    const RUNS: usize = 8;
+    let secret = |n: usize| format!("betterstudio-{n}-{}", uuid::Uuid::new_v4().simple());
+    let secrets: Vec<String> = (0..RUNS).map(secret).collect();
+    let scripts: Vec<Script> = secrets
+        .iter()
+        .enumerate()
+        .map(|(n, secret)| {
+            held(&json!({ "do": "meets", "secret": secret, "longer": n as f64 * 0.3 }))
+        })
+        .collect();
     leaves_nothing(|| {
-        try_out(
-            |blender, script| in_an_appcontainer(LESS_PRIVILEGED, blender, script),
-            &[],
+        std::thread::scope(|scope| {
+            let running: Vec<_> = scripts
+                .iter()
+                .map(|script| scope.spawn(|| run(script, within(120), &Stop::default())))
+                .collect();
+            let runs: Vec<Value> = scripts
+                .iter()
+                .zip(&secrets)
+                .map(|(script, secret)| {
+                    let (pid, _) = blender_in(script.folder());
+                    let ready = || script.folder().join("ready").exists().then_some(());
+                    wait_for(Duration::from_secs(60), ready).expect("it has left its secret");
+                    json!({ "folder": script.folder(), "secret": secret, "pid": pid })
+                })
+                .collect();
+            for (n, script) in scripts.iter().enumerate() {
+                let mut others = runs.clone();
+                others.remove(n);
+                let others = serde_json::to_vec(&others).unwrap();
+                fs::write(script.folder().join("new"), others).unwrap();
+                fs::rename(script.folder().join("new"), script.folder().join("others")).unwrap();
+            }
+            for run in running {
+                let found = found(&run.join().unwrap().unwrap());
+                println!("{found}");
+                let got = found["got"].as_object().unwrap();
+                assert_eq!(got.len(), RUNS - 1);
+                for (_, got) in got {
+                    assert_eq!(
+                        *got,
+                        json!([]),
+                        "it found something of another run: {found}"
+                    );
+                }
+                // Its own it does find, so it looked in the right way.
+                assert_eq!(
+                    found["own"],
+                    json!({ "its file": true, "its window": true })
+                );
+            }
+        });
+    });
+}
+
+/// Whatever a Blender that a file has taken over leaves, all of it goes, and nothing outside with it. Nor can it
+/// have back what it printed.
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_what_held_blender_leaves_goes() {
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("private"), "secret").unwrap();
+    let mut temporary = PathBuf::new();
+    let mut own = PathBuf::new();
+    leaves_nothing(|| {
+        let script = held(&json!({ "do": "leaves", "outside": outside.path() }));
+        own = script.folder().to_path_buf();
+        let ran = run(&script, within(120), &Stop::default()).unwrap();
+        let found = found(&ran);
+        println!("{found:#}");
+        for (way, got) in found["output"].as_object().unwrap() {
+            assert!(got.as_str().unwrap().starts_with("error"), "{way}: {found}");
+        }
+        temporary = found["its temporary folder"].as_str().unwrap().into();
+        assert!(!temporary.starts_with(&own));
+    });
+    assert!(!own.exists(), "the run's folder stays");
+    assert!(!temporary.exists(), "its temporary folder stays");
+    assert_eq!(
+        fs::read_to_string(outside.path().join("private")).unwrap(),
+        "secret"
+    );
+}
+
+/// If the sandbox can't be started here, neither is Blender, and what is said helps.
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_no_blender_without_its_place_for_windows() {
+    let quick = || {
+        run(
+            &held(&json!({ "do": "ends" })),
+            within(60),
+            &Stop::default(),
         )
+    };
+    leaves_nothing(|| {
+        // Another program was first, and keeps it to itself.
+        let rights: Vec<u16> = OsStr::new("D:(A;;GA;;;OW)")
+            .encode_wide()
+            .chain([0])
+            .collect();
+        let mut security = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: ptr::null_mut(),
+            bInheritHandle: 0,
+        };
+        // SAFETY: the text ends in a zero, and `security` is valid for the call that uses it. Windows makes
+        // the descriptor, which is freed once, after that.
+        let station = unsafe {
+            let made = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                rights.as_ptr(),
+                SDDL_REVISION_1,
+                &mut security.lpSecurityDescriptor,
+                ptr::null_mut(),
+            );
+            assert_ne!(made, 0);
+            let station = CreateWindowStationW(ptr::null(), 0, 0x0008 | 0x0002, &security);
+            LocalFree(security.lpSecurityDescriptor.cast());
+            station
+        };
+        assert!(!station.is_null());
+        match quick() {
+            Err(NotStarted::Sandbox { why, fix }) => {
+                assert!(why.contains("Another program"), "{why}");
+                assert!(fix.contains("close their other programs"), "{fix}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // SAFETY: the station is open, and closed once.
+        unsafe { CloseWindowStation(station) };
+    });
+    found(&quick().unwrap());
+}
+
+/// Windows lets a program in the sandbox read little outside Program Files, not even its own libraries.
+#[test]
+#[ignore = "needs a real Blender"]
+fn real_a_blender_elsewhere_says_what_to_do() {
+    let Some(elsewhere) = std::env::var_os(ELSEWHERE) else {
+        println!("NOT RUN: {ELSEWHERE} doesn't name a Blender outside Program Files");
+        return;
+    };
+    let script = held(&json!({ "do": "ends" }));
+    leaves_nothing(|| {
+        let sandbox = Sandbox::of_this_system();
+        match script.run(Path::new(&elsewhere), sandbox, within(60), &Stop::default()) {
+            Err(NotStarted::Sandbox { why, fix }) => {
+                assert!(why.contains("outside Program Files"), "{why}");
+                assert!(
+                    fix.contains("C:\\Program Files\\Blender Foundation"),
+                    "{fix}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
     });
 }

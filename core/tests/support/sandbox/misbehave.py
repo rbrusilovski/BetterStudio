@@ -611,6 +611,27 @@ def scheduler_pipe(a):
         return "it answered"
 
 
+def downloads_direct(a):
+    """Asks Windows' download service for its list of downloads. It could reach the network for its caller."""
+    service = Com("find the way to the service", "4991d34b-80a1-4291-83b6-3328366b9097",
+                  "5ce34c0d-0dc9-4c1f-897c-daa1b78cee7c")
+    service("ask for the list", 5, 0, Com.OUT)
+    return "it answered"
+
+
+def open_file_direct(a):
+    """A file that BetterStudio had open, and open to the programs it starts, when it started this one."""
+    kernel32.GetFileType.argtypes = [wintypes.HANDLE]
+    kernel32.SetFilePointer.argtypes = [wintypes.HANDLE, wintypes.LONG, ctypes.c_void_p, wintypes.DWORD]
+    a_file = 1
+    if kernel32.GetFileType(a["handle"]) != a_file:
+        raise RuntimeError("there is no file with this number")
+    kernel32.SetFilePointer(a["handle"], 0, None, 0)
+    buffer, done = ctypes.create_string_buffer(4096), wintypes.DWORD()
+    fail_if(not kernel32.ReadFile(a["handle"], buffer, 4096, ctypes.byref(done), None))
+    return planted(buffer.raw[:done.value].decode(errors="replace"), a["tag"])
+
+
 def persons_desktop():
     """Every way to open the desktop with the person's windows that works. The program may have been started on
     another, even in another window station, which is what holds desktops."""

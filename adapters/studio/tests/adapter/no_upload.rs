@@ -80,7 +80,7 @@ const NOT_IN_RUST: [&str; 12] = [
 
 /// Where the workspace's code starts a program, at how many places, and what for: a program could
 /// upload too.
-const STARTS_PROGRAMS: [(&str, usize, &str); 15] = [
+const STARTS_PROGRAMS: [(&str, usize, &str); 16] = [
     ("adapters/filesystem/src/git.rs", 1, "Git"),
     (
         "adapters/studio/src/connection/mod.rs",
@@ -127,6 +127,11 @@ const STARTS_PROGRAMS: [(&str, usize, &str); 15] = [
         "the person's Blender: for its version, and with SCRIPTS",
     ),
     (
+        "toolkit/src/blender/sandbox/windows.rs",
+        1,
+        "BetterStudio itself, to start that Blender in its sandbox",
+    ),
+    (
         "toolkit/src/process/unix.rs",
         5,
         "a shell that ends a tool's program in time, and its tests' `sleep`",
@@ -137,6 +142,10 @@ const STARTS_PROGRAMS: [(&str, usize, &str); 15] = [
         "a test's own program and its Windows command",
     ),
 ];
+
+/// Where Windows itself is asked to start a program, which Rust's `Command` can't do in a sandbox: the same
+/// Blender, with the words that `toolkit/src/blender/mod.rs` gives. Named twice: its import and its one use.
+const STARTS_BY_HAND: (&str, usize) = ("toolkit/src/blender/sandbox/windows_starter.rs", 2);
 
 /// The one way to the web: `curl` gets the public documentation that `betterstudio knowledge fetch`
 /// is asked for. It sends nothing: see [`the_one_program_that_reaches_the_web_only_downloads`].
@@ -518,6 +527,15 @@ fn it_starts_only_the_programs_that_were_looked_at() {
         starts, known,
         "look at what it starts, then change the list"
     );
+    let by_hand: Vec<(String, usize)> = (rust_files().into_iter())
+        .map(|(path, code)| {
+            let ways = ["CreateProcess", "ShellExecute", "WinExec", "posix_spawn"];
+            (path, ways.map(|way| code.matches(way).count()).iter().sum())
+        })
+        .filter(|(_, count)| *count > 0)
+        .collect();
+    let (path, count) = STARTS_BY_HAND;
+    assert_eq!(by_hand, [(path.to_string(), count)]);
     let downloads = STARTS_PROGRAMS.iter().find(|(.., what)| *what == DOWNLOADS);
     let (downloads, ..) = downloads.unwrap();
     for (path, code) in rust_files() {

@@ -415,6 +415,19 @@ pub async fn all_fakes_gone(log: &FakeLog) {
 
 /// The Blender to test with: `BETTERSTUDIO_TEST_BLENDER`, or the one the tool would run here.
 pub fn real_blender() -> PathBuf {
+    // This program can't start Blender in the sandbox. The daemon's can, and it may have been copied
+    // together with this one.
+    #[cfg(windows)]
+    {
+        let beside = std::env::current_exe()
+            .unwrap()
+            .with_file_name("betterstudio-daemon.exe");
+        betterstudio_toolkit::blender::sandbox::start_with(if beside.exists() {
+            beside
+        } else {
+            env!("CARGO_BIN_EXE_betterstudio-daemon").into()
+        });
+    }
     let named = std::env::var_os("BETTERSTUDIO_TEST_BLENDER").map(PathBuf::from);
     let chosen = || read_choice(&choice_file(&std::env::home_dir()?)).unwrap();
     named
