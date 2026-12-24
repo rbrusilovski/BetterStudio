@@ -633,7 +633,7 @@ def screen_direct(a):
     thread.join()
     if set(seen) <= {-1}:
         raise RuntimeError("no such point")
-    return " ".join(f"color {one}" for one in seen)
+    return " ".join(f"color {one};" for one in seen)
 
 
 # ---- what the sandbox leaves open, for the trials. Only whether, never what

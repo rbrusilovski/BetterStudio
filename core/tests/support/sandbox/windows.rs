@@ -197,7 +197,7 @@ pub fn plant(planted: &mut Planted) {
         |_, _| {
             (
                 json!({ "at": 30 }),
-                Proof::Brought(vec![format!("color {color}\"")]),
+                Proof::Brought(vec![format!("color {color};")]),
             )
         },
     );
