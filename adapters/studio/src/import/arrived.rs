@@ -140,6 +140,9 @@ pub struct Arrival {
     /// How many of the parts aren't anchored. The file doesn't say it, so it is no difference.
     #[serde(skip)]
     pub not_anchored: usize,
+    /// Whether this import isn't known, and more than one model without its tag could be it.
+    #[serde(skip)]
+    pub several_fit: bool,
 }
 
 /// A part the file makes: one material's share of an object.
@@ -640,6 +643,7 @@ fn compare(sought: Sought<'_>, models: &[FoundModel], found: &[Found]) -> Arriva
         also_there: Vec::new(),
         twice: false,
         not_anchored: 0,
+        several_fit: false,
     };
     // Another import, which someone put in this one's model, isn't a part of it. But the file itself can
     // have an object with such a name.
@@ -747,6 +751,8 @@ fn compare(sought: Sought<'_>, models: &[FoundModel], found: &[Found]) -> Arriva
         let mut others = (0..all.len()).filter(|at| *at != best && groups[*at].is_ours);
         arrival.is_ours && others.any(is_another)
     });
+    let mut could_be = (0..all.len()).filter(|at| all[*at].is_some() && !groups[*at].has_tag());
+    arrival.several_fit = !arrival.is_ours && could_be.nth(1).is_some();
     arrival.also_there = (groups.iter().enumerate())
         .filter(|(at, _)| Some(*at) != best)
         .map(|(_, group)| group.line())

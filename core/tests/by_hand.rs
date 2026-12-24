@@ -226,6 +226,10 @@ fn with_a_yes_it_gives_the_steps_waits_and_goes_on_from_there() {
         "File menu",
         "Clear queue",
         "Never press Start Import",
+        "Open them all",
+        "do check 1 under",
+        "do check 2 in",
+        "your own terminal showed",
         import_this.rsplit(['/', '\\']).next().unwrap(),
         &sha256[..12],
         "press Import, once",
@@ -368,6 +372,19 @@ fn an_import_that_kept_studios_own_name_is_asked_about() {
         "{summary}"
     );
     assert!(summary.contains("must not do it again"), "{summary}");
+    assert!(!summary.contains("More than one model"), "{summary}");
+    // So was another one that looks like it.
+    s.studio.person::<()>(&import(
+        "Scene",
+        &pieces(&model("multi_material_prop"), 200),
+    ));
+    let both = s.answer();
+    assert_eq!(both["result"], "cant_tell", "{both:#}");
+    let summary = both["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("More than one model there fits"),
+        "{summary}"
+    );
     s.studio
         .person::<()>(&format!("workspace.Scene.Name = '{name}'"));
     assert_eq!(s.answer()["result"], "arrived");
@@ -456,9 +473,12 @@ fn what_was_in_its_model_for_a_while_is_never_taken_for_it() {
 #[test]
 fn another_import_with_the_same_asset_ids_is_never_taken_for_it() {
     let whole = pieces(&model("multi_material_prop"), 100);
-    let blue = "blue-bs62fb72a5";
-    // By itself, or in a model that has no tag.
-    for grouped in [false, true] {
+    // By itself, or in a model that has no tag. Or with no tag at all.
+    for (blue, grouped) in [
+        ("blue-bs62fb72a5", false),
+        ("blue-bs62fb72a5", true),
+        ("Scene", false),
+    ] {
         let s = Setup::new();
         s.say_yes();
         s.answer();
@@ -482,6 +502,11 @@ fn another_import_with_the_same_asset_ids_is_never_taken_for_it() {
         let answer = s.answer();
         assert_eq!(answer["result"], "not_this_file", "{answer:#}");
         assert_eq!(answer["found"]["path"], path.as_str());
+        if blue == "Scene" {
+            // Once the one with the name is gone, nothing tells this one from it, renamed. The document
+            // says so.
+            continue;
+        }
         s.studio
             .person::<()>(&format!("workspace['{name}']:Destroy()"));
         let answer = s.answer();

@@ -294,10 +294,14 @@ Install this version first, from the repo root, or an older one answers:
    Import" in the panel "Import Queue". Compare each step and setting with what Studio shows. Write down
    every name that is different, and every setting that isn't in the list. Expect these to start
    otherwise: Name is `Scene`, Upload to Roblox is on, and Anchored is off. "Import as Package" goes away
-   once Upload to Roblox is off. Can you replace the name as the step says, by hand? And can you read
-   "File Path" in the panel while the import window is open?
+   once Upload to Roblox is off. Write down too:
+   - Can you replace the name as the step says, by hand?
+   - Can you read "File Path" in the panel while the import window is open?
+   - What clears the panel? The steps guess that it is the broom icon.
+   - Which name does Studio fill in for a file whose scene has another name? Any `.glb` exported from a
+     Blender scene that isn't named `Scene` will do. Only open it, close the window and clear the panel.
 9. With the window still open, run the tool again. It must say `nothing_arrived`: a preview is no import.
-   Keep the answer. Then close the import window, and choose "Clear queue" in the panel: closing the
+   Keep the answer. Then close the import window, and clear the panel as the steps say: closing the
    window leaves the file there. Nothing was uploaded.
 
 ### Part B: the real import
@@ -310,10 +314,11 @@ Only with Rik's yes for `multi_material_prop.glb`, from `fixtures/glb/`. It is a
    "Before you press Import" in `docs/upload-by-hand.md`. Then run the tool for the steps, without `--json`.
 2. Do the steps up to the one before "press Import". For the file, use the path that your own terminal
    showed after the number, and check that the steps name the same one. Then do check 2 of that document.
-   If something looks wrong, close the import window and clear the queue: nothing is uploaded yet.
+   If something looks wrong, close the import window and clear the panel: nothing is uploaded yet.
 3. Press Import once, wait until it is done, and run the tool again. It must say `arrived` and
    `done: true`, without a warning about Anchored. If it doesn't, don't import again: keep the answer, and
-   write down the model's name. Write down the address in `MeshId` of one of its parts too.
+   write down the model's name. Write down the address in `MeshId` of one of its parts too,
+   and whether the file is still in the panel "Import Queue". Don't press "Start Import" there.
 4. Look at the model. Is it right, and does it have its picture? Save the place, close it and open it
    again: is it still whole?
 

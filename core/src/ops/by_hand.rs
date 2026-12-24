@@ -495,9 +495,9 @@ impl Asked<'_> {
                 ByHandResult::Gone,
                 format!(
                     "This import was in the place, first seen at {}, but it can't be found there any \
-                     more. It was deleted, or the import was undone, or it was renamed and put in \
-                     another import's model. The meshes that had an asset ID are still on Roblox. \
-                     {AGAIN}",
+                     more. It was deleted, or the import was undone. The meshes that had an asset ID \
+                     are still on Roblox. Or it was renamed and put in another import's model: then \
+                     the person names it {name:?} again, and you run this again. {AGAIN}",
                     seen.at
                 ),
             ),
@@ -506,8 +506,8 @@ impl Asked<'_> {
                     true => "",
                     false => {
                         " What else is new there is in `also_there`. This import could be among it \
-                         only under another name and with something different from the file, so ask \
-                         about that too."
+                         under another name, such as the one that Studio fills in, if it isn't \
+                         finished yet or differs from the file. So ask about that too."
                     }
                 };
                 (
@@ -541,7 +541,7 @@ impl Asked<'_> {
             ),
             (ArrivedResult::CantTell(doubt), seen) => (
                 ByHandResult::CantTell,
-                self.not_known(doubt, &name, &place, seen.is_some()),
+                self.not_known(doubt, &name, &place, found.several_fit, seen.is_some()),
             ),
             (ArrivedResult::Arrived, _) => {
                 let loose = match found.not_anchored {
@@ -590,7 +590,21 @@ impl Asked<'_> {
     }
 
     /// What to ask when something could be this import, and isn't known to be.
-    fn not_known(&self, doubt: &Doubt, name: &str, place: &str, was_seen: bool) -> String {
+    fn not_known(
+        &self,
+        doubt: &Doubt,
+        name: &str,
+        place: &str,
+        several_fit: bool,
+        was_seen: bool,
+    ) -> String {
+        let several = match several_fit {
+            true => {
+                " More than one model there fits, and the others are in `also_there`. So the person has \
+                 to say which one it is, and the names alone may not tell."
+            }
+            false => "",
+        };
         let (why, if_it_is) = match doubt {
             Doubt::Inside(outer) => (
                 format!(
@@ -611,7 +625,7 @@ impl Asked<'_> {
                 format!(
                     "What is new in {place} fits this file, but isn't a model whose name ends as in \
                      {name:?}, so it may be another file that looks like it. Or the name in Studio's \
-                     import window wasn't replaced: Studio fills in one such as \"Scene\"."
+                     import window wasn't replaced: Studio fills in one such as \"Scene\".{several}"
                 ),
                 format!(
                     "If they are sure that they imported this file, they name the model {name:?} themselves"
