@@ -45,7 +45,7 @@ pub use computer::{Computer, Offer, ToolChoice};
 #[cfg(feature = "test-support")]
 pub use files::test_steps;
 pub use fit::INSTRUCTION_TOKENS;
-pub use index::{AGENTS_FILE, INDEX_TOKENS, Indexed};
+pub use index::{AGENTS_FILE, INDEX_TOKENS, INDEX_UNCONFIRMED, Indexed};
 pub use shelf::Shelf;
 #[cfg(feature = "test-support")]
 pub use shelf::TEST_SKILLS_ENV;

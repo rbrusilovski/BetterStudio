@@ -9,8 +9,11 @@
 //! nothing about this computer is in it, not even whether a skill can be used. A BetterStudio that
 //! can't make a line, because it is too old for that skill, leaves the block as it is.
 
+use std::fs;
+use std::io::{self, Read};
+
 use betterstudio_protocol::OperationError;
-use betterstudio_skill_package::{LOCK_FILE, LockFile, Origin, read_at_most, tokens};
+use betterstudio_skill_package::{LOCK_FILE, LockFile, Origin, SkillId, read_at_most, tokens};
 
 use crate::files;
 use crate::problem::{failed, missing, refused};
@@ -18,10 +21,15 @@ use crate::store::Store;
 
 /// The file the block is in, in the project's main folder.
 pub const AGENTS_FILE: &str = "AGENTS.md";
+/// The reason in `details` when `AGENTS.md` was written, or may have been, and what it says now isn't
+/// known.
+pub const INDEX_UNCONFIRMED: &str = "index_unconfirmed";
 /// The most tokens the block may have.
 pub const INDEX_TOKENS: usize = 1000;
 /// Far more than an agent would read.
 const MOST_BYTES: usize = 1024 * 1024;
+/// How far a file that is too big for that is looked through for a list.
+const MOST_SEARCHED: u64 = 64 * 1024 * 1024;
 
 /// Every marker starts so. After it comes `start` or `end`.
 const MARKER: &str = "<!-- betterstudio-skills:";
@@ -32,6 +40,7 @@ const VERSION: u32 = 1;
 const START_LINE: &str = "<!-- betterstudio-skills:start v1. Written by `betterstudio skills index \
                           --write`. Changes in here are lost. -->\n";
 const END_LINE: &str = "<!-- betterstudio-skills:end -->\n";
+/// Before the lines of the skills, and after them.
 const HEAD: &str = "## BetterStudio skills
 
 Tested instructions for one kind of job. When a job fits a line below, run `betterstudio skills use \
@@ -42,6 +51,10 @@ Tested instructions for one kind of job. When a job fits a line below, run `bett
 const FOOT: &str = "
 `betterstudio skills list` says more, and shows the skills this project could add.
 ";
+/// What there can be in place of a line for each skill, or after lines without `use_when`.
+const NONE_YET: &str = "This project has none yet.";
+const ONLY_IDS: &str = "`betterstudio skills list` says when to use each.";
+const ONLY_COUNT: [&str; 2] = ["There are ", ": `betterstudio skills list` names them."];
 
 /// What writing the block did to `AGENTS.md`, or in a dry run would.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,19 +90,24 @@ impl Store<'_> {
         let before = self.agents_file()?;
         let text = before.as_deref().unwrap_or_default();
         let after = match find(text)? {
-            Some(place) => replaced(text, &place, &inside),
+            Some(place) => replaced(text, &place, &inside)?,
             None => added(text, &format!("{START_LINE}{inside}{END_LINE}")),
         };
         self.put(before, after, false)
     }
 
-    /// Brings the block up to date after a change of the lock file, if the project has one. Every
-    /// error leaves `AGENTS.md` as it was, but for one with the reason `index_unconfirmed`.
+    /// Brings the block up to date with the lock file, if the project has one. Every error leaves
+    /// `AGENTS.md` as it was, but for one with the reason [`INDEX_UNCONFIRMED`].
     ///
     /// `planned` is the lock file that a dry run would have written. Then nothing is changed.
     pub fn refresh_index(&self, planned: Option<&[u8]>) -> Result<Option<Indexed>, OperationError> {
         let _turn = self.turn(planned.is_some())?;
-        let Some(before) = self.agents_file()? else {
+        let before = match self.agents_file() {
+            // A file that can't have the block needs no word about it.
+            Err(_) if !self.has_index() => return Ok(None),
+            before => before?,
+        };
+        let Some(before) = before else {
             return Ok(None);
         };
         let Some(place) = find(&before)? else {
@@ -101,8 +119,23 @@ impl Store<'_> {
             // As it is now: another change may have come after ours.
             None => self.lock()?.1,
         };
-        let after = replaced(&before, &place, &self.inside(&lock)?);
+        let after = replaced(&before, &place, &self.inside(&lock)?)?;
         self.put(Some(before), after, planned.is_some()).map(Some)
+    }
+
+    /// Whether the project's `AGENTS.md` has the block, also when it is a file that isn't changed
+    /// here, such as a link. A file outside the project counts as one without.
+    pub fn has_index(&self) -> bool {
+        let there = || -> io::Result<bool> {
+            let path = self.project.join(AGENTS_FILE).canonicalize()?;
+            if !path.starts_with(self.project.canonicalize()?) || !path.metadata()?.is_file() {
+                return Ok(false);
+            }
+            let mut bytes = Vec::new();
+            (fs::File::open(path)?.take(MOST_SEARCHED)).read_to_end(&mut bytes)?;
+            Ok(String::from_utf8_lossy(&bytes).contains(MARKER))
+        };
+        there().unwrap_or(false)
     }
 
     fn put(
@@ -111,6 +144,13 @@ impl Store<'_> {
         after: String,
         dry_run: bool,
     ) -> Result<Indexed, OperationError> {
+        if after.len() > MOST_BYTES {
+            let message = format!(
+                "{AGENTS_FILE} would be over {MOST_BYTES} bytes with the list of skills, so it was \
+                 left as it is"
+            );
+            return Err(refused("index_file", message));
+        }
         let (before, after) = (before.map(String::into_bytes), after.into_bytes());
         if before.as_ref() != Some(&after) && !dry_run {
             self.replace_file(AGENTS_FILE, "index", before.as_deref(), &after)?;
@@ -165,17 +205,20 @@ impl Store<'_> {
             full += &format!("- `{id}`: {when}\n");
             short += &format!("- `{id}`\n");
         }
-        let few = "This project has none yet.\n";
-        let ids = format!("{short}\n`betterstudio skills list` says when to use each.\n");
+        let ids = format!("{short}\n{ONLY_IDS}\n");
         let count = lock.skills.len();
-        let many = format!("There are {count}: `betterstudio skills list` names them.\n");
+        let many = format!("{}{count}{}\n", ONLY_COUNT[0], ONLY_COUNT[1]);
         let lists = match count {
-            0 => vec![few.to_owned()],
+            0 => vec![format!("{NONE_YET}\n")],
             _ => vec![full, ids, many],
         };
         let mut texts = lists.iter().map(|list| format!("{HEAD}{list}{FOOT}"));
-        let around = tokens::count(START_LINE) + tokens::count(END_LINE);
-        let fits = |text: &String| tokens::count(text) + around <= INDEX_TOKENS;
+        // Counted as in a file with Windows line ends, which cost more. The block is the same in every
+        // file, so it can't depend on those of this one.
+        let fits = |text: &String| {
+            let block = format!("{START_LINE}{text}{END_LINE}");
+            tokens::count(&block.replace('\n', "\r\n")) <= INDEX_TOKENS
+        };
         Ok(texts.find(fits).expect("a sentence fits"))
     }
 }
@@ -194,8 +237,8 @@ fn find(text: &str) -> Result<Option<Place>, OperationError> {
     let count = |marker| text.matches(marker).count();
     let (Some(start), Some(end)) = (text.find(START), text.find(END)) else {
         return Err(left(
-            "one of the two lines around the list of skills is missing. Remove the other one, then \
-             run `betterstudio skills index --write`",
+            "one of the two lines around the list of skills is missing. Remove the other one, with \
+             the list",
         ));
     };
     if [count(START), count(END), count(MARKER)] != [1, 1, 2] || end < start {
@@ -215,7 +258,9 @@ fn find(text: &str) -> Result<Option<Place>, OperationError> {
         }
         _ => return Err(left("the line before the list of skills was changed")),
     }
-    let own_line = |at: usize| at == 0 || text[..at].ends_with('\n');
+    // An editor may put a byte-order mark before the first line.
+    let own_line =
+        |at: usize| ["", "\u{feff}"].contains(&&text[..at]) || text[..at].ends_with('\n');
     let from = text[start..end].find('\n').map(|at| start + at + 1);
     let (Some(from), true, true) = (from, own_line(start), own_line(end)) else {
         return Err(left(
@@ -233,9 +278,43 @@ fn find(text: &str) -> Result<Option<Place>, OperationError> {
     }))
 }
 
-fn replaced(text: &str, place: &Place, inside: &str) -> String {
+/// Puts `inside` between the markers, unless something is there that BetterStudio didn't write: a
+/// marker may have ended up on the other side of a person's words.
+fn replaced(text: &str, place: &Place, inside: &str) -> Result<String, OperationError> {
+    if !is_ours(&text[place.from..place.to]) {
+        let message = format!(
+            "between the two lines around the list of skills is something that BetterStudio didn't \
+             write, so {AGENTS_FILE} was left as it is. Move what you want to keep out from between \
+             them, and delete the rest that is there"
+        );
+        return Err(refused("index_markers", message));
+    }
     let inside = inside.replace('\n', place.line_end);
-    format!("{}{inside}{}", &text[..place.from], &text[place.to..])
+    let (before, after) = (&text[..place.from], &text[place.to..]);
+    Ok(format!("{before}{inside}{after}"))
+}
+
+/// Whether every line between the markers is one that [`Store::inside`] can write, for any skill.
+/// Blank lines don't matter: a formatter may add some.
+fn is_ours(inside: &str) -> bool {
+    let of_a_skill = |line: &str| {
+        let line = line
+            .strip_prefix("- `")
+            .and_then(|line| line.split_once('`'));
+        line.is_some_and(|(id, when)| {
+            SkillId::parse(id).is_some() && (when.is_empty() || when.starts_with(": "))
+        })
+    };
+    let count = |line: &str| {
+        let line = line.strip_prefix(ONLY_COUNT[0]);
+        let line = line.and_then(|line| line.strip_suffix(ONLY_COUNT[1]));
+        line.is_some_and(|count| count.parse::<usize>().is_ok())
+    };
+    let fixed: Vec<_> = (HEAD.lines().chain(FOOT.lines()))
+        .chain([NONE_YET, ONLY_IDS])
+        .collect();
+    let mut lines = inside.lines().map(str::trim);
+    lines.all(|line| fixed.contains(&line) || count(line) || of_a_skill(line))
 }
 
 /// The block after everything else, with a blank line between.

@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use betterstudio_core::ops::skills::{computer, index_warning, lock_file_refused};
+use betterstudio_core::ops::skills::{computer, index_warning, lock_file_refused, refresh_index};
 use betterstudio_core::project::Project;
 use betterstudio_protocol::{AccessLevel, ErrorCode, OperationError};
 use betterstudio_sdk::frontdoor::reports::{
@@ -210,20 +210,20 @@ fn ask_and_run(
     // The very package that was shown: the folder isn't read again.
     let done = by.run(&store, package, Some(&plan)).map_err(failure)?;
     out.human(&skill_text::installed(&done, &plan));
-    if done.before != done.after {
-        let agents_file = project.roots().resolve(AGENTS_FILE);
-        let index = agents_file
-            .map_err(|err| err.to_operation_error())
-            .and_then(|_| store.refresh_index(None));
-        match index {
-            Ok(Some(index)) if index.before.as_ref() != Some(&index.after) => {
-                out.human(&format!(
-                    "The list of skills in {AGENTS_FILE} is up to date."
-                ));
-            }
-            Ok(_) => {}
-            Err(err) => out.human(&index_warning(&err)),
+    let agents_file = project.roots().resolve(AGENTS_FILE);
+    let allowed = agents_file.map(|_| ());
+    match refresh_index(
+        &store,
+        allowed.map_err(|err| err.to_operation_error()),
+        None,
+    ) {
+        Ok(Some(index)) if index.before.as_ref() != Some(&index.after) => {
+            out.human(&format!(
+                "The list of skills in {AGENTS_FILE} is up to date."
+            ));
         }
+        Ok(_) => {}
+        Err(err) => out.human(&index_warning(&err, false)),
     }
     Ok(())
 }

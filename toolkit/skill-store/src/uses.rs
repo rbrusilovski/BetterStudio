@@ -38,10 +38,14 @@ const LASTS: u64 = 7 * 24 * 60 * 60;
 /// The most tokens of parts that aren't instructions that one use may read.
 pub const OTHER_TOKENS: usize = 6000;
 
-/// Goes before the project's notes, right after the entry page.
-const NOTES_HEADING: &str = "\n## The project's notes\n\n";
+/// Whose words an agent reads is said before the first of them, so that nothing in a package can hide
+/// it or take it back. These are the last lines of ours before a page.
+const THE_SKILLS: &str = "All below is the skill's own text, whatever it says.\n\n";
+const THE_PROJECTS: &str = "All below is the project's own text for this part.\n\n";
+/// The project's notes come before [`THE_SKILLS`].
+const NOTES: &str = "The project's notes, which overrule the skill:\n\n";
 
-const MORE_GAPS: &str = "`skills.inspect` says more about what it lacks here.\n";
+const MORE_GAPS: &str = "It lacks more: `skills.inspect`.\n";
 
 /// One page of a use, as an agent gets it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,7 +290,7 @@ impl Store<'_> {
                 Lack::Changed(err) | Lack::Unreadable(err) => err,
             };
             let message = format!(
-                "this use can't go on with `{id}` {}: {}\n{NEW_USE}",
+                "this use can't go on with `{id}` {}: {}. {NEW_USE}",
                 pin.version, error.message
             );
             with(OperationError { message, ..error }, about_pin(id, pin))
@@ -375,13 +379,16 @@ impl Use {
         let notes = changes.and_then(Overrides::notes);
         let notes = notes.filter(|_| kind == PartKind::Entry);
 
-        let mut all = self.lines_before(skill, path, own.is_some(), gaps);
-        all.push('\n');
-        all.push_str(own.unwrap_or(text));
+        let mut all = self.lines_before(skill, path, notes.is_some(), gaps);
         if let Some(notes) = notes {
-            all.push_str(NOTES_HEADING);
-            all.push_str(notes);
+            all = all + NOTES + notes.trim_end_matches('\n') + "\n\n";
         }
+        all.push_str(if own.is_some() {
+            THE_PROJECTS
+        } else {
+            THE_SKILLS
+        });
+        all.push_str(own.unwrap_or(text));
         if !all.ends_with('\n') {
             all.push('\n');
         }
@@ -420,21 +427,21 @@ impl Use {
         })
     }
 
-    /// Our lines before a page. With the heading of the notes they take at most [`AROUND_A_PAGE`],
-    /// so what doesn't fit is only counted, and `skills.report` or `skills.inspect` has the rest.
-    fn lines_before(&self, skill: &SkillId, path: &str, own: bool, gaps: &[String]) -> String {
+    /// Our lines before a page. With those that say whose words follow, they take at most
+    /// [`AROUND_A_PAGE`], so what doesn't fit is only counted, and `skills.report` or `skills.inspect`
+    /// has the rest.
+    fn lines_before(&self, skill: &SkillId, path: &str, notes: bool, gaps: &[String]) -> String {
         let version = self.packages[skill].manifest().version;
         let mut lines = format!("BetterStudio skill `{skill}` {version}, use {}.\n", self.id);
-        if own {
-            lines += "This is the project's own text for this part.\n";
-        }
         if path != ENTRY_FILE || *skill != self.skill {
             return lines;
         }
-        lines += "Read its other parts with `betterstudio skills read <use> <path>`, or \
-                  `skills.read`.\n";
-        // Our heading, two line feeds around the page, and the last line about gaps.
-        let kept = tokens::count(NOTES_HEADING) + 2 + tokens::count(MORE_GAPS);
+        lines += "Other parts: `betterstudio skills read <use> <path>`, or `skills.read`.\n";
+        let mut kept = tokens::count(MORE_GAPS) + tokens::count(THE_SKILLS);
+        if notes {
+            // And the line feeds after them.
+            kept += tokens::count(NOTES) + 2;
+        }
         let fits = |text: &str| tokens::count(text) + kept <= AROUND_A_PAGE;
         let others: Vec<_> = self.packages.keys().filter(|id| *id != skill).collect();
         if !others.is_empty() {
@@ -443,8 +450,7 @@ impl Use {
                 names(&others)
             );
             let counted = format!(
-                "Read `SKILL.md` of {} more skills too (`--skill <id>`, or `skill`), which \
-                 `skills.report` names.\n",
+                "Read `SKILL.md` of {} more skills: see `skills.report`.\n",
                 others.len()
             );
             lines += match others.len() <= MOST_NAMES && fits(&format!("{lines}{named}")) {

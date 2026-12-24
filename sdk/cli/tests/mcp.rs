@@ -768,6 +768,8 @@ fn mcp_tools_lists_exactly_the_eleven_tools_with_honest_hints() {
                         "test_run" | "knowledge" | "tools" => {
                             &["expected_revision", "idempotency_key"]
                         }
+                        // A repeated page would neither be checked nor counted.
+                        "skills" => &["idempotency_key"],
                         // It never overwrites a lock file that changed.
                         "skills_change" => &["expected_revision"],
                         _ => &[],

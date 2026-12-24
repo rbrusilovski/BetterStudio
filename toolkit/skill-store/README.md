@@ -38,7 +38,7 @@ All three, each time it is read: the lock file names its checksum, its files giv
 
 **What a person is asked about** is a dry run of `Store::install_approved`. Its `Done` has everything that is wrong: `flaws` a new version would be refused for, `stops`, `gaps` and `notes`. Show all of them. Never print the author's words next to ours without `sdk/cli/src/skill_text.rs`, which keeps them apart.
 
-**A use** goes on with its own versions when the project changes. That only works while no old copy is removed, so whoever adds a clean-up must keep the copies that uses of the last 7 days name.
+**A use** goes on with its own versions when the project changes. That only works while no old copy is removed, so whoever adds a clean-up must keep the copies that uses of the last 7 days name. Every word of ours or the project's goes before the author's in a page, and the last of ours says whose words follow. Never add one after them: an author could write the same, or hide it.
 
 **A copy that changed is never repaired silently.** The skill stops and names the files. Installing it again puts the good files back and keeps the changed ones in `.betterstudio/skills/<id>/changed-<uuid>/`. If someone changes a copy and its list so that they agree, the skill still stops. The message can then name the file only if BetterStudio carries the package.
 
@@ -49,13 +49,14 @@ Copies are written first, under names nothing reads, and the lock file is replac
 - A file that another program holds open on Windows is waited for up to 1 s. Then nothing changes, and the message says so.
 - Two changes to one project wait for each other, at most 10 s.
 - If something else, such as Git, changes the lock file during a change, nothing is done and the message says to try again. It is looked at one last time just before it is replaced, and the instant between is covered too:
-  - **On macOS and Linux** the new file and the old one are swapped in one step, and the one that came out is looked at. If it isn't the one we knew, they are swapped back, and what comes out then has to be ours. If it isn't, because the other program saved once more, or if swapping back fails, what it wrote is kept in `.betterstudio/skills/.kept-<uuid>`, and the message says where and that the file has to be looked at. It says that the lock file "was left as it is" only when that is so. What is left: being killed between the swap and the look, a program that opened the old file before and writes to it after, and a disk that can't swap, where the file is simply replaced.
+  - **On macOS and Linux** the new file and the old one are swapped in one step, and the one that came out is looked at. If it isn't the one we knew, they are swapped back, and what comes out then has to be ours. If it isn't, because the other program saved once more, or if swapping back fails, what it wrote is kept in `.betterstudio/skills/.kept-<uuid>`, and the message says where and that the file has to be looked at. It says that the lock file "was left as it is" only when that is so. The old file is looked at once more after 20 ms, for a program that is halfway through a save. What is left: being killed between the swap and the look, a program that opened the old file before and writes to it later than that, and a disk that can't swap, where the file is simply replaced.
   - **On Windows** no program can write into a lock file that is there in that instant: its write fails and isn't lost.
   - **A project's first lock file** is put in place in a way that never replaces one, on every system whose disk has hard links.
 - A change in that instant can still be lost on Windows when:
   - another program puts a new file in its place, as Git does;
   - another program was in the way for the whole second we wait;
   - the disk replaces no open file, as many USB sticks don't. There, each change also takes about a second longer.
+- **`AGENTS.md` is replaced in the same way,** after the lock file, and has the same gaps. If a change stops between the two, the list in it is old until the next change, or until the same command is run again.
 - What a stopped change leaves has a name that starts with `.new-`. Every name of ours beside the skills' folders starts with a dot, which no ID does. It is never read, and the next change removes it. Changed copies put aside and the copies of removed skills stay: nothing removes them yet.
 
 ## Adding a skill to BetterStudio

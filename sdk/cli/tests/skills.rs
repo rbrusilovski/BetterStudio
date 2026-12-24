@@ -524,12 +524,32 @@ fn the_list_in_agents_md_is_written_once_and_kept_up_to_date() {
     assert_eq!(entries.as_array().unwrap().len(), 1, "{entries}");
     assert_eq!(entries[0]["record"]["result"], "pass", "{entries}");
 
+    // BetterStudio was stopped after the lock file and before this one: the next try puts it right.
+    let without = text();
+    assert_eq!(world.cli(&install).code, 0);
+    assert!(text().contains(line));
+    fs::write(&agents, &without).unwrap();
+    let run = world.cli(&[&install[..], &["--dry-run"]].concat());
+    assert!(run.stdout.contains("file AGENTS.md: planned"), "{run:?}");
+    assert_eq!(text(), without);
+    let run = world.cli(&[&install[..], &["--json"]].concat());
+    let result = run.json();
+    assert_eq!(result["output"]["result"], "nothing", "{result}");
+    assert_eq!(result["output"]["agents_file"], "verified", "{result}");
+    let changes = result["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1, "{result}");
+    assert_eq!(changes[0]["resource"]["id"], "AGENTS.md", "{result}");
+    assert!(text().contains(line));
+    assert_eq!(world.cli(&["skills", "remove", "small-fixture"]).code, 0);
+
     // A list that can't be refreshed doesn't stop the change.
     let broken = text().replace("skills:end", "skills:gone");
     fs::write(&agents, &broken).unwrap();
+    let run = world.cli(&[&install[..], &["--dry-run"]].concat());
+    assert!(run.stdout.contains("wouldn't be brought up"), "{run:?}");
     let run = world.cli(&install);
     assert_eq!(run.code, 0, "{run:?}");
-    assert!(run.stdout.contains("out of date now"), "{run:?}");
+    assert!(run.stdout.contains("wasn't brought up to date"), "{run:?}");
     assert!(!run.stdout.contains("file AGENTS.md"), "{run:?}");
     assert_eq!(text(), broken);
     let run = world.cli(&["skills", "index", "--write"]);
@@ -565,7 +585,9 @@ fn a_skill_is_used_and_an_update_meanwhile_changes_nothing() {
          sources = []\n",
     );
     add("SKILL.md", "\nRead `facts.md`.\n");
-    fs::write(folder.join("facts.md"), "Rocks are old.\n").unwrap();
+    // With blank lines at its end, which count too.
+    let old = "Rocks are old.\n\n\n";
+    fs::write(folder.join("facts.md"), old).unwrap();
     a_later_version(&dir, "small-fixture", "0.1.0", "0.2.0");
     fs::write(
         dir.path().join("skills/small-fixture-0.2.0/facts.md"),
@@ -601,7 +623,25 @@ fn a_skill_is_used_and_an_update_meanwhile_changes_nothing() {
     change(&["skills", "update", "small-fixture@0.2.0"]);
     let run = world.cli(&["skills", "read", its_use, "facts.md"]);
     assert_eq!(run.code, 0, "{run:?}");
-    assert!(run.stdout.ends_with("\n\nRocks are old.\n"), "{run:?}");
+    assert!(run.stdout.ends_with(&format!("\n\n{old}")), "{run:?}");
+    // With a key, a repeat would be neither checked nor counted.
+    for (operation, input) in [
+        ("skills.use", json!({ "id": "small-fixture" })),
+        ("skills.read", json!({ "use": its_use, "path": "facts.md" })),
+        ("skills.report", json!({ "use": its_use })),
+    ] {
+        for _ in 0..2 {
+            let input = input.to_string();
+            let key = operation.replace('.', "-");
+            let args = ["op", "run", operation, "--json", "--idempotency-key", &key];
+            let run = world.cli(&[&args[..], &["--input", &input]].concat());
+            assert_eq!(run.code, 2, "{run:?}");
+            let run = run.json();
+            let details = &run["errors"][0]["details"];
+            assert_eq!(details["field"], "idempotency_key", "{run}");
+        }
+    }
+    let run = world.cli(&["skills", "read", its_use, "facts.md"]);
     let facts = betterstudio_skill_package::tokens::count(&run.stdout);
 
     let run = world.cli(&["skills", "report", its_use]);
@@ -610,6 +650,17 @@ fn a_skill_is_used_and_an_update_meanwhile_changes_nothing() {
         "small-fixture 0.1.0\nPages it sent, in order:\n  small-fixture SKILL.md (entry): about \
          {entry} tokens\n  small-fixture facts.md (knowledge): about {facts} tokens\n\
          Instructions: about {entry} of 4000 tokens\nOther parts: about {facts} of 6000 tokens\n"
+    );
+    // It was read twice.
+    let twice = format!("(knowledge): about {facts} tokens\n");
+    let said = said.replacen(
+        &twice,
+        &format!("{twice}  small-fixture facts.md {twice}"),
+        1,
+    );
+    let said = said.replace(
+        &format!("parts: about {facts} "),
+        &format!("parts: about {} ", 2 * facts),
     );
     assert_eq!(run.stdout, said);
     for (args, said) in [

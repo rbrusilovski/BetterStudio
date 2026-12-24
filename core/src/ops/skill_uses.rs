@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ops::skills::{SkillInput, skill_id, with_store};
 use crate::registry::{Context, Handler, OperationInfo, Outcome, Registry};
+use crate::tools::refuse_field;
 
 pub(super) fn register(registry: &mut Registry) {
     registry.add(SkillsUse);
@@ -35,6 +36,19 @@ fn info(name: &'static str, description: &'static str) -> OperationInfo {
         cost: COST,
         needs_editor: false,
         deadline_seconds: Some(30),
+    }
+}
+
+/// Refuses a key: a repeat would get the first answer, which isn't checked again and isn't counted.
+fn takes_no_key(ctx: &Context<'_>) -> Result<(), OperationError> {
+    match ctx.request().idempotency_key {
+        None => Ok(()),
+        Some(_) => Err(refuse_field(
+            "idempotency_key",
+            "not_taken",
+            " can't be given here: a repeat would get the first answer, which isn't checked again \
+             and isn't counted",
+        )),
     }
 }
 
@@ -205,6 +219,7 @@ impl Handler for SkillsUse {
         ctx: &Context<'_>,
         input: SkillInput,
     ) -> Result<Outcome<SkillPageOutput>, OperationError> {
+        takes_no_key(ctx)?;
         let id = skill_id(&input.id)?;
         let page = with_store(ctx, |store| store.start_use(&id))?;
         Ok(Outcome::output(page.into()))
@@ -228,6 +243,7 @@ impl Handler for SkillsRead {
         ctx: &Context<'_>,
         input: SkillsReadInput,
     ) -> Result<Outcome<SkillPageOutput>, OperationError> {
+        takes_no_key(ctx)?;
         let skill = input.skill.as_deref().map(skill_id).transpose()?;
         let page = with_store(ctx, |store| {
             store.read_page(&input.use_id, skill.as_ref(), &input.path)
@@ -253,6 +269,7 @@ impl Handler for SkillsReport {
         ctx: &Context<'_>,
         input: SkillsReportInput,
     ) -> Result<Outcome<SkillsReportOutput>, OperationError> {
+        takes_no_key(ctx)?;
         let report = with_store(ctx, |store| store.report_use(&input.use_id))?;
         let output = SkillsReportOutput::of(input.use_id, report);
         Ok(Outcome::output(output))

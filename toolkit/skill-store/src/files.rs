@@ -198,6 +198,10 @@ fn make(new: &Path, to: &Path) -> io::Result<Finish> {
     }
 }
 
+/// How long another program gets to go on with a save that it had begun.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const HALFWAY: Duration = Duration::from_millis(20);
+
 /// Puts `new`, with the bytes `ours`, in the place of `to`, which was seen to have the bytes
 /// `before`. Another program can still change it after that look, so the two files are swapped in one
 /// step, and what came out is looked at. If it is a change of someone's, it goes back. What then
@@ -219,7 +223,13 @@ fn swap(new: &Path, to: &Path, before: &[u8], ours: &[u8]) -> io::Result<Finish>
         }
         Err(err) => return Err(err.into()),
     }
-    let looked = step().and_then(|()| has(new, Some(before)));
+    let mut looked = step().and_then(|()| has(new, Some(before)));
+    if let Ok(true) = looked {
+        // A program that is halfway through saving the file goes on writing into the one that came
+        // out. We may have read just the first half ourselves.
+        std::thread::sleep(HALFWAY);
+        looked = step().and_then(|()| has(new, Some(before)));
+    }
     if let Ok(true) = looked {
         return Ok(Finish::Done);
     }

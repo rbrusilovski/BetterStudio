@@ -90,7 +90,7 @@ pub const FAMILIES: [(&str, &str); 10] = [
          playtest alone.",
     ),
     (
-        "skills",
+        SKILLS,
         "The skills this project uses: tested instructions for one kind of job, each at an exact \
          version. When a job fits a skill's use_when (skills.list), call skills.use before you \
          start and follow the page it gives; skills.read gives the other parts that page names, \
@@ -149,6 +149,9 @@ const KNOWLEDGE: &str = "knowledge";
 /// The family of BetterStudio's tools (roadmap 2A).
 pub const TOOLS: &str = "tools";
 
+/// The family that reads the project's skills. A repeated page is checked and counted again, so it
+/// takes no key.
+const SKILLS: &str = "skills";
 /// The family that changes the project's skills.
 const SKILLS_CHANGE: &str = "skills_change";
 
@@ -385,7 +388,8 @@ fn schema(value: Value) -> Arc<JsonObject> {
 /// A family tool's input schema: `{operation, input, expected_revision?, dry_run?,
 /// idempotency_key?}`, with `operation` an enum of the family's operations. `test_run` has neither
 /// a revision nor a key: a test run takes none (decision 0013 rule 5), and neither does a tool or a
-/// lookup. `skills_change` has no revision: it never overwrites a lock file that changed.
+/// lookup. `skills` has no key, because a repeat would get a page that isn't checked again.
+/// `skills_change` has no revision: it never overwrites a lock file that changed.
 fn family_schema(name: &str, ops: &[&OperationDescriptor]) -> Arc<JsonObject> {
     let names: Vec<&str> = ops.iter().map(|d| d.name.as_str()).collect();
     let mut family = json!({
@@ -423,7 +427,7 @@ fn family_schema(name: &str, ops: &[&OperationDescriptor]) -> Arc<JsonObject> {
         if ["test_run", SKILLS_CHANGE, KNOWLEDGE, TOOLS].contains(&name) {
             properties.remove("expected_revision");
         }
-        if ["test_run", KNOWLEDGE, TOOLS].contains(&name) {
+        if ["test_run", SKILLS, KNOWLEDGE, TOOLS].contains(&name) {
             properties.remove("idempotency_key");
         }
     }
@@ -496,7 +500,7 @@ fn title(name: &str) -> &'static str {
         "scene_change" => "Change Roblox Studio",
         "script_change" => "Change script files",
         "test_run" => "Run the place's unit tests",
-        "skills" => "Skills of this project",
+        SKILLS => "Skills of this project",
         SKILLS_CHANGE => "Change this project's skills",
         KNOWLEDGE => "Ask the Roblox docs",
         TOOLS => "Run a BetterStudio tool",
